@@ -313,7 +313,6 @@ def test_migration_history_clean_upgrade_and_schema_parity(tmp_path: Path) -> No
             "current_configuration",
             "deleted_thread",
             "display_index",
-            "display_lookup",
             "display_sidecar",
             "environment_binding",
             "envd_session_binding",

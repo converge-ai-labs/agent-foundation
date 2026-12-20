@@ -7,7 +7,6 @@ from bisect import bisect_left
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from json import dumps
 from shutil import disk_usage
 from typing import TYPE_CHECKING, Literal
 
@@ -37,7 +36,7 @@ from a13n_harness_ui.storage.contracts import (
     Thread,
 )
 from a13n_harness_ui.storage.display import DisplayArchive
-from a13n_harness_ui.storage.display_index import DisplayHeader, DisplayLookup
+from a13n_harness_ui.storage.display_index import DisplayHeader
 from a13n_harness_ui.storage.display_pages import DisplayPage, DisplayTurn, read_page, read_value
 from a13n_harness_ui.storage.objects import ObjectKind, ObjectRef
 from a13n_harness_ui.storage.ownership import OwnershipLocks
@@ -154,15 +153,11 @@ async def context_header(store: LocalStore, thread: Thread) -> DisplayHeader:
             update={
                 "context_empty": inspection.context_empty,
                 "latest_request_tokens": inspection.latest_request_tokens,
-                "materialization_checked": header.materialization_checked if header else False,
             }
         )
     else:
         native = await store.read_continuation(thread.thread_id, reference)
-        result = await to_thread.run_sync(_header, thread, native.run_composition, native.harness_state)
-        header = result.model_copy(
-            update={"materialization_checked": header.materialization_checked if header else False}
-        )
+        header = await to_thread.run_sync(_header, thread, native.run_composition, native.harness_state)
     await store.display_index.select(thread.thread_id, source_id, header)
     return header
 
@@ -320,7 +315,7 @@ class DisplayReader:
                 display = await read_display_payload(objects, stored)
                 if isinstance(display, ContinuationDisplayV2):
                     if background:
-                        await self._index(thread, source_id, display, _header(thread, composition, None))
+                        await self._index(thread, source_id, _header(thread, composition, None))
                     return display
                 if isinstance(display, ContinuationDisplay):
                     archive = display.archive.model_copy(update={"sealed_prefixes": display.sealed_prefixes})
@@ -359,7 +354,7 @@ class DisplayReader:
                 archive = DisplayArchive(tail=history)
             display_ref, display = await write_display_payload(objects, archive, checkpoint_id=source_id)
             header = await to_thread.run_sync(_header, thread, composition, state)
-            await self._index(thread, source_id, display, header, display_ref)
+            await self._index(thread, source_id, header, display_ref)
             return display
         finally:
             await self._locks.release(key)
@@ -368,40 +363,14 @@ class DisplayReader:
         self,
         thread: Thread,
         source_id: str,
-        display: ContinuationDisplayV2,
         header: DisplayHeader,
         sidecar: ObjectRef | None = None,
     ) -> None:
         index = self._store.display_index
-        previous = await index.read_header(thread.thread_id, source_id)
-        if previous is not None and previous.context_empty is not None and header.context_empty is None:
-            header = previous
         if not await index.select(
             thread.thread_id, source_id, header.model_copy(update={"materialization_checked": True}), sidecar
         ):
             raise _changed()
-        await index.add_lookups(
-            thread.thread_id,
-            source_id,
-            (
-                DisplayLookup("turn", turn.turn_id, turn.input_ordinal, turn.model_dump_json())
-                for span in (*display.seals, display.tail)
-                for turn in span.turns
-            ),
-        )
-        # The sidecar pass builds narrow lookup rows from verified page metadata
-        # without loading any unexpanded content. Reader windows do not depend on them.
-        if sidecar is not None:
-            lookups = []
-            for pointer in display.pages():
-                page = await read_page(self._store.objects, pointer)
-                lookups.extend(
-                    DisplayLookup(
-                        link.kind, link.key, link.ordinal, dumps((link.item_id, link.field), separators=(",", ":"))
-                    )
-                    for link in page.links
-                )
-            await index.add_lookups(thread.thread_id, source_id, lookups)
 
     async def materialize(self, thread_id: str, source_id: str) -> None:
         """Warm the same sidecar used by the window reader and legacy adapter."""
@@ -453,7 +422,7 @@ class DisplayReader:
 
     async def _guest(self, page: DisplayPage, item: Item) -> Item:
         content = _public(item).content
-        if _hidden(item) or item.content.get("subagentRunId"):
+        if _hidden(item) or item.content.get("subagentRunId") or item.content.get("a13n.legacy_tool_result"):
             return item.model_copy(update={"content": {"redacted": True}, "content_refs": {}})
         # Reuse the live privacy policy against full decision inputs. In
         # particular a short preview cannot identify forwarded private tools.

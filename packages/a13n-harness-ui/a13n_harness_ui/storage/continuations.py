@@ -16,7 +16,7 @@ from a13n_harness_ui.errors import ObjectIntegrityError
 
 from .contracts import Continuation, ContinuationMetadata, ReferencedContinuation, StoredContinuation, StoredContract
 from .display import DisplayArchive, migrate_display, recent_display_json
-from .display_pages import DisplayPageRef, DisplaySpan, DisplayTail, read_span, write_tail
+from .display_pages import DisplayPageRef, DisplaySpan, DisplayTail, read_page, read_span, read_value, write_tail
 from .objects import ImmutableObjectStore, ObjectKind, ObjectRef
 
 
@@ -130,7 +130,7 @@ async def write_display_payload(
         checkpoint_id=checkpoint_id,
         seals=archive.seals,
         tail=tail,
-        next_ordinal=archive.next_ordinal + len(archive.tail.items),
+        next_ordinal=tail.chunks[-1].last_ordinal + 1 if tail.chunks else archive.next_ordinal,
         sealed_prefixes=archive.sealed_prefixes,
     )
     ref = (await objects.publish_model(object_kind=ObjectKind.continuation_display, value=payload)).ref
@@ -161,6 +161,7 @@ async def read_continuation(
     *,
     include_display: bool = False,
     sidecar: ObjectRef | None = None,
+    verify_sidecar: bool = False,
 ) -> Continuation:
     """Resolve an exact checkpoint; callers protect replaceable heads with the Thread lock."""
     stored = (await objects.read_model(reference, ContinuationPayload)).root
@@ -181,7 +182,21 @@ async def read_continuation(
                     update={"recent_prefix": display.recent_prefix, "sealed_prefixes": display.sealed_prefixes}
                 )
     if include_display and sidecar is not None:
-        archive = await restore_archive(objects, await read_sidecar(objects, reference, sidecar))
+        sidecar_display = await read_sidecar(objects, reference, sidecar)
+        if verify_sidecar:
+            # Durable checkpoints can only adopt a complete disposable prefix.
+            # restore_archive already verifies and hydrates the entire tail.
+            verified = set()
+            for span in sidecar_display.seals:
+                for pointer in span.chunks:
+                    page = await read_page(objects, pointer)
+                    for fields in page.fields.values():
+                        for edge in fields:
+                            key = (edge.ref, edge.purpose)
+                            if key not in verified:
+                                await read_value(objects, edge)
+                                verified.add(key)
+        archive = await restore_archive(objects, sidecar_display)
     return Continuation.model_validate(
         {**_metadata(stored), "harness_state": state, "display": archive, "display_loaded": include_display},
         extra="allow",

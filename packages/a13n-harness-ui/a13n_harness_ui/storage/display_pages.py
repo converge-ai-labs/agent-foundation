@@ -163,57 +163,109 @@ def _encode(value: JsonValue) -> tuple[bytes, Literal["text/plain", "application
     return _JSON.dump_json(value), "application/json"
 
 
-def _normalized_import(item: Item, entry: dict[str, JsonValue]) -> tuple[ItemKind, dict[str, JsonValue]]:
-    kind: ItemKind = "observation"
+def _import_part(item: Item, part: dict[str, JsonValue]) -> tuple[ItemKind, dict[str, JsonValue], str | None] | None:
+    role = part.get("kind")
+    metadata = part.get("metadata")
+    if role == "system" or (isinstance(metadata, dict) and metadata.get("display") is False):
+        return None
     content: dict[str, JsonValue] = {}
-    parts = entry.get("parts")
-    if isinstance(parts, list):
-        for part in parts:
-            if not isinstance(part, dict):
-                continue
-            part_kind = part.get("kind")
-            if part_kind in ("user", "assistant", "thinking"):
-                kind = "reasoning_message" if part_kind == "thinking" else "text_message"
-                content = {"text": part.get("text") or "", "role": "user" if part_kind == "user" else "assistant"}
-                if isinstance(metadata := part.get("metadata"), dict):
-                    content["metadata"] = metadata
-                break
-            if part_kind == "tool_call":
-                kind = "tool_call"
-                content = {
-                    "toolCallId": part.get("tool_call_id"),
-                    "toolCallName": part.get("tool_name"),
-                    "arguments": part.get("value"),
-                    "arguments_complete": part.get("value_omitted") is not True
-                    and item.content.get("response_state") == "complete",
-                    "truncated": part.get("value_omitted") is True,
-                    "metadata": part.get("metadata"),
-                }
-                break
-    if not content:
-        content["type"] = "LEGACY_MESSAGE"
-        content["role"] = "user" if ordinary_input(item) else "assistant"
-    return kind, content
+    if isinstance(metadata, dict):
+        content["metadata"] = metadata
+        if isinstance(scope := metadata.get("a13n.acp.scope"), str):
+            content["acpSessionId"] = scope
+        if metadata.get("a13n.acp.peer_tool"):
+            content["acpPeerTool"] = True
+        if "acp" in metadata:
+            content["acp"] = metadata["acp"]
+    if role in ("user", "assistant", "thinking", "media"):
+        content.update(text=part.get("text") or "", role="user" if role in ("user", "media") else "assistant")
+        if part.get("citations"):
+            content["citations"] = part["citations"]
+        return "reasoning_message" if role == "thinking" else "text_message", content, "text"
+    if role in ("tool_call", "tool_result", "retry"):
+        content.update(toolCallId=part.get("tool_call_id"), toolCallName=part.get("tool_name"))
+        for key in ("outcome", "provider"):
+            if part.get(key) is not None:
+                content[key] = part[key]
+        omitted = part.get("value_omitted") is True
+        if role == "tool_call":
+            content.update(
+                arguments=part.get("value"),
+                arguments_complete=not omitted and item.content.get("response_state") == "complete",
+                truncated=omitted,
+            )
+            return "tool_call", content, "arguments"
+        # A standalone legacy result has no authorized call argument in this
+        # item. Guests cannot infer its privacy from a tool name or a preview.
+        content.update({"a13n.legacy_tool_result": True, "truncated": omitted, "value": part.get("value")})
+        for source, field in (
+            ("content_parts", "result_parts"),
+            ("applied_edit", "applied_edit"),
+            ("tool_images", "tool_images"),
+            ("mcp_apps", "mcp_apps"),
+            ("tool_image_unavailable", "tool_image_unavailable"),
+        ):
+            if part.get(source):
+                content[field] = part[source]
+        if role == "retry":
+            content.update(retry=True, text=part.get("text"))
+        return "tool_call", content, "result_parts" if content.get("result_parts") else "value"
+    content["type"] = "LEGACY_PART"
+    for key in ("text", "value", "app_card"):
+        if part.get(key) is not None:
+            content[key] = part[key]
+    return "observation", content, "text" if "text" in content else "value" if "value" in content else None
+
+
+def _import_items(item: Item, entry: dict[str, JsonValue]) -> tuple[list[Item], dict[int, tuple[Item, str | None]]]:
+    items: list[Item] = []
+    coordinates: dict[int, tuple[Item, str | None]] = {}
+    unknown_time = entry.get("timestamp") is None
+
+    def project(kind: ItemKind, content: dict[str, JsonValue], part: int | None) -> Item:
+        if not items:
+            content["a13n.legacy_content"] = item.content
+            if unknown_time and item.started_at != _UNKNOWN_TIME:
+                content["a13n.legacy_started_at"] = item.started_at.isoformat()
+        else:
+            content["a13n.legacy_part"] = True
+        if unknown_time:
+            metadata = content.get("metadata")
+            content["metadata"] = {**(metadata if isinstance(metadata, dict) else {}), "a13n.timestamp_unknown": True}
+        return item.model_copy(
+            update={
+                "id": f"{item.id}:part:{part}" if items else item.id,
+                "kind": kind,
+                "content": content,
+                "started_at": _UNKNOWN_TIME if unknown_time else item.started_at,
+            }
+        )
+
+    if isinstance(parts := entry.get("parts"), list):
+        for index, part in enumerate(parts):
+            if isinstance(part, dict) and (projection := _import_part(item, part)) is not None:
+                kind, content, field = projection
+                projected = project(kind, content, index)
+                items.append(projected)
+                coordinates[index] = (projected, field)
+    if not items:
+        items.append(
+            project(
+                "observation", {"type": "LEGACY_MESSAGE", "role": "user" if ordinary_input(item) else "assistant"}, None
+            )
+        )
+    return items, coordinates
 
 
 def _prepare(item: Item, ordinal: int, anchor: str | None, run_id: str | None) -> tuple[Item, str | None, str | None]:
     content = item.content.copy()
     kind = item.kind
-    started_at = item.started_at
-    if item.id.startswith("import:") and isinstance(entry := content.get("entry"), dict):
-        kind, imported = _normalized_import(item, entry)
-        content["a13n.legacy_fields"] = list(imported)
-        content.update(imported)
-        if entry.get("timestamp") is None:
-            if started_at != _UNKNOWN_TIME:
-                content["a13n.legacy_started_at"] = started_at.isoformat()
-            started_at = _UNKNOWN_TIME
+    if ordinal != item.ordinal and not content.get("a13n.legacy_part"):
+        content["a13n.original_ordinal"] = item.ordinal
     raw_metadata = content.get("metadata")
     metadata = dict(raw_metadata) if isinstance(raw_metadata, dict) else {}
     if not isinstance(raw_metadata, dict):
         content["a13n.synthetic_metadata"] = True
-    if started_at == _UNKNOWN_TIME and isinstance(content.get("entry"), dict):
-        metadata["a13n.timestamp_unknown"] = True
     if content.get("type") == "RUN_STARTED" and isinstance(value := content.get("runId"), str):
         run_id = value
     if content.get("type") == "RUN_ERROR" and run_id is not None:
@@ -235,7 +287,7 @@ def _prepare(item: Item, ordinal: int, anchor: str | None, run_id: str | None) -
     if content.get("type") in ("RUN_FINISHED", "RUN_ERROR"):
         run_id = None
     return (
-        item.model_copy(update={"ordinal": ordinal, "kind": kind, "started_at": started_at, "content": content}),
+        item.model_copy(update={"ordinal": ordinal, "content": content}),
         anchor,
         run_id,
     )
@@ -282,78 +334,93 @@ async def _externalize(objects: ImmutableObjectStore, item: Item) -> tuple[Item,
 
 def _project_span(
     history: DisplayHistory, first: int, row_offset: int
-) -> tuple[tuple[DisplayTurn, ...], dict[int, list[DisplayEntryLink]]]:
+) -> tuple[list[Item], tuple[DisplayTurn, ...], dict[int, list[DisplayEntryLink]]]:
     from collections import defaultdict
 
     from a13n_harness_ui.display_projection import _parts, _rows, display_turns
 
+    items = []
+    imports = {}
+    for item in history.items:
+        if item.id.startswith("import:") and isinstance(entry := item.content.get("entry"), dict):
+            projected, coordinates = _import_items(item, entry)
+            imports[item.id] = coordinates
+            items.extend(projected)
+        else:
+            items.append(item)
+    ordinals = {item.id: ordinal for ordinal, item in enumerate(items, first)}
     rows = _rows(history)
-    ordinals = {item.id: ordinal for ordinal, item in enumerate(history.items, first)}
     starts = [ordinals[row.items[0].id] for row in rows]
-    ends = [ordinals[row.items[-1].id] for row in rows]
-    turns = []
-    for turn in display_turns(history, rows=rows):
-        turns.append(
-            DisplayTurn(
-                turn_id=turn.turn_id,
-                input_ordinal=starts[turn.input_position],
-                end_ordinal=starts[turn.end_position]
-                if turn.end_position < len(starts)
-                else first + len(history.items),
-                final_ordinal=None if turn.final_position is None else ends[turn.final_position],
-                output_ordinal=None if turn.output_position is None else ends[turn.output_position],
-                preview=turn.preview,
-                output_preview=turn.output_preview,
-                timestamp=turn.timestamp,
-                duration_ms=turn.duration_ms,
-                schedule_origin=turn.schedule_origin,
-                schedule_quiet=turn.schedule_quiet,
-                steering_count=turn.steering_count,
-            )
-        )
     links: dict[int, list[DisplayEntryLink]] = defaultdict(list)
-    for position, row in enumerate(rows, row_offset):
+    output_ordinals: dict[int, int] = {}
+    for row_index, row in enumerate(rows):
+        position = row_offset + row_index
         part_index = 0
         for item in row.items:
-            ordinal = ordinals[item.id]
-            imported = item.content.get("entry")
-            parts = row.parts if isinstance(imported, dict) else _parts(item)
+            imported = imports.get(item.id)
+            parts = row.parts if imported is not None else _parts(item)
             for part in parts:
-                field = {
-                    "tool_call": "arguments",
-                    "tool_result": "value",
-                    "retry": "value",
-                    "user": "text",
-                    "assistant": "text",
-                    "thinking": "text",
-                }.get(part.get("kind"))
-                if isinstance(imported, dict):
-                    field = "entry"
+                kind = part.get("kind")
+                if imported is not None:
+                    if part_index not in imported:
+                        part_index += 1
+                        continue
+                    projected, field = imported[part_index]
+                else:
+                    projected = item
+                    field = {
+                        "tool_call": "arguments",
+                        "tool_result": "value",
+                        "retry": "value",
+                        "user": "text",
+                        "assistant": "text",
+                        "thinking": "text",
+                    }.get(kind)
+                ordinal = ordinals[projected.id]
                 links[ordinal].append(
                     DisplayEntryLink(
                         kind="legacy",
                         key=f"{position}:{part_index}",
-                        item_id=item.id,
+                        item_id=projected.id,
                         ordinal=ordinal,
                         field=field,
                     )
                 )
                 part_index += 1
-                if part.get("kind") == "tool_call" and isinstance(tool := part.get("tool_call_id"), str):
+                if kind == "tool_call" and isinstance(tool := part.get("tool_call_id"), str):
                     links[ordinal].append(
-                        DisplayEntryLink(kind="tool", key=tool, item_id=item.id, ordinal=ordinal, field=field)
+                        DisplayEntryLink(kind="tool", key=tool, item_id=projected.id, ordinal=ordinal, field=field)
                     )
                 for app in part.get("mcp_apps") or ():
                     if isinstance(app, dict) and isinstance(app_id := app.get("app_id"), str):
                         links[ordinal].append(
-                            DisplayEntryLink(kind="app", key=app_id, item_id=item.id, ordinal=ordinal)
+                            DisplayEntryLink(kind="app", key=app_id, item_id=projected.id, ordinal=ordinal)
                         )
                 metadata = part.get("metadata") or {}
-                if part.get("kind") in {"user", "assistant", "media"} and metadata.get("display") is not False:
+                if kind in {"user", "assistant", "media"} and metadata.get("display") is not False:
                     links[ordinal].append(
-                        DisplayEntryLink(kind="title", key=str(position), item_id=item.id, ordinal=ordinal)
+                        DisplayEntryLink(kind="title", key=str(position), item_id=projected.id, ordinal=ordinal)
                     )
-    return tuple(turns), links
+                    if kind == "assistant" and str(part.get("text") or "").strip() and not metadata.get("a13n.context"):
+                        output_ordinals[row_index] = ordinal
+    turns = tuple(
+        DisplayTurn(
+            turn_id=turn.turn_id,
+            input_ordinal=starts[turn.input_position],
+            end_ordinal=starts[turn.end_position] if turn.end_position < len(starts) else first + len(items),
+            final_ordinal=output_ordinals.get(turn.final_position) if turn.final_position is not None else None,
+            output_ordinal=output_ordinals.get(turn.output_position) if turn.output_position is not None else None,
+            preview=turn.preview,
+            output_preview=turn.output_preview,
+            timestamp=turn.timestamp,
+            duration_ms=turn.duration_ms,
+            schedule_origin=turn.schedule_origin,
+            schedule_quiet=turn.schedule_quiet,
+            steering_count=turn.steering_count,
+        )
+        for turn in display_turns(history, rows=rows)
+    )
+    return items, turns, links
 
 
 async def write_span(
@@ -397,8 +464,8 @@ async def write_span(
         items.clear()
         fields.clear()
 
-    turns, row_links = await to_thread.run_sync(_project_span, history, first_ordinal, row_offset)
-    for ordinal, original in enumerate(history.items, first_ordinal):
+    projected, turns, row_links = await to_thread.run_sync(_project_span, history, first_ordinal, row_offset)
+    for ordinal, original in enumerate(projected, first_ordinal):
         prepared, anchor, run_id = _prepare(original, ordinal, anchor, run_id)
         item, edges = await _externalize(objects, prepared)
         cost = (
@@ -466,8 +533,26 @@ async def read_value(objects: ImmutableObjectStore, edge: DisplayField, public: 
 
 async def restore_item(objects: ImmutableObjectStore, page: DisplayPage, item: Item) -> Item:
     """Hydrate private compatibility inputs; public readers use the projected item instead."""
+    edges = page.fields.get(item.id, ())
+    ordinal = item.content.get("a13n.original_ordinal", item.ordinal)
+    original = item.content.get("a13n.legacy_content")
+    if (legacy := next((edge for edge in edges if edge.field == "a13n.legacy_content"), None)) is not None:
+        original = await read_value(objects, legacy)
+    if isinstance(original, dict):
+        original_time = item.content.get("a13n.legacy_started_at")
+        return item.model_copy(
+            update={
+                "kind": "observation",
+                "ordinal": ordinal,
+                "content": original,
+                "content_refs": {},
+                "started_at": datetime.fromisoformat(original_time)
+                if isinstance(original_time, str)
+                else item.started_at,
+            }
+        )
     content = item.content.copy()
-    for field in page.fields.get(item.id, ()):
+    for field in edges:
         content[field.field] = await read_value(objects, field, item.content_refs.get(field.field))
     kind = item.kind
     if isinstance(fields := content.pop("a13n.legacy_fields", None), list):
@@ -480,18 +565,23 @@ async def restore_item(objects: ImmutableObjectStore, page: DisplayPage, item: I
         content.pop("metadata", None)
     if isinstance(metadata := content.get("metadata"), dict):
         content["metadata"] = {key: value for key, value in metadata.items() if key != "a13n.work_id"}
+    content.pop("a13n.original_ordinal", None)
     content.pop("a13n.failure_run_id", None)
     content.pop("a13n.failure_target", None)
     original_time = content.pop("a13n.legacy_started_at", None)
     started_at = datetime.fromisoformat(original_time) if isinstance(original_time, str) else item.started_at
-    return item.model_copy(update={"kind": kind, "content": content, "content_refs": {}, "started_at": started_at})
+    return item.model_copy(
+        update={"kind": kind, "ordinal": ordinal, "content": content, "content_refs": {}, "started_at": started_at}
+    )
 
 
 async def read_span(objects: ImmutableObjectStore, span: DisplaySpan) -> DisplayHistory:
     items, completed = [], []
     for pointer in span.chunks:
         page = await read_page(objects, pointer)
-        items.extend([await restore_item(objects, page, item) for item in page.items])
+        items.extend(
+            [await restore_item(objects, page, item) for item in page.items if not item.content.get("a13n.legacy_part")]
+        )
         completed.extend(page.completed)
     parser = None
     if isinstance(span, DisplayTail) and span.parser_ref is not None:

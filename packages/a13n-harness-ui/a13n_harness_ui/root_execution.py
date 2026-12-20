@@ -2094,7 +2094,7 @@ class RootRunExecutor:
             composition = None
         else:
             stored_continuation = await self._store.read_continuation(
-                thread.thread_id, thread.continuation, include_display=True
+                thread.thread_id, thread.continuation, include_display=True, for_publication=True
             )
             state = stored_continuation.harness_state
             archive = stored_continuation.display

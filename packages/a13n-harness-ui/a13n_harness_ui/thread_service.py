@@ -1033,7 +1033,9 @@ class ThreadService:
                 "The conversation context changed. Review it before clearing context.",
                 code="thread_continuation_conflict",
             )
-        stored = await self._store.read_continuation(thread.thread_id, thread.continuation, include_display=True)
+        stored = await self._store.read_continuation(
+            thread.thread_id, thread.continuation, include_display=True, for_publication=True
+        )
         previous = stored.harness_state
         if previous.thread_id != thread_id:
             raise ThreadError("The selected state belongs to another Thread.", code="thread_continuation_incompatible")
@@ -1078,7 +1080,7 @@ class ThreadService:
             or thread_id not in await self._store.threads.coordinators((thread_id,))
         ):
             raise StoreConflictError("The selected Goal is no longer waiting.", code="goal_cancel_conflict")
-        stored = await self._store.read_continuation(thread_id, reference, include_display=True)
+        stored = await self._store.read_continuation(thread_id, reference, include_display=True, for_publication=True)
         goal = saved_goal(stored.harness_state)
         if goal is None or goal.status != "waiting":
             raise StoreConflictError("The selected Goal is no longer waiting.", code="goal_cancel_conflict")
@@ -1113,7 +1115,9 @@ class ThreadService:
             or reference.logical_digest != occurrence.continuation_digest
         ):
             return
-        stored = await self._store.read_continuation(thread.thread_id, reference, include_display=True)
+        stored = await self._store.read_continuation(
+            thread.thread_id, reference, include_display=True, for_publication=True
+        )
         requests = stored.deferred_requests
         if requests is None and stored.accepted_input is not None:
             requests = stored.accepted_input.requests

@@ -9,7 +9,6 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     ForeignKey,
-    ForeignKeyConstraint,
     Index,
     Integer,
     LargeBinary,
@@ -49,25 +48,6 @@ class DisplayIndexRecord(Base):
     thread_id: Mapped[str] = mapped_column(ForeignKey("thread.thread_id", ondelete="CASCADE"), primary_key=True)
     source_id: Mapped[str] = mapped_column(String(80), primary_key=True)
     metadata_json: Mapped[str] = mapped_column(Text, nullable=False)
-
-
-class DisplayLookupRecord(Base):
-    """Thin turn, tool, App and compatibility coordinates for one display source."""
-
-    __tablename__ = "display_lookup"
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ("thread_id", "source_id"), ("display_index.thread_id", "display_index.source_id"), ondelete="CASCADE"
-        ),
-        {"sqlite_with_rowid": False},
-    )
-
-    thread_id: Mapped[str] = mapped_column(String(80), primary_key=True)
-    source_id: Mapped[str] = mapped_column(String(80), primary_key=True)
-    kind: Mapped[str] = mapped_column(String(16), primary_key=True)
-    key: Mapped[str] = mapped_column(String(256), primary_key=True)
-    ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
-    detail_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class AcceptedConfigurationRecord(Base):

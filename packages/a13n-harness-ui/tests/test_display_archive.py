@@ -178,7 +178,8 @@ async def test_crop_display_archive_reuses_sealed_turns_for_tail_edits(tmp_path,
         assert display_turns(await read_display(store.objects, earlier)) == turns[:1]
 
 
-async def test_tail_alias_is_rejected_when_also_present_in_sealed_turn(tmp_path):
+@pytest.mark.parametrize("write", [seal_display, prepare_display], ids=["v1", "v2"])
+async def test_tail_alias_is_rejected_when_also_present_in_sealed_turn(tmp_path, write):
     original = history(2)
     items = tuple(
         item.model_copy(update={"content": {**item.content, "metadata": {"source_id": "reused-input"}}})
@@ -187,8 +188,8 @@ async def test_tail_alias_is_rejected_when_also_present_in_sealed_turn(tmp_path)
         for item in original.items
     )
     async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
-        archive = await seal_display(store.objects, DisplayArchive(tail=DisplayHistory(items=items)))
-        assert archive.prefix is not None
+        archive = await write(store.objects, DisplayArchive(tail=DisplayHistory(items=items)))
+        assert archive.prefix_digest is not None
         assert await crop_display_archive(store.objects, archive, "reused-input") is None
 
 

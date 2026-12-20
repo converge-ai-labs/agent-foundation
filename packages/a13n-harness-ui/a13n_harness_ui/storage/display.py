@@ -280,6 +280,12 @@ def _display_input_key(item: Item) -> str:
     return key
 
 
+def _display_input_aliases(item: Item) -> tuple[str, str | None]:
+    metadata = item.content.get("metadata")
+    source = metadata.get("source_id") if isinstance(metadata, dict) else None
+    return _display_input_key(item), source if isinstance(source, str) else None
+
+
 def _display_input_boundaries(display: DisplayHistory) -> dict[str, int]:
     """Match archived input-group identities and their authored source aliases."""
     keys: dict[str, int] = {}
@@ -290,10 +296,7 @@ def _display_input_boundaries(display: DisplayHistory) -> dict[str, int]:
             continue
         group = str(item.content.get("input_group") or item.id)
         group_start = groups.setdefault(group, index)
-        key = _display_input_key(item)
-        metadata = item.content.get("metadata")
-        source_id = metadata.get("source_id") if isinstance(metadata, dict) else None
-        for alias in (key, source_id):
+        for alias in _display_input_aliases(item):
             if isinstance(alias, str) and keys.setdefault(alias, group_start) != group_start:
                 ambiguous.add(alias)
     return {key: index for key, index in keys.items() if key not in ambiguous}
@@ -357,6 +360,13 @@ async def crop_display_archive(
         # page references survive unchanged; the selected suffix is discarded.
         candidates = [(index, span) for index, span in enumerate(archive.seals) if turn_key in span.input_keys]
         if len(candidates) > 1:
+            return None
+        if candidates and await to_thread.run_sync(
+            lambda: any(
+                ordinary_input(item) and turn_key in _display_input_aliases(item) for item in archive.tail.items
+            )
+        ):
+            # The tail rejected this alias; an older match cannot resolve it.
             return None
         for index, span in candidates:
             history = await read_span(objects, span)

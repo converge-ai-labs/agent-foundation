@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict
@@ -11,7 +10,7 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from .database import DatabaseSessions, short_session, write_transaction
-from .models import ChildExecutionRecord, DisplayIndexRecord, DisplayLookupRecord, DisplaySidecarRecord, ThreadRecord
+from .models import ChildExecutionRecord, DisplayIndexRecord, DisplaySidecarRecord, ThreadRecord
 from .objects import ObjectKind, ObjectRef
 
 PROJECTION_VERSION = 1
@@ -26,14 +25,6 @@ class DisplayHeader(BaseModel):
     title_head: str = ""
     title_tail: str = ""
     materialization_checked: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class DisplayLookup:
-    kind: str
-    key: str
-    ordinal: int
-    detail_json: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,7 +155,12 @@ class DisplayIndex:
         self, thread_id: str, source_id: str, header: DisplayHeader, display: ObjectRef | None = None
     ) -> bool:
         """Install an index header and, if present, its GC root under one source CAS."""
-        metadata_json = header.model_dump_json()
+        # Context accounting and materialization can finish in either order.
+        # Only revocation clears the checked flag for a selected source.
+        patch = header.model_dump_json(
+            exclude_none=True,
+            exclude=None if header.materialization_checked else {"materialization_checked"},
+        )
 
         def publish(session: Session) -> bool:
             actual = session.scalar(select(_current_source()).where(ThreadRecord.thread_id == thread_id))
@@ -175,11 +171,11 @@ class DisplayIndex:
                 .values(
                     thread_id=thread_id,
                     source_id=source_id,
-                    metadata_json=metadata_json,
+                    metadata_json=patch,
                 )
                 .on_conflict_do_update(
                     index_elements=[DisplayIndexRecord.thread_id, DisplayIndexRecord.source_id],
-                    set_={"metadata_json": metadata_json},
+                    set_={"metadata_json": func.json_patch(DisplayIndexRecord.metadata_json, patch)},
                 )
             )
             if display is not None:
@@ -205,34 +201,6 @@ class DisplayIndex:
             return True
 
         return await write_transaction(self._sessions, publish)
-
-    async def add_lookups(self, thread_id: str, source_id: str, entries: Iterable[DisplayLookup]) -> None:
-        from itertools import batched
-
-        for batch in batched(entries, _INDEX_BATCH, strict=False):
-            rows = [
-                dict(
-                    thread_id=thread_id,
-                    source_id=source_id,
-                    kind=row.kind,
-                    key=row.key,
-                    ordinal=row.ordinal,
-                    detail_json=row.detail_json,
-                )
-                for row in batch
-            ]
-
-            def publish(session: Session, batch_rows=rows) -> None:
-                source = session.scalar(select(_current_source()).where(ThreadRecord.thread_id == thread_id))
-                if source == source_id:
-                    session.execute(insert(DisplayLookupRecord).on_conflict_do_nothing(), batch_rows)
-
-            await write_transaction(self._sessions, publish)
-
-    async def lookup(self, thread_id: str, source_id: str, kind: str, key: str) -> DisplayLookup | None:
-        async with short_session(self._sessions) as session:
-            value = await session.get(DisplayLookupRecord, (thread_id, source_id, kind, key))
-            return None if value is None else DisplayLookup(value.kind, value.key, value.ordinal, value.detail_json)
 
     async def newest_missing(self, *, limit: int = 16, preferred: tuple[str, ...] = ()) -> tuple[tuple[str, str], ...]:
         source = _current_source().label("source_id")
@@ -260,9 +228,14 @@ class DisplayIndex:
             return tuple((thread_id, source_id) for thread_id, source_id in rows)
 
     async def prune(self) -> None:
-        """Drop stale sidecar mappings. Root eligibility ends at selection, before pruning."""
+        """Drop stale metadata. Root eligibility ends at selection, before pruning."""
+        sidecar_columns = (
+            DisplaySidecarRecord.thread_id,
+            DisplaySidecarRecord.source_id,
+            DisplaySidecarRecord.projection_version,
+        )
         stale = (
-            select(DisplaySidecarRecord.thread_id)
+            select(*sidecar_columns)
             .join(ThreadRecord)
             .where(
                 (DisplaySidecarRecord.source_id != _current_source())
@@ -270,53 +243,16 @@ class DisplayIndex:
             )
             .limit(_INDEX_BATCH)
         )
-
-        def prune(session: Session) -> None:
-            session.execute(
-                delete(DisplaySidecarRecord).where(
-                    DisplaySidecarRecord.thread_id.in_(stale),
-                    ~select(ThreadRecord.thread_id)
-                    .where(
-                        ThreadRecord.thread_id == DisplaySidecarRecord.thread_id,
-                        DisplaySidecarRecord.source_id == _current_source(),
-                        DisplaySidecarRecord.projection_version == PROJECTION_VERSION,
-                    )
-                    .exists(),
-                )
-            )
-
-        await write_transaction(self._sessions, prune)
-
-        # Delete abandoned lookup rows in small batches before removing their
-        # header, so a foreign-key cascade cannot turn maintenance into a long write.
-        header_key = tuple_(DisplayIndexRecord.thread_id, DisplayIndexRecord.source_id)
-        lookup_key = tuple_(DisplayLookupRecord.thread_id, DisplayLookupRecord.source_id)
+        header_columns = (DisplayIndexRecord.thread_id, DisplayIndexRecord.source_id)
         obsolete = (
-            select(DisplayIndexRecord.thread_id, DisplayIndexRecord.source_id)
+            select(*header_columns)
             .join(ThreadRecord)
             .where(DisplayIndexRecord.source_id != _current_source())
             .limit(_INDEX_BATCH)
         )
-        lookup_columns = (
-            DisplayLookupRecord.thread_id,
-            DisplayLookupRecord.source_id,
-            DisplayLookupRecord.kind,
-            DisplayLookupRecord.key,
-        )
-        expired_rows = select(*lookup_columns).where(lookup_key.in_(obsolete)).limit(_INDEX_BATCH)
 
-        def prune_metadata(session: Session) -> None:
-            session.execute(delete(DisplayLookupRecord).where(tuple_(*lookup_columns).in_(expired_rows)))
-            session.execute(
-                delete(DisplayIndexRecord).where(
-                    header_key.in_(obsolete),
-                    ~select(DisplayLookupRecord.thread_id)
-                    .where(
-                        DisplayLookupRecord.thread_id == DisplayIndexRecord.thread_id,
-                        DisplayLookupRecord.source_id == DisplayIndexRecord.source_id,
-                    )
-                    .exists(),
-                )
-            )
+        def prune(session: Session) -> None:
+            session.execute(delete(DisplaySidecarRecord).where(tuple_(*sidecar_columns).in_(stale)))
+            session.execute(delete(DisplayIndexRecord).where(tuple_(*header_columns).in_(obsolete)))
 
-        await write_transaction(self._sessions, prune_metadata)
+        await write_transaction(self._sessions, prune)

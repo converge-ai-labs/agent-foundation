@@ -262,7 +262,9 @@ class ComputerService:
             )
             mount = await computer_workspace_mount(self._envd, profile, workspace, config)
             continuation = (
-                await self._store.read_continuation(thread.thread_id, thread.continuation, include_display=True)
+                await self._store.read_continuation(
+                    thread.thread_id, thread.continuation, include_display=True, for_publication=True
+                )
                 if thread.continuation
                 else None
             )

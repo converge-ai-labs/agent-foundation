@@ -151,14 +151,23 @@ class LocalStore:
                 raise
 
     async def read_continuation(
-        self, thread_id: str, reference: ObjectRef, *, include_display: bool = False
+        self,
+        thread_id: str,
+        reference: ObjectRef,
+        *,
+        include_display: bool = False,
+        for_publication: bool = False,
     ) -> Continuation:
         """Load the exact selected head, or report a selection race."""
         async with self._selected_continuation(thread_id, reference):
             sidecar = await self.display_index.sidecar(thread_id, reference.logical_digest) if include_display else None
             try:
                 return await read_continuation(
-                    self.objects, reference, include_display=include_display, sidecar=sidecar
+                    self.objects,
+                    reference,
+                    include_display=include_display,
+                    sidecar=sidecar,
+                    verify_sidecar=for_publication,
                 )
             except ObjectIntegrityError:
                 if sidecar is None:
