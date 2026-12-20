@@ -45,6 +45,7 @@ from .compaction import CompactionSettlement, settle_compaction
 from .contracts import (
     AgentResourceSource,
     ChildExecutionHead,
+    ChildOutcome,
     Coordinator,
     EnvironmentBindingHead,
     EnvironmentBindingKey,
@@ -2151,6 +2152,8 @@ class ChildExecutionRepository:
             previous = session.get(ChildExecutionRecord, previous_execution_id)
             if previous is None:
                 raise StoreIntegrityError("Previous child execution does not exist.", code="child_execution_missing")
+            if previous.outcome_json is not None:
+                raise StoreConflictError("The child execution detail has expired.", code="subagent_detail_expired")
             if automatic_completion is not None:
                 child = session.get(ThreadRecord, previous.child_thread_id)
                 if child is None or child.archived:
@@ -2451,7 +2454,7 @@ class ChildExecutionRepository:
             return None if record is None else _child_value(record)
 
     async def latest_checkpoint_for_child(self, child_thread_id: str) -> ChildExecutionHead | None:
-        """The newest segment with a selected checkpoint, including progress checkpoints."""
+        """The newest selected checkpoint or expired outcome; expiry stops fallback."""
         async with short_session(self._sessions) as session:
             record = await session.scalar(latest_child_checkpoint_query(child_thread_id))
             return None if record is None else _child_value(record)
@@ -2594,12 +2597,19 @@ class EnvironmentStateRepository:
         return await write_transaction(self._sessions, persist)
 
 
+def child_display_source():
+    return func.coalesce(
+        ChildExecutionRecord.selected_checkpoint_digest,
+        func.json_extract(ChildExecutionRecord.outcome_json, "$.display.logical_digest"),
+    )
+
+
 def latest_child_checkpoint_query(child_thread_id: str) -> Select[tuple[ChildExecutionRecord]]:
     return (
         select(ChildExecutionRecord)
         .where(
             ChildExecutionRecord.child_thread_id == child_thread_id,
-            ChildExecutionRecord.selected_checkpoint_digest.is_not(None),
+            child_display_source().is_not(None),
         )
         .order_by(ChildExecutionRecord.segment_index.desc())
         .limit(1)
@@ -2838,15 +2848,8 @@ def _child_value(record: ChildExecutionRecord) -> ChildExecutionHead:
             logical_digest=record.run_composition_digest,
         ),
         status=cast(ExecutionStatus, record.status),
-        selected_checkpoint=(
-            None
-            if record.selected_checkpoint_digest is None or record.selected_checkpoint_schema_version is None
-            else ObjectRef(
-                object_kind=ObjectKind.child_checkpoint,
-                object_schema_version=record.selected_checkpoint_schema_version,
-                logical_digest=record.selected_checkpoint_digest,
-            )
-        ),
+        selected_checkpoint=_child_checkpoint_ref(record),
+        outcome=ChildOutcome.model_validate_json(record.outcome_json) if record.outcome_json is not None else None,
         resumed_from=record.resumed_from,
         failure=(None if record.failure_json is None else SafeFailure.model_validate(json.loads(record.failure_json))),
         created_at=record.created_at,

@@ -414,14 +414,17 @@ class RootRunCoordinator:
 
         return tuple(self._active_by_thread)
 
-    def busy_thread_ids(self, thread_ids: Iterable[str], *, ignore_deletion: Event | None = None) -> frozenset[str]:
-        """Return candidate roots blocked by an active operation, message edit, or deletion."""
+    def busy_thread_ids(
+        self, thread_ids: Iterable[str], *, ignore_deletion: Event | None = None, include_admission: bool = False
+    ) -> frozenset[str]:
+        """Return blocked roots, optionally including in-progress admission before registration."""
 
         return frozenset(
             thread_id
             for thread_id in thread_ids
             if thread_id in self._active_by_thread
             or thread_id in self._message_edits
+            or (include_admission and thread_id in self._thread_fences)
             or (thread_id in self._deletions and self._deletions[thread_id] is not ignore_deletion)
         )
 

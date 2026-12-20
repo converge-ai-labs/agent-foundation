@@ -784,6 +784,12 @@ class ChildExecutionRecord(Base):
         ),
         UniqueConstraint("child_thread_id", "segment_index", name="segment"),
         Index("ix_child_execution_parent_status", "parent_thread_id", "status", "execution_id"),
+        Index(
+            "ix_child_execution_detail_expiry",
+            "updated_at",
+            "execution_id",
+            sqlite_where=text("selected_checkpoint_digest IS NOT NULL AND status != 'running'"),
+        ),
     )
 
     execution_id: Mapped[str] = mapped_column(String(80), primary_key=True)
@@ -800,6 +806,7 @@ class ChildExecutionRecord(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
     selected_checkpoint_schema_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     selected_checkpoint_digest: Mapped[str | None] = mapped_column(String(_DIGEST), nullable=True)
+    outcome_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     resumed_from: Mapped[str | None] = mapped_column(
         String(80), ForeignKey("child_execution.execution_id", ondelete="RESTRICT"), nullable=True, unique=True
     )

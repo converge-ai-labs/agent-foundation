@@ -138,7 +138,7 @@ from a13n_harness_ui.storage import (
     ThreadConfiguration,
 )
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
-from a13n_harness_ui.storage.child_display import child_history
+from a13n_harness_ui.storage.child_display import child_history, child_outcome_answer
 from a13n_harness_ui.storage.continuations import write_display_payload
 from a13n_harness_ui.storage.contracts import (
     DynamicAgentSource,
@@ -717,6 +717,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
 
         scope = await self._require_parent(context)
         previous = await self._require_execution(scope, request.execution_id)
+        _require_child_detail(previous)
         composition = await self._store.objects.read_model(previous.run_composition, ResolvedRunComposition)
         if composition.root.source_kind != "dynamic" or not previous.resumable:
             raise _SubagentRequestError("The Host-defined child is not resumable.", code="subagent_resume_incompatible")
@@ -752,7 +753,10 @@ class HarnessUiSubagentOperator(SubagentOperator):
                         immediate=False,
                     )
             elif self._tool_executions is not None:
-                self._tool_executions.offer_subagent_input(thread_id, text, execution_ids)
+                # Keep process-local notification admission ordered with the
+                # maintenance writer's protected busy snapshot.
+                async with self._lock:
+                    self._tool_executions.offer_subagent_input(thread_id, text, execution_ids)
         except Exception:
             get_logger(__name__).warning("Could not deliver subagent input: %s", thread_id, exc_info=True)
 
@@ -1149,6 +1153,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
 
         scope = await self._require_parent(plan.parent)
         previous = await self._require_execution(scope, request.execution_id)
+        _require_child_detail(previous)
         subagent_name = (await self._execution_identity(previous)).name
         _require_edge(scope.composition.require_native_root(), subagent_name)
         if subagent_name != plan.child.declaration.name or not previous.resumable:
@@ -1334,7 +1339,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
                     automatic_completion=automatic_completion,
                 )
             except StoreConflictError as exc:
-                if exc.code != "child_execution_already_resumed":
+                if exc.code not in {"child_execution_already_resumed", "subagent_detail_expired"}:
                     raise
                 raise _SubagentRequestError(str(exc), code=exc.code) from exc
             prepared = _PreparedSegment(
@@ -2394,13 +2399,20 @@ class HarnessUiSubagentOperator(SubagentOperator):
         return thread
 
     async def _read_checkpoint(self, head: ChildExecutionHead) -> StoredChildCheckpoint:
+        _require_child_detail(head)
         reference = head.selected_checkpoint
         if reference is None:
             raise _SubagentRequestError(
                 "The child execution has no selected checkpoint.",
                 code="subagent_checkpoint_missing",
             )
-        checkpoint = await self._store.read_child_checkpoint(head)
+        try:
+            checkpoint = await self._store.read_child_checkpoint(head)
+        except StoreConflictError:
+            current = await self._store.child_executions.get(head.execution_id)
+            if current is not None:
+                _require_child_detail(current)
+            raise
         if (
             checkpoint.execution_id != head.execution_id
             or checkpoint.child_thread_id != head.child_thread_id
@@ -2514,8 +2526,9 @@ class HarnessUiSubagentOperator(SubagentOperator):
             resumed_from=head.resumed_from,
             failure=None if head.failure is None else _surface_failure(head.failure),
             resumable=head.resumable,
+            detail_expired=head.detail_expired,
             activity=activity,
-            mcp_apps=display.mcp_apps if display is not None else (),
+            mcp_apps=display.mcp_apps if display is not None else head.outcome.mcp_apps if head.outcome else (),
             available_actions=("wait", "steer", "cancel") if locally_active else (),
             created_at=head.created_at,
             updated_at=head.updated_at,
@@ -2529,7 +2542,8 @@ class HarnessUiSubagentOperator(SubagentOperator):
             heads, _ = await self._store.child_executions.page_for_parent(parent_thread_id, after=after, limit=100)
             for head in heads:
                 if head.child_thread_id == reference.thread_id:
-                    if reference in (await self._execution_display(head)).mcp_apps:
+                    apps = head.outcome.mcp_apps if head.outcome else (await self._execution_display(head)).mcp_apps
+                    if reference in apps:
                         return True
             if len(heads) < 100:
                 return False
@@ -2539,13 +2553,24 @@ class HarnessUiSubagentOperator(SubagentOperator):
         async with self._lock:
             active = self._active.get(head.execution_id)
             display = active.display if active is not None else None
-        if display is None:
-            display = (
-                (await self._read_checkpoint(head)).display
-                if head.selected_checkpoint is not None
-                else CompactChildDisplay()
-            )
-        return display
+        if display is not None:
+            return display
+        if head.selected_checkpoint is not None:
+            try:
+                return (await self._read_checkpoint(head)).display
+            except _SubagentRequestError as exc:
+                if exc.code != "subagent_detail_expired":
+                    raise
+                current = await self._store.child_executions.get(head.execution_id)
+                if current is not None:
+                    head = current
+        if head.outcome is None:
+            return CompactChildDisplay()
+        answer = await child_outcome_answer(self._store.objects, head.outcome.display, head.execution_id)
+        display = CompactChildDisplay(mcp_apps=head.outcome.mcp_apps)
+        if head.failure is not None:
+            display = _with_failure(display, head.failure)
+        return _with_completion(display, initial=CompactChildDisplay(), output=answer)
 
     async def _execution_view(
         self, head: ChildExecutionHead, *, display: CompactChildDisplay | None = None
@@ -2577,6 +2602,22 @@ class HarnessUiSubagentOperator(SubagentOperator):
             segment_index=head.segment_index,
             input=None,
             activity=_activity_snapshot(display),
+            output=(
+                {
+                    "detail_expired": True,
+                    "root_thread_id": head.outcome.root_thread_id,
+                    "parent_thread_id": head.parent_thread_id,
+                    "saved_output": {
+                        "producing_thread_id": head.child_thread_id,
+                        "source_id": head.outcome.checkpoint_digest,
+                        "location": {"kind": "child_text", "execution_id": head.execution_id, "activity": None},
+                    }
+                    if display.final_answer is not None
+                    else None,
+                }
+                if head.outcome is not None
+                else None
+            ),
         )
 
     async def _wait_event(self, execution_id: str) -> Event:
@@ -2719,6 +2760,14 @@ class _DisplayCompactor:
         self._activities.append(activity)
         if len(self._activities) > _MAX_DISPLAY_ACTIVITIES:
             del self._activities[: len(self._activities) - _MAX_DISPLAY_ACTIVITIES]
+
+
+def _require_child_detail(head: ChildExecutionHead) -> None:
+    if head.detail_expired:
+        raise _SubagentRequestError(
+            "The child execution detail has expired. Inspect its saved outcome or delegate a new child.",
+            code="subagent_detail_expired",
+        )
 
 
 def _require_edge(parent: ResolvedAgentNode, name: str) -> ResolvedSubagent:

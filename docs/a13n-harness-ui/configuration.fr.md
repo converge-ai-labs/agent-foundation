@@ -159,3 +159,14 @@ Configurez le Bot facultatif qui tourne en continu sous `webui.bot:` dans `a13n-
 ## Stockage d’objets
 
 Harness UI conserve automatiquement un stockage d’objets local par Thread (`ObjectStoreSettings` dans `HarnessUiSettings` pour une intégration). `object_ref_tools` réutilise les médias et les sorties volumineuses entre appels d’outils sans répéter les données base64 dans l’historique du modèle.
+
+## Conservation des détails des sous-agents
+
+Par défaut, Harness UI conserve sept jours l’historique détaillé et le point de reprise d’un sous-agent dont l’exécution est terminée. Son état, les erreurs éventuelles et la réponse finale enregistrée restent consultables après ce délai. Pour poursuivre le travail, déléguez-le à un nouveau sous-agent en lui fournissant la réponse enregistrée comme contexte.
+
+Dans le fichier YAML racine, indiquez un nombre entier positif de jours ou la valeur `"never"` pour désactiver l’expiration. Redémarrez Harness UI pour appliquer le changement.
+
+```yaml
+process:
+  subagent_detail_retention_days: "never"
+```

@@ -441,6 +441,8 @@ Orderly shutdown requests cancellation for locally owned segments. A durably com
 
 Linked resume is permitted from a successful terminal execution whose exact selected checkpoint remains resumable, whose stable child roster name still resolves in the current parent, and whose current Host policy authorizes the operation. Compatibility applies to `HarnessState` schema and current selected component state, not equality with the prior Agent definition or Run composition.
 
+Settled child detail expires after seven days by default under [Subagent Detail Retention](03-local-storage-and-recovery.md#subagent-detail-retention). Inspection and wait continue to report the terminal outcome and mark the detail expired; the retained final answer remains readable through saved output. Expiry makes that segment non-resumable. Resume reports `subagent_detail_expired` for its execution ID, and selecting the latest child display never falls back past an expired segment to an older checkpoint.
+
 ## Detached Surface Contracts
 
 All Thread, root-operation, child-execution, and presentation command results, query results, and stream items are strict, frozen, bounded, serializable values. A returned collection is immutable and every nested mutable payload is copied. Opaque digests or IDs can correlate a later command, but a surface never receives an immutable-object path, object kind, or storage read authority.

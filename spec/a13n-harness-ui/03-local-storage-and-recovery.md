@@ -387,7 +387,7 @@ The App serializes, verifies, and publishes immutable checkpoint payloads before
 
 ### Checkpoint Object Collection
 
-The App runs checkpoint collection during startup and hourly storage maintenance. A short SQLite snapshot supplies Thread initial state, selected and latest-completion checkpoints, selected child checkpoints, unfinished Schedule occurrence continuations, and planned restart references, including consumed batches. Filesystem work starts after the read transaction closes. A mark follows verified edges from these roots. Leaf references are checked for file presence and type without decoding their payloads. The collector opens no unreachable payloads. An unavailable root or invalid reachable parent prevents deletion on that pass; a process-local cache reuses verified edges only while their file identity matches.
+The App runs checkpoint collection during startup and hourly storage maintenance. A short SQLite snapshot supplies Thread initial state, selected and latest-completion checkpoints, selected child checkpoints, retained child outcome displays, unfinished Schedule occurrence continuations, and planned restart references, including consumed batches. Filesystem work starts after the read transaction closes. A mark follows verified edges from these roots. Leaf references are checked for file presence and type without decoding their payloads. The collector opens no unreachable payloads. An unavailable root or invalid reachable parent prevents deletion on that pass; a process-local cache reuses verified edges only while their file identity matches.
 
 Collection manages continuation manifests, their native-state and display payloads, display segments, and child checkpoints. It considers a managed file only after 24 hours since publication or reuse, and only after two completed marks observe the same file modification time as unreachable at least one hour apart. An atomic local candidate file preserves the first observation across restarts. An intervening reachability or modification-time change resets eligibility. This is a bounded protection window for detached history readers, not a lease on an object after a process has held an unrooted source for longer than the window. The normal Run CAS still rejects stale selections.
 
@@ -526,6 +526,14 @@ Terminal publication follows:
 5. acknowledge terminal completion.
 
 An execution is not `succeeded` until step 4 commits. A checkpoint failure never promotes an earlier progress checkpoint to terminal success. If the terminal transaction exhausts SQLite’s writer wait, the live child segment ends and the saved head remains unchanged. An unowned active head is observed as `unknown`; terminal result delivery requires a committed terminal head.
+
+### Subagent Detail Retention
+
+`process.subagent_detail_retention_days` in `config.yaml` accepts a positive integer and defaults to 7 UTC days. `"never"` disables expiry. The setting is applied at App startup. Bounded storage maintenance considers a segment once its terminal settlement and last execution update are both older than the retention period. Active or settling executions, active descendants, busy parent Roots, deferred decisions, pending tool or completion delivery, and planned restart handoffs protect the needed checkpoints.
+
+The App verifies the selected checkpoint against its execution and prepares an outcome receipt before removing resumable detail. The receipt retains the execution, child Run, parent and root Thread identities, terminal status and any safe failure, the complete saved final answer if one exists, and retained MCP App references. Large answers use the same immutable display content and authorized `ContentRef` reads as ordinary display. An existing final-answer output target still resolves; removed activity positions and full transcript cursors do not. The receipt has a distinct display source.
+
+A short compare-and-select transaction checks the exact head, successor state, and eligibility again, then publishes the receipt and clears the checkpoint reference together. The child Thread, execution rows, `resumed_from` links, and root-family usage accounting remain until permanent root deletion. Ordinary checkpoint collection reclaims the unreferenced checkpoint and unshared display objects after its grace period; the outcome display remains a collection root.
 
 ### Compact Child Display
 

@@ -26,7 +26,7 @@ from .models import (
     TranscriptToolCallRecord,
     TranscriptTurnRecord,
 )
-from .repositories import latest_child_checkpoint_query
+from .repositories import child_display_source, latest_child_checkpoint_query
 
 INSPECTION_VERSION = 9
 _DEFAULT_INSPECTION_CACHE_BYTES = 128 * 1024 * 1024
@@ -115,10 +115,10 @@ def _decompress_entries(blobs: Sequence[bytes]) -> tuple[str, ...]:
 
 def _selected_source(session: Session, thread: ThreadRecord) -> str:
     if thread.parent_thread_id is not None:
-        selected = session.scalar(latest_child_checkpoint_query(thread.thread_id))
-        return (
-            selected.selected_checkpoint_digest if selected is not None else None
-        ) or f"initial:{thread.initial_state_digest}"
+        selected = session.scalar(
+            latest_child_checkpoint_query(thread.thread_id).with_only_columns(child_display_source())
+        )
+        return selected or f"initial:{thread.initial_state_digest}"
     return thread.continuation_digest or f"initial:{thread.initial_state_digest}"
 
 

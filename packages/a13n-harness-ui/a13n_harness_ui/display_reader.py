@@ -19,7 +19,7 @@ from pydantic_ai.messages import ModelResponse
 from a13n_harness_ui.display_history import DisplayHistory, import_display_history
 from a13n_harness_ui.errors import ObjectIntegrityError, StoreConflictError, ThreadError
 from a13n_harness_ui.guest_tool_privacy import guest_item, private_tool_payload
-from a13n_harness_ui.storage.child_display import child_history
+from a13n_harness_ui.storage.child_display import child_history, read_child_outcome
 from a13n_harness_ui.storage.continuations import (
     ContinuationDisplay,
     ContinuationDisplayV2,
@@ -196,6 +196,8 @@ class DisplayReader:
             if thread.parent_thread_id is not None
             else None
         )
+        if child is not None and child.outcome is not None:
+            return child.outcome.display.logical_digest, child.outcome.display, child
         ref = child.selected_checkpoint if child else thread.continuation
         return (
             (ref.logical_digest, ref, child)
@@ -296,6 +298,11 @@ class DisplayReader:
         state = None
         composition = None
         if child is not None:
+            if child.detail_expired:
+                display = await read_child_outcome(objects, ref, child.execution_id)
+                if background:
+                    await self._index(thread, source_id, _header(thread, child.run_composition, None))
+                return display
             checkpoint = await objects.read_model(ref, StoredChildCheckpoint)
             if checkpoint.child_thread_id != thread.thread_id or checkpoint.execution_id != child.execution_id:
                 raise ObjectIntegrityError(

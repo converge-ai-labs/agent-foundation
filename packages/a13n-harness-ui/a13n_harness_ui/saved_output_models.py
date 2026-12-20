@@ -60,6 +60,7 @@ class SavedToolOutputView(_SavedOutputWindow):
 
 
 class SavedChildOutputPage(SavedOutputModel):
+    detail_expired: bool = False
     source_id: str = Field(pattern=r"^[0-9a-f]{64}$")
     outputs: tuple[SavedOutputView, ...]
     total: int = Field(ge=0)

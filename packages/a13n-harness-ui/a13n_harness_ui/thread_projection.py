@@ -49,7 +49,8 @@ from a13n_harness_ui.storage import (
     StoredThreadInitialState,
     Thread,
 )
-from a13n_harness_ui.storage.continuations import read_continuation
+from a13n_harness_ui.storage.child_display import read_child_outcome
+from a13n_harness_ui.storage.continuations import read_continuation, restore_archive
 from a13n_harness_ui.storage.contracts import (
     ChildExecutionHead,
     Coordinator,
@@ -433,10 +434,13 @@ class ThreadProjectionService:
         thread, summary = await self._thread_with_summary(thread_id)
         continuation_id = None
         requests: tuple[DeferredRequestView, ...] = ()
+        detail_expired = False
         if thread.parent_thread_id is not None:
             child = await self._store.child_executions.latest_checkpoint_for_child(thread_id)
-            if child is not None and child.selected_checkpoint is not None:
-                continuation_id = child.selected_checkpoint.logical_digest
+            if child is not None:
+                detail_expired = child.detail_expired
+                if child.selected_checkpoint is not None:
+                    continuation_id = child.selected_checkpoint.logical_digest
         elif thread.continuation is not None:
             continuation_id = thread.continuation.logical_digest
             if thread.read_model is not None:
@@ -471,6 +475,7 @@ class ThreadProjectionService:
             else None,
             peer_tier=acp_live_peer[2] if is_acp else None,
             continuation_id=continuation_id,
+            detail_expired=detail_expired,
             deferred_requests=requests,
             available_actions=() if thread.memory_scope is not None else tuple(actions),
             model_display=await self._acp_model_display(thread, summary.configuration)
@@ -1079,6 +1084,21 @@ class ThreadProjectionService:
         self, thread: Thread, source: str, child: ChildExecutionHead | None, previous: InspectionData | None
     ) -> InspectionData:
         if child is not None:
+            if child.outcome is not None:
+                objects = self._store.objects
+                receipt = await read_child_outcome(objects, child.outcome.display, child.execution_id)
+                archive = await restore_archive(objects, receipt)
+                entries, turns = await to_thread.run_sync(_inspection_rows, archive.tail, 0)
+                return InspectionData(
+                    entry_offset=0,
+                    turn_offset=0,
+                    sealed_prefix_digest=None,
+                    metadata_json=ThreadInspection(
+                        context_empty=True, run_composition=child.run_composition
+                    ).model_dump_json(),
+                    entries=entries,
+                    turns=turns,
+                )
             stored = await self._store.read_child_checkpoint(child)
             if stored.child_thread_id != thread.thread_id or stored.execution_id != child.execution_id:
                 raise ThreadError("Child checkpoint identity is invalid.", code="thread_continuation_incompatible")

@@ -69,6 +69,7 @@ process:
   log_level: INFO
   log_format: pretty
   max_object_bytes: 268435456  # Restart-bound; see Local Storage and Recovery.
+  subagent_detail_retention_days: 7  # Restart-bound; positive days or "never".
 
 input:
   long_text_threshold_chars: 8000

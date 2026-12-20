@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -21,6 +21,10 @@ def default_harness_ui_root() -> Path:
 
 def default_harness_ui_data_root() -> Path:
     return default_harness_ui_root() / "data"
+
+
+SubagentDetailRetentionDays = Annotated[int, Field(gt=0)] | Literal["never"]
+DEFAULT_SUBAGENT_DETAIL_RETENTION_DAYS = 7
 
 
 class ObjectStoreSettings(BaseModel):
@@ -42,6 +46,7 @@ class StorageSettings(BaseModel):
     object_store: ObjectStoreSettings = Field(default_factory=ObjectStoreSettings)
     scratch_retention_seconds: float = Field(default=259200.0, gt=0)
     compaction_retention_seconds: float = Field(default=604800.0, gt=0)
+    subagent_detail_retention_days: SubagentDetailRetentionDays = DEFAULT_SUBAGENT_DETAIL_RETENTION_DAYS
     busy_timeout_seconds: float = Field(default=DEFAULT_SQLITE_BUSY_TIMEOUT_SECONDS, gt=0, le=60)
     cleanup_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
     max_object_bytes: ObjectSizeLimit = DEFAULT_MAX_OBJECT_BYTES

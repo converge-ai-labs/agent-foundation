@@ -316,6 +316,7 @@ class ThreadModelDisplay(SurfaceModel):
 class ThreadDetail(SurfaceModel):
     thread: ThreadSummary
     continuation_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    detail_expired: bool = False
     deferred_requests: tuple[DeferredRequestView, ...] = ()
     available_actions: tuple[Literal["run", "respond", "wait", "steer", "cancel", "archive", "clear_context"], ...] = ()
     model_display: ThreadModelDisplay | None = None
@@ -705,6 +706,7 @@ class ChildExecutionView(SurfaceModel):
     resumed_from: str | None = Field(default=None, min_length=1, max_length=80)
     failure: FailureView | None = None
     resumable: bool
+    detail_expired: bool = False
     # List summaries omit activity; inspect one execution to load its payloads.
     activity: ChildActivityView | None = None
     mcp_apps: tuple[AppReference, ...] = ()

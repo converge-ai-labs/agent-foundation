@@ -844,7 +844,8 @@ class SessionBackend:
         lines = [f"Subagents · {len(page.executions)} shown · {page.total} executions"]
         for item in page.executions:
             state = subagent_status(item.persisted_status, local_active=item.local_status == "active")
-            lines.append(f"{item.execution_id} · {item.subagent_name} · {state}")
+            detail = " · detail expired" if item.detail_expired else ""
+            lines.append(f"{item.execution_id} · {item.subagent_name} · {state}{detail}")
         if not page.executions:
             lines.append("No subagent executions.")
         if page.next_cursor is not None:
