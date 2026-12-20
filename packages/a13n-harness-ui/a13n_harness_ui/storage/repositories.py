@@ -2743,7 +2743,7 @@ def _set_archived(record: ThreadRecord, archived: bool, now: datetime) -> None:
         record.archived_at = now if archived else None
         record.archive_grace_until = None
         if not archived:
-            record.touched_at = max(now, record.touched_at or now)
+            record.restored_at = now
 
 
 def _thread_value(record: ThreadRecord, configuration: ThreadConfiguration) -> Thread:

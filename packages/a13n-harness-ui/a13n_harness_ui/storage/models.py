@@ -395,6 +395,7 @@ class ThreadRecord(Base):
     archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     archived_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     archive_grace_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    restored_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     starred: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("0"))
     pinned_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)

@@ -14,7 +14,7 @@ from a13n_harness_ui.goal import GoalView
 from a13n_harness_ui.restart_models import RestartBatch, RestartResult
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.side import SideRunner
-from a13n_harness_ui.storage.contracts import ThreadReadModel
+from a13n_harness_ui.storage.contracts import ThreadExecution, ThreadReadModel
 from a13n_harness_ui.storage.database import transaction
 from a13n_harness_ui.storage.drafts import StoredDraft
 from a13n_harness_ui.storage.migration import DatabaseMigrator
@@ -104,10 +104,20 @@ async def test_archive_and_delete_are_two_distinct_boundaries(tmp_path):
         assert (await app._store.threads.get(stale)).archived
         await app._prune_thread_retention(now=now + timedelta(days=7))
         assert await app._store.threads.get(stale) is None
+        previous = await _patch(app, recent, archived=True)
         restored = await _patch(app, recent, archived=False)
-        assert restored.archived_at is None and restored.touched_at > now - timedelta(days=29)
-        await app._prune_thread_retention(now=now + timedelta(days=29))
+        assert restored.archived_at is None
+        assert restored.touched_at == previous.touched_at == now - timedelta(days=29)
+        assert restored.activity_at == previous.activity_at
+        async with transaction(app._store.database.sessions) as session:
+            restored_at = await session.scalar(select(ThreadRecord.restored_at).where(ThreadRecord.thread_id == recent))
+        assert restored_at is not None
+        await _patch(app, recent, archived=False)
+        boundary = restored_at + timedelta(days=30)
+        await app._prune_thread_retention(now=boundary - timedelta(seconds=1))
         assert not (await app._store.threads.get(recent)).archived
+        await app._prune_thread_retention(now=boundary)
+        assert (await app._store.threads.get(recent)).archived_at == boundary
 
 
 @pytest.mark.anyio
@@ -288,6 +298,50 @@ async def test_whole_family_and_rolling_worker_use_different_clocks(tmp_path):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("archived", [False, True], ids=["archive", "delete"])
+async def test_rolling_worker_retention_rechecks_coordinator_execution_saved_by_peer(tmp_path, archived):
+    now = datetime.now(UTC)
+    configuration = _write_configuration(tmp_path)
+    settings = _settings(tmp_path / "data")
+    async with (
+        open_harness_ui_app(settings, configuration_path=configuration) as app,
+        open_harness_ui_app(settings, configuration_path=configuration) as peer,
+    ):
+        owner = (await app.create_thread(coordinator=True)).thread_id
+        worker = (await app.create_thread(coordinator_thread_id=owner)).thread_id
+        await _age(app, owner, now, touched_at=now)
+        await _age(app, worker, now, archived=archived)
+        source = await app._configurations.current()
+        repository = app._store.retention
+        sweep = await repository.sweep(source.source_digest, source.document.thread_retention, now)
+        (plan,) = await repository.plans(sweep, (worker,))
+        execution = ThreadExecution(execution_id="peer-activity", status="preparing", submitted_at=now)
+        for status in ("preparing", "running"):
+            assert await peer._store.threads.save_execution(owner, execution.model_copy(update={"status": status}))
+            assert not await app._root_runs.active_thread_ids()
+            assert await repository.plans(sweep, (worker,)) == ()
+            with pytest.raises(StoreConflictError, match="eligibility changed"):
+                if archived:
+                    await app.delete_thread(
+                        thread_id=worker, expected_version=plan.versions[0][1], retention=(sweep, plan)
+                    )
+                else:
+                    await app._archive_for_retention(sweep, plan)
+            assert (await app._store.threads.get(worker)).archived is archived
+
+        assert await peer._store.threads.save_execution(
+            owner, execution.model_copy(update={"status": "completed", "completed_at": now})
+        )
+        await app._prune_thread_retention(now=now)
+        result = await app._store.threads.get(worker)
+        if archived:
+            assert result is None
+        else:
+            assert result is not None and result.archived_at == now
+        assert not (await app._store.threads.get(owner)).archived
+
+
+@pytest.mark.anyio
 async def test_accepted_generation_and_protections_rechecked_in_writer(tmp_path):
     now = datetime.now(UTC)
     root = _write_configuration(tmp_path)
@@ -390,6 +444,45 @@ async def test_retention_prefilters_recent_and_protected_rows_and_batches_eligib
             assert 0 < len(statements) == queries_per_page
         finally:
             event.remove(engine, "before_cursor_execute", record)
+
+
+@pytest.mark.anyio
+async def test_archive_batches_family_update_without_refreshing_existing_archive(tmp_path):
+    now = datetime.now(UTC)
+    async with open_harness_ui_app(
+        _settings(tmp_path / "data"), configuration_path=_write_configuration(tmp_path)
+    ) as app:
+        solo = (await app.create_thread()).thread_id
+        owner = (await app.create_thread(coordinator=True)).thread_id
+        workers = [(await app.create_thread(coordinator_thread_id=owner)).thread_id for _ in range(16)]
+        already_archived, *open_workers = workers
+        for identity in (solo, owner, *open_workers):
+            await _age(app, identity, now)
+        await _age(app, already_archived, now, archived=True)
+        source = await app._configurations.current()
+        repository = app._store.retention
+        sweep = await repository.sweep(source.source_digest, source.document.thread_retention, now)
+        single, family = await repository.plans(sweep, (solo, owner))
+        statements: list[str] = []
+        engine = app._store.database.writer_engine
+
+        def record(_conn, _cursor, statement, _parameters, _context, _executemany):
+            statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            assert await repository.archive(sweep, single, busy=frozenset(), active_children=frozenset()) == (solo,)
+            queries_for_one = len(statements)
+            statements.clear()
+            affected = await repository.archive(sweep, family, busy=frozenset(), active_children=frozenset())
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        assert set(affected) == {owner, *open_workers}
+        assert 0 < len(statements) == queries_for_one
+        assert sum(statement.startswith("UPDATE thread SET") for statement in statements) == 1
+        untouched = await app._store.threads.get(already_archived)
+        assert untouched.archived_at == now - timedelta(days=35)
+        assert untouched.metadata_version == dict(family.versions)[already_archived]
 
 
 @pytest.mark.anyio

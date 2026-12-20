@@ -55,6 +55,9 @@ def test_tool_execution_migration_preserves_threads_and_roundtrips_empty_schema(
                 "git_branch_snapshot": None,
                 "schedule_id": None,
                 "schedule_occurrence_id": None,
+                "archived_at": None,
+                "archive_grace_until": None,
+                "restored_at": None,
             }
     finally:
         engine.dispose()

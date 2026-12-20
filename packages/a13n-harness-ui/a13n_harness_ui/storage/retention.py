@@ -14,6 +14,7 @@ from a13n_harness_ui.configuration.models import ThreadRetentionConfiguration
 from a13n_harness_ui.errors import StoreConflictError
 from a13n_harness_ui.restart_models import RestartBatch
 
+from .contracts import ThreadExecution
 from .database import DatabaseSessions, short_session, write_transaction
 from .models import (
     ChildExecutionRecord,
@@ -30,7 +31,7 @@ from .models import (
     ToolExecutionHeadRecord,
     WebuiDraftRecord,
 )
-from .repositories import _family_members, _read_model, _set_archived
+from .repositories import _family_members, _read_model
 
 _MAX_DATETIME = datetime.max.replace(tzinfo=UTC)
 _MIN_DATETIME = datetime.min.replace(tzinfo=UTC)
@@ -181,6 +182,7 @@ class RetentionSweep:
         )
         busy_roots = {ancestry[identity] for identity in busy | operational if identity in ancestry}
         busy_roots.update(ancestry[identity] for identity in self.restoring_threads if identity in ancestry)
+        busy_roots.update(identity for identity in checked_roots if _has_unsettled_execution(roots[identity]))
         protected_roots = {ancestry[identity] for identity in protected if identity in ancestry} | missing_or_reserved
         return tuple(
             plan
@@ -204,12 +206,27 @@ class RetentionSweep:
             return None
         due_at = _after(
             max(
-                max(item.created_at, item.activity_at or item.created_at, item.touched_at or item.created_at)
+                max(
+                    item.created_at,
+                    item.activity_at or item.created_at,
+                    item.touched_at or item.created_at,
+                    item.restored_at or item.created_at,
+                )
                 for item in family
             ),
             days,
         )
         return ("archive", due_at) if due_at <= self.now else None
+
+
+def _has_unsettled_execution(root: ThreadRecord) -> bool:
+    # This is a conservative retention guard, not proof of cross-process liveness.
+    if root.last_execution_json is None:
+        return False
+    try:
+        return ThreadExecution.model_validate_json(root.last_execution_json).status in {"preparing", "running"}
+    except ValidationError:
+        return True
 
 
 def _root_protected(root: ThreadRecord) -> bool:
@@ -315,6 +332,7 @@ class RetentionRepository:
                     row.created_at <= archive_cutoff,
                     or_(row.activity_at.is_(None), row.activity_at <= archive_cutoff),
                     or_(row.touched_at.is_(None), row.touched_at <= archive_cutoff),
+                    or_(row.restored_at.is_(None), row.restored_at <= archive_cutoff),
                     or_(
                         row.archived.is_(False),
                         select(CoordinatorRecord.thread_id)
@@ -384,16 +402,24 @@ class RetentionRepository:
     ) -> tuple[str, ...]:
         def persist(session: Session) -> tuple[str, ...]:
             sweep.require_plan(session, plan, busy=busy, active_children=active_children)
-            archived: list[str] = []
-            for identity, _ in plan.versions:
-                row = session.get(ThreadRecord, identity)
-                assert row is not None
-                if not row.archived:
-                    _set_archived(row, True, sweep.now)
-                    row.updated_at = sweep.now
-                    row.metadata_version += 1
-                    archived.append(identity)
-            return tuple(archived)
+            members = tuple(identity for identity, _ in plan.versions)
+            archived: set[str] = set()
+            for chunk in batched(members, 400, strict=False):
+                archived.update(
+                    session.scalars(
+                        update(ThreadRecord)
+                        .where(ThreadRecord.thread_id.in_(chunk), ThreadRecord.archived.is_(False))
+                        .values(
+                            archived=True,
+                            archived_at=sweep.now,
+                            archive_grace_until=None,
+                            updated_at=sweep.now,
+                            metadata_version=ThreadRecord.metadata_version + 1,
+                        )
+                        .returning(ThreadRecord.thread_id)
+                    )
+                )
+            return tuple(identity for identity in members if identity in archived)
 
         return await write_transaction(self._sessions, persist)
 

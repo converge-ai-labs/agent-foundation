@@ -45,6 +45,9 @@ def test_model_controls_forward_upgrade_preserves_saved_configuration_and_captur
                 "git_branch_snapshot": None,
                 "schedule_id": None,
                 "schedule_occurrence_id": None,
+                "archived_at": None,
+                "archive_grace_until": None,
+                "restored_at": None,
             }
             assert connection.execute(text("SELECT * FROM thread_run")).mappings().one() == {
                 **before_run,

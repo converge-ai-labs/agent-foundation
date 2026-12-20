@@ -21,6 +21,7 @@ def upgrade() -> None:
     op.add_column("deleted_thread", sa.Column("files_removed_at", sa.DateTime(), nullable=True))
     op.add_column("thread", sa.Column("archived_at", sa.DateTime(), nullable=True))
     op.add_column("thread", sa.Column("archive_grace_until", sa.DateTime(), nullable=True))
+    op.add_column("thread", sa.Column("restored_at", sa.DateTime(), nullable=True))
     op.execute(
         sa.text("""
         UPDATE thread
