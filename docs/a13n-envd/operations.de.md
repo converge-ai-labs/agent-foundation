@@ -40,6 +40,8 @@ Der Host lädt das Release herunter, prüft die Prüfsumme und installiert es. B
 
 Bewahre das Device-Laufzeitverzeichnis auf, falls das Schließen einer Session eine unvollständige Bereinigung privater Verzeichnisse meldet. Beim Neustart verifiziert und entfernt Envd liegen gebliebene Worker-Verzeichnisse anhand der Einträge aus der vorigen Generation. Wurde ein Verzeichnis ersetzt, stoppt die Wiederherstellung und meldet es zur Prüfung.
 
+**Session-Wiederherstellung über HTTP.** Aktualisiere vorinstallierte Envd-Daemons vor dem Host-Rollout auf ein kompatibles Release, das bei fehlenden und abgelaufenen Sessions seine Identität in der Antwort angibt. Warte vor einem Neustart, bis laufende Arbeit abgeschlossen ist. Mit Envd 0.12.0 über HTTP kannst du eine aktive Session weiterhin wieder anbinden und einen erfolgreichen Close bestätigen. Eine spätere Antwort, dass die Session fehlt oder abgelaufen ist, lässt die bisherige Bindung ungeklärt: Sie kann weder einen Ersatz auslösen noch die Stilllegung abschließen. Hat sich die Route geändert und ist die ursprüngliche Session noch aktiv, stelle die Route wieder her und versuche es erneut. Verwende andernfalls das vom Host unterstützte Reset-Verfahren, sofern verfügbar, oder beginne neue Arbeit mit einer neuen Bindung. Ein neu gestarteter Daemon gehört zu einer neuen Generation und kann den Verlust für die alte Generation nicht bestätigen. Vertrauenswürdiges stdio und eine einzelne akzeptierte Reverse-WebSocket-Verbindung können ältere Antworten der ursprünglichen Generation weiterhin verwenden.
+
 ## Ausgabekapazität vor dem Daemon-Start planen
 
 Bemiss die Ausgabekapazität für alle gleichzeitigen Befehle und den gespeicherten Verlauf. Für den eigenständigen Daemon gelten standardmäßig:

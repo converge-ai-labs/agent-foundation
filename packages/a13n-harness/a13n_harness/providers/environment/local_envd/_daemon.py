@@ -22,6 +22,7 @@ from a13n_harness.environment.errors import EnvironmentProviderError, provider_e
 from a13n_harness.environment.errors import EnvironmentProviderErrorCategory as Category
 from a13n_harness.environment.errors import EnvironmentProviderOutcomeCertainty as Certainty
 from a13n_harness.environment.errors import EnvironmentProviderRecoveryHint as Recovery
+from a13n_harness.environment.session_recovery import CarrierBoundDeviceConnection
 from a13n_harness.providers.environment.local_envd.configuration import (
     LocalEnvdLaunchConfiguration,
     local_envd_native_path,
@@ -113,7 +114,7 @@ class LocalDaemon:
             self._stack.push_async_callback(_terminate_process_tree, process)
             if job is not None:
                 job.assign_and_resume(process.pid)
-            self.device = await EIPDeviceConnection.initialize(
+            self.device = await CarrierBoundDeviceConnection.initialize(
                 StdioTransport.from_process(process),
                 expected_device_id=device_id,
                 initialization_timeout=10
