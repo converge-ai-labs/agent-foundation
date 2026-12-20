@@ -4,11 +4,16 @@ import asyncio
 import os
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
 from time import time
 
 import pytest
 from a13n_harness import HarnessState
+from a13n_harness_ui.acp_saved_selection import saved_acp_selection_matches
+from a13n_harness_ui.acp_sessions import AcpSessionState, acp_options_scope, acp_session_digest
 from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
+from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedRunComposition
+from a13n_harness_ui.configuration.models import AcpAgentResource
 from a13n_harness_ui.display_history import DisplayHistory
 from a13n_harness_ui.errors import StoreConflictError
 from a13n_harness_ui.saved_output_models import ChildOutputLocation, SavedOutputTarget
@@ -19,11 +24,12 @@ from a13n_harness_ui.storage.contracts import (
     ReferencedContinuation,
     StoredChildCheckpoint,
     StoredThreadInitialState,
+    ThreadReadModel,
 )
 from a13n_harness_ui.storage.database import short_session
 from a13n_harness_ui.storage.display import DisplaySegment
 from a13n_harness_ui.storage.models import ObjectEdgeRecord
-from a13n_harness_ui.storage.object_inventory import OBJECT_GRACE_SECONDS
+from a13n_harness_ui.storage.object_inventory import OBJECT_GRACE_SECONDS, ObjectFile, ObjectMark
 from a13n_harness_ui.storage.objects import ObjectKind
 from sqlalchemy import select
 
@@ -54,10 +60,11 @@ async def test_root_committed_by_peer_after_mark_aborts_before_unlink(gc_app, mo
     before = set(await store.objects.references())
     async with peer(store, "select", root, thread_id) as (writer, ready):
         assert ready.strip() == b"waiting"
-        mark = store.checkpoints._inventory.mark
+        mark = store.checkpoints._inventory.mark_for_sweep
 
         async def mark_then_select(**kwargs):
             snapshot = await mark(**kwargs)
+            assert isinstance(snapshot, ObjectMark)
             assert root in snapshot.candidates and prefix in snapshot.candidates
             assert writer.stdin is not None
             writer.stdin.write(b"commit\n")
@@ -66,12 +73,107 @@ async def test_root_committed_by_peer_after_mark_aborts_before_unlink(gc_app, mo
             return snapshot
 
         with monkeypatch.context() as patch:
-            patch.setattr(store.checkpoints._inventory, "mark", mark_then_select)
+            patch.setattr(store.checkpoints._inventory, "mark_for_sweep", mark_then_select)
             result = await store.checkpoints.sweep()
     assert result.status == "roots_changed" and result.reclaimed.objects == 0
     assert set(await store.objects.references()) == before
     assert await store.read_continuation(thread_id, root, include_display=True) == value
     assert await store.checkpoints.prune() == 0
+
+
+@pytest.mark.parametrize("cancel_worker_tasks", [False, True], ids=["sweep-task", "loop-teardown"])
+async def test_native_cancel_joins_unlink_before_peer_enters_gate(gc_app, monkeypatch, cancel_worker_tasks):
+    store, _, orphan, _ = await prepare(gc_app)
+    loop = asyncio.get_running_loop()
+    restatted = asyncio.Event()
+    allow_unlink = Event()
+    restat = ObjectFile.restat
+
+    def paused(item):
+        current = restat(item)
+        if item.ref == orphan:
+            loop.call_soon_threadsafe(restatted.set)
+            assert allow_unlink.wait(20)
+        return current
+
+    monkeypatch.setattr(ObjectFile, "restat", paused)
+    existing_tasks = asyncio.all_tasks()
+    sweep = asyncio.create_task(store.checkpoints.sweep())
+    try:
+        await asyncio.wait_for(restatted.wait(), 10)
+        for _ in range(2):
+            # Loop teardown cancels every Task, including any spawned by the sweep.
+            cancelled = asyncio.all_tasks() - existing_tasks if cancel_worker_tasks else {sweep}
+            for task in cancelled:
+                task.cancel()
+            await asyncio.sleep(0)  # Deliver each native cancellation before probing the gate.
+        async with peer(store, "shared_probe", orphan) as (writer, ready):
+            assert ready.strip() == b"busy"
+            assert not sweep.done()
+            assert store.objects._path_for(orphan).is_file()
+            allow_unlink.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(sweep, 10)
+            assert writer.stdout is not None
+            assert (await asyncio.wait_for(writer.stdout.readline(), 10)).strip() == b"acquired"
+            assert await asyncio.wait_for(writer.wait(), 10) == 0
+    finally:
+        allow_unlink.set()
+        if not sweep.done():
+            await asyncio.gather(sweep, return_exceptions=True)
+    assert not store.objects._path_for(orphan).exists()
+
+    # A later pass can remove the abandoned cache row even with no aged files.
+    async with short_session(store.database.sessions) as session:
+        assert await session.get(ObjectEdgeRecord, (orphan.object_kind, orphan.logical_digest)) is not None
+    assert await store.checkpoints.prune() == 0
+    async with short_session(store.database.sessions) as session:
+        assert await session.get(ObjectEdgeRecord, (orphan.object_kind, orphan.logical_digest)) is None
+
+
+async def test_young_objects_do_not_require_immutable_reads_for_maintenance(gc_app, monkeypatch):
+    store, thread_id, prefix, value = await prepare(gc_app)
+    age_objects(store, (prefix,), timestamp=time())
+    root = await publish_continuation(store.objects, value)
+    await store.threads.select_continuation(
+        thread_id=thread_id, expected=None, replacement=root, read_model=ThreadReadModel()
+    )
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("Maintenance must skip immutable reads when no checkpoint is old enough to collect")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.objects, "read_model", forbidden)
+        patch.setattr(store.objects, "read", forbidden)
+        result = await store.checkpoints.sweep()
+        assert result.status == "complete" and result.reclaimed.objects == 0
+    assert (await store.object_inventory().run()).by_kind["continuation"].reachable.objects == 1
+
+
+async def test_legacy_acp_selection_rejects_a_superseded_manifest(gc_app, tmp_path):
+    store, thread_id, _, value = await prepare(gc_app)
+    recipe = await store.objects.read_model(value.run_composition, ResolvedRunComposition)
+    resource = AcpAgentResource(schema_version="1", kind="acp_agent", id="acp-test", name="Test", command="peer")
+    node = ResolvedAcpNode(source_id=resource.id, roster_name=resource.name, resource=resource)
+    cwd = str(tmp_path)
+    recipe = recipe.model_copy(update={"root": node, "project_roots": (cwd,)})
+    composition = await store.objects.publish_model(object_kind=ObjectKind.run_composition, value=recipe)
+    original = await publish_continuation(store.objects, value.model_copy(update={"run_composition": composition.ref}))
+    await store.threads.select_continuation(
+        thread_id=thread_id, expected=None, replacement=original, read_model=ThreadReadModel()
+    )
+    thread = await store.threads.get(thread_id)
+    assert thread is not None
+    scope = acp_options_scope(resource, cwd)
+    saved = AcpSessionState(digest=acp_session_digest(node, cwd, (), None, recipe.role, recipe), session_id="peer")
+    assert await saved_acp_selection_matches(store, None, thread, saved, scope)
+
+    replacement = await publish_continuation(store.objects, value)
+    await store.threads.select_continuation(
+        thread_id=thread_id, expected=original, replacement=replacement, read_model=ThreadReadModel()
+    )
+    assert await store.objects.read(original)  # The old capture still exists but is no longer authority.
+    assert not await saved_acp_selection_matches(store, None, thread, saved, scope)
 
 
 async def test_process_crash_preserves_payload_order_and_restart_resumes(gc_app):
@@ -139,15 +241,16 @@ async def test_grace_cutoff_and_restat_are_enforced(gc_app, monkeypatch):
     monkeypatch.setattr("a13n_harness_ui.storage.object_gc.time", lambda: now)
     assert await store.checkpoints.prune() == 0  # The exact cutoff is still protected.
     os.utime(root_path, (cutoff - 1, cutoff - 1))
-    mark = store.checkpoints._inventory.mark
+    mark = store.checkpoints._inventory.mark_for_sweep
 
     async def mark_then_touch(**kwargs):
         snapshot = await mark(**kwargs)
+        assert isinstance(snapshot, ObjectMark)
         assert root in snapshot.candidates
         os.utime(root_path, (now, now))
         return snapshot
 
-    monkeypatch.setattr(store.checkpoints._inventory, "mark", mark_then_touch)
+    monkeypatch.setattr(store.checkpoints._inventory, "mark_for_sweep", mark_then_touch)
     assert await store.checkpoints.prune() == 0
     assert root in await store.objects.references()
 

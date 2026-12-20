@@ -1,7 +1,10 @@
 """Bounded cross-process reclamation of verified checkpoint objects."""
 
+import asyncio
 from collections import Counter, defaultdict
 from collections.abc import Iterator
+from contextlib import suppress
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from heapq import heapify, heappop, heappush
 from itertools import islice
@@ -9,13 +12,22 @@ from time import monotonic, time
 from typing import Literal
 
 from a13n_logging import get_logger
-from anyio import sleep, to_thread
+from anyio import sleep
 from sqlalchemy import delete, tuple_
 from sqlalchemy.orm import Session
 
+from ._workers import settle_worker
 from .database import DatabaseSessions, write_transaction
 from .models import ObjectEdgeRecord
-from .object_inventory import OBJECT_GRACE_SECONDS, EdgeCacheKey, ObjectInventory, ObjectMark, ObjectUsage, object_key
+from .object_inventory import (
+    OBJECT_GRACE_SECONDS,
+    EdgeCacheKey,
+    NoSweepCandidates,
+    ObjectInventory,
+    ObjectMark,
+    ObjectUsage,
+    object_key,
+)
 from .objects import ObjectKind, ObjectRef
 from .publish_gate import PublishGate
 
@@ -52,7 +64,11 @@ class CheckpointPruner:
         if limit <= 0:
             return SweepResult(status="bounded")
         now = time()
-        mark = await self._inventory.mark(now=now)
+        mark = await self._inventory.mark_for_sweep(now=now)
+        if isinstance(mark, NoSweepCandidates):
+            if mark.absent_edges:
+                await self._forget_edges(mark.absent_edges)
+            return SweepResult()
         if not mark.report.graph_complete:
             return SweepResult(status="incomplete")
         cutoff = now - OBJECT_GRACE_SECONDS
@@ -78,7 +94,17 @@ class CheckpointPruner:
                 if not complete or not roots <= reachable:
                     result.status = "incomplete" if not complete else "roots_changed"
                     return result
-                absent = await to_thread.run_sync(_sweep_batch, mark, batch, cutoff, removed, result.reclaimed)
+                # A plain executor Future tracks the thread even when loop shutdown cancels every Task.
+                worker = asyncio.get_running_loop().run_in_executor(
+                    None, copy_context().run, _sweep_batch, mark, batch, cutoff, removed, result.reclaimed
+                )
+                try:
+                    absent = await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    # Native Task.cancel() must not release the gate while a worker can still unlink.
+                    with suppress(Exception):
+                        await settle_worker(worker)
+                    raise
             if absent:
                 await self._forget_edges(absent)
             remaining -= len(batch)

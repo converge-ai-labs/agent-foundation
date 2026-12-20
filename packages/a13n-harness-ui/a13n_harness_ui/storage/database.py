@@ -29,6 +29,7 @@ from sqlalchemy.pool import AsyncAdaptedQueuePool
 from a13n_harness_ui.errors import StoreConflictError, StoreError, StoreIntegrityError
 from a13n_harness_ui.settings import DEFAULT_SQLITE_BUSY_TIMEOUT_SECONDS
 
+from ._workers import settle_worker
 from .migration import DatabaseMigrator, DatabaseSchemaError, MigrationGraphError
 
 if TYPE_CHECKING:
@@ -289,7 +290,7 @@ async def open_database(path: Path, settings: StorageSettings) -> AsyncGenerator
             try:
                 await asyncio.shield(closing_task)
             except asyncio.CancelledError:
-                await _settle(closing_task)
+                await settle_worker(closing_task)
                 raise
 
 
@@ -424,18 +425,8 @@ async def _await_write[T](result: Future[T]) -> T:
             # The writer accepted this work: hold the caller's lifecycle fences
             # until the transaction has committed or rolled back.
             with suppress(Exception):
-                await _settle(wrapped)
+                await settle_worker(wrapped)
         raise
-
-
-async def _settle[T](future: asyncio.Future[T]) -> T:
-    with CancelScope(shield=True):
-        while not future.done():
-            try:
-                return await asyncio.shield(future)
-            except asyncio.CancelledError:
-                continue
-    return future.result()
 
 
 async def try_write_transaction(factory: DatabaseSessions, apply: Callable[[Session], None]) -> None:

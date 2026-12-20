@@ -38,6 +38,7 @@ _PEER = """
 import asyncio
 import os
 import sys
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from a13n_harness import HarnessState
@@ -55,6 +56,17 @@ async def main():
     if mode == "exclusive":
         async with PublishGate(Path(path)).try_exclusive() as acquired:
             print("acquired" if acquired else "busy", flush=True)
+        return
+    if mode == "shared_probe":
+        gate = PublishGate(Path(path))
+        lock = gate._try_acquire(exclusive=False)
+        if lock is not None:
+            with closing(lock):
+                print("acquired", flush=True)
+            return
+        print("busy", flush=True)
+        async with gate.shared():
+            print("acquired", flush=True)
         return
     async with open_local_store(StorageSettings(data_root=Path(path))) as store:
         if mode == "crash_sweep":

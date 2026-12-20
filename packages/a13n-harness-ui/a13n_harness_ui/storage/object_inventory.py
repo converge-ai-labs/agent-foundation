@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
+from itertools import islice
 from pathlib import Path
 from stat import S_ISREG
 from time import time
@@ -119,6 +120,16 @@ class ObjectMark:
     candidates: dict[ObjectRef, ObjectFile]
     parents: dict[ObjectRef, set[ObjectRef]]
     absent_edges: list[EdgeCacheKey]
+
+
+@dataclass(slots=True)
+class NoSweepCandidates:
+    absent_edges: list[EdgeCacheKey]
+
+
+def _absent_edges(files: list[ObjectFile], keys: Iterable[EdgeCacheKey]) -> list[EdgeCacheKey]:
+    present = {(item.ref.object_kind.value, item.ref.logical_digest) for item in files if item.ref is not None}
+    return list(islice((key for key in keys if key[0] in _TRACKED and key[:2] not in present), _WRITE_BATCH))
 
 
 def object_key(ref: ObjectRef) -> ObjectKey:
@@ -377,8 +388,31 @@ class ObjectInventory:
         """Report usage from the same verified mark used by maintenance."""
         return (await self.mark(now=now)).report
 
+    async def mark_for_sweep(self, *, now: float) -> ObjectMark | NoSweepCandidates:
+        cutoff = now - OBJECT_GRACE_SECONDS
+        files, complete = await to_thread.run_sync(_scan, self._layout)
+        if complete and not any(
+            item.kind in _TRACKED and item.ref is not None and item.mtime < cutoff for item in files
+        ):
+            # A metadata-only scan proves there is nothing old enough to unlink.
+            # Still recover edge rows left by a previously interrupted pass.
+            async with short_session(self._sessions) as session:
+                rows = (
+                    await session.execute(
+                        select(
+                            ObjectEdgeRecord.parent_kind, ObjectEdgeRecord.parent_digest, ObjectEdgeRecord.fingerprint
+                        )
+                    )
+                ).all()
+            return NoSweepCandidates(_absent_edges(files, ((kind, digest, key) for kind, digest, key in rows)))
+        return await self._mark(files, complete, cutoff)
+
     async def mark(self, *, now: float | None = None) -> ObjectMark:
         cutoff = (time() if now is None else now) - OBJECT_GRACE_SECONDS
+        files, complete = await to_thread.run_sync(_scan, self._layout)
+        return await self._mark(files, complete, cutoff)
+
+    async def _mark(self, files: list[ObjectFile], scan_complete: bool, cutoff: float) -> ObjectMark:
         async with self._gate.shared():
             keys, complete = await self.read_root_keys()
         roots: set[ObjectRef] = set()
@@ -387,7 +421,6 @@ class ObjectInventory:
                 roots.add(_reference(*key))
             except ValidationError:
                 complete = False
-        files, scan_complete = await to_thread.run_sync(_scan, self._layout)
         complete = complete and scan_complete
         async with short_session(self._sessions) as session:
             cached = {
@@ -406,14 +439,12 @@ class ObjectInventory:
 
         verified: dict[ObjectRef, _Verified] = {}
         fingerprints: dict[ObjectRef, str] = {}
-        present: set[tuple[str, str]] = set()
         pending: list[dict[str, str]] = []
         hits = reads = 0
         for item in files:
             if (ref := item.ref) is None:
                 continue
             key = ref.object_kind.value, ref.logical_digest
-            present.add(key)
             fingerprint = f"{self._verification_profile}:{item.fingerprint}"
             if (
                 (entry := cached.get(key)) is not None
@@ -504,13 +535,7 @@ class ObjectInventory:
                 for child in fact.children:
                     if child in candidates:
                         parents[child].add(ref)
-        absent_edges: list[EdgeCacheKey] = []
-        if complete:
-            for key, entry in cached.items():
-                if key[0] in _TRACKED and key not in present:
-                    absent_edges.append((*key, entry[0]))
-                    if len(absent_edges) == _WRITE_BATCH:
-                        break
+        absent_edges = _absent_edges(files, ((*key, entry[0]) for key, entry in cached.items())) if complete else []
         report = InventoryReport(dict(by_kind), len(roots), complete, len(unresolved), hits, reads)
         return ObjectMark(report, reachable, candidates, parents, absent_edges)
 

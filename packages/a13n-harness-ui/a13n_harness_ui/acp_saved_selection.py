@@ -5,9 +5,8 @@ from __future__ import annotations
 from a13n_harness_ui.acp_sessions import AcpSessionState, acp_options_scope, acp_session_digest
 from a13n_harness_ui.composition import ResolvedRunComposition
 from a13n_harness_ui.composition.models import ResolvedAcpNode
-from a13n_harness_ui.errors import StoreIntegrityError
+from a13n_harness_ui.errors import StoreConflictError, StoreIntegrityError
 from a13n_harness_ui.storage import LocalStore, Thread
-from a13n_harness_ui.storage.continuations import ContinuationPayload
 from a13n_harness_ui.thread_files import ThreadFiles
 
 
@@ -23,9 +22,9 @@ async def saved_acp_selection_matches(
     if thread.continuation is None or saved.session_id is None:
         return False
     try:
-        manifest = (await store.objects.read_model(thread.continuation, ContinuationPayload)).root
+        manifest = await store.read_continuation_metadata(thread.thread_id, thread.continuation)
         composition = await store.objects.read_model(manifest.run_composition, ResolvedRunComposition)
-    except StoreIntegrityError:
+    except (StoreConflictError, StoreIntegrityError):
         return False
     if composition.thread_id != thread.thread_id or not isinstance(composition.root, ResolvedAcpNode):
         return False
