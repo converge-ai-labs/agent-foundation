@@ -29,22 +29,6 @@ export function runResubmission(run: Schema["RunView"]): Resubmission | null {
   );
 }
 
-/** A pending message, ready to send again as the message it is. */
-export function entryResubmission(
-  entry: Schema["EntryView"],
-): (Resubmission & Pick<Schema["Message"], "agent_id" | "delivery">) | null {
-  const input = entry.kind === "message" && messagePayload(entry.input);
-  return input && entry.agent_id
-    ? {
-        input,
-        agent_id: entry.agent_id,
-        agent_revision_id: entry.agent_revision_id,
-        delivery: entry.delivery,
-        options: entry.options,
-      }
-    : null;
-}
-
 /** A stored message's input as it is submitted, or null for any other value. */
 export function messagePayload(
   input: unknown,

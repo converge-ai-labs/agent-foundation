@@ -9,24 +9,17 @@ import {
 } from "a13n-ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link } from "react-router";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
   DotsThreeOutlineVerticalIcon,
-  PlayIcon,
   TrashIcon,
 } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../../auth/context";
 import { useWorkspace } from "../../../layout/workspace";
-import {
-  commandHeaders,
-  data,
-  ifMatch,
-  rowTag,
-  type Schema,
-} from "../../../shared/api";
+import { data, ifMatch, rowTag, type Schema } from "../../../shared/api";
 import {
   ErrorNotice,
   ErrorToast,
@@ -38,7 +31,6 @@ import { Confirm } from "../../../shared/dialogs";
 import { JsonView } from "../../../shared/forms";
 import { conversationQueries, invalidateConversation, runPath } from "../api";
 import { MessageAuthor } from "../message-author";
-import { entryResubmission } from "../resubmit";
 import { useInteractiveThread } from "./run-actions";
 import { InputContent } from "./user-message";
 import styles from "./cards.module.css";
@@ -53,24 +45,20 @@ const VIEWS = {
 /** What is waiting behind the current run, in the order it will be consumed. */
 export function ThreadInbox({
   thread,
-  canRunNext = false,
   className,
 }: {
   thread: Schema["ThreadView"];
-  /** The inbox waits for someone to start its next message. */
-  canRunNext?: boolean;
   /** Places the inbox on the surrounding level's grid. */
   className?: string;
 }) {
   const { t } = useTranslation(),
     client = useClient(),
     { workspace, can, basePath } = useWorkspace(),
-    cache = useQueryClient(),
-    navigate = useNavigate();
+    cache = useQueryClient();
   const interactive = useInteractiveThread(thread);
   const [state, setState] = useState<keyof typeof VIEWS>("queued");
   const query = useQuery({
-    ...conversationQueries(client, workspace.id).inbox(thread.id, VIEWS[state]),
+    ...conversationQueries(client, workspace.id).inbox(thread, VIEWS[state]),
     enabled: can("read"),
   });
   const refresh = () => {
@@ -94,69 +82,29 @@ export function ThreadInbox({
         .then(data),
     onSuccess: refresh,
   });
-  // There is no "run next" operation: the first pending message is withdrawn
-  // and submitted again, and a submission starts its message on a Thread
-  // whose inbox waits. Withdrawing first means it can never run twice.
-  const runNext = useMutation({
-    mutationFn: async ({
-      id,
-      message,
-    }: {
-      id: string;
-      message: NonNullable<ReturnType<typeof entryResubmission>>;
-    }) => {
-      const path = { thread_id: thread.id };
-      data(
-        await client
-          .workspace(workspace.id)
-          .DELETE("/api/v1/threads/{thread_id}/inbox/{entry_id}", {
-            params: { path: { ...path, entry_id: id } },
-            headers: ifMatch(rowTag(thread)),
-          }),
-      );
-      return data(
-        await client
-          .workspace(workspace.id)
-          .POST("/api/v1/threads/{thread_id}/inbox", {
-            params: { path, header: commandHeaders(`resubmit:${id}`) },
-            body: { kind: "message", ...message },
-          }),
-      );
-    },
-    onSuccess: (receipt) => {
-      void invalidateConversation(cache, workspace.id, {
-        sessionId: thread.session_id,
-        threadId: thread.id,
-        runId: receipt.run?.id,
-      });
-      if (receipt.run)
-        navigate(
-          runPath(basePath, {
-            session_id: receipt.run.session_id,
-            thread_id: receipt.run.thread_id,
-            run_id: receipt.run.id,
-          }),
-        );
-    },
-    onError: refresh,
-  });
   if (!can("read")) return null;
-  const items = query.data ?? [];
+  const { items = [], unavailable = [] } = query.data ?? {};
   const editable = interactive && can("run");
-  const next = items.find((item) => item.kind === "message");
-  const nextMessage = next && entryResubmission(next);
+  const canReorder =
+    editable &&
+    state === "queued" &&
+    query.isSuccess &&
+    !query.isPlaceholderData &&
+    !query.isFetching &&
+    !unavailable.length &&
+    !reorder.isPending;
   // The bottom queue appears only when there is something to inspect. Keep
   // errors and an explicitly selected history filter accessible.
   if (
     !query.error &&
     !reorder.error &&
-    !runNext.error &&
-    runNext.data?.entry.status !== "failed" &&
     !items.length &&
+    !unavailable.length &&
     (!editable || state === "queued")
   )
     return null;
   function move(index: number, offset: number) {
+    if (!canReorder) return;
     const ids = items.map((item) => item.id);
     [ids[index], ids[index + offset]] = [ids[index + offset]!, ids[index]!];
     reorder.mutate(ids);
@@ -172,7 +120,14 @@ export function ThreadInbox({
     <DisclosureSection
       className={className ? `${styles.inbox} ${className}` : styles.inbox}
       title={t("Queued messages")}
-      summary={inboxSummary(items.length, state)}
+      summary={
+        unavailable.length
+          ? t("{{readable}} visible · {{unavailable}} unavailable", {
+              readable: items.length,
+              unavailable: unavailable.length,
+            })
+          : inboxSummary(items.length, state)
+      }
     >
       <div className={styles.inboxBody}>
         <div className={styles.inboxToolbar}>
@@ -195,31 +150,7 @@ export function ThreadInbox({
               { value: "failed", label: t("Failed") },
             ]}
           />
-          {editable && state === "queued" && (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!canRunNext || !next || !nextMessage}
-              loading={runNext.isPending}
-              onClick={() =>
-                next &&
-                nextMessage &&
-                runNext.mutate({ id: next.id, message: nextMessage })
-              }
-              type="button"
-            >
-              <PlayIcon size={13} />
-              {t("Run next message")}
-            </Button>
-          )}
         </div>
-        {editable && !canRunNext && state === "queued" && !!items.length && (
-          <p className={styles.inboxNote}>
-            {t(
-              "Queued messages can run after the current run finishes and pending feedback is resolved.",
-            )}
-          </p>
-        )}
         <ErrorNotice
           error={query.error}
           retry={() => {
@@ -227,17 +158,35 @@ export function ThreadInbox({
             void query.refetch();
           }}
         />
-        <ErrorToast error={reorder.error ?? runNext.error} />
-        {runNext.data?.entry.status === "failed" && (
-          <p className={styles.inboxNote} role="status">
-            {t(
-              "The next submission failed admission. Its details are retained in the Failed inbox view.",
-            )}
-          </p>
+        <ErrorToast error={reorder.error} />
+        {!!unavailable.length && (
+          <div className={styles.inboxNote}>
+            <p role="status">
+              {t("Not all messages could be read.")}
+              {editable && state === "queued" && !!items.length && (
+                <> {t("Reordering is paused.")}</>
+              )}
+            </p>
+            <details className={styles.inboxRepair}>
+              <summary>{t("Repair details")}</summary>
+              <p>
+                {t(
+                  "Share these entry IDs with your Service operator to repair the stored configuration.",
+                )}
+              </p>
+              <ul className={styles.inboxReferences}>
+                {unavailable.map(({ id }) => (
+                  <li key={id}>
+                    <code>{id}</code>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          </div>
         )}
         {query.isPending ? (
           <Loading variant="list" rows={3} />
-        ) : !items.length ? (
+        ) : !items.length && !unavailable.length && !query.error ? (
           <p className={styles.inboxNote}>
             {t("No messages in this inbox state.")}
           </p>
@@ -262,7 +211,7 @@ export function ThreadInbox({
                         aria-label={t("Move message up")}
                         title={t("Move message up")}
                         variant="ghost"
-                        disabled={index === 0 || reorder.isPending}
+                        disabled={index === 0 || !canReorder}
                         onClick={() => move(index, -1)}
                         size="icon-sm"
                         type="button"
@@ -273,9 +222,7 @@ export function ThreadInbox({
                         aria-label={t("Move message down")}
                         title={t("Move message down")}
                         variant="ghost"
-                        disabled={
-                          index === items.length - 1 || reorder.isPending
-                        }
+                        disabled={index === items.length - 1 || !canReorder}
                         onClick={() => move(index, 1)}
                         size="icon-sm"
                         type="button"
@@ -292,6 +239,7 @@ export function ThreadInbox({
                             variant="ghost"
                             size="icon-sm"
                             type="button"
+                            disabled={query.isPlaceholderData}
                             aria-label={t("Queued message actions")}
                             title={t("Queued message actions")}
                           />

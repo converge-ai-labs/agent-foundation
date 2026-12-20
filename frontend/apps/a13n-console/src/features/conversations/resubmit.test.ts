@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { entryResubmission, messagePayload, runResubmission } from "./resubmit";
+import { messagePayload, runResubmission } from "./resubmit";
 import { fixtureRun, textInput } from "./transcript/fixture";
 
 it("resubmits a stopped Run's message with its options and only a chosen pin", () => {
@@ -25,41 +25,6 @@ it("resubmits a stopped Run's message with its options and only a chosen pin", (
   expect(
     runResubmission(fixtureRun({ status: "failed" }))?.agent_revision_id,
   ).toBeNull();
-});
-
-it("sends a pending message again with the options it was accepted with", () => {
-  const options = {
-    labels: { purpose: "check" },
-    overrides: { model_settings: { max_tokens: 512 } },
-  };
-  expect(
-    entryResubmission({
-      id: "inb_1",
-      thread_id: "thr_1",
-      kind: "message",
-      delivery: "next_run",
-      position: 1,
-      status: "pending",
-      principal_id: "usr_1",
-      input: textInput("Run the checks"),
-      agent_id: "agt_1",
-      agent_revision_id: null,
-      options,
-      child_run_id: null,
-      origin_run_id: null,
-      assigned_run_id: null,
-      incorporated_checkpoint_seq: null,
-      failure: null,
-      created_at: "2026-09-20T10:00:00.000Z",
-      finished_at: null,
-    }),
-  ).toEqual({
-    input: textInput("Run the checks"),
-    agent_id: "agt_1",
-    agent_revision_id: null,
-    delivery: "next_run",
-    options,
-  });
 });
 
 it("resubmits snapshot input without inventing a revision or changing frozen options", () => {
@@ -97,28 +62,6 @@ it("never resubmits what a message did not start", () => {
         input: { child_run_id: "run_child", status: "completed" },
       }),
     ),
-  ).toBeNull();
-  expect(
-    entryResubmission({
-      id: "inb_1",
-      thread_id: "thr_1",
-      kind: "child_result",
-      delivery: "next_run",
-      position: 1,
-      status: "pending",
-      principal_id: "usr_1",
-      input: { child_run_id: "run_child", status: "completed" },
-      agent_id: null,
-      agent_revision_id: null,
-      options: {},
-      child_run_id: "run_child",
-      origin_run_id: "run_2",
-      assigned_run_id: null,
-      incorporated_checkpoint_seq: null,
-      failure: null,
-      created_at: "2026-09-20T10:00:00.000Z",
-      finished_at: null,
-    }),
   ).toBeNull();
 });
 

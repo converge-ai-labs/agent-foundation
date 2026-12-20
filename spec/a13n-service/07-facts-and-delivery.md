@@ -274,7 +274,7 @@ The Session stream stops accepting live output at its connection's buffer limit 
 
 A client reconnects after any end except a refusal (a 4xx other than 429) or an invalid frame. It waits a random delay below min(30 s, 0.5 s × 2ⁿ) after the n-th consecutive failure, or the `Retry-After` of a 429 or 503, and n resets once a connection has stayed open 30 seconds. A reconnect discards the unfinished displays the client held: the new snapshot replaces those of current runs, and a run that ended while disconnected is read through the items API.
 
-`proto/a13n-service/session-stream.schema.json` exports each frame's `data` schema by event name ([10](10-api.md#exported-contracts)).
+`proto/a13n-service/session-stream.schema.json` exports each frame's `data` schema by event name ([10](10-api.md#exported-contracts)). The export describes the current producer. Under [v1 compatibility](../api-conventions.md#compatibility), clients preserve additive response enum values: an `occurrence` frame with a nonempty, unrecognized `occurrence.status` string is delivered and the stream continues. Missing, empty, or non-string status values make the frame invalid.
 
 ## The thread stream
 
