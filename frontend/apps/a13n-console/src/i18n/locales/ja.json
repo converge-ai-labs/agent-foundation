@@ -1637,6 +1637,7 @@
   "You're all set": "準備が完了しました",
   "Your account has been updated.": "アカウントを更新しました。",
   "Your answer": "あなたの回答",
+  "Reload the latest version and re-enter any credentials you supplied before saving again.": "保存し直す前に、最新バージョンを読み込み、入力した認証情報を再入力してください。",
   "Your draft is preserved. Reload the latest version before trying again.": "下書きは保持されています。最新バージョンを読み込んでから再試行してください。",
   "Your messages are saved. Review the error details.": "メッセージは保存されています。エラーの詳細を確認してください。",
   "Your name": "名前",

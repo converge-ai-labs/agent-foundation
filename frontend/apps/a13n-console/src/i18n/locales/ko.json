@@ -1637,6 +1637,7 @@
   "You're all set": "설정 완료",
   "Your account has been updated.": "계정이 업데이트되었습니다.",
   "Your answer": "내 답변",
+  "Reload the latest version and re-enter any credentials you supplied before saving again.": "다시 저장하기 전에 최신 버전을 불러온 후 앞서 입력한 인증 정보를 다시 입력하세요.",
   "Your draft is preserved. Reload the latest version before trying again.": "초안이 보존되었습니다. 다시 시도하기 전에 최신 버전을 불러오세요.",
   "Your messages are saved. Review the error details.": "메시지가 저장되었습니다. 오류 세부 정보를 확인하세요.",
   "Your name": "이름",

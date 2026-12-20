@@ -3,6 +3,7 @@ import { Button, ChoiceField, FormField, Input, ReadOnlyField } from "a13n-ui";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../auth/context";
+import { ApiError } from "../../service-client";
 import { data, ifMatch, rowTag, type Schema } from "../../shared/api";
 import { ErrorNotice } from "../../shared/feedback";
 import { FormActions, formSectionStyles } from "../../shared/forms";
@@ -26,63 +27,91 @@ const methodsFor = (grant: GrantType) =>
 
 export function MCPOAuthClientEditor({
   connection,
-  config,
+  config: initialConfig,
+  readLatest,
   onSaved,
   onCancel,
 }: {
   connection: Schema["Connection"];
   config: Schema["McpConfig"];
+  readLatest: () => Promise<Schema["Connection"]>;
   onSaved: (connection: Schema["Connection"], grant: GrantType) => void;
   onCancel?: () => void;
 }) {
   const client = useClient(),
     cache = useQueryClient(),
     { t } = useTranslation(),
-    saved = config.oauth,
+    [basis, setBasis] = useState({ connection, config: initialConfig }),
+    saved = basis.config.oauth,
     initialGrant = saved?.grant_type ?? "authorization_code";
   const [grant, setGrant] = useState<GrantType>(initialGrant),
     [clientId, setClientId] = useState(saved?.client_id ?? ""),
     [secret, setSecret] = useState(""),
     [method, setMethod] = useState<AuthMethod>(
       saved?.token_endpoint_auth_method ?? methodsFor(initialGrant)[0],
-    );
+    ),
+    [saving, setSaving] = useState(false),
+    [saveError, setSaveError] = useState<unknown>(null);
   const methods = methodsFor(grant);
   // The Service keeps a stored secret while the server and client ID stay the same.
   const keepsSecret =
-    connection.client_secret_configured && clientId === saved?.client_id;
-  const save = useMutation({
-    gcTime: 0,
-    mutationFn: (remove: boolean) =>
-      client
-        .workspace(connection.workspace_id)
-        .PATCH("/api/v1/connections/{connection_id}", {
-          params: { path: { connection_id: connection.id } },
-          headers: ifMatch(rowTag(connection)),
-          body: {
-            config: {
-              ...config,
-              // Without a client ID the Service registers a client itself.
-              oauth: remove
-                ? { scopes: saved?.scopes ?? [] }
-                : {
-                    ...saved,
-                    client_id: clientId,
-                    token_endpoint_auth_method: method,
-                    grant_type: grant,
-                  },
-            },
-            ...(!remove && method !== "none" && secret
-              ? { client_secret: secret }
-              : {}),
-          },
-        })
-        .then(data),
-    onSuccess: (updated, remove) => {
+    basis.connection.client_secret_configured && clientId === saved?.client_id;
+  const reload = useMutation({
+    mutationFn: readLatest,
+    onSuccess: (latest) => {
+      if (!("url" in latest.config)) return;
+      const oauth = latest.config.oauth;
+      const grant = oauth?.grant_type ?? "authorization_code";
+      setBasis({ connection: latest, config: latest.config });
+      setClientId(oauth?.client_id ?? "");
+      setGrant(grant);
+      setMethod(oauth?.token_endpoint_auth_method ?? methodsFor(grant)[0]);
       setSecret("");
-      void cache.invalidateQueries({ queryKey: ["connections"] });
-      onSaved(updated, remove ? "authorization_code" : grant);
+      setSaveError(null);
     },
   });
+  const stale = saveError instanceof ApiError && saveError.status === 412;
+  const blocked = saving || reload.isPending || stale;
+  async function save(remove: boolean) {
+    if (blocked) return;
+    setSecret("");
+    setSaveError(null);
+    setSaving(true);
+    try {
+      // Keep the write-only secret out of both the query and mutation caches.
+      const updated = data(
+        await client
+          .workspace(basis.connection.workspace_id)
+          .PATCH("/api/v1/connections/{connection_id}", {
+            params: { path: { connection_id: basis.connection.id } },
+            headers: ifMatch(rowTag(basis.connection)),
+            body: {
+              config: {
+                ...basis.config,
+                // Without a client ID the Service registers a client itself.
+                oauth: remove
+                  ? { scopes: saved?.scopes ?? [] }
+                  : {
+                      ...saved,
+                      client_id: clientId,
+                      token_endpoint_auth_method: method,
+                      grant_type: grant,
+                    },
+              },
+              ...(!remove && method !== "none" && secret
+                ? { client_secret: secret }
+                : {}),
+            },
+          }),
+      );
+      void cache.invalidateQueries({ queryKey: ["connections"] });
+      onSaved(updated, remove ? "authorization_code" : grant);
+    } catch (error) {
+      setSaveError(error);
+    } finally {
+      setSaving(false);
+    }
+  }
   const chooseGrant = (value: string | null) => {
     if (value !== "authorization_code" && value !== "client_credentials")
       return;
@@ -97,7 +126,7 @@ export function MCPOAuthClientEditor({
       autoComplete="off"
       onSubmit={(event) => {
         event.preventDefault();
-        save.mutate(false);
+        void save(false);
       }}
     >
       <div className="grid gap-1">
@@ -121,6 +150,7 @@ export function MCPOAuthClientEditor({
               : "Machine account",
           ),
         }))}
+        disabled={saving || reload.isPending}
         onValueChange={chooseGrant}
       />
       {grant === "authorization_code" && (
@@ -137,6 +167,7 @@ export function MCPOAuthClientEditor({
           required
           maxLength={512}
           value={clientId}
+          readOnly={saving || reload.isPending}
           onChange={(event) => setClientId(event.target.value)}
         />
       </FormField>
@@ -149,6 +180,7 @@ export function MCPOAuthClientEditor({
           label={t("Client authentication")}
           placeholder={t("Select authentication")}
           value={method}
+          disabled={saving || reload.isPending}
           options={methods.map((value) => ({
             value,
             label: t(authLabels[value]),
@@ -178,13 +210,31 @@ export function MCPOAuthClientEditor({
             autoComplete="new-password"
             maxLength={4096}
             value={secret}
+            disabled={blocked}
             onChange={(event) => setSecret(event.target.value)}
           />
         </FormField>
       )}
-      <ErrorNotice error={save.error} />
+      <ErrorNotice
+        error={saveError && (reload.error ?? saveError)}
+        description={
+          stale && !reload.error
+            ? t(
+                "Reload the latest version and re-enter any credentials you supplied before saving again.",
+              )
+            : undefined
+        }
+        retry={
+          stale
+            ? () => {
+                if (!reload.isPending) reload.mutate();
+              }
+            : undefined
+        }
+      />
       <FormActions
-        pending={save.isPending}
+        pending={saving}
+        disabled={blocked}
         onCancel={onCancel}
         label={t(
           grant === "client_credentials"
@@ -196,8 +246,8 @@ export function MCPOAuthClientEditor({
             <Button
               type="button"
               variant="outline"
-              disabled={save.isPending}
-              onClick={() => save.mutate(true)}
+              disabled={blocked}
+              onClick={() => void save(true)}
             >
               {t("Use automatic setup")}
             </Button>
