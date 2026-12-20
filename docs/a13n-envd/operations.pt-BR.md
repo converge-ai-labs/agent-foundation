@@ -31,7 +31,7 @@ Se as três substituições por falha se esgotarem ou uma reinicialização acei
 Depois de instalar atomicamente uma versão no caminho original do executável, solicite a reinicialização para a versão desejada sob a mesma conta:
 
 ```sh
-a13n-envd restart --runtime-dir /run/a13n-envd-state --version 0.12.0
+a13n-envd restart --runtime-dir /run/a13n-envd-state --version 0.12.1
 ```
 
 Por padrão, o diretório de runtime é `A13N_ENVD_RUNTIME_DIR`. O comando verifica a versão instalada antes de parar o daemon antigo. Se a versão escolhida já estiver em execução, a chamada retorna sucesso sem outro reinício. Assim, é possível repeti-la se o comprovante se perder. Um reinício explícito não consome nem redefine o limite de substituições por falha. O comprovante de reinício confirma que a versão compilada do processo filho coincide com a solicitada. Antes de enviar trabalho, verifique a prontidão autenticada via EIP.
