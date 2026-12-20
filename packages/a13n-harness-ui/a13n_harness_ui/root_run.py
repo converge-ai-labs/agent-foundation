@@ -1112,7 +1112,12 @@ class RootRunCoordinator:
                 # Hand the receipt to hosts that must stop this exact operation
                 # if the submitting request is cancelled during publication.
                 if on_admitted is not None:
-                    on_admitted(receipt.model_copy(deep=True))
+                    try:
+                        on_admitted(receipt.model_copy(deep=True))
+                    except Exception:
+                        get_logger(__name__).warning(
+                            "Could not hand off accepted root receipt %s", receipt.receipt_id, exc_info=True
+                        )
                 if prompt is not None and self._on_input_admitted is not None and organization is None:
                     try:
                         self._on_input_admitted(admission.published.value.project_id)
