@@ -8,7 +8,7 @@ from a13n_harness.state import AgentContextStateSnapshot, CapabilityState, Harne
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.display_history import _message_digest, import_display_history, with_display_history
 from a13n_harness_ui.storage import ObjectKind, StoredContinuation
-from a13n_harness_ui.storage.continuations import read_continuation
+from a13n_harness_ui.storage.continuations import ContinuationDisplayV2, read_continuation
 from a13n_harness_ui.storage.read_models import project_continuation
 from a13n_harness_ui.transcript_entries import transcript_turns
 from a13n_harness_ui.webui import create_webui
@@ -149,7 +149,18 @@ async def test_history_http_pages_and_originals_never_rewrite_selected_storage(t
                     async def forbidden(*args, **kwargs):
                         pytest.fail("Reading history must not publish or select a new checkpoint")
 
-                    guard.setattr(app._store.objects, "publish_model", forbidden)
+                    publish = app._store.objects.publish_model
+
+                    async def sidecar_only(**kwargs):
+                        kind, value = kwargs["object_kind"], kwargs["value"]
+                        assert kind in {ObjectKind.display_page, ObjectKind.display_content} or (
+                            kind is ObjectKind.continuation_display
+                            and isinstance(value, ContinuationDisplayV2)
+                            and value.checkpoint_id == selected.continuation.logical_digest
+                        )
+                        return await publish(**kwargs)
+
+                    guard.setattr(app._store.objects, "publish_model", sidecar_only)
                     guard.setattr(app._store.threads, "select_continuation", forbidden)
                     yield app
                 current = await app._store.threads.get(selected.thread_id)

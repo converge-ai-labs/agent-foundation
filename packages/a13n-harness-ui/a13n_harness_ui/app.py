@@ -4129,6 +4129,15 @@ class HarnessUiApp:
                 get_logger(__name__).warning("Read model maintenance failed", extra={"error_type": type(exc).__name__})
             await sleep(30)
 
+    async def _migrate_display_sidecars(self) -> None:
+        while True:
+            try:
+                progressed = await self._store.display_reader.migrate_next()
+            except Exception as exc:
+                get_logger(__name__).warning("Display migration failed", extra={"error_type": type(exc).__name__})
+                progressed = False
+            await self._store.display_reader.wait_for_migration(1 if progressed else 30)
+
     async def _prune_storage(self) -> None:
         """Independent maintenance failures never cancel the App's task group."""
         for kind, prune in (
@@ -4139,6 +4148,7 @@ class HarnessUiApp:
             ("object_library", self._prune_object_library),
             ("compaction", self._prune_compactions),
             ("checkpoint", self._store.checkpoints.prune),
+            ("display_sidecar", self._store.display_index.prune),
             ("metadata_vacuum", self._store.vacuum_metadata),
             ("tool_execution", partial(self._store.tool_executions.prune, limit=500)),
             ("inspection", self._store.inspections.prune),
@@ -6968,6 +6978,7 @@ async def open_harness_ui_app(
                     background.start_soon(app.subscription_usage.poll)
                     background.start_soon(app._prune_storage_periodically)
                     background.start_soon(app._maintain_read_models)
+                    background.start_soon(app._migrate_display_sidecars)
                     background.start_soon(root_runs.maintain_acp_sessions)
                     if host_mode == "webui":
                         background.start_soon(environment_monitoring.run)

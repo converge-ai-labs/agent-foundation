@@ -10,7 +10,7 @@ from a13n_harness_ui.settings import StorageSettings
 from a13n_harness_ui.storage import open_local_store
 from a13n_harness_ui.storage.continuations import publish_continuation, read_continuation, remove_continuation
 from a13n_harness_ui.storage.contracts import Continuation, ReferencedContinuation, StoredContinuation
-from a13n_harness_ui.storage.display import DisplayArchive, read_display, seal_display
+from a13n_harness_ui.storage.display import DisplayArchive, prepare_display, read_display
 from a13n_harness_ui.storage.objects import ObjectKind, ObjectRef
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolReturnPart, UserPromptPart
 
@@ -85,10 +85,10 @@ async def test_native_only_read_skips_display_and_cannot_republish_unloaded_hist
             await publish_continuation(store.objects, value)
 
 
-async def test_payloads_are_exclusive_but_sealed_segments_survive_release_and_fork(tmp_path):
+async def test_payloads_are_exclusive_but_sealed_pages_survive_release_and_fork(tmp_path):
     value = checkpoint()
     async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
-        archive = await seal_display(store.objects, value.display)
+        archive = await prepare_display(store.objects, value.display)
         value = value.model_copy(update={"display": archive})
         first = await publish_continuation(store.objects, value)
         second = await publish_continuation(store.objects, value)
@@ -106,7 +106,7 @@ async def test_payloads_are_exclusive_but_sealed_segments_survive_release_and_fo
             assert (await read_display(store.objects, kept.display)).items == (
                 await read_display(store.objects, archive)
             ).items
-        assert archive.prefix in refs
+        assert {page.ref for span in archive.seals for page in span.chunks} <= set(refs)
 
 
 @pytest.mark.parametrize(
@@ -150,7 +150,7 @@ async def test_continuation_publication_skips_message_history_decoding_and_round
 
     value = checkpoint()
     async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
-        archive = await seal_display(store.objects, value.display)
+        archive = await prepare_display(store.objects, value.display)
         prepared = value.model_copy(update={"display": archive})
         decode_calls = 0
         original_decode = state_module.decode_messages
@@ -193,7 +193,7 @@ async def test_child_checkpoint_publication_skips_message_history_decoding_and_r
     python_dump = child.model_dump()
     assert isinstance(python_dump["created_at"], datetime)
     json_dump = child.model_dump(mode="json")
-    assert set(json_dump) == set(StoredChildCheckpoint.model_fields)
+    assert set(json_dump) == set(StoredChildCheckpoint.model_fields) - {"display_ref", "display_checkpoint_id"}
     json_keys = list(json_dump.keys())
     assert json_keys.index("memory_cursors") < json_keys.index("display")
     async with open_local_store(StorageSettings(data_root=tmp_path)) as store:

@@ -65,8 +65,8 @@ from a13n_harness_ui.storage.contracts import (
 from a13n_harness_ui.storage.display import (
     DisplayArchive,
     crop_display_archive,
+    prepare_display,
     read_display,
-    seal_display,
 )
 from a13n_harness_ui.storage.drafts import PromotedDraftHandoff
 from a13n_harness_ui.storage.read_models import project_continuation
@@ -655,7 +655,11 @@ class ThreadService:
                         explicit_options=prior.explicit_options,
                     )
         state, excerpt, _ = await to_thread.run_sync(branch_prefix, target.history, target.cut, stored.harness_state)
-        if target.cut == 0 and target.display is not None and (target.display.prefix or target.display.tail.items):
+        if (
+            target.cut == 0
+            and target.display is not None
+            and (target.display.prefix_digest or target.display.tail.items)
+        ):
             display = await read_display(self._store.objects, target.display)
             turns = await to_thread.run_sync(display_turns, display)
             if turns:
@@ -1036,7 +1040,7 @@ class ThreadService:
         saved = stored.display_history
         display = DisplayHistoryCollector(previous.message_history, saved).capture()
         archive = stored.display if stored.display is not None else DisplayArchive(tail=display)
-        archive = await seal_display(self._store.objects, archive)
+        archive = await prepare_display(self._store.objects, archive)
         state = HarnessState.new(thread_id=thread_id, environment_states=previous.environment_states)
         replacement = Continuation(
             harness_release=harness_version,

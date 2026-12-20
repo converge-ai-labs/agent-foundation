@@ -13,6 +13,7 @@ from a13n_harness_ui.storage.contracts import Continuation
 from a13n_harness_ui.storage.display import (
     DisplayArchive,
     crop_display_archive,
+    prepare_display,
     read_display,
     read_display_windows,
     seal_display,
@@ -71,10 +72,17 @@ async def test_archive_reopens_without_reading_prefix_and_rebuilds_exact_coordin
         monkeypatch.setattr(store.objects, "read_model", record)
         reopened = await read_continuation(store.objects, selected, include_display=True)
         assert reopened.display is not None
-        assert await seal_display(store.objects, reopened.display) == archive
+        assert reopened.display.prefix is None and reopened.display.seals
+        assert reopened.display.entry_offset == archive.entry_offset
+        assert reopened.display.turn_offset == archive.turn_offset
         collector = DisplayHistoryCollector((), reopened.display.tail)
         assert len(collector.capture().items) == 2
-        assert seen == [ObjectKind.continuation, ObjectKind.continuation_state, ObjectKind.continuation_display]
+        assert seen == [
+            ObjectKind.continuation,
+            ObjectKind.continuation_state,
+            ObjectKind.continuation_display,
+            ObjectKind.display_page,
+        ]
         assert len(reopened.model_dump_json()) < 5000
 
         from a13n_harness_ui.storage.continuations import read_conversation_json
@@ -83,7 +91,8 @@ async def test_archive_reopens_without_reading_prefix_and_rebuilds_exact_coordin
         seen.clear()
         raw = await read_conversation_json(store.objects, selected)
         page = TranscriptPage.model_validate_json(raw)
-        assert seen == [ObjectKind.continuation]
+        assert ObjectKind.continuation_state not in seen and ObjectKind.display_segment not in seen
+        assert (await read_display(store.objects, reopened.display)).items == original.items
         assert page.total == 2 * count
         assert len(page.turns) == 8
         assert page.entries[-1] == display_entries(original)[-1]
@@ -267,7 +276,7 @@ async def test_rebuild_reuses_sealed_windows_when_another_checkpoint_wins(tmp_pa
         store = app._store
         thread = await store.threads.get(summary.thread_id)
         state = HarnessState.new(thread_id=thread.thread_id)
-        archive = await seal_display(store.objects, DisplayArchive(tail=DisplayHistory(items=seed)))
+        archive = await prepare_display(store.objects, DisplayArchive(tail=DisplayHistory(items=seed)))
         value = Continuation(
             harness_release="test",
             created_at=datetime.now(UTC),

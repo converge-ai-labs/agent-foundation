@@ -142,13 +142,14 @@ from a13n_harness_ui.storage import (
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
 from a13n_harness_ui.storage.continuations import publish_continuation, remove_continuation
 from a13n_harness_ui.storage.contracts import DIRECTORY_FIELDS, StoredDeferredInput, ThreadReadModel
-from a13n_harness_ui.storage.display import DisplayArchive, seal_display
+from a13n_harness_ui.storage.display import DisplayArchive, prepare_display
+from a13n_harness_ui.storage.display_index import DisplayHeader
 from a13n_harness_ui.storage.read_models import project_continuation
 from a13n_harness_ui.storage.tool_executions import completion_ids, execution_composition, state_completion_ids
 from a13n_harness_ui.subagent_operator import HarnessUiSubagentOperator
 from a13n_harness_ui.surfaces import ApprovalDecision, ExternalToolResult, RunModelOverrides, ThreadDeferredResponse
 from a13n_harness_ui.thread_files import ThreadFiles
-from a13n_harness_ui.thread_projection import build_thread_inspection
+from a13n_harness_ui.thread_projection import ThreadInspection, build_thread_inspection
 from a13n_harness_ui.thread_service import MessageRewind, ThreadService, resolve_working_directories
 from a13n_harness_ui.thread_work import ThreadWorkService
 from a13n_harness_ui.tool_evidence import ToolEvidenceCollector
@@ -1186,7 +1187,7 @@ class RootRunExecutor:
             if archive is None and legacy_display is not None:
                 archive = DisplayArchive(tail=legacy_display)
             if archive is not None:
-                archive = await seal_display(self._store.objects, archive)
+                archive = await prepare_display(self._store.objects, archive)
 
             def prepare_history() -> tuple[HarnessState, GoalView | None, DisplayHistoryCollector]:
                 # Deferred/planned continuation restores its checkpoint state. For a prompt,
@@ -2323,6 +2324,19 @@ class RootRunExecutor:
                 source_id,
                 inspection,
                 expected_source=expected_source,
+            )
+            accounting = ThreadInspection.model_validate_json(inspection.metadata_json)
+            await self._store.display_index.select(
+                thread_id,
+                source_id,
+                DisplayHeader(
+                    run_composition=accounting.run_composition,
+                    latest_request_tokens=accounting.latest_request_tokens,
+                    context_empty=accounting.context_empty,
+                    title_head=selected.excerpt.first_input,
+                    title_tail=selected.excerpt.latest_reply,
+                    materialization_checked=True,
+                ),
             )
             if indexed:
                 self._last_indexed_sources[thread_id] = source_id
