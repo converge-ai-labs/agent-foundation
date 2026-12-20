@@ -568,17 +568,18 @@ class HarnessUiSubagentOperator(SubagentOperator):
         from a13n_harness.builder import derive_child_identity
 
         reconstructed = await self._reconstruct_child(composition)
-        initial = await self._store.objects.publish_model(
-            object_kind=ObjectKind.thread_initial_state,
-            value=StoredThreadInitialState(harness_state=state, created_at=datetime.now(UTC)),
-        )
-        await self._store.threads.create(
-            thread_id=state.thread_id,
-            parent_thread_id=scope.thread_id,
-            configuration=_initial_child_configuration(composition),
-            initial_state=initial.ref,
-            title=subagent_name,
-        )
+        async with self._store.publish_gate.shared():
+            initial = await self._store.objects.publish_model(
+                object_kind=ObjectKind.thread_initial_state,
+                value=StoredThreadInitialState(harness_state=state, created_at=datetime.now(UTC)),
+            )
+            await self._store.threads.create(
+                thread_id=state.thread_id,
+                parent_thread_id=scope.thread_id,
+                configuration=_initial_child_configuration(composition),
+                initial_state=initial.ref,
+                title=subagent_name,
+            )
         await self._store.threads.replace_external_context(state.thread_id, scope.external_context)
         # Preparation publishes binding state against this Thread, before execution is admitted.
         published = await self._compositions.save(await self._environments.admit(composition))
@@ -1757,38 +1758,48 @@ class HarnessUiSubagentOperator(SubagentOperator):
                 checkpoint: ObjectRef | None = None
                 try:
                     state = await current.stream.export_state()
-                    checkpoint = await self._publish_checkpoint_object(
-                        prepared=current,
-                        memory_positions=current.reconstructed.memory_cursors.snapshot(),
-                        run_id=current.stream.run_id,
-                        state=state,
-                        deferred_requests=None,
-                        accepted=current.stream.pending_deferred_input,
-                        display=active.display,
-                        terminal=True,
-                    )
-                except Exception as checkpoint_error:
-                    get_logger(__name__).error(
-                        "Child recovery checkpoint failed: execution_id=%s exception_type=%s",
-                        current.head.execution_id,
-                        type(checkpoint_error).__name__,
-                    )
-                if isinstance(exc, get_cancelled_exc_class()):
-                    if await self._lose_after_acceptance(
-                        current.head.execution_id,
-                        expected_checkpoint=active.checkpoint,
-                        checkpoint=checkpoint,
-                    ):
-                        failure = SafeFailure(code="subagent_execution_lost", message="The child execution was lost.")
+                except Exception:
+                    state = None
+                async with self._store.publish_gate.shared():
+                    try:
+                        if state is None:
+                            raise RunCoordinationError(
+                                "No child recovery state available.", code="subagent_checkpoint_failed"
+                            )
+                        checkpoint = await self._publish_checkpoint_object(
+                            prepared=current,
+                            memory_positions=current.reconstructed.memory_cursors.snapshot(),
+                            run_id=current.stream.run_id,
+                            state=state,
+                            deferred_requests=None,
+                            accepted=current.stream.pending_deferred_input,
+                            display=active.display,
+                            terminal=True,
+                        )
+                    except Exception as checkpoint_error:
+                        get_logger(__name__).error(
+                            "Child recovery checkpoint failed: execution_id=%s exception_type=%s",
+                            current.head.execution_id,
+                            type(checkpoint_error).__name__,
+                        )
+                    if isinstance(exc, get_cancelled_exc_class()):
+                        if await self._lose_after_acceptance(
+                            current.head.execution_id,
+                            expected_checkpoint=active.checkpoint,
+                            checkpoint=checkpoint,
+                        ):
+                            failure = SafeFailure(
+                                code="subagent_execution_lost", message="The child execution was lost."
+                            )
+                        else:
+                            failure = None
                     else:
-                        failure = None
-                else:
-                    failure = await self._fail_after_acceptance(
-                        current.head.execution_id,
-                        exc,
-                        expected_checkpoint=active.checkpoint,
-                        checkpoint=checkpoint,
-                    )
+                        failure = await self._fail_after_acceptance(
+                            current.head.execution_id,
+                            exc,
+                            expected_checkpoint=active.checkpoint,
+                            checkpoint=checkpoint,
+                        )
                 if failure is not None:
                     await self._publish_live(current, (_child_run_error(current.head, current.stream.run_id, failure),))
         finally:
@@ -1839,27 +1850,28 @@ class HarnessUiSubagentOperator(SubagentOperator):
         if state is None or not active.cleanup_succeeded:
             return False
         assert restart_coordinator is not None
-        checkpoint = await self._publish_checkpoint_object(
-            prepared=prepared,
-            memory_positions=prepared.reconstructed.memory_cursors.snapshot(),
-            run_id=prepared.stream.run_id,
-            state=state,
-            deferred_requests=None,
-            accepted=prepared.stream.pending_deferred_input,
-            display=active.display,
-            terminal=True,
-        )
-        await self._store.child_executions.finish(
-            execution_id=prepared.head.execution_id,
-            status="cancelled",
-            expected_checkpoint=expected,
-            checkpoint=checkpoint,
-            failure=SafeFailure(code="graceful_restart", message="Paused for a graceful restart."),
-        )
-        parent_composition = await self._store.objects.publish_model(
-            object_kind=ObjectKind.run_composition,
-            value=prepared.scope.composition,
-        )
+        async with self._store.publish_gate.shared():
+            checkpoint = await self._publish_checkpoint_object(
+                prepared=prepared,
+                memory_positions=prepared.reconstructed.memory_cursors.snapshot(),
+                run_id=prepared.stream.run_id,
+                state=state,
+                deferred_requests=None,
+                accepted=prepared.stream.pending_deferred_input,
+                display=active.display,
+                terminal=True,
+            )
+            await self._store.child_executions.finish(
+                execution_id=prepared.head.execution_id,
+                status="cancelled",
+                expected_checkpoint=expected,
+                checkpoint=checkpoint,
+                failure=SafeFailure(code="graceful_restart", message="Paused for a graceful restart."),
+            )
+            parent_composition = await self._store.objects.publish_model(
+                object_kind=ObjectKind.run_composition,
+                value=prepared.scope.composition,
+            )
         restart_coordinator.saved(
             RestartItem(
                 thread_id=prepared.state.thread_id,
@@ -2003,30 +2015,31 @@ class HarnessUiSubagentOperator(SubagentOperator):
             assert state is not None
             terminal_display = _with_completion(display, initial=prepared.display, output=result.output)
             try:
-                checkpoint = await self._publish_checkpoint_object(
-                    prepared=prepared,
-                    memory_positions=memory_positions,
-                    run_id=result.run_id,
-                    state=state,
-                    deferred_requests=None,
-                    accepted=accepted,
-                    display=terminal_display,
-                    terminal=True,
-                )
-                # Stop remains admissible while the checkpoint is being written.
-                # Serialize its acceptance with the final durable state selection.
-                completions = await to_thread.run_sync(state_completion_ids, state)
-                async with active.settlement_lock:
-                    status = "cancelled" if active.status == "cancelling" else "succeeded"
-                    await self._store.child_executions.finish(
-                        execution_id=head.execution_id,
-                        status=status,
-                        expected_checkpoint=expected,
-                        checkpoint=checkpoint,
-                        child_run_id=result.run_id,
-                        tool_completions=completions,
+                async with self._store.publish_gate.shared():
+                    checkpoint = await self._publish_checkpoint_object(
+                        prepared=prepared,
+                        memory_positions=memory_positions,
+                        run_id=result.run_id,
+                        state=state,
+                        deferred_requests=None,
+                        accepted=accepted,
+                        display=terminal_display,
+                        terminal=True,
                     )
-                    active.status = status
+                    # Stop remains admissible while the checkpoint is being written.
+                    # Serialize its acceptance with the final durable state selection.
+                    completions = await to_thread.run_sync(state_completion_ids, state)
+                    async with active.settlement_lock:
+                        status = "cancelled" if active.status == "cancelling" else "succeeded"
+                        await self._store.child_executions.finish(
+                            execution_id=head.execution_id,
+                            status=status,
+                            expected_checkpoint=expected,
+                            checkpoint=checkpoint,
+                            child_run_id=result.run_id,
+                            tool_completions=completions,
+                        )
+                        active.status = status
             except OperationalError:
                 raise
             except BaseException as exc:
@@ -2092,34 +2105,35 @@ class HarnessUiSubagentOperator(SubagentOperator):
         head = prepared.head
         checkpoint: ObjectRef | None = None
         state = result.state
-        if state is not None:
-            try:
-                checkpoint = await self._publish_checkpoint_object(
-                    prepared=prepared,
-                    memory_positions=memory_positions,
-                    run_id=result.run_id,
-                    state=state,
-                    deferred_requests=None,
-                    accepted=accepted,
-                    display=display,
-                    terminal=True,
-                )
-            except Exception:
-                checkpoint = None
-        completions = (
-            await to_thread.run_sync(state_completion_ids, state)
-            if checkpoint is not None and state is not None
-            else ()
-        )
-        await self._store.child_executions.finish(
-            execution_id=head.execution_id,
-            status=status,
-            expected_checkpoint=expected,
-            checkpoint=checkpoint,
-            child_run_id=result.run_id,
-            failure=failure,
-            tool_completions=completions,
-        )
+        async with self._store.publish_gate.shared():
+            if state is not None:
+                try:
+                    checkpoint = await self._publish_checkpoint_object(
+                        prepared=prepared,
+                        memory_positions=memory_positions,
+                        run_id=result.run_id,
+                        state=state,
+                        deferred_requests=None,
+                        accepted=accepted,
+                        display=display,
+                        terminal=True,
+                    )
+                except Exception:
+                    checkpoint = None
+            completions = (
+                await to_thread.run_sync(state_completion_ids, state)
+                if checkpoint is not None and state is not None
+                else ()
+            )
+            await self._store.child_executions.finish(
+                execution_id=head.execution_id,
+                status=status,
+                expected_checkpoint=expected,
+                checkpoint=checkpoint,
+                child_run_id=result.run_id,
+                failure=failure,
+                tool_completions=completions,
+            )
         active.status = status
         if checkpoint is not None and state is not None and self._tool_executions is not None:
             await self._tool_executions.mark_state_persisted(head.child_thread_id, state)
@@ -2139,25 +2153,26 @@ class HarnessUiSubagentOperator(SubagentOperator):
         accepted: DeferredToolResume | None = None,
     ) -> ObjectRef:
         head = prepared.head
-        reference = await self._publish_checkpoint_object(
-            prepared=prepared,
-            memory_positions=memory_positions,
-            run_id=run_id,
-            state=state,
-            deferred_requests=deferred_requests,
-            display=display,
-            terminal=terminal,
-            accepted=accepted,
-        )
         completions = await to_thread.run_sync(state_completion_ids, state)
-        async with checkpoint_lock(self._store.layout.root, head.child_thread_id):
-            await self._store.child_executions.select_checkpoint(
-                execution_id=head.execution_id,
-                expected=expected,
-                checkpoint=reference,
-                child_run_id=run_id,
-                tool_completions=completions,
+        async with self._store.publish_gate.shared():
+            reference = await self._publish_checkpoint_object(
+                prepared=prepared,
+                memory_positions=memory_positions,
+                run_id=run_id,
+                state=state,
+                deferred_requests=deferred_requests,
+                display=display,
+                terminal=terminal,
+                accepted=accepted,
             )
+            async with checkpoint_lock(self._store.layout.root, head.child_thread_id):
+                await self._store.child_executions.select_checkpoint(
+                    execution_id=head.execution_id,
+                    expected=expected,
+                    checkpoint=reference,
+                    child_run_id=run_id,
+                    tool_completions=completions,
+                )
         await self._remove_superseded_checkpoint(head, superseded)
         async with self._lock:
             self._signal_change_locked()

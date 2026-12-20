@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING
 
 from a13n_harness import HarnessState
@@ -41,6 +41,7 @@ from .lock_cleanup import LockCleanup
 from .mcp_oauth import McpOAuthRepository
 from .models import UsageModelRecord
 from .objects import ImmutableObjectStore, ObjectEnvelope, ObjectKind, ObjectRef
+from .publish_gate import PublishGate
 from .read_models import project_continuation
 from .repositories import (
     ChildExecutionRepository,
@@ -49,6 +50,7 @@ from .repositories import (
     ProjectModelPreferenceRepository,
     ThreadRepository,
 )
+from .source_pins import SourcePins
 from .tool_executions import ToolExecutionRepository
 from .usage import ThreadUsageRepository
 from .usage_analytics import UsageAnalyticsRepository
@@ -57,6 +59,8 @@ from .work import WorkRepository
 
 if TYPE_CHECKING:
     from a13n_harness_ui.settings import StorageSettings
+
+    from .object_inventory import ObjectInventory
 
 
 class LocalStore:
@@ -76,6 +80,8 @@ class LocalStore:
         self.layout = layout
         self.database = database
         self.objects = objects
+        self.publish_gate = PublishGate(layout.root)
+        self.source_pins = SourcePins(layout.root)
         self.checkpoints = CheckpointPruner(database.sessions, objects)
         self.locks = LockCleanup(layout.root)
         self._object_count = 0
@@ -126,8 +132,24 @@ class LocalStore:
 
         return await self.objects.read(reference)
 
+    def object_inventory(self) -> ObjectInventory:
+        from .object_inventory import ObjectInventory
+
+        return ObjectInventory(
+            self.database.sessions,
+            self.layout,
+            self.objects,
+            self.publish_gate,
+            self.source_pins,
+            max_object_bytes=self.settings.max_object_bytes,
+        )
+
+    async def pin_sources(self, stack: AsyncExitStack, *refs: ObjectRef | None) -> None:
+        async with self.publish_gate.shared():
+            await stack.enter_async_context(self.source_pins.hold(ref for ref in refs if ref is not None))
+
     @asynccontextmanager
-    async def _selected_continuation(self, thread_id: str, reference: ObjectRef) -> AsyncGenerator[None]:
+    async def selected_continuation(self, thread_id: str, reference: ObjectRef) -> AsyncGenerator[None]:
         async def check_selected() -> None:
             thread = await self.threads.get(thread_id)
             if thread is None or thread.continuation != reference:
@@ -136,7 +158,7 @@ class LocalStore:
                     code="thread_continuation_conflict",
                 )
 
-        async with checkpoint_lock(self.layout.root, thread_id):
+        async with checkpoint_lock(self.layout.root, thread_id), self.publish_gate.shared():
             await check_selected()
             try:
                 yield
@@ -149,23 +171,23 @@ class LocalStore:
         self, thread_id: str, reference: ObjectRef, *, include_display: bool = False
     ) -> Continuation:
         """Load the exact selected head, or report a selection race."""
-        async with self._selected_continuation(thread_id, reference):
+        async with self.selected_continuation(thread_id, reference):
             return await read_continuation(self.objects, reference, include_display=include_display)
 
     async def read_conversation_json(self, thread_id: str, reference: ObjectRef) -> str | None:
         from .continuations import read_conversation_json
 
-        async with self._selected_continuation(thread_id, reference):
+        async with self.selected_continuation(thread_id, reference):
             return await read_conversation_json(self.objects, reference)
 
     async def read_continuation_metadata(self, thread_id: str, reference: ObjectRef) -> ContinuationMetadata:
         """Read metadata from the current manifest without loading its native state."""
-        async with self._selected_continuation(thread_id, reference):
+        async with self.selected_continuation(thread_id, reference):
             return (await self.objects.read_model(reference, ContinuationPayload)).root
 
     async def read_child_checkpoint(self, head: ChildExecutionHead) -> StoredChildCheckpoint:
         """Coordinate exact selected-child reads with same-Run checkpoint removal."""
-        async with checkpoint_lock(self.layout.root, head.child_thread_id):
+        async with checkpoint_lock(self.layout.root, head.child_thread_id), self.publish_gate.shared():
             current = await self.child_executions.get(head.execution_id)
             if (
                 head.selected_checkpoint is None

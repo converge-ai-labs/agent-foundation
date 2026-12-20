@@ -2163,7 +2163,11 @@ class HarnessUiApp:
         skill_references: tuple[SkillReference, ...] = (),
     ) -> MessageEditReceipt:
         """Stop the selected operation, replace its history suffix, and admit the new input."""
-        async with self._operation(), self._root_runs.reserve_message_edit(thread_id) as (active, reservation):
+        async with (
+            self._operation(),
+            self._root_runs.reserve_message_edit(thread_id) as (active, reservation),
+            AsyncExitStack() as pins,
+        ):
             await self._require_no_suspended_schedule(thread_id)
             target = await self._threads.message_edit_target(
                 thread_id,
@@ -2172,6 +2176,7 @@ class HarnessUiApp:
                 attachment_ids=prompt.attachment_ids,
                 settled_at=self._root_runs.settled_message_checkpoint(thread_id, selection.expected_source),
                 active=active,
+                pins=pins,
             )
             prepared = await self._prepare_user_input(thread_id, prompt, skill_references=skill_references)
             stopped_at = (

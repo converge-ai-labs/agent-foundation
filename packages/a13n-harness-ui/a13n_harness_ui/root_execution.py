@@ -6,7 +6,7 @@ import asyncio
 import errno
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, datetime
 from functools import cached_property, partial
@@ -1143,9 +1143,15 @@ class RootRunExecutor:
         on_skill_catalog: Callable[[BoundSkillCatalog], None] | None = None,
         on_checkpoint: Callable[[RootContinuationSelection], None] | None = None,
     ) -> RootRunOutcome:
-        async with self._compaction.use(admission.thread.thread_id) if self._compaction is not None else nullcontext():
+        async with AsyncExitStack() as pins:
+            await self._store.pin_sources(
+                pins, admission.thread.continuation or admission.thread.initial_state, admission.published.reference
+            )
+            if self._compaction is not None:
+                await pins.enter_async_context(self._compaction.use(admission.thread.thread_id))
             return await self._execute(
                 admission,
+                pins,
                 on_stream=on_stream,
                 goal=goal,
                 on_goal=on_goal,
@@ -1158,6 +1164,7 @@ class RootRunExecutor:
     async def _execute(
         self,
         admission: RootRunAdmission,
+        pins: AsyncExitStack,
         *,
         on_stream: Callable[[HarnessRunStream[Any], RootInputFiles | None, AcpTurn | None], Awaitable[None]]
         | None = None,
@@ -1186,7 +1193,11 @@ class RootRunExecutor:
             if archive is None and legacy_display is not None:
                 archive = DisplayArchive(tail=legacy_display)
             if archive is not None:
-                archive = await seal_display(self._store.objects, archive)
+                async with self._store.publish_gate.shared():
+                    archive = await seal_display(self._store.objects, archive)
+                    await pins.enter_async_context(
+                        self._store.source_pins.hold((archive.prefix,) if archive.prefix is not None else ())
+                    )
 
             def prepare_history() -> tuple[HarnessState, GoalView | None, DisplayHistoryCollector]:
                 # Deferred/planned continuation restores its checkpoint state. For a prompt,
@@ -1251,9 +1262,11 @@ class RootRunExecutor:
                 excerpt = await to_thread.run_sync(checkpoint_excerpt, thread.excerpt, history)
                 # RootCheckpointCapability joins this operation and its marker
                 # before propagating either native or AnyIO cancellation.
+                previous_checkpoint = run_checkpoint
+                advances_restart = self._restart is not None and admission.restart_eligible and acp_turn is None
                 selected = await self._select_state(
                     thread=thread,
-                    superseded=run_checkpoint,
+                    superseded=None if advances_restart else previous_checkpoint,
                     composition=published.reference,
                     memory_positions=reconstructed.memory_cursors.snapshot(),
                     interactive_schedules=admission.interactive_schedules,
@@ -1278,7 +1291,7 @@ class RootRunExecutor:
                 if strict_inputs is not None:
                     strict_inputs.commit(state, steers, messages=history)
                 del history
-                if self._restart is not None and admission.restart_eligible and acp_turn is None:
+                if self._restart is not None and advances_restart:
                     await self._restart.boundary(
                         RestartItem(
                             thread_id=thread_id,
@@ -1289,6 +1302,12 @@ class RootRunExecutor:
                             checkpoint=selected.reference,
                         )
                     )
+                    if previous_checkpoint is not None and previous_checkpoint != selected.reference:
+                        async with (
+                            self._store.publish_gate.shared(),
+                            checkpoint_lock(self._store.layout.root, thread_id),
+                        ):
+                            await self._remove_run_checkpoint(thread_id, previous_checkpoint)
                 if self._summary_hub is not None:
                     await self._summary_hub.publish(kind="thread", thread_id=thread_id)
                 return selected.reference.logical_digest, str(frozen.position)
@@ -2159,35 +2178,28 @@ class RootRunExecutor:
             # cancellation; terminal saving starts only after stream teardown.
             # Join serialization before propagating cancellation.
             continuation, read_model, completions = await to_thread.run_sync(prepare_continuation)
-            # New checkpoint payloads are immutable and privately owned until CAS.
-            # Serialization, verification and compression do not need the head gate.
-            published_ref = await publish_continuation(self._store.objects, continuation)
-            async with checkpoint_lock(self._store.layout.root, thread.thread_id):
-                settlement = await self._store.compactions.settlement(state)
-                selected = await self._store.threads.select_continuation(
-                    thread_id=thread.thread_id,
-                    expected=thread.continuation,
-                    replacement=published_ref,
-                    read_model=read_model,
-                    completed_run_id=completed_run_id,
-                    excerpt=excerpt,
-                    activity_changed=activity_changed,
-                    compaction_settlement=settlement,
-                    tool_completions=completions,
-                )
-                # The CAS is already committed; this only updates the revision cache.
-                if terminal and self._tool_executions is not None:
-                    await self._tool_executions.mark_state_persisted(thread.thread_id, state)
-                # Only this Run's previous successful checkpoint is replaceable.
-                # Previous Runs, completions, and finalized restart handoffs stay immutable.
-                if superseded is not None and superseded == thread.continuation and superseded != published_ref:
-                    try:
-                        await remove_continuation(self._store.objects, superseded)
-                    except Exception as exc:
-                        get_logger(__name__).warning(
-                            "Could not remove superseded Run checkpoint",
-                            extra={"thread_id": thread.thread_id, "error_type": type(exc).__name__},
-                        )
+            async with self._store.publish_gate.shared():
+                published_ref = await publish_continuation(self._store.objects, continuation)
+                async with checkpoint_lock(self._store.layout.root, thread.thread_id):
+                    settlement = await self._store.compactions.settlement(state)
+                    selected = await self._store.threads.select_continuation(
+                        thread_id=thread.thread_id,
+                        expected=thread.continuation,
+                        replacement=published_ref,
+                        read_model=read_model,
+                        completed_run_id=completed_run_id,
+                        excerpt=excerpt,
+                        activity_changed=activity_changed,
+                        compaction_settlement=settlement,
+                        tool_completions=completions,
+                    )
+                    # The CAS is already committed; this only updates the revision cache.
+                    if terminal and self._tool_executions is not None:
+                        await self._tool_executions.mark_state_persisted(thread.thread_id, state)
+                    # Only this Run's previous successful checkpoint is replaceable.
+                    # Previous Runs, completions, and finalized restart handoffs stay immutable.
+                    if superseded is not None and superseded == thread.continuation and superseded != published_ref:
+                        await self._remove_run_checkpoint(thread.thread_id, superseded)
         except Exception as exc:
             return RootContinuationSelection(status="failed", reference=published_ref, error=exc)
         step_expected_source = (
@@ -2223,6 +2235,22 @@ class RootRunExecutor:
         )
         self._last_indexed_sources.pop(thread.thread_id, None)
         return RootContinuationSelection(status="selected", reference=published_ref)
+
+    async def _remove_run_checkpoint(self, thread_id: str, reference: ObjectRef) -> None:
+        try:
+            # A watching boundary is a durable root until superseded or retired.
+            # Preserve it through a crash after continuation CAS but before the
+            # replacement restart boundary is committed.
+            if self._restart is not None:
+                batch = await self._store.restarts.get()
+                if batch is not None and any(item.checkpoint == reference for item in batch.items):
+                    return
+            await remove_continuation(self._store.objects, reference)
+        except Exception as exc:
+            get_logger(__name__).warning(
+                "Could not remove superseded Run checkpoint",
+                extra={"thread_id": thread_id, "error_type": type(exc).__name__},
+            )
 
     def _schedule_inspection(
         self,

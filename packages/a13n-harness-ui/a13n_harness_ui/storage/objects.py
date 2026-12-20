@@ -474,9 +474,8 @@ class ImmutableObjectStore:
         envelope = envelope.model_copy(update={"logical_digest": digest})
         header_fields["logical_digest"] = _canonical_json(digest)
         target = self._path_for(envelope.ref)
-        if target.exists():
-            del header_fields
-            return self._read_ref(envelope.ref)
+        if target.exists() and (published := self._reuse(envelope.ref, target)) is not None:
+            return published
         uncompressed_len = (
             identity_len
             + len(b',"created_at":')
@@ -574,25 +573,36 @@ class ImmutableObjectStore:
         reference = envelope.ref
         target = self._path_for(reference)
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for _ in range(4):
+            try:
+                os.link(stage, target)
+            except FileExistsError:
+                if (published := self._reuse(reference, target)) is not None:
+                    return published
+                continue
+            try:
+                # Start grace at publication, not at the staging write.
+                os.utime(target, None)
+                if os.name != "nt":
+                    target.chmod(0o600)
+            except FileNotFoundError:
+                continue
+            with self._count_lock:
+                self._count_delta += 1
+            return envelope
+        raise ObjectIntegrityError("Immutable object disappeared during publication.", code="object_unreadable")
+
+    def _reuse(self, reference: ObjectRef, target: Path) -> ObjectEnvelope | None:
         try:
-            os.link(stage, target)
-        except FileExistsError:
             published = self._read_ref(reference)
-            if published.ref != reference:
-                raise ObjectIntegrityError(
-                    "Published immutable object does not match its expected reference.",
-                    code="object_publication_mismatch",
-                    details={"logical_digest": reference.logical_digest},
-                ) from None
-            return published
-        if reference.object_kind is ObjectKind.tool_execution:
-            # Measure orphan grace from publication, not from writing the staging file.
             os.utime(target, None)
-        if os.name != "nt":
-            target.chmod(0o600)
-        with self._count_lock:
-            self._count_delta += 1
-        return envelope
+        except FileNotFoundError:
+            return None
+        except ObjectIntegrityError as exc:
+            if exc.code == "object_unreadable" and isinstance(exc.__cause__, FileNotFoundError):
+                return None
+            raise
+        return published
 
     def _read_ref(self, reference: ObjectRef) -> ObjectEnvelope:
         envelope = self._read_path(self._path_for(reference))

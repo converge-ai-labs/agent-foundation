@@ -169,6 +169,20 @@ The referenced totals include every hot object. Sample A consists of a 5,337-byt
 
 WebUI regression tests check that 100 typing-and-acknowledgement cycles cause no history-subscriber renders, while local-input and submission transitions still render. Input navigation requests one page until Load more is activated. Complete turn caches survive checkpoint changes only when the server's full-entry content revision is identical; changed revisions are fetched again.
 
+## Checkpoint inventory and heavy-user baseline
+
+Run the current transcript API and object inventory against a freshly created synthetic data root:
+
+```bash
+uv run --locked python dev/harness-ui/benchmark_object_inventory.py --scale 0.01 --repeats 3
+uv run --locked python dev/harness-ui/benchmark_object_inventory.py --scale 1 --repeats 5 \
+  --json var/object-heavy.json --markdown var/object-heavy.md
+```
+
+Scale `1` creates 1,856 root Threads, 3,679 children, 15,000 superseded manifests, and approximately 27,000 display segments, including histories of 28,465 entries / 368 turns, 12,180 entries / 20 turns, and 14,884 entries / 1,094 turns. A seeded text payload compresses to approximately 157 KB. A smaller scale reduces fixture counts and long-history lengths. The benchmark creates only disposable local data and uses no model calls.
+
+Cold open evicts the derived SQLite inspection cache before fetching the first transcript window. Warm open reuses that cache; upward scrolling follows earlier-entry cursors through the real WebUI HTTP API. Object I/O statistics count immutable decompressions and their output bytes for each request. SQLite writer hold measures the interval from successful `BEGIN IMMEDIATE` to return from commit. Cold and warm dry runs report observed reachability and edge-cache reuse. Reported allocated bytes use filesystem allocation accounting and are absent where the platform does not provide it through `stat`. OS page caches remain in place; these numbers measure application-cache behavior on the local machine.
+
 ## Live subscription memory benchmark
 
 Run each sample in a fresh Linux process with the checkout's locked dependencies:

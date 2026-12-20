@@ -49,6 +49,7 @@ from a13n_harness_ui.storage import (
     StoredThreadInitialState,
     Thread,
 )
+from a13n_harness_ui.storage.continuations import read_continuation
 from a13n_harness_ui.storage.contracts import (
     ChildExecutionHead,
     Coordinator,
@@ -1096,24 +1097,25 @@ class ThreadProjectionService:
             initial = await self._store.objects.read_model(thread.initial_state, StoredThreadInitialState)
             return await to_thread.run_sync(build_thread_inspection, thread, initial)
 
-        continuation = await self._store.read_continuation(thread.thread_id, thread.continuation, include_display=True)
-        archive = continuation.display
-        if archive is None or archive.prefix is None:
-            return await to_thread.run_sync(build_thread_inspection, thread, continuation)
-        digest = archive.prefix.logical_digest
-        if await self._store.inspections.sealed_prefix(thread.thread_id) == digest:
-            return await to_thread.run_sync(build_thread_inspection, thread, continuation)
-        if previous is not None and previous.entry_offset == 0 and previous.sealed_prefix_digest == digest:
-            tail = await to_thread.run_sync(build_thread_inspection, thread, continuation)
-            return replace(
-                tail,
-                entry_offset=0,
-                turn_offset=0,
-                entries=previous.entries[: tail.entry_offset] + tail.entries,
-                turns=previous.turns[: tail.turn_offset] + tail.turns,
-            )
-        windows = await read_display_windows(self._store.objects, archive)
-        return await to_thread.run_sync(partial(build_thread_inspection, thread, continuation, windows=windows))
+        async with self._store.selected_continuation(thread.thread_id, thread.continuation):
+            continuation = await read_continuation(self._store.objects, thread.continuation, include_display=True)
+            archive = continuation.display
+            if archive is None or archive.prefix is None:
+                return await to_thread.run_sync(build_thread_inspection, thread, continuation)
+            digest = archive.prefix.logical_digest
+            if await self._store.inspections.sealed_prefix(thread.thread_id) == digest:
+                return await to_thread.run_sync(build_thread_inspection, thread, continuation)
+            if previous is not None and previous.entry_offset == 0 and previous.sealed_prefix_digest == digest:
+                tail = await to_thread.run_sync(build_thread_inspection, thread, continuation)
+                return replace(
+                    tail,
+                    entry_offset=0,
+                    turn_offset=0,
+                    entries=previous.entries[: tail.entry_offset] + tail.entries,
+                    turns=previous.turns[: tail.turn_offset] + tail.turns,
+                )
+            windows = await read_display_windows(self._store.objects, archive)
+            return await to_thread.run_sync(partial(build_thread_inspection, thread, continuation, windows=windows))
 
 
 def project_task(task: Task) -> TaskView:
