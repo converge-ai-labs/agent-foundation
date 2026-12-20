@@ -463,13 +463,7 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
         self._input_factory = input_factory
         self._bindings = bindings
         self._environment_runtime = environment_binding
-        self._previous_state = (
-            previous_state.model_copy()
-            if type(previous_state) is HarnessState and not previous_state.model_extra
-            else previous_state.model_copy(deep=True)
-            if previous_state is not None
-            else HarnessState.new()
-        )
+        self._previous_state = previous_state._detached_copy() if previous_state is not None else HarnessState.new()
         self.thread_id = self._previous_state.thread_id
         self._usage_snapshot = UsageSnapshot.from_state(self._previous_state) if resume_usage else None
         if resume_usage and self._usage_snapshot is None:
@@ -1355,7 +1349,7 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
         """Export active state or the detached checkpoint retained before shutdown."""
         if self._closed:
             if self._shutdown_state is not None:
-                return self._shutdown_state
+                return self._shutdown_state._detached_copy()
             raise StateError(
                 "No complete shutdown checkpoint is available.", code="run_state_unavailable"
             ) from self._shutdown_state_error

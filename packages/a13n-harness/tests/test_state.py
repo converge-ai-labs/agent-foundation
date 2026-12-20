@@ -186,12 +186,17 @@ def test_thread_identity_is_stable_on_copy_and_rotates_on_fork(thread_id: str) -
 
 
 def test_fields_a_later_harness_adds_are_kept_through_serialization_and_fork() -> None:
-    later = {"memory": {"note": "kept"}}
-    state = HarnessState.model_validate(HarnessState.new().model_dump(mode="json") | later)
-    restored = HarnessState.model_validate_json(state.model_dump_json())
+    later = {"memory": {"notes": ["kept"]}}
+    initial = HarnessState.new(message_history=[ModelRequest(parts=[UserPromptPart("hello")])])
+    state = HarnessState.model_validate(initial.model_dump(mode="json") | later)
+    restored = HarnessState.model_validate_json(state.to_json_bytes())
+    forked = restored.fork()
 
-    for value in (state, restored, state.fork()):
-        assert value.model_extra == later
+    assert state.model_extra == restored.model_extra == forked.model_extra == later
+    assert forked.model_extra is not None
+    forked.model_extra["memory"]["notes"].append("fork only")
+    assert restored.to_json_bytes() == state.to_json_bytes()
+    assert forked.message_history_json is restored.message_history_json
 
 
 def test_independent_states_receive_distinct_thread_identities() -> None:
