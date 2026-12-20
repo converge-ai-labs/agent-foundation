@@ -1518,7 +1518,10 @@ it("retains a rejected metadata draft so the reader can correct it", async () =>
   ).toHaveProperty("value", "workflow");
 });
 
-it("pauses ranked trace queries for an ambiguous metadata key until corrected", async () => {
+it.each([
+  ["run.label.order_id:order", "Attribute names cannot contain a colon (:)."],
+  [" workflow ", "Use each attribute name only once."],
+])("pauses ranked queries until key %s is corrected", async (draft, error) => {
   const user = typingUser();
   const root = trace();
   http.GET.mockImplementation(async (path, options) => {
@@ -1551,14 +1554,14 @@ it("pauses ranked trace queries for an ambiguous metadata key until corrected", 
   await user.click(screen.getByRole("button", { name: /Metadata/ }));
   await user.click(screen.getByRole("button", { name: "Add filter" }));
   const key = screen.getByRole("combobox", { name: "Metadata key 2" });
-  await user.type(key, "run.label.order_id:order");
+  await user.type(key, draft);
   await user.tab();
   const value = screen.getByRole("textbox", { name: "Metadata value 2" });
   await user.type(value, "123");
   expect(key.getAttribute("aria-invalid")).toBe("true");
   const description = key.getAttribute("aria-describedby");
   expect(document.getElementById(description ?? "")).toBe(
-    screen.getByText("Attribute names cannot contain a colon (:)."),
+    screen.getByText(error),
   );
   await pause();
   await user.keyboard("{Escape}");
@@ -1572,7 +1575,7 @@ it("pauses ranked trace queries for an ambiguous metadata key until corrected", 
 
   await user.click(screen.getByRole("button", { name: /Metadata/ }));
   const reopened = screen.getByRole("combobox", { name: "Metadata key 2" });
-  expect(reopened).toHaveProperty("value", "run.label.order_id:order");
+  expect(reopened).toHaveProperty("value", draft);
   const retainedValue = screen.getByRole("textbox", {
     name: "Metadata value 2",
   });

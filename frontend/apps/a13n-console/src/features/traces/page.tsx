@@ -175,13 +175,25 @@ function TraceBrowser({
   });
   const [duration, setDuration] = useState<NumericRange>({ min: "", max: "" });
   const [cost, setCost] = useState<NumericRange>({ min: "", max: "" });
+  const keyErrors = useMemo(() => {
+    const seen = new Set<string>();
+    return metadataRows.map((row) => {
+      const key = row.key.trim();
+      if (invalidMetadataKey(key))
+        return t("Attribute names cannot contain a colon (:).");
+      if (key && seen.has(key)) return t("Use each attribute name only once.");
+      seen.add(key);
+      return null;
+    });
+  }, [metadataRows, t]);
+  const invalid = keyErrors.some(Boolean);
   const metadata = useMemo(() => {
-    if (metadataRows.some((row) => invalidMetadataKey(row.key))) return null;
+    if (invalid) return null;
     return metadataRows
       .map((row) => [row.key.trim(), row.value.trim()])
       .filter(([key, value]) => key !== "" && value !== "")
       .map(([key, value]) => `${key}:${value}`);
-  }, [metadataRows]);
+  }, [metadataRows, invalid]);
   // Typed filters apply once the reader pauses; a picked range applies at once.
   const [typed, setTyped] = useState({
     id: idQuery,
@@ -385,6 +397,7 @@ function TraceBrowser({
                 </Popover>
                 <MetadataFilter
                   rows={metadataRows}
+                  keyErrors={keyErrors}
                   knownKeys={knownKeys}
                   onChange={setMetadataRows}
                 />
@@ -442,10 +455,12 @@ function idFilters(value: string) {
 
 function MetadataFilter({
   rows,
+  keyErrors,
   knownKeys,
   onChange,
 }: {
   rows: MetadataRow[];
+  keyErrors: (string | null)[];
   /** Optional scalar root-key suggestions from the current page. */
   knownKeys: readonly string[];
   onChange: (rows: MetadataRow[]) => void;
@@ -453,10 +468,8 @@ function MetadataFilter({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const active = rows.filter(
-    (row) =>
-      !invalidMetadataKey(row.key) &&
-      row.key.trim() !== "" &&
-      row.value.trim() !== "",
+    (row, index) =>
+      !keyErrors[index] && row.key.trim() !== "" && row.value.trim() !== "",
   ).length;
   function update(id: string, patch: Partial<MetadataRow>) {
     onChange(rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
@@ -501,9 +514,9 @@ function MetadataFilter({
                 >
                   <ComboboxInput
                     aria-label={`${t("Metadata key")} ${index + 1}`}
-                    aria-invalid={invalidMetadataKey(row.key) || undefined}
+                    aria-invalid={!!keyErrors[index] || undefined}
                     aria-describedby={
-                      invalidMetadataKey(row.key)
+                      keyErrors[index]
                         ? `metadata-key-error-${row.id}`
                         : undefined
                     }
@@ -543,13 +556,13 @@ function MetadataFilter({
                 >
                   <XIcon size={14} aria-hidden="true" />
                 </Button>
-                {invalidMetadataKey(row.key) && (
+                {keyErrors[index] && (
                   <p
                     className={styles.metadataError}
                     id={`metadata-key-error-${row.id}`}
                     role="alert"
                   >
-                    {t("Attribute names cannot contain a colon (:).")}
+                    {keyErrors[index]}
                   </p>
                 )}
               </div>
