@@ -1,21 +1,25 @@
 """Storage maintenance is automatic and cannot tear down the App on failure."""
 
 import asyncio
+import sqlite3
+from contextlib import closing
 
 import pytest
 from a13n_harness_ui.app import AppState, open_harness_ui_app
 from a13n_harness_ui.compaction import BackgroundCompaction
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.storage import open_local_store
-from a13n_harness_ui.storage.checkpoint_pruning import CheckpointPruner
 from a13n_harness_ui.storage.continuations import publish_continuation
+from a13n_harness_ui.storage.database import short_session, write_transaction
+from a13n_harness_ui.storage.object_gc import CheckpointPruner
 from a13n_harness_ui.surfaces import RootOperationStatus
 from a13n_harness_ui.thread_files import ThreadFiles
 from pydantic_ai.models.function import FunctionModel
+from sqlalchemy import text
 
 from .test_app import _settings, _write_configuration
-from .test_checkpoint_pruning import create_owner, delete_owner
-from .test_continuation_objects import checkpoint
+from .test_checkpoint_pruning import age_objects, delete_owner
+from .test_object_inventory import prepare
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
@@ -66,11 +70,13 @@ async def test_failure_is_isolated_and_next_pass_and_app_lifecycle_work(tmp_path
 
 async def test_checkpoint_cleanup_runs_automatically_on_startup(tmp_path, monkeypatch):
     settings = _settings(tmp_path / "state")
-    async with open_local_store(settings.storage) as store:
-        value = checkpoint()
-        await create_owner(store, value)
+    config = _write_configuration(tmp_path)
+    async with open_harness_ui_app(settings, configuration_path=config) as app:
+        store, thread_id, _, value = await prepare(app)
         orphan = await publish_continuation(store.objects, value)
-        await delete_owner(store, value)
+        await delete_owner(store, thread_id)
+    async with open_local_store(settings.storage) as store:
+        age_objects(store, await store.objects.references())
     done = asyncio.Event()
     prune = CheckpointPruner.prune
 
@@ -80,7 +86,7 @@ async def test_checkpoint_cleanup_runs_automatically_on_startup(tmp_path, monkey
         return result
 
     monkeypatch.setattr(CheckpointPruner, "prune", observe)
-    async with open_harness_ui_app(settings, configuration_path=_write_configuration(tmp_path)) as app:
+    async with open_harness_ui_app(settings, configuration_path=config) as app:
         await asyncio.wait_for(done.wait(), 5)
         assert orphan not in await app._store.objects.references()
         assert await app.create_thread()
@@ -109,7 +115,7 @@ async def test_slow_maintenance_does_not_block_startup_or_shutdown(tmp_path, mon
 
 
 @pytest.mark.parametrize("operation", ["fork", "clear", "run"])
-async def test_cleanup_of_deleted_thread_does_not_touch_in_progress_sql_selection(tmp_path, monkeypatch, operation):
+async def test_sweep_backs_off_during_in_progress_sql_selection(tmp_path, monkeypatch, operation):
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", _resolve)
     async with open_harness_ui_app(
         _settings(tmp_path / "state"), configuration_path=_write_configuration(tmp_path)
@@ -118,12 +124,10 @@ async def test_cleanup_of_deleted_thread_does_not_touch_in_progress_sql_selectio
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="first")
         await app.wait_root_operation(receipt.receipt_id)
         selected = await app._store.threads.get(thread.thread_id)
-        before_garbage = set(await app._store.objects.references())
-        deleted = checkpoint()
-        await create_owner(app._store, deleted)
-        await publish_continuation(app._store.objects, deleted)
-        await delete_owner(app._store, deleted)
-        garbage = set(await app._store.objects.references()) - before_garbage
+        store, deleted_thread, _, deleted = await prepare(app)
+        await publish_continuation(store.objects, deleted)
+        await delete_owner(store, deleted_thread)
+        age_objects(store, await store.objects.references())
         entered, release = asyncio.Event(), asyncio.Event()
         repository = app._store.threads
         name = "fork" if operation == "fork" else "select_continuation"
@@ -149,10 +153,43 @@ async def test_cleanup_of_deleted_thread_does_not_touch_in_progress_sql_selectio
         pending = asyncio.create_task(perform())
         await asyncio.wait_for(entered.wait(), 10)
         try:
-            before = set(await app._store.objects.references())
-            assert await app._store.checkpoints.prune() == 3
-            assert set(await app._store.objects.references()) == before - garbage
+            before = set(await store.objects.references())
+            result = await store.checkpoints.sweep()
+            assert result.status == "busy" and result.reclaimed.objects == 0
+            assert set(await store.objects.references()) == before
         finally:
             release.set()
         await asyncio.wait_for(pending, 10)
-        assert await app._store.checkpoints.prune() == 0
+        assert await store.checkpoints.prune() >= 4
+
+
+@pytest.mark.parametrize("mode", [0, 2], ids=["none", "incremental"])
+async def test_idle_vacuum_reclaims_only_a_bounded_number_of_freelist_pages(tmp_path, mode):
+    settings = _settings(tmp_path / "state")
+    if mode == 0:
+        settings.storage.data_root.mkdir(parents=True)
+        with closing(sqlite3.connect(settings.storage.data_root / "metadata.sqlite3")) as db:
+            db.execute("PRAGMA auto_vacuum=NONE")
+            db.execute("CREATE TABLE vacuum_fixture (value BLOB)")
+            db.commit()
+
+    async with open_local_store(settings.storage) as store:
+
+        def make_freelist(session):
+            session.execute(text("CREATE TABLE IF NOT EXISTS vacuum_fixture (value BLOB)"))
+            session.execute(text("INSERT INTO vacuum_fixture VALUES (zeroblob(2097152))"))
+            session.execute(text("DROP TABLE vacuum_fixture"))
+
+        async def free_pages():
+            async with short_session(store.database.sessions) as session:
+                assert await session.scalar(text("PRAGMA auto_vacuum")) == mode
+                return await session.scalar(text("PRAGMA freelist_count"))
+
+        await write_transaction(store.database.sessions, make_freelist)
+        before = await free_pages()
+        assert before > 256
+        await store.vacuum_metadata()
+        after = await free_pages()
+        assert before - after == (256 if mode == 2 else 0)
+        await store.vacuum_metadata()
+        assert (await free_pages()) < after if mode == 2 else (await free_pages()) == after

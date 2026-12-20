@@ -22,7 +22,7 @@ from a13n_harness_ui.saved_output_models import (
     SavedToolOutputTarget,
     SavedToolOutputView,
 )
-from a13n_harness_ui.storage import LocalStore, StoredChildCheckpoint
+from a13n_harness_ui.storage import ChildExecutionHead, LocalStore
 from a13n_harness_ui.storage.continuations import read_continuation
 from a13n_harness_ui.storage.display import read_display_windows
 from a13n_harness_ui.storage.objects import ObjectRef
@@ -217,7 +217,10 @@ class SavedOutputs:
             next_cursor=next_cursor,
         )
 
-    async def _source(self, root_thread_id: str, target: SavedOutputTarget | SavedToolOutputTarget) -> ObjectRef:
+    async def _source(
+        self, root_thread_id: str, target: SavedOutputTarget | SavedToolOutputTarget
+    ) -> ObjectRef | ChildExecutionHead:
+        head = None
         if isinstance(target.location, (RootOutputLocation, RootToolOutputLocation)):
             thread = await self._store.threads.get(root_thread_id)
             source = thread.continuation if thread is not None else None
@@ -243,11 +246,14 @@ class SavedOutputs:
             raise StoreConflictError(
                 "Saved output selection changed or is unavailable; refetch.", code="saved_output_target_stale"
             )
-        return source
+        return head if head is not None else source
 
-    async def _text(self, target: SavedOutputTarget | SavedToolOutputTarget, source: ObjectRef) -> str:
+    async def _text(
+        self, target: SavedOutputTarget | SavedToolOutputTarget, source: ObjectRef | ChildExecutionHead
+    ) -> str:
         location = target.location
         if isinstance(location, RootToolOutputLocation):
+            assert isinstance(source, ObjectRef)
             async with self._store.selected_continuation(target.producing_thread_id, source):
                 continuation = await read_continuation(self._store.objects, source, include_display=True)
                 if (
@@ -264,6 +270,7 @@ class SavedOutputs:
                                 return output
             raise ThreadError("Target is not a saved root tool result.", code="saved_output_target_invalid")
         if isinstance(location, RootOutputLocation):
+            assert isinstance(source, ObjectRef)
             async with self._store.selected_continuation(target.producing_thread_id, source):
                 continuation = await read_continuation(self._store.objects, source, include_display=True)
                 from a13n_harness_ui.display_projection import original_window_text
@@ -284,8 +291,13 @@ class SavedOutputs:
                     if isinstance(part, TextPart):
                         return part.content
         else:
-            async with self._store.publish_gate.shared():
-                checkpoint = await self._store.objects.read_model(source, StoredChildCheckpoint)
+            assert isinstance(source, ChildExecutionHead)
+            try:
+                checkpoint = await self._store.read_child_checkpoint(source)
+            except StoreConflictError as exc:
+                raise StoreConflictError(
+                    "Saved output selection changed or is unavailable; refetch.", code="saved_output_target_stale"
+                ) from exc
             if (
                 checkpoint.execution_id == location.execution_id
                 and checkpoint.child_thread_id == target.producing_thread_id

@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from collections import defaultdict
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from pathlib import Path
 from stat import S_ISREG
@@ -32,7 +32,7 @@ from .objects import ImmutableObjectStore, ObjectKind, ObjectRef
 from .publish_gate import PublishGate
 from .source_pins import SourcePins
 
-_GRACE_SECONDS = 24 * 60 * 60
+OBJECT_GRACE_SECONDS = 24 * 60 * 60
 _WRITE_BATCH = 256
 # Initial states and recipes are verified boundary nodes. They are retained by
 # their owners; this inventory does not nominate unused recipes for collection.
@@ -48,6 +48,8 @@ _TRACKED = frozenset(
 _VERIFIED = _TRACKED | {ObjectKind.thread_initial_state, ObjectKind.run_composition}
 _CHECKPOINT_PAYLOADS = frozenset({ObjectKind.continuation_state, ObjectKind.continuation_display})
 _Bucket = Literal["reachable", "candidate", "grace", "unknown"]
+type EdgeCacheKey = tuple[str, str, str]
+type ObjectKey = tuple[ObjectKind, str, str]
 
 
 @dataclass(slots=True)
@@ -56,7 +58,7 @@ class ObjectUsage:
     apparent_bytes: int = 0
     allocated_bytes: int | None = 0
 
-    def add(self, item: _ObjectFile) -> None:
+    def add(self, item: ObjectFile) -> None:
         self.objects += 1
         self.apparent_bytes += item.apparent_bytes
         self.allocated_bytes = (
@@ -73,7 +75,7 @@ class KindInventory:
     grace: ObjectUsage = field(default_factory=ObjectUsage)
     unknown: ObjectUsage = field(default_factory=ObjectUsage)
 
-    def add(self, bucket: _Bucket, item: _ObjectFile) -> None:
+    def add(self, bucket: _Bucket, item: ObjectFile) -> None:
         match bucket:
             case "reachable":
                 self.reachable.add(item)
@@ -96,7 +98,7 @@ class InventoryReport:
 
 
 @dataclass(frozen=True, slots=True)
-class _ObjectFile:
+class ObjectFile:
     path: Path
     ref: ObjectRef | None
     kind: ObjectKind
@@ -104,16 +106,33 @@ class _ObjectFile:
     apparent_bytes: int
     allocated_bytes: int | None
     fingerprint: str
+    edge_cache_key: EdgeCacheKey | None = None
+
+    def restat(self) -> ObjectFile:
+        return _object_file(self.path, self.kind, self.ref)
+
+
+@dataclass(slots=True)
+class ObjectMark:
+    report: InventoryReport
+    reachable: set[ObjectRef]
+    candidates: dict[ObjectRef, ObjectFile]
+    parents: dict[ObjectRef, set[ObjectRef]]
+    absent_edges: list[EdgeCacheKey]
+
+
+def object_key(ref: ObjectRef) -> ObjectKey:
+    return ref.object_kind, ref.object_schema_version, ref.logical_digest
 
 
 def _reference(kind: ObjectKind, version: str, digest: str) -> ObjectRef:
     return ObjectRef(object_kind=kind, object_schema_version=version, logical_digest=digest)
 
 
-def _object_file(path: Path, kind: ObjectKind, ref: ObjectRef | None) -> _ObjectFile:
+def _object_file(path: Path, kind: ObjectKind, ref: ObjectRef | None) -> ObjectFile:
     info = path.stat(follow_symlinks=False)
     blocks = getattr(info, "st_blocks", None)
-    return _ObjectFile(
+    return ObjectFile(
         path,
         ref if S_ISREG(info.st_mode) else None,
         kind,
@@ -125,20 +144,30 @@ def _object_file(path: Path, kind: ObjectKind, ref: ObjectRef | None) -> _Object
 
 
 def _paths(directory: Path, depth: int = 2) -> Iterator[Path]:
+    if directory.is_symlink() or directory.is_junction():
+        raise OSError("Checkpoint object directories must be local to the store")
     try:
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                if depth > 0 and entry.is_dir(follow_symlinks=False):
-                    yield from _paths(Path(entry.path), depth - 1)
-                elif depth == 0 and entry.name.endswith(".json.zst"):
-                    yield Path(entry.path)
+        entries = os.scandir(directory)
     except FileNotFoundError:
-        return
+        if depth == 2:  # An object kind with no publications yet has no directory.
+            return
+        raise
+    with entries:
+        for entry in entries:
+            if depth > 0 and (entry.is_dir(follow_symlinks=False) or entry.is_symlink()):
+                yield from _paths(Path(entry.path), depth - 1)
+            elif depth == 0 and entry.name.endswith(".json.zst"):
+                yield Path(entry.path)
 
 
-def _scan(layout: StorageLayout) -> tuple[list[_ObjectFile], bool]:
-    files: list[_ObjectFile] = []
+def _scan(layout: StorageLayout) -> tuple[list[ObjectFile], bool]:
+    files: list[ObjectFile] = []
     complete = True
+    try:
+        if layout.objects.is_symlink() or layout.objects.is_junction():
+            return files, False
+    except OSError:
+        return files, False
     for kind in sorted(_VERIFIED):
         directory = layout.objects / kind.value
         try:
@@ -242,7 +271,7 @@ def _prefix_edge(ref: ObjectRef | None) -> tuple[ObjectRef, ...]:
     return (ref,)
 
 
-async def _durable_roots(sessions: DatabaseSessions) -> tuple[set[ObjectRef], bool]:
+async def _durable_roots(sessions: DatabaseSessions) -> tuple[set[ObjectKey], bool]:
     async with short_session(sessions) as session:
         await session.execute(text("BEGIN"))
         threads = (
@@ -275,19 +304,14 @@ async def _durable_roots(sessions: DatabaseSessions) -> tuple[set[ObjectRef], bo
         ).all()
         restart = await session.scalar(select(PlannedRestartRecord.payload))
 
-    roots: set[ObjectRef] = set()
+    roots: set[ObjectKey] = set()
     complete = True
 
     def add(kind: ObjectKind, version: str | None, digest: str | None) -> None:
         nonlocal complete
-        if version is None and digest is None:
-            return
-        if version is None or digest is None:
-            complete = False
-            return
-        try:
-            roots.add(_reference(kind, version, digest))
-        except ValidationError:
+        if version is not None and digest is not None:
+            roots.add((kind, version, digest))
+        elif version is not None or digest is not None:
             complete = False
 
     for initial_version, initial_digest, version, digest, completion in threads:
@@ -318,7 +342,7 @@ async def _durable_roots(sessions: DatabaseSessions) -> tuple[set[ObjectRef], bo
                         if ref.object_kind != expected:
                             complete = False
                         else:
-                            roots.add(ref)
+                            roots.add(object_key(ref))
     return roots, complete
 
 
@@ -340,14 +364,28 @@ class ObjectInventory:
         self._pins = pins
         self._verification_profile = f"2:{max_object_bytes}"
 
+    async def read_root_keys(self) -> tuple[set[ObjectKey], bool]:
+        """Detach SQL roots before consulting pin files. The caller holds the gate."""
+        roots, complete = await _durable_roots(self._sessions)
+        try:
+            roots.update(object_key(ref) for ref in await self._pins.active())
+        except (OSError, ValidationError):
+            complete = False
+        return roots, complete
+
     async def run(self, *, now: float | None = None) -> InventoryReport:
-        """Report observed file usage. Candidates are diagnostic, not sweep authorization."""
-        cutoff = (time() if now is None else now) - _GRACE_SECONDS
+        """Report usage from the same verified mark used by maintenance."""
+        return (await self.mark(now=now)).report
+
+    async def mark(self, *, now: float | None = None) -> ObjectMark:
+        cutoff = (time() if now is None else now) - OBJECT_GRACE_SECONDS
         async with self._gate.shared():
-            roots, complete = await _durable_roots(self._sessions)
+            keys, complete = await self.read_root_keys()
+        roots: set[ObjectRef] = set()
+        for key in keys:
             try:
-                roots.update(await self._pins.active())
-            except (OSError, ValidationError):
+                roots.add(_reference(*key))
+            except ValidationError:
                 complete = False
         files, scan_complete = await to_thread.run_sync(_scan, self._layout)
         complete = complete and scan_complete
@@ -367,12 +405,15 @@ class ObjectInventory:
             }
 
         verified: dict[ObjectRef, _Verified] = {}
+        fingerprints: dict[ObjectRef, str] = {}
+        present: set[tuple[str, str]] = set()
         pending: list[dict[str, str]] = []
         hits = reads = 0
         for item in files:
             if (ref := item.ref) is None:
                 continue
             key = ref.object_kind.value, ref.logical_digest
+            present.add(key)
             fingerprint = f"{self._verification_profile}:{item.fingerprint}"
             if (
                 (entry := cached.get(key)) is not None
@@ -386,6 +427,7 @@ class ObjectInventory:
                 else:
                     if fact.matches_kind(ref.object_kind):
                         verified[ref] = fact
+                        fingerprints[ref] = entry[0]
                         hits += 1
                         continue
             reads += 1
@@ -398,11 +440,12 @@ class ObjectInventory:
                 continue
             verified[ref] = fact
             edges_json = fact.model_dump_json()
+            fingerprints[ref] = _cache_fingerprint(fingerprint, edges_json)
             pending.append(
                 dict(
                     parent_kind=key[0],
                     parent_digest=key[1],
-                    fingerprint=_cache_fingerprint(fingerprint, edges_json),
+                    fingerprint=fingerprints[ref],
                     verified_edges_json=edges_json,
                 )
             )
@@ -412,13 +455,16 @@ class ObjectInventory:
         if pending:
             await self._save_edges(pending)
 
-        for ref, fact in tuple(verified.items()):
-            if ref.object_kind == ObjectKind.continuation and any(
+        invalid = {
+            ref
+            for ref, fact in verified.items()
+            if ref.object_kind == ObjectKind.continuation
+            and any(
                 child not in verified or fact.checkpoint_id != verified[child].checkpoint_id
                 for child in fact.children
                 if child.object_kind in _CHECKPOINT_PAYLOADS
-            ):
-                del verified[ref]
+            )
+        }
 
         reachable: set[ObjectRef] = set()
         unresolved: set[ObjectRef] = set()
@@ -428,21 +474,45 @@ class ObjectInventory:
             if ref in reachable or ref in unresolved:
                 continue
             fact = verified.get(ref)
-            if fact is None:
+            if fact is None or ref in invalid:
                 unresolved.add(ref)
             else:
                 reachable.add(ref)
                 queue.extend(fact.children)
         complete = complete and not unresolved
         by_kind: dict[str, KindInventory] = defaultdict(KindInventory)
+        candidates: dict[ObjectRef, ObjectFile] = {}
         for item in files:
-            if item.ref in reachable:
-                by_kind[item.kind.value].add("reachable", item)
-            elif not complete or item.ref not in verified or item.kind not in _TRACKED:
-                by_kind[item.kind.value].add("unknown", item)
+            ref = item.ref
+            bucket: _Bucket
+            if ref in reachable:
+                bucket = "reachable"
+            elif not complete or ref is None or ref not in verified or ref in invalid or item.kind not in _TRACKED:
+                bucket = "unknown"
+            elif item.mtime < cutoff:
+                bucket = "candidate"
+                edge_key = (ref.object_kind.value, ref.logical_digest, fingerprints[ref])
+                candidates[ref] = replace(item, edge_cache_key=edge_key)
             else:
-                by_kind[item.kind.value].add("candidate" if item.mtime < cutoff else "grace", item)
-        return InventoryReport(dict(by_kind), len(roots), complete, len(unresolved), hits, reads)
+                bucket = "grace"
+            by_kind[item.kind.value].add(bucket, item)
+        # Keep known edges even from a malformed or grace-window parent. Its
+        # presence still prevents reclamation of any of its observed children.
+        parents: dict[ObjectRef, set[ObjectRef]] = defaultdict(set)
+        if candidates:
+            for ref, fact in verified.items():
+                for child in fact.children:
+                    if child in candidates:
+                        parents[child].add(ref)
+        absent_edges: list[EdgeCacheKey] = []
+        if complete:
+            for key, entry in cached.items():
+                if key[0] in _TRACKED and key not in present:
+                    absent_edges.append((*key, entry[0]))
+                    if len(absent_edges) == _WRITE_BATCH:
+                        break
+        report = InventoryReport(dict(by_kind), len(roots), complete, len(unresolved), hits, reads)
+        return ObjectMark(report, reachable, candidates, parents, absent_edges)
 
     async def _save_edges(self, pending: list[dict[str, str]]) -> None:
         def write(session: Session) -> None:

@@ -1058,6 +1058,18 @@ async def test_recovery_and_stop_of_live_schedule_resume_in_another_app(tmp_path
         assert (await owner.wait_root_operation(first.receipt_id)).status is RootOperationStatus.suspended
         suspended = await controller.repository.occurrence(schedule.schedule_id, first.occurrence_id)
         assert suspended.continuation_digest is not None
+        # A delayed settlement may only copy a currently selected durable root.
+        assert (
+            await controller.repository.settle(
+                suspended.origin,
+                receipt_id=first.receipt_id,
+                outcome="suspended",
+                now=datetime.now(UTC),
+                digest="0" * 64,
+            )
+            is None
+        )
+        assert (await controller.repository.occurrence(schedule.schedule_id, first.occurrence_id)) == suspended
         async with open_harness_ui_app(settings, configuration_path=root) as other:
             other._root_runs._executor._agents = _approval_agent(model, change)
             resumed = await other.respond_thread(

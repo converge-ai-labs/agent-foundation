@@ -4146,6 +4146,7 @@ class HarnessUiApp:
             ("checkpoint", self._store.checkpoints.prune),
             ("tool_execution", partial(self._store.tool_executions.prune, limit=500)),
             ("inspection", self._store.inspections.prune),
+            ("sqlite_vacuum", self._store.vacuum_metadata),
             ("object_count", self._store.refresh_object_count),
         ):
             try:

@@ -183,6 +183,15 @@ Scale `1` creates 1,856 root Threads, 3,679 children, 15,000 superseded manifest
 
 Cold open evicts the derived SQLite inspection cache before fetching the first transcript window. Warm open reuses that cache; upward scrolling follows earlier-entry cursors through the real WebUI HTTP API. Object I/O statistics count immutable decompressions and their output bytes for each request. SQLite writer hold measures the interval from successful `BEGIN IMMEDIATE` to return from commit. Cold and warm dry runs report observed reachability and edge-cache reuse. Reported allocated bytes use filesystem allocation accounting and are absent where the platform does not provide it through `stat`. OS page caches remain in place; these numbers measure application-cache behavior on the local machine.
 
+Measure the first bounded reclamation pass after warming the verified edge cache:
+
+```bash
+uv run --locked python dev/harness-ui/benchmark_object_inventory.py --sweep --scale 0.01
+uv run --locked python dev/harness-ui/benchmark_object_inventory.py --sweep --scale 1
+```
+
+Sweep throughput includes the warm mark and the batches admitted within the pass budget. The report includes reclaimed bytes and objects, SQLite writer hold, and the remaining backlog. After timing, the benchmark compares exact reachable identities and verifies every surviving immutable file independently of the edge cache.
+
 ## Live subscription memory benchmark
 
 Run each sample in a fresh Linux process with the checkout's locked dependencies:

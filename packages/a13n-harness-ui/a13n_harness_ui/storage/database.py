@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 _POOL_SIZE = 5
 _MAX_OVERFLOW = 10
 _WRITE_BATCH_LIMIT = 32
+_INCREMENTAL_VACUUM_PAGES = 256
 logger = get_logger(__name__)
 
 # Keep the lifecycle gate after incomplete disposal, just like native file
@@ -443,6 +444,31 @@ async def try_write_transaction(factory: DatabaseSessions, apply: Callable[[Sess
     result = factory._writer.try_submit(apply)
     if result is not None:
         await _await_write(result)
+
+
+async def incremental_vacuum(factory: DatabaseSessions) -> None:
+    """Reclaim a bounded number of free pages only when the writer is idle."""
+    async with short_session(factory) as session:
+        if await session.scalar(text("PRAGMA auto_vacuum")) != 2 or not await session.scalar(
+            text("PRAGMA freelist_count")
+        ):
+            return
+
+    def reclaim(session: Session) -> None:
+        # SQLite emits zero-column rows, one per step. SQLAlchemy closes
+        # such results early; drain the cursor on the existing writer handle.
+        driver = cast(sqlite3.Connection, session.connection().connection.driver_connection)
+        with closing(driver.execute(f"PRAGMA incremental_vacuum({_INCREMENTAL_VACUUM_PAGES})")) as cursor:
+            cursor.fetchall()
+
+    try:
+        await try_write_transaction(factory, reclaim)
+    except OperationalError as exc:
+        if not is_sqlite_busy(exc):
+            raise
+    except sqlite3.OperationalError as exc:
+        if not _sqlite_busy(exc):
+            raise
 
 
 def is_sqlite_busy(error: OperationalError) -> bool:

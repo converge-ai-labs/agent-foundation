@@ -36,6 +36,7 @@ pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 _PEER = """
 import asyncio
+import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -56,6 +57,25 @@ async def main():
             print("acquired" if acquired else "busy", flush=True)
         return
     async with open_local_store(StorageSettings(data_root=Path(path))) as store:
+        if mode == "crash_sweep":
+            unlink = Path.unlink
+            target = store.objects._path_for(ref)
+            def crash_after_unlink(path, *, missing_ok=False):
+                assert path == target, f"wrong first unlink: {path}"
+                unlink(path, missing_ok=missing_ok)
+                print("unlinked", flush=True)
+                os._exit(77)
+            Path.unlink = crash_after_unlink
+            await store.checkpoints.prune()
+            raise AssertionError("collector did not unlink")
+        if mode == "select":
+            print("waiting", flush=True)
+            await asyncio.to_thread(sys.stdin.readline)
+            async with store.publish_gate.shared():
+                await store.threads.select_continuation(
+                    thread_id=thread_id, expected=None, replacement=ref, read_model=ThreadReadModel(),
+                )
+            return
         if mode == "pin":
             async with store.publish_gate.shared():
                 pin = store.source_pins.hold((ref,))
@@ -141,13 +161,22 @@ async def test_peer_publication_holds_gate_through_sqlite_selection_and_refreshe
         store, thread_id, source, continuation = await prepare(app)
         path = store.objects._path_for(source)
         stale_mtime = path.stat().st_mtime
+        orphan = (
+            await store.objects.publish_model(
+                object_kind=ObjectKind.display_segment,
+                value=DisplaySegment(previous=source, display=DisplayHistory()),
+            )
+        ).ref
+        os.utime(store.objects._path_for(orphan), (stale_mtime, stale_mtime))
         async with peer(store, "publish", source, thread_id, continuation.run_composition) as (writer, ready):
             reference = ObjectRef.model_validate_json(ready)
             assert path.stat().st_mtime > stale_mtime
             current = await store.threads.get(thread_id)
             assert current is not None and current.continuation is None
-            async with asyncio.timeout(1), store.publish_gate.try_exclusive() as acquired:
-                assert not acquired
+            async with asyncio.timeout(5):
+                result = await store.checkpoints.sweep()
+            assert result.status == "busy" and result.reclaimed.objects == 0
+            assert await store.objects.read(orphan)
             async with store.publish_gate.shared():
                 assert await store.objects.read(reference)
             assert writer.stdin is not None
@@ -158,7 +187,9 @@ async def test_peer_publication_holds_gate_through_sqlite_selection_and_refreshe
             assert acquired
         loaded = await store.read_continuation(thread_id, reference, include_display=True)
         assert loaded.display is not None and loaded.display.prefix == source
+        assert await store.checkpoints.prune() == 1
         assert await store.objects.read(source)
+        assert orphan not in await store.objects.references()
 
 
 async def test_peer_pin_protects_graph_until_crash_and_reclaims_unlocked_record(tmp_path):
@@ -168,7 +199,8 @@ async def test_peer_pin_protects_graph_until_crash_and_reclaims_unlocked_record(
         store, _, segment, continuation = await prepare(app)
         root = await publish_continuation(store.objects, continuation)
         old = time() - 2 * 86400
-        os.utime(store.objects._path_for(root), (old, old))
+        for ref in await store.objects.references():
+            os.utime(store.objects._path_for(ref), (old, old))
         inventory = store.object_inventory()
         async with peer(store, "pin", root) as (writer, ready):
             assert ready.strip() == b"pinned"
@@ -178,6 +210,7 @@ async def test_peer_pin_protects_graph_until_crash_and_reclaims_unlocked_record(
             assert report.by_kind["display-segment"].reachable.objects == 1
             assert report.by_kind["display-segment"].candidate.objects == 0
             assert report.by_kind["continuation"].reachable.objects == 1
+            assert await store.checkpoints.prune() == 0
             writer.kill()
             assert await asyncio.wait_for(writer.wait(), 20) != 0
         assert len(tuple((store.layout.root / "object-source-pins").glob("*.json"))) == 1
@@ -186,8 +219,9 @@ async def test_peer_pin_protects_graph_until_crash_and_reclaims_unlocked_record(
         assert report.by_kind["display-segment"].candidate.objects == 1
         assert report.by_kind["continuation"].candidate.objects == 1
         assert not list((store.layout.root / "object-source-pins").glob("*.json"))
-        assert await store.objects.read(segment)
         assert report.verified_reads == 0
+        assert await store.checkpoints.prune() == 4
+        assert not {root, segment} & set(await store.objects.references())
 
 
 @pytest.mark.parametrize("failure", ["unreadable", "unsupported", "foreign_payload", "wrong_root_kind"])
@@ -265,6 +299,10 @@ async def test_consumed_restart_root_fails_closed_even_with_warm_cache(tmp_path,
         assert report.unresolved_references == (0 if failure == "wrong_root_kind" else 1)
         assert report.by_kind["display-segment"].unknown.objects == 1
         assert all(kind.candidate.objects == 0 for kind in report.by_kind.values())
+        before = set(await store.objects.references())
+        result = await store.checkpoints.sweep()
+        assert result.status == "incomplete" and result.reclaimed.objects == 0
+        assert set(await store.objects.references()) == before
         assert (
             report.by_kind["display-segment"].unknown.apparent_bytes == store.objects._path_for(segment).stat().st_size
         )

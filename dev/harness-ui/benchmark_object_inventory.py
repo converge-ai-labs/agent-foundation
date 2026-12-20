@@ -248,7 +248,46 @@ def stats(values: Sequence[float]) -> dict[str, float | int]:
     return {"samples": len(values), **{f"p{p}": percentile(values, p / 100) for p in (50, 95, 99)}}
 
 
-async def measure(scale: float, repeats: int) -> dict[str, Any]:
+async def sweep_benchmark(app: HarnessUiApp, holds: list[float]) -> dict[str, Any]:
+    store = app._store
+    inventory = store.object_inventory()
+    before = await inventory.mark()
+    assert before.report.graph_complete
+    holds.clear()
+    started = perf_counter()
+    result = await store.checkpoints.sweep()
+    seconds = perf_counter() - started
+    writer_hold = stats(holds)
+    after = await inventory.mark()
+    assert after.report.graph_complete
+    lost = before.reachable - after.reachable
+    assert not lost and before.reachable == after.reachable
+    assert result.reclaimed.objects > 0
+    # Recheck actual immutable bytes independently of the warmed edge cache.
+    verified = await store.objects.references()
+    for ref in verified:
+        await store.objects.read(ref)
+    return {
+        **asdict(result),
+        "seconds": round(seconds, 3),
+        "objects_per_second": round(result.reclaimed.objects / seconds, 2),
+        "apparent_mib_per_second": round(result.reclaimed.apparent_bytes / seconds / 2**20, 2),
+        "allocated_mib_per_second": (
+            None
+            if result.reclaimed.allocated_bytes is None
+            else round(result.reclaimed.allocated_bytes / seconds / 2**20, 2)
+        ),
+        "sqlite_writer_hold_ms": writer_hold,
+        "reachable_objects": len(before.reachable),
+        "reachable_objects_lost": len(lost),
+        "candidates_before": len(before.candidates),
+        "candidates_after": len(after.candidates),
+        "objects_verified": len(verified),
+        "verification_pass_percent": 100,
+    }
+
+
+async def measure(scale: float, repeats: int, *, sweep: bool = False) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="a13n-object-baseline-") as temporary:
         root = Path(temporary)
         async with run_server(root, write_config(root)) as (base_url, _, app):
@@ -314,6 +353,8 @@ async def measure(scale: float, repeats: int) -> dict[str, Any]:
                             committed,
                         ),
                     ):
+                        if sweep:
+                            return {"scale": scale, "fixture": shape, "sweep": await sweep_benchmark(app, holds)}
                         for _ in range(repeats):
                             for thread_id, entries, _turns in fixture:
                                 await store.inspections.prune(max_bytes=0, keep_recent=0)
@@ -355,6 +396,22 @@ def markdown(result: dict[str, Any]) -> str:
         f"{fixture['roots']:,} roots, {fixture['children']:,} children, "
         f"{fixture['superseded_manifests']:,} superseded manifests, {fixture['display_segments']:,} display segments.",
         "",
+    ]
+    if "sweep" in result:
+        sweep = result["sweep"]
+        usage, holds = sweep["reclaimed"], sweep["sqlite_writer_hold_ms"]
+        lines += [
+            f"- Bounded pass: {sweep['status']}; {usage['objects']:,} objects in {sweep['seconds']} s "
+            f"({sweep['objects_per_second']:,} objects/s).",
+            f"- Apparent bytes: {usage['apparent_bytes']:,} ({sweep['apparent_mib_per_second']} MiB/s); "
+            f"allocated bytes: {usage['allocated_bytes']} ({sweep['allocated_mib_per_second']} MiB/s).",
+            f"- SQLite writer hold p50/p95: {holds['p50']} / {holds['p95']} ms ({holds['samples']} transactions).",
+            f"- Lost {sweep['reachable_objects_lost']} of {sweep['reachable_objects']:,} reachable objects; "
+            f"verified {sweep['objects_verified']:,} remaining objects ({sweep['verification_pass_percent']}%).",
+            f"- Candidates: {sweep['candidates_before']:,} before, {sweep['candidates_after']:,} after.",
+        ]
+        return "\n".join(lines) + "\n"
+    lines += [
         "| API operation | Samples | p50 / p95 / p99 (ms) | p50 objects read | p50 decompressed bytes |",
         "| --- | ---: | ---: | ---: | ---: |",
     ]
@@ -389,12 +446,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scale", type=float, default=0.01, help="1 = the heavy-user preset")
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--sweep", action="store_true", help="Measure one warm-cache sweep and verify all survivors")
     parser.add_argument("--json", type=Path, help="Optional report path; JSON is otherwise printed")
     parser.add_argument("--markdown", type=Path, help="Optional report path; Markdown is otherwise printed")
     args = parser.parse_args()
     if not math.isfinite(args.scale) or args.scale <= 0 or args.repeats < 1:
         parser.error("scale must be positive and finite, and repeats must be positive")
-    result = asyncio.run(measure(args.scale, args.repeats))
+    result = asyncio.run(measure(args.scale, args.repeats, sweep=args.sweep))
     for path, report in ((args.json, json.dumps(result, indent=2) + "\n"), (args.markdown, markdown(result))):
         if path:
             path.write_text(report, encoding="utf-8")

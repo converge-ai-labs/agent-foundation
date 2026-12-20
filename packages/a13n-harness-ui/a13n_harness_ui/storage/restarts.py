@@ -8,11 +8,13 @@ from a13n_harness_ui.restart_models import RestartBatch
 
 from .database import DatabaseSessions, short_session, write_transaction
 from .models import PlannedRestartRecord
+from .publish_gate import PublishGate
 
 
 class RestartRepository:
-    def __init__(self, sessions: DatabaseSessions) -> None:
+    def __init__(self, sessions: DatabaseSessions, gate: PublishGate) -> None:
         self._sessions = sessions
+        self._gate = gate
 
     async def get(self) -> RestartBatch | None:
         async with short_session(self._sessions) as session:
@@ -31,7 +33,8 @@ class RestartRepository:
                 )
             )
 
-        await write_transaction(self._sessions, persist)
+        async with self._gate.shared():
+            await write_transaction(self._sessions, persist)
 
     async def replace(self, expected: RestartBatch, replacement: RestartBatch) -> None:
         def persist(session: Session) -> None:
@@ -40,7 +43,8 @@ class RestartRepository:
                 raise RunCoordinationError("The update handoff changed.", code="restart_conflict")
             record.payload = replacement.model_dump_json()
 
-        await write_transaction(self._sessions, persist)
+        async with self._gate.shared():
+            await write_transaction(self._sessions, persist)
 
     async def claim(self) -> RestartBatch | None:
         def persist(session: Session) -> RestartBatch | None:

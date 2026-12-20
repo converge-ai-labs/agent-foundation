@@ -20,7 +20,6 @@ from .bot import BotRepository
 from .bot_inbox import BotInboxRepository
 from .bot_notes import BotNoteRepository
 from .checkpoint_lock import checkpoint_lock
-from .checkpoint_pruning import CheckpointPruner
 from .compaction import CompactionRepository
 from .connectors import ConnectorRepository
 from .continuations import ContinuationPayload, read_continuation
@@ -31,7 +30,7 @@ from .contracts import (
     StoredChildCheckpoint,
     StoredThreadInitialState,
 )
-from .database import Database, open_database, short_session, write_transaction
+from .database import Database, incremental_vacuum, open_database, short_session, write_transaction
 from .drafts import DraftRepository, NewDraftRepository
 from .envd_sessions import EnvdSessionRepository
 from .inbox import InboxRepository
@@ -75,6 +74,7 @@ class LocalStore:
         objects: ImmutableObjectStore,
         publish_gate: PublishGate,
     ) -> None:
+        from .object_gc import CheckpointPruner
         from .restarts import RestartRepository
 
         self.settings = settings
@@ -83,7 +83,7 @@ class LocalStore:
         self.objects = objects
         self.publish_gate = publish_gate
         self.source_pins = SourcePins(layout.root)
-        self.checkpoints = CheckpointPruner(database.sessions, objects)
+        self.checkpoints = CheckpointPruner(database.sessions, self.object_inventory(), publish_gate)
         self.locks = LockCleanup(layout.root)
         self._object_count = 0
         self.configurations = ConfigurationRepository(database.sessions)
@@ -104,7 +104,7 @@ class LocalStore:
         self.inbox = InboxRepository(database.sessions)
         self.connectors = ConnectorRepository(database.sessions)
         self.mcp_oauth = McpOAuthRepository(database.sessions)
-        self.restarts = RestartRepository(database.sessions)
+        self.restarts = RestartRepository(database.sessions, publish_gate)
         self.child_executions = ChildExecutionRepository(database.sessions)
         self.environment_states = EnvironmentStateRepository(database.sessions)
         self.envd_sessions = EnvdSessionRepository(database.sessions)
@@ -132,6 +132,9 @@ class LocalStore:
         """Read one exact content-addressed object."""
 
         return await self.objects.read(reference)
+
+    async def vacuum_metadata(self) -> None:
+        await incremental_vacuum(self.database.sessions)
 
     def object_inventory(self) -> ObjectInventory:
         from .object_inventory import ObjectInventory

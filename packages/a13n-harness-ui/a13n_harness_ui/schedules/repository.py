@@ -647,6 +647,14 @@ class ScheduleRepository:
                 or occurrence.finished_at is not None
             ):
                 return None
+            if outcome == "suspended" and digest is not None:
+                # Copy an existing durable root in this transaction. A stale
+                # receipt cannot revive a checkpoint the sweep may have removed.
+                selected = session.scalar(
+                    select(ThreadRecord.continuation_digest).where(ThreadRecord.thread_id == occurrence.thread_id)
+                )
+                if digest != selected:
+                    return None
             schedule = session.get(S, origin.schedule_id)
             assert schedule is not None
             if steered_thread_id is not None:

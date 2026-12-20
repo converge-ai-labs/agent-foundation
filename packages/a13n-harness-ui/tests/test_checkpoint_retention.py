@@ -1,9 +1,10 @@
-"""Run-local replacement retains final history and coordinates selected readers."""
+"""Run-local replacement and cross-Run retention follow selected roots."""
 
 from __future__ import annotations
 
 import gc
 import weakref
+from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
 from importlib import import_module
 
@@ -14,19 +15,22 @@ from a13n_harness_ui.errors import StoreConflictError
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.storage import open_local_store
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
-from a13n_harness_ui.storage.continuations import read_continuation
+from a13n_harness_ui.storage.continuations import publish_continuation, read_continuation
+from a13n_harness_ui.storage.contracts import ThreadReadModel
 from a13n_harness_ui.storage.objects import ObjectKind
 from a13n_harness_ui.surfaces import BranchRequest, RootOperationStatus
+from a13n_harness_ui.thread_files import ComposerInput
 from anyio import CancelScope, Event, create_task_group, fail_after, sleep, wait_all_tasks_blocked
 from pydantic_ai.models.function import FunctionModel
 
 from .test_app import _settings, _write_configuration
+from .test_checkpoint_pruning import age_objects
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
 @pytest.mark.parametrize("ending", ["completed", "failed", "cancelled"])
-async def test_each_run_retains_only_its_last_checkpoint_and_preserves_previous_runs(tmp_path, monkeypatch, ending):
+async def test_collection_keeps_in_flight_head_and_latest_completion(tmp_path, monkeypatch, ending):
     started, release = Event(), Event()
     calls = 0
 
@@ -61,6 +65,10 @@ async def test_each_run_retains_only_its_last_checkpoint_and_preserves_previous_
             before.continuation,
             during.continuation,
         }
+        age_objects(app._store, await app._store.objects.references())
+        assert await app._store.checkpoints.prune() == 0
+        assert await app._store.read_continuation(thread.thread_id, during.continuation)
+        assert await read_continuation(app._store.objects, before.continuation, include_display=True) == frozen
         if ending == "cancelled":
             assert (await app.cancel_root_operation(second.receipt_id)).accepted
         else:
@@ -77,8 +85,13 @@ async def test_each_run_retains_only_its_last_checkpoint_and_preserves_previous_
         refs = await app._store.objects.references()
         assert sum(ref.object_kind is ObjectKind.continuation_state for ref in refs) == 2
         assert sum(ref.object_kind is ObjectKind.continuation_display for ref in refs) == 2
-        if ending != "completed":
+        if ending == "completed":
+            assert await app._store.checkpoints.prune() == 3
+            assert before.continuation not in await app._store.objects.references()
+        else:
             assert after.completion == before.completion
+            assert await app._store.checkpoints.prune() == 0
+            assert await read_continuation(app._store.objects, before.continuation, include_display=True) == frozen
         if ending in {"cancelled", "failed"}:
             points = await app.branch_points(thread.thread_id)
             earlier, stopped = (await app.get_thread_transcript(thread_id=thread.thread_id)).turns
@@ -203,3 +216,84 @@ async def test_compaction_consumer_departure_does_not_wait_for_checkpoint_gate(t
             with fail_after(2):
                 await consumer.__aexit__(None, None, None)
         await owner.close()
+
+
+@pytest.mark.parametrize("operation", ["branch", "edit"])
+async def test_operation_pins_source_even_after_another_store_moves_head(tmp_path, monkeypatch, operation):
+    async def model(messages, info):
+        yield "Saved answer"
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    settings = _settings(tmp_path / "state")
+    async with open_harness_ui_app(settings, configuration_path=_write_configuration(tmp_path)) as app:
+        store = app._store
+        thread = await app.create_thread()
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=ComposerInput(("First",)))
+        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+        head = await store.threads.get(thread.thread_id)
+        assert head is not None and head.continuation is not None
+        source = head.continuation
+        frozen = await store.read_continuation(thread.thread_id, source, include_display=True)
+        points = await app.branch_points(thread.thread_id)
+        [turn] = (await app.get_thread_transcript(thread_id=thread.thread_id)).turns
+        assert points.points[turn.turn_id].edit and points.points[turn.turn_id].branch
+        age_objects(store, await store.objects.references())
+        entered, release = Event(), Event()
+
+        fork = app._thread_files.fork
+
+        @asynccontextmanager
+        async def pause_before_attachment_copy(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            async with fork(*args, **kwargs):
+                yield
+
+        async def hold_source():
+            if operation == "branch":
+                with pytest.raises(StoreConflictError) as conflict:
+                    await app.branch_thread(
+                        thread.thread_id,
+                        BranchRequest(turn_key=turn.turn_id, side="after", expected_continuation_id=points.source),
+                    )
+                assert conflict.value.code == "thread_fork_conflict"
+            else:
+                async with AsyncExitStack() as pins:
+                    await app._threads.message_edit_target(
+                        thread.thread_id,
+                        turn_key=turn.turn_id,
+                        expected_source=points.edit_source,
+                        attachment_ids=(),
+                        settled_at=None,
+                        active=None,
+                        pins=pins,
+                    )
+                    entered.set()
+                    await release.wait()
+
+        monkeypatch.setattr(app._thread_files, "fork", pause_before_attachment_copy)
+        async with open_local_store(settings.storage) as other, create_task_group() as tasks:
+            tasks.start_soon(hold_source)
+            with fail_after(5):
+                await entered.wait()
+            try:
+                async with other.publish_gate.shared():
+                    replacement = await publish_continuation(other.objects, frozen)
+                    selected = await other.threads.select_continuation(
+                        thread_id=thread.thread_id,
+                        expected=source,
+                        replacement=replacement,
+                        completed_run_id="run-external",
+                        read_model=ThreadReadModel(),
+                    )
+                assert selected.continuation == replacement
+                assert source in await store.source_pins.active()
+                assert await other.checkpoints.prune() == 0
+                assert await read_continuation(other.objects, source, include_display=True) == frozen
+            finally:
+                release.set()
+        assert await store.checkpoints.prune() == 3
+        assert source not in await store.objects.references()
