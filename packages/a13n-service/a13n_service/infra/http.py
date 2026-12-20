@@ -40,13 +40,22 @@ def mcp_operation(effect: Literal["read", "write"]) -> dict[str, Any]:
     return {"x-a13n-mcp": True, MCP_EFFECT: effect}
 
 
-def etag_responses(status: int = 200, *, responses: dict[int | str, dict[str, Any]] | None = None) -> dict:
+def etag_responses(
+    status: int = 200, *, responses: dict[int | str, dict[str, Any]] | None = None, configuration_only: bool = False
+) -> dict:
     """Document version headers without replacing existing success bodies or alternate responses."""
     result = dict(responses or {})
     result.setdefault(status, {})
-    header = {"description": "Strong entity tag for the resource version.", "schema": {"type": "string"}}
+    description = (
+        "Configuration version for If-Match; not a validator of the complete response."
+        if configuration_only
+        else "Strong entity tag for the resource version."
+    )
+    headers = {"ETag": {"description": description, "schema": {"type": "string"}}}
+    if configuration_only:
+        headers["Cache-Control"] = {"description": "No storage or reuse by HTTP caches.", "schema": {"type": "string"}}
     return {
-        code: {**value, "headers": {**value.get("headers", {}), "ETag": header}} if str(code).startswith("2") else value
+        code: {**value, "headers": {**value.get("headers", {}), **headers}} if str(code).startswith("2") else value
         for code, value in result.items()
     }
 
@@ -522,9 +531,11 @@ def etag(identifier: str, version: int) -> str:
     return f'"{identifier}:{version}"'
 
 
-def tagged[V: Versioned](response: Response, resource: V) -> V:
-    """The resource, with its strong ETag set on the response."""
+def tagged[V: Versioned](response: Response, resource: V, *, configuration_only: bool = False) -> V:
+    """Set the version tag, retaining its v1 wire format on uncacheable combined configuration views."""
     response.headers["ETag"] = etag(resource.id, resource.version)
+    if configuration_only:
+        response.headers["Cache-Control"] = "no-store"
     return resource
 
 

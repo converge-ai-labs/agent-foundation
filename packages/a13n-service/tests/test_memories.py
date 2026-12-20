@@ -133,6 +133,31 @@ async def test_memories_are_configured_with_preconditions_and_guides(service) ->
     ]
 
 
+@pytest.mark.parametrize("resource", ["memories", "memory-spaces"])
+async def test_file_usage_does_not_invalidate_memory_configuration(service: SimpleNamespace, resource: str) -> None:
+    created = await service.client.post(f"{service.api}/{resource}", json={"name": "Team"})
+    assert created.status_code == 201, created.text
+    assert created.headers["cache-control"] == "no-store"
+    initial = created.json()
+    tag = created.headers["etag"]
+    assert tag == etag(initial)
+    assert initial["file_count"] == 0
+    url = f"{service.api}/{resource}/{initial['id']}"
+    await create_file(service, {"id": initial.get("memory_id", initial["id"])}, "global/note.md", "A fact.")
+
+    read = await service.client.get(url, headers={"If-None-Match": tag})
+    assert read.status_code == 200, read.text
+    assert read.headers["cache-control"] == "no-store"
+    assert read.headers["etag"] == tag
+    assert read.json()["file_count"] == 1
+
+    changed = await service.client.patch(url, headers={"If-Match": tag}, json={"description": "Decisions"})
+    assert changed.status_code == 200, changed.text
+    assert changed.headers["cache-control"] == "no-store"
+    assert changed.headers["etag"] == etag(changed.json()) != tag
+    assert changed.json()["description"] == "Decisions"
+
+
 async def test_guidance_catalog_and_invalid_configuration(service) -> None:  # type: ignore[no-untyped-def]
     result = await service.client.get(f"{service.api}/memories/guidance-presets")
     assert result.status_code == 200

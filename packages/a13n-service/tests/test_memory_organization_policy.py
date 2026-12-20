@@ -443,6 +443,7 @@ async def test_standalone_policy_rechecks_model_and_coalesces_file_rounds(servic
     blocked = await service.client.get(url)
     assert blocked.json()["status"]["failure"] is not None
     assert blocked.json()["status"]["active_run_id"] is None
+    assert blocked.headers["cache-control"] == "no-store"
     await patch(service, f"models/{model}", enabled=True)
     async with transaction(service.runtime.storage) as session:
         state = await session.get_one(FileOrganizationRow, memory["id"])
@@ -461,6 +462,23 @@ async def test_standalone_policy_rechecks_model_and_coalesces_file_rounds(servic
         await organize(service.runtime)
     settled = (await service.client.get(url)).json()["status"]
     assert settled["active_run_id"] is None and settled["last_run_id"] == run_id
+
+    config_tag = configured.headers["etag"]
+    replacement = {**policy, "cooldown_seconds": 60}
+    missing = await service.client.put(url, json=replacement)
+    assert missing.status_code == 428, missing.text
+    assert missing.json()["error"]["code"] == "precondition_required"
+    # The scheduler admitted and settled a run since this configuration was read.
+    updated = await service.client.put(url, headers={"If-Match": config_tag}, json=replacement)
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["policy"]["cooldown_seconds"] == 60
+    assert updated.headers["cache-control"] == "no-store"
+    assert updated.headers["etag"] != config_tag
+    stale = await service.client.put(url, headers={"If-Match": config_tag}, json=policy)
+    assert stale.status_code == 412, stale.text
+    assert stale.json()["error"]["code"] == "precondition_failed"
+    assert stale.json()["error"]["details"]["current_etag"] == updated.headers["etag"]
+
     space = await create_space(service)
     assert (await service.client.get(f"{service.api}/memories/{space['memory_id']}/organization")).status_code == 409
 

@@ -22,7 +22,7 @@ curl -i "${A13N_SERVICE_URL%/}/api/v1/agents" -H "Authorization: Bearer $A13N_AP
 
 ## 并发控制（ETag / If-Match）
 
-修改资源时通过强 ETag（`"{id}:{version}"`）防止并发覆盖：
+需要版本校验的写入通过 `If-Match` 防止覆盖其他客户端的修改：
 
 1. 先通过 `GET` 读取资源并保留响应头中的 `ETag`（包含双引号）。
 2. 在 `PATCH` / `PUT` / `DELETE` 请求头中传入 `If-Match: "<id>:<version>"`（缺失返回 `428 precondition_required`；版本过期返回 `412 precondition_failed`，需重新读取后再提交）：
@@ -35,7 +35,9 @@ curl -i -X PATCH "${A13N_SERVICE_URL%/}/api/v1/agents/ap_example" \
   -d '{"description": "Answers billing questions"}'
 ```
 
-线程收件箱调整以及环境/记忆挂载变更统一使用**线程**的 ETag。
+修改线程收件箱或环境、记忆挂载时，使用**线程**的 ETag。模型标签使用模型键代替资源 ID。
+
+记忆、记忆空间和独立记忆的整理策略视图均返回 `Cache-Control: no-store`。写入配置时使用这些响应的 `ETag`。文件用量和调度进度可以在标签不变时更新；需要这些值时，请重新读取视图。
 
 ## 幂等请求（Idempotency-Key）
 
