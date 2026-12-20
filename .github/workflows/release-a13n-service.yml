@@ -113,11 +113,6 @@ jobs:
           )
           docker manifest inspect "$image" > /dev/null
 
-      - name: Prepare release version
-        env:
-          VERSION: ${{ needs.release-source.outputs.version }}
-        run: python scripts/prepare-release-version.py a13n-service "$VERSION"
-
       - name: Set up uv
         uses: astral-sh/setup-uv@v6
         with:
@@ -136,8 +131,16 @@ jobs:
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
 
+      - name: Prepare the Console and Skill assets from the locked workspace
+        run: make a13n-service-assets
+
+      - name: Prepare release version
+        env:
+          VERSION: ${{ needs.release-source.outputs.version }}
+        run: python scripts/prepare-release-version.py a13n-service "$VERSION"
+
       - name: Build a13n Service Python distributions, which carry the Console
-        run: make a13n-service-python-build
+        run: make a13n-service-release-build
 
       - name: Verify a13n Service artifact scope
         env:
@@ -192,11 +195,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: a13n-service
-            file: deploy/docker/images/a13n-service/Dockerfile
-          - name: a13n-browser
-            file: deploy/docker/images/browser/Dockerfile
+        name: [a13n-service, a13n-browser]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -207,10 +206,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Prepare release version
-        env:
-          VERSION: ${{ needs.release-source.outputs.version }}
-        run: python3 scripts/prepare-release-version.py a13n-service "$VERSION"
+      - name: Download the published Service wheel build
+        if: matrix.name == 'a13n-service'
+        uses: actions/download-artifact@v4
+        with:
+          name: a13n-service-python-dist
+          path: ${{ runner.temp }}/service-dist
 
       - name: Set up QEMU for arm64
         uses: docker/setup-qemu-action@v3
@@ -241,19 +242,30 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Build and publish image
+      - name: Build and publish the Service wheel image
+        if: matrix.name == 'a13n-service'
+        uses: ./.github/actions/build-service-release-image
+        with:
+          distributions: ${{ runner.temp }}/service-dist
+          version: ${{ needs.release-source.outputs.version }}
+          platforms: linux/amd64,linux/arm64
+          push: 'true'
+          tags: ${{ steps.image-tags.outputs.tags }}
+
+      - name: Build and publish the Browser image
+        if: matrix.name == 'a13n-browser'
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: ${{ matrix.file }}
+          file: deploy/docker/images/browser/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.image-tags.outputs.tags }}
           build-args: |
             BUILD_VERSION=${{ needs.release-source.outputs.version }}
             BUILD_REVISION=${{ github.sha }}
-          cache-from: type=gha,scope=release-${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=release-${{ matrix.name }}
+          cache-from: type=gha,scope=release-a13n-browser
+          cache-to: type=gha,mode=max,scope=release-a13n-browser
 
       - name: Verify published image tags
         env:

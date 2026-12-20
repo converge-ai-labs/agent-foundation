@@ -1,0 +1,36 @@
+name: Build the Service release image
+description: Install the prepared Service wheel in the shared release image, for validation or publication.
+inputs:
+  distributions:
+    description: Directory containing the prepared Service wheel
+    required: true
+  version:
+    description: Canonical Service version
+    required: true
+  tags:
+    description: Newline-separated image tags
+    required: true
+  platforms:
+    description: Target platforms
+    default: linux/amd64
+  push:
+    description: Publish to the registry instead of loading the image locally
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: docker/build-push-action@v6
+      with:
+        context: .
+        file: deploy/docker/images/a13n-service/Dockerfile
+        build-contexts: service-wheel=${{ inputs.distributions }}
+        build-args: |
+          SERVICE_INSTALL_SOURCE=release-wheel
+          BUILD_VERSION=${{ inputs.version }}
+          BUILD_REVISION=${{ github.sha }}
+        platforms: ${{ inputs.platforms }}
+        tags: ${{ inputs.tags }}
+        load: ${{ inputs.push == 'false' }}
+        push: ${{ inputs.push }}
+        cache-from: ${{ inputs.push == 'true' && 'type=gha,scope=release-a13n-service' || '' }}
+        cache-to: ${{ inputs.push == 'true' && 'type=gha,mode=max,scope=release-a13n-service' || '' }}
