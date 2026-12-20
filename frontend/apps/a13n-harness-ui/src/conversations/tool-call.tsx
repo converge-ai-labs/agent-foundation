@@ -19,7 +19,7 @@ import {
   useGuestAccess,
   useTransport,
 } from "../transport/context";
-import { result } from "../transport/client";
+import { displayContentQuery } from "./display-content";
 import {
   ArrowSquareOut,
   Check,
@@ -487,39 +487,7 @@ function HydratedToolDetails({ tool }: { tool: ToolView }) {
   const { client } = useTransport();
   const targets = tool.contentTargets!;
   const fields = useQueries({
-    queries: targets.map(
-      ({ threadId, continuation, item, ordinal, field, ref }) => ({
-        queryKey: [
-          "thread",
-          threadId,
-          "display-content",
-          continuation,
-          item,
-          ordinal,
-          field,
-          ref.id,
-        ],
-        staleTime: Infinity,
-        retry: false,
-        queryFn: ({ signal }: { signal: AbortSignal }) =>
-          result(
-            client.GET(
-              "/api/threads/{thread_id}/display/items/{item_id}/content/{field}",
-              {
-                params: {
-                  path: { thread_id: threadId, item_id: item, field },
-                  query: {
-                    continuation_id: continuation,
-                    ordinal,
-                    ref_id: ref.id,
-                  },
-                },
-                signal,
-              },
-            ),
-          ),
-      }),
-    ),
+    queries: targets.map((target) => displayContentQuery(client, target)),
   });
   const hydrated = { ...tool };
   fields.forEach(({ data }, index) => {

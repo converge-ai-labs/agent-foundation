@@ -1,4 +1,4 @@
-import type { AppCard } from "../app-plugins/contract";
+import { readAppCard, type AppCard } from "../app-plugins/contract";
 import type { ContentPart } from "@ag-ui/core";
 import { EventSchema } from "@ag-ui/core/schemas";
 import { readContentParts } from "a13n-ui";
@@ -953,24 +953,14 @@ export class FocusDisplay {
       if (!this.appCards) return;
       const value = object(event.value) ? event.value : undefined;
       const envelope = value && object(value.event) ? value.event : undefined;
-      const card = envelope?.card;
-      if (
-        !object(card) ||
-        typeof card.id !== "string" ||
-        !/^appcard_[0-9a-f]{32}$/.test(card.id) ||
-        typeof card.app_id !== "string" ||
-        typeof card.kind !== "string" ||
-        !Number.isSafeInteger(card.schema_version) ||
-        !object(card.anchor) ||
-        !("payload" in card)
-      )
-        return;
+      const card = readAppCard(envelope?.card);
+      if (!card) return;
       const id = `app-card:${card.id}`;
       this.blocks.set(id, {
         id,
         kind: "app_card",
         text: "",
-        card: card as AppCard,
+        card,
         done: true,
       });
       return;

@@ -1,4 +1,4 @@
-import { displayFixture } from "./test-display-fixture";
+import { displayFixture, displayItem } from "./test-display-fixture";
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useContext, type ReactNode } from "react";
@@ -4057,3 +4057,83 @@ it("shows drafts in the dedicated list, not inline with Project conversations", 
     await screen.findAllByRole("link", { name: /^Draft number/ }),
   ).toHaveLength(4);
 });
+
+it.each(["cancelled", "failed"] as const)(
+  "keeps copy, time and branch for a %s last display turn",
+  async (status) => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const time = "2026-09-16T12:30:00Z";
+    const source = "terminal-checkpoint";
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const detail: Schema<"ThreadDetail"> = {
+      ...threadDetail,
+      continuation_id: source,
+      thread: {
+        ...threadDetail.thread,
+        role: "ordinary",
+        last_execution: {
+          execution_id: "latest",
+          status,
+          submitted_at: "2026-09-16T12:29:00Z",
+          completed_at: time,
+        },
+      },
+    };
+    focused = { epoch: "epoch-one", cutover_sequence: 0, thread: detail };
+    vi.mocked(fetch).mockImplementation(async (request) => {
+      const url = new URL((request as Request).url);
+      if (url.pathname === `/api/threads/${id}`) return json(detail);
+      if (url.pathname.endsWith("/branch-points"))
+        return json({
+          source,
+          points: { terminal: { branch: true, edit: false } },
+        });
+      if (url.pathname.endsWith("/display"))
+        return json({
+          continuation_id: source,
+          completion_version: 1,
+          position: { attempt: 1, sequence: 3 },
+          items: [
+            displayItem("prompt", 1, "text_message", {
+              role: "user",
+              text: "Question",
+            }),
+            displayItem("partial", 2, "text_message", {
+              role: "assistant",
+              text: "Last saved prose",
+            }),
+            displayItem("terminal", 3, "observation", {
+              type: status === "failed" ? "RUN_ERROR" : "RUN_FINISHED",
+              message: "Run failed",
+            }),
+          ],
+          turns: [
+            {
+              turn_id: "terminal",
+              input_ordinal: 1,
+              end_ordinal: 4,
+              output_ordinal: 2,
+              preview: "Question",
+            },
+          ],
+        });
+      return original(request);
+    });
+    mount(`/threads/${id}`);
+    const branch = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Branch in new chat",
+    });
+    await waitFor(() => expect(branch.disabled).toBe(false));
+    const footer = branch.parentElement!;
+    expect(footer.querySelector("time")?.dateTime).toBe(
+      new Date(time).toISOString(),
+    );
+    fireEvent.click(
+      within(footer).getByRole("button", { name: "Copy message" }),
+    );
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("Last saved prose"),
+    );
+  },
+);

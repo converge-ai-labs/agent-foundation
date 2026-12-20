@@ -22,6 +22,9 @@ import { MessageBranchProvider } from "./message-branch";
 import { SendShortcutContext } from "./send-shortcut";
 import { ConversationTranscript } from "./transcript";
 
+import { projectDisplay } from "./display-projection";
+import { displayItem } from "./test-display-fixture";
+
 const checking = new ConnectivityStore(isConnectionError, () => {});
 
 const source = "input_" + "a".repeat(32);
@@ -84,6 +87,7 @@ function setup({
   shortcut = "enter" as "enter" | "mod-enter",
   parts = original,
   checkpointed = false,
+  retainedText = "",
 } = {}) {
   const queries = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -94,30 +98,68 @@ function setup({
       continuation_id: "rewound",
     },
   });
-  const get = vi.fn((path) =>
-    Promise.resolve(
-      path.endsWith("/skills")
-        ? {
-            data: {
-              catalog_id: "catalog",
-              items: [
-                {
-                  item_id: "skill-one",
-                  source_id: "test",
-                  name: "local-skill",
-                },
-              ],
+  const textPreview = "Checkpointed input";
+  const savedInput = retainedText
+    ? projectDisplay(
+        {
+          continuation_id: continuation,
+          completion_version: 1,
+          position: { attempt: 0, sequence: 0 },
+          turns: [
+            {
+              turn_id: "model-attempt-key",
+              input_ordinal: 1,
+              end_ordinal: 2,
+              preview: textPreview,
             },
-          }
-        : {
-            data: {
-              source: continuation,
-              edit_source: active ? receipt : continuation,
-              points: {
-                [checkpointed ? source : turn]: { edit: true, branch: false },
+          ],
+          items: [
+            {
+              ...displayItem("saved-input", 1, "text_message", {
+                role: "user",
+                text: textPreview,
+                metadata: inputMetadata(0),
+              }),
+              content_refs: {
+                text: {
+                  id: "ref-input",
+                  media_type: "text/plain",
+                  size_bytes: retainedText.length,
+                  preview: textPreview,
+                },
               },
             },
-          },
+          ],
+        },
+        "one",
+      )
+    : null;
+  const get = vi.fn((path, _options?) =>
+    Promise.resolve(
+      path.includes("/display/items/")
+        ? { data: { value: retainedText, truncated: false } }
+        : path.endsWith("/skills")
+          ? {
+              data: {
+                catalog_id: "catalog",
+                items: [
+                  {
+                    item_id: "skill-one",
+                    source_id: "test",
+                    name: "local-skill",
+                  },
+                ],
+              },
+            }
+          : {
+              data: {
+                source: continuation,
+                edit_source: active ? receipt : continuation,
+                points: {
+                  [checkpointed ? source : turn]: { edit: true, branch: false },
+                },
+              },
+            },
     ),
   );
   const transport = {
@@ -156,27 +198,31 @@ function setup({
                       running={active}
                       localInputs={[]}
                       blocks={[]}
-                      entries={[
-                        {
-                          position: 0,
-                          message_kind: "request",
-                          parts: [
-                            {
-                              kind: "user",
-                              text: "Checkpointed input",
-                              metadata: inputMetadata(0),
-                            },
-                          ],
-                        },
-                      ]}
-                      turns={[
-                        {
-                          turn_id: "model-attempt-key",
-                          input_position: 0,
-                          end_position: 1,
-                          preview: "Checkpointed input",
-                        },
-                      ]}
+                      entries={
+                        savedInput?.entries ?? [
+                          {
+                            position: 0,
+                            message_kind: "request",
+                            parts: [
+                              {
+                                kind: "user",
+                                text: "Checkpointed input",
+                                metadata: inputMetadata(0),
+                              },
+                            ],
+                          },
+                        ]
+                      }
+                      turns={
+                        savedInput?.turns ?? [
+                          {
+                            turn_id: "model-attempt-key",
+                            input_position: 0,
+                            end_position: 1,
+                            preview: "Checkpointed input",
+                          },
+                        ]
+                      }
                     />
                   ) : (
                     <InputContent
@@ -363,4 +409,36 @@ it("does not offer editing for a file derived from a long user input", async () 
   });
   await waitFor(() => expect(get).toHaveBeenCalled());
   expect(screen.queryByRole("button", { name: "Edit message" })).toBeNull();
+});
+
+it("loads the complete saved user body when editing without expanding the preview first", async () => {
+  const text =
+    "Checkpointed input " + "abcd ".repeat(4000) + "End of retained input";
+  const { get } = setup({ checkpointed: true, retainedText: text });
+  await screen.findByText("Checkpointed input");
+  const reads = () =>
+    get.mock.calls.filter(([path]) => path.includes("/display/items/"));
+  expect(reads()).toHaveLength(0);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Edit message" }),
+  );
+  const editor = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: "Edit message",
+  });
+  expect(editor.value).toBe(text);
+  expect(reads()).toEqual([
+    [
+      "/api/threads/{thread_id}/display/items/{item_id}/content/{field}",
+      expect.objectContaining({
+        params: {
+          path: { thread_id: "one", item_id: "saved-input", field: "text" },
+          query: {
+            continuation_id: continuation,
+            ordinal: 1,
+            ref_id: "ref-input",
+          },
+        },
+      }),
+    ],
+  ]);
 });

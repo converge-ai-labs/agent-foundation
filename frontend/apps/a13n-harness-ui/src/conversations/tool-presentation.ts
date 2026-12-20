@@ -829,7 +829,8 @@ export function savedTools(entries: Schema<"TranscriptEntry">[]) {
       part.provider ?? "function",
       part.tool_call_id,
     ]);
-  for (const entry of entries)
+  for (const entry of entries) {
+    const callsInItem = new Map<string, Part>();
     for (const [index, part] of entry.parts.entries()) {
       if (part.metadata?.display === false) continue;
       if (part.kind === "tool_call") {
@@ -845,14 +846,18 @@ export function savedTools(entries: Schema<"TranscriptEntry">[]) {
           inputComplete: true,
           stopped: true,
         });
+        if (part.display_id) callsInItem.set(part.display_id, part);
         if (part.tool_call_id) pending.set(identity(part), part);
       } else if (
         part.kind === "tool_result" ||
         (part.kind === "retry" && part.tool_call_id)
       ) {
-        const call = part.tool_call_id
-          ? pending.get(identity(part))
+        const localCall = part.display_id
+          ? callsInItem.get(part.display_id)
           : undefined;
+        const call =
+          localCall ??
+          (part.tool_call_id ? pending.get(identity(part)) : undefined);
         const view = call ? views.get(call) : undefined;
         const completed: ToolView = {
           ...(view || {
@@ -903,10 +908,12 @@ export function savedTools(entries: Schema<"TranscriptEntry">[]) {
         if (call && view) {
           views.set(call, completed);
           views.set(part, null);
-          pending.delete(identity(part));
+          if (call.display_id) callsInItem.delete(call.display_id);
+          if (call.tool_call_id) pending.delete(identity(call));
         } else views.set(part, completed);
       }
     }
+  }
   // Saved history has no Run scope for native process handles. Only correlate
   // Host execution IDs backed by a visible receipt, never process-* handles.
   const processes = new ProcessObservations();

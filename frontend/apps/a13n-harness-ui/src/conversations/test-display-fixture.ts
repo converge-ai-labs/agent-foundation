@@ -102,3 +102,21 @@ export function displayFixture(page: FixturePage) {
     })),
   };
 }
+
+export function displayItem(
+  id: string,
+  ordinal: number,
+  kind: Schema<"Item">["kind"],
+  content: Schema<"Item">["content"],
+): Schema<"Item"> {
+  return {
+    id,
+    ordinal,
+    kind,
+    content,
+    state: "completed",
+    started_at: "2026-01-01T00:00:00Z",
+    first_stream_id: "0-0",
+    last_stream_id: "0-0",
+  };
+}

@@ -16,9 +16,11 @@ from anyio import Event, move_on_after, sleep, to_thread
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from pydantic_ai.messages import ModelResponse
 
+from a13n_harness_ui.app_cards import APP_CARD_EVENT, parse_app_card
 from a13n_harness_ui.display_history import DisplayHistory, import_display_history
 from a13n_harness_ui.errors import ObjectIntegrityError, StoreConflictError, ThreadError
 from a13n_harness_ui.guest_tool_privacy import guest_item, private_tool_payload
+from a13n_harness_ui.question_receipts import QUESTION_RECEIPTS_KEY, question_receipts_from_metadata
 from a13n_harness_ui.storage.child_display import child_history
 from a13n_harness_ui.storage.continuations import (
     ContinuationDisplay,
@@ -461,10 +463,51 @@ class DisplayReader:
 
     async def _project(self, scope: DisplayAccess, page: DisplayPage, item: Item) -> Item:
         if _hidden(item):
+            metadata = item.content.get("metadata")
+            if (
+                not scope.guest
+                and not item.content.get("subagentRunId")
+                and isinstance(metadata, dict)
+                and metadata.get("source_id") == "tool_execution.completion"
+            ):
+                for edge in page.fields.get(item.id, ()):
+                    if edge.field == "metadata":
+                        metadata = await read_value(self._store.objects, edge)
+                        break
+                if receipts := question_receipts_from_metadata(metadata):
+                    return item.model_copy(
+                        update={
+                            "kind": "observation",
+                            "content": {
+                                "type": "QUESTION_RECEIPT",
+                                "metadata": {
+                                    "display": False,
+                                    "source_id": "tool_execution.completion",
+                                    "harness_ui": {
+                                        QUESTION_RECEIPTS_KEY: [receipt.model_dump(mode="json") for receipt in receipts]
+                                    },
+                                },
+                            },
+                            "content_refs": {},
+                        }
+                    )
             return item.model_copy(update={"content": {"redacted": True}, "content_refs": {}})
         if scope.guest:
             return await self._guest(page, item)
-        return _public(item)
+        public = _public(item)
+        if item.content.get("name") == APP_CARD_EVENT and (ref := item.content_refs.get("value")) is not None:
+            # The bounded card can fit 16 KiB while its event envelope does not.
+            for edge in page.fields.get(item.id, ()):
+                if edge.field == "value" and (card := parse_app_card(await read_value(self._store.objects, edge, ref))):
+                    return public.model_copy(
+                        update={
+                            "content": {**public.content, "value": {"event": {"card": card.model_dump(mode="json")}}},
+                            "content_refs": {
+                                field: value for field, value in public.content_refs.items() if field != "value"
+                            },
+                        }
+                    )
+        return public
 
     async def _range(
         self, display: ContinuationDisplayV2, first: int, last: int

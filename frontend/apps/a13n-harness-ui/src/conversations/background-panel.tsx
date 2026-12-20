@@ -3,7 +3,7 @@ import { ThreadLinksPanel } from "../native/thread-links";
 import { BackgroundStateIcon } from "./background-state-icon";
 import { TerminalWindow, Wrench, CirclesThree } from "@phosphor-icons/react";
 import { ChildInputLabels } from "./input-content";
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "a13n-ui";
 import { useTranslation } from "../i18n";
@@ -211,8 +211,21 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
       restorePrependAnchor(reader.current, prepend.current);
       prepend.current = null;
     } else if (follow.current) {
-      reader.current.scrollTop = reader.current.scrollHeight;
+      const element = reader.current;
+      element.scrollTop = Math.max(
+        0,
+        element.scrollHeight - element.clientHeight,
+      );
     }
+  });
+  useEffect(() => {
+    const element = reader.current;
+    if (
+      element &&
+      element.clientHeight > 0 &&
+      element.scrollHeight <= element.clientHeight
+    )
+      requestEarlier();
   });
   return (
     <>

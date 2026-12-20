@@ -15,6 +15,24 @@ export function appText(text: AppText, language: string): string {
         "");
 }
 export type AppCard = components["schemas"]["AppCard"];
+
+export function readAppCard(value: unknown): AppCard | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const card = value as Record<string, unknown>;
+  if (
+    typeof card.id !== "string" ||
+    !/^appcard_[0-9a-f]{32}$/.test(card.id) ||
+    typeof card.app_id !== "string" ||
+    typeof card.kind !== "string" ||
+    !Number.isSafeInteger(card.schema_version) ||
+    !card.anchor ||
+    typeof card.anchor !== "object" ||
+    Array.isArray(card.anchor) ||
+    !("payload" in card)
+  )
+    return;
+  return card as AppCard;
+}
 export type PromptSubmitted = {
   type: "prompt_submitted";
   threadId: string;

@@ -1,4 +1,6 @@
+import { readAppCard } from "../app-plugins/contract";
 import type { Schema } from "../transport/client";
+import { asyncQuestionReceipts } from "./async-question-receipts";
 
 type Item = Schema<"Item">;
 type Part = Schema<"TranscriptPart">;
@@ -12,6 +14,7 @@ export type DisplayContentTarget = {
 };
 export type DisplayPart = Part & {
   contentTargets?: DisplayContentTarget[];
+  textTarget?: DisplayContentTarget;
 };
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -33,7 +36,13 @@ function parts(
 ): DisplayPart[] {
   const { content } = item;
   const metadata = { ...object(content.metadata) };
-  if (metadata.display === false || content.redacted) return [];
+  if (content.redacted) return [];
+  if (
+    content.type === "QUESTION_RECEIPT" &&
+    asyncQuestionReceipts(metadata).length
+  )
+    return [{ kind: "other", display_id: item.id, metadata }];
+  if (metadata.display === false) return [];
   const scope = text(content.acpSessionId);
   if (content.subagentRunId && !scope) return [];
   if (scope) metadata["a13n.acp.scope"] = scope;
@@ -75,7 +84,7 @@ function parts(
             : (text(content.text) ?? ""),
         citations: array(content.citations),
         text_truncated: !!item.content_refs?.text,
-        contentTargets: targets("text"),
+        textTarget: targets("text")[0],
       },
     ];
   }
@@ -138,7 +147,7 @@ function parts(
   const name = text(content.name);
   const value = object(content.value);
   if (name === "a13n.app.card" || content.app_card) {
-    const card = (value ?? object(content.app_card)) as Part["app_card"];
+    const card = readAppCard(object(value?.event)?.card ?? content.app_card);
     return card ? [{ ...base, kind: "app_card", app_card: card }] : [];
   }
   if (content.type === "LEGACY_PART") {
@@ -268,7 +277,8 @@ export function projectDisplay(
     completion_version: window.completion_version,
     earlier_turns_cursor: window.earlier_cursor,
     later_turns_cursor: window.later_cursor,
-    total: window.items.at(-1)?.ordinal ?? 0,
+    // Presentation positions retain the wire ordinals; turn ends are exclusive.
+    total: window.items.length ? window.items.at(-1)!.ordinal + 1 : 0,
     entries: window.items.flatMap((item): Schema<"TranscriptEntry">[] => {
       const projected = parts(item, window.continuation_id, threadId);
       const failure =

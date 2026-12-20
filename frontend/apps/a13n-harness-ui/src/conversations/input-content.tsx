@@ -15,6 +15,8 @@ import { ArrowUpRight, Chats } from "@phosphor-icons/react";
 import { MessageActionButton, MessageBranches } from "./message-branch";
 import { MessageEditEditor, type InlineEdit } from "./message-edit";
 import { CopyMessage } from "./copy-message";
+import { SavedDisplayText, useDisplayTextLoader } from "./display-content";
+import type { DisplayContentTarget } from "./display-projection";
 import { retainedSkillSpans, skillDisplayName } from "./skill-references";
 import skillStyles from "./skill-chip.module.css";
 import type { Schema } from "../transport/client";
@@ -60,6 +62,7 @@ export type InputPart = {
   text?: string | null;
   value?: unknown;
   text_truncated?: boolean;
+  textTarget?: DisplayContentTarget;
   metadata?: Record<string, unknown> | null;
 };
 function object(value: unknown): value is Record<string, unknown> {
@@ -307,8 +310,12 @@ function composerIdentity(part: InputPart) {
 }
 function inputMessagePieces(parts: InputPart[], includeAttachments: boolean) {
   const seen = new Set<string>();
-  const pieces: { text: string; inline: boolean; longText?: LongTextInput }[] =
-    [];
+  const pieces: {
+    text: string;
+    inline: boolean;
+    longText?: LongTextInput;
+    textTarget?: DisplayContentTarget;
+  }[] = [];
   for (const part of parts) {
     if (
       part.metadata?.display === false ||
@@ -326,7 +333,13 @@ function inputMessagePieces(parts: InputPart[], includeAttachments: boolean) {
       seen.add(identity);
       text = longText ? "" : `[${attachment.name}]`;
     }
-    if (text || longText) pieces.push({ text, inline: !!composer, longText });
+    if (text || longText || part.textTarget)
+      pieces.push({
+        text,
+        inline: !!composer,
+        longText,
+        textTarget: attachment ? undefined : part.textTarget,
+      });
   }
   return pieces;
 }
@@ -346,6 +359,7 @@ function joinInputPieces(pieces: { text: string; inline: boolean }[]) {
 
 function editContent(
   parts: InputPart[],
+  allowDeferred = false,
 ): Pick<InlineEdit, "text" | "attachments"> | null {
   const attachments: InlineEdit["attachments"] = [];
   let text = "";
@@ -360,7 +374,10 @@ function editContent(
       if (seen.has(id)) continue;
       seen.add(id);
       attachments.push({ id, attachment, offset: text.length });
-    } else if (part.kind === "user" && !part.text_truncated) {
+    } else if (
+      part.kind === "user" &&
+      (!part.text_truncated || (allowDeferred && part.textTarget))
+    ) {
       text += part.text ?? "";
     } else {
       return null;
@@ -389,6 +406,12 @@ export function InputContent({
   const { t } = useTranslation();
   const transport = useContext(TransportContext);
   const [expanded, setExpanded] = useState(false);
+  const loadSavedText = useDisplayTextLoader();
+  const [editLoad, setEditLoad] = useState<"idle" | "loading" | "error">(
+    "idle",
+  );
+  const editRequest = useRef<AbortController>(undefined);
+  useEffect(() => () => editRequest.current?.abort(), []);
   const contentId = useId();
   const guest = useGuestAccess();
   const canLink = useCanLinkThread();
@@ -443,26 +466,31 @@ export function InputContent({
   const oversized = longTexts.some(
     ({ attachment }) => attachment.size > TEXT_PREVIEW_LIMIT,
   );
-  const loadCopyText = hasLongText
-    ? async (signal: AbortSignal) => {
-        if (!transport || !threadId || oversized) return null;
-        return joinInputPieces(
-          await Promise.all(
-            copyPieces.map(async (piece) => ({
-              inline: piece.inline,
-              text: piece.longText
-                ? await loadLongText(
-                    transport,
-                    threadId,
-                    piece.longText.attachment.attachment_id,
-                    signal,
-                  )
-                : piece.text,
-            })),
-          ),
-        );
-      }
-    : undefined;
+  const hasTextRefs = copyPieces.some((piece) => piece.textTarget);
+  const loadCopyText =
+    hasLongText || hasTextRefs
+      ? async (signal: AbortSignal) => {
+          if (!transport || (hasLongText && (!threadId || oversized)))
+            return null;
+          return joinInputPieces(
+            await Promise.all(
+              copyPieces.map(async (piece) => ({
+                inline: piece.inline,
+                text: piece.longText
+                  ? await loadLongText(
+                      transport,
+                      threadId!,
+                      piece.longText.attachment.attachment_id,
+                      signal,
+                    )
+                  : piece.textTarget
+                    ? await loadSavedText(piece.textTarget)
+                    : piece.text,
+              })),
+            ),
+          );
+        }
+      : undefined;
   const actions = useContext(MessageBranches);
   const editor = actions?.editor;
   const identity =
@@ -488,11 +516,15 @@ export function InputContent({
     actions.points?.[branchKey]?.edit &&
     !actions.blocked &&
     !actions.pending
-      ? editContent(parts)
+      ? editContent(parts, true)
       : null;
 
   const showActions =
-    hasLongText || copyText.trim() || timestamp != null || editable;
+    hasLongText ||
+    hasTextRefs ||
+    copyText.trim() ||
+    timestamp != null ||
+    editable;
 
   const source = visible
     .map((part) => threadMessage(part.metadata))
@@ -569,6 +601,15 @@ export function InputContent({
         );
       }
       const text = part.text || "";
+      if (part.textTarget && part.kind === "user")
+        return (
+          <SavedDisplayText
+            key={index}
+            target={part.textTarget}
+            preview={text}
+            render={renderText}
+          />
+        );
       if (part.kind !== "media" && !text) return null;
       const spans = retainedSkillSpans(text, part.metadata?.harness_ui);
       const points = [...text];
@@ -709,29 +750,71 @@ export function InputContent({
                 )
           }
           timestamp={timestamp}
+          truncated={parts.some(
+            (part) => part.text_truncated && !part.textTarget,
+          )}
           action={
             actions &&
             branchKey !== undefined &&
             !source && (
               <MessageActionButton
                 kind="edit"
-                disabled={!editable}
-                onClick={() => {
-                  if (editable && identity && actions.editSource)
-                    editor?.setDraft({
+                disabled={!editable || editLoad === "loading"}
+                onClick={async () => {
+                  if (!editable || !identity || !actions.editSource || !editor)
+                    return;
+                  const selection = {
+                    turn_key: branchKey,
+                    expected_source: actions.editSource,
+                  };
+                  if (!hasTextRefs) {
+                    editor.setDraft({
                       ...editable,
                       identity,
                       inputPosition,
-                      selection: {
-                        turn_key: branchKey,
-                        expected_source: actions.editSource,
-                      },
+                      selection,
                     });
+                    return;
+                  }
+                  const request = new AbortController();
+                  editRequest.current = request;
+                  setEditLoad("loading");
+                  try {
+                    const hydrated = await Promise.all(
+                      parts.map(async (part) =>
+                        part.textTarget && part.metadata?.display !== false
+                          ? {
+                              ...part,
+                              text: await loadSavedText(part.textTarget),
+                              text_truncated: false,
+                            }
+                          : part,
+                      ),
+                    );
+                    if (request.signal.aborted) return;
+                    const full = editContent(hydrated);
+                    if (full)
+                      editor.setDraft({
+                        ...full,
+                        identity,
+                        inputPosition,
+                        selection,
+                      });
+                    setEditLoad("idle");
+                  } catch {
+                    if (!request.signal.aborted) setEditLoad("error");
+                  }
                 }}
               />
             )
           }
         />
+      )}
+      {editLoad === "loading" && (
+        <span role="status">{t("Loading message…")}</span>
+      )}
+      {editLoad === "error" && (
+        <span role="status">{t("Could not load the full message.")}</span>
       )}
       {nonImageTargets.length > 0 && (
         <AttachmentPreviewSheet

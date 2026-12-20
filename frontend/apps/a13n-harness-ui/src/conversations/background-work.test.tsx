@@ -906,3 +906,84 @@ it("retries the failed child detail before loading the transcript", async () => 
     ).toBe(true),
   );
 });
+
+it.each([false, true])(
+  "fills a child reader when the latest page is only a folded Work log (failure=%s)",
+  async (fail) => {
+    const test = setup([child("one")]);
+    const initial = test.GET.getMockImplementation()!;
+    let failures = fail ? 1 : 0;
+    let earlierReads = 0;
+    const getHeight = vi
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockReturnValue(360);
+    const getScrollHeight = vi
+      .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.textContent?.includes("Earlier child output") ? 720 : 360;
+      });
+    test.GET.mockImplementation(async (path, options) => {
+      if (!path.endsWith("/display")) return initial(path, options);
+      const cursor = options?.params?.query?.cursor;
+      if (cursor) earlierReads++;
+      if (cursor && failures-- > 0)
+        throw new Error("Earlier child output unavailable");
+      return {
+        data: displayFixture({
+          continuation_id: "child-source",
+          next_cursor: cursor ? null : "earlier",
+          turns: cursor
+            ? []
+            : [
+                {
+                  turn_id: "child-turn",
+                  input_position: 1,
+                  end_position: 65,
+                  preview: "Child input",
+                },
+              ],
+          entries: cursor
+            ? [
+                {
+                  position: 0,
+                  message_kind: "response",
+                  parts: [{ kind: "assistant", text: "Earlier child output" }],
+                },
+              ]
+            : Array.from({ length: 64 }, (_, index) => ({
+                position: index + 1,
+                message_kind: "response",
+                parts: [{ kind: "thinking", text: `Thought ${index}` }],
+              })),
+        }),
+      };
+    });
+    try {
+      render(
+        test.view(
+          "root",
+          <BackgroundPanel
+            target={{
+              kind: "child",
+              threadId: "root",
+              id: "one",
+              title: "Agent one",
+            }}
+          />,
+        ),
+      );
+      if (fail) {
+        const retry = await screen.findByRole("button", { name: "Show more" });
+        expect(earlierReads).toBe(1);
+        await act(async () => {});
+        expect(earlierReads).toBe(1);
+        await userEvent.click(retry);
+      }
+      await screen.findByText("Earlier child output");
+      expect(earlierReads).toBe(fail ? 2 : 1);
+    } finally {
+      getHeight.mockRestore();
+      getScrollHeight.mockRestore();
+    }
+  },
+);

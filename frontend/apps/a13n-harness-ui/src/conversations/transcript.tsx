@@ -23,6 +23,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type ComponentProps,
 } from "react";
 import { ScrollArea } from "a13n-ui";
 import {
@@ -71,6 +72,8 @@ import { MessageText } from "./message-text";
 import { MessageActionButton, MessageBranches } from "./message-branch";
 import { RecoveryText } from "./run-activity";
 import { CopyMessage } from "./copy-message";
+import { SavedDisplayText, useDisplayTextLoader } from "./display-content";
+import type { DisplayContentTarget, DisplayPart } from "./display-projection";
 import { ContextActivity } from "./context-activity";
 import { FailureNotice } from "./failure-notice";
 
@@ -343,6 +346,7 @@ type Row = {
   | {
       kind: "assistant";
       text: string;
+      textTarget?: DisplayContentTarget;
       citations?: readonly Citation[];
       responseGroup?: string;
       truncated?: boolean;
@@ -405,7 +409,11 @@ function mergeAssistantRows(rows: Row[]): Row[] {
       group.push(next);
       index++;
     }
-    if (group.length === 1 || !group.some((row) => row.citations?.length)) {
+    if (
+      group.length === 1 ||
+      group.some((row) => row.textTarget) ||
+      !group.some((row) => row.citations?.length)
+    ) {
       result.push(...group);
       continue;
     }
@@ -419,6 +427,10 @@ function mergeAssistantRows(rows: Row[]): Row[] {
   return result;
 }
 
+function copyTextAvailable(rows: readonly AssistantRow[]) {
+  return rows.some((row) => row.text.trim() || row.textTarget);
+}
+
 function replyCopy(rows: readonly AssistantRow[], unavailable: string) {
   return formatCitedCopyText(
     mergeCitedSegments(
@@ -426,6 +438,41 @@ function replyCopy(rows: readonly AssistantRow[], unavailable: string) {
       "\n\n",
     ),
     unavailable,
+  );
+}
+
+function ReplyCopy({
+  rows,
+  ...props
+}: { rows: readonly AssistantRow[] } & Pick<
+  ComponentProps<typeof CopyMessage>,
+  "action" | "timestamp"
+>) {
+  const { t } = useTranslation();
+  const load = useDisplayTextLoader();
+  const unavailable = `[${t("Source unavailable")}]`;
+  return (
+    <CopyMessage
+      {...props}
+      text={replyCopy(rows, unavailable)}
+      loadText={
+        rows.some((row) => row.textTarget)
+          ? async () =>
+              replyCopy(
+                await Promise.all(
+                  rows.map(async (row) =>
+                    row.textTarget
+                      ? { ...row, text: await load(row.textTarget) }
+                      : row,
+                  ),
+                ),
+                unavailable,
+              )
+          : undefined
+      }
+      unavailableMessage={t("Could not load the full message.")}
+      truncated={rows.some((row) => row.truncated && !row.textTarget)}
+    />
   );
 }
 
@@ -499,7 +546,8 @@ function savedRows(
     const start = rows.length;
     const workId = entry.parts[0]?.metadata?.["a13n.work_id"];
     const displayId = entry.parts[0]?.display_id;
-    entry.parts.forEach((part, index) => {
+    entry.parts.forEach((value, index) => {
+      const part: DisplayPart = value;
       const partStart = rows.length;
       const acpScope = part.metadata?.["a13n.acp.scope"];
       if (part.kind === "app_card") {
@@ -602,6 +650,7 @@ function savedRows(
           text: part.text ?? "",
           citations: readCitations(part.citations),
           truncated: part.text_truncated,
+          textTarget: part.textTarget,
         });
       } else if (part.kind === "thinking") {
         rows.push({
@@ -1218,9 +1267,12 @@ function Rows({
       : turn?.turn_id;
   const point = key && actions?.points?.[key];
   const notificationTitle = useNoticeLabel();
-  const copyText = replyCopy(output, `[${t("Source unavailable")}]`);
   return groupRows(
-    guest ? rows.filter((row) => row.kind !== "app_card") : rows,
+    guest
+      ? rows.filter(
+          (row) => row.kind !== "app_card" && row.kind !== "question_receipt",
+        )
+      : rows,
   ).map((row, index, all) => (
     <div
       key={row.id}
@@ -1309,18 +1361,33 @@ function Rows({
             }
             slot={row.replySlot}
           >
-            <MessageText
-              text={row.text}
-              citations={row.citations}
-              streaming={row.streaming && !row.truncated}
-              previewHtml={!row.streaming && !row.truncated}
-            />
+            {row.textTarget ? (
+              <SavedDisplayText
+                target={row.textTarget}
+                preview={row.text}
+                render={(text) => (
+                  <MessageText
+                    text={text}
+                    citations={row.citations}
+                    previewHtml={text !== row.text}
+                  />
+                )}
+              />
+            ) : (
+              <MessageText
+                text={row.text}
+                citations={row.citations}
+                streaming={row.streaming && !row.truncated}
+                previewHtml={!row.streaming && !row.truncated}
+              />
+            )}
           </AnnotatedReply>
-          {row.truncated && (
+          {row.truncated && !row.textTarget && (
             <small>{t("Saved preview truncated by the server.")}</small>
           )}
-          {row === output.at(-1) && copyText.trim() && (
-            <CopyMessage
+          {row === output.at(-1) && copyTextAvailable(output) && (
+            <ReplyCopy
+              rows={output}
               action={
                 messageActions &&
                 actions &&
@@ -1339,8 +1406,6 @@ function Rows({
               timestamp={
                 turn?.final_position != null ? row.timestamp : undefined
               }
-              text={copyText}
-              truncated={output.some((part) => part.truncated)}
             />
           )}
         </section>
@@ -2129,10 +2194,9 @@ function TurnSegments({
       {turn && stoppedAt && (
         <div className={styles.assistantMessage}>
           {stopped?.notice}
-          <CopyMessage
+          <ReplyCopy
+            rows={output}
             timestamp={stoppedAt}
-            text={replyCopy(output, `[${t("Source unavailable")}]`)}
-            truncated={output.some((row) => row.truncated)}
             action={
               actions?.points?.[turn.turn_id]?.branch && (
                 <MessageActionButton
