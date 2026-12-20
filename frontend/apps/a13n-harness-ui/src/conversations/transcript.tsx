@@ -31,7 +31,6 @@ import {
   readCitations,
   type Citation,
 } from "a13n-ui/citations";
-import { useTurnHistory } from "./queries";
 import {
   captureReadingAnchor,
   restoreReadingAnchor,
@@ -311,6 +310,7 @@ type Row = {
   anchor?: string;
   position?: number;
   readingAnchor?: string;
+  workId?: string;
   replySlot?: string;
   savedReplyAnchor?: string;
   turnId?: string;
@@ -497,6 +497,8 @@ function savedRows(
         ? entry.parts.map((part) => botInputId(part.metadata)).find(Boolean)
         : undefined;
     const start = rows.length;
+    const workId = entry.parts[0]?.metadata?.["a13n.work_id"];
+    const displayId = entry.parts[0]?.display_id;
     entry.parts.forEach((part, index) => {
       const partStart = rows.length;
       const acpScope = part.metadata?.["a13n.acp.scope"];
@@ -650,7 +652,9 @@ function savedRows(
         entry.timestamp ?? undefined,
       );
       rows[index].position = entry.position;
-      rows[index].readingAnchor = `saved:${entry.position}:${index - start}`;
+      rows[index].readingAnchor =
+        `saved:${displayId ?? entry.position}:${index - start}`;
+      if (typeof workId === "string") rows[index].workId = workId;
     }
     if (rows.length > start && continuation)
       rows[start].anchor = `entry:${continuation}:${entry.position}`;
@@ -666,6 +670,7 @@ function liveRows(
   const rows: Row[] = [];
   const seenReceipts = new Set<string>();
   let previousChild: string | undefined;
+  let workAnchor: string | undefined;
   const botInputs = new Map(
     blocks.flatMap((block) => {
       const id =
@@ -816,6 +821,15 @@ function liveRows(
       rows[index].subagentRunId = block.subagentRunId;
       rows[index].acpScope = block.acpSessionId;
       rows[index].timestamp = timestampMilliseconds(block.timestamp);
+      rows[index].workId = workAnchor;
+    }
+    if (
+      !block.subagentRunId &&
+      !block.acpSessionId &&
+      (((block.kind === "user" || block.kind === "assistant") && block.text) ||
+        block.kind === "media")
+    ) {
+      workAnchor = block.id;
     }
   }
   return mergeAssistantRows(rows);
@@ -1526,9 +1540,6 @@ export function ConversationTranscript({
   threadId,
   gap = false,
   turns = [],
-  loadDetails = false,
-  sealedPrefixes,
-  onSavedEntries,
   pending,
   activity,
   currentFailureRunId,
@@ -1545,9 +1556,6 @@ export function ConversationTranscript({
   activity?: ReactNode;
   pending?: PendingInteraction;
   turns?: Schema<"TranscriptTurn">[];
-  loadDetails?: boolean;
-  sealedPrefixes?: Record<string, number>;
-  onSavedEntries?: (entries: Schema<"TranscriptEntry">[]) => void;
   entries: Schema<"TranscriptEntry">[];
   blocks: DisplayBlock[];
   localInputs: LocalInput[];
@@ -1637,10 +1645,6 @@ export function ConversationTranscript({
           turns={turns}
           localInputs={localInputs}
           threadId={threadId}
-          loadDetails={loadDetails}
-          sealedPrefixes={sealedPrefixes}
-          onSavedEntries={onSavedEntries}
-          continuation={continuation}
           pending={pending}
           running={running}
         />
@@ -1672,10 +1676,6 @@ function TurnRows({
   turns,
   localInputs,
   threadId,
-  loadDetails,
-  sealedPrefixes,
-  onSavedEntries,
-  continuation,
   pending,
   running = false,
 }: {
@@ -1686,10 +1686,6 @@ function TurnRows({
   turns: Schema<"TranscriptTurn">[];
   localInputs: LocalInput[];
   threadId: string;
-  loadDetails: boolean;
-  sealedPrefixes?: Record<string, number>;
-  onSavedEntries?: (entries: Schema<"TranscriptEntry">[]) => void;
-  continuation?: string | null;
   running?: boolean;
 }) {
   const indexed = useMemo(() => {
@@ -1722,18 +1718,30 @@ function TurnRows({
   );
   // Composer source identity spans preview -> live -> saved, while native
   // turn identity owns navigation. They need not be the same identifier.
+  const committedKeys = useRef<{ threadId: string; keys: Map<string, string> }>(
+    undefined,
+  );
   const presentationKeys = new Map(
     turns.map((turn) => {
       const input = indexed.byTurn
         .get(turn.turn_id)
         ?.find((entry) => entry.position === turn.input_position);
       const source = input?.parts.map(inputSource).find(Boolean);
+      const previous =
+        committedKeys.current?.threadId === threadId
+          ? committedKeys.current.keys.get(turn.turn_id)
+          : undefined;
       return [
         turn.turn_id,
-        source ? `input:${source}` : `turn:${turn.turn_id}`,
-      ];
+        previous ?? (source ? `input:${source}` : `turn:${turn.turn_id}`),
+      ] as const;
     }),
   );
+  // A continuous page can initially omit its turn's input. Discovering that
+  // source on prepend must not remount an already visible Work log.
+  useLayoutEffect(() => {
+    committedKeys.current = { threadId, keys: presentationKeys };
+  });
   const groups: {
     id: string;
     presentationKey: string;
@@ -1811,29 +1819,9 @@ function TurnRows({
             <Turn
               key={group.presentationKey}
               {...group}
+              threadId={threadId}
               pending={index === groups.length - 1 ? pending : undefined}
               running={running && index === groups.length - 1}
-              entries={
-                group.turn ? indexed.byTurn.get(group.turn.turn_id)! : entries
-              }
-              threadId={threadId}
-              missing={
-                !!group.turn &&
-                (indexed.byTurn.get(group.turn.turn_id)!.length <
-                  group.turn.end_position - group.turn.input_position ||
-                  indexed.byTurn
-                    .get(group.turn.turn_id)!
-                    .some((entry) => entry.preview))
-              }
-              loadDetails={loadDetails}
-              seal={
-                group.turn &&
-                Object.entries(sealedPrefixes ?? {})
-                  .sort((a, b) => a[1] - b[1])
-                  .find(([, end]) => end >= group.turn!.end_position)?.[0]
-              }
-              onSavedEntries={onSavedEntries}
-              continuation={continuation}
             />
           )}
           {connectorOffers
@@ -1865,22 +1853,12 @@ type TurnProps = {
   turn?: Schema<"TranscriptTurn">;
   rows: Row[];
   threadId: string;
-  missing: boolean;
-  entries: Schema<"TranscriptEntry">[];
-  loadDetails: boolean;
-  seal?: string;
-  onSavedEntries?: (entries: Schema<"TranscriptEntry">[]) => void;
-  continuation?: string | null;
 };
 const Turn = memo(
   function Turn(props: TurnProps) {
     const { t } = useTranslation();
     const origin = props.turn?.schedule_origin;
-    const content = props.loadDetails ? (
-      <TurnHistory {...props} />
-    ) : (
-      <TurnSegments {...props} />
-    );
+    const content = <TurnSegments {...props} />;
     if (!origin) return content;
     if (props.turn?.schedule_quiet) {
       return (
@@ -1928,119 +1906,9 @@ const Turn = memo(
     before.threadId === after.threadId &&
     before.pending === after.pending &&
     before.running === after.running &&
-    before.missing === after.missing &&
-    before.entries === after.entries &&
-    before.loadDetails === after.loadDetails &&
-    before.seal === after.seal &&
-    before.onSavedEntries === after.onSavedEntries &&
-    before.continuation === after.continuation &&
     before.rows.length === after.rows.length &&
     before.rows.every((row, index) => row === after.rows[index]),
 );
-
-function TurnHistory({
-  turn,
-  entries,
-  rows,
-  continuation,
-  onSavedEntries,
-  seal,
-  ...props
-}: {
-  pending?: PendingInteraction;
-  running?: boolean;
-  id: string;
-  turn?: Schema<"TranscriptTurn">;
-  entries: Schema<"TranscriptEntry">[];
-  rows: Row[];
-  threadId: string;
-  missing: boolean;
-  continuation?: string | null;
-  onSavedEntries?: (entries: Schema<"TranscriptEntry">[]) => void;
-  seal?: string;
-}) {
-  const section = useRef<HTMLElement>(null);
-  const [requested, setRequested] = useState(false);
-  const history = useTurnHistory(
-    props.threadId,
-    continuation,
-    turn,
-    requested && !!turn,
-    seal,
-  );
-  useEffect(() => {
-    if (history.data) onSavedEntries?.(history.data);
-  }, [history.data, onSavedEntries]);
-  const loaded = useMemo(() => {
-    const byPosition = new Map<number, Schema<"TranscriptEntry">>();
-    for (const entry of [...entries, ...(history.data ?? [])]) {
-      if (
-        turn &&
-        entry.position >= turn.input_position &&
-        entry.position < turn.end_position
-      )
-        byPosition.set(entry.position, entry);
-    }
-    return [...byPosition.values()].sort((a, b) => a.position - b.position);
-  }, [entries, history.data, turn]);
-  const currentFailureRunId = useContext(CurrentFailureRun);
-  const saved = useMemo(
-    () =>
-      savedRows(
-        loaded,
-        savedToolGroups(loaded),
-        continuation,
-        currentFailureRunId,
-        props.threadId,
-      ),
-    [loaded, continuation, currentFailureRunId, props.threadId],
-  );
-  const savedInputs = new Set(
-    saved
-      .filter(
-        (row) =>
-          row.kind === "input" ||
-          row.kind === "question_receipt" ||
-          row.kind === "app_card",
-      )
-      .map((row) => row.id),
-  );
-  const merged = [
-    ...refreshAppCards(saved, rows),
-    ...rows.filter(
-      (row) =>
-        (row.position === undefined || (row.kind === "app_card" && row.live)) &&
-        !savedInputs.has(row.id),
-    ),
-  ];
-  const loadDetails = () => {
-    if (history.isFetching) return;
-    if (!requested) setRequested(true);
-    else if (history.isError && !history.data) void history.retryRead();
-    else if (history.hasNextPage) void history.fetchNextPage();
-  };
-  return (
-    <TurnSegments
-      section={section}
-      {...props}
-      turn={turn}
-      rows={turn ? merged : rows}
-      entries={turn ? loaded : entries}
-      missing={
-        !!turn &&
-        (loaded.length < turn.end_position - turn.input_position ||
-          loaded.some((entry) => entry.preview))
-      }
-      retry={
-        !requested || history.isError || history.hasNextPage
-          ? loadDetails
-          : undefined
-      }
-      loading={history.isFetching}
-      error={history.error}
-    />
-  );
-}
 
 // Presentation identity is separate from source identity. Match only the same
 // text slot within an input boundary when live text becomes saved verbatim.
@@ -2106,34 +1974,14 @@ function usePresentedRows(rows: Row[], complete: boolean) {
 }
 
 function TurnSegments({
-  section,
   id,
   turn,
   rows: sourceRows,
-  entries,
   threadId,
-  missing,
-  retry,
-  loading = false,
-  error,
   pending,
   running = false,
-}: {
-  section?: React.Ref<HTMLElement>;
-  pending?: PendingInteraction;
-  running?: boolean;
-  id: string;
-  turn?: Schema<"TranscriptTurn">;
-  rows: Row[];
-  entries: Schema<"TranscriptEntry">[];
-  threadId: string;
-  missing: boolean;
-  retry?: () => void;
-  loading?: boolean;
-  error?: unknown;
-}) {
+}: TurnProps) {
   const { t } = useTranslation();
-  const { owns } = useConnectivity();
   const rows = usePresentedRows(
     questionRows(
       groupAcpRows(sourceRows).map((row) =>
@@ -2146,7 +1994,7 @@ function TurnSegments({
       ),
       pending,
     ),
-    !missing,
+    !running,
   );
   const complete =
     turn?.final_position != null &&
@@ -2155,16 +2003,15 @@ function TurnSegments({
   const stoppedAt =
     stopped && stopped.id === turn?.turn_id ? stopped.time : undefined;
   const actions = useContext(MessageBranches);
-  const lastProse =
-    stoppedAt && !missing
-      ? rows.findLast(
-          (row) =>
-            row.kind === "assistant" &&
-            !row.subagentRunId &&
-            !row.live &&
-            row.text.trim(),
-        )
-      : undefined;
+  const lastProse = stoppedAt
+    ? rows.findLast(
+        (row) =>
+          row.kind === "assistant" &&
+          !row.subagentRunId &&
+          !row.live &&
+          row.text.trim(),
+      )
+    : undefined;
   const outputPosition =
     lastProse?.position ?? turn?.output_position ?? turn?.final_position;
   const output = rows.flatMap((row) =>
@@ -2174,36 +2021,18 @@ function TurnSegments({
       ? [row]
       : [],
   );
-  const positions = new Set(
-    entries.filter((entry) => !entry.preview).map((entry) => entry.position),
-  );
-  const segments: {
+  type Segment = {
     id: string;
-    kind: "visible" | "execution" | "gap";
+    fallback: string;
+    workKey?: string;
+    kind: "visible" | "execution";
     rows: Row[];
-  }[] = [];
-  let previousPosition = turn?.input_position ?? 0;
-  // Key execution by its preceding conversation boundary, not transient live
-  // row IDs, so saving the same stretch does not close an open reader.
+  };
+  const previousWork = useRef<Segment[]>([]);
+  const segments: Segment[] = [];
+  const used = new Set<string>();
   let boundary = id;
   let textIndex = 0;
-  const appendGap = (before: number) => {
-    if (missing && before > previousPosition) {
-      let gap = false;
-      for (let position = previousPosition; position < before; position++) {
-        if (!positions.has(position)) {
-          gap = true;
-          break;
-        }
-      }
-      if (gap) {
-        boundary = `gap:${before}`;
-        textIndex = 0;
-        segments.push({ id: boundary, kind: "gap", rows: [] });
-      }
-    }
-    previousPosition = before;
-  };
   // Interactive cards and environment notices start their own visible segment.
   const standalone = (row?: Row) =>
     (row?.kind === "activity" && row.environmentStatus !== undefined) ||
@@ -2213,7 +2042,6 @@ function TurnSegments({
     row?.kind === "app" ||
     row?.kind === "inbox";
   for (const row of rows) {
-    appendGap(row.position ?? turn?.end_position ?? previousPosition);
     const kind =
       !row.subagentRunId &&
       (row.kind === "input" ||
@@ -2233,50 +2061,41 @@ function TurnSegments({
         (!standalone(row) && !standalone(previous.rows.at(-1))))
     )
       previous.rows.push(row);
-    else
-      segments.push({
-        id:
-          kind === "execution" ? `${boundary}:execution:${textIndex}` : row.id,
-        kind,
-        rows: [row],
-      });
+    else {
+      if (kind === "visible") {
+        segments.push({ id: row.id, fallback: row.id, kind, rows: [row] });
+        continue;
+      }
+      const key = row.workId && `work:${row.workId}`;
+      const workKey =
+        key && !segments.some((segment) => segment.workKey === key)
+          ? key
+          : undefined;
+      const fallback = `${boundary}:execution:${textIndex}`;
+      // Old saved rows may lack a work ID. Keep their live disclosure when the
+      // same segment settles at its already visible boundary.
+      const same =
+        (workKey
+          ? previousWork.current.find((segment) => segment.workKey === workKey)
+          : undefined) ??
+        previousWork.current.find(
+          (segment) =>
+            (!segment.workKey || !workKey) && segment.fallback === fallback,
+        );
+      const id = same && !used.has(same.id) ? same.id : (workKey ?? fallback);
+      used.add(id);
+      segments.push({ id, fallback, workKey, kind, rows: [row] });
+    }
   }
-  appendGap(turn?.end_position ?? previousPosition);
+  useLayoutEffect(() => {
+    previousWork.current = segments.filter(
+      (segment) => segment.kind === "execution",
+    );
+  });
   const visibleSegments = segments;
   return (
-    <section
-      ref={section}
-      data-turn-id={id}
-      className={styles.turn}
-      tabIndex={-1}
-    >
+    <section data-turn-id={id} className={styles.turn} tabIndex={-1}>
       {visibleSegments.map((segment, segmentIndex) => {
-        if (segment.kind === "gap")
-          return (
-            <div
-              key={segment.id}
-              className={styles.executionLoad}
-              role="status"
-            >
-              {loading ? (
-                t("Loading turn…")
-              ) : owns(error) ? (
-                t("Waiting for the connection…")
-              ) : error && retry ? (
-                <>
-                  {t("Turn could not be fully loaded.")}{" "}
-                  <button type="button" onClick={retry}>
-                    {t("Retry loading turn")}
-                  </button>
-                </>
-              ) : retry ? (
-                <button type="button" onClick={retry}>
-                  {t("Show more")}
-                  {turn?.tool_count ? ` · ${turn.tool_count}` : ""}
-                </button>
-              ) : null}
-            </div>
-          );
         if (segment.kind === "visible")
           return (
             <Rows
@@ -2613,6 +2432,44 @@ function ExecutionReader({
         {children}
       </div>
       <div ref={end} aria-hidden="true" />
+    </div>
+  );
+}
+
+export function EarlierHistoryBoundary({
+  loading,
+  failed,
+  retry,
+}: {
+  loading: boolean;
+  failed: boolean;
+  retry: () => void;
+}) {
+  const { t } = useTranslation();
+  const [showLoading, setShowLoading] = useState(false);
+  useEffect(() => {
+    if (!loading) {
+      setShowLoading(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowLoading(true), 150);
+    return () => clearTimeout(timer);
+  }, [loading]);
+  return (
+    <div className={styles.earlierHistoryBoundary} data-earlier-history>
+      {loading && showLoading ? (
+        <span className={styles.executionToggle} role="status">
+          {t("Loading earlier messages…")}
+        </span>
+      ) : !loading && failed ? (
+        <button
+          type="button"
+          className={styles.executionToggle}
+          onClick={retry}
+        >
+          {t("Show more")}
+        </button>
+      ) : null}
     </div>
   );
 }

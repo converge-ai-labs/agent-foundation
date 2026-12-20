@@ -1,3 +1,4 @@
+import { displayFixture } from "./conversations/test-display-fixture";
 // @vitest-environment jsdom
 import {
   act,
@@ -268,7 +269,7 @@ beforeEach(() => {
       }
       if (path.endsWith(`/attachments/${attachment.attachment_id}/metadata`))
         return Response.json(attachment);
-      if (/\/(conversation|transcript)$/.test(path)) {
+      if (/\/(display|transcript)$/.test(path)) {
         await historyGate;
         const earlier = new URL(request.url).searchParams.has("cursor");
         if (historyFailure || (earlier && earlierHistoryFailure))
@@ -277,7 +278,9 @@ beforeEach(() => {
             { status: 503 },
           );
         return Response.json(
-          earlier ? { entries: [], turns: [], total: 0 } : historyPage,
+          earlier
+            ? displayFixture({ entries: [], turns: [], total: 0 })
+            : displayFixture(historyPage),
         );
       }
       if (path === "/api/bot/messages") {
@@ -982,7 +985,7 @@ it("redirects the reserved Thread URL to Bot chat with native history and withou
     vi
       .mocked(fetch)
       .mock.calls.some(([request]) =>
-        new URL((request as Request).url).pathname.endsWith("/conversation"),
+        new URL((request as Request).url).pathname.endsWith("/display"),
       ),
   ).toBe(true);
 });
@@ -1438,13 +1441,13 @@ it("keeps Bot next-page failure on its pagination retry surface", async () => {
   const reader = document.querySelector(`.${conversationStyles.reading}`)!;
   // Use the real reader's scroll interaction to request the earlier page.
   fireEvent.scroll(reader);
-  await screen.findByRole("button", { name: "Retry loading" });
+  await screen.findByRole("button", { name: "Show more" });
   expect(screen.queryByText("History unavailable")).toBeNull();
   expect(screen.getByText("Readable publication")).toBeTruthy();
   earlierHistoryFailure = false;
-  fireEvent.click(screen.getByRole("button", { name: "Retry loading" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show more" }));
   await waitFor(() =>
-    expect(screen.queryByRole("button", { name: "Retry loading" })).toBeNull(),
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull(),
   );
 });
 
@@ -1506,12 +1509,12 @@ it("retries publication-only pagination without a native Thread", async () => {
   publicationFailure = true;
   const reader = document.querySelector(`.${conversationStyles.reading}`)!;
   fireEvent.scroll(reader);
-  await screen.findByRole("button", { name: "Retry loading" });
+  await screen.findByRole("button", { name: "Show more" });
   expect(screen.getByText("Publication 124")).toBeTruthy();
   publicationFailure = false;
-  fireEvent.click(screen.getByRole("button", { name: "Retry loading" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show more" }));
   await waitFor(() =>
-    expect(screen.queryByRole("button", { name: "Retry loading" })).toBeNull(),
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull(),
   );
   fireEvent.scroll(reader);
   await screen.findByText("Publication 0");

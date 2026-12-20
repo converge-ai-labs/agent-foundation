@@ -10761,6 +10761,235 @@
         }
       }
     },
+    "/api/threads/{thread_id}/display": {
+      "get": {
+        "summary": "Thread Display",
+        "operationId": "thread_display_api_threads__thread_id__display_get",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          },
+          {
+            "name": "continuation_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Continuation Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 128,
+              "minimum": 1,
+              "default": 64,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "turn_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Turn Id"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Item Id"
+            }
+          },
+          {
+            "name": "ordinal",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ordinal"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DisplayWindow"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/threads/{thread_id}/display/items/{item_id}/content/{field}": {
+      "get": {
+        "summary": "Thread Display Content",
+        "operationId": "thread_display_content_api_threads__thread_id__display_items__item_id__content__field__get",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Item Id"
+            }
+          },
+          {
+            "name": "field",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Field"
+            }
+          },
+          {
+            "name": "continuation_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "title": "Continuation Id"
+            }
+          },
+          {
+            "name": "ordinal",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Ordinal"
+            }
+          },
+          {
+            "name": "ref_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Ref Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DisplayValue"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/threads/{thread_id}/conversation": {
       "get": {
         "summary": "Conversation",
@@ -11833,6 +12062,253 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RootSteerRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/shared/{share_id}/threads/{thread_id}/display": {
+      "get": {
+        "summary": "Thread Display",
+        "operationId": "thread_display_api_shared__share_id__threads__thread_id__display_get",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          },
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          },
+          {
+            "name": "continuation_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Continuation Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 128,
+              "minimum": 1,
+              "default": 64,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "turn_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Turn Id"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Item Id"
+            }
+          },
+          {
+            "name": "ordinal",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ordinal"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DisplayWindow"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/shared/{share_id}/threads/{thread_id}/display/items/{item_id}/content/{field}": {
+      "get": {
+        "summary": "Thread Display Content",
+        "operationId": "thread_display_content_api_shared__share_id__threads__thread_id__display_items__item_id__content__field__get",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Item Id"
+            }
+          },
+          {
+            "name": "field",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Field"
+            }
+          },
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          },
+          {
+            "name": "continuation_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "title": "Continuation Id"
+            }
+          },
+          {
+            "name": "ordinal",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Ordinal"
+            }
+          },
+          {
+            "name": "ref_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Ref Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DisplayValue"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
@@ -19065,6 +19541,46 @@
         "title": "ContentMetadata",
         "description": "Presentation and opaque Host references; never instructions or authority."
       },
+      "ContentRef": {
+        "additionalProperties": false,
+        "description": "An immutable Host-owned value, loaded through that Host's authorized content API.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "size_bytes": {
+            "minimum": 0,
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "media_type": {
+            "enum": [
+              "text/plain",
+              "application/json"
+            ],
+            "title": "Media Type",
+            "type": "string"
+          },
+          "preview": {
+            "title": "Preview",
+            "type": "string"
+          },
+          "truncated": {
+            "default": false,
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "size_bytes",
+          "media_type",
+          "preview"
+        ],
+        "title": "ContentRef",
+        "type": "object"
+      },
       "ContextBreakdown": {
         "properties": {
           "method": {
@@ -20635,6 +21151,204 @@
           "height"
         ],
         "title": "DisplaySize"
+      },
+      "DisplayTurn": {
+        "properties": {
+          "turn_id": {
+            "type": "string",
+            "title": "Turn Id"
+          },
+          "input_ordinal": {
+            "type": "integer",
+            "title": "Input Ordinal"
+          },
+          "end_ordinal": {
+            "type": "integer",
+            "title": "End Ordinal"
+          },
+          "final_ordinal": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Ordinal"
+          },
+          "output_ordinal": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Ordinal"
+          },
+          "preview": {
+            "type": "string",
+            "title": "Preview"
+          },
+          "output_preview": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Preview"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "timestamp": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp"
+          },
+          "schedule_origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScheduleOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schedule_quiet": {
+            "type": "boolean",
+            "title": "Schedule Quiet",
+            "default": false
+          },
+          "steering_count": {
+            "type": "integer",
+            "title": "Steering Count",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "turn_id",
+          "input_ordinal",
+          "end_ordinal",
+          "preview"
+        ],
+        "title": "DisplayTurn"
+      },
+      "DisplayValue": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "media_type": {
+            "type": "string",
+            "enum": [
+              "text/plain",
+              "application/json"
+            ],
+            "title": "Media Type"
+          },
+          "value": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "media_type",
+          "value"
+        ],
+        "title": "DisplayValue"
+      },
+      "DisplayWindow": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Item"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "turns": {
+            "items": {
+              "$ref": "#/components/schemas/DisplayTurn"
+            },
+            "type": "array",
+            "title": "Turns"
+          },
+          "earlier_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earlier Cursor"
+          },
+          "later_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later Cursor"
+          },
+          "position": {
+            "$ref": "#/components/schemas/StreamPosition"
+          },
+          "continuation_id": {
+            "type": "string",
+            "title": "Continuation Id"
+          },
+          "completion_version": {
+            "type": "integer",
+            "title": "Completion Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "turns",
+          "position",
+          "continuation_id",
+          "completion_version"
+        ],
+        "title": "DisplayWindow"
       },
       "DocumentCitationSource": {
         "properties": {
@@ -23884,6 +24598,97 @@
           "interval_seconds"
         ],
         "title": "IntervalRule"
+      },
+      "Item": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "ordinal": {
+            "minimum": 1,
+            "title": "Ordinal",
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ItemKind"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ItemState"
+          },
+          "first_stream_id": {
+            "title": "First Stream Id",
+            "type": "string"
+          },
+          "last_stream_id": {
+            "title": "Last Stream Id",
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ended At"
+          },
+          "content": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Content",
+            "type": "object"
+          },
+          "content_refs": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ContentRef"
+            },
+            "title": "Content Refs",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "ordinal",
+          "kind",
+          "state",
+          "first_stream_id",
+          "last_stream_id",
+          "started_at",
+          "content"
+        ],
+        "title": "Item",
+        "type": "object"
+      },
+      "ItemKind": {
+        "enum": [
+          "text_message",
+          "reasoning_message",
+          "tool_call",
+          "observation"
+        ],
+        "type": "string"
+      },
+      "ItemState": {
+        "enum": [
+          "in_progress",
+          "waiting",
+          "completed",
+          "interrupted",
+          "failed"
+        ],
+        "type": "string"
       },
       "JsonValue": {},
       "LimitedCpuLimit": {
@@ -31706,6 +32511,27 @@
         ],
         "title": "StoreKind"
       },
+      "StreamPosition": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "minimum": 0,
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "sequence": {
+            "minimum": 0,
+            "title": "Sequence",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attempt",
+          "sequence"
+        ],
+        "title": "StreamPosition",
+        "type": "object"
+      },
       "StructuredQuestionRequestView": {
         "properties": {
           "request_id": {
@@ -36982,46 +37808,6 @@
         "title": "BrowserStateFrame",
         "type": "object"
       },
-      "ContentRef": {
-        "additionalProperties": false,
-        "description": "An immutable Host-owned value, loaded through that Host's authorized content API.",
-        "properties": {
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "size_bytes": {
-            "minimum": 0,
-            "title": "Size Bytes",
-            "type": "integer"
-          },
-          "media_type": {
-            "enum": [
-              "text/plain",
-              "application/json"
-            ],
-            "title": "Media Type",
-            "type": "string"
-          },
-          "preview": {
-            "title": "Preview",
-            "type": "string"
-          },
-          "truncated": {
-            "default": false,
-            "title": "Truncated",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "id",
-          "size_bytes",
-          "media_type",
-          "preview"
-        ],
-        "title": "ContentRef",
-        "type": "object"
-      },
       "FocusEventFrame": {
         "additionalProperties": false,
         "properties": {
@@ -37192,78 +37978,6 @@
         "title": "InboxNotice",
         "type": "object"
       },
-      "Item": {
-        "additionalProperties": false,
-        "properties": {
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "ordinal": {
-            "minimum": 1,
-            "title": "Ordinal",
-            "type": "integer"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/ItemKind"
-          },
-          "state": {
-            "$ref": "#/components/schemas/ItemState"
-          },
-          "first_stream_id": {
-            "title": "First Stream Id",
-            "type": "string"
-          },
-          "last_stream_id": {
-            "title": "Last Stream Id",
-            "type": "string"
-          },
-          "started_at": {
-            "format": "date-time",
-            "title": "Started At",
-            "type": "string"
-          },
-          "ended_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Ended At"
-          },
-          "content": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/JsonValue"
-            },
-            "title": "Content",
-            "type": "object"
-          },
-          "content_refs": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/ContentRef"
-            },
-            "title": "Content Refs",
-            "type": "object"
-          }
-        },
-        "required": [
-          "id",
-          "ordinal",
-          "kind",
-          "state",
-          "first_stream_id",
-          "last_stream_id",
-          "started_at",
-          "content"
-        ],
-        "title": "Item",
-        "type": "object"
-      },
       "ItemAppend": {
         "properties": {
           "path": {
@@ -37349,15 +38063,6 @@
         "title": "ItemFields",
         "type": "object"
       },
-      "ItemKind": {
-        "enum": [
-          "text_message",
-          "reasoning_message",
-          "tool_call",
-          "observation"
-        ],
-        "type": "string"
-      },
       "ItemPatch": {
         "description": "The ordered display changes produced by one event.",
         "properties": {
@@ -37375,16 +38080,6 @@
         ],
         "title": "ItemPatch",
         "type": "object"
-      },
-      "ItemState": {
-        "enum": [
-          "in_progress",
-          "waiting",
-          "completed",
-          "interrupted",
-          "failed"
-        ],
-        "type": "string"
       },
       "ItemUpdate": {
         "properties": {
@@ -37797,27 +38492,6 @@
           "text"
         ],
         "title": "SideDelta",
-        "type": "object"
-      },
-      "StreamPosition": {
-        "additionalProperties": false,
-        "properties": {
-          "attempt": {
-            "minimum": 0,
-            "title": "Attempt",
-            "type": "integer"
-          },
-          "sequence": {
-            "minimum": 0,
-            "title": "Sequence",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "attempt",
-          "sequence"
-        ],
-        "title": "StreamPosition",
         "type": "object"
       },
       "SummaryCursor": {

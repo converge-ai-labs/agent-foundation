@@ -334,7 +334,7 @@ async def _externalize(objects: ImmutableObjectStore, item: Item) -> tuple[Item,
 
 def _project_span(
     history: DisplayHistory, first: int, row_offset: int
-) -> tuple[list[Item], tuple[DisplayTurn, ...], dict[int, list[DisplayEntryLink]]]:
+) -> tuple[list[Item], tuple[DisplayTurn, ...], dict[int, list[DisplayEntryLink]], int]:
     from collections import defaultdict
 
     from a13n_harness_ui.display_projection import _parts, _rows, display_turns
@@ -420,7 +420,7 @@ def _project_span(
         )
         for turn in display_turns(history, rows=rows)
     )
-    return items, turns, links
+    return items, turns, links, len(rows)
 
 
 async def write_span(
@@ -429,8 +429,6 @@ async def write_span(
     *,
     first_ordinal: int,
     anchor: str | None,
-    entry_count: int = 0,
-    turn_count: int = 0,
     input_keys: tuple[str, ...] = (),
     row_offset: int = 0,
 ) -> DisplaySpan:
@@ -464,7 +462,9 @@ async def write_span(
         items.clear()
         fields.clear()
 
-    projected, turns, row_links = await to_thread.run_sync(_project_span, history, first_ordinal, row_offset)
+    projected, turns, row_links, entry_count = await to_thread.run_sync(
+        _project_span, history, first_ordinal, row_offset
+    )
     for ordinal, original in enumerate(projected, first_ordinal):
         prepared, anchor, run_id = _prepare(original, ordinal, anchor, run_id)
         item, edges = await _externalize(objects, prepared)
@@ -490,7 +490,7 @@ async def write_span(
         run_id=history.run_id,
         position=history.position,
         entry_count=entry_count,
-        turn_count=turn_count,
+        turn_count=len(turns),
         input_keys=input_keys,
         turns=turns,
         last_anchor=anchor,

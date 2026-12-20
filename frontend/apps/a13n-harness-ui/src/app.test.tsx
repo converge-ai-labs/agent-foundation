@@ -1,3 +1,4 @@
+import { displayFixture } from "./conversations/test-display-fixture";
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -383,11 +384,10 @@ it("recovers an ACP catalog read after peer invalidation without replaying stale
           role: "ordinary",
         },
       });
-    if (
-      path === `${threadPath}/inputs` ||
-      path === `${threadPath}/conversation`
-    )
-      return json({ entries: [], turns: [], next_cursor: null });
+    if (path === `${threadPath}/inputs` || path === `${threadPath}/display`)
+      return json(
+        displayFixture({ entries: [], turns: [], next_cursor: null }),
+      );
     if (path === `${threadPath}/children`)
       return json({ executions: [], next_cursor: null });
     if (path === `${threadPath}/work`)
@@ -613,8 +613,10 @@ it.each([
           );
         return json(options(saved));
       }
-      if (path.endsWith("/conversation") || path.endsWith("/inputs"))
-        return json({ entries: [], turns: [], next_cursor: null });
+      if (path.endsWith("/display") || path.endsWith("/inputs"))
+        return json(
+          displayFixture({ entries: [], turns: [], next_cursor: null }),
+        );
       if (path.endsWith("/children"))
         return json({ executions: [], next_cursor: null });
       if (path.endsWith("/work"))
@@ -786,8 +788,10 @@ it("shows retained ACP choices in a cold running Thread without prewarming the p
           role: "ordinary",
         },
       });
-    if (path.endsWith("/conversation") || path.endsWith("/inputs"))
-      return json({ entries: [], turns: [], next_cursor: null });
+    if (path.endsWith("/display") || path.endsWith("/inputs"))
+      return json(
+        displayFixture({ entries: [], turns: [], next_cursor: null }),
+      );
     if (path.endsWith("/children"))
       return json({ executions: [], next_cursor: null });
     if (path.endsWith("/work"))
@@ -905,13 +909,15 @@ it("observes Memory with the shared Thread viewer and scoped files without mount
       return json([]);
     if (url.pathname === "/api/threads/memory-global/inputs")
       return json({ turns: [], next_cursor: null });
-    if (url.pathname.endsWith("/conversation"))
-      return json({
-        continuation_id: "saved",
-        entries: [],
-        turns: [],
-        next_cursor: null,
-      });
+    if (url.pathname.endsWith("/display"))
+      return json(
+        displayFixture({
+          continuation_id: "saved",
+          entries: [],
+          turns: [],
+          next_cursor: null,
+        }),
+      );
     if (url.pathname.endsWith("/children"))
       return json({ executions: [], next_cursor: null });
     if (url.pathname === "/api/memory/files")
@@ -2497,8 +2503,10 @@ it("keeps streaming chat output and one sidebar recovery action when the listene
       const { pathname, searchParams } = new URL(request.url);
       if (pathname === "/api/setup") return json({ needed: false });
       if (pathname === "/api/threads/active-chat") return json(detail);
-      if (pathname.endsWith("/conversation") || pathname.endsWith("/inputs"))
-        return json({ entries: [], turns: [], next_cursor: null });
+      if (pathname.endsWith("/display") || pathname.endsWith("/inputs"))
+        return json(
+          displayFixture({ entries: [], turns: [], next_cursor: null }),
+        );
       if (pathname.endsWith("/children"))
         return json({ executions: [], total: 0 });
       if (pathname.endsWith("/work"))

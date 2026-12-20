@@ -5,19 +5,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { TransportContext } from "../transport/context";
 import { ApiError, type Schema, type Transport } from "../transport/client";
-import {
-  seedThreadSnapshot,
-  useHistory,
-  useThread,
-  useTurnHistory,
-} from "./queries";
+import { seedThreadSnapshot, useHistory, useThread } from "./queries";
 
 afterEach(cleanup);
 it("retains successful history and its identity across replacement loading and error, never across Threads", async () => {
   const page = (id: string) => ({
     continuation_id: id,
-    entries: [{ position: 0, text: id }],
-    next_cursor: "older",
+    items: [displayItem(1, id)],
+    turns: [],
+    earlier_cursor: "older",
   });
   let reject!: (reason: Error) => void;
   const GET = vi
@@ -170,20 +166,21 @@ it("keeps an MCP input read in flight while a matching focus snapshot is applied
   client.clear();
 });
 
-const turn: Schema<"TranscriptTurn"> = {
-  turn_id: "turn-one",
-  input_position: 2,
-  end_position: 6,
-  final_position: 5,
-  preview: "Task",
-  tool_count: 0,
-  steering_count: 0,
-};
-const turnEntry = (position: number): Schema<"TranscriptEntry"> => ({
-  position,
-  message_kind: "response",
-  parts: [{ kind: "assistant", text: `Message ${position}` }],
-});
+function displayItem(
+  ordinal: number,
+  body = `Message ${ordinal}`,
+): Schema<"Item"> {
+  return {
+    id: `saved-${ordinal}`,
+    ordinal,
+    kind: "text_message",
+    state: "completed",
+    started_at: "2026-12-20T00:00:00Z",
+    first_stream_id: "1-1",
+    last_stream_id: "1-2",
+    content: { role: "assistant", text: body },
+  };
+}
 function turnHistoryHarness(GET: ReturnType<typeof vi.fn>) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -199,100 +196,57 @@ function turnHistoryHarness(GET: ReturnType<typeof vi.fn>) {
   };
 }
 
-it("opens a sparse conversation without fetching details and does not replay its pages on a checkpoint", async () => {
-  const GET = vi.fn((path, options) => {
-    const source = options.params.query.expected_continuation_id;
-    return Promise.resolve({
-      data: {
-        continuation_id: source,
-        entries: [turnEntry(5)],
-        turns: [turn],
-        total: 6,
-        earlier_turns_cursor: path.endsWith("/conversation") ? "older" : null,
-      },
-    });
-  });
+it("pages a continuous checkpoint and opens a replacement at the latest window", async () => {
+  const GET = vi.fn(async (_path, { params: { query } }) => ({
+    data: {
+      continuation_id: query.continuation_id,
+      items: [displayItem(query.cursor ? 1 : 2)],
+      turns: [],
+      earlier_cursor: query.cursor ? null : "older",
+    },
+  }));
   const { wrapper } = turnHistoryHarness(GET);
   const hook = renderHook(
     ({ continuation }) => useHistory("one", continuation, true),
-    {
-      wrapper,
-      initialProps: { continuation: "C0" },
-    },
+    { wrapper, initialProps: { continuation: "C0" } },
   );
   await waitFor(() =>
     expect(hook.result.current.data?.pages[0].continuation_id).toBe("C0"),
   );
-  expect(GET.mock.calls.map(([path]) => path)).toEqual([
-    "/api/threads/{thread_id}/conversation",
-  ]);
   await act(async () => {
     await hook.result.current.fetchNextPage();
   });
-  expect(GET.mock.calls.at(-1)?.[0]).toBe(
-    "/api/threads/{thread_id}/transcript",
+  await waitFor(() =>
+    expect(
+      hook.result.current.data?.pages.map((page) => page.entries[0].position),
+    ).toEqual([2, 1]),
   );
   hook.rerender({ continuation: "C1" });
   await waitFor(() =>
     expect(hook.result.current.data?.pages[0].continuation_id).toBe("C1"),
   );
-  expect(GET.mock.calls.map(([path]) => path)).toEqual([
-    "/api/threads/{thread_id}/conversation",
-    "/api/threads/{thread_id}/transcript",
-    "/api/threads/{thread_id}/conversation",
+  expect(GET.mock.calls.map(([path]) => path)).toEqual(
+    Array(3).fill("/api/threads/{thread_id}/display"),
+  );
+  expect(
+    GET.mock.calls.map(([, { params }]) => [
+      params.query.continuation_id,
+      params.query.cursor,
+    ]),
+  ).toEqual([
+    ["C0", undefined],
+    ["C0", "older"],
+    ["C1", undefined],
   ]);
-});
-
-it("loads one checkpoint-bound execution page per requested expansion", async () => {
-  const GET = vi
-    .fn()
-    .mockResolvedValueOnce({
-      data: { entries: [turnEntry(4), turnEntry(5)], next_cursor: "older" },
-    })
-    .mockResolvedValueOnce({
-      data: {
-        entries: [turnEntry(1), turnEntry(2), turnEntry(3)],
-        next_cursor: "elsewhere",
-      },
-    });
-  const { wrapper } = turnHistoryHarness(GET);
-  const hook = renderHook(
-    ({ open }) => useTurnHistory("one", "C0", turn, open),
-    {
-      wrapper,
-      initialProps: { open: false },
-    },
-  );
-  expect(GET).not.toHaveBeenCalled();
-  hook.rerender({ open: true });
-  await waitFor(() =>
-    expect(hook.result.current.data?.map((entry) => entry.position)).toEqual([
-      4, 5,
-    ]),
-  );
-  expect(GET).toHaveBeenCalledTimes(1);
-  await act(async () => {
-    await hook.result.current.fetchNextPage();
-  });
-  await waitFor(() =>
-    expect(hook.result.current.data?.map((entry) => entry.position)).toEqual([
-      2, 3, 4, 5,
-    ]),
-  );
-  expect(hook.result.current.hasNextPage).toBe(false);
-  expect(GET.mock.calls[1]?.[1].params.query).toMatchObject({
-    expected_continuation_id: "C0",
-    before_position: 4,
-  });
 });
 
 it("refreshes detail and opens the selected turn on the current checkpoint after a history conflict", async () => {
   let head = "C1";
   const GET = vi.fn(async (path: string, options) => {
-    if (path.endsWith("/transcript")) {
+    if (path.endsWith("/display")) {
       const q = options.params.query;
       expect(q.turn_id).toBe("input-one");
-      if (q.expected_continuation_id === "C1") {
+      if (q.continuation_id === "C1") {
         head = "C2";
         throw new ApiError(
           "History changed",
@@ -303,9 +257,9 @@ it("refreshes detail and opens the selected turn on the current checkpoint after
       return {
         data: {
           continuation_id: head,
-          entries: [],
+          items: [],
           turns: [],
-          next_cursor: null,
+          earlier_cursor: null,
         },
       };
     }
@@ -333,7 +287,7 @@ it("refreshes detail and opens the selected turn on the current checkpoint after
     expect(hook.result.current.data?.pages[0].continuation_id).toBe("C2"),
   );
   expect(
-    GET.mock.calls.filter(([path]) => path.endsWith("/transcript")),
+    GET.mock.calls.filter(([path]) => path.endsWith("/display")),
   ).toHaveLength(2);
 });
 

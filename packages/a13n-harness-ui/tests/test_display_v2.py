@@ -175,6 +175,70 @@ async def test_window_walk_and_exact_hydration_do_not_pin_or_expand_unrequested_
         assert not seen
 
 
+async def test_http_display_pagination_jumps_and_content_are_scoped(tmp_path, monkeypatch):
+    from .test_sharing_webui import create_link, shared_server
+
+    monkeypatch.setattr(HarnessUiApp, "_migrate_display_sidecars", allowed)
+    original, full, arguments = calls_and_text()
+    async with shared_server(tmp_path) as (_, app, client):
+        _, thread_id, _, _ = await select_history(app, original, legacy=False)
+        owner = {"Authorization": "Bearer " + "owner-test-key"}
+        guest_prefix, guest = await create_link(client, "thread", thread_id)
+        path = f"/threads/{thread_id}/display"
+        assert (await client.get("/api" + path)).status_code == 401
+        latest = await client.get("/api" + path, headers=owner, params={"limit": 2})
+        assert latest.status_code == 200, latest.text
+        window = latest.json()
+        assert window["earlier_cursor"] and window["later_cursor"] is None
+        earlier = await client.get(
+            "/api" + path, headers=owner, params={"cursor": window["earlier_cursor"], "limit": 2}
+        )
+        assert earlier.status_code == 200, earlier.text
+        older = earlier.json()
+        assert older["later_cursor"] and older["items"][-1]["ordinal"] + 1 == window["items"][0]["ordinal"]
+        text = next(item for item in older["items"] if "text" in item.get("content_refs", {}))
+        jump = await client.get(
+            "/api" + path, headers=owner, params={"item_id": text["id"], "ordinal": text["ordinal"]}
+        )
+        assert jump.status_code == 200 and text in jump.json()["items"]
+        invalid = await client.get("/api" + path, headers=owner, params={"item_id": text["id"]})
+        assert invalid.status_code == 422
+
+        visible_call, private_call = window["items"]
+        for item, field, value in ((text, "text", full), (visible_call, "arguments", arguments)):
+            content_path = f"{path}/items/{item['id']}/content/{field}"
+            params = {
+                "continuation_id": window["continuation_id"],
+                "ordinal": item["ordinal"],
+                "ref_id": item["content_refs"][field]["id"],
+            }
+            for prefix, headers in (("/api", owner), (guest_prefix, guest)):
+                hydrated = await client.get(prefix + content_path, headers=headers, params=params)
+                assert hydrated.status_code == 200, hydrated.text
+                assert hydrated.json()["value"] == value
+            for changes in ({"ordinal": 999}, {"ref_id": "invalid"}):
+                mismatch = await client.get("/api" + content_path, headers=owner, params=params | changes)
+                assert mismatch.status_code == 404
+            stale = await client.get("/api" + content_path, headers=owner, params=params | {"continuation_id": "other"})
+            assert stale.status_code == 409
+
+        guest_window = await client.get(guest_prefix + path, headers=guest)
+        assert guest_window.status_code == 200
+        assert guest_window.json()["items"][-1]["content"] == {"redacted": True}
+        hidden = await client.get(
+            f"{guest_prefix}{path}/items/{private_call['id']}/content/arguments",
+            headers=guest,
+            params={
+                "continuation_id": window["continuation_id"],
+                "ordinal": private_call["ordinal"],
+                "ref_id": private_call["content_refs"]["arguments"]["id"],
+            },
+        )
+        assert hidden.status_code == 404
+        other = await app.create_thread()
+        assert (await client.get(f"{guest_prefix}/threads/{other.thread_id}/display", headers=guest)).status_code == 401
+
+
 async def test_sidecar_adoption_and_corrupt_graph_is_disposable(tmp_path, monkeypatch):
     async with selected(tmp_path, monkeypatch, history(190), legacy=True) as (_, store, thread_id, ref, value):
         reader = store.display_reader

@@ -4,6 +4,8 @@ import { toolExecutionReceipt, type ToolProgress } from "a13n-ui/display";
 import type { Schema } from "../transport/client";
 import { ProcessObservations } from "./process-observations";
 
+import type { DisplayContentTarget, DisplayPart } from "./display-projection";
+
 export type AppliedEdit = { file_path: string; before: string; after: string };
 export type ToolView = {
   live?: boolean;
@@ -18,6 +20,7 @@ export type ToolView = {
   resultParts?: ContentPart[];
   inputComplete?: boolean;
   inputOmitted?: boolean;
+  contentTargets?: DisplayContentTarget[];
   resultOmitted?: boolean;
   outcome?: Schema<"TranscriptPart">["outcome"];
   failure?: string;
@@ -817,7 +820,7 @@ export function questionReceipt(tool: ToolView) {
 
 /** Pair only loaded, visible calls with their following result; page-edge results remain visible. */
 export function savedTools(entries: Schema<"TranscriptEntry">[]) {
-  type Part = Schema<"TranscriptPart">;
+  type Part = DisplayPart;
   const views = new Map<Part, ToolView | null>();
   const pending = new Map<string, Part>();
   const identity = (part: Part) =>
@@ -831,13 +834,14 @@ export function savedTools(entries: Schema<"TranscriptEntry">[]) {
       if (part.metadata?.display === false) continue;
       if (part.kind === "tool_call") {
         views.set(part, {
-          id: `${entry.position}:${index}`,
+          id: part.display_id ?? `${entry.position}:${index}`,
           toolCallId: part.tool_call_id ?? undefined,
           name: part.tool_name || "Tool",
           input: part.value ?? part.text ?? undefined,
           provider: part.provider ?? undefined,
           acp: record(part.metadata?.acp) ? part.metadata.acp : undefined,
           inputOmitted: part.value_omitted,
+          contentTargets: (part as DisplayPart).contentTargets,
           inputComplete: true,
           stopped: true,
         });
@@ -852,7 +856,7 @@ export function savedTools(entries: Schema<"TranscriptEntry">[]) {
         const view = call ? views.get(call) : undefined;
         const completed: ToolView = {
           ...(view || {
-            id: `${entry.position}:${index}`,
+            id: part.display_id ?? `${entry.position}:${index}`,
             name: part.tool_name || "Tool",
           }),
           toolCallId: part.tool_call_id ?? undefined,
@@ -861,6 +865,10 @@ export function savedTools(entries: Schema<"TranscriptEntry">[]) {
             ? readContentParts(part.content_parts)
             : undefined,
           resultOmitted: part.value_omitted,
+          contentTargets: [
+            ...(view?.contentTargets ?? []),
+            ...((part as DisplayPart).contentTargets ?? []),
+          ],
           outcome: part.outcome ?? undefined,
           durationMs: part.duration_ms ?? undefined,
           provider: part.provider ?? view?.provider,

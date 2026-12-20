@@ -9,10 +9,17 @@ import {
   ScrollArea,
   DisclosureSection,
   ToolProgressLine,
+  readContentParts,
 } from "a13n-ui";
 import { Link } from "react-router";
+import { useQueries } from "@tanstack/react-query";
 import { useTranslation } from "../i18n";
-import { useCanLinkThread, useGuestAccess } from "../transport/context";
+import {
+  useCanLinkThread,
+  useGuestAccess,
+  useTransport,
+} from "../transport/context";
+import { result } from "../transport/client";
 import {
   ArrowSquareOut,
   Check,
@@ -468,6 +475,109 @@ export function ShellOutput({ tool }: { tool: ToolView }) {
 }
 
 function ToolDetails({ tool }: { tool: ToolView }) {
+  return tool.contentTargets?.length ? (
+    <HydratedToolDetails tool={tool} />
+  ) : (
+    <ToolDetailsBody tool={tool} />
+  );
+}
+
+function HydratedToolDetails({ tool }: { tool: ToolView }) {
+  const { t } = useTranslation();
+  const { client } = useTransport();
+  const targets = tool.contentTargets!;
+  const fields = useQueries({
+    queries: targets.map(
+      ({ threadId, continuation, item, ordinal, field, ref }) => ({
+        queryKey: [
+          "thread",
+          threadId,
+          "display-content",
+          continuation,
+          item,
+          ordinal,
+          field,
+          ref.id,
+        ],
+        staleTime: Infinity,
+        retry: false,
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
+          result(
+            client.GET(
+              "/api/threads/{thread_id}/display/items/{item_id}/content/{field}",
+              {
+                params: {
+                  path: { thread_id: threadId, item_id: item, field },
+                  query: {
+                    continuation_id: continuation,
+                    ordinal,
+                    ref_id: ref.id,
+                  },
+                },
+                signal,
+              },
+            ),
+          ),
+      }),
+    ),
+  });
+  const hydrated = { ...tool };
+  fields.forEach(({ data }, index) => {
+    if (!data) return;
+    switch (targets[index].field) {
+      case "arguments":
+        hydrated.input = data.value;
+        hydrated.inputOmitted = data.truncated;
+        break;
+      case "value":
+      case "result":
+        hydrated.result = data.value;
+        hydrated.resultOmitted = data.truncated;
+        break;
+      case "result_parts":
+        if (Array.isArray(data.value))
+          hydrated.resultParts = readContentParts(data.value);
+        hydrated.resultOmitted = data.truncated;
+        break;
+      case "applied_edit":
+        if (
+          record(data.value) &&
+          typeof data.value.file_path === "string" &&
+          typeof data.value.before === "string" &&
+          typeof data.value.after === "string"
+        ) {
+          hydrated.edit = {
+            file_path: data.value.file_path,
+            before: data.value.before,
+            after: data.value.after,
+          };
+          hydrated.editOmitted = data.truncated;
+        }
+        break;
+    }
+  });
+  return (
+    <>
+      <ToolDetailsBody tool={hydrated} />
+      {fields.some((field) => field.isPending) && (
+        <small role="status">{t("Loading…")}</small>
+      )}
+      {fields.some((field) => field.isError) && (
+        <button
+          type="button"
+          className={conversation.executionToggle}
+          onClick={() => {
+            for (const field of fields) if (field.isError) void field.refetch();
+          }}
+        >
+          {t("Retry")}
+        </button>
+      )}
+    </>
+  );
+}
+
+function ToolDetailsBody({ tool }: { tool: ToolView }) {
   const { t } = useTranslation();
   const info = describeTool(tool);
   const textResult = parsed(tool.result);

@@ -1,0 +1,310 @@
+import type { Schema } from "../transport/client";
+
+type Item = Schema<"Item">;
+type Part = Schema<"TranscriptPart">;
+export type DisplayContentTarget = {
+  continuation: string;
+  threadId: string;
+  item: string;
+  ordinal: number;
+  field: string;
+  ref: Schema<"ContentRef">;
+};
+export type DisplayPart = Part & {
+  contentTargets?: DisplayContentTarget[];
+};
+
+function object(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+function text(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+function array<T>(value: unknown): T[] | undefined {
+  return Array.isArray(value) ? value : undefined;
+}
+
+function parts(
+  item: Item,
+  continuation: string,
+  threadId: string,
+): DisplayPart[] {
+  const { content } = item;
+  const metadata = { ...object(content.metadata) };
+  if (metadata.display === false || content.redacted) return [];
+  const scope = text(content.acpSessionId);
+  if (content.subagentRunId && !scope) return [];
+  if (scope) metadata["a13n.acp.scope"] = scope;
+  const duration = item.ended_at
+    ? Math.max(0, Date.parse(item.ended_at) - Date.parse(item.started_at))
+    : undefined;
+  const base = { display_id: item.id, metadata, duration_ms: duration };
+  const targets = (...fields: string[]) =>
+    fields.flatMap((field): DisplayContentTarget[] => {
+      const ref = item.content_refs?.[field];
+      return ref
+        ? [
+            {
+              continuation,
+              threadId,
+              item: item.id,
+              ordinal: item.ordinal,
+              field,
+              ref,
+            },
+          ]
+        : [];
+    });
+  if (item.kind === "text_message" || item.kind === "reasoning_message") {
+    const role =
+      item.kind === "reasoning_message"
+        ? "thinking"
+        : content.role === "user"
+          ? "user"
+          : "assistant";
+    if (scope) metadata["a13n.acp.role"] = role;
+    return [
+      {
+        ...base,
+        kind: scope ? "other" : content.input_media != null ? "media" : role,
+        text:
+          content.input_media != null
+            ? JSON.stringify(content.input_media)
+            : (text(content.text) ?? ""),
+        citations: array(content.citations),
+        text_truncated: !!item.content_refs?.text,
+        contentTargets: targets("text"),
+      },
+    ];
+  }
+  if (item.kind === "tool_call") {
+    if (object(content.acp)) metadata.acp = content.acp;
+    if (content.acpPeerTool) metadata["a13n.acp.peer_tool"] = true;
+    const call = {
+      ...base,
+      tool_call_id: text(content.toolCallId),
+      tool_name: text(content.toolCallName),
+      provider: text(content.provider),
+    };
+    const values: DisplayPart[] = [];
+    const has = (field: string) =>
+      field in content || item.content_refs?.[field] !== undefined;
+    const retry = content.retry === true || content.outcome === "retried";
+    const hasResult =
+      retry ||
+      ["value", "result", "failure", "result_parts", "applied_edit"].some(has);
+    if (has("arguments") || !hasResult) {
+      values.push({
+        ...call,
+        kind: "tool_call",
+        value: content.arguments,
+        contentTargets: targets("arguments"),
+        value_omitted:
+          content.truncated === true || !!item.content_refs?.arguments,
+      });
+    }
+    if (hasResult) {
+      const resultField = has("value") ? "value" : "result";
+      const contentTargets = targets(
+        resultField,
+        "result_parts",
+        "applied_edit",
+      );
+      values.push({
+        ...call,
+        kind: retry ? "retry" : "tool_result",
+        outcome:
+          (text(content.outcome) as Part["outcome"]) ??
+          (item.state === "failed"
+            ? "failed"
+            : item.state === "completed"
+              ? "success"
+              : undefined),
+        value: content[resultField] ?? content.failure,
+        text: retry ? (text(content.text) ?? text(content.value)) : undefined,
+        content_parts: array(content.result_parts),
+        tool_images: array(content.tool_images),
+        tool_image_unavailable: content.tool_image_unavailable === true,
+        mcp_apps: array(content.mcp_apps),
+        applied_edit: object(content.applied_edit) as Part["applied_edit"],
+        contentTargets,
+        value_omitted: content.truncated === true || !!contentTargets.length,
+      });
+    }
+    return values;
+  }
+  const name = text(content.name);
+  const value = object(content.value);
+  if (name === "a13n.app.card" || content.app_card) {
+    const card = (value ?? object(content.app_card)) as Part["app_card"];
+    return card ? [{ ...base, kind: "app_card", app_card: card }] : [];
+  }
+  if (content.type === "LEGACY_PART") {
+    return [
+      {
+        ...base,
+        kind: "other",
+        text: text(content.text),
+        value: content.value,
+      },
+    ];
+  }
+  if (name?.startsWith("a13n.input.")) {
+    return [
+      {
+        ...base,
+        kind: "user",
+        text: text(object(value?.event)?.content) ?? "",
+      },
+    ];
+  }
+  if (name === "a13n.acp.compaction" && value) {
+    return [
+      {
+        ...base,
+        kind: "assistant",
+        text: text(value.summary) ?? "",
+        metadata: {
+          ...metadata,
+          "a13n.acp.observation": name,
+          "a13n.context": "compaction",
+          operation_id: text(value.compactionId) ?? item.id,
+          "a13n.context.state": text(value.status)?.replaceAll("_", "-"),
+          "a13n.context.diagnostics":
+            typeof value.error === "string" ? [value.error] : [],
+        },
+      },
+    ];
+  }
+  if (
+    name &&
+    [
+      "a13n.acp.plan",
+      "a13n.acp.notice",
+      "a13n.acp.subagent",
+      "a13n.acp.session_message",
+    ].includes(name) &&
+    value &&
+    value.type !== "removed" &&
+    value.omitted !== true
+  ) {
+    return [
+      {
+        ...base,
+        kind: "other",
+        value,
+        metadata: { ...metadata, "a13n.acp.observation": name },
+      },
+    ];
+  }
+  const event = object(value?.event);
+  const payload = object(event?.payload);
+  if (
+    name === "a13n.harness.recovery" &&
+    payload?.type === "context_recovery"
+  ) {
+    return [
+      {
+        ...base,
+        kind: "other",
+        text: `${text(payload.warning) ?? ""} Outcome: ${text(payload.outcome) ?? "unknown"}.`,
+        metadata: { ...metadata, "a13n.recovery": "context_recovery" },
+      },
+    ];
+  }
+  if (content.type === "CHILD_APPS" && Array.isArray(content.mcp_apps)) {
+    return [
+      { ...base, kind: "tool_result", mcp_apps: array(content.mcp_apps) },
+    ];
+  }
+  if (
+    name === "a13n.harness.context" &&
+    payload?.type === "environment_changed" &&
+    payload.kind === "availability_changed"
+  ) {
+    return [
+      {
+        ...base,
+        kind: "other",
+        value: payload,
+        metadata: { ...metadata, "a13n.environment.status": true },
+      },
+    ];
+  }
+  if (
+    name === "a13n.context.handoff_summary" ||
+    name === "a13n.context.compaction_summary"
+  ) {
+    if (event)
+      return [
+        {
+          ...base,
+          kind: "assistant",
+          text: text(event.summary) ?? "",
+          metadata: {
+            ...metadata,
+            "a13n.context":
+              name === "a13n.context.handoff_summary"
+                ? "handoff"
+                : "compaction",
+            operation_id: event.operation_id,
+          },
+        },
+      ];
+  }
+  return [];
+}
+
+// Keep the renderer's presentation rows separate from the wire's item order.
+// Ordinals locate rows within this display, while item IDs identify their content.
+export function projectDisplay(
+  window: Schema<"DisplayWindow">,
+  threadId: string,
+): Schema<"TranscriptPage"> {
+  return {
+    continuation_id: window.continuation_id,
+    completion_version: window.completion_version,
+    earlier_turns_cursor: window.earlier_cursor,
+    later_turns_cursor: window.later_cursor,
+    total: window.items.at(-1)?.ordinal ?? 0,
+    entries: window.items.flatMap((item): Schema<"TranscriptEntry">[] => {
+      const projected = parts(item, window.continuation_id, threadId);
+      const failure =
+        item.content.type === "RUN_ERROR" && !item.content.redacted;
+      if (!projected.length && !failure) return [];
+      return [
+        {
+          position: item.ordinal,
+          timestamp: object(item.content.metadata)?.["a13n.timestamp_unknown"]
+            ? null
+            : item.started_at,
+          message_kind: projected.some(
+            (part) => part.kind === "user" || part.kind === "media",
+          )
+            ? "request"
+            : "response",
+          parts: projected,
+          failures: failure
+            ? [
+                {
+                  id: item.id,
+                  run_id: text(item.content.runId),
+                  message: text(item.content.message) || "The Run failed.",
+                  code: text(item.content.code),
+                },
+              ]
+            : undefined,
+        },
+      ];
+    }),
+    turns: window.turns.map((turn) => ({
+      ...turn,
+      input_position: turn.input_ordinal,
+      end_position: turn.end_ordinal,
+      output_position: turn.output_ordinal,
+      final_position: turn.final_ordinal,
+    })),
+  };
+}

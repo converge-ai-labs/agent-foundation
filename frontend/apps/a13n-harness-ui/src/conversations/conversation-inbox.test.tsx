@@ -1,3 +1,4 @@
+import { displayFixture } from "./test-display-fixture";
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -82,8 +83,8 @@ function renderJump(location: Schema<"InboxLocation">, toolCallId = callId) {
         ? location
         : path === "/api/threads/{thread_id}"
           ? { thread, continuation_id: null }
-          : path.endsWith("/conversation")
-            ? transcript
+          : path.endsWith("/display")
+            ? displayFixture(transcript)
             : path.endsWith("/links")
               ? { links: [] }
               : path.endsWith("/selectors")

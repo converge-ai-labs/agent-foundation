@@ -42,6 +42,7 @@ from anyio.abc import TaskStatus
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.routing import APIRoute
 from pydantic import Field, JsonValue, ValidationError, model_validator
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -103,6 +104,7 @@ from a13n_harness_ui.connectors.api import register_connector_routes
 from a13n_harness_ui.device_transport import DeviceWebSocket
 from a13n_harness_ui.devices import DeviceInfo, DeviceSummary
 from a13n_harness_ui.dictation import DictationInput, DictationResult
+from a13n_harness_ui.display_reader import DisplayAccess, DisplayValue, DisplayWindow
 from a13n_harness_ui.envd_runtime import EnvdStatus
 from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
 from a13n_harness_ui.environment_monitoring import MonitoringCatalog, MonitoringDetail
@@ -252,6 +254,7 @@ from a13n_harness_ui.surfaces import (
     DecisionDeadlineView,
     DecisionExtension,
     DecisionResponseBatch,
+    DisplayQuery,
     HostActivitySnapshot,
     McpInputDeadlineView,
     MemoryFileEntry,
@@ -855,10 +858,16 @@ def create_webui(
         return response
 
     @server.exception_handler(HarnessUiError)
-    async def app_error(_request: Request, exc: HarnessUiError) -> JSONResponse:
+    async def app_error(request: Request, exc: HarnessUiError) -> JSONResponse:
         code = exc.code
         status = 409 if "conflict" in code or "stale" in code or "preflight_required" in code else 400
-        if code in {"request_too_large", "host_files_too_large", "host_git_too_large"}:
+        route = request.scope.get("route")
+        display = isinstance(route, APIRoute) and route.name in {"thread_display", "thread_display_content"}
+        if display and code == "thread_history_continuation_changed":
+            status = 409
+        elif display and code == "thread_missing":
+            status = 404
+        elif code in {"request_too_large", "host_files_too_large", "host_git_too_large"}:
             status = 413
         elif code in {
             "browser_disabled",
@@ -931,6 +940,7 @@ def create_webui(
             "connector_setup_missing",
             "tool_execution_unavailable",
             "draft_missing",
+            "display_content_missing",
         } or code.endswith("not_found"):
             status = 404
         return _error(code, str(exc), status)
@@ -2922,6 +2932,38 @@ def create_webui(
     async def thread(thread_id: str) -> ThreadDetail:
         return await app().get_thread(thread_id)
 
+    async def admitted_display(_thread_id: str) -> None:
+        # HostAccess admits owners; require_guest authenticates the grant and checks its Thread scope.
+        pass
+
+    @server.get("/api/threads/{thread_id}/display", response_model=DisplayWindow)
+    async def thread_display(
+        request: Request, thread_id: str, query: Annotated[DisplayQuery, Query()]
+    ) -> DisplayWindow:
+        return await app().get_thread_display(
+            DisplayAccess(admitted_display, guest="share_id" in request.path_params), thread_id, query
+        )
+
+    @server.get("/api/threads/{thread_id}/display/items/{item_id}/content/{field}", response_model=DisplayValue)
+    async def thread_display_content(
+        request: Request,
+        thread_id: str,
+        item_id: str,
+        field: str,
+        continuation_id: Annotated[str, Query(min_length=1, max_length=80)],
+        ordinal: Annotated[int, Query(ge=1)],
+        ref_id: Annotated[str, Query(min_length=1, max_length=128)],
+    ) -> DisplayValue:
+        return await app().get_thread_display_content(
+            DisplayAccess(admitted_display, guest="share_id" in request.path_params),
+            thread_id,
+            continuation_id,
+            item_id,
+            ordinal,
+            field,
+            ref_id,
+        )
+
     @server.get("/api/threads/{thread_id}/conversation", response_model=TranscriptPage)
     async def conversation(
         request: Request, thread_id: str, expected_continuation_id: str | None = None
@@ -3478,6 +3520,13 @@ def create_webui(
 
     # Explicit read admission reuses the existing serializers and App operations.
     # No prefix proxy or automatic inclusion can expose newly added owner routes.
+    guest.add_api_route("/threads/{thread_id}/display", thread_display, methods=["GET"], response_model=DisplayWindow)
+    guest.add_api_route(
+        "/threads/{thread_id}/display/items/{item_id}/content/{field}",
+        thread_display_content,
+        methods=["GET"],
+        response_model=DisplayValue,
+    )
     guest.add_api_route(
         "/threads/{thread_id}/conversation", conversation, methods=["GET"], response_model=TranscriptPage
     )

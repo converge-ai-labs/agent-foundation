@@ -1,3 +1,4 @@
+import { displayFixture } from "../conversations/test-display-fixture";
 // @vitest-environment jsdom
 import { createPortal } from "react-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -322,8 +323,8 @@ function setup(
           ? { data: { executions: [], total: 0 } }
           : url.endsWith("/tool-executions")
             ? { data: [] }
-            : url.endsWith("/conversation")
-              ? { data: { entries: [], turns: [], total: 0 } }
+            : url.endsWith("/display")
+              ? { data: displayFixture({ entries: [], turns: [], total: 0 }) }
               : url === "/api/host/files/metadata" && metadata
                 ? metadata
                 : {

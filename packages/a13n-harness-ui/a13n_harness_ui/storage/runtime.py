@@ -34,7 +34,6 @@ from .database import Database, incremental_vacuum, open_database, short_session
 from .drafts import DraftRepository, NewDraftRepository
 from .envd_sessions import EnvdSessionRepository
 from .inbox import InboxRepository
-from .inspection import InspectionRepository
 from .layout import StorageLayout
 from .lock_cleanup import LockCleanup
 from .mcp_oauth import McpOAuthRepository
@@ -87,7 +86,6 @@ class LocalStore:
         self.threads = ThreadRepository(database.sessions)
         self.drafts = DraftRepository(database.sessions)
         self.new_drafts = NewDraftRepository(database.sessions)
-        self.inspections = InspectionRepository(database.sessions)
         self.display_index = DisplayIndex(database.sessions)
         self.display_reader = DisplayReader(self)
         self.work = WorkRepository(database.sessions)
@@ -174,12 +172,6 @@ class LocalStore:
                     raise
                 await self.display_index.revoke_sidecar(thread_id, reference.logical_digest, sidecar.logical_digest)
                 return await read_continuation(self.objects, reference, include_display=include_display)
-
-    async def read_conversation_json(self, thread_id: str, reference: ObjectRef) -> str | None:
-        from .continuations import read_conversation_json
-
-        async with self._selected_continuation(thread_id, reference):
-            return await read_conversation_json(self.objects, reference)
 
     async def read_continuation_metadata(self, thread_id: str, reference: ObjectRef) -> ContinuationMetadata:
         """Read metadata from the current manifest without loading its native state."""

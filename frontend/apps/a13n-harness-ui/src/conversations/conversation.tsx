@@ -112,7 +112,11 @@ import {
   isUnavailableChat,
 } from "./conversation-unavailable";
 import { LiveConnectionStatus } from "./live-connection";
-import { ConversationTranscript, type PublishedMessage } from "./transcript";
+import {
+  ConversationTranscript,
+  EarlierHistoryBoundary,
+  type PublishedMessage,
+} from "./transcript";
 import { PauseConversationFollowing } from "./execution-details";
 import { inputSource, conversationTitle, type LocalInput } from "./local-input";
 import { InputNavigation } from "./input-navigation";
@@ -1759,15 +1763,12 @@ function ConversationContent({
             }}
           >
             <div className={styles.transcript} data-harness-region="transcript">
-              {fetchingEarlier && (
-                <small role="status">
-                  {t("Loading earlier messages\u2026")}
-                </small>
-              )}
-              {showEarlierError && !fetchingEarlier && (
-                <Button variant="ghost" onClick={() => requestEarlier("retry")}>
-                  {t("Retry loading")}
-                </Button>
+              {hasEarlier && (
+                <EarlierHistoryBoundary
+                  loading={!!fetchingEarlier}
+                  failed={!!showEarlierError}
+                  retry={() => requestEarlier("retry")}
+                />
               )}
               {(unknownSubmission?.sourceId ||
                 observingSteer ||
@@ -1845,9 +1846,6 @@ function ConversationContent({
                           }
                           localInputs={hasLater ? [] : draft.localInputs}
                           turns={turns}
-                          loadDetails
-                          sealedPrefixes={latestPage?.sealed_prefixes}
-                          onSavedEntries={reconcileSavedInputs}
                           continuation={continuation}
                           gap={showLive && display.gap}
                           threadId={threadId}

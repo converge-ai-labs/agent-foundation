@@ -1,3 +1,4 @@
+import { displayFixture } from "./test-display-fixture";
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -130,9 +131,9 @@ function setup(
         return {
           data: { state: "available", text: "result", truncated: false },
         };
-      if (path.endsWith("/conversation"))
+      if (path.endsWith("/display"))
         return {
-          data: {
+          data: displayFixture({
             entries: tools.map((tool, position) => ({
               position,
               message_kind: "request",
@@ -156,7 +157,7 @@ function setup(
             })),
             turns: [],
             total: tools.length,
-          },
+          }),
         };
       if (path.endsWith("/inputs")) return { data: { turns: [] } };
       return {
@@ -743,9 +744,9 @@ it("reads the terminal child checkpoint when its head settles after a running re
           continuation_id,
         },
       };
-    if (path.endsWith("/conversation"))
+    if (path.endsWith("/display"))
       return {
-        data: {
+        data: displayFixture({
           continuation_id,
           entries: [
             {
@@ -763,7 +764,7 @@ it("reads the terminal child checkpoint when its head settles after a running re
           ],
           turns: [],
           total: 1,
-        },
+        }),
       };
     return read(path);
   });
@@ -898,7 +899,7 @@ it("retries the failed child detail before loading the transcript", async () => 
     expect(
       test.GET.mock.calls.some(
         ([path, options]) =>
-          path.endsWith("/conversation") &&
+          path.endsWith("/display") &&
           (options?.params as { path?: { thread_id: string } })?.path
             ?.thread_id === "one",
       ),

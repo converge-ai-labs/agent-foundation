@@ -131,69 +131,6 @@ def test_tool_attachment_visibility_survives_history_roundtrip_without_hiding_us
     assert authored.metadata.display
 
 
-@pytest.mark.parametrize("kind", ["initial", "continuation", "display", "cleared"])
-def test_inspection_reuses_native_history_and_preserves_display_context_split(kind, monkeypatch) -> None:
-    from datetime import UTC, datetime
-
-    import a13n_harness.state as state_module
-    from a13n_harness import HarnessState
-    from a13n_harness_ui.display_history import DisplayHistory, DisplayHistoryCollector
-    from a13n_harness_ui.storage import Continuation, ObjectKind, ObjectRef, StoredThreadInitialState
-    from a13n_harness_ui.storage.contracts import AgentResourceSource, Thread, ThreadConfiguration
-    from a13n_harness_ui.storage.display import DisplayArchive
-    from a13n_harness_ui.thread_projection import ThreadInspection, build_thread_inspection
-    from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
-    from pydantic_ai.usage import RequestUsage
-
-    now = datetime.now(UTC)
-    messages = (
-        ModelRequest(parts=[UserPromptPart("Saved input")]),
-        ModelResponse(parts=[TextPart("Saved answer")], usage=RequestUsage(input_tokens=7, output_tokens=3)),
-    )
-    state = HarnessState.new(thread_id="thread_one", message_history=messages if kind != "cleared" else ())
-    display = None
-    if kind in {"display", "cleared"}:
-        display = DisplayHistoryCollector(messages).capture(messages, completed=True)
-        if kind == "cleared":
-            display = DisplayHistoryCollector((), DisplayHistory(items=display.items)).capture()
-    composition = ObjectRef(object_kind=ObjectKind.run_composition, object_schema_version="1", logical_digest="a" * 64)
-    initial = ObjectRef(object_kind=ObjectKind.thread_initial_state, object_schema_version="1", logical_digest="b" * 64)
-    continuation = ObjectRef(object_kind=ObjectKind.continuation, object_schema_version="1", logical_digest="c" * 64)
-    thread = Thread(
-        thread_id="thread_one",
-        created_at=now,
-        updated_at=now,
-        metadata_version=1,
-        configuration=ThreadConfiguration(
-            version=1, agent_source=AgentResourceSource(id="agent-one"), environment_profile_id="environment-native"
-        ),
-        initial_state=initial,
-        continuation=None if kind == "initial" else continuation,
-    )
-    stored = (
-        StoredThreadInitialState(harness_state=state, created_at=now)
-        if kind == "initial"
-        else Continuation(
-            harness_release="test",
-            run_composition=composition,
-            harness_state=state,
-            created_at=now,
-            display=DisplayArchive(tail=display) if display is not None else None,
-        )
-    )
-    decode = Mock(wraps=state_module.decode_messages)
-    monkeypatch.setattr(state_module, "decode_messages", decode)
-    inspection = build_thread_inspection(thread, stored)
-    # Compact display does not decode another native history. Context and
-    # token metadata reuse one native decode even with a saved presentation.
-    assert decode.call_count == 1
-    metadata = ThreadInspection.model_validate_json(inspection.metadata_json)
-    assert metadata.context_empty is (kind == "cleared")
-    assert metadata.latest_request_tokens == (None if kind == "cleared" else 10)
-    entries = [TranscriptEntry.model_validate_json(value) for value in inspection.entries]
-    assert [part.text for entry in entries for part in entry.parts] == ["Saved input", "Saved answer"]
-
-
 def test_saved_tool_media_retains_order_and_never_reveals_supplements() -> None:
     from pydantic_ai.messages import ImageUrl
 
@@ -213,33 +150,6 @@ def test_saved_tool_media_retains_order_and_never_reveals_supplements() -> None:
     assert [item["type"] for item in restored.content_parts] == ["text", "image", "text"]
     assert restored.content_parts[1]["source"]["value"] == "https://example.com/public.png"
     assert "private.png" not in restored.model_dump_json()
-
-
-@pytest.mark.anyio
-async def test_background_input_reads_latest_matching_tool_call() -> None:
-    from types import SimpleNamespace
-
-    thread = SimpleNamespace(thread_id="thread-one")
-    header = SimpleNamespace(source_id="source-one")
-    call = TranscriptEntry(
-        position=6,
-        message_kind="response",
-        parts=(
-            TranscriptPart(
-                kind="tool_call", tool_call_id="reused", value={"command": "pnpm test --watch"}, value_omitted=True
-            ),
-        ),
-    )
-    store = Mock(spec=LocalStore)
-    store.inspections = Mock()
-    store.inspections.matching_entries = AsyncMock(return_value=(call.model_dump_json(),))
-    projection = object.__new__(ThreadProjectionService)
-    projection._store = store
-    projection._required_thread = AsyncMock(return_value=thread)
-    projection._inspection_header = AsyncMock(return_value=(thread, header))
-    value, truncated = await projection.tool_execution_input("thread-one", "reused")
-    assert value == '{"command": "pnpm test --watch"}' and truncated
-    store.inspections.matching_entries.assert_awaited_once_with("thread-one", "source-one", "reused")
 
 
 @pytest.mark.parametrize("truncated", [False, True])

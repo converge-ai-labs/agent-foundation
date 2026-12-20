@@ -144,20 +144,8 @@ async def context_header(store: LocalStore, thread: Thread) -> DisplayHeader:
     header = await store.display_index.read_header(thread.thread_id, source_id)
     if header is not None and header.context_empty is not None:
         return header
-    cached = await store.inspections.header(thread.thread_id, source_id)
-    if cached is not None:
-        from a13n_harness_ui.thread_projection import ThreadInspection
-
-        inspection = ThreadInspection.model_validate_json(cached.metadata_json)
-        header = _header(thread, inspection.run_composition, None).model_copy(
-            update={
-                "context_empty": inspection.context_empty,
-                "latest_request_tokens": inspection.latest_request_tokens,
-            }
-        )
-    else:
-        native = await store.read_continuation(thread.thread_id, reference)
-        header = await to_thread.run_sync(_header, thread, native.run_composition, native.harness_state)
+    native = await store.read_continuation(thread.thread_id, reference)
+    header = await to_thread.run_sync(_header, thread, native.run_composition, native.harness_state)
     await store.display_index.select(thread.thread_id, source_id, header)
     return header
 
@@ -207,6 +195,25 @@ class DisplayReader:
             )
         )
 
+    async def child_transcript(self, head: ChildExecutionHead) -> DisplayHistory:
+        """Read legacy native-message coordinates; child UI uses retained activities."""
+        checkpoint = await self._store.read_child_checkpoint(head)
+        if checkpoint.child_thread_id != head.child_thread_id or checkpoint.execution_id != head.execution_id:
+            raise ThreadError("Child checkpoint identity is invalid.", code="thread_continuation_incompatible")
+
+        def project() -> DisplayHistory:
+            messages = checkpoint.harness_state.message_history
+            display = import_display_history(messages)
+            if checkpoint.terminal and head.status == "succeeded":
+                final = next(
+                    (i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], ModelResponse)), None
+                )
+                if final is not None:
+                    return display.model_copy(update={"completed": (*display.completed, f"import:{final}")})
+            return display
+
+        return await to_thread.run_sync(project)
+
     async def _require_current(
         self, thread_id: str, source_id: str
     ) -> tuple[Thread, ObjectRef, ChildExecutionHead | None]:
@@ -235,7 +242,7 @@ class DisplayReader:
         return payload
 
     @asynccontextmanager
-    async def _selected(self, thread_id: str, source_id: str) -> AsyncIterator[tuple[int, ContinuationDisplayV2]]:
+    async def selected(self, thread_id: str, source_id: str) -> AsyncIterator[tuple[int, ContinuationDisplayV2]]:
         self._foreground += 1
         sidecar = None
         index = self._store.display_index
@@ -374,7 +381,7 @@ class DisplayReader:
 
     async def materialize(self, thread_id: str, source_id: str) -> None:
         """Warm the same sidecar used by the window reader and legacy adapter."""
-        async with self._selected(thread_id, source_id):
+        async with self.selected(thread_id, source_id):
             pass
 
     def request_materialization(self, thread_id: str) -> None:
@@ -478,7 +485,7 @@ class DisplayReader:
         self,
         scope: DisplayAccess,
         thread_id: str,
-        source_id: str,
+        source_id: str | None,
         *,
         limit: int = 64,
         cursor: str | None = None,
@@ -488,8 +495,13 @@ class DisplayReader:
         await scope.authorize(thread_id)
         if not 1 <= limit <= _MAX_WINDOW or sum(value is not None for value in (cursor, turn_id, item)) > 1:
             raise ValueError("Invalid display window selection")
+        if source_id is None:
+            thread = await self._store.threads.get(thread_id)
+            if thread is None:
+                raise ThreadError("Thread does not exist.", code="thread_missing")
+            source_id, _, _ = await self.source(thread)
         decoded = _Cursor.parse(cursor, thread_id, source_id) if cursor is not None else None
-        async with self._selected(thread_id, source_id) as (completion_version, display):
+        async with self.selected(thread_id, source_id) as (completion_version, display):
             turns = tuple(turn for span in (*display.seals, display.tail) for turn in span.turns)
             count = display.next_ordinal - 1
             last = count
@@ -544,7 +556,7 @@ class DisplayReader:
         self, scope: DisplayAccess, thread_id: str, source_id: str, item_id: str, ordinal: int, field: str, ref_id: str
     ) -> DisplayValue:
         await scope.authorize(thread_id)
-        async with self._selected(thread_id, source_id) as (_, display):
+        async with self.selected(thread_id, source_id) as (_, display):
             async for page, item in self._range(display, ordinal, ordinal):
                 if item.id != item_id or _hidden(item):
                     break
