@@ -107,6 +107,30 @@ def test_cli_installs_lists_and_uninstalls_content_plugin(
     assert not Path(installed["path"]).exists()
 
 
+def test_validate_before_setup_includes_installed_content_plugins(tmp_path, repository_factory, capsys):
+    import asyncio
+
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings_loader import load_harness_ui_settings
+
+    repository = repository_factory(tmp_path / "repository", ("plugin-reviewer",))
+    data_root = tmp_path / "data"
+    store = ContentPluginStore(data_root / "content-plugins")
+    asyncio.run(store.install(os.fspath(repository)))
+    before = set(data_root.rglob("*"))
+    main(["--data-root", str(data_root), "config", "validate", "--format", "json"])
+    result = json.loads(capsys.readouterr().out)
+    assert set(data_root.rglob("*")) == before
+
+    async def start():
+        source = await load_harness_ui_settings(data_root=data_root)
+        assert not source.path.exists()
+        async with open_harness_ui_app(source.settings, configuration_path=source.path) as app:
+            assert (await app.status()).accepted_generation_digest == result["candidate_generation_digest"]
+
+    asyncio.run(start())
+
+
 @pytest.mark.anyio
 async def test_configuration_loads_plugin_subagent_and_prefers_local_override(
     tmp_path: Path, repository_factory

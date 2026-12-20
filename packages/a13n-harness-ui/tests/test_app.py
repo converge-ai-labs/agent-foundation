@@ -219,12 +219,18 @@ async def test_invalid_capabilities_warn_but_allow_real_composition_and_chat(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from a13n_harness_ui.cli import CliRequest, OutputFormat
-    from a13n_harness_ui.cli_runtime import _run_management
+    from a13n_harness_ui.cli_runtime import _run
 
     root = _write_configuration(tmp_path)
     agent = tmp_path / "agents/assistant.yaml"
     agent.write_text(agent.read_text() + "capabilities:\n  - capability: vendor.missing\n")
     original = agent.read_bytes()
+    code = await _run(
+        CliRequest(command="config", action="validate", config_path=root, output_format=OutputFormat.json)
+    )
+    assert code == 0
+    validation = json.loads(capsys.readouterr().out)
+    assert validation["valid"] is True
 
     async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
         del messages, info
@@ -240,12 +246,6 @@ async def test_invalid_capabilities_warn_but_allow_real_composition_and_chat(
         assert len(status.capability_warnings) == 1
         assert "agent-assistant" in status.capability_warnings[0]
         assert "vendor.missing" in status.capability_warnings[0]
-        code = await _run_management(
-            app, CliRequest(command="config", action="validate", output_format=OutputFormat.json)
-        )
-        assert code == 0
-        validation = json.loads(capsys.readouterr().out)
-        assert validation["valid"] is True
         assert validation["capability_warnings"] == list(status.capability_warnings)
         thread = await app.create_thread()
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="hello")

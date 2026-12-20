@@ -14,6 +14,8 @@ a13n-harness-ui config validate
 
 Caminho padrão: `~/.a13n-harness-ui/a13n-harness-ui.yaml`. Passe `--config /path/to/a13n-harness-ui.yaml` antes do subcomando para usar outra árvore de configuração.
 
+`config path` resolve os caminhos sem ler o YAML. `config validate` verifica os arquivos selecionados e as extensões instaladas. Nenhum dos comandos inicia o App, importa credenciais ou altera o diretório de dados. `config show` e `config subagents` iniciam o App e leem a configuração aceita.
+
 | Diretório ou arquivo         | Configura                                                                                                            |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `models/*.yaml`              | [Conexões com provedores, credenciais e parâmetros de requisição](models-and-authentication.md#model-file-reference) |
