@@ -18,6 +18,7 @@ from a13n_harness_ui.settings import StorageSettings
 from a13n_harness_ui.settings_loader import load_harness_ui_settings
 from a13n_harness_ui.storage import LocalStore, ObjectKind, open_local_store
 from a13n_harness_ui.storage.child_display import child_history
+from a13n_harness_ui.storage.child_expiry import _ELIGIBLE, _parameters
 from a13n_harness_ui.storage.continuations import write_display_payload
 from a13n_harness_ui.storage.contracts import (
     AppReference,
@@ -39,10 +40,11 @@ from a13n_harness_ui.storage.models import (
 from a13n_harness_ui.storage.object_gc import CheckpointPruner
 from a13n_harness_ui.storage.objects import OBJECT_GRACE_SECONDS, ObjectRef
 from a13n_harness_ui.storage.repositories import ChildExecutionRepository
+from a13n_harness_ui.storage.utc_datetime import UtcDateTime
 from a13n_harness_ui.subagent_operator import HarnessUiSubagentOperator
 from pydantic import ValidationError
 from pydantic_ai.exceptions import ToolFailed
-from sqlalchemy import select, text
+from sqlalchemy import bindparam, select, text
 
 from .app_test_support import _settings, _write_configuration
 from .test_checkpoint_pruning import age_objects
@@ -134,6 +136,16 @@ async def test_config_yaml_loads_retention_and_validates_type(tmp_path):
     for invalid in [0, -1, True, "7", 1.2, None]:
         with pytest.raises(ValidationError):
             ProcessConfiguration(subagent_detail_retention_days=invalid)
+
+
+async def test_expiry_eligibility_looks_up_candidates_by_id(tmp_path):
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        async with short_session(store.database.sessions) as session:
+            explain = text("EXPLAIN QUERY PLAN " + _ELIGIBLE.text).bindparams(bindparam("cutoff", type_=UtcDateTime()))
+            result = await session.execute(explain, _parameters(["first"], NOW - timedelta(days=7)))
+            plan = [row[3] for row in result]
+            assert any(detail.startswith("SEARCH c USING ") and "(execution_id=?)" in detail for detail in plan), plan
+            assert not any("ix_child_execution_detail_expiry" in detail for detail in plan), plan
 
 
 async def test_strict_seven_day_cutoff_and_never(tmp_path):

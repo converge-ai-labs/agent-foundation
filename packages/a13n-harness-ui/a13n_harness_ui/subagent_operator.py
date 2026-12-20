@@ -768,13 +768,13 @@ class HarnessUiSubagentOperator(SubagentOperator):
         *,
         tool_call: SubagentToolCallContext | None = None,
     ) -> SubagentInfoResult:
-        del tool_call
         scope = await self._require_parent(context)
         return await self.inspect_executions(
             parent_thread_id=scope.thread_id,
             execution_id=request.execution_id,
             execution_offset=request.execution_offset,
             execution_limit=request.execution_limit,
+            require_detail=tool_call is not None and tool_call.tool_name == "resume_subagent",
         )
 
     async def reminder(self, parent_thread_id: str) -> list[dict[str, str]]:
@@ -792,11 +792,14 @@ class HarnessUiSubagentOperator(SubagentOperator):
         execution_id: str | None = None,
         execution_offset: int = 0,
         execution_limit: int = 20,
+        require_detail: bool = False,
     ) -> SubagentInfoResult:
         """Return detached saved child execution projections for one parent Thread."""
 
         if execution_id is not None:
             head = await self._require_execution_for_parent(parent_thread_id, execution_id)
+            if require_detail:
+                _require_child_detail(head)
             return SubagentInfoResult(
                 executions=(await self._execution_view(head),),
                 execution_offset=0,

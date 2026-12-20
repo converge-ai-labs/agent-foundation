@@ -31,6 +31,7 @@ _BATCH_SIZE = 32
 
 # Use one indexed lineage walk for the bounded batch: ancestors represent owners,
 # descendants represent work whose completion can still need this checkpoint.
+# CROSS JOIN keeps the writer recheck driven by candidate IDs, not the age index.
 _ELIGIBLE = text("""
 WITH RECURSIVE ids AS (SELECT value AS id FROM json_each(:ids)),
 ancestors(execution_id, thread_id, parent_id) AS (
@@ -51,7 +52,7 @@ related AS (
 )
 SELECT a.execution_id, a.thread_id AS root_id,
        (SELECT max(segment_index) FROM child_execution WHERE child_thread_id = c.child_thread_id) AS latest
-FROM ancestors a JOIN child_execution c ON c.execution_id = a.execution_id
+FROM ancestors a CROSS JOIN child_execution c ON c.execution_id = a.execution_id
 JOIN thread root ON root.thread_id = a.thread_id
 WHERE a.parent_id IS NULL
   AND c.status != 'running' AND c.completed_at < :cutoff AND c.updated_at < :cutoff

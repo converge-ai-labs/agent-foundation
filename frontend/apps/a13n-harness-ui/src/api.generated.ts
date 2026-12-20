@@ -6046,6 +6046,11 @@ export interface components {
             failure?: components["schemas"]["FailureView"] | null;
             /** Resumable */
             resumable: boolean;
+            /**
+             * Detail Expired
+             * @default false
+             */
+            detail_expired?: boolean;
             activity?: components["schemas"]["ChildActivityView"] | null;
             /**
              * Mcp Apps
@@ -10101,6 +10106,11 @@ export interface components {
         SandboxPolicy: components["schemas"]["DisabledSandbox"] | components["schemas"]["RestrictedSandbox"] | components["schemas"]["FilesystemSandbox"];
         /** SavedChildOutputPage */
         SavedChildOutputPage: {
+            /**
+             * Detail Expired
+             * @default false
+             */
+            detail_expired?: boolean;
             /** Source Id */
             source_id: string;
             /** Outputs */
@@ -11486,6 +11496,11 @@ export interface components {
              * @default null
              */
             continuation_id?: string | null;
+            /**
+             * Detail Expired
+             * @default false
+             */
+            detail_expired?: boolean;
             /**
              * Deferred Requests
              * @default []

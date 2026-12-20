@@ -17833,6 +17833,11 @@
             "type": "boolean",
             "title": "Resumable"
           },
+          "detail_expired": {
+            "type": "boolean",
+            "title": "Detail Expired",
+            "default": false
+          },
           "activity": {
             "anyOf": [
               {
@@ -29558,6 +29563,11 @@
       },
       "SavedChildOutputPage": {
         "properties": {
+          "detail_expired": {
+            "type": "boolean",
+            "title": "Detail Expired",
+            "default": false
+          },
           "source_id": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
@@ -33476,6 +33486,11 @@
             ],
             "default": null,
             "title": "Continuation Id"
+          },
+          "detail_expired": {
+            "default": false,
+            "title": "Detail Expired",
+            "type": "boolean"
           },
           "deferred_requests": {
             "default": [],
