@@ -376,12 +376,18 @@ async def test_secret_rotation_preserves_exact_work_and_reconciles_retirement(
     tmp_path, monkeypatch, carrier, close_completed
 ):
     import asyncio
+    from dataclasses import replace
 
     from a13n_envd_client import EIPSession
     from a13n_harness.environment.envd_policy import EnvdEgressConfiguration
 
     from .test_device_runtime import app_listener
     from .test_tool_execution_retention import execution
+
+    def retained_work(thread_id, execution_id="exec-a", *, terminal=True):
+        stored = execution(execution_id, thread_id=thread_id, terminal=terminal)
+        # These records only gate rotation. Completing them must not wake a separate Run.
+        return replace(stored, record=stored.record.model_copy(update={"foreground_released": False}))
 
     monkeypatch.setenv("DEVICE_TOKEN", TOKEN)
     monkeypatch.setenv("SESSION_SECRET", "fixture-secret-a")
@@ -473,7 +479,7 @@ async def test_secret_rotation_preserves_exact_work_and_reconciles_retirement(
                 await active.close()
 
             # Durable work also blocks rotation after the final in-process borrower exits.
-            await app._store.tool_executions.save(execution(thread_id=thread.thread_id, terminal=False))
+            await app._store.tool_executions.save(retained_work(thread.thread_id, terminal=False))
             with pytest.raises(EnvironmentError) as busy:
                 await acquire()
             assert busy.value.code == "environment_busy"
@@ -486,7 +492,7 @@ async def test_secret_rotation_preserves_exact_work_and_reconciles_retirement(
             assert restored.session.descriptor.owner_epoch > original.session.descriptor.owner_epoch
             assert restored.session.configuration_digest == original.session.configuration_digest
             assert len(opened) == 1
-            await app._store.tool_executions.save(execution(thread_id=thread.thread_id))
+            await app._store.tool_executions.save(retained_work(thread.thread_id))
 
             monkeypatch.setenv("SESSION_SECRET", "fixture-secret-b")
             first, second = await asyncio.gather(acquire(), acquire())
@@ -562,7 +568,7 @@ async def test_secret_rotation_preserves_exact_work_and_reconciles_retirement(
                     monkeypatch.setenv("SESSION_SECRET", "fixture-secret-d")
                     if not observed:
                         await app._store.tool_executions.save(
-                            execution("exec-other", thread_id=thread.thread_id, terminal=False)
+                            retained_work(thread.thread_id, "exec-other", terminal=False)
                         )
                     yield {
                         0: DeltaToolCall(
@@ -599,7 +605,7 @@ async def test_secret_rotation_preserves_exact_work_and_reconciles_retirement(
                     operation = await app.wait_root_operation(receipt.receipt_id)
                 assert operation.status is RootOperationStatus.completed, operation
                 assert operation.outcome.execution.output == "Attempt completed."
-                await app._store.tool_executions.save(execution("exec-other", thread_id=thread.thread_id))
+                await app._store.tool_executions.save(retained_work(thread.thread_id, "exec-other"))
             assert "environment_busy" in observed[0][0], observed
             assert observed[0][1] == current
             assert "rotated through CodeAct" in observed[1][0], observed
