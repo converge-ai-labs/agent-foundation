@@ -106,23 +106,20 @@ class _SQLiteWriter:
         return result
 
     def _run_batch(self, batch: list[_Write[object]], *, advisory: bool) -> None:
-        try:
-            self._execute(batch, advisory=advisory)
-        finally:
-            with self._admission:
-                self._queued_batches -= 1
-
-    def _execute(self, batch: list[_Write[object]], *, advisory: bool) -> None:
         with self._admission:
             if self._pending is batch:
                 self._pending = None
-        admitted = [item for item in batch if item.result.set_running_or_notify_cancel()]
-        if not admitted:
-            return
         started = monotonic()
         acquired = started
         results: list[tuple[object, Exception | None]] = []
+        admitted: list[_Write[object]] = []
+        batch_failure: BaseException | None = None
         try:
+            for item in batch:
+                if item.result.set_running_or_notify_cancel():
+                    admitted.append(item)
+            if not admitted:
+                return
             with self._engine.connect() as connection:
                 driver = cast(sqlite3.Connection, connection.connection.driver_connection)
                 if advisory:
@@ -164,8 +161,14 @@ class _SQLiteWriter:
                     if advisory:
                         connection.exec_driver_sql(f"PRAGMA busy_timeout={int(timeout)}")
         except BaseException as exc:
+            batch_failure = exc
+        finally:
+            # A caller observing its settled commit must not see that batch as queued.
+            with self._admission:
+                self._queued_batches -= 1
+        if batch_failure is not None:
             for item in admitted:
-                item.result.set_exception(exc)
+                item.result.set_exception(batch_failure)
         else:
             for item, (value, failure) in zip(admitted, results, strict=True):
                 if failure is None:
