@@ -118,6 +118,7 @@
   "From Pod template": "Aus Pod-Vorlage",
   "Run Files and Shell in a Restricted Pod. Outbound traffic follows Kubernetes network policy.": "Dateien und Shell in einem Restricted-Pod ausführen. Ausgehender Verkehr folgt der Kubernetes-Netzwerkrichtlinie.",
   "Start Envd as root. Use a namespace that permits root containers.": "Envd als Root starten. Verwenden Sie einen Namespace, der Root-Container zulässt.",
+  "Use each attribute name only once.": "Verwenden Sie jeden Attributnamen nur einmal.",
   "Use the startup identity defined by the existing Pod template.": "Verwendet die Startidentität aus der vorhandenen Pod-Vorlage.",
   "Apps": "Apps",
   "App plugins": "App-Plugins",

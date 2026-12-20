@@ -118,6 +118,7 @@
   "From Pod template": "Pod 템플릿 사용",
   "Run Files and Shell in a Restricted Pod. Outbound traffic follows Kubernetes network policy.": "Restricted Pod에서 파일과 셸 도구를 실행합니다. 아웃바운드 트래픽에는 Kubernetes 네트워크 정책이 적용됩니다.",
   "Start Envd as root. Use a namespace that permits root containers.": "Envd를 루트로 시작합니다. 루트 컨테이너를 허용하는 네임스페이스를 사용하세요.",
+  "Use each attribute name only once.": "각 속성 이름은 한 번만 사용하세요.",
   "Use the startup identity defined by the existing Pod template.": "기존 Pod 템플릿에 정의된 사용자로 시작합니다.",
   "Apps": "앱",
   "App plugins": "앱 플러그인",
