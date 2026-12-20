@@ -3935,6 +3935,7 @@
   "Building desktop snapshot in Daytona": "正在 Daytona 构建桌面快照",
   "The first Daytona desktop creation builds a snapshot and can take several minutes. Later creations reuse it. You can leave this page while creation continues.": "首次创建 Daytona 桌面需要构建快照，可能需要几分钟。后续创建会复用快照。创建期间可以离开此页面。",
   "Load earlier content": "加载更早的内容",
+  "Could not load earlier content.": "无法加载更早的内容。",
   "Load newer runs": "加载较新的运行",
   "Environment variables": "环境变量",
   "Defaults for commands and child processes. Values are stored as ordinary configuration, not secrets.": "命令及子进程的默认变量。值以普通配置保存，不用于存放密钥。",

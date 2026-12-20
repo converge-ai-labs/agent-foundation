@@ -3812,6 +3812,7 @@
   "Building desktop snapshot in Daytona": "Building desktop snapshot in Daytona",
   "The first Daytona desktop creation builds a snapshot and can take several minutes. Later creations reuse it. You can leave this page while creation continues.": "The first Daytona desktop creation builds a snapshot and can take several minutes. Later creations reuse it. You can leave this page while creation continues.",
   "Load earlier content": "Load earlier content",
+  "Could not load earlier content.": "Could not load earlier content.",
   "Load newer runs": "Load newer runs",
   "Environment variables": "Environment variables",
   "Defaults for commands and child processes. Values are stored as ordinary configuration, not secrets.": "Defaults for commands and child processes. Values are stored as ordinary configuration, not secrets.",

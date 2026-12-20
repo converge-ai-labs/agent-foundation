@@ -3869,6 +3869,7 @@
   "Building desktop snapshot in Daytona": "Criando snapshot de área de trabalho no Daytona",
   "The first Daytona desktop creation builds a snapshot and can take several minutes. Later creations reuse it. You can leave this page while creation continues.": "A primeira criação de área de trabalho no Daytona gera um snapshot e pode levar vários minutos. As próximas criações reutilizam o snapshot. Você pode sair desta página enquanto a criação continua.",
   "Load earlier content": "Carregar conteúdo anterior",
+  "Could not load earlier content.": "Não foi possível carregar o conteúdo anterior.",
   "Load newer runs": "Carregar execuções mais recentes",
   "Environment variables": "Variáveis de ambiente",
   "Defaults for commands and child processes. Values are stored as ordinary configuration, not secrets.": "Padrões para comandos e processos filhos. Os valores são armazenados como configurações comuns, não como segredos.",

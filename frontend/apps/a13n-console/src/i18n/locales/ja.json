@@ -3755,6 +3755,7 @@
   "Building desktop snapshot in Daytona": "Daytona でデスクトップスナップショットを作成中",
   "The first Daytona desktop creation builds a snapshot and can take several minutes. Later creations reuse it. You can leave this page while creation continues.": "Daytona デスクトップの初回作成時はスナップショットを作るため、数分かかることがあります。以降は再利用します。このページを離れても作成は続きます。",
   "Load earlier content": "以前の内容を読み込む",
+  "Could not load earlier content.": "以前の内容を読み込めませんでした。",
   "Load newer runs": "新しい実行を読み込む",
   "Environment variables": "環境変数",
   "Defaults for commands and child processes. Values are stored as ordinary configuration, not secrets.": "コマンドと子プロセスのデフォルト設定です。値は通常の設定として保存され、シークレットにはなりません。",

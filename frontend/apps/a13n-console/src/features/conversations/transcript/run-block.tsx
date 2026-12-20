@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { GitBranchIcon } from "@phosphor-icons/react";
 import { useWorkspace } from "../../../layout/workspace";
@@ -27,6 +27,7 @@ export function RunBlock({
   timeline,
   agentName,
   agentImageUrl,
+  earlier,
   action,
   children,
 }: {
@@ -37,13 +38,18 @@ export function RunBlock({
   timeline: RunTimeline;
   agentName?: string;
   agentImageUrl?: string | null;
+  /** The boundary before the retained agent content. */
+  earlier?: ReactNode;
   /** A quiet link for this turn, such as "View run" on an ancestor. */
   action?: ReactNode;
   children?: ReactNode;
 }) {
   const { basePath, can } = useWorkspace();
   const { t } = useTranslation();
-  const blocks = transcriptBlocks(timeline.entries, run.status);
+  const blocks = useMemo(
+    () => transcriptBlocks(timeline.entries, run.status),
+    [timeline.entries, run.status],
+  );
   // Only a run that delegated has a child thread to resolve; nothing else asks
   // the session for its threads.
   const threads = useChildThreads(
@@ -74,6 +80,7 @@ export function RunBlock({
         entryId={run.source_entry_id}
         principalId={run.principal_id}
       />
+      {earlier}
       <AgentTurn
         blocks={blocks}
         runId={run.id}
