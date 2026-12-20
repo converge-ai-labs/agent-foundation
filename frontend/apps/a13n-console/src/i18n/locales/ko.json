@@ -1590,6 +1590,7 @@
   "Duration and cost": "기간 및 비용",
   "No limit": "제한 없음",
   "Reset": "재설정",
+  "Clear ID, duration and cost filters to analyze traces.": "트레이스를 분석하려면 ID, 소요 시간 및 비용 필터를 지우세요.",
   "Clear all": "모두 지우기",
   "Applied filters": "적용된 필터",
   "minutes": "분",

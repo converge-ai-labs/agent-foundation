@@ -1861,6 +1861,7 @@
   "Duration and cost": "耗时与费用",
   "No limit": "不限",
   "Reset": "重置",
+  "Clear ID, duration and cost filters to analyze traces.": "请先清除 ID、时长和费用筛选条件，再分析 Trace。",
   "Clear all": "清除全部",
   "Applied filters": "已应用的筛选",
   "minutes": "分钟",

@@ -1606,6 +1606,7 @@
   "Duration and cost": "Duration and cost",
   "No limit": "No limit",
   "Reset": "Reset",
+  "Clear ID, duration and cost filters to analyze traces.": "Clear ID, duration and cost filters to analyze traces.",
   "Clear all": "Clear all",
   "Applied filters": "Applied filters",
   "minutes": "minutes",

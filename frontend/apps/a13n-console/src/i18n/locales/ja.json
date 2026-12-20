@@ -1590,6 +1590,7 @@
   "Duration and cost": "所要時間と費用",
   "No limit": "上限なし",
   "Reset": "リセット",
+  "Clear ID, duration and cost filters to analyze traces.": "トレースを分析するには、ID、期間、コストのフィルターを解除してください。",
   "Clear all": "すべてクリア",
   "Applied filters": "適用中のフィルター",
   "minutes": "分",

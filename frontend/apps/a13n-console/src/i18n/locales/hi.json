@@ -1607,6 +1607,7 @@
   "Duration and cost": "अवधि और लागत",
   "No limit": "कोई सीमा नहीं",
   "Reset": "रीसेट करें",
+  "Clear ID, duration and cost filters to analyze traces.": "ट्रेस का विश्लेषण करने के लिए आईडी, अवधि और लागत के फ़िल्टर हटाएँ।",
   "Clear all": "सभी साफ़ करें",
   "Applied filters": "लागू किए गए फ़िल्टर",
   "minutes": "मिनट",

@@ -1623,6 +1623,7 @@
   "Duration and cost": "Durée et coût",
   "No limit": "Sans limite",
   "Reset": "Réinitialiser",
+  "Clear ID, duration and cost filters to analyze traces.": "Effacez les filtres d’ID, de durée et de coût pour analyser les traces.",
   "Clear all": "Tout effacer",
   "Applied filters": "Filtres appliqués",
   "minutes": "minutes",

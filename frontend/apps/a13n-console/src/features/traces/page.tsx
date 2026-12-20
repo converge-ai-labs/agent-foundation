@@ -21,7 +21,7 @@ import {
 } from "@phosphor-icons/react";
 import { keepPreviousData, skipToken, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { ApiError } from "../../service-client";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../auth/context";
@@ -41,6 +41,7 @@ import {
   TimeRangePicker,
   type RangeSelection,
 } from "../../shared/time-range";
+import { AnalyzeDialog, type TraceSelection } from "../findings/analyze-dialog";
 import { useTraceBackend } from "./backend";
 import { backendName, type TraceBackendType } from "./source-link";
 import { TraceTable } from "./list-table";
@@ -146,8 +147,10 @@ function TraceBrowser({
   queryableSince: string | null;
 }) {
   const { t, i18n } = useTranslation(),
-    { workspace } = useWorkspace(),
+    { workspace, basePath, can } = useWorkspace(),
+    navigate = useNavigate(),
     [searchParams] = useSearchParams();
+  const [selection, setSelection] = useState<TraceSelection>();
   const earliest = queryableSince ? new Date(queryableSince) : null;
   const [range, setRange] = useState(() => initialRange(searchParams)),
     [now, setNow] = useState(Date.now),
@@ -256,6 +259,17 @@ function TraceBrowser({
   const hasMetrics = Boolean(
     duration.min || duration.max || cost.min || cost.max,
   );
+  const canAnalyze = can("run") && can("write");
+  const unsupported = !!idQuery.trim() || hasMetrics;
+  const ready =
+    metadataReady &&
+    idQuery === typed.id &&
+    agentId === typed.agentId &&
+    skillAvailable === typed.skillAvailable &&
+    skillAccessed === typed.skillAccessed &&
+    list.isSuccess &&
+    !list.isPlaceholderData &&
+    list.data.items.length > 0;
   function updateMetrics(value: typeof metricFilters) {
     setDuration(value.duration);
     setCost(value.cost);
@@ -274,6 +288,26 @@ function TraceBrowser({
   return (
     <Page
       title={t("Traces")}
+      actions={
+        canAnalyze && (
+          <Button
+            disabled={unsupported || !ready}
+            aria-describedby={unsupported ? "analysis-filter-limit" : undefined}
+            onClick={() =>
+              setSelection({
+                from: filters.from,
+                to: filters.to,
+                agentId: filters.agent_id,
+                attributes: filters.metadata ?? [],
+                skillAvailable: filters.skill_available,
+                skillAccessed: filters.skill_accessed,
+              })
+            }
+          >
+            {t("Analyze traces")}
+          </Button>
+        )
+      }
       titleAction={
         <span
           className={styles.providerChip}
@@ -403,6 +437,14 @@ function TraceBrowser({
               />
             }
           />
+          {canAnalyze && unsupported && (
+            <p
+              id="analysis-filter-limit"
+              className="text-muted-foreground text-sm"
+            >
+              {t("Clear ID, duration and cost filters to analyze traces.")}
+            </p>
+          )}
           <MetricFilterSummary
             value={metricFilters}
             onChange={updateMetrics}
@@ -411,6 +453,17 @@ function TraceBrowser({
         </>
       }
     >
+      {canAnalyze && selection && (
+        <AnalyzeDialog
+          selection={selection}
+          onClose={() => setSelection(undefined)}
+          onCreated={(analysis) =>
+            navigate(
+              `${basePath}/findings?tab=history&analysis=${encodeURIComponent(analysis.id)}`,
+            )
+          }
+        />
+      )}
       {metadata === null ? (
         <Empty
           icon={<PulseIcon aria-hidden="true" />}

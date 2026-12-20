@@ -19,7 +19,11 @@ import { UNKNOWN } from "../../shared/unknown";
 import { mockIntersections } from "../../../tests/intersection-observer";
 const intersect = mockIntersections();
 
-const http = vi.hoisted(() => ({ GET: vi.fn() }));
+const http = vi.hoisted(() => ({
+  GET: vi.fn(),
+  POST: vi.fn(),
+  can: vi.fn(() => false),
+}));
 vi.mock("../../auth/context", () => ({
   useClient: () => ({ http, workspace: () => http }),
 }));
@@ -27,7 +31,7 @@ vi.mock("../../layout/workspace", () => ({
   useWorkspace: () => ({
     workspace: { id: "ws_test" },
     basePath: "/workspaces/test",
-    can: () => false,
+    can: http.can,
   }),
 }));
 vi.mock("react-i18next", () => ({
@@ -1612,4 +1616,51 @@ it("pauses an initially linked metadata filter with an ambiguous key", async () 
   expect(http.GET.mock.calls.map(([path]) => path)).toEqual([
     "/api/v1/trace-backend",
   ]);
+});
+
+it("reviews the full trace selection before starting analysis", async () => {
+  const user = userEvent.setup();
+  http.can.mockReturnValue(true);
+  http.GET.mockImplementation(async (path) => {
+    if (isBackend(path)) return response(descriptor);
+    if (path === "/api/v1/agents")
+      return response({
+        items: [{ id: "ap_test", name: "Support" }],
+        next_cursor: null,
+      });
+    return response({
+      items: isSpans(path) ? [] : [trace()],
+      next_cursor: null,
+    });
+  });
+  http.POST.mockResolvedValue(response({ id: "fan_test" }));
+  const from = "2026-09-10T10:00:11.123Z",
+    to = "2026-09-11T10:00:22.456Z";
+  mount(
+    <TracesPage />,
+    `/?from=${from}&to=${to}&agent_id=ap_test&skill_available=plan&skill_accessed=review&metadata=order%3Da%3Ab`,
+  );
+  const analyze = await screen.findByRole("button", { name: "Analyze traces" });
+  await waitFor(() => expect(analyze).toHaveProperty("disabled", false));
+  const search = screen.getByRole("searchbox", { name: "Search by ID" });
+  await user.type(search, "run_test");
+  expect(analyze).toHaveProperty("disabled", true);
+  await user.clear(search);
+  await waitFor(() => expect(analyze).toHaveProperty("disabled", false));
+  await user.click(analyze);
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(await dialog.findByText("Support")).toBeTruthy();
+  expect(dialog.getByDisplayValue("order:a:b")).toBeTruthy();
+  expect(dialog.getByDisplayValue("review")).toBeTruthy();
+  expect(http.POST).not.toHaveBeenCalled();
+  await user.click(dialog.getByRole("button", { name: "Start analysis" }));
+  await waitFor(() => expect(http.POST).toHaveBeenCalledTimes(1));
+  expect(http.POST.mock.calls[0][1].body).toMatchObject({
+    started_after: from,
+    started_before: to,
+    agent_id: "ap_test",
+    attribute: ["order:a:b"],
+    skill_available: "plan",
+    skill_accessed: "review",
+  });
 });
