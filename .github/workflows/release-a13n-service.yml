@@ -183,6 +183,9 @@ jobs:
   publish-image:
     name: Publish ${{ matrix.name }} image
     needs: [release-source, publish-python]
+    if: >-
+      ${{ !cancelled() && needs.release-source.result == 'success' &&
+          (github.event_name == 'workflow_dispatch' || needs.publish-python.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
@@ -191,20 +194,19 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      IMAGE: ghcr.io/converge-ai-labs/${{ matrix.name }}
+      VERSION: ${{ needs.release-source.outputs.version }}
+      REVISION: ${{ needs.release-source.outputs.sha }}
     steps:
-      - name: Checkout release tag
+      # Resume uses current automation to verify images from the original release.
+      - name: Checkout workflow revision
         uses: actions/checkout@v6
         with:
           persist-credentials: false
 
-      - name: Download the published Service wheel build
-        if: matrix.name == 'a13n-service'
-        uses: actions/download-artifact@v4
-        with:
-          name: a13n-service-python-dist
-          path: ${{ runner.temp }}/service-dist
-
       - name: Set up QEMU for arm64
+        if: github.event_name == 'push'
         uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
@@ -217,68 +219,53 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Resolve image tags
-        id: image-tags
-        env:
-          IMAGE: ghcr.io/converge-ai-labs/${{ matrix.name }}
-          IMAGE_NAME: ${{ matrix.name }}
-          VERSION: ${{ needs.release-source.outputs.version }}
+      - name: Check the exact image
+        id: exact
         run: |
-          {
-            echo "tags<<EOF"
-            echo "$IMAGE:$VERSION"
-            if [[ "$IMAGE_NAME" != a13n-browser && "$VERSION" != *-rc.* ]]; then
-              echo "$IMAGE:latest"
-            fi
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+          options=()
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then options+=(--allow-missing); fi
+          python3 scripts/release_images.py verify "$IMAGE:$VERSION" "$VERSION" "$REVISION" "${options[@]}"
+
+      - name: Download the published Service wheel build
+        if: steps.exact.outputs.present == 'false' && matrix.name == 'a13n-service'
+        uses: actions/download-artifact@v4
+        with:
+          name: a13n-service-python-dist
+          path: ${{ runner.temp }}/service-dist
 
       - name: Build and publish the Service wheel image
-        if: matrix.name == 'a13n-service'
+        if: steps.exact.outputs.present == 'false' && matrix.name == 'a13n-service'
         uses: ./.github/actions/build-service-release-image
         with:
           distributions: ${{ runner.temp }}/service-dist
           version: ${{ needs.release-source.outputs.version }}
           platforms: linux/amd64,linux/arm64
           push: 'true'
-          tags: ${{ steps.image-tags.outputs.tags }}
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
 
       - name: Build and publish the Browser image
-        if: matrix.name == 'a13n-browser'
+        if: steps.exact.outputs.present == 'false' && matrix.name == 'a13n-browser'
         uses: docker/build-push-action@v6
         with:
           context: .
           file: deploy/docker/images/browser/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.image-tags.outputs.tags }}
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
           build-args: |
             BUILD_VERSION=${{ needs.release-source.outputs.version }}
             BUILD_REVISION=${{ github.sha }}
           cache-from: type=gha,scope=release-a13n-browser
           cache-to: type=gha,mode=max,scope=release-a13n-browser
 
-      - name: Verify published image tags
-        env:
-          IMAGE: ghcr.io/converge-ai-labs/${{ matrix.name }}
-          IMAGE_NAME: ${{ matrix.name }}
-          VERSION: ${{ needs.release-source.outputs.version }}
-        run: |
-          version_digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Digest}}')"
-          test -n "$version_digest"
-          platforms="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}')"
-          [[ "$platforms" == *linux/amd64* && "$platforms" == *linux/arm64* ]]
-          if [[ "$IMAGE_NAME" != a13n-browser && "$VERSION" != *-rc.* ]]; then
-            latest_digest="$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{json .Manifest.Digest}}')"
-            test "$version_digest" = "$latest_digest"
-          fi
+      - name: Verify the newly published image
+        if: steps.exact.outputs.present == 'false'
+        run: python3 scripts/release_images.py verify "$IMAGE:$VERSION" "$VERSION" "$REVISION"
 
   publish-chart:
     name: Publish the Helm chart
     needs: [release-source, publish-image]
-    if: >-
-      ${{ !cancelled() && needs.release-source.result == 'success' &&
-          (github.event_name == 'workflow_dispatch' || needs.publish-image.result == 'success') }}
+    if: ${{ !cancelled() && needs.release-source.result == 'success' && needs.publish-image.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -399,27 +386,91 @@ jobs:
           GITHUB_REF_NAME="$RELEASE_TAG" GITHUB_ACTOR="$RELEASE_ACTOR" \
             python3 scripts/create-github-release.py a13n-service "$VERSION" "a13n Service $VERSION" dist/*
 
-  update-app-template:
-    name: Update the App template's stable Service default
+      - name: Confirm GitHub published the Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.release-source.outputs.tag }}
+        run: |
+          draft=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+          [[ "$draft" == false ]] || { echo "GitHub Release $RELEASE_TAG is still a draft." >&2; exit 1; }
+
+  promote-image:
+    name: Promote Service latest
     needs: [release-source, create-release]
     if: >-
       ${{ !cancelled() && needs.release-source.result == 'success' && needs.create-release.result == 'success' &&
           !contains(needs.release-source.outputs.version, '-rc.') }}
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
+      packages: write
+    outputs:
+      promoted: ${{ steps.promote.outputs.promoted }}
     steps:
-      - name: Checkout release automation
+      - name: Checkout workflow revision
         uses: actions/checkout@v6
         with:
-          ref: ${{ needs.release-source.outputs.sha }}
           persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Promote the verified Service digest
+        id: promote
+        env:
+          VERSION: ${{ needs.release-source.outputs.version }}
+          REVISION: ${{ needs.release-source.outputs.sha }}
+        run: python3 scripts/release_images.py promote "$A13N_SERVICE_IMAGE" "$VERSION" "$REVISION"
+
+  update-app-template:
+    name: Update the App template's stable Service default
+    needs: [release-source, promote-image]
+    if: >-
+      ${{ !cancelled() && needs.release-source.result == 'success' && needs.promote-image.result == 'success' &&
+          needs.promote-image.outputs.promoted == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - name: Checkout workflow revision
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # This job can be retried after another release has moved the alias.
+      - name: Confirm the Service release is still current
+        id: current
+        env:
+          VERSION: ${{ needs.release-source.outputs.version }}
+          REVISION: ${{ needs.release-source.outputs.sha }}
+        run: python3 scripts/release_images.py check-service-latest "$A13N_SERVICE_IMAGE" "$VERSION" "$REVISION"
+
       - name: Checkout the App template
+        if: steps.current.outputs.current == 'true'
         uses: actions/checkout@v6
         with:
           ref: template/app-plugin
           path: app-template
       - name: Commit the new default
+        if: steps.current.outputs.current == 'true'
         working-directory: app-template
         env:
           VERSION: ${{ needs.release-source.outputs.version }}
