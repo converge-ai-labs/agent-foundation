@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
-from contextlib import AsyncExitStack, asynccontextmanager, closing
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 from a13n_harness import HarnessState
@@ -20,7 +20,6 @@ from .bot import BotRepository
 from .bot_inbox import BotInboxRepository
 from .bot_notes import BotNoteRepository
 from .checkpoint_lock import checkpoint_lock
-from .checkpoint_pruning import CheckpointPruner
 from .compaction import CompactionRepository
 from .connectors import ConnectorRepository
 from .continuations import ContinuationPayload, read_continuation
@@ -31,7 +30,7 @@ from .contracts import (
     StoredChildCheckpoint,
     StoredThreadInitialState,
 )
-from .database import Database, open_database, short_session, write_transaction
+from .database import Database, incremental_vacuum, open_database, short_session, write_transaction
 from .drafts import DraftRepository, NewDraftRepository
 from .envd_sessions import EnvdSessionRepository
 from .inbox import InboxRepository
@@ -40,8 +39,8 @@ from .layout import StorageLayout
 from .lock_cleanup import LockCleanup
 from .mcp_oauth import McpOAuthRepository
 from .models import UsageModelRecord
+from .object_gc import CheckpointPruner
 from .objects import ImmutableObjectStore, ObjectEnvelope, ObjectKind, ObjectRef
-from .publish_gate import PublishGate
 from .read_models import project_continuation
 from .repositories import (
     ChildExecutionRepository,
@@ -50,7 +49,6 @@ from .repositories import (
     ProjectModelPreferenceRepository,
     ThreadRepository,
 )
-from .source_pins import SourcePins
 from .tool_executions import ToolExecutionRepository
 from .usage import ThreadUsageRepository
 from .usage_analytics import UsageAnalyticsRepository
@@ -59,8 +57,6 @@ from .work import WorkRepository
 
 if TYPE_CHECKING:
     from a13n_harness_ui.settings import StorageSettings
-
-    from .object_inventory import ObjectInventory
 
 
 class LocalStore:
@@ -73,7 +69,6 @@ class LocalStore:
         layout: StorageLayout,
         database: Database,
         objects: ImmutableObjectStore,
-        publish_gate: PublishGate,
     ) -> None:
         from .restarts import RestartRepository
 
@@ -81,9 +76,7 @@ class LocalStore:
         self.layout = layout
         self.database = database
         self.objects = objects
-        self.publish_gate = publish_gate
-        self.source_pins = SourcePins(layout.root)
-        self.checkpoints = CheckpointPruner(database.sessions, objects)
+        self.checkpoints = CheckpointPruner(database.sessions, objects, layout.root)
         self.locks = LockCleanup(layout.root)
         self._object_count = 0
         self.configurations = ConfigurationRepository(database.sessions)
@@ -133,20 +126,8 @@ class LocalStore:
 
         return await self.objects.read(reference)
 
-    def object_inventory(self) -> ObjectInventory:
-        from .object_inventory import ObjectInventory
-
-        return ObjectInventory(
-            self.database.sessions,
-            self.layout,
-            self.objects,
-            self.publish_gate,
-            self.source_pins,
-            max_object_bytes=self.settings.max_object_bytes,
-        )
-
     @asynccontextmanager
-    async def selected_continuation(self, thread_id: str, reference: ObjectRef) -> AsyncGenerator[None]:
+    async def _selected_continuation(self, thread_id: str, reference: ObjectRef) -> AsyncGenerator[None]:
         async def check_selected() -> None:
             thread = await self.threads.get(thread_id)
             if thread is None or thread.continuation != reference:
@@ -155,7 +136,7 @@ class LocalStore:
                     code="thread_continuation_conflict",
                 )
 
-        async with checkpoint_lock(self.layout.root, thread_id), self.publish_gate.shared():
+        async with checkpoint_lock(self.layout.root, thread_id):
             await check_selected()
             try:
                 yield
@@ -168,23 +149,23 @@ class LocalStore:
         self, thread_id: str, reference: ObjectRef, *, include_display: bool = False
     ) -> Continuation:
         """Load the exact selected head, or report a selection race."""
-        async with self.selected_continuation(thread_id, reference):
+        async with self._selected_continuation(thread_id, reference):
             return await read_continuation(self.objects, reference, include_display=include_display)
 
     async def read_conversation_json(self, thread_id: str, reference: ObjectRef) -> str | None:
         from .continuations import read_conversation_json
 
-        async with self.selected_continuation(thread_id, reference):
+        async with self._selected_continuation(thread_id, reference):
             return await read_conversation_json(self.objects, reference)
 
     async def read_continuation_metadata(self, thread_id: str, reference: ObjectRef) -> ContinuationMetadata:
         """Read metadata from the current manifest without loading its native state."""
-        async with self.selected_continuation(thread_id, reference):
+        async with self._selected_continuation(thread_id, reference):
             return (await self.objects.read_model(reference, ContinuationPayload)).root
 
     async def read_child_checkpoint(self, head: ChildExecutionHead) -> StoredChildCheckpoint:
         """Coordinate exact selected-child reads with same-Run checkpoint removal."""
-        async with checkpoint_lock(self.layout.root, head.child_thread_id), self.publish_gate.shared():
+        async with checkpoint_lock(self.layout.root, head.child_thread_id):
             current = await self.child_executions.get(head.execution_id)
             if (
                 head.selected_checkpoint is None
@@ -296,6 +277,9 @@ class LocalStore:
                 await sleep(0)
         return tuple(dict.fromkeys(repaired))
 
+    async def vacuum_metadata(self) -> None:
+        await incremental_vacuum(self.database.sessions)
+
     async def refresh_object_count(self) -> None:
         # Reset local delta before scanning so writes during the scan are preserved.
         self.objects.take_count_delta()
@@ -314,16 +298,12 @@ async def open_local_store(settings: StorageSettings) -> AsyncGenerator[LocalSto
 
     layout = StorageLayout.from_root(settings.data_root)
     await to_thread.run_sync(layout.prepare)
-    async with AsyncExitStack() as stack:
-        gate = PublishGate(layout.root)
-        stack.enter_context(closing(gate.protect()))
-        database = await stack.enter_async_context(open_database(layout.database, settings))
+    async with open_database(layout.database, settings) as database:
         store = LocalStore(
             settings=settings,
             layout=layout,
             database=database,
             objects=ImmutableObjectStore(layout, settings, producer_release=__version__),
-            publish_gate=gate,
         )
         try:
             yield store

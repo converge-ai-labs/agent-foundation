@@ -29,17 +29,6 @@ _DIGEST = 64
 _ID = 128
 
 
-class ObjectEdgeRecord(Base):
-    """Disposable, versioned verification of one immutable object's outgoing edges."""
-
-    __tablename__ = "object_edge"
-
-    parent_kind: Mapped[str] = mapped_column(String(64), primary_key=True)
-    parent_digest: Mapped[str] = mapped_column(String(_DIGEST), primary_key=True)
-    fingerprint: Mapped[str] = mapped_column(String(256), nullable=False)
-    verified_edges_json: Mapped[str] = mapped_column(Text, nullable=False)
-
-
 class AcceptedConfigurationRecord(Base):
     __tablename__ = "accepted_configuration"
 

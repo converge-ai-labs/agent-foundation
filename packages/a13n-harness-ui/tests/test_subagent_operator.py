@@ -10,7 +10,6 @@ from a13n_harness_ui.errors import RunCoordinationError
 from a13n_harness_ui.external_context import ExternalContext
 from a13n_harness_ui.settings import StorageSettings
 from a13n_harness_ui.storage import ChildExecutionHead, CompactChildDisplay, ObjectKind, ObjectRef, open_local_store
-from a13n_harness_ui.storage.publish_gate import PublishGate
 from a13n_harness_ui.subagent_operator import HarnessUiSubagentOperator
 from anyio import Event
 
@@ -302,7 +301,7 @@ async def test_terminal_child_projection_does_not_expose_stale_local_control(
 
 @pytest.mark.parametrize("finalization_failure", [None, "cleanup", "publication"])
 async def test_child_finalization_failure_preserves_checkpoint_without_success(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finalization_failure: str | None
+    monkeypatch: pytest.MonkeyPatch, finalization_failure: str | None
 ) -> None:
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
@@ -323,11 +322,7 @@ async def test_child_finalization_failure_preserves_checkpoint_without_success(
     stream = executable.stream("work", previous_state=state)
     checkpoint = ObjectRef(object_kind=ObjectKind.child_checkpoint, object_schema_version="1", logical_digest="2" * 64)
     finish = AsyncMock()
-    store = SimpleNamespace(
-        child_executions=SimpleNamespace(finish=finish),
-        usage=SimpleNamespace(observe=AsyncMock()),
-        publish_gate=PublishGate(tmp_path),
-    )
+    store = SimpleNamespace(child_executions=SimpleNamespace(finish=finish), usage=SimpleNamespace(observe=AsyncMock()))
     unavailable = cast(Any, object())
     operator = HarnessUiSubagentOperator(
         store=cast(Any, store),

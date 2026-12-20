@@ -317,7 +317,6 @@ def test_migration_history_clean_upgrade_and_schema_parity(tmp_path: Path) -> No
             "inbox_item",
             "live_transcript_head",
             "mcp_oauth",
-            "object_edge",
             "project_model_preference",
             "coordinator",
             "coordinator_worker",

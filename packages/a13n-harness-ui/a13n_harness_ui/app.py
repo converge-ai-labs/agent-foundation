@@ -2163,11 +2163,7 @@ class HarnessUiApp:
         skill_references: tuple[SkillReference, ...] = (),
     ) -> MessageEditReceipt:
         """Stop the selected operation, replace its history suffix, and admit the new input."""
-        async with (
-            self._operation(),
-            self._root_runs.reserve_message_edit(thread_id) as (active, reservation),
-            AsyncExitStack() as pins,
-        ):
+        async with self._operation(), self._root_runs.reserve_message_edit(thread_id) as (active, reservation):
             await self._require_no_suspended_schedule(thread_id)
             target = await self._threads.message_edit_target(
                 thread_id,
@@ -2176,7 +2172,6 @@ class HarnessUiApp:
                 attachment_ids=prompt.attachment_ids,
                 settled_at=self._root_runs.settled_message_checkpoint(thread_id, selection.expected_source),
                 active=active,
-                pins=pins,
             )
             prepared = await self._prepare_user_input(thread_id, prompt, skill_references=skill_references)
             stopped_at = (
@@ -4144,6 +4139,7 @@ class HarnessUiApp:
             ("object_library", self._prune_object_library),
             ("compaction", self._prune_compactions),
             ("checkpoint", self._store.checkpoints.prune),
+            ("metadata_vacuum", self._store.vacuum_metadata),
             ("tool_execution", partial(self._store.tool_executions.prune, limit=500)),
             ("inspection", self._store.inspections.prune),
             ("object_count", self._store.refresh_object_count),
@@ -6709,7 +6705,6 @@ async def open_harness_ui_app(
                 observation=observation,
                 touch_thread=store.threads.touch,
                 save_execution=store.threads.save_execution,
-                pin_admission_sources=root_executor.pin_admission_sources,
                 interaction_timeouts=host_mode == "webui",
                 schedules=store.schedules,
             )

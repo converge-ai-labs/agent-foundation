@@ -11,14 +11,16 @@ from enum import StrEnum
 from functools import partial
 from itertools import chain, islice
 from pathlib import Path
+from stat import S_ISREG
 from threading import Lock
-from time import sleep
+from time import sleep, time
 from typing import TYPE_CHECKING, Annotated, TypeVar
 from uuid import uuid4
 
 import zstandard
 from a13n_logging import get_logger
 from anyio import to_thread
+from filelock import FileLock, Timeout
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError, field_validator
 
 from a13n_harness_ui._json_chunks import iter_json_chunks
@@ -33,6 +35,7 @@ _SCHEMA_VERSION = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[
 _DIGEST = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 _SUPPORTED_OBJECT_SCHEMA_VERSION = "1"
 _SUPPORTED_PAYLOAD_CODEC_VERSIONS = frozenset({"1", "2"})
+OBJECT_GRACE_SECONDS = 86400
 _REFERENCE_READ_AHEAD = 256  # One entry per possible two-digit digest prefix.
 _ObjectModelT = TypeVar("_ObjectModelT", bound=BaseModel)
 _PAYLOAD_ADAPTER = TypeAdapter(JsonValue)
@@ -159,6 +162,7 @@ class ImmutableObjectStore:
         self._producer_release = producer_release
         self._count_delta = 0
         self._count_lock = Lock()
+        self._gc_lock = layout.root / "objects.gc.lock"
 
     def take_count_delta(self) -> int:
         with self._count_lock:
@@ -331,6 +335,32 @@ class ImmutableObjectStore:
             return True
 
         return await to_thread.run_sync(remove)
+
+    def remove_gc_batch(self, references: tuple[tuple[ObjectRef, int], ...], cutoff: float) -> int | None:
+        """Recheck age and unlink under the same OS lock as old-object reuse."""
+        removed = 0
+        try:
+            with FileLock(self._gc_lock, timeout=0):
+                for ref, stamp in references:
+                    path = self._path_for(ref)
+                    try:
+                        stat = path.stat(follow_symlinks=False)
+                        if not S_ISREG(stat.st_mode) or stat.st_mtime_ns != stamp or stat.st_mtime >= cutoff:
+                            continue
+                        path.unlink()
+                    except FileNotFoundError:
+                        continue
+                    except PermissionError as exc:
+                        if getattr(exc, "winerror", None) in (5, 32):
+                            continue
+                        raise
+                    removed += 1
+        except Timeout:
+            return None
+        finally:
+            with self._count_lock:
+                self._count_delta -= removed
+        return removed
 
     async def references(self, kind: ObjectKind | None = None) -> tuple[ObjectRef, ...]:
         """List object files currently present in the local store."""
@@ -594,8 +624,12 @@ class ImmutableObjectStore:
 
     def _reuse(self, reference: ObjectRef, target: Path) -> ObjectEnvelope | None:
         try:
+            if target.stat().st_mtime < time() - OBJECT_GRACE_SECONDS / 2:
+                with FileLock(self._gc_lock):
+                    os.utime(target, None)
+            else:
+                os.utime(target, None)
             published = self._read_ref(reference)
-            os.utime(target, None)
         except FileNotFoundError:
             return None
         except ObjectIntegrityError as exc:

@@ -23,7 +23,6 @@ from a13n_harness_ui.saved_output_models import (
     SavedToolOutputView,
 )
 from a13n_harness_ui.storage import LocalStore, StoredChildCheckpoint
-from a13n_harness_ui.storage.continuations import read_continuation
 from a13n_harness_ui.storage.display import read_display_windows
 from a13n_harness_ui.storage.objects import ObjectRef
 from a13n_harness_ui.thread_projection import _decode_cursor, _encode_cursor
@@ -112,11 +111,10 @@ class SavedOutputs:
         source = thread.continuation if thread is not None and thread.parent_thread_id is None else None
         if source is None or source.logical_digest != source_id:
             return ()
-        async with self._store.selected_continuation(thread_id, source):
-            continuation = await read_continuation(self._store.objects, source, include_display=True)
-            if continuation.display is None:
-                return ()
-            windows = await read_display_windows(self._store.objects, continuation.display)
+        continuation = await self._store.read_continuation(thread_id, source, include_display=True)
+        if continuation.display is None:
+            return ()
+        windows = await read_display_windows(self._store.objects, continuation.display)
         requested = frozenset(display_ids)
         verified = await to_thread.run_sync(
             lambda: {
@@ -248,34 +246,29 @@ class SavedOutputs:
     async def _text(self, target: SavedOutputTarget | SavedToolOutputTarget, source: ObjectRef) -> str:
         location = target.location
         if isinstance(location, RootToolOutputLocation):
-            async with self._store.selected_continuation(target.producing_thread_id, source):
-                continuation = await read_continuation(self._store.objects, source, include_display=True)
-                if (
-                    continuation.display is not None
-                    and continuation.harness_state.thread_id == target.producing_thread_id
-                ):
-                    windows = await read_display_windows(self._store.objects, continuation.display)
-                    for window in windows:
-                        for item in window.items:
-                            if (
-                                item.id == location.display_id
-                                and (output := await to_thread.run_sync(_tool_output, item)) is not None
-                            ):
-                                return output
+            continuation = await self._store.read_continuation(target.producing_thread_id, source, include_display=True)
+            if continuation.display is not None and continuation.harness_state.thread_id == target.producing_thread_id:
+                windows = await read_display_windows(self._store.objects, continuation.display)
+                for window in windows:
+                    for item in window.items:
+                        if (
+                            item.id == location.display_id
+                            and (output := await to_thread.run_sync(_tool_output, item)) is not None
+                        ):
+                            return output
             raise ThreadError("Target is not a saved root tool result.", code="saved_output_target_invalid")
         if isinstance(location, RootOutputLocation):
-            async with self._store.selected_continuation(target.producing_thread_id, source):
-                continuation = await read_continuation(self._store.objects, source, include_display=True)
-                from a13n_harness_ui.display_projection import original_window_text
+            continuation = await self._store.read_continuation(target.producing_thread_id, source, include_display=True)
+            from a13n_harness_ui.display_projection import original_window_text
 
-                if continuation.harness_state.thread_id != target.producing_thread_id:
-                    raise ThreadError("Root output belongs to another Thread.", code="saved_output_target_invalid")
-                if continuation.display is not None:
-                    windows = await read_display_windows(self._store.objects, continuation.display)
-                    text = await to_thread.run_sync(original_window_text, windows, location.message, location.part)
-                    if text is not None:
-                        return text
-                    raise ThreadError("Target is not saved visible assistant text.", code="saved_output_target_invalid")
+            if continuation.harness_state.thread_id != target.producing_thread_id:
+                raise ThreadError("Root output belongs to another Thread.", code="saved_output_target_invalid")
+            if continuation.display is not None:
+                windows = await read_display_windows(self._store.objects, continuation.display)
+                text = await to_thread.run_sync(original_window_text, windows, location.message, location.part)
+                if text is not None:
+                    return text
+                raise ThreadError("Target is not saved visible assistant text.", code="saved_output_target_invalid")
             history = continuation.harness_state.message_history
             if location.message < len(history):
                 message = history[location.message]
@@ -284,8 +277,7 @@ class SavedOutputs:
                     if isinstance(part, TextPart):
                         return part.content
         else:
-            async with self._store.publish_gate.shared():
-                checkpoint = await self._store.objects.read_model(source, StoredChildCheckpoint)
+            checkpoint = await self._store.objects.read_model(source, StoredChildCheckpoint)
             if (
                 checkpoint.execution_id == location.execution_id
                 and checkpoint.child_thread_id == target.producing_thread_id

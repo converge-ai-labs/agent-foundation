@@ -514,7 +514,7 @@ class ThreadService:
         return result, saved, display_archive
 
     async def branch_points(self, thread_id: str, active: MessageBranchSource | None) -> BranchPoints:
-        async with checkpoint_lock(self._store.layout.root, thread_id), self._store.publish_gate.shared():
+        async with checkpoint_lock(self._store.layout.root, thread_id):
             thread = await self._fork_source(thread_id)
             source = active.thread if active else thread
             ref = source.continuation or source.initial_state
@@ -549,9 +549,8 @@ class ThreadService:
         attachment_ids: tuple[str, ...],
         settled_at: ObjectRef | None,
         active: MessageBranchSource | None,
-        pins: AsyncExitStack,
     ) -> MessageEditTarget:
-        async with checkpoint_lock(self._store.layout.root, thread_id), self._store.publish_gate.shared():
+        async with checkpoint_lock(self._store.layout.root, thread_id):
             thread = await self._fork_source(thread_id)
             if thread.archived:
                 raise ThreadError("Restore this conversation before editing a message.", code="thread_archived")
@@ -601,12 +600,11 @@ class ThreadService:
                 raise ThreadError(
                     "The replacement references an attachment outside this input.", code="run_input_invalid"
                 )
-            await pins.enter_async_context(self._store.source_pins.hold((ref,)))
             return MessageEditTarget(thread, ref, saved, history, cut, active.receipt_id if active else None, archive)
 
     async def prepare_message_rewind(self, target: MessageEditTarget, stopped_at: ObjectRef | None) -> MessageRewind:
         thread_id = target.thread.thread_id
-        async with checkpoint_lock(self._store.layout.root, thread_id), self._store.publish_gate.shared():
+        async with checkpoint_lock(self._store.layout.root, thread_id):
             thread = await self._fork_source(thread_id)
             if (
                 thread.archived
@@ -692,7 +690,7 @@ class ThreadService:
         )
         read_model = await to_thread.run_sync(project_continuation, replacement)
         thread_id = rewind.thread.thread_id
-        async with checkpoint_lock(self._store.layout.root, thread_id), self._store.publish_gate.shared():
+        async with checkpoint_lock(self._store.layout.root, thread_id):
             published = await publish_continuation(self._store.objects, replacement)
             thread = await self._store.threads.select_continuation(
                 thread_id=thread_id,
@@ -718,99 +716,91 @@ class ThreadService:
         active: MessageBranchSource | None = None,
     ) -> Thread:
         """Copy the saved continuation, or start fresh from a selected message prefix."""
-        async with AsyncExitStack() as pins:
-            async with checkpoint_lock(self._store.layout.root, thread_id), self._store.publish_gate.shared():
-                source = await self._fork_source(thread_id)
-                if source.app_id is not None:
-                    raise ThreadError("App Threads cannot be copied.", code="thread_fork_unsupported")
-                branch_source = active.thread if active else source
-                ref = branch_source.continuation or branch_source.initial_state
-                if branch and self._source_id(ref) != branch.expected_continuation_id:
-                    raise ThreadError("Conversation history changed. Reopen the message.", code="thread_branch_stale")
-                await pins.enter_async_context(self._store.source_pins.hold((ref, source.initial_state)))
-                baseline = await self._store.objects.read_model(source.initial_state, StoredThreadInitialState)
-                excerpt = source.excerpt
-                attachments = None
-                stored = None
-                if branch:
-                    points, _, _ = await self._branch_boundaries(
-                        branch_source, ref, active.continuing if active else False
+        async with checkpoint_lock(self._store.layout.root, thread_id):
+            source = await self._fork_source(thread_id)
+            if source.app_id is not None:
+                raise ThreadError("App Threads cannot be copied.", code="thread_fork_unsupported")
+            branch_source = active.thread if active else source
+            ref = branch_source.continuation or branch_source.initial_state
+            if branch and self._source_id(ref) != branch.expected_continuation_id:
+                raise ThreadError("Conversation history changed. Reopen the message.", code="thread_branch_stale")
+            baseline = await self._store.objects.read_model(source.initial_state, StoredThreadInitialState)
+            excerpt = source.excerpt
+            attachments = None
+            stored = None
+            if branch:
+                points, _, _ = await self._branch_boundaries(branch_source, ref, active.continuing if active else False)
+                selected = points.get((branch.turn_key, branch.side))
+                if selected is None:
+                    raise ThreadError(
+                        "This message no longer has a usable history boundary.", code="thread_branch_stale"
                     )
-                    selected = points.get((branch.turn_key, branch.side))
-                    if selected is None:
-                        raise ThreadError(
-                            "This message no longer has a usable history boundary.", code="thread_branch_stale"
-                        )
-                    state, excerpt, attachments = await to_thread.run_sync(branch_prefix, *selected)
-                    initial_state = state
-                else:
-                    stored = (
-                        await self._read_branch_continuation(thread_id, ref, include_display=True)
-                        if ref.object_kind is ObjectKind.continuation
-                        else baseline
+                state, excerpt, attachments = await to_thread.run_sync(branch_prefix, *selected)
+                initial_state = state
+            else:
+                stored = (
+                    await self._read_branch_continuation(thread_id, ref, include_display=True)
+                    if ref.object_kind is ObjectKind.continuation
+                    else baseline
+                )
+                if stored.harness_state.thread_id != thread_id:
+                    raise ThreadError(
+                        "The selected state belongs to another Thread.", code="thread_continuation_incompatible"
                     )
-                    if stored.harness_state.thread_id != thread_id:
-                        raise ThreadError(
-                            "The selected state belongs to another Thread.", code="thread_continuation_incompatible"
-                        )
-                    state = self._strip_acp_state(await to_thread.run_sync(stored.harness_state.fork))
-                    initial_state = (
-                        self._strip_acp_state(
-                            await to_thread.run_sync(lambda: baseline.harness_state.fork(thread_id=state.thread_id))
-                        )
-                        if source.continuation is not None
-                        else state
+                state = self._strip_acp_state(await to_thread.run_sync(stored.harness_state.fork))
+                initial_state = (
+                    self._strip_acp_state(
+                        await to_thread.run_sync(lambda: baseline.harness_state.fork(thread_id=state.thread_id))
                     )
-                acp_state = None
-                if isinstance(source.configuration.agent_source, AcpAgentSource):
-                    saved_acp = await self._store.threads.acp_state(thread_id)
-                    current = await self._configurations.current()
-                    resource = (
-                        current.acp_agents.get(source.configuration.agent_source.id) if current is not None else None
+                    if source.continuation is not None
+                    else state
+                )
+            acp_state = None
+            if isinstance(source.configuration.agent_source, AcpAgentSource):
+                saved_acp = await self._store.threads.acp_state(thread_id)
+                current = await self._configurations.current()
+                resource = current.acp_agents.get(source.configuration.agent_source.id) if current is not None else None
+                if saved_acp is not None and resource is not None:
+                    prior_acp = AcpSessionState.model_validate_json(saved_acp)
+                    acp_state = AcpSessionState(
+                        digest=acp_options_scope(
+                            resource, self.acp_workspace(await self.effective_configuration(source, generation=current))
+                        ),
+                        thread_id=state.thread_id,
+                        prompted=False,
+                        commands=prior_acp.commands,
+                        options=prior_acp.options,
+                        option_labels=prior_acp.option_labels,
+                        display_option_ids=prior_acp.display_option_ids,
+                        explicit_options=prior_acp.explicit_options,
                     )
-                    if saved_acp is not None and resource is not None:
-                        prior_acp = AcpSessionState.model_validate_json(saved_acp)
-                        acp_state = AcpSessionState(
-                            digest=acp_options_scope(
-                                resource,
-                                self.acp_workspace(await self.effective_configuration(source, generation=current)),
-                            ),
-                            thread_id=state.thread_id,
-                            prompted=False,
-                            commands=prior_acp.commands,
-                            options=prior_acp.options,
-                            option_labels=prior_acp.option_labels,
-                            display_option_ids=prior_acp.display_option_ids,
-                            explicit_options=prior_acp.explicit_options,
-                        )
-            now = datetime.now(UTC)
-            copied: Thread | None = None
-            with CancelScope(shield=True):
-                async with files.fork(thread_id, state.thread_id, attachments=attachments):
-                    async with self._store.publish_gate.shared():
-                        initial = await self._store.objects.publish_model(
-                            object_kind=ObjectKind.thread_initial_state,
-                            value=StoredThreadInitialState(harness_state=initial_state, created_at=now),
-                        )
-                        continuation = None
-                        read_model = None
-                        if branch is None and isinstance(stored, Continuation):
-                            replacement = stored.model_copy(update={"harness_state": state, "created_at": now})
-                            continuation = await publish_continuation(self._store.objects, replacement)
-                            read_model = await to_thread.run_sync(project_continuation, replacement)
-                        copied = await self._store.threads.fork(
-                            source=source,
-                            excerpt=excerpt,
-                            historical=active is not None,
-                            thread_id=state.thread_id,
-                            initial_state=initial.ref,
-                            continuation=continuation,
-                            read_model=read_model,
-                            acp_state_json=acp_state.model_dump_json() if acp_state is not None else None,
-                        )
-                await self._store.publish_work(copied.thread_id, continuation or initial.ref, state)
-            assert copied is not None
-            return copied
+        now = datetime.now(UTC)
+        copied: Thread | None = None
+        with CancelScope(shield=True):
+            initial = await self._store.objects.publish_model(
+                object_kind=ObjectKind.thread_initial_state,
+                value=StoredThreadInitialState(harness_state=initial_state, created_at=now),
+            )
+            continuation = None
+            read_model = None
+            if branch is None and isinstance(stored, Continuation):
+                replacement = stored.model_copy(update={"harness_state": state, "created_at": now})
+                continuation = await publish_continuation(self._store.objects, replacement)
+                read_model = await to_thread.run_sync(project_continuation, replacement)
+            async with files.fork(thread_id, state.thread_id, attachments=attachments):
+                copied = await self._store.threads.fork(
+                    source=source,
+                    excerpt=excerpt,
+                    historical=active is not None,
+                    thread_id=state.thread_id,
+                    initial_state=initial.ref,
+                    continuation=continuation,
+                    read_model=read_model,
+                    acp_state_json=acp_state.model_dump_json() if acp_state is not None else None,
+                )
+            await self._store.publish_work(copied.thread_id, continuation or initial.ref, state)
+        assert copied is not None
+        return copied
 
     async def promote_coordinator(self, thread_id: str) -> bool:
         if thread_id == BOT_THREAD_ID:
@@ -873,28 +863,27 @@ class ThreadService:
         stage_before_commit: Callable[[str], AbstractAsyncContextManager[None]] | None = None,
     ) -> Thread:
         baseline = HarnessState.new(thread_id=thread_id)
+        initial = await self._store.objects.publish_model(
+            object_kind=ObjectKind.thread_initial_state,
+            value=StoredThreadInitialState(harness_state=baseline, created_at=datetime.now(UTC)),
+        )
         async with stage_before_commit(baseline.thread_id) if stage_before_commit else nullcontext():
-            async with self._store.publish_gate.shared():
-                initial = await self._store.objects.publish_model(
-                    object_kind=ObjectKind.thread_initial_state,
-                    value=StoredThreadInitialState(harness_state=baseline, created_at=datetime.now(UTC)),
-                )
-                thread = await self._store.threads.create(
-                    thread_id=baseline.thread_id,
-                    memory_scope=memory_scope,
-                    app_id=app_id,
-                    app_key=app_key,
-                    hidden=hidden,
-                    schedule_id=schedule_id,
-                    schedule_occurrence_id=schedule_occurrence_id,
-                    configuration=configuration,
-                    initial_state=initial.ref,
-                    acp_state_json=acp_state.model_dump_json() if acp_state is not None else None,
-                    title=title,
-                    coordinator_thread_id=coordinator_thread_id,
-                    coordinator=coordinator,
-                    promoted_draft=promoted_draft,
-                )
+            thread = await self._store.threads.create(
+                thread_id=baseline.thread_id,
+                memory_scope=memory_scope,
+                app_id=app_id,
+                app_key=app_key,
+                hidden=hidden,
+                schedule_id=schedule_id,
+                schedule_occurrence_id=schedule_occurrence_id,
+                configuration=configuration,
+                initial_state=initial.ref,
+                acp_state_json=acp_state.model_dump_json() if acp_state is not None else None,
+                title=title,
+                coordinator_thread_id=coordinator_thread_id,
+                coordinator=coordinator,
+                promoted_draft=promoted_draft,
+            )
         if thread.thread_id == baseline.thread_id:
             await self._store.publish_work(thread.thread_id, initial.ref, baseline)
         return thread
@@ -1040,40 +1029,37 @@ class ThreadService:
                 "The conversation context changed. Review it before clearing context.",
                 code="thread_continuation_conflict",
             )
-        async with self._store.selected_continuation(thread.thread_id, thread.continuation):
-            stored = await read_continuation(self._store.objects, thread.continuation, include_display=True)
-            previous = stored.harness_state
-            if previous.thread_id != thread_id:
-                raise ThreadError(
-                    "The selected state belongs to another Thread.", code="thread_continuation_incompatible"
-                )
-            saved = stored.display_history
-            display = DisplayHistoryCollector(previous.message_history, saved).capture()
-            archive = stored.display if stored.display is not None else DisplayArchive(tail=display)
-            archive = await seal_display(self._store.objects, archive)
-            state = HarnessState.new(thread_id=thread_id, environment_states=previous.environment_states)
-            replacement = Continuation(
-                harness_release=harness_version,
-                run_composition=stored.run_composition,
-                harness_state=state,
-                display=archive,
-                excerpt=stored.excerpt,
-                created_at=datetime.now(UTC),
+        stored = await self._store.read_continuation(thread.thread_id, thread.continuation, include_display=True)
+        previous = stored.harness_state
+        if previous.thread_id != thread_id:
+            raise ThreadError("The selected state belongs to another Thread.", code="thread_continuation_incompatible")
+        saved = stored.display_history
+        display = DisplayHistoryCollector(previous.message_history, saved).capture()
+        archive = stored.display if stored.display is not None else DisplayArchive(tail=display)
+        archive = await seal_display(self._store.objects, archive)
+        state = HarnessState.new(thread_id=thread_id, environment_states=previous.environment_states)
+        replacement = Continuation(
+            harness_release=harness_version,
+            run_composition=stored.run_composition,
+            harness_state=state,
+            display=archive,
+            excerpt=stored.excerpt,
+            created_at=datetime.now(UTC),
+        )
+        read_model = await to_thread.run_sync(project_continuation, replacement)
+        with CancelScope(shield=True):
+            published = await publish_continuation(self._store.objects, replacement)
+            await self._store.threads.select_continuation(
+                thread_id=thread_id,
+                expected=thread.continuation,
+                replacement=published,
+                read_model=read_model,
+                activity_changed=False,
+                clear_compaction=True,
+                clear_external=True,
+                clear_acp_state=True,
             )
-            read_model = await to_thread.run_sync(project_continuation, replacement)
-            with CancelScope(shield=True):
-                published = await publish_continuation(self._store.objects, replacement)
-                await self._store.threads.select_continuation(
-                    thread_id=thread_id,
-                    expected=thread.continuation,
-                    replacement=published,
-                    read_model=read_model,
-                    activity_changed=False,
-                    clear_compaction=True,
-                    clear_external=True,
-                    clear_acp_state=True,
-                )
-                await self._store.publish_work(thread_id, published, state)
+            await self._store.publish_work(thread_id, published, state)
 
     async def cancel_goal(
         self, *, thread_id: str, expected_continuation_id: str, selected: Callable[[], None]
@@ -1088,26 +1074,25 @@ class ThreadService:
             or thread_id not in await self._store.threads.coordinators((thread_id,))
         ):
             raise StoreConflictError("The selected Goal is no longer waiting.", code="goal_cancel_conflict")
-        async with self._store.selected_continuation(thread.thread_id, reference):
-            stored = await read_continuation(self._store.objects, reference, include_display=True)
-            goal = saved_goal(stored.harness_state)
-            if goal is None or goal.status != "waiting":
-                raise StoreConflictError("The selected Goal is no longer waiting.", code="goal_cancel_conflict")
-            state = await to_thread.run_sync(
-                with_goal, stored.harness_state, goal.model_copy(update={"status": "cancelled"})
+        stored = await self._store.read_continuation(thread_id, reference, include_display=True)
+        goal = saved_goal(stored.harness_state)
+        if goal is None or goal.status != "waiting":
+            raise StoreConflictError("The selected Goal is no longer waiting.", code="goal_cancel_conflict")
+        state = await to_thread.run_sync(
+            with_goal, stored.harness_state, goal.model_copy(update={"status": "cancelled"})
+        )
+        replacement = stored.model_copy(update={"harness_state": state})
+        read_model = await to_thread.run_sync(project_continuation, replacement)
+        with CancelScope(shield=True):
+            published = await publish_continuation(self._store.objects, replacement)
+            await self._store.threads.select_continuation(
+                thread_id=thread_id,
+                expected=reference,
+                replacement=published,
+                read_model=read_model,
+                activity_changed=False,
             )
-            replacement = stored.model_copy(update={"harness_state": state})
-            read_model = await to_thread.run_sync(project_continuation, replacement)
-            with CancelScope(shield=True):
-                published = await publish_continuation(self._store.objects, replacement)
-                await self._store.threads.select_continuation(
-                    thread_id=thread_id,
-                    expected=reference,
-                    replacement=published,
-                    read_model=read_model,
-                    activity_changed=False,
-                )
-                selected()
+            selected()
         return published, state
 
     async def cancel_schedule_decision(self, occurrence: OccurrenceView) -> None:
@@ -1124,52 +1109,49 @@ class ThreadService:
             or reference.logical_digest != occurrence.continuation_digest
         ):
             return
-        async with self._store.selected_continuation(thread.thread_id, reference):
-            stored = await read_continuation(self._store.objects, reference, include_display=True)
-            requests = stored.deferred_requests
-            if requests is None and stored.accepted_input is not None:
-                requests = stored.accepted_input.requests
-            if requests is None:
-                return
+        stored = await self._store.read_continuation(thread.thread_id, reference, include_display=True)
+        requests = stored.deferred_requests
+        if requests is None and stored.accepted_input is not None:
+            requests = stored.accepted_input.requests
+        if requests is None:
+            return
 
-            def close() -> tuple[Continuation, ThreadReadModel]:
-                assert requests is not None
-                parts = [
-                    ToolReturnPart(
-                        call.model_call.tool_name,
-                        "The owner cancelled the Schedule.",
-                        call.model_call.tool_call_id,
-                        outcome="denied",
-                    )
-                    for call in (*requests.approvals, *requests.calls)
-                ]
-                history = stored.harness_state.message_history
-                # Keep the transcript and close unanswered tool calls for the next ordinary prompt.
-                replied = {
-                    part.tool_call_id for msg in history for part in msg.parts if isinstance(part, ToolReturnPart)
+        def close() -> tuple[Continuation, ThreadReadModel]:
+            assert requests is not None
+            parts = [
+                ToolReturnPart(
+                    call.model_call.tool_name,
+                    "The owner cancelled the Schedule.",
+                    call.model_call.tool_call_id,
+                    outcome="denied",
+                )
+                for call in (*requests.approvals, *requests.calls)
+            ]
+            history = stored.harness_state.message_history
+            # Keep the transcript and close unanswered tool calls for the next ordinary prompt.
+            replied = {part.tool_call_id for msg in history for part in msg.parts if isinstance(part, ToolReturnPart)}
+            remaining = [part for part in parts if part.tool_call_id not in replied]
+            state = stored.harness_state.model_copy(
+                update={
+                    "message_history_json": encode_messages((*history, ModelRequest(parts=remaining)))
+                    if remaining
+                    else encode_messages(history)
                 }
-                remaining = [part for part in parts if part.tool_call_id not in replied]
-                state = stored.harness_state.model_copy(
-                    update={
-                        "message_history_json": encode_messages((*history, ModelRequest(parts=remaining)))
-                        if remaining
-                        else encode_messages(history)
-                    }
-                )
-                replacement = stored.model_copy(
-                    update={"harness_state": state, "deferred_requests": None, "accepted_input": None}
-                )
-                return replacement, project_continuation(replacement)
-
-            replacement, read_model = await to_thread.run_sync(close)
-            published = await publish_continuation(self._store.objects, replacement)
-            await self._store.threads.select_continuation(
-                thread_id=thread.thread_id,
-                expected=reference,
-                replacement=published,
-                read_model=read_model,
-                activity_changed=False,
             )
+            replacement = stored.model_copy(
+                update={"harness_state": state, "deferred_requests": None, "accepted_input": None}
+            )
+            return replacement, project_continuation(replacement)
+
+        replacement, read_model = await to_thread.run_sync(close)
+        published = await publish_continuation(self._store.objects, replacement)
+        await self._store.threads.select_continuation(
+            thread_id=thread.thread_id,
+            expected=reference,
+            replacement=published,
+            read_model=read_model,
+            activity_changed=False,
+        )
 
     async def require_deletable(self, thread_id: str, *, schedule_cleanup: bool = False) -> Thread:
         thread = await self.require_interactive(thread_id)

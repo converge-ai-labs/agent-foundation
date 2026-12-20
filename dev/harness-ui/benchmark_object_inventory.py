@@ -23,6 +23,8 @@ import zstandard
 from a13n_harness import HarnessState
 from a13n_harness_ui.app import HarnessUiApp
 from a13n_harness_ui.display_history import DisplayHistory, import_display_history
+from a13n_harness_ui.settings import StorageSettings
+from a13n_harness_ui.storage import open_local_store
 from a13n_harness_ui.storage.continuations import ContinuationDisplay, ContinuationState
 from a13n_harness_ui.storage.contracts import (
     CompactChildDisplay,
@@ -135,16 +137,15 @@ async def seed(app: HarnessUiApp, scale: float) -> tuple[list[tuple[str, int, in
         n, turns = plans[index] if index < len(plans) else (6, 2)
         display = history(n, turns, thread_id, big if index == 1 else "")
         state = HarnessState.new(thread_id=thread_id)
-        async with store.publish_gate.shared():
-            archive = await seal_display(objects, DisplayArchive(tail=display))
-            final = await checkpoint(objects, state, composition, f"synthetic_{index}_selected", archive)
-            await store.threads.select_continuation(
-                thread_id=thread_id,
-                expected=source.continuation,
-                replacement=final,
-                read_model=ThreadReadModel(),
-                completed_run_id=f"run_selected{index}",
-            )
+        archive = await seal_display(objects, DisplayArchive(tail=display))
+        final = await checkpoint(objects, state, composition, f"synthetic_{index}_selected", archive)
+        await store.threads.select_continuation(
+            thread_id=thread_id,
+            expected=source.continuation,
+            replacement=final,
+            read_model=ThreadReadModel(),
+            completed_run_id=f"run_selected{index}",
+        )
         if index < len(plans):
             measured.append((thread_id, n, turns))
         # Current and superseded graphs reuse display prefixes. Historical branches
@@ -179,51 +180,50 @@ async def seed(app: HarnessUiApp, scale: float) -> tuple[list[tuple[str, int, in
         thread_id = f"thread_child{index:06d}"
         state = HarnessState.new(thread_id=thread_id)
         execution_id, run_id = f"execution_synthetic{index}", f"run_child{index}"
-        async with store.publish_gate.shared():
-            initial = await publish(
-                objects,
-                ObjectKind.thread_initial_state,
-                StoredThreadInitialState(
-                    harness_state=state,
-                    created_at=_AT,
-                ),
-            )
-            await store.threads.create(
-                thread_id=thread_id,
-                parent_thread_id=roots[parent],
-                configuration=child_configuration,
-                initial_state=initial,
-                title=f"Synthetic child {index}",
-            )
-            await store.child_executions.create(
+        initial = await publish(
+            objects,
+            ObjectKind.thread_initial_state,
+            StoredThreadInitialState(
+                harness_state=state,
+                created_at=_AT,
+            ),
+        )
+        await store.threads.create(
+            thread_id=thread_id,
+            parent_thread_id=roots[parent],
+            configuration=child_configuration,
+            initial_state=initial,
+            title=f"Synthetic child {index}",
+        )
+        await store.child_executions.create(
+            execution_id=execution_id,
+            child_thread_id=thread_id,
+            parent_thread_id=roots[parent],
+            child_run_id=run_id,
+            run_composition=recipes[parent],
+        )
+        child = await publish(
+            objects,
+            ObjectKind.child_checkpoint,
+            StoredChildCheckpoint(
+                harness_release="synthetic",
                 execution_id=execution_id,
                 child_thread_id=thread_id,
-                parent_thread_id=roots[parent],
                 child_run_id=run_id,
+                segment_index=0,
                 run_composition=recipes[parent],
-            )
-            child = await publish(
-                objects,
-                ObjectKind.child_checkpoint,
-                StoredChildCheckpoint(
-                    harness_release="synthetic",
-                    execution_id=execution_id,
-                    child_thread_id=thread_id,
-                    child_run_id=run_id,
-                    segment_index=0,
-                    run_composition=recipes[parent],
-                    harness_state=state,
-                    display=CompactChildDisplay(),
-                    terminal=True,
-                    created_at=_AT,
-                ),
-            )
-            await store.child_executions.finish(
-                execution_id=execution_id,
-                status="succeeded",
-                expected_checkpoint=None,
-                checkpoint=child,
-            )
+                harness_state=state,
+                display=CompactChildDisplay(),
+                terminal=True,
+                created_at=_AT,
+            ),
+        )
+        await store.child_executions.finish(
+            execution_id=execution_id,
+            status="succeeded",
+            expected_checkpoint=None,
+            checkpoint=child,
+        )
     old = time() - 2 * 86400
     for path in store.layout.objects.glob("*/*/*/*.json.zst"):
         os.utime(path, (old, old))
@@ -248,8 +248,16 @@ def stats(values: Sequence[float]) -> dict[str, float | int]:
     return {"samples": len(values), **{f"p{p}": percentile(values, p / 100) for p in (50, 95, 99)}}
 
 
-async def measure(scale: float, repeats: int) -> dict[str, Any]:
-    with tempfile.TemporaryDirectory(prefix="a13n-object-baseline-") as temporary:
+async def measure(scale: float, repeats: int, *, inventory_only: bool = False) -> dict[str, Any]:
+    async def no_background_sweep(_app):
+        # Each timed mark is requested explicitly by this benchmark.
+        return None
+
+    with (
+        tempfile.TemporaryDirectory(prefix="a13n-object-baseline-") as temporary,
+        patch.object(HarnessUiApp, "_prune_storage_periodically", no_background_sweep),
+        patch.object(HarnessUiApp, "_maintain_read_models", no_background_sweep),
+    ):
         root = Path(temporary)
         async with run_server(root, write_config(root)) as (base_url, _, app):
             fixture, shape = await seed(app, scale)
@@ -314,7 +322,7 @@ async def measure(scale: float, repeats: int) -> dict[str, Any]:
                             committed,
                         ),
                     ):
-                        for _ in range(repeats):
+                        for _ in range(0 if inventory_only else repeats):
                             for thread_id, entries, _turns in fixture:
                                 await store.inspections.prune(max_bytes=0, keep_recent=0)
                                 cold = await page(thread_id, "cold_open")
@@ -325,26 +333,27 @@ async def measure(scale: float, repeats: int) -> dict[str, Any]:
                                     if cursor is None:
                                         break
                                     cursor = (await page(thread_id, "scroll", cursor)).next_cursor
-                        request_holds = holds[:]
-                        holds.clear()
-                        passes = {}
-                        for name in ("cold", "warm"):
-                            start = perf_counter()
-                            result = await store.object_inventory().run()
-                            assert result.graph_complete, result
-                            passes[name] = {"ms": round((perf_counter() - start) * 1000, 3), **asdict(result)}
                 finally:
                     event.remove(engine, "after_cursor_execute", acquired)
-            return {
-                "scale": scale,
-                "fixture": shape,
-                "api": {
-                    name: {metric: stats(samples) for metric, samples in metrics.items() if samples}
-                    for name, metrics in readings.items()
-                },
-                "sqlite_writer_hold_ms": {"open_scroll_and_eviction": stats(request_holds), "inventory": stats(holds)},
-                "inventory": passes,
-            }
+        # The HTTP App has stopped: only the storage handles used by the marks
+        # remain, with no background writers or transcript cache work competing.
+        passes = {}
+        async with open_local_store(StorageSettings(data_root=root / "data")) as store:
+            for name in ("cold", "warm"):
+                start = perf_counter()
+                result = await store.checkpoints.sweep(dry_run=True)
+                assert result.status == "complete", result
+                passes[name] = {"ms": round((perf_counter() - start) * 1000, 3), **asdict(result)}
+        return {
+            "scale": scale,
+            "fixture": shape,
+            "api": {
+                name: {metric: stats(samples) for metric, samples in metrics.items() if samples}
+                for name, metrics in readings.items()
+            },
+            "sqlite_writer_hold_ms": {"open_scroll_and_eviction": stats(holds)} if holds else {},
+            "inventory": passes,
+        }
 
 
 def markdown(result: dict[str, Any]) -> str:
@@ -371,17 +380,10 @@ def markdown(result: dict[str, Any]) -> str:
         lines.append(f"- SQLite writer hold ({name}), p50/p95: {data['p50']} / {data['p95']} ms.")
     for name, data in result["inventory"].items():
         lines.append(
-            f"- Inventory {name}: {data['ms']:,.1f} ms, {data['verified_reads']:,} verified reads, "
-            f"{data['cache_hits']:,} cache hits."
+            f"- Inventory {name}: {data['ms']:,.1f} ms, {data['verified_reads']:,} parent reads, "
+            f"{data['cache_hits']:,} cache hits, {data['reachable']:,} reachable, "
+            f"{data['candidates']:,} old unreachable candidates."
         )
-    lines += ["", "| Kind | Class | Objects | Apparent bytes | Allocated bytes |", "| --- | --- | ---: | ---: | ---: |"]
-    for kind, buckets in result["inventory"]["warm"]["by_kind"].items():
-        for name, usage in buckets.items():
-            allocated = usage["allocated_bytes"]
-            allocated_label = f"{allocated:,}" if allocated is not None else "unavailable"
-            lines.append(
-                f"| {kind} | {name} | {usage['objects']:,} | {usage['apparent_bytes']:,} | {allocated_label} |"
-            )
     return "\n".join(lines) + "\n"
 
 
@@ -389,12 +391,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scale", type=float, default=0.01, help="1 = the heavy-user preset")
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--inventory-only", action="store_true", help="Skip transcript requests; time the same fixture")
     parser.add_argument("--json", type=Path, help="Optional report path; JSON is otherwise printed")
     parser.add_argument("--markdown", type=Path, help="Optional report path; Markdown is otherwise printed")
     args = parser.parse_args()
     if not math.isfinite(args.scale) or args.scale <= 0 or args.repeats < 1:
         parser.error("scale must be positive and finite, and repeats must be positive")
-    result = asyncio.run(measure(args.scale, args.repeats))
+    result = asyncio.run(measure(args.scale, args.repeats, inventory_only=args.inventory_only))
     for path, report in ((args.json, json.dumps(result, indent=2) + "\n"), (args.markdown, markdown(result))):
         if path:
             path.write_text(report, encoding="utf-8")

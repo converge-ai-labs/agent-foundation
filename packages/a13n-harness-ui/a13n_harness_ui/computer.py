@@ -580,21 +580,20 @@ class ComputerRun:
             display=archive,
             created_at=datetime.now(UTC),
         )
+        reference = await publish_continuation(self._store.objects, continuation)
         previous = self._thread.continuation
-        async with self._store.publish_gate.shared():
-            reference = await publish_continuation(self._store.objects, continuation)
-            async with checkpoint_lock(self._store.layout.root, self._thread.thread_id):
-                self._thread = await self._store.threads.select_continuation(
-                    thread_id=self._thread.thread_id,
-                    expected=previous,
-                    replacement=reference,
-                    read_model=project_continuation(continuation),
-                )
-                if previous is not None and previous != self._first_head:
-                    try:
-                        await remove_continuation(self._store.objects, previous)
-                    except Exception as exc:
-                        get_logger(__name__).warning(
-                            "Could not remove superseded Computer checkpoint", extra={"error_type": type(exc).__name__}
-                        )
+        async with checkpoint_lock(self._store.layout.root, self._thread.thread_id):
+            self._thread = await self._store.threads.select_continuation(
+                thread_id=self._thread.thread_id,
+                expected=previous,
+                replacement=reference,
+                read_model=project_continuation(continuation),
+            )
+            if previous is not None and previous != self._first_head:
+                try:
+                    await remove_continuation(self._store.objects, previous)
+                except Exception as exc:
+                    get_logger(__name__).warning(
+                        "Could not remove superseded Computer checkpoint", extra={"error_type": type(exc).__name__}
+                    )
         self._display_dirty = False

@@ -21,12 +21,13 @@ from anyio import CancelScope, Event, create_task_group, fail_after, sleep, wait
 from pydantic_ai.models.function import FunctionModel
 
 from .test_app import _settings, _write_configuration
+from .test_checkpoint_pruning import age_objects
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
 @pytest.mark.parametrize("ending", ["completed", "failed", "cancelled"])
-async def test_each_run_retains_only_its_last_checkpoint_and_preserves_previous_runs(tmp_path, monkeypatch, ending):
+async def test_collection_keeps_selected_head_and_latest_completion(tmp_path, monkeypatch, ending):
     started, release = Event(), Event()
     calls = 0
 
@@ -77,8 +78,16 @@ async def test_each_run_retains_only_its_last_checkpoint_and_preserves_previous_
         refs = await app._store.objects.references()
         assert sum(ref.object_kind is ObjectKind.continuation_state for ref in refs) == 2
         assert sum(ref.object_kind is ObjectKind.continuation_display for ref in refs) == 2
-        if ending != "completed":
+        age_objects(app._store, refs)
+        app._store.checkpoints._grace = 0
+        assert await app._store.checkpoints.prune() == 0
+        if ending == "completed":
+            assert await app._store.checkpoints.prune() == 3
+            assert before.continuation not in await app._store.objects.references()
+        else:
+            assert await app._store.checkpoints.prune() == 0
             assert after.completion == before.completion
+            assert await read_continuation(app._store.objects, before.continuation, include_display=True) == frozen
         if ending in {"cancelled", "failed"}:
             points = await app.branch_points(thread.thread_id)
             earlier, stopped = (await app.get_thread_transcript(thread_id=thread.thread_id)).turns
@@ -203,3 +212,57 @@ async def test_compaction_consumer_departure_does_not_wait_for_checkpoint_gate(t
             with fail_after(2):
                 await consumer.__aexit__(None, None, None)
         await owner.close()
+
+
+async def test_checkpoint_replaced_before_restart_boundary_remains_a_gc_root(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    from a13n_harness_ui.restart_models import RestartBatch, RestartItem
+    from a13n_harness_ui.storage.continuations import publish_continuation
+    from a13n_harness_ui.storage.contracts import Continuation, ThreadReadModel
+
+    async with open_harness_ui_app(
+        _settings(tmp_path / "state"), configuration_path=_write_configuration(tmp_path)
+    ) as app:
+        thread = await app.create_thread()
+        executor = app._root_runs._executor
+        store = app._store
+        admission = await executor.capture(thread_id=thread.thread_id, prompt="Resume marker")
+        value = Continuation(
+            harness_release="test",
+            run_composition=admission.published.reference,
+            harness_state=HarnessState.new(thread_id=thread.thread_id),
+            created_at=datetime.now(UTC),
+        )
+        previous = await publish_continuation(store.objects, value)
+        current = await publish_continuation(
+            store.objects, value.model_copy(update={"created_at": value.created_at + timedelta(seconds=1)})
+        )
+        await store.threads.select_continuation(
+            thread_id=thread.thread_id, expected=None, replacement=previous, read_model=ThreadReadModel()
+        )
+        await store.restarts.publish(
+            RestartBatch(
+                batch_id="restart_watching",
+                state="watching",
+                items=(
+                    RestartItem(
+                        thread_id=thread.thread_id,
+                        root_thread_id=thread.thread_id,
+                        run_id="run_watch",
+                        composition=value.run_composition,
+                        checkpoint=previous,
+                    ),
+                ),
+            )
+        )
+        await store.threads.select_continuation(
+            thread_id=thread.thread_id, expected=previous, replacement=current, read_model=ThreadReadModel()
+        )
+        await executor._remove_run_checkpoint(thread.thread_id, previous)
+        batch = await store.restarts.claim()
+        assert batch is not None and batch.state == "consumed"
+        assert await store.objects.read(previous)
+        age_objects(store, [previous])
+        report = await store.checkpoints.sweep(dry_run=True)
+        assert report.status == "complete" and report.candidates == 0

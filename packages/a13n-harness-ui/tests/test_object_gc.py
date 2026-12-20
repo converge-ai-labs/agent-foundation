@@ -1,0 +1,230 @@
+"""Checkpoint GC follows durable reachability and never decodes dead objects."""
+
+import asyncio
+import sys
+from threading import Event
+from time import time
+
+import pytest
+from a13n_harness_ui.settings import StorageSettings
+from a13n_harness_ui.storage import open_local_store
+from a13n_harness_ui.storage.continuations import publish_continuation
+from a13n_harness_ui.storage.contracts import ReferencedContinuation, ThreadReadModel
+from a13n_harness_ui.storage.display import seal_display
+from a13n_harness_ui.storage.object_gc import CheckpointPruner
+from a13n_harness_ui.storage.objects import OBJECT_GRACE_SECONDS, ObjectKind
+from anyio import to_thread
+
+from .test_checkpoint_pruning import age_objects, create_owner
+from .test_continuation_objects import checkpoint
+
+pytestmark = pytest.mark.anyio
+
+
+async def segment(store, label):
+    return (
+        await store.objects.publish(object_kind=ObjectKind.display_segment, object_schema_version="1", payload=label)
+    ).ref
+
+
+async def select(store, value):
+    await create_owner(store, value)
+    composition = await store.objects.publish(
+        object_kind=ObjectKind.run_composition, object_schema_version="1", payload={"fixture": "leaf"}
+    )
+    value = value.model_copy(
+        update={"display": await seal_display(store.objects, value.display), "run_composition": composition.ref}
+    )
+    root = await publish_continuation(store.objects, value)
+    await store.threads.select_continuation(
+        thread_id=value.harness_state.thread_id, expected=None, replacement=root, read_model=ThreadReadModel()
+    )
+    return root
+
+
+async def test_mark_reads_only_reachable_parents_and_reuses_edges(tmp_path, monkeypatch):
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        root = await select(store, checkpoint())
+        dead = await segment(store, "orphan")
+        age_objects(store, await store.objects.references())
+        path = store.objects._path_for(dead)
+        path.write_bytes(b"malformed but unreachable")
+        age_objects(store, [dead])
+        reads = []
+        read = store.objects._read_ref
+
+        def inspect(ref):
+            reads.append(ref.object_kind)
+            return read(ref)
+
+        monkeypatch.setattr(store.objects, "_read_ref", inspect)
+        cold = await store.checkpoints.sweep(dry_run=True)
+        assert cold.status == "complete" and cold.candidates == 1
+        assert set(reads) == {ObjectKind.continuation, ObjectKind.continuation_display, ObjectKind.display_segment}
+        assert cold.verified_reads == len(reads)
+        warm = await store.checkpoints.sweep(dry_run=True)
+        assert warm.verified_reads == 0 and warm.cache_hits == cold.verified_reads
+        assert len(reads) == cold.verified_reads
+        assert store.objects._path_for(root).exists() and path.exists()
+
+
+@pytest.mark.parametrize("damage", ["corrupt_parent", "missing_leaf"])
+async def test_incomplete_graph_suppresses_all_deletion(tmp_path, damage):
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        root = await select(store, checkpoint())
+        dead = await segment(store, "old dead")
+        age_objects(store, await store.objects.references())
+        gc = CheckpointPruner(store.database.sessions, store.objects, tmp_path, unreferenced_grace_seconds=0)
+        assert await gc.prune() == 0
+        manifest = await store.objects.read_model(root, ReferencedContinuation)
+        if damage == "corrupt_parent":
+            store.objects._path_for(root).write_bytes(b"not an object")
+        else:
+            store.objects._path_for(manifest.native_state).unlink()
+        result = await gc.sweep()
+        assert result.status == "incomplete" and result.reclaimed == 0
+        assert store.objects._path_for(dead).is_file()
+
+
+async def test_two_observations_and_reuse_reset_survive_reopen(tmp_path):
+    now = time()
+    settings = StorageSettings(data_root=tmp_path)
+    async with open_local_store(settings) as store:
+        orphan = await segment(store, "old orphan")
+        age_objects(store, [orphan])
+        gc = CheckpointPruner(store.database.sessions, store.objects, tmp_path, clock=lambda: now)
+        assert (await gc.sweep()).candidates == 1
+        assert await gc.prune() == 0
+        assert await segment(store, "old orphan") == orphan
+        assert store.objects._path_for(orphan).stat().st_mtime >= now
+    now += OBJECT_GRACE_SECONDS + 10
+    async with open_local_store(settings) as store:
+        gc = CheckpointPruner(store.database.sessions, store.objects, tmp_path, clock=lambda: now)
+        assert (await gc.sweep()).reclaimed == 0  # Fresh observation of the reused file.
+        now += 3599
+        assert await gc.prune() == 0
+        now += 1
+        assert await gc.prune() == 1
+        assert not store.objects._path_for(orphan).exists()
+
+
+async def test_roots_changed_before_batch_stops_unlink(tmp_path, monkeypatch):
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        root = await select(store, checkpoint())
+        dead = await segment(store, "old dead")
+        age_objects(store, [root, dead])
+        gc = CheckpointPruner(store.database.sessions, store.objects, tmp_path, unreferenced_grace_seconds=0)
+        assert await gc.prune() == 0
+        original = gc._roots
+        checks = 0
+
+        async def roots():
+            nonlocal checks
+            checks += 1
+            result = await original()
+            return result if checks != 3 else (*result[:-1], "changed restart snapshot")
+
+        monkeypatch.setattr(gc, "_roots", roots)
+        result = await gc.sweep()
+        assert result.status == "roots_changed" and result.reclaimed == 0
+        assert store.objects._path_for(dead).exists()
+
+
+async def test_old_reuse_waits_on_peer_unlink_but_young_reuse_does_not(tmp_path):
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        old = await segment(store, "old file")
+        age_objects(store, [old])
+        young = await segment(store, "young file")
+        lock = tmp_path / "objects.gc.lock"
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-u",
+            "-c",
+            "import pathlib, sys; from filelock import FileLock\n"
+            "with FileLock(sys.argv[1]):\n print('locked'); input(); pathlib.Path(sys.argv[2]).unlink()",
+            str(lock),
+            str(store.objects._path_for(old)),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+        )
+        assert process.stdin is not None and process.stdout is not None
+        try:
+            assert await asyncio.wait_for(process.stdout.readline(), 20) == b"locked\n"
+            assert await asyncio.wait_for(segment(store, "young file"), 5) == young
+            pending = asyncio.create_task(segment(store, "old file"))
+            done, _ = await asyncio.wait({pending}, timeout=0.1)
+            assert not done
+            process.stdin.write(b"release\n")
+            await process.stdin.drain()
+            assert await asyncio.wait_for(pending, 5) == old
+            assert await asyncio.wait_for(process.wait(), 5) == 0
+            assert await store.objects.read(old)
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+
+
+async def test_cancelled_ledger_update_keeps_collector_lock(tmp_path, monkeypatch):
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        orphan = await segment(store, "old orphan")
+        age_objects(store, [orphan])
+        gc = store.checkpoints
+        original, entered, release = gc._observe, Event(), Event()
+
+        def pause(*args):
+            entered.set()
+            if not release.wait(10):
+                raise RuntimeError("test did not release candidate ledger")
+            return original(*args)
+
+        monkeypatch.setattr(gc, "_observe", pause)
+        task = asyncio.create_task(gc.sweep())
+        try:
+            assert await to_thread.run_sync(entered.wait, 5)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert (await gc.sweep()).status == "busy"
+        finally:
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+
+async def test_fresh_store_prune_does_not_read_checkpoint_objects(tmp_path, monkeypatch):
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        await select(store, checkpoint())
+
+        def unexpected_read(_ref):
+            pytest.fail("fresh-only startup sweep decoded an object")
+
+        monkeypatch.setattr(store.objects, "_read_ref", unexpected_read)
+        assert await store.checkpoints.prune() == 0
+
+
+async def test_sweep_budget_and_windows_sharing_retry(tmp_path, monkeypatch):
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        first = await segment(store, "open in a peer")
+        second = await segment(store, "other orphan")
+        age_objects(store, (first, second))
+        gc = CheckpointPruner(store.database.sessions, store.objects, tmp_path, unreferenced_grace_seconds=0)
+        assert await gc.prune() == 0
+        from pathlib import Path
+
+        unlink = Path.unlink
+        shared = store.objects._path_for(first)
+
+        def busy(path, *args, **kwargs):
+            if path == shared:
+                exc = PermissionError("sharing violation")
+                exc.winerror = 32
+                raise exc
+            return unlink(path, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "unlink", busy)
+            result = await gc.sweep(limit=1)
+            assert result.status == "bounded" and result.reclaimed <= 1
+            assert shared.exists()
+        assert await gc.prune() == 2 - result.reclaimed
+        assert not shared.exists() and not store.objects._path_for(second).exists()

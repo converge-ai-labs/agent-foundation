@@ -29,7 +29,6 @@ _ACTIVE = (
     "runtimes/local-envd-owners",
     "locks/compaction",
     "schedule-run-locks",
-    "object-source-pins/owners",
 )
 
 
