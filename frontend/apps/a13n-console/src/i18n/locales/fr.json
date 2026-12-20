@@ -5453,5 +5453,10 @@
   "{{count}} unpriced requests": "Requêtes sans tarif connu : {{count}}",
   "{{count}} unpriced requests_one": "{{count}} requête sans tarif connu",
   "{{count}} unpriced requests_other": "{{count}} requêtes sans tarif connu",
-  "{{count}} unpriced requests_many": "{{count}} requêtes sans tarif connu"
+  "{{count}} unpriced requests_many": "{{count}} requêtes sans tarif connu",
+  "No matching suggestions": "Aucune suggestion correspondante",
+  "Enter or choose a root attribute name. Values match exactly.": "Saisissez ou choisissez un attribut racine. Les valeurs doivent correspondre exactement.",
+  "Attribute names cannot contain a colon (:).": "Les noms d’attributs ne peuvent pas contenir de deux-points (:).",
+  "Correct the metadata key to resume searching.": "Corrigez la clé de métadonnées pour reprendre la recherche.",
+  "Trace search paused": "Recherche de traces en pause"
 }

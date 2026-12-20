@@ -152,8 +152,10 @@
   align-items: center;
   gap: 6px;
 }
-.metadataRow [data-slot="select-trigger"] {
-  width: 100%;
+.metadataError {
+  grid-column: 1 / -1;
+  color: var(--destructive);
+  font-size: var(--a13n-text-xs);
 }
 .metadataFooter {
   align-items: center;

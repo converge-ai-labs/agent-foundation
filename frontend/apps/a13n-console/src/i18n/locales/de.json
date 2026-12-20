@@ -5387,5 +5387,10 @@
   "{{count}} budgets at or above their threshold_other": "{{count}} Budgets an oder über ihrer Grenze",
   "{{count}} unpriced requests": "{{count}} Anfragen ohne Preis",
   "{{count}} unpriced requests_one": "{{count}} Anfrage ohne Preis",
-  "{{count}} unpriced requests_other": "{{count}} Anfragen ohne Preis"
+  "{{count}} unpriced requests_other": "{{count}} Anfragen ohne Preis",
+  "No matching suggestions": "Keine passenden Vorschläge",
+  "Enter or choose a root attribute name. Values match exactly.": "Namen eines Root-Attributs eingeben oder auswählen. Werte müssen exakt übereinstimmen.",
+  "Attribute names cannot contain a colon (:).": "Attributnamen dürfen keinen Doppelpunkt (:) enthalten.",
+  "Correct the metadata key to resume searching.": "Korrigiere den Metadatenschlüssel, um die Suche fortzusetzen.",
+  "Trace search paused": "Trace-Suche pausiert"
 }

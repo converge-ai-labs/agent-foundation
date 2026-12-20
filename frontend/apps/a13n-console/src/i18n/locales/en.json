@@ -5387,5 +5387,10 @@
   "{{count}} budgets at or above their threshold_other": "{{count}} budgets at or above their threshold",
   "{{count}} unpriced requests": "{{count}} unpriced requests",
   "{{count}} unpriced requests_one": "{{count}} unpriced request",
-  "{{count}} unpriced requests_other": "{{count}} unpriced requests"
+  "{{count}} unpriced requests_other": "{{count}} unpriced requests",
+  "No matching suggestions": "No matching suggestions",
+  "Enter or choose a root attribute name. Values match exactly.": "Enter or choose a root attribute name. Values match exactly.",
+  "Attribute names cannot contain a colon (:).": "Attribute names cannot contain a colon (:).",
+  "Correct the metadata key to resume searching.": "Correct the metadata key to resume searching.",
+  "Trace search paused": "Trace search paused"
 }
