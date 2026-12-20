@@ -54,12 +54,16 @@ def test_checkpoint_lock_can_be_recreated_across_event_loops(tmp_path):
 async def test_release_and_crash_leave_no_stale_ownership_after_maintenance(tmp_path):
     root = tmp_path / "execution-locks"
     owner, contender = OwnershipLocks(root), OwnershipLocks(root)
-    cleanup = LockCleanup(tmp_path, grace_seconds=0)
+    cleanup = LockCleanup(tmp_path)
     assert await owner.acquire("released")
+    (released,) = root.iterdir()
     assert not await contender.acquire("released")
     await owner.release("released")
     assert await contender.acquire("released")
     await contender.release("released")
+    # Graceful release can itself remove the lock file on Windows.
+    if released.exists():
+        age(released)
     await cleanup.prune()
     assert not list(root.iterdir())
 
@@ -79,12 +83,16 @@ asyncio.run(main())
             assert child.stdout is not None
             with fail_after(10):
                 assert (await child.stdout.receive()).rstrip(b"\r\n") == b"ready"
+            (crashed,) = root.iterdir()
             assert not await contender.acquire("crashed")
+            age(crashed)
             await cleanup.prune()
-            assert len(list(root.iterdir())) == 1
+            assert crashed.is_file()
         finally:
             child.kill()
             await child.wait()
+    # Establish expiry independently of the previous owner's open handle and clock.
+    age(crashed)
     await cleanup.prune()
     assert not list(root.iterdir())
     assert await contender.acquire("crashed")
