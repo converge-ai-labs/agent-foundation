@@ -151,6 +151,8 @@ class _RootOperation:
     schedule_quiet: bool = False
     schedule_tools_enabled: bool = False
     schedule_ownership: AsyncExitStack = field(default_factory=AsyncExitStack)
+    source_ownership: AsyncExitStack = field(default_factory=AsyncExitStack)
+    source_readers: int = 0
     schedule_settlement_view: RootOperationView | None = None
 
 
@@ -218,6 +220,7 @@ class RootRunCoordinator:
         observation: UiObservation | None = None,
         touch_thread: Callable[[str], Awaitable[None]] | None = None,
         save_execution: Callable[[str, ThreadExecution, bool, ThreadRunOutput | None], Awaitable[bool]] | None = None,
+        pin_admission_sources: Callable[[RootRunAdmission, AsyncExitStack], Awaitable[None]] | None = None,
         interaction_timeouts: bool = False,
         notify: Callable[[str, RootOperationNotice], None] | None = None,
         on_settled: Callable[[str | None, RootOperationView], Awaitable[None]] | None = None,
@@ -245,6 +248,7 @@ class RootRunCoordinator:
         self._predictions: dict[str, CancelScope] = {}
         self._touch_thread = touch_thread
         self._save_execution = save_execution
+        self._pin_admission_sources = pin_admission_sources
         self._summary_hub = summary_hub
         self._live_hub = live_hub
         self._notify = notify
@@ -642,35 +646,46 @@ class RootRunCoordinator:
     @asynccontextmanager
     async def message_branch_source(self, thread_id: str) -> AsyncGenerator[MessageBranchSource | None]:
         """Pin admission while resolving historical and current input boundaries."""
-        async with self._thread_fence(thread_id):
-            yield self._message_branch_source(thread_id)
+        async with self._thread_fence(thread_id), self._borrow_branch_source(thread_id) as source:
+            yield source
 
-    def _message_branch_source(self, thread_id: str) -> MessageBranchSource | None:
+    @asynccontextmanager
+    async def _borrow_branch_source(self, thread_id: str) -> AsyncGenerator[MessageBranchSource | None]:
         receipt = self._active_by_thread.get(thread_id)
         if receipt is None:
-            return None
+            yield None
+            return
         operation = self._operations[receipt]
         assert operation.branch_source is not None
-        return MessageBranchSource(
-            operation.branch_source, receipt, operation.continuing_turn, operation.editable_input, operation.run_id
-        )
+        # Taking the snapshot and borrowing its existing pin do not suspend.
+        # Retirement can finish while a branch or edit still uses the source.
+        operation.source_readers += 1
+        try:
+            yield MessageBranchSource(
+                operation.branch_source, receipt, operation.continuing_turn, operation.editable_input, operation.run_id
+            )
+        finally:
+            operation.source_readers -= 1
+            if not operation.source_readers and self._active_by_thread.get(thread_id) != receipt:
+                await operation.source_ownership.aclose()
 
     @asynccontextmanager
     async def reserve_message_edit(self, thread_id: str) -> AsyncGenerator[tuple[MessageBranchSource | None, Event]]:
         # A reservation excludes competing admissions and idle mutations while
         # the selected Run settles. The fence itself is released before Stop.
-        async with self._thread_fence(thread_id):
-            if thread_id in self._message_edits or thread_id in self._deletions:
-                raise RunCoordinationError(
-                    "This Thread already has a pending message edit or deletion.", code="thread_run_active"
-                )
-            reservation = self._message_edits[thread_id] = Event()
-            source = self._message_branch_source(thread_id)
-        try:
-            yield source, reservation
-        finally:
-            del self._message_edits[thread_id]
-            reservation.set()
+        async with AsyncExitStack() as source_pin:
+            async with self._thread_fence(thread_id):
+                if thread_id in self._message_edits or thread_id in self._deletions:
+                    raise RunCoordinationError(
+                        "This Thread already has a pending message edit or deletion.", code="thread_run_active"
+                    )
+                source = await source_pin.enter_async_context(self._borrow_branch_source(thread_id))
+                reservation = self._message_edits[thread_id] = Event()
+            try:
+                yield source, reservation
+            finally:
+                del self._message_edits[thread_id]
+                reservation.set()
 
     @asynccontextmanager
     async def reserve_deletion(self, thread_ids: Iterable[str]) -> AsyncGenerator[Event]:
@@ -878,7 +893,11 @@ class RootRunCoordinator:
             goal=goal,
             observation_only=organization is not None,
         )
-        async with AsyncExitStack() as fence_stack, AsyncExitStack() as schedule_ownership:
+        async with (
+            AsyncExitStack() as fence_stack,
+            AsyncExitStack() as schedule_ownership,
+            AsyncExitStack() as source_ownership,
+        ):
             with submit_phase("fence"):
                 await fence_stack.enter_async_context(self._thread_fence(thread_id))
             if self._restart is not None:
@@ -1084,6 +1103,8 @@ class RootRunCoordinator:
                     previous_goal = saved_goal(admission.previous_state)
                     if previous_goal is not None and previous_goal.status == "waiting":
                         operation.goal = previous_goal.model_copy(update={"status": "working"})
+                if self._pin_admission_sources is not None:
+                    await self._pin_admission_sources(admission, source_ownership)
                 operation.branch_source = admission.thread
                 operation.continuing_turn = admission.prompt is None or admission.response is not None
                 if human_input and admission.prompt is not None and not operation.continuing_turn:
@@ -1109,6 +1130,7 @@ class RootRunCoordinator:
                     self._browser_handback.user_input(thread_id)
                 self._task_group.start_soon(self._run_operation, operation, admission, monotonic())
                 operation.schedule_ownership = schedule_ownership.pop_all()
+                operation.source_ownership = source_ownership.pop_all()
                 # Hand the receipt to hosts that must stop this exact operation
                 # if the submitting request is cancelled during publication.
                 if on_admitted is not None:
@@ -1723,6 +1745,8 @@ class RootRunCoordinator:
             if operation.strict_inputs is not None:
                 operation.strict_inputs.close(uncertain=outcome is None or outcome.continuation.status != "selected")
                 operation.strict_inputs = None
+            if not operation.source_readers:
+                await operation.source_ownership.aclose()
             await operation.schedule_ownership.aclose()
             operation.done.set()
             if operation.run_recorded is not None:

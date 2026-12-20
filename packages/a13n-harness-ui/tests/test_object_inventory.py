@@ -3,21 +3,32 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from hashlib import sha256
+from pathlib import Path
 from time import time
 
 import pytest
 from a13n_harness import HarnessState
+from a13n_harness.providers.environment.direct_local.protected_files import is_protected_local_file
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.display_history import DisplayHistory
+from a13n_harness_ui.errors import HarnessUiError
+from a13n_harness_ui.host_files import FileReadRequest, HostFiles
+from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.restart_models import RestartBatch, RestartItem
 from a13n_harness_ui.storage.continuations import ContinuationState, publish_continuation
 from a13n_harness_ui.storage.contracts import Continuation, ReferencedContinuation, ThreadReadModel
+from a13n_harness_ui.storage.database import write_transaction
 from a13n_harness_ui.storage.display import DisplayArchive, DisplaySegment
+from a13n_harness_ui.storage.models import ObjectEdgeRecord
 from a13n_harness_ui.storage.objects import ObjectKind, ObjectRef
+from a13n_harness_ui.surfaces import RootOperationStatus
+from pydantic_ai.models.function import FunctionModel
 
 from .app_test_support import _settings, _write_configuration
 
@@ -35,10 +46,15 @@ from a13n_harness_ui.storage.continuations import ContinuationState, publish_con
 from a13n_harness_ui.storage.contracts import Continuation, ThreadReadModel
 from a13n_harness_ui.storage.display import DisplayArchive, DisplaySegment
 from a13n_harness_ui.storage.objects import ObjectRef, ObjectKind
+from a13n_harness_ui.storage.publish_gate import PublishGate
 
 async def main():
     mode, path, supplied, thread_id, recipe = sys.argv[1:]
     ref = ObjectRef.model_validate_json(supplied)
+    if mode == "exclusive":
+        async with PublishGate(Path(path)).try_exclusive() as acquired:
+            print("acquired" if acquired else "busy", flush=True)
+        return
     async with open_local_store(StorageSettings(data_root=Path(path))) as store:
         if mode == "pin":
             async with store.publish_gate.shared():
@@ -333,3 +349,189 @@ async def test_gate_releases_after_task_cancellation(tmp_path):
             await task
         async with gate.try_exclusive() as acquired:
             assert acquired
+
+
+async def test_idle_publish_gate_blocks_host_file_reads_and_inode_aliases(tmp_path):
+    host = HostFiles(enabled=True)
+    settings = _settings(tmp_path / "state")
+    async with open_harness_ui_app(settings, configuration_path=_write_configuration(tmp_path)) as app:
+        store = app._store
+        gate_path = store.layout.root / "objects.publish.lock"
+        journal = gate_path.with_name(f"{gate_path.name}-journal")
+        async with store.publish_gate.shared():
+            pass
+        alias = tmp_path / "gate-alias"
+        os.link(gate_path, alias)
+        assert is_protected_local_file(journal)
+        for path in (gate_path, alias):
+            with pytest.raises(HarnessUiError) as error:
+                await host.open_stream(FileReadRequest(path=str(path)))
+            assert error.value.code == "host_files_permission_denied"
+    assert not is_protected_local_file(gate_path)
+    assert not is_protected_local_file(alias)
+
+
+@pytest.mark.parametrize("winerror", [5, 32])
+async def test_pin_cleanup_defers_windows_sharing_violation(tmp_path, monkeypatch, winerror):
+    async with open_harness_ui_app(
+        _settings(tmp_path / "state"), configuration_path=_write_configuration(tmp_path)
+    ) as app:
+        store, _, segment, _ = await prepare(app)
+        pins = store.source_pins
+        unlink = Path.unlink
+        pin: Path
+
+        def deny_record_unlink(path, *args, **kwargs):
+            if path == pin:
+                error = PermissionError("file is open in an inventory reader")
+                error.winerror = winerror
+                raise error
+            return unlink(path, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            async with pins.hold((segment,)):
+                (pin,) = (store.layout.root / "object-source-pins").glob("*.json")
+                assert await pins.active() == {segment}
+                patch.setattr(Path, "unlink", deny_record_unlink)
+        assert pin.is_file()
+        assert not await pins.active()
+        assert not pin.exists()
+
+
+@pytest.mark.parametrize("corruption", ["checksum", "strict_fields", "edge_shape"])
+async def test_corrupted_warm_edges_are_reverified(tmp_path, corruption):
+    async with open_harness_ui_app(
+        _settings(tmp_path / "state"), configuration_path=_write_configuration(tmp_path)
+    ) as app:
+        store, thread_id, segment, continuation = await prepare(app)
+        root = await publish_continuation(store.objects, continuation)
+        await store.threads.select_continuation(
+            thread_id=thread_id, expected=None, replacement=root, read_model=ThreadReadModel()
+        )
+        inventory = store.object_inventory()
+        assert (await inventory.run()).graph_complete
+        assert (await inventory.run()).verified_reads == 0
+
+        def corrupt(session):
+            row = session.get(ObjectEdgeRecord, (root.object_kind.value, root.logical_digest))
+            assert row is not None
+            if corruption == "checksum":
+                # A well-formed legacy edge set is not a substitute for these verified edges.
+                value = {"children": [continuation.run_composition.model_dump(mode="json")], "checkpoint_id": None}
+            elif corruption == "strict_fields":
+                value = {}
+            else:
+                value = {"children": [], "checkpoint_id": "saved-checkpoint"}
+            payload = json.dumps(value)
+            row.verified_edges_json = payload
+            if corruption != "checksum":
+                # Exercise schema and shape validation even when bytes match the recorded checksum.
+                fingerprint, _ = row.fingerprint.rsplit(":", 1)
+                row.fingerprint = f"{fingerprint}:{sha256(payload.encode()).hexdigest()}"
+
+        await write_transaction(store.database.sessions, corrupt)
+        repaired = await inventory.run()
+        assert repaired.graph_complete
+        assert repaired.verified_reads == 1
+        assert repaired.by_kind[ObjectKind.display_segment].reachable.objects == 1
+        assert repaired.by_kind[ObjectKind.display_segment].candidate.objects == 0
+        assert await store.objects.read(segment)
+        assert (await inventory.run()).verified_reads == 0
+
+
+async def test_production_fork_excludes_peer_sweep_until_root_commit(tmp_path, monkeypatch):
+    async with open_harness_ui_app(
+        _settings(tmp_path / "state"), configuration_path=_write_configuration(tmp_path)
+    ) as app:
+        store, thread_id, _, _ = await prepare(app)
+        published, commit = asyncio.Event(), asyncio.Event()
+        initial = None
+        original_fork = store.threads.fork
+
+        async def pause_after_publication(**kwargs):
+            nonlocal initial
+            initial = kwargs["initial_state"]
+            assert await store.objects.read(initial)
+            published.set()
+            await commit.wait()
+            return await original_fork(**kwargs)
+
+        monkeypatch.setattr(store.threads, "fork", pause_after_publication)
+        async with asyncio.TaskGroup() as tasks:
+            writer = tasks.create_task(app.fork_thread(thread_id=thread_id))
+            try:
+                await asyncio.wait_for(published.wait(), 10)
+                assert initial is not None
+                async with peer(store, "exclusive", initial) as (_, ready):
+                    assert ready.strip() == b"busy"
+            finally:
+                commit.set()
+        copied = await store.threads.get(writer.result().thread_id)
+        assert copied is not None and copied.initial_state == initial
+        async with store.publish_gate.try_exclusive() as acquired:
+            assert acquired
+
+
+async def test_active_branch_borrows_distinct_completion_pin_through_retirement(tmp_path, monkeypatch):
+    running, release_model = asyncio.Event(), asyncio.Event()
+    completed, release_retirement = asyncio.Event(), asyncio.Event()
+
+    async def stream(_messages, _info):
+        running.set()
+        await release_model.wait()
+        yield "Finished after the branch source was captured."
+
+    async def resolve(_self, _context, _model_id):
+        return FunctionModel(stream_function=stream)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    async with open_harness_ui_app(
+        _settings(tmp_path / "state"), configuration_path=_write_configuration(tmp_path)
+    ) as app:
+        store, thread_id, _, continuation = await prepare(app)
+        original = await publish_continuation(store.objects, continuation)
+        await store.threads.select_continuation(
+            thread_id=thread_id,
+            expected=None,
+            replacement=original,
+            completed_run_id="run_previous",
+            read_model=ThreadReadModel(),
+        )
+        head = await publish_continuation(
+            store.objects, continuation.model_copy(update={"created_at": datetime.now(UTC)})
+        )
+        await store.threads.select_continuation(
+            thread_id=thread_id, expected=original, replacement=head, read_model=ThreadReadModel()
+        )
+        assert original != head
+        coordinator = app._root_runs
+        persist = coordinator._persist_execution
+
+        async def pause_retirement(operation, *args, **kwargs):
+            if operation.status is RootOperationStatus.completed:
+                completed.set()
+                await release_retirement.wait()
+            return await persist(operation, *args, **kwargs)
+
+        monkeypatch.setattr(coordinator, "_persist_execution", pause_retirement)
+        receipt = await app.submit_thread(thread_id=thread_id, prompt="Carry the frozen completion")
+        try:
+            await asyncio.wait_for(running.wait(), 10)
+            assert {head, original} <= await store.source_pins.active()
+            async with store.publish_gate.try_exclusive() as acquired:
+                assert acquired  # Model wait is covered by the pin, not a gate hold.
+            release_model.set()
+            await asyncio.wait_for(completed.wait(), 10)
+            assert {head, original} <= await store.source_pins.active()
+            async with coordinator.message_branch_source(thread_id) as frozen:
+                assert frozen is not None and frozen.thread.continuation == head
+                assert frozen.thread.completion is not None
+                assert frozen.thread.completion.continuation_id == original.logical_digest
+                release_retirement.set()
+                result = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
+                assert result.status is RootOperationStatus.completed
+                assert {head, original} <= await store.source_pins.active()
+            assert not await store.source_pins.active()
+        finally:
+            release_model.set()
+            release_retirement.set()

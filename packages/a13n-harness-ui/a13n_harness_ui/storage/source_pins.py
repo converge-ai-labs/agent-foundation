@@ -43,8 +43,15 @@ class SourcePins:
             with CancelScope(shield=True):
                 try:
                     for path in (pin, stage):
-                        with suppress(FileNotFoundError):
+                        try:
                             path.unlink()
+                        except FileNotFoundError:
+                            pass
+                        except PermissionError as exc:
+                            # A Windows inventory reader may still have the pin open.
+                            # Leave its record for the next scan after releasing ownership.
+                            if getattr(exc, "winerror", None) not in (5, 32):
+                                raise
                 finally:
                     await self._owners.release(identity)
 

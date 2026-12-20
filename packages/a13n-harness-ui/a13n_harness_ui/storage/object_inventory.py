@@ -6,13 +6,14 @@ import os
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 from stat import S_ISREG
 from time import time
 from typing import Literal
 
 from anyio import to_thread
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
@@ -160,8 +161,37 @@ def _scan(layout: StorageLayout) -> tuple[list[_ObjectFile], bool]:
 
 
 class _Verified(BaseModel):
-    children: tuple[ObjectRef, ...] = ()
-    checkpoint_id: str | None = None
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    children: tuple[ObjectRef, ...]
+    checkpoint_id: str | None
+
+    def matches_kind(self, kind: ObjectKind) -> bool:
+        edges = tuple(ref.object_kind for ref in self.children)
+        composition = ObjectKind.run_composition
+        segment = ObjectKind.display_segment
+        match kind:
+            case ObjectKind.continuation:
+                if self.checkpoint_id is None:
+                    return edges == (composition,)
+                state = (composition, ObjectKind.continuation_state)
+                return bool(self.checkpoint_id) and edges in (state, (*state, ObjectKind.continuation_display))
+            case ObjectKind.continuation_display:
+                return bool(self.checkpoint_id) and edges in ((), (segment,))
+            case ObjectKind.continuation_state:
+                return bool(self.checkpoint_id) and not edges
+            case ObjectKind.display_segment:
+                return self.checkpoint_id is None and edges in ((), (segment,))
+            case ObjectKind.child_checkpoint:
+                return self.checkpoint_id is None and edges in ((composition,), (composition, composition))
+            case ObjectKind.thread_initial_state | ObjectKind.run_composition:
+                return self.checkpoint_id is None and not edges
+            case _:
+                return False
+
+
+def _cache_fingerprint(fingerprint: str, edges_json: str) -> str:
+    return f"{fingerprint}:{sha256(edges_json.encode()).hexdigest()}"
 
 
 async def _verify_object(objects: ImmutableObjectStore, reference: ObjectRef) -> _Verified:
@@ -183,7 +213,7 @@ async def _verify_object(objects: ImmutableObjectStore, reference: ObjectRef) ->
             return _Verified(children=_prefix_edge(display.archive.prefix), checkpoint_id=display.checkpoint_id)
         case ObjectKind.display_segment:
             segment = await objects.read_model(reference, DisplaySegment)
-            return _Verified(children=_prefix_edge(segment.previous))
+            return _Verified(children=_prefix_edge(segment.previous), checkpoint_id=None)
         case ObjectKind.child_checkpoint:
             child = await objects.read_model(reference, StoredChildCheckpoint)
             refs = (child.run_composition,)
@@ -191,17 +221,17 @@ async def _verify_object(objects: ImmutableObjectStore, reference: ObjectRef) ->
                 if child.authority.parent_composition.object_kind is not ObjectKind.run_composition:
                     raise ValueError("Invalid child checkpoint parent composition")
                 refs += (child.authority.parent_composition,)
-            return _Verified(children=refs)
+            return _Verified(children=refs, checkpoint_id=None)
         case ObjectKind.continuation_state:
             native = await objects.read_model(reference, ContinuationState)
-            return _Verified(checkpoint_id=native.checkpoint_id)
+            return _Verified(children=(), checkpoint_id=native.checkpoint_id)
         case ObjectKind.thread_initial_state:
             await objects.read_model(reference, StoredThreadInitialState)
         case ObjectKind.run_composition:
             await objects.read_model(reference, ResolvedRunComposition)
         case _:
             raise ValueError("Unaudited checkpoint object kind")
-    return _Verified()
+    return _Verified(children=(), checkpoint_id=None)
 
 
 def _prefix_edge(ref: ObjectRef | None) -> tuple[ObjectRef, ...]:
@@ -308,7 +338,7 @@ class ObjectInventory:
         self._objects = objects
         self._gate = gate
         self._pins = pins
-        self._verification_profile = f"1:{max_object_bytes}"
+        self._verification_profile = f"2:{max_object_bytes}"
 
     async def run(self, *, now: float | None = None) -> InventoryReport:
         """Report observed file usage. Candidates are diagnostic, not sweep authorization."""
@@ -344,29 +374,36 @@ class ObjectInventory:
                 continue
             key = ref.object_kind.value, ref.logical_digest
             fingerprint = f"{self._verification_profile}:{item.fingerprint}"
-            if (entry := cached.get(key)) is not None and entry[0] == fingerprint:
+            if (
+                (entry := cached.get(key)) is not None
+                and isinstance(entry[1], str)
+                and entry[0] == _cache_fingerprint(fingerprint, entry[1])
+            ):
                 try:
-                    verified[ref] = _Verified.model_validate_json(entry[1])
+                    fact = _Verified.model_validate_json(entry[1])
                 except ValidationError:
                     pass
                 else:
-                    hits += 1
-                    continue
+                    if fact.matches_kind(ref.object_kind):
+                        verified[ref] = fact
+                        hits += 1
+                        continue
             reads += 1
             try:
                 fact = await _verify_object(self._objects, ref)
                 current = await to_thread.run_sync(_object_file, item.path, item.kind, ref)
             except (ObjectIntegrityError, OSError, ValueError):
                 continue
-            if current.fingerprint != item.fingerprint:
+            if current.fingerprint != item.fingerprint or not fact.matches_kind(ref.object_kind):
                 continue
             verified[ref] = fact
+            edges_json = fact.model_dump_json()
             pending.append(
                 dict(
                     parent_kind=key[0],
                     parent_digest=key[1],
-                    fingerprint=fingerprint,
-                    verified_edges_json=fact.model_dump_json(),
+                    fingerprint=_cache_fingerprint(fingerprint, edges_json),
+                    verified_edges_json=edges_json,
                 )
             )
             if len(pending) >= _WRITE_BATCH:

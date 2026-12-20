@@ -30,7 +30,7 @@ pytestmark = pytest.mark.anyio
 def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, MetaData]:
     """Exercise the real comment upgrades with a current-code reader stand-in.
 
-    Keep unrelated Thread columns on both sides of this historical fixture;
+    Keep unrelated tables and columns on both sides of this historical fixture;
     their migrations have separate old-schema coverage.
     """
     newer = tmp_path / "comment-migrations"
@@ -102,7 +102,7 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
             connection.execute(text("ALTER TABLE thread ADD COLUMN schedule_occurrence_id VARCHAR(80)"))
             connection.execute(text("CREATE INDEX ix_thread_touched_at ON thread (touched_at)"))
             connection.execute(text("DROP TABLE thread_usage"))
-            # Keep unrelated query/push tables on both sides of this comment-only fixture.
+            # Keep unrelated additive tables on both sides of this comment-only fixture.
             for name in (
                 "bot_state",
                 "bot_input",
@@ -127,6 +127,7 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
                 "coordinator",
                 "coordinator_worker",
                 "live_transcript_head",
+                "object_edge",
                 "planned_restart",
                 "share_grant",
                 "web_push_key",
@@ -147,9 +148,21 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
     return older, metadata
 
 
-async def test_old_app_saves_run_across_new_app_migration_and_reconnects(tmp_path, monkeypatch):
+@pytest.mark.parametrize("upgrade", ["comments", "object_edge"])
+async def test_old_app_saves_run_across_new_app_migration_and_reconnects(tmp_path, monkeypatch, upgrade):
     configuration = _write_configuration(tmp_path)
-    older, metadata = older_package(tmp_path, monkeypatch)
+    if upgrade == "comments":
+        older, metadata = older_package(tmp_path, monkeypatch)
+        expected_head, new_table = "20e4b84abfd1", "output_comment"
+    else:
+        older = tmp_path / "before-object-edge"
+        shutil.copytree(migration.MIGRATIONS_PATH, older, ignore=shutil.ignore_patterns("__pycache__"))
+        (older / "versions/20261220_f6a08e1dd300_cache_verified_immutable_object_edges.py").unlink()
+        metadata = MetaData()
+        for table in harness_ui_metadata().sorted_tables:
+            if table.name != "object_edge":
+                table.to_metadata(metadata)
+        expected_head, new_table = "f6a08e1dd300", "object_edge"
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
     started, release = Event(), Event()
 
@@ -171,7 +184,7 @@ async def test_old_app_saves_run_across_new_app_migration_and_reconnects(tmp_pat
             receipt = await old.submit_thread(thread_id=thread.thread_id, prompt="Wait through migration")
             with fail_after(10):
                 await started.wait()
-        # This App applies the actual generated comment migration while the first
+        # This App applies the generated upgrade while the first
         # App still has a live Run and its original pooled SQLite connections.
         new = await stack.enter_async_context(open_harness_ui_app(settings, configuration_path=configuration))
         new_thread = await new.create_thread(title="New writer")
@@ -192,8 +205,8 @@ async def test_old_app_saves_run_across_new_app_migration_and_reconnects(tmp_pat
         async with new._store.database.engine.connect() as connection:
             assert (
                 await connection.execute(text("SELECT version_num FROM alembic_version"))
-            ).scalar_one() == "20e4b84abfd1"
-            assert (await connection.execute(text("SELECT count(*) FROM output_comment"))).scalar_one() == 0
+            ).scalar_one() == expected_head
+            assert (await connection.execute(text(f"SELECT count(*) FROM {new_table}"))).scalar_one() == 0
 
 
 def test_future_revision_with_required_schema_is_left_unchanged(tmp_path):

@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
 
-from a13n_harness.providers.environment.direct_local.protected_files import protect_local_files
+from a13n_harness.providers.environment.direct_local.protected_files import LocalFileProtection, protect_local_files
 from anyio import sleep
 
 from a13n_harness_ui.errors import StoreIntegrityError
@@ -14,7 +14,10 @@ from a13n_harness_ui.errors import StoreIntegrityError
 class PublishGate:
     def __init__(self, root: Path) -> None:
         self._path = root / "objects.publish.lock"
-        self._protected_paths = (self._path, self._path.with_suffix(".lock-journal"))
+
+    def protect(self) -> LocalFileProtection:
+        """Keep ordinary local readers away from these inodes for the store lifetime."""
+        return protect_local_files((self._path, self._path.with_name(f"{self._path.name}-journal")))
 
     def _try_acquire(self, *, exclusive: bool) -> sqlite3.Connection | None:
         # The empty rollback-mode file gives us SQLite's portable OS locks,
@@ -38,20 +41,18 @@ class PublishGate:
 
     @asynccontextmanager
     async def shared(self) -> AsyncIterator[None]:
-        with closing(protect_local_files(self._protected_paths)):
+        lock = self._try_acquire(exclusive=False)
+        while lock is None:
+            await sleep(0.01)
             lock = self._try_acquire(exclusive=False)
-            while lock is None:
-                await sleep(0.01)
-                lock = self._try_acquire(exclusive=False)
-            with closing(lock):
-                yield
+        with closing(lock):
+            yield
 
     @asynccontextmanager
     async def try_exclusive(self) -> AsyncIterator[bool]:
-        with closing(protect_local_files(self._protected_paths)):
-            lock = self._try_acquire(exclusive=True)
-            if lock is None:
-                yield False
-            else:
-                with closing(lock):
-                    yield True
+        lock = self._try_acquire(exclusive=True)
+        if lock is None:
+            yield False
+        else:
+            with closing(lock):
+                yield True

@@ -1130,6 +1130,30 @@ class RootRunExecutor:
             and thread.read_model.goal.status == "waiting"
         )
 
+    async def pin_admission_sources(self, admission: RootRunAdmission, pins: AsyncExitStack) -> None:
+        source = admission.thread
+        refs = [source.continuation or source.initial_state, admission.published.reference]
+        if source.completion is not None:
+            refs.append(
+                ObjectRef(
+                    object_kind=ObjectKind.continuation,
+                    object_schema_version="1",
+                    logical_digest=source.completion.continuation_id,
+                )
+            )
+        async with self._store.publish_gate.shared():
+            selected = await self._store.threads.get(source.thread_id)
+            if (
+                selected is None
+                or selected.continuation != source.continuation
+                or selected.initial_state != source.initial_state
+                or selected.completion != source.completion
+            ):
+                raise ThreadError(
+                    "The selected history changed before Run admission.", code="thread_continuation_conflict"
+                )
+            await pins.enter_async_context(self._store.source_pins.hold(refs))
+
     async def execute(
         self,
         admission: RootRunAdmission,
@@ -1144,9 +1168,6 @@ class RootRunExecutor:
         on_checkpoint: Callable[[RootContinuationSelection], None] | None = None,
     ) -> RootRunOutcome:
         async with AsyncExitStack() as pins:
-            await self._store.pin_sources(
-                pins, admission.thread.continuation or admission.thread.initial_state, admission.published.reference
-            )
             if self._compaction is not None:
                 await pins.enter_async_context(self._compaction.use(admission.thread.thread_id))
             return await self._execute(

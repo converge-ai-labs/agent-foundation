@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, closing
 from typing import TYPE_CHECKING
 
 from a13n_harness import HarnessState
@@ -73,6 +73,7 @@ class LocalStore:
         layout: StorageLayout,
         database: Database,
         objects: ImmutableObjectStore,
+        publish_gate: PublishGate,
     ) -> None:
         from .restarts import RestartRepository
 
@@ -80,7 +81,7 @@ class LocalStore:
         self.layout = layout
         self.database = database
         self.objects = objects
-        self.publish_gate = PublishGate(layout.root)
+        self.publish_gate = publish_gate
         self.source_pins = SourcePins(layout.root)
         self.checkpoints = CheckpointPruner(database.sessions, objects)
         self.locks = LockCleanup(layout.root)
@@ -143,10 +144,6 @@ class LocalStore:
             self.source_pins,
             max_object_bytes=self.settings.max_object_bytes,
         )
-
-    async def pin_sources(self, stack: AsyncExitStack, *refs: ObjectRef | None) -> None:
-        async with self.publish_gate.shared():
-            await stack.enter_async_context(self.source_pins.hold(ref for ref in refs if ref is not None))
 
     @asynccontextmanager
     async def selected_continuation(self, thread_id: str, reference: ObjectRef) -> AsyncGenerator[None]:
@@ -317,12 +314,16 @@ async def open_local_store(settings: StorageSettings) -> AsyncGenerator[LocalSto
 
     layout = StorageLayout.from_root(settings.data_root)
     await to_thread.run_sync(layout.prepare)
-    async with open_database(layout.database, settings) as database:
+    async with AsyncExitStack() as stack:
+        gate = PublishGate(layout.root)
+        stack.enter_context(closing(gate.protect()))
+        database = await stack.enter_async_context(open_database(layout.database, settings))
         store = LocalStore(
             settings=settings,
             layout=layout,
             database=database,
             objects=ImmutableObjectStore(layout, settings, producer_release=__version__),
+            publish_gate=gate,
         )
         try:
             yield store
