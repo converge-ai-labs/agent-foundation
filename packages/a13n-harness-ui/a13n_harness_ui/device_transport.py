@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from a13n_envd_client.browser import CdpTunnelTransport
+from typing import TYPE_CHECKING
+
 from anyio import Event
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
+
+if TYPE_CHECKING:
+    from a13n_envd_client.browser import CdpTunnelTransport
 
 
 class DeviceWebSocket:
@@ -15,6 +19,8 @@ class DeviceWebSocket:
         self._closed = Event()
 
     def cdp_transport(self) -> CdpTunnelTransport:
+        from a13n_envd_client.browser import CdpTunnelTransport
+
         async def receive() -> str | bytes | None:
             try:
                 return await self.recv()

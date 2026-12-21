@@ -281,13 +281,13 @@ from a13n_harness_ui.web_providers import WebProviderCatalogView, describe_web_p
 
 if TYPE_CHECKING:
     from a13n_envd_client.eip.v1 import DirectoryListResult
-    from a13n_envd_client.eip.v1.models import BrowserStopAction
     from a13n_envd_client.websocket import WebSocketConnection
     from a13n_harness.tool_execution import StoredToolExecution
     from pydantic_ai.models import Model
 
     from a13n_harness_ui.app_plugin_web import AppWebRuntime
     from a13n_harness_ui.composition.reconstruction import AgentReconstructor
+    from a13n_harness_ui.device_browser import BrowserStopAction
     from a13n_harness_ui.device_transport import DeviceWebSocket
     from a13n_harness_ui.mcp_apps.context import AppContext, AppContextReference, AppContextUpdate
     from a13n_harness_ui.mcp_apps.messages import AppMessageReceipt, AppMessageRequest

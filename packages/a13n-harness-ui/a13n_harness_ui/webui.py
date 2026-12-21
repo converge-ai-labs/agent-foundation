@@ -19,7 +19,6 @@ from urllib.parse import quote, urlsplit
 
 import click
 import uvicorn
-from a13n_envd_client.browser import CDP_SUBPROTOCOL, CDP_TUNNEL_TOKEN_HEADER
 from a13n_envd_client.eip.v1 import DirectoryListResult
 from a13n_harness.providers.environment.remote_envd.pairing import (
     PAIRING_PATH,
@@ -102,7 +101,13 @@ from a13n_harness_ui.configuration.views import (
 )
 from a13n_harness_ui.configuration_inspection import ThreadConfigurationInspection
 from a13n_harness_ui.connectors.api import register_connector_routes
-from a13n_harness_ui.device_browser import DeviceBrowserPrepare, DeviceBrowserStatus, DeviceBrowserStop
+from a13n_harness_ui.device_browser import (
+    CDP_SUBPROTOCOL,
+    CDP_TUNNEL_TOKEN_HEADER,
+    DeviceBrowserPrepare,
+    DeviceBrowserStatus,
+    DeviceBrowserStop,
+)
 from a13n_harness_ui.device_transport import DeviceWebSocket
 from a13n_harness_ui.devices import DeviceInfo, DeviceSummary
 from a13n_harness_ui.dictation import DictationInput, DictationResult

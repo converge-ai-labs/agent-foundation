@@ -9,21 +9,14 @@ import secrets
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
-from functools import partial
+from enum import StrEnum
+from functools import cache, partial
+from importlib.util import find_spec
 from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
-from a13n_envd_client import EIPClientError
-from a13n_envd_client.browser import CdpTunnelTransport
-from a13n_envd_client.eip.v1.models import (
-    BrowserChannel,
-    BrowserMode,
-    BrowserPhase,
-    BrowserPolicy,
-    BrowserReason,
-    BrowserState,
-    BrowserStopAction,
-)
+from a13n_envd_client import EIPClientError, EIPDeviceConnection
+from a13n_envd_client.eip.v1 import models as envd_models
 from a13n_harness.capabilities.browser import BrowserBinding, BrowserError, BrowserQuery
 from a13n_harness.capabilities.browser.cdp import Chromium
 from a13n_harness.capabilities.browser.scope import CdpBrowserBackend
@@ -32,12 +25,60 @@ from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.surfaces import SurfaceModel
 
 if TYPE_CHECKING:
-    from a13n_envd_client import EIPDeviceConnection
+    from a13n_envd_client.browser import CdpTunnelTransport
+    from a13n_envd_client.eip.v1.models import BrowserState
+
+# The WebUI contract remains available before the Envd browser-capable client is released.
+CDP_SUBPROTOCOL = "a13n.cdp.v1"
+CDP_TUNNEL_TOKEN_HEADER = "X-A13n-Tunnel-Token"
+
+
+class BrowserChannel(StrEnum):
+    CHROME = "chrome"
+    CHROME_BETA = "chrome-beta"
+    CHROME_DEV = "chrome-dev"
+    CHROME_CANARY = "chrome-canary"
+    CHROMIUM = "chromium"
+    EDGE = "edge"
+    BRAVE = "brave"
+
+
+class BrowserMode(StrEnum):
+    ATTACH = "attach"
+    MANAGED = "managed"
+
+
+class BrowserPhase(StrEnum):
+    IDLE = "idle"
+    PREPARING = "preparing"
+    AWAITING_APPROVAL = "awaiting_approval"
+    LAUNCHING = "launching"
+    PREPARED = "prepared"
+    OPENING = "opening"
+    CONNECTED = "connected"
+    STOPPING = "stopping"
+    STOPPED = "stopped"
+    DISCONNECTED = "disconnected"
+    FAILED = "failed"
+
+
+class BrowserPolicy(StrEnum):
+    OFF = "off"
+    AUTO = "auto"
+    ATTACH = "attach"
+    MANAGED = "managed"
+
+
+class BrowserStopAction(StrEnum):
+    DISCONNECT = "disconnect"
+    STOP = "stop"
+
 
 _DEVICE_TOOLS = frozenset({"observe", "read", "navigate", "act", "wait", "tabs", "dialog", "screenshot", "js", "cdp"})
 _PREPARING = {BrowserPhase.PREPARING, BrowserPhase.AWAITING_APPROVAL, BrowserPhase.LAUNCHING}
 _TERMINAL = {BrowserPhase.FAILED, BrowserPhase.DISCONNECTED, BrowserPhase.STOPPED}
 _RECOVERY_HINT = "Use the Device browser controls to Retry or Switch Mode."
+_UPGRADE_HINT = "Upgrade a13n-envd-client to a version that supports Device browsers."
 _STALE_BINDING = "This Run's Device browser binding is no longer valid. Start a new Run to use the browser."
 _DEBUGGING_URL = "chrome://inspect/#remote-debugging"
 
@@ -87,8 +128,12 @@ class DeviceBrowserCarrier:
     command: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     @property
-    def supported(self) -> bool:
+    def advertises_browser(self) -> bool:
         return "browser.describe" in self.connection.descriptor.available_methods
+
+    @property
+    def supported(self) -> bool:
+        return self.advertises_browser and _browser_client_available()
 
 
 @dataclass(slots=True, eq=False, repr=False)
@@ -163,8 +208,9 @@ class DeviceBrowsers:
         online = carrier is not None and self.connected(carrier)
         state = carrier.state if carrier is not None else None
         blocked = self._blocked.get(device_id)
-        phase = state.phase if state is not None else BrowserPhase.IDLE
+        phase = BrowserPhase(state.phase) if state is not None else BrowserPhase.IDLE
         reason = state.reason if state is not None else None
+        supported = bool(online and carrier is not None and carrier.supported)
         if not online:
             phase, reason = BrowserPhase.DISCONNECTED, "device_offline"
         elif blocked is not None:
@@ -179,19 +225,22 @@ class DeviceBrowsers:
         guidance = None
         if phase == BrowserPhase.AWAITING_APPROVAL:
             guidance = "Approve the remote debugging prompt in Chrome on the Device."
-        elif reason in {BrowserReason.NO_ENDPOINT, BrowserReason.NO_LISTENER}:
+        elif reason in {"no_endpoint", "no_listener"}:
             guidance = "Enable remote debugging in the Device's Chrome to attach to your existing browser."
+        guidance_url = _DEBUGGING_URL if guidance else None
+        if online and carrier is not None and carrier.advertises_browser and not supported:
+            phase, reason, guidance = BrowserPhase.FAILED, "envd_client_upgrade_required", _UPGRADE_HINT
         return DeviceBrowserStatus(
             device_id=device_id,
             online=online,
-            browser_supported=bool(online and carrier is not None and carrier.supported),
-            policy=state.policy if state is not None else None,
-            channel=state.channel if state is not None else None,
-            mode=state.mode if state is not None else None,
+            browser_supported=supported,
+            policy=BrowserPolicy(state.policy) if state is not None else None,
+            channel=BrowserChannel(state.channel) if state is not None and state.channel is not None else None,
+            mode=BrowserMode(state.mode) if state is not None and state.mode is not None else None,
             phase=phase,
             reason=reason,
             browser_name=state.browser_name if state is not None else None,
-            guidance_url=_DEBUGGING_URL if guidance else None,
+            guidance_url=guidance_url,
             guidance=guidance,
         )
 
@@ -215,8 +264,10 @@ class DeviceBrowsers:
 
     def _require_carrier(self, device_id: str) -> DeviceBrowserCarrier:
         carrier = self.carrier(device_id)
-        if carrier is None or not carrier.supported:
+        if carrier is None or not carrier.advertises_browser:
             raise DeviceBrowserError("Device browser is offline or unavailable.", code="device_browser_unavailable")
+        if not carrier.supported:
+            raise DeviceBrowserError(_UPGRADE_HINT, code="device_browser_unavailable")
         return carrier
 
     def _check_live(self, carrier: DeviceBrowserCarrier) -> None:
@@ -269,7 +320,9 @@ class DeviceBrowsers:
             async with asyncio.timeout(15):
                 state = await self._describe(carrier)
                 if state.phase != BrowserPhase.STOPPING:
-                    state = await carrier.connection.browser_stop(state.slot, action=action)
+                    state = await carrier.connection.browser_stop(
+                        state.slot, action=envd_models.BrowserStopAction(action)
+                    )
                 while state.phase == BrowserPhase.STOPPING:
                     carrier.state = state
                     await asyncio.sleep(0.5)
@@ -282,7 +335,7 @@ class DeviceBrowsers:
                 "Device browser stop did not complete.", code="device_browser_stop_failed"
             ) from None
         self._check_live(carrier)
-        self._blocked[carrier.device_id] = (state.phase, state.reason)
+        self._blocked[carrier.device_id] = (BrowserPhase(state.phase), state.reason)
         if state.phase != expected:
             raise DeviceBrowserError("Device browser stop did not complete.", code="device_browser_stop_failed")
 
@@ -319,7 +372,7 @@ class DeviceBrowsers:
             async with asyncio.timeout(150):
                 state = carrier.state = await self._describe(carrier)
                 if state.phase in _TERMINAL and not explicit:
-                    self._blocked[device_id] = (state.phase, state.reason)
+                    self._blocked[device_id] = (BrowserPhase(state.phase), state.reason)
                     return None
                 if mode is None:
                     mode = self._requested_modes.get(device_id)
@@ -329,7 +382,9 @@ class DeviceBrowsers:
                 elif not _allows_mode(state.policy, mode):
                     self._blocked[device_id] = (BrowserPhase.FAILED, "mode_disallowed")
                     return None
-                state = await carrier.connection.browser_prepare(state.slot, mode=mode)
+                state = await carrier.connection.browser_prepare(
+                    state.slot, mode=None if mode is None else envd_models.BrowserMode(mode)
+                )
                 self._check_live(carrier)
                 carrier.state = state
                 if mode is not None:
@@ -344,13 +399,12 @@ class DeviceBrowsers:
                         raise BrowserError("Device browser preparation changed slots.")
                     carrier.state = state
                 if state.phase != BrowserPhase.PREPARED:
-                    self._blocked[device_id] = (state.phase, state.reason)
+                    self._blocked[device_id] = (BrowserPhase(state.phase), state.reason)
                     return None
                 failure_reason = "tunnel_failed"
                 chromium = await self._open(carrier, state)
                 carrier.chromium = chromium
                 self._check_live(carrier)
-                carrier.state = state.model_copy(update={"phase": BrowserPhase.CONNECTED})
                 return chromium
         except (BrowserError, EIPClientError, TimeoutError) as error:
             if self.connected(carrier):
@@ -469,8 +523,22 @@ class DeviceBrowsers:
         return carrier.scopes[thread_id]
 
 
-def _allows_mode(policy: BrowserPolicy, mode: BrowserMode) -> bool:
-    return policy is BrowserPolicy.AUTO or policy.value == mode.value
+@cache
+def _browser_client_available() -> bool:
+    """Probe the installed SDK without loading the optional CDP transport."""
+    return (
+        all(
+            hasattr(EIPDeviceConnection, method)
+            for method in ("browser_describe", "browser_prepare", "browser_open_cdp", "browser_stop")
+        )
+        and hasattr(envd_models, "BrowserMode")
+        and hasattr(envd_models, "BrowserStopAction")
+        and find_spec("a13n_envd_client.browser") is not None
+    )
+
+
+def _allows_mode(policy: str, mode: BrowserMode) -> bool:
+    return policy in (BrowserPolicy.AUTO, mode)
 
 
 def _digest(token: str) -> str:

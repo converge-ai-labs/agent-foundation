@@ -12,11 +12,10 @@ from typing import TYPE_CHECKING
 import httpx
 import pytest
 from a13n_envd_client.browser import CDP_SUBPROTOCOL, CDP_TUNNEL_TOKEN_HEADER, CdpMessageDecoder, encode_cdp_message
-from a13n_envd_client.eip.v1.models import BrowserMode
 from a13n_harness.capabilities.browser import BrowserError
 from a13n_harness.model_context import ModelContextProjection, ModelContextProjectionRequest, ModelContextRequestKind
 from a13n_harness_ui.configuration.models import ApiKeyAuthentication, PairedDeviceAuthentication
-from a13n_harness_ui.device_browser import DeviceBrowserPrepare
+from a13n_harness_ui.device_browser import BrowserMode, DeviceBrowserPrepare
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyInput, ApiKeyStore
 from a13n_harness_ui.surfaces import NewThreadDefaults
 from websockets.asyncio.client import connect
@@ -428,3 +427,30 @@ async def test_browser_context_does_not_rebind_a_run_after_device_recovery(tmp_p
                 peer.token = asyncio.get_running_loop().create_future()
                 await app.prepare_device_browser(_DEVICE, DeviceBrowserPrepare(action="retry"))
             await verify_new_run()
+
+
+async def test_legacy_client_keeps_eip_online_without_device_browser_support(tmp_path, monkeypatch):
+    from a13n_envd_client import EIPDeviceConnection
+    from a13n_harness_ui.device_browser import _browser_client_available
+
+    monkeypatch.delattr(EIPDeviceConnection, "browser_describe")
+    _browser_client_available.cache_clear()
+    try:
+        async with attached_browser(tmp_path) as (app, http, _, eip, peer):
+            async with httpx.AsyncClient(base_url=http, headers=HEADERS, trust_env=False) as api:
+                path = f"/api/devices/{_DEVICE}/browser"
+                response = await api.get(path)
+                assert response.status_code == 200, response.text
+                status = response.json()
+                assert status["online"] and not status["browser_supported"]
+                assert status["reason"] == "envd_client_upgrade_required"
+                assert "Upgrade a13n-envd-client" in status["guidance"]
+                for action, data in (("prepare", {"action": "prepare"}), ("stop", {"action": "stop"})):
+                    unavailable = await api.post(f"{path}/{action}", json=data)
+                    assert unavailable.status_code == 400 and "Upgrade a13n-envd-client" in unavailable.text
+                assert app._devices.browsers.binding(_DEVICE, "thread-test") is None
+                assert not app._devices.browsers.carrier(_DEVICE).connection.is_closed
+                assert eip.close_code is None
+                assert peer.commands == ["initialize"]
+    finally:
+        _browser_client_available.cache_clear()
