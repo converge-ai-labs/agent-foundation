@@ -1561,6 +1561,93 @@ it("returns to the latest window when New output is clicked from a historical in
   expect(screen.queryByRole("button", { name: "Back to latest" })).toBeNull();
 });
 
+it("keeps Back to latest when a ResizeObserver pass runs before a deferred historical window arrives", async () => {
+  const originalResizeObserver = globalThis.ResizeObserver;
+  const resizeCallbacks: ResizeObserverCallback[] = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  try {
+    mockConversationWindows();
+    const baseFetch = vi.mocked(fetch).getMockImplementation()!;
+    let releaseOld!: () => void;
+    const oldGate = new Promise<void>((resolve) => {
+      releaseOld = resolve;
+    });
+    vi.mocked(fetch).mockImplementation(async (request) => {
+      const url = new URL((request as Request).url);
+      if (
+        /\/(display|transcript)$/.test(url.pathname) &&
+        url.searchParams.get("turn_id") === "old"
+      ) {
+        await oldGate;
+        return json(
+          displayFixture({
+            continuation_id: "initial:one",
+            entries: [
+              {
+                position: 0,
+                message_kind: "request" as const,
+                parts: [{ kind: "user", text: "Earlier task" }],
+              },
+              {
+                position: 1,
+                message_kind: "response" as const,
+                parts: [{ kind: "assistant", text: "Earlier answer" }],
+              },
+              {
+                position: 2,
+                message_kind: "response" as const,
+                parts: [{ kind: "assistant", text: "Earlier follow-up" }],
+              },
+            ],
+            turns: [
+              {
+                turn_id: "old",
+                input_position: 0,
+                end_position: 3,
+                final_position: 2,
+                preview: "Earlier task",
+                tool_count: 0,
+                steering_count: 0,
+              },
+            ],
+            newer_cursor: "later",
+            earlier_turns_cursor: null,
+          }),
+        );
+      }
+      return baseFetch(request);
+    });
+    mount(`/threads/${id}`);
+    await screen.findByText("Latest answer");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Input 1: Earlier task" }),
+    );
+    // Simulate an intervening ResizeObserver layout pass while the old window is still loading.
+    await act(async () => {
+      for (const callback of resizeCallbacks)
+        callback([], {} as ResizeObserver);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    await act(async () => releaseOld());
+    await screen.findByText("Earlier follow-up");
+    expect(
+      screen.getAllByRole("button", { name: "Back to latest" }),
+    ).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "New output" })).toBeNull();
+  } finally {
+    vi.stubGlobal("ResizeObserver", originalResizeObserver);
+  }
+});
+
 it("keeps following bottom after clicks or taps without scrolling, and pauses only when scrolling upward", async () => {
   mockConversationWindows();
   const view = mount(`/threads/${id}`);

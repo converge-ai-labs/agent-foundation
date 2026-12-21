@@ -1013,12 +1013,12 @@ function ConversationContent({
     );
   const visibleSaved = `${publication?.revision ?? ""}:${continuation}:${entries.length}:${draft.localInputs.map((input) => input.id).join(",")}`;
   const lastContent = useRef("");
-  const lastSelectedTurn = useRef(selectedTurn);
+  const lastRenderedWindow = useRef(selectedTurn ?? "");
   const layoutTranscript = (visibleContent?: string) => {
     const element = reader.current;
     if (!pageReady || !element || (!history.data && !publication)) return;
-    const switchedWindow = lastSelectedTurn.current !== selectedTurn;
-    lastSelectedTurn.current = selectedTurn;
+    const windowKey = selectedTurn ?? "";
+    const switchedWindow = lastRenderedWindow.current !== windowKey;
     const restored = !!restoreScroll.current;
     if (restoreScroll.current) {
       try {
@@ -1058,6 +1058,7 @@ function ConversationContent({
       setNewOutput(true);
     rememberReadingPosition(element, anchorRestored);
     if (visibleContent !== undefined) lastContent.current = visibleContent;
+    if (!history.isPreviousHistory) lastRenderedWindow.current = windowKey;
   };
   // Replay or the terminal checkpoint can supply the card after we return to Latest.
   const landPendingLivePost = () => {
