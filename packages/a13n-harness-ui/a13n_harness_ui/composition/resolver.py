@@ -505,7 +505,14 @@ class AgentCompositionResolver:
                 roster_name=resource.name[:128],
                 resource=resource,
                 global_guidance=source.global_guidance,
-                capabilities=(ResolvedCapabilityRecipe(capability="skills"),),
+                capabilities=(
+                    ResolvedCapabilityRecipe(capability="skills"),
+                    *(
+                        (ResolvedCapabilityRecipe(capability="codeact"),)
+                        if source.document.tools.enable_codeact
+                        else ()
+                    ),
+                ),
                 mcp_servers=self._mcp_recipes(source, selection.mcp_server_ids, allow_apps=False),
                 shell_review=shell_review,
             )

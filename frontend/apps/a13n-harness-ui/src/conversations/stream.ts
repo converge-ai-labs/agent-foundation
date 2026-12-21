@@ -19,6 +19,7 @@ import { botInputId } from "../bot-identity";
 import { asyncQuestionReceipts } from "./async-question-receipts";
 import type { ThreadRefresh } from "./refresh";
 import { ProcessObservations } from "./process-observations";
+import { CodeActObservations, readCodeAct } from "./codeact";
 import {
   sourceText,
   parsed,
@@ -70,6 +71,7 @@ export type DisplayBlock = {
   done?: boolean;
   outcome?: ToolView["outcome"];
   progress?: ToolView["progress"];
+  codeact?: ToolView["codeact"];
   failure?: string;
   retry?: boolean;
   stopped?: boolean;
@@ -113,6 +115,12 @@ export function environmentStatus(
 }
 function string(value: unknown) {
   return typeof value === "string" ? value : "";
+}
+function acpHostToolName(name: string) {
+  return name.replace(
+    /^(?:mcp__harness-host__|mcp_harness-host_|harness-host[/.])(?=.)/,
+    "",
+  );
 }
 export type FocusFrame =
   | (Schema<"FocusSnapshotFrame"> & { kind: "snapshot" })
@@ -189,6 +197,7 @@ export class FocusDisplay {
   baseContinuation?: string | null;
   blocks = new Map<string, DisplayBlock>();
   private items = new Map<string, DisplayItem>();
+  private codeact = new CodeActObservations();
   private displayPosition?: { attempt: number; sequence: number };
   ready = false;
   replayCount = 0;
@@ -247,6 +256,7 @@ export class FocusDisplay {
     this.baseContinuation = undefined;
     this.blocks.clear();
     this.items.clear();
+    this.codeact = new CodeActObservations();
     this.displayPosition = undefined;
     this.children.clear();
     this.processes.clear();
@@ -638,12 +648,15 @@ export class FocusDisplay {
         });
       }
     } else if (type === "TOOL_CALL_START") {
+      const previous = this.blocks.get(key);
       this.blocks.set(key, {
         id: key,
         toolCallId: id,
         kind: "tool",
         name: string(payload.toolCallName),
         text: "",
+        ...(previous?.codeact ? previous : {}),
+        codeact: this.codeact.forTool(key) ?? previous?.codeact,
       });
     } else if (type === "TOOL_CALL_ARGS") {
       const block = this.blocks.get(key) ?? {
@@ -887,6 +900,7 @@ export class FocusDisplay {
     if (item.kind === "tool_call") {
       if (!block.done) block.progress = readToolProgress(content.progress);
       block.name = string(content.toolCallName);
+      block.codeact = readCodeAct(content.codeact);
       block.toolCallId = string(content.toolCallId);
       block.result =
         string(content.result) ||
@@ -1012,6 +1026,15 @@ export class FocusDisplay {
     const value = object(event.value) ? event.value : {};
     const source = object(value.event) ? value.event : {};
     const payload = object(source.payload) ? source.payload : {};
+    if (name === "a13n.harness.diagnostic") {
+      const key = this.codeact.observe(payload, (id) =>
+        this.acpItemKey(scope, id, acpSessionId),
+      );
+      const block = key && this.blocks.get(key);
+      if (block && block.kind === "tool")
+        this.blocks.set(key, { ...block, codeact: this.codeact.forTool(key) });
+      return;
+    }
     const status =
       name === "a13n.harness.context" ? environmentStatus(payload) : undefined;
     if (status) {
@@ -1056,7 +1079,8 @@ export class FocusDisplay {
       const block = this.blocks.get(key);
       if (id && block?.kind === "tool") {
         const acp = { ...block.acp, ...value };
-        const name = string(acp.name || acp.fallbackName) || block.name;
+        const name =
+          acpHostToolName(string(acp.name || acp.fallbackName)) || block.name;
         const text =
           "rawInput" in value ? JSON.stringify(value.rawInput) : block.text;
         setBlock(key, {

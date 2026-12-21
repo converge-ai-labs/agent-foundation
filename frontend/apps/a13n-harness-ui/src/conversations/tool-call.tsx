@@ -21,6 +21,7 @@ import {
   useTransport,
 } from "../transport/context";
 import { displayContentQuery } from "./display-content";
+import type { CodeActExecutionView } from "./codeact";
 import {
   ArrowSquareOut,
   Check,
@@ -601,6 +602,95 @@ function HydratedToolDetails({
   );
 }
 
+const codeActStates = {
+  running: "Running",
+  completed: "Completed",
+  failed: "Failed",
+  cancelled: "Cancelled",
+  timed_out: "Timed out",
+  busy: "Busy",
+  deferred: "Deferred",
+  paused: "Paused",
+};
+
+function CodeActDetails({
+  execution,
+  running,
+}: {
+  execution: CodeActExecutionView;
+  running: boolean;
+}) {
+  const { t } = useTranslation();
+  const failed = ["failed", "timed_out", "cancelled"].includes(
+    execution.status,
+  );
+  const issue = failed || execution.status === "busy";
+  if (
+    !issue &&
+    !execution.error_type &&
+    !execution.calls.length &&
+    !execution.omitted_calls
+  )
+    return null;
+  return (
+    <section className={styles.codeAct} aria-label={t("Execution")}>
+      {(issue || execution.error_type) && (
+        <span className={styles.error}>
+          {[issue && t(codeActStates[execution.status]), execution.error_type]
+            .filter(Boolean)
+            .join(" · ")}
+        </span>
+      )}
+      {failed && execution.side_effect_uncertain && (
+        <span className={styles.uncertain}>
+          {t("Some actions may have taken effect.")}
+        </span>
+      )}
+      {execution.calls.length > 0 && (
+        <ol aria-label={t("Tool calls")}>
+          {execution.calls.map((call) => (
+            <li key={call.ordinal} value={call.ordinal}>
+              <span>{call.ordinal}</span>
+              <div>
+                <ActiveLabel
+                  running={
+                    running &&
+                    execution.status === "running" &&
+                    call.outcome === "running"
+                  }
+                >
+                  {call.tool}
+                </ActiveLabel>
+                {call.error_type && (
+                  <div className={styles.error}>{call.error_type}</div>
+                )}
+              </div>
+              <span
+                className={
+                  call.outcome === "running"
+                    ? "sr-only"
+                    : call.outcome === "failed"
+                      ? styles.error
+                      : undefined
+                }
+              >
+                {t(codeActStates[call.outcome])}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+      {!!execution.omitted_calls && (
+        <span>
+          {t("{{count, number}} calls omitted", {
+            count: execution.omitted_calls,
+          })}
+        </span>
+      )}
+    </section>
+  );
+}
+
 function ToolDetailsBody({
   tool,
   editAwaitingContent = false,
@@ -655,6 +745,9 @@ function ToolDetailsBody({
         <small>
           {t("Provider-run tool - {{provider}}", { provider: tool.provider })}
         </small>
+      )}
+      {tool.codeact && (
+        <CodeActDetails execution={tool.codeact} running={info.running} />
       )}
       {tool.resultParts && <AguiContent parts={tool.resultParts} />}
       {!tool.resultParts &&

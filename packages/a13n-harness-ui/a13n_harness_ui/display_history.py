@@ -40,6 +40,11 @@ def live_telemetry(item: Item) -> bool:
     if item.kind != "observation" or "entry" in item.content or "turn" in item.content:
         return False
     name = item.content.get("name")
+    if name == "a13n.harness.diagnostic":
+        value = item.content.get("value")
+        event = value.get("event") if isinstance(value, dict) else None
+        payload = event.get("payload") if isinstance(event, dict) else None
+        return isinstance(payload, dict) and str(payload.get("type")).startswith("codeact_")
     if name == "a13n.harness.context":
         value = item.content.get("value")
         if value is None or "value" in item.content_refs or (isinstance(value, dict) and value.get("omitted") is True):

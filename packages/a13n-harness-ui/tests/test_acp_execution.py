@@ -4769,3 +4769,142 @@ def test_acp_session_digest_changes_only_with_device_routing_or_execution():
     assert digest("build") == digest("build", renamed)
     assert digest("build") != digest("first")
     assert digest("build") != digest("build", changed)
+
+
+def test_acp_session_digest_ignores_codeact_policy_for_legacy_saved_sessions():
+    from a13n_harness_ui.acp_sessions import acp_session_digest
+    from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedCapabilityRecipe
+
+    legacy = ResolvedAcpNode(
+        source_id="acp-fixture",
+        roster_name="fixture",
+        resource=_resource(),
+        capabilities=(ResolvedCapabilityRecipe(capability="skills"),),
+    )
+    enabled = legacy.model_copy(
+        update={"capabilities": (*legacy.capabilities, ResolvedCapabilityRecipe(capability="codeact"))}
+    )
+    saved_digest = canonical_digest(
+        {
+            "root": legacy.model_dump(mode="json", exclude={"resource": {"default_options", "description"}}),
+            "cwd": "/work",
+            "additional_directories": (),
+        }
+    )
+    assert acp_session_digest(legacy, "/work", (), None, "ordinary") == saved_digest
+    assert acp_session_digest(enabled, "/work", (), None, "ordinary") == saved_digest
+
+
+@pytest.mark.parametrize("recoverable", [True, False], ids=["recoverable", "resident-only"])
+async def test_acp_codeact_toggle_refreshes_tools_and_delivers_catalog_tombstone_once(tmp_path, recoverable):
+    import yaml
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.configuration.mutation import ResourceMutationRequest
+
+    from .test_app import _settings
+
+    journal = tmp_path / "wire.jsonl"
+    config = _ui_peer_config(tmp_path, f"steer-journal={journal}", *(("resident",) if not recoverable else ()))
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=config, host_mode="webui") as app:
+        thread_id = (await app.create_thread()).thread_id
+
+        async def reply(prompt):
+            receipt = await app.submit_thread(thread_id=thread_id, prompt=prompt)
+            outcome = await app.wait_root_operation(receipt.receipt_id)
+            assert outcome.status == "completed", outcome.failure
+            return json.loads(await _latest_reply_text(app, thread_id))
+
+        async def toggle(enabled):
+            document = yaml.safe_load(config.read_text())
+            document["tools"] = {"enable_codeact": enabled}
+            await app.mutate_configuration(
+                relative_path=config.name, request=ResourceMutationRequest(content=yaml.safe_dump(document))
+            )
+
+        def prompt_text(blocks):
+            return "\n".join(block["text"] for block in blocks if block["type"] == "text")
+
+        runners = {"run_code", "run_program"}
+        assert "CodeAct callable host tools" in prompt_text(await reply("echo-prompt"))
+        baseline = await reply("echo-tools")
+        assert runners <= set(baseline["tools"])
+        saved = await app._store.threads.acp_state(thread_id)
+        assert saved is not None
+        saved_before = AcpSessionState.model_validate_json(saved)
+        assert any(entry[0] == "codeact.catalog" for entry in saved_before.delivered_context)
+        await toggle(False)
+        assert "Do not use the previous CodeAct catalog" in prompt_text(await reply("echo-prompt"))
+        assert "Do not use the previous CodeAct catalog" not in prompt_text(await reply("echo-prompt"))
+        off = await reply("echo-tools")
+        assert runners.isdisjoint(off["tools"])
+        assert off["session"] == baseline["session"]
+        await toggle(True)
+        assert "CodeAct callable host tools" in prompt_text(await reply("echo-prompt"))
+        on = await reply("echo-tools")
+        assert runners <= set(on["tools"]) and on["session"] == baseline["session"]
+
+    frames = [json.loads(line) for line in journal.read_text().splitlines()]
+    assert sum(frame["kind"] == "initialize" for frame in frames) == (3 if recoverable else 1)
+    assert sum(frame["kind"] == "session/resume" for frame in frames) == (2 if recoverable else 0)
+
+
+async def test_acp_codeact_state_and_display_survive_host_reload_and_clear_context(tmp_path):
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.display_reader import DisplayAccess
+
+    from .test_app import _settings
+
+    settings = _settings(tmp_path / "data")
+    config = _ui_peer_config(tmp_path)
+
+    async def call(app, code, call_id):
+        prompt = "codeact-mcp:" + json.dumps({"name": "run_code", "arguments": {"code": code}, "call_id": call_id})
+        receipt = await app.submit_thread(thread_id=thread_id, prompt=prompt)
+        outcome = await app.wait_root_operation(receipt.receipt_id)
+        assert outcome.status == "completed", outcome.failure
+        raw = json.loads(await _latest_reply_text(app, thread_id))
+        assert not raw["isError"], raw
+        return json.loads(raw["content"][0]["text"])
+
+    async def allowed(_):
+        return None
+
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        thread_id = (await app.create_thread()).thread_id
+        await call(app, 'await store(key="selection", value={"item": 7})', "codeact-store")
+
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        head = await app.get_thread(thread_id)
+        assert head.continuation_id is not None
+        window = await app._store.display_reader.read_window(DisplayAccess(allowed), thread_id, head.continuation_id)
+        (row,) = [item for item in window.items if item.content.get("toolCallId") == "codeact-store"]
+        summary = row.content["codeact"]
+        assert isinstance(summary, dict) and summary["status"] == "completed" and summary["call_count"] == 1
+        calls = summary["calls"]
+        assert isinstance(calls, list) and len(calls) == 1 and isinstance(calls[0], dict)
+        assert calls[0]["tool"] == "store" and "codeact" not in row.content_refs
+        assert not any(item.content.get("name") == "a13n.harness.diagnostic" for item in window.items)
+        guest = await app._store.display_reader.read_window(
+            DisplayAccess(allowed, guest=True), thread_id, head.continuation_id
+        )
+        assert all("codeact" not in item.content for item in guest.items)
+        transcript = await app.get_thread_transcript(thread_id=thread_id)
+        parts = [part for entry in transcript.entries for part in entry.parts if part.tool_call_id == "codeact-store"]
+        assert {part.kind for part in parts} == {"tool_call", "tool_result"}
+        assert all((part.metadata.model_extra or {}).get("codeact") == summary for part in parts)
+
+        assert await call(
+            app, 'saved = await load(key="selection")\nawait forget(key="selection")\nsaved', "codeact-read"
+        ) == {"item": 7}
+        assert await call(app, "await load()", "codeact-empty") == []
+        await call(app, 'await store(key="discard", value=1)', "codeact-discard")
+        before = await app.get_thread(thread_id)
+        assert before.continuation_id is not None
+        await app.clear_thread_context(thread_id=thread_id, expected_continuation_id=before.continuation_id)
+        assert await call(app, "await load()", "codeact-cleared") == []
+        after = await app.get_thread_transcript(thread_id=thread_id)
+        assert any(
+            part.tool_call_id == "codeact-store" and (part.metadata.model_extra or {}).get("codeact") == summary
+            for entry in after.entries
+            for part in entry.parts
+        )

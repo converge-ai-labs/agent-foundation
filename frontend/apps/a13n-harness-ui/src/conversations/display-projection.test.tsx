@@ -231,6 +231,37 @@ it("restores independent App plugin cards from event envelopes and the legacy ca
   expect(screen.queryByText(/Unadmitted card/)).toBeNull();
 });
 
+it("retains CodeAct calls when joining a saved display item with its result", () => {
+  const codeact = {
+    execution_id: "exec",
+    kind: "program",
+    status: "completed",
+    call_count: 1,
+    calls: [
+      {
+        ordinal: 1,
+        tool: "browser_act",
+        outcome: "completed",
+        duration_ms: 42,
+      },
+    ],
+  };
+  const page = project([
+    displayItem("code", 1, "tool_call", {
+      toolCallName: "run_program",
+      toolCallId: "outer",
+      arguments: { path: "demo.codeact.py" },
+      result: "ok",
+      codeact,
+    }),
+  ]);
+  expect(savedTools(page.entries).get(page.entries[0].parts[0])).toMatchObject({
+    name: "run_program",
+    result: "ok",
+    codeact,
+  });
+});
+
 it("keeps compact Subagent arguments and result together in one tool without a native call ID", () => {
   const page = project([
     displayItem("compact", 1, "tool_call", {

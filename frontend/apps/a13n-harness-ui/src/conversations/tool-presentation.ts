@@ -5,11 +5,13 @@ import type { Schema } from "../transport/client";
 import { ProcessObservations } from "./process-observations";
 
 import type { DisplayContentTarget, DisplayPart } from "./display-projection";
+import { readCodeAct, type CodeActExecutionView } from "./codeact";
 
 export type AppliedEdit = { file_path: string; before: string; after: string };
 export type ToolView = {
   live?: boolean;
   progress?: ToolProgress;
+  codeact?: CodeActExecutionView;
   durationMs?: number;
   id: string;
   toolCallId?: string;
@@ -726,6 +728,14 @@ export function describeTool(tool: ToolView) {
       !["shell_exec", "shell_start"].includes(tool.name))
   )
     phase = `${status.phase[0].toUpperCase()}${status.phase.slice(1).replaceAll("_", " ")} at last check`;
+  if (
+    !summary &&
+    tool.name === "run_code" &&
+    tool.codeact?.status === "running"
+  )
+    summary =
+      tool.codeact.calls.findLast((call) => call.outcome === "running")?.tool ??
+      "";
   const detail = record(result.thread) ? result.thread : {};
   const thread = record(detail.thread) ? detail.thread : detail;
   const receipt = record(result.receipt) ? result.receipt : {};
@@ -862,6 +872,9 @@ export function savedTools(entries: Schema<"TranscriptEntry">[]) {
           acp: record(part.metadata?.acp) ? part.metadata.acp : undefined,
           inputOmitted: part.value_omitted && !acpOnlyTarget(part),
           contentTargets: (part as DisplayPart).contentTargets,
+          codeact:
+            (part as DisplayPart).codeact ??
+            readCodeAct(part.metadata?.codeact),
           inputComplete: true,
           stopped: true,
         });
@@ -899,6 +912,10 @@ export function savedTools(entries: Schema<"TranscriptEntry">[]) {
           ],
           outcome: part.outcome ?? undefined,
           durationMs: part.duration_ms ?? undefined,
+          codeact:
+            (part as DisplayPart).codeact ??
+            readCodeAct(part.metadata?.codeact) ??
+            view?.codeact,
           provider: part.provider ?? view?.provider,
           acp: record(part.metadata?.acp) ? part.metadata.acp : view?.acp,
           edit:

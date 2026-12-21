@@ -1449,6 +1449,180 @@ function toolFrame(
   return rawFrame(sequence, position, payload, { changes: [change] });
 }
 
+function rawToolStream() {
+  const display = new FocusDisplay();
+  display.accept(snapshot(0));
+  display.accept(focusFrame({ kind: "ready", resume_cursor: "ready" }));
+  let sequence = 100;
+  const send = (payload: Record<string, unknown>) =>
+    display.accept(rawFrame(++sequence, null, payload, null));
+  const diagnostic = (
+    payload: Record<string, unknown>,
+    subagentRunId?: string,
+  ) =>
+    send({
+      type: "CUSTOM",
+      name: "a13n.harness.diagnostic",
+      subagentRunId,
+      value: { event: { payload: { execution_id: "exec", ...payload } } },
+    });
+  const start = {
+    type: "TOOL_CALL_START",
+    toolCallId: "outer",
+    toolCallName: "run_code",
+  };
+  return {
+    display,
+    send,
+    diagnostic,
+    start,
+    tool: () => display.blocks.get("run-one:outer")!,
+  };
+}
+
+it.each([
+  ["mcp__harness-host__run_code", "run_code"],
+  ["mcp_harness-host_run_program", "run_program"],
+  ["harness-host/browser_act", "browser_act"],
+  ["harness-host.browser_act", "browser_act"],
+  ["harness-host:browser_act", "harness-host:browser_act"],
+  ["harness-host__browser_act", "harness-host__browser_act"],
+  ["harness-host_browser_act", "harness-host_browser_act"],
+  ["mcp__peer__run_code", "mcp__peer__run_code"],
+  ["custom", "custom"],
+])("projects the live ACP name %s as %s", (name, canonical) => {
+  const { send, start, tool } = rawToolStream();
+  send(start);
+  send({
+    type: "CUSTOM",
+    name: "a13n.acp.tool",
+    value: { toolCallId: "outer", name },
+  });
+  expect(tool()).toMatchObject({ name: canonical, acp: { name } });
+});
+
+it("attaches early scoped CodeAct diagnostics and retains them across duplicate starts and ACP updates", () => {
+  const { display, send, start, diagnostic, tool } = rawToolStream();
+  const execution = {
+    type: "codeact_execution_started",
+    outer_tool_call_id: "outer",
+    kind: "inline",
+  };
+  const nested = {
+    type: "codeact_tool_call_started",
+    nested_tool_call_id: "two",
+    ordinal: 2,
+    canonical_tool_name: "browser_act",
+    sandbox_tool_name: "act",
+  };
+  diagnostic(execution);
+  diagnostic(nested);
+  expect(display.blocks.size).toBe(0);
+  send({ ...start, subagentRunId: "child" });
+  expect(display.blocks.get("run-one:child:outer")?.codeact).toBeUndefined();
+  send(start);
+  expect(describeTool({ ...tool(), name: tool().name! })).toMatchObject({
+    label: "Run code",
+    summary: "browser_act",
+  });
+  diagnostic({
+    ...nested,
+    nested_tool_call_id: "one",
+    ordinal: 1,
+    canonical_tool_name: "browser_observe",
+  });
+  diagnostic({
+    type: "codeact_tool_call_completed",
+    nested_tool_call_id: "two",
+    duration_ms: 42,
+    outcome: "failed",
+    error_type: "TimeoutError",
+  });
+  diagnostic(execution);
+  diagnostic(nested);
+  send(start);
+  diagnostic({
+    type: "codeact_execution_completed",
+    status: "timed_out",
+    duration_ms: 123,
+    call_count: 2,
+    side_effect_uncertain: true,
+  });
+  send({
+    type: "CUSTOM",
+    name: "a13n.acp.tool",
+    value: {
+      toolCallId: "outer",
+      name: "mcp__harness-host__run_code",
+      rawInput: { code: "await act()" },
+    },
+  });
+  expect(tool()).toMatchObject({
+    name: "run_code",
+    text: JSON.stringify({ code: "await act()" }),
+    codeact: {
+      execution_id: "exec",
+      kind: "inline",
+      status: "timed_out",
+      duration_ms: 123,
+      call_count: 2,
+      side_effect_uncertain: true,
+      calls: [
+        { ordinal: 1, tool: "browser_observe", outcome: "running" },
+        {
+          ordinal: 2,
+          tool: "browser_act",
+          outcome: "failed",
+          duration_ms: 42,
+          error_type: "TimeoutError",
+        },
+      ],
+    },
+  });
+});
+
+it("retains only the first 64 CodeAct calls by ordinal even when starts interleave", () => {
+  const { send, start, diagnostic, tool } = rawToolStream();
+  send(start);
+  diagnostic({
+    type: "codeact_execution_started",
+    outer_tool_call_id: "outer",
+    kind: "program",
+  });
+  for (let ordinal = 66; ordinal > 0; ordinal--)
+    diagnostic({
+      type: "codeact_tool_call_started",
+      ordinal,
+      nested_tool_call_id: String(ordinal),
+      canonical_tool_name: "browser_observe",
+    });
+  expect(tool().codeact).toMatchObject({ call_count: 66, omitted_calls: 2 });
+  expect(tool().codeact?.calls.map((call) => call.ordinal)).toEqual(
+    Array.from({ length: 64 }, (_, i) => i + 1),
+  );
+});
+
+it("uses CodeAct state supplied by live display item patches", () => {
+  const { display, start } = rawToolStream();
+  display.accept(toolFrame(101, 1, start, "item"));
+  const codeact = {
+    execution_id: "exec",
+    kind: "inline",
+    status: "completed",
+    call_count: 0,
+    calls: [],
+  };
+  display.accept(
+    rawFrame(
+      102,
+      2,
+      { type: "CUSTOM" },
+      { changes: [update("item", 2, "completed", { set: { codeact } })] },
+    ),
+  );
+  expect(display.blocks.get("item")?.codeact).toEqual(codeact);
+});
+
 it("shows a post-checkpoint update to an AppCard only in the owner stream", () => {
   const card = {
     id: `appcard_${"a".repeat(32)}`,

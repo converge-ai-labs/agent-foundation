@@ -122,8 +122,14 @@ def restore_transcript(renderer: StreamRenderer, page: TranscriptPage) -> None:
             name = part.tool_name or "tool"
             block = renderer.transcript.append(f"{name}\n{tool_arguments(name, text)}", kind="tool")
             renderer.transcript.preview(block, f"{name} · {tool_preview(text)}", 2)
-            if details := peer_tool_text((part.metadata.model_extra or {}).get("acp")):
+            metadata = part.metadata.model_extra or {}
+            if details := peer_tool_text(metadata.get("acp")):
                 renderer.append(details, kind="tool", collapsed_lines=5)
+            if isinstance(codeact := metadata.get("codeact"), dict) and isinstance(
+                count := codeact.get("call_count"), int
+            ):
+                status = terminal_text(str(codeact.get("status", "")))
+                renderer.append(f"CodeAct · {status} · {count} calls\n", kind="tool")
         elif part.kind == "tool_result":
             name = part.tool_name or "tool"
             renderer.append(

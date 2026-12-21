@@ -158,6 +158,36 @@
 .details:empty {
   display: none;
 }
+.codeAct {
+  display: grid;
+  gap: 4px;
+  color: var(--muted-foreground);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.codeAct ol {
+  display: grid;
+  gap: 4px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.codeAct li {
+  display: grid;
+  grid-template-columns: 2ch minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: baseline;
+}
+.codeAct li > :first-child {
+  text-align: right;
+}
+.codeAct li > div {
+  color: var(--foreground);
+}
+.uncertain {
+  color: var(--warning-foreground);
+}
 .recordedText {
   margin: 0;
   white-space: pre-wrap;

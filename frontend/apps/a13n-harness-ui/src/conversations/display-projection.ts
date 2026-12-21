@@ -1,6 +1,7 @@
 import { readAppCard } from "../app-plugins/contract";
 import type { Schema } from "../transport/client";
 import { asyncQuestionReceipts } from "./async-question-receipts";
+import { readCodeAct, type CodeActExecutionView } from "./codeact";
 
 type Item = Schema<"Item">;
 type Part = Schema<"TranscriptPart">;
@@ -13,6 +14,7 @@ export type DisplayContentTarget = {
   ref: Schema<"ContentRef">;
 };
 export type DisplayPart = Part & {
+  codeact?: CodeActExecutionView;
   contentTargets?: DisplayContentTarget[];
   textTarget?: DisplayContentTarget;
   valueTarget?: DisplayContentTarget;
@@ -95,6 +97,7 @@ function parts(
     const call = {
       ...base,
       tool_call_id: text(content.toolCallId),
+      codeact: readCodeAct(content.codeact),
       tool_name: text(content.toolCallName),
       provider: text(content.provider),
     };

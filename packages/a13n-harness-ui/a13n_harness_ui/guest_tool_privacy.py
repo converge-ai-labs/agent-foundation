@@ -38,6 +38,10 @@ def uncorrelated_tool_observation(payload: dict[str, JsonValue]) -> bool:
         isinstance(name, str) and name.startswith("a13n.acp.") and name != "a13n.acp.compaction"
     ):
         return True
+    if name == "a13n.harness.diagnostic" and isinstance(value, dict):
+        event = value.get("event")
+        diagnostic = event.get("payload") if isinstance(event, dict) else None
+        return isinstance(diagnostic, dict) and str(diagnostic.get("type")).startswith("codeact_")
     if name in {
         "a13n.pydantic_ai.part_start",
         "a13n.pydantic_ai.part_delta",
