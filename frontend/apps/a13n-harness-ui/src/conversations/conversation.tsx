@@ -112,7 +112,6 @@ import {
   isUnavailableChat,
 } from "./conversation-unavailable";
 import { LiveConnectionStatus } from "./live-connection";
-import { RefreshIndicator } from "./refresh-indicator";
 import {
   ConversationTranscript,
   EarlierHistoryBoundary,
@@ -485,11 +484,13 @@ function ConversationContent({
   );
   const restoreScroll = useRef(initialScroll);
   const follow = useRef(true);
+  const lastScrollTop = useRef(0);
   const readingAnchor = useRef<ReadingAnchor | undefined>(undefined);
   const [scrolledAway, setScrolledAway] = useState(false);
   const scrollFrame = useRef<number | null>(null);
   const rememberReadingPosition = useCallback(
     (element: HTMLDivElement, anchorRestored = false) => {
+      lastScrollTop.current = element.scrollTop;
       if (!anchorRestored)
         readingAnchor.current = follow.current
           ? undefined
@@ -512,6 +513,7 @@ function ConversationContent({
       ) {
         stopScrolling();
         element.scrollTop = element.scrollHeight;
+        lastScrollTop.current = element.scrollTop;
         return;
       }
       if (scrollFrame.current !== null) return;
@@ -525,6 +527,7 @@ function ConversationContent({
         const distance = target - element.scrollTop;
         if (Math.abs(distance) < 1) {
           element.scrollTop = target;
+          lastScrollTop.current = element.scrollTop;
           scrollFrame.current = null;
           return;
         }
@@ -537,6 +540,7 @@ function ConversationContent({
             Math.abs(distance) *
               (1 - Math.exp(-Math.min(now - previous, 64) / 65)),
           );
+        lastScrollTop.current = element.scrollTop;
         previous = now;
         scrollFrame.current = requestAnimationFrame(step);
       };
@@ -1727,22 +1731,6 @@ function ConversationContent({
           </div>
         )}
         <div className={styles.readerFrame}>
-          {pageReady && !disconnected && (
-            <RefreshIndicator
-              active={
-                !pageError &&
-                (history.isPreviousHistory ||
-                  (history.isFetching && !history.isFetchingPreviousPage) ||
-                  (connection !== "Live" && reconnections > 0))
-              }
-              reconnecting={connection !== "Live" && reconnections > 0}
-              retry={() => {
-                if (history.isPreviousHistory || history.error)
-                  void history.retryRead();
-                else reconcile();
-              }}
-            />
-          )}
           {!publication && (
             <InputNavigation
               threadId={threadId}
@@ -1750,6 +1738,7 @@ function ConversationContent({
               localInputs={draft.localInputs}
               turns={turns}
               hasEarlier={!!hasEarlier}
+              hasLater={!!hasLater}
               reader={reader}
               revision={visibleSaved}
               onSelect={jumpToInput}
@@ -1761,8 +1750,6 @@ function ConversationContent({
             onWheel={(event) => {
               if (event.deltaY < 0) interruptScroll();
             }}
-            onTouchStart={interruptScroll}
-            onPointerDown={interruptScroll}
             onKeyDown={(event) => {
               if (["ArrowUp", "PageUp", "Home"].includes(event.key))
                 interruptScroll();
@@ -1770,10 +1757,14 @@ function ConversationContent({
             onScroll={() => {
               if (!pageReady) return;
               const element = reader.current!;
+              const atBottom = !hasLater && atReaderBottom(element);
+              const scrolledUp = element.scrollTop < lastScrollTop.current - 1;
               // Layout-driven scroll events must not detach an active follower.
-              // After a user gesture, resume only at the actual bottom.
-              if (scrollFrame.current === null && !follow.current)
-                follow.current = !hasLater && atReaderBottom(element);
+              // Detach only when scrolling upward away from bottom, and resume
+              // at the actual bottom.
+              if (follow.current && scrolledUp && !atBottom) interruptScroll();
+              else if (scrollFrame.current === null && !follow.current)
+                follow.current = atBottom;
               if (follow.current) setNewOutput(false);
               rememberReadingPosition(element);
               requestEarlier("scroll");

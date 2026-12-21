@@ -3049,10 +3049,7 @@
   "Retry input navigation": "Tentar navegar pelas entradas novamente",
   "Load more inputs": "Carregar mais entradas",
   "No saved output": "Nenhuma saída salva",
-  "Input timeline": "Linha do tempo de entradas",
   "Input history": "Histórico de entradas",
-  "Input {{number}}: {{preview}}": "Entrada {{number}}: {{preview}}",
-  "Input {{number}}": "Entrada {{number}}",
   "Output: {{output}}": "Saída: {{output}}",
   "Media preview: {{name}}": "Prévia de mídia: {{name}}",
   "Loading media preview…": "Carregando prévia de mídia…",
@@ -4806,8 +4803,5 @@
   "Live Computer connection timed out.": "A conexão do Live Computer excedeu o tempo limite.",
   "Microphone access is unavailable.": "O acesso ao microfone está indisponível.",
   "Speaker playback is unavailable.": "A reprodução pelo alto-falante está indisponível.",
-  "Retry loading earlier messages": "Tentar carregar mensagens anteriores novamente",
-  "Refreshing…": "Atualizando…",
-  "Still refreshing…": "Ainda atualizando…",
-  "Still reconnecting…": "Ainda reconectando…"
+  "Retry loading earlier messages": "Tentar carregar mensagens anteriores novamente"
 }

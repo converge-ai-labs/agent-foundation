@@ -1731,6 +1731,11 @@ export function watchThread(
             undefined,
             !transport.shareId,
           );
+          // Seed authoritative saved state as soon as the snapshot arrives so
+          // history starts loading while a long root_stream replays. Keep live
+          // output buffered in replacement until ready.
+          if (snapshotReceived?.(frame.snapshot, snapshotRequestedAt))
+            invalidate("reconcile");
         }
         (replacement ?? display).accept(frame);
         if (replacement) {
@@ -1750,12 +1755,11 @@ export function watchThread(
             (previous &&
               (previous.epoch !== next.epoch ||
                 !matchingThreadSnapshot(previous.thread, next.thread)));
-          const cachedChanged = snapshotReceived?.(next, snapshotRequestedAt);
           Object.assign(display, replacement);
           display.retainedPresentation = retained;
           replacement = undefined;
           reconcileAfterReset = false;
-          if (reconcile || cachedChanged) invalidate("reconcile");
+          if (reconcile) invalidate("reconcile");
         }
         const reason = focusRefresh(frame);
         if (reason) invalidate(reason);

@@ -2983,10 +2983,7 @@
   "Retry input navigation": "입력 기록 탐색 재시도",
   "Load more inputs": "입력 더 불러오기",
   "No saved output": "저장된 출력 없음",
-  "Input timeline": "입력 타임라인",
   "Input history": "입력 기록",
-  "Input {{number}}: {{preview}}": "입력 {{number}}: {{preview}}",
-  "Input {{number}}": "입력 {{number}}",
   "Output: {{output}}": "출력: {{output}}",
   "Media preview: {{name}}": "미디어 미리보기: {{name}}",
   "Loading media preview…": "미디어 미리보기 불러오는 중…",
@@ -4702,8 +4699,5 @@
   "Live Computer connection timed out.": "Live Computer 연결 시간이 초과되었습니다.",
   "Microphone access is unavailable.": "마이크에 접근할 수 없습니다.",
   "Speaker playback is unavailable.": "스피커에서 소리를 재생할 수 없습니다.",
-  "Retry loading earlier messages": "이전 메시지 다시 불러오기",
-  "Refreshing…": "새로 고치는 중…",
-  "Still refreshing…": "계속 새로 고치는 중…",
-  "Still reconnecting…": "계속 다시 연결 중…"
+  "Retry loading earlier messages": "이전 메시지 다시 불러오기"
 }

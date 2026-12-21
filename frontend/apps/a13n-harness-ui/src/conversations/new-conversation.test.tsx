@@ -1517,10 +1517,8 @@ it("returns to the latest window when New output is clicked from a historical in
   mockConversationWindows();
   mount(`/threads/${id}`);
   await screen.findByText("Latest answer");
-  fireEvent.click(screen.getByRole("button", { name: "Load more inputs" }));
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Input 1: Earlier task" }),
-  );
+  fireEvent.click(screen.getByRole("button", { name: "Input history" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Earlier task/ }));
   await screen.findByText("Earlier answer");
   expect(screen.queryByText("Latest answer")).toBeNull();
   // A refreshed checkpoint adds output while this historical window is open.
@@ -1553,6 +1551,54 @@ it("returns to the latest window when New output is clicked from a historical in
   await screen.findByText("Latest answer");
   expect(screen.queryByText("Earlier answer")).toBeNull();
   expect(screen.queryByRole("button", { name: "Back to latest" })).toBeNull();
+});
+
+it("keeps following bottom after clicks or taps without scrolling, and pauses only when scrolling upward", async () => {
+  mockConversationWindows();
+  const view = mount(`/threads/${id}`);
+  const answer = await screen.findByText("Latest answer");
+  const reader = answer.closest(".a13n-scrollbar") as HTMLDivElement;
+  let scrollHeight = 1000;
+  Object.defineProperty(reader, "clientHeight", {
+    configurable: true,
+    get: () => 400,
+  });
+  Object.defineProperty(reader, "scrollHeight", {
+    configurable: true,
+    get: () => scrollHeight,
+  });
+  reader.scrollTop = 600;
+  fireEvent.scroll(reader);
+
+  // Clicking or tapping text inside the transcript without scrolling must not
+  // detach bottom-following or persist follow: false.
+  fireEvent.pointerDown(answer);
+  fireEvent.touchStart(answer);
+  view.unmount();
+  expect(
+    JSON.parse(localStorage.getItem(`a13n-harness-ui.scroll.${id}`) ?? "{}"),
+  ).toMatchObject({ follow: true });
+
+  // Re-open, genuinely scroll upward away from bottom, and confirm follow pauses.
+  const reopened = mount(`/threads/${id}`);
+  const answerAgain = await screen.findByText("Latest answer");
+  const readerAgain = answerAgain.closest(".a13n-scrollbar") as HTMLDivElement;
+  Object.defineProperty(readerAgain, "clientHeight", {
+    configurable: true,
+    get: () => 400,
+  });
+  Object.defineProperty(readerAgain, "scrollHeight", {
+    configurable: true,
+    get: () => scrollHeight,
+  });
+  readerAgain.scrollTop = 600;
+  fireEvent.scroll(readerAgain);
+  readerAgain.scrollTop = 200;
+  fireEvent.scroll(readerAgain);
+  reopened.unmount();
+  expect(
+    JSON.parse(localStorage.getItem(`a13n-harness-ui.scroll.${id}`) ?? "{}"),
+  ).toMatchObject({ top: 200, follow: false });
 });
 
 const acpQuestionText = "Which output format?";

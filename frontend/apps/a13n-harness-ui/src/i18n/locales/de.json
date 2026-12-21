@@ -3016,10 +3016,7 @@
   "Retry input navigation": "Navigation durch Eingaben erneut versuchen",
   "Load more inputs": "Weitere Eingaben laden",
   "No saved output": "Keine gespeicherte Ausgabe",
-  "Input timeline": "Eingabezeitleiste",
   "Input history": "Eingabeverlauf",
-  "Input {{number}}: {{preview}}": "Eingabe {{number}}: {{preview}}",
-  "Input {{number}}": "Eingabe {{number}}",
   "Output: {{output}}": "Ausgabe: {{output}}",
   "Media preview: {{name}}": "Medienvorschau: {{name}}",
   "Loading media preview…": "Medienvorschau wird geladen…",
@@ -4754,8 +4751,5 @@
   "Live Computer connection timed out.": "Zeitüberschreitung bei der Verbindung zu Live Computer.",
   "Microphone access is unavailable.": "Mikrofonzugriff nicht verfügbar.",
   "Speaker playback is unavailable.": "Lautsprecherwiedergabe nicht verfügbar.",
-  "Retry loading earlier messages": "Frühere Nachrichten erneut laden",
-  "Refreshing…": "Wird aktualisiert…",
-  "Still refreshing…": "Aktualisierung läuft noch…",
-  "Still reconnecting…": "Verbindung wird weiterhin wiederhergestellt…"
+  "Retry loading earlier messages": "Frühere Nachrichten erneut laden"
 }
