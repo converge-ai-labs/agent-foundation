@@ -44,6 +44,7 @@
 }
 
 .commandBlock {
+  border: var(--harness-group-border, 0);
   min-width: 0;
   border-radius: var(--harness-radius-control);
   background: var(--a13n-surface);

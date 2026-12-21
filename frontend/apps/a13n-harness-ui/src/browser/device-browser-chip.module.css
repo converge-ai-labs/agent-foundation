@@ -80,11 +80,19 @@
   gap: 6px;
 }
 
+.identity {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
 .identity h3 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 500;
 }
 
 .badge {
+  flex-shrink: 0;
   padding: 1px 6px;
   border-radius: var(--harness-radius-control);
   background: var(--a13n-surface);
@@ -98,6 +106,7 @@
 }
 
 .guidance {
+  border: var(--harness-group-border, 0);
   display: grid;
   gap: 4px;
   padding: 8px 10px;

@@ -294,6 +294,7 @@
 /* Activity uses the same grouped rows as Settings. */
 .tasks:not(:empty),
 .notes:has(> details) {
+  border: var(--harness-group-border, 0);
   padding: 4px var(--harness-group-inset);
   border-radius: 8px;
   background: var(--a13n-surface);

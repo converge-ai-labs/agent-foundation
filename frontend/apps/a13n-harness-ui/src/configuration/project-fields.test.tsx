@@ -153,9 +153,19 @@ function mountProject(initial = source, globalAgent = "agent-native") {
 
 it("moves whole YAML folder nodes and keeps the selected default by identity", async () => {
   const { current, user } = mountProject();
-  await user.click(
-    screen.getByRole("button", { name: "Move directory 2 to first" }),
+  const move = screen.getByRole("button", {
+    name: "Move directory 2 to first",
+  });
+  move.focus();
+  await user.tab();
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "Edit directory 2" }),
   );
+  await user.tab();
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "Remove directory 2" }),
+  );
+  await user.click(move);
   expect(parse(current())).toMatchObject({
     roots: [
       { path: "/work/scratch", keep: true },

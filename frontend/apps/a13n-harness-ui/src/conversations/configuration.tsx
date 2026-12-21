@@ -842,7 +842,7 @@ export function ThreadSelections({
           </>
         )}
       </SettingsSection>
-      <SettingsSection title={t("Environments")}>
+      <SettingsSection variant="plain" title={t("Environments")}>
         {environment.fields}
       </SettingsSection>
       <section className={styles.connectionSelections}>

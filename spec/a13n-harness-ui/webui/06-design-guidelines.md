@@ -47,6 +47,10 @@ The workbench header keeps Project and chat titles on one line. Chat titles have
 
 Navigation icons are 16px; disclosure carets are 12px. Model logo and name remain adjacent everywhere, including selectors, settings and usage attribution, using the shared brand registry and fallback. Transcript preparing/working uses the animated a13n logo with reduced-motion support.
 
+Peer settings headers pair an 18px icon with a medium-weight (500) name across an 8px gap. Indent child content to the same text start (26px). Truncate long names before they crowd status or switches; move controls together to a second line when needed.
+
+Anchor trailing actions independently of optional notes and status. In repeated rows, keep permanent actions in fixed outer columns and put optional actions inside them or reserve their slots. Align the visible text or icon of an edge ghost action with the column by offsetting its padding, leaving room for the full hit target, hover fill and focus ring.
+
 Reserve space for appearing actions and carets. Hover, loading and expansion never shift labels or resize targets. Keyboard focus stays visible; touch retains usable affordances without hover.
 
 ### Desktop Companion
@@ -130,6 +134,7 @@ Child identity is a small generated SVG glyph: a candy-colored rounded polygon w
 ## Settings, Dialogs and Popovers
 
 - Sidebar tabs keep the shared navigation row geometry and align their labels with the parent text beside a quiet section line on the parent icon axis. An expanded parent keeps its active icon and medium-weight label; the selected fill marks the current tab.
+- Give inset groups a visible boundary against their immediate host. In dialogs and popovers, a 1px `--a13n-border-soft` hairline separates grouped surfaces where theme fills can coincide. Peer groups share one vertical gap and the same top dividers between rows.
 - Settings groups use 16px horizontal insets. Headings sit 8px above their content. Desktop rows have 8px vertical insets and a 48px minimum; controls center against the complete label/description block. Nested disclosures reuse the group's surface and inset.
 - Form dialogs use the geometry above. Text entry uses available width; short selectors may sit beside labels. Wider complex editors and readers need actual content to justify the width. Advanced sections and folder browsers scroll within a bounded body; actions stay reachable and own the footer inset once.
 - Narrow forms stack where needed, fit the visible viewport and accommodate the software keyboard. Long values stay inspectable.

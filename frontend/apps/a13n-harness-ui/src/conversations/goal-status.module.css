@@ -155,6 +155,7 @@
   color: var(--a13n-secondary);
 }
 .objectiveCard {
+  border: var(--harness-group-border, 0);
   padding: 10px 12px;
   border-radius: 8px;
   background: var(--a13n-surface);

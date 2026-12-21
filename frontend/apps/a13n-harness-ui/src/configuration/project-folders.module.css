@@ -1,4 +1,5 @@
 .folders {
+  container-type: inline-size;
   display: grid;
   min-width: 0;
   padding-block: 12px;
@@ -8,42 +9,22 @@
 .folder {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 .folderHeading {
   min-height: 32px;
-  justify-content: space-between;
+  flex-wrap: wrap;
 }
-.environmentIdentity {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: 10px;
+.folderHeading > :first-child {
+  flex: 1 1 140px;
 }
-.environmentIdentity > svg {
-  width: 20px;
-  height: 20px;
-  flex: none;
-  color: var(--a13n-secondary);
-}
-.environmentIdentity h4,
-.environmentIdentity p,
 .emptyFolders {
   margin: 0;
-}
-.environmentIdentity h4 {
-  font-weight: 550;
-  color: var(--a13n-text);
-}
-.environmentIdentity p,
-.emptyFolders {
   font-size: var(--a13n-text-sm);
   line-height: 18px;
   color: var(--a13n-secondary);
-}
-.emptyFolders {
-  padding-inline-start: 30px;
+  padding-inline-start: var(--harness-identity-inset);
 }
 .folderActions,
 .folderTitle {
@@ -53,11 +34,12 @@
   align-items: center;
 }
 .folderActions {
+  margin-inline-start: auto;
   justify-content: end;
 }
 .folder {
   min-height: 44px;
-  padding-inline-start: 30px;
+  padding-inline-start: var(--harness-identity-inset);
 }
 .folder > svg {
   width: 18px;
@@ -76,9 +58,8 @@
 .folderPath {
   display: grid;
   gap: 1px;
-  padding: 4px 6px;
-  margin-inline-start: -6px;
-  border-radius: var(--harness-radius-control);
+  grid-template-columns: minmax(0, 1fr);
+  padding-block: 4px;
   text-align: start;
 }
 .folderPath strong,
@@ -170,6 +151,9 @@
   outline-offset: -2px;
 }
 @media (pointer: coarse) {
+  .folder > button {
+    min-width: 44px;
+  }
   .entry,
   .folder button,
   .folderHeading button {
@@ -179,13 +163,17 @@
 
 @media (max-width: 600px) {
   .folder {
-    padding-inline-start: 0;
     gap: 4px;
   }
-  .folderPath {
-    margin-inline-start: 0;
-  }
-  .folderHeading {
+}
+@container (max-width: 270px) {
+  .folder {
     flex-wrap: wrap;
+    justify-content: flex-end;
+    column-gap: 8px;
+  }
+  .folder > [data-slot="input-control"],
+  .folderPath {
+    flex-basis: calc(100% - 26px);
   }
 }

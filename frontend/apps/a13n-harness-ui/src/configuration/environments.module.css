@@ -1,19 +1,24 @@
-.editor {
+.editor,
+.remote {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--harness-field-gap);
   min-width: 0;
 }
 .localEnvironment,
-.remote .environment {
+.browserSettings,
+.deviceRow,
+.defaultDirectory {
   min-width: 0;
+  border: var(--harness-group-border, 0);
   border-radius: var(--harness-radius-panel);
   background: var(--a13n-surface);
   padding: 0 var(--harness-group-inset);
 }
-.localEnvironment > [data-slot="settings-row"] {
+.localEnvironment > [data-slot="settings-row"],
+.browserSettings > [data-slot="settings-row"] {
   border-top: 1px solid var(--a13n-border-soft);
-  min-height: 42px;
+  padding-inline-start: var(--harness-identity-inset);
 }
 .remoteHeading {
   display: flex;
@@ -39,8 +44,11 @@
 .environment {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
+  border-top: 1px solid var(--a13n-border-soft);
+  padding-block-start: 8px;
+  padding-inline-start: var(--harness-identity-inset);
 }
 .heading {
   display: flex;
@@ -59,38 +67,23 @@
   flex: 1;
 }
 .heading h3 {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.heading h3,
+.heading h4,
+.browserSettings .heading {
   margin: 0;
   font-size: var(--a13n-text-body);
   font-weight: 500;
   line-height: 20px;
 }
-.heading p,
-.count {
+.heading p {
   margin: 0;
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-body);
   line-height: 20px;
-}
-.count {
-  text-align: right;
-}
-.environment > [data-slot="settings-row"] {
-  padding-block: 0;
-}
-.remote {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  min-width: 0;
-}
-.remote:empty {
-  display: none;
-}
-
-.remote .environment {
-  padding: 12px 16px;
-  border-radius: var(--harness-radius-panel);
-  background: var(--a13n-surface);
 }
 .directoryList {
   display: flex;
@@ -122,10 +115,7 @@
   line-height: 20px;
 }
 .defaultDirectory {
-  min-width: 0;
-  border-radius: var(--harness-radius-panel);
-  background: var(--a13n-surface);
-  padding: 4px var(--harness-group-inset);
+  padding-block: 4px;
 }
 .defaultDirectory > p {
   color: var(--a13n-secondary);
@@ -226,18 +216,52 @@
   margin-block: 3px;
 }
 
-.browserSettings,
+.browserSettings {
+  padding-block: 12px 4px;
+}
+.browserSettings > .remoteCardHeader {
+  min-height: var(--harness-control-height);
+  margin-bottom: 8px;
+}
+.browserSettings > p {
+  padding-inline-start: var(--harness-identity-inset);
+  padding-bottom: 8px;
+}
 .deviceRow {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
-  min-width: 0;
-  padding: 12px var(--harness-group-inset);
-  border-radius: var(--harness-radius-panel);
-  background: var(--a13n-surface);
+  padding-block: 12px;
 }
-
-.remote .deviceRow .environment {
-  padding: 8px 0 0;
-  border-top: 1px solid var(--a13n-border-soft);
-  border-radius: 0;
+.deviceRow > .remoteCardHeader > .heading {
+  flex: 1 1 120px;
+}
+.deviceActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+  gap: 4px 8px;
+}
+.deviceActions > button {
+  padding-inline: 4px;
+}
+.deviceActions > div > span {
+  justify-content: flex-end;
+}
+.directoryActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.directoryActions > p {
+  flex: 1 1 150px;
+  padding-inline-start: var(--harness-identity-inset);
+  overflow-wrap: anywhere;
+}
+.edgeAction {
+  margin-inline: auto -8px;
+  padding-inline: 8px;
 }

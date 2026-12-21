@@ -58,7 +58,7 @@ export function ProjectsPage() {
               >
                 <Folder size={18} aria-hidden="true" />
                 <div>
-                  <strong>{project.name}</strong>
+                  <strong title={project.name}>{project.name}</strong>
                   <span title={project.roots.join("\n")}>
                     {project.roots[0] || t("No local directory")}
                   </span>

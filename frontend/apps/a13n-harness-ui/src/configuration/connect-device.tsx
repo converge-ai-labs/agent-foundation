@@ -373,7 +373,7 @@ export function PendingDevice({
     },
   });
   return (
-    <div className="rounded-xl bg-muted p-4">
+    <div data-harness-group className="rounded-xl bg-muted p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <strong>{pairing.name}</strong>
