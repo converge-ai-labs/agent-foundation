@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import chain, islice
 from typing import Literal, TypedDict, Unpack
 
 from a13n_harness import DeferredToolRequests
@@ -51,6 +52,8 @@ from a13n_harness_ui.surfaces import (
     AgentSourceView,
     ContextUsageView,
     DeferredRequestView,
+    InputPreview,
+    InputPreviewPage,
     NotePage,
     NoteView,
     PeerSessionCost,
@@ -670,6 +673,26 @@ class ThreadProjectionService:
                 if entries:
                     yield entries[0]
 
+    async def input_previews(
+        self,
+        *,
+        thread_id: str,
+        expected_continuation_id: str | None = None,
+        cursor: str | None = None,
+        limit: int = 100,
+    ) -> InputPreviewPage:
+        async with self._input_page(thread_id, expected_continuation_id, cursor, limit) as (
+            history,
+            start,
+            end,
+            next_cursor,
+        ):
+            return InputPreviewPage(
+                continuation_id=history.source_id,
+                turns=await history.input_previews(start, end),
+                next_cursor=next_cursor,
+            )
+
     async def transcript_inputs(
         self,
         *,
@@ -678,6 +701,22 @@ class ThreadProjectionService:
         cursor: str | None = None,
         limit: int = 100,
     ) -> TranscriptInputPage:
+        async with self._input_page(thread_id, expected_continuation_id, cursor, limit) as (
+            history,
+            start,
+            end,
+            next_cursor,
+        ):
+            return TranscriptInputPage(
+                continuation_id=history.source_id,
+                turns=tuple([turn async for turn in history.turns(start_index=start, end_index=end)]),
+                next_cursor=next_cursor,
+            )
+
+    @asynccontextmanager
+    async def _input_page(
+        self, thread_id: str, expected_continuation_id: str | None, cursor: str | None, limit: int
+    ) -> AsyncIterator[tuple[_TranscriptView, int, int, str | None]]:
         if not 1 <= limit <= 100:
             raise ThreadError("Input page is outside supported bounds.", code="thread_history_page_invalid")
         decoded = _decode_cursor(cursor, _InputCursor, code="thread_history_cursor_invalid") if cursor else None
@@ -690,15 +729,12 @@ class ThreadProjectionService:
             if position > history.turn_count:
                 raise ThreadError("Input cursor is outside history.", code="thread_history_cursor_invalid")
             end = min(history.turn_count, position + limit)
-            return TranscriptInputPage(
-                continuation_id=history.source_id,
-                turns=tuple([turn async for turn in history.turns(start_index=position, end_index=end)]),
-                next_cursor=_encode_cursor(
+            next_cursor = None
+            if end < history.turn_count:
+                next_cursor = _encode_cursor(
                     _InputCursor(thread_id=thread_id, continuation_id=history.source_id, position=end)
                 )
-                if end < history.turn_count
-                else None,
-            )
+            yield history, position, end, next_cursor
 
     async def transcript_entry(
         self,
@@ -1038,6 +1074,18 @@ class _TranscriptView:
             if offset > positions[-1]:
                 break
         return tuple(rows)
+
+    async def input_previews(self, start: int, end: int) -> tuple[InputPreview, ...]:
+        # Child compatibility turns come from native messages. Older directories
+        # may also lack overlays for some of their recorded turns.
+        if self.native_child is not None or any(len(span.turns) != span.turn_count for span in self.spans):
+            turns = [turn async for turn in self.turns(start_index=start, end_index=end)]
+        else:
+            turns = islice(chain.from_iterable(span.turns for span in self.spans), start, end)
+        return tuple(
+            InputPreview(turn_id=turn.turn_id, preview=turn.preview, output_preview=turn.output_preview)
+            for turn in turns
+        )
 
     async def turns(
         self,

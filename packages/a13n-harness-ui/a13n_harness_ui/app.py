@@ -456,6 +456,7 @@ from a13n_harness_ui.surfaces import (
     EnvironmentProfileSummary,
     ExternalToolResult,
     HostActivitySnapshot,
+    InputPreviewPage,
     LaunchProjectResolution,
     McpInputDeadlineView,
     MemoryFileEntry,
@@ -2880,6 +2881,22 @@ class HarnessUiApp:
                 limit=limit,
                 turn_id=turn_id,
                 before_position=before_position,
+            )
+
+    async def get_thread_input_previews(
+        self,
+        *,
+        thread_id: str,
+        expected_continuation_id: str | None = None,
+        cursor: str | None = None,
+        limit: int = 100,
+    ) -> InputPreviewPage:
+        async with self._operation():
+            return await self._projections.input_previews(
+                thread_id=thread_id,
+                expected_continuation_id=expected_continuation_id,
+                cursor=cursor,
+                limit=limit,
             )
 
     async def get_thread_inputs(

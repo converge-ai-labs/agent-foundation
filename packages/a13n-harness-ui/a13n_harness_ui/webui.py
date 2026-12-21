@@ -257,6 +257,7 @@ from a13n_harness_ui.surfaces import (
     DecisionResponseBatch,
     DisplayQuery,
     HostActivitySnapshot,
+    InputPreviewPage,
     McpInputDeadlineView,
     MemoryFileEntry,
     MemoryFileText,
@@ -3001,6 +3002,20 @@ def create_webui(
             before_position=before_position,
         )
         return guest_transcript(page) if "share_id" in request.path_params else page
+
+    @server.get("/api/threads/{thread_id}/display/inputs", response_model=InputPreviewPage)
+    async def input_previews(
+        thread_id: str,
+        expected_continuation_id: str | None = None,
+        cursor: str | None = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 100,
+    ) -> InputPreviewPage:
+        return await app().get_thread_input_previews(
+            thread_id=thread_id,
+            expected_continuation_id=expected_continuation_id,
+            cursor=cursor,
+            limit=limit,
+        )
 
     @server.get("/api/threads/{thread_id}/inputs", response_model=TranscriptInputPage)
     async def transcript_inputs(

@@ -479,6 +479,18 @@ class TranscriptTurn(SurfaceModel):
     steering_count: int = Field(default=0, ge=0)
 
 
+class InputPreview(SurfaceModel):
+    turn_id: str
+    preview: str = Field(max_length=512)
+    output_preview: str | None = Field(default=None, max_length=512)
+
+
+class InputPreviewPage(SurfaceModel):
+    continuation_id: str
+    turns: tuple[InputPreview, ...]
+    next_cursor: str | None = None
+
+
 class TranscriptInputPage(SurfaceModel):
     continuation_id: str
     turns: tuple[TranscriptTurn, ...]

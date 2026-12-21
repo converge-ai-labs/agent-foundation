@@ -94,6 +94,29 @@ def calls_and_text():
     return value, full, arguments
 
 
+async def test_input_previews_skip_pages_and_externalized_tool_values(tmp_path, monkeypatch):
+    original, _, _ = calls_and_text()
+    async with selected(tmp_path, monkeypatch, original) as (app, store, thread_id, ref, _):
+        directory = await app.get_thread_inputs(thread_id=thread_id)
+        read_model = store.objects.read_model
+
+        async def manifest_only(reference, model):
+            assert reference.object_kind not in {
+                ObjectKind.display_page,
+                ObjectKind.display_content,
+                ObjectKind.continuation_state,
+            }
+            return await read_model(reference, model)
+
+        monkeypatch.setattr(store.objects, "read_model", manifest_only)
+        page = await app.get_thread_input_previews(thread_id=thread_id, expected_continuation_id=ref.logical_digest)
+        assert page.continuation_id == ref.logical_digest
+        assert page.next_cursor is None
+        assert [turn.model_dump() for turn in page.turns] == [
+            turn.model_dump(include={"turn_id", "preview", "output_preview"}) for turn in directory.turns
+        ]
+
+
 async def test_window_walk_and_exact_hydration_do_not_pin_or_expand_unrequested_content(tmp_path, monkeypatch):
     suffix, full, arguments = calls_and_text()
     older = history(200)

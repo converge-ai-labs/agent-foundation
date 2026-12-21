@@ -3744,6 +3744,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/threads/{thread_id}/display/inputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Input Previews */
+        get: operations["input_previews_api_threads__thread_id__display_inputs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/threads/{thread_id}/inputs": {
         parameters: {
             query?: never;
@@ -8254,6 +8271,24 @@ export interface components {
             needs_you: number;
             /** Updates */
             updates: number;
+        };
+        /** InputPreview */
+        InputPreview: {
+            /** Turn Id */
+            turn_id: string;
+            /** Preview */
+            preview: string;
+            /** Output Preview */
+            output_preview?: string | null;
+        };
+        /** InputPreviewPage */
+        InputPreviewPage: {
+            /** Continuation Id */
+            continuation_id: string;
+            /** Turns */
+            turns: components["schemas"]["InputPreview"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
         };
         /** Instance */
         Instance: {
@@ -22470,6 +22505,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TranscriptPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    input_previews_api_threads__thread_id__display_inputs_get: {
+        parameters: {
+            query?: {
+                expected_continuation_id?: string | null;
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                thread_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InputPreviewPage"];
                 };
             };
             /** @description Validation Error */
