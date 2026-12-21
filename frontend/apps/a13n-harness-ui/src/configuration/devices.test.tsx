@@ -18,7 +18,8 @@ import { NewProject } from "../conversations/new-project";
 import { parse } from "yaml";
 import { DeviceFields } from "./device-fields";
 import { ConnectDevice } from "./connect-device";
-import { connectCommand } from "./device-command";
+
+const browserPreferenceKey = "a13n-harness-ui.connect-device.browser";
 
 let queries: QueryClient;
 let requests: string[];
@@ -39,6 +40,7 @@ function json(value: unknown) {
   });
 }
 beforeEach(() => {
+  window.localStorage.removeItem(browserPreferenceKey);
   queries = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -308,21 +310,90 @@ it("closing a pending wizard does not reject, and closing an approved wizard doe
   expect(requests).not.toContain("POST /api/devices/device-one/revoke");
 });
 
-it.each(["posix", "powershell"] as const)(
-  "opts into Chrome auto independently in %s commands",
-  (shell) => {
-    const off = connectCommand("https://workbench.example", shell, false, true);
-    const on = connectCommand(
-      "https://workbench.example",
-      shell,
-      false,
-      true,
-      true,
+it("remembers the wizard's browser toggle and channel when reopened", async () => {
+  const user = userEvent.setup();
+  mount(<ConnectDevice />);
+  async function openWizard() {
+    await user.click(screen.getByRole("button", { name: "Connect device" }));
+    return within(
+      await screen.findByRole("dialog", { name: "Connect device" }),
     );
-    expect(off).not.toContain("--browser");
-    expect(on.replace(" --browser auto", "")).toBe(off);
-    expect(on).toContain("--computer-use true --browser auto");
-    expect(on).not.toContain("--browser-only");
+  }
+  async function closeWizard(wizard: Awaited<ReturnType<typeof openWizard>>) {
+    await user.click(wizard.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  }
+
+  let wizard = await openWizard();
+  expect(
+    wizard.queryByRole("combobox", { name: "Browser channel" }),
+  ).toBeNull();
+  await user.click(wizard.getByRole("switch", { name: "Browser control" }));
+  const channel = wizard.getByRole("combobox", { name: "Browser channel" });
+  expect(channel.textContent).toBe("Google Chrome");
+  expect(wizard.getByText("chrome://inspect/#remote-debugging")).toBeTruthy();
+  await user.click(channel);
+  await user.click(
+    await screen.findByRole("option", { name: "Microsoft Edge" }),
+  );
+  expect(wizard.getByText("edge://inspect/#remote-debugging")).toBeTruthy();
+  expect(
+    wizard.getByText(/--browser auto --browser-channel edge/),
+  ).toBeTruthy();
+  expect(
+    JSON.parse(window.localStorage.getItem(browserPreferenceKey)!),
+  ).toEqual({
+    browser: true,
+    channel: "edge",
+  });
+
+  await closeWizard(wizard);
+  wizard = await openWizard();
+  const browser = wizard.getByRole("switch", { name: "Browser control" });
+  expect(browser.getAttribute("aria-checked")).toBe("true");
+  expect(
+    wizard.getByRole("combobox", { name: "Browser channel" }).textContent,
+  ).toBe("Microsoft Edge");
+  expect(
+    wizard.getByText(/--browser auto --browser-channel edge/),
+  ).toBeTruthy();
+
+  await user.click(browser);
+  await closeWizard(wizard);
+  wizard = await openWizard();
+  expect(
+    wizard.queryByRole("combobox", { name: "Browser channel" }),
+  ).toBeNull();
+  expect(wizard.queryByText(/--browser/)).toBeNull();
+  await user.click(wizard.getByRole("switch", { name: "Browser control" }));
+  expect(
+    wizard.getByRole("combobox", { name: "Browser channel" }).textContent,
+  ).toBe("Microsoft Edge");
+});
+
+it.each([
+  "{broken",
+  '{"browser":true,"channel":"unknown"}',
+  '{"browser":"true","channel":"edge"}',
+])(
+  "falls back to the wizard defaults for invalid stored preference %s",
+  async (stored) => {
+    window.localStorage.setItem(browserPreferenceKey, stored);
+    const user = userEvent.setup();
+    mount(<ConnectDevice />);
+    await user.click(screen.getByRole("button", { name: "Connect device" }));
+    const wizard = within(
+      await screen.findByRole("dialog", { name: "Connect device" }),
+    );
+    const browser = wizard.getByRole("switch", { name: "Browser control" });
+    expect(browser.getAttribute("aria-checked")).toBe("false");
+    expect(
+      wizard.queryByRole("combobox", { name: "Browser channel" }),
+    ).toBeNull();
+    await user.click(browser);
+    expect(
+      wizard.getByRole("combobox", { name: "Browser channel" }).textContent,
+    ).toBe("Google Chrome");
   },
 );
 

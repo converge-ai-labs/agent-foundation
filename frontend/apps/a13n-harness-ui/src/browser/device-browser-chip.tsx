@@ -16,7 +16,7 @@ import { copyText } from "../platform";
 import { ErrorNotice } from "../shell/ui";
 import { result, type Schema } from "../transport/client";
 import { useGuestAccess, useTransport } from "../transport/context";
-import { CHROME_DEBUGGING, deviceBrowserHostUpdate } from "./device-status";
+import { deviceBrowserHostUpdate, remoteDebuggingUrl } from "./device-status";
 import styles from "./device-browser-chip.module.css";
 
 type Status = Schema<"DeviceBrowserStatus">;
@@ -118,7 +118,7 @@ function OwnerDeviceBrowsers({
               {awaiting.map((id) => (
                 <p key={id}>
                   {t(
-                    "Waiting for Chrome remote debugging approval on {{name}}. Click Allow in Chrome on that device.",
+                    "Waiting for remote debugging approval on {{name}}. Click Allow in the browser on that device.",
                     { name: deviceName(id) },
                   )}
                 </p>
@@ -181,7 +181,7 @@ function DeviceBrowserRow({
   const { t } = useTranslation();
   const { client } = useTransport();
   const cache = useQueryClient();
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState("");
   const command = useMutation({
     mutationFn: ({ action, mode }: Command) => {
       const params = { path: { device_id: status!.device_id } };
@@ -248,10 +248,11 @@ function DeviceBrowserRow({
     status.mode === "managed" &&
     (status.reason === "no_endpoint" || status.reason === "no_listener");
   const needsApproval = status?.online && phase === "awaiting_approval";
-  const missingChrome =
+  const debuggingUnavailable =
     status?.online &&
     !fallback &&
     (status.reason === "no_endpoint" || status.reason === "no_listener");
+  const debuggingUrl = remoteDebuggingUrl(status?.channel);
   return (
     <section className={styles.device} aria-label={name}>
       <div className={styles.identity}>
@@ -282,43 +283,45 @@ function DeviceBrowserRow({
           <p>{hostUpdate.guidance}</p>
         </div>
       )}
-      {!hostUpdate && (needsApproval || fallback || missingChrome) && (
+      {!hostUpdate && (needsApproval || fallback || debuggingUnavailable) && (
         <div className={styles.guidance}>
           <p>
             {needsApproval
               ? t(
-                  "Approve the remote debugging dialog in Chrome on this Device.",
+                  "Approve the remote debugging dialog in the browser on this Device.",
                 )
               : fallback
                 ? t(
-                    "No debuggable Chrome was found. The managed browser uses a separate profile and does not inherit your sign-ins.",
+                    "No browser with remote debugging enabled was found. The managed browser uses a separate profile and does not inherit your sign-ins.",
                   )
-                : t("Chrome is not accepting remote debugging on this Device.")}
+                : t(
+                    "The browser is not accepting remote debugging on this Device.",
+                  )}
           </p>
           {!needsApproval && (
             <>
               <p>
                 {t(
-                  "Enable remote debugging in Chrome on this Device to attach to your existing browser.",
+                  "Enable remote debugging on this Device to attach to your existing browser.",
                 )}
               </p>
               <div className={styles.copyRow}>
-                <code>{CHROME_DEBUGGING}</code>
+                <code>{debuggingUrl}</code>
                 <Button
                   type="button"
                   size="icon-sm"
                   variant="ghost"
-                  aria-label={t("Copy Chrome debugging address")}
+                  aria-label={t("Copy remote debugging address")}
                   onClick={() =>
-                    void copyText(CHROME_DEBUGGING).then(
-                      () => setCopied(true),
-                      () => setCopied(false),
+                    void copyText(debuggingUrl).then(
+                      () => setCopied(debuggingUrl),
+                      () => setCopied(""),
                     )
                   }
                 >
                   <Copy aria-hidden />
                 </Button>
-                {copied && (
+                {copied === debuggingUrl && (
                   <span role="status" className="sr-only">
                     {t("Copied")}
                   </span>

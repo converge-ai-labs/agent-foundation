@@ -24,6 +24,15 @@
 .step > button {
   justify-self: start;
 }
+.browserHints {
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.browserHints code {
+  display: inline-block;
+  max-width: 100%;
+}
 .command {
   margin: 0;
   padding: 8px 12px 12px;

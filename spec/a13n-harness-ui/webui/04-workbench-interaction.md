@@ -416,10 +416,12 @@ The [Host Browser](../11-browser.md) shares the supporting panel with Files and 
 
 ## Device Browser status
 
-**Connect device** offers a separate, off-by-default **Browser control** opt-in. It adds `--browser auto` to the command independently of shell execution and desktop access. The paired Device reports whether it advertises browser control.
+**Connect device** offers **Browser control** independently of shell execution and desktop access. The wizard remembers the toggle and browser channel in the owner's WebUI browser for this origin; the initial defaults are off and Google Chrome. Enabling browser control adds `--browser auto`; choosing another channel also adds `--browser-channel`. The paired Device reports whether it advertises browser control.
 
-An owner chat with a selected Device browser shows a **Device Browser** chip in its header. The popover lists the selected Devices in browser binding order, marks the default when it is a Device, and shows connection state, browser phase, mode, and browser identity when reported. When Chrome is not available for Attach, the popover explains the separate Managed profile and gives a copyable Chrome remote debugging address. Prepare, Retry, Switch, Disconnect, and Stop are available according to state and daemon policy. The last three affect every chat using that Device browser.
+The wizard shows where to enable remote debugging for the selected channel: `edge://inspect/#remote-debugging` for Edge and `chrome://inspect/#remote-debugging` otherwise. It explains [Envd discovery and local configuration](../../a13n-envd/12-browser.md), which govern daemon behavior across reconnects independently of the wizard preference.
 
-While a selected Device browser is awaiting approval, an inline notice names the Device, tells the owner to allow remote debugging in Chrome on that Device, and opens the same status popover for details. The notice follows the reported phase and clears when approval is no longer pending.
+An owner chat with a selected Device browser shows a **Device Browser** chip in its header. The popover lists the selected Devices in browser binding order, marks the default when it is a Device, and shows connection state, browser phase, mode, and browser identity when reported. When the browser is not available for Attach, the popover explains the separate Managed profile and gives a copyable remote debugging address based on the reported channel. Prepare, Retry, Switch, Disconnect, and Stop are available according to state and daemon policy. The last three affect every chat using that Device browser.
+
+While a selected Device browser is awaiting approval, an inline notice names the Device, tells the owner to allow remote debugging in the browser on that Device, and opens the same status popover for details. The notice follows the reported phase and clears when approval is no longer pending.
 
 Device activity does not reveal a Host Browser drawer. Device status and actions do not use viewer tickets, pause or handback, and are absent from [guest views](05-scoped-sharing.md). Host Browser controls continue to apply to an eligible Host binding.
