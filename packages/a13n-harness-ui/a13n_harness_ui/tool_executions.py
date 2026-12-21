@@ -97,6 +97,7 @@ class ToolExecutions:
         self._offered: dict[str, set[str]] = {}
         self._retry: set[str] = set()
         self._deliveries: dict[str, CancelScope] = {}
+        self._delivering: set[str] = set()
         self._suppressed: set[str] = set()
         self._group: TaskGroup | None = None
         self.deliver: Callable[[str, str, tuple[str, ...]], Awaitable[bool | Literal["unknown"]]] | None = None
@@ -159,19 +160,15 @@ class ToolExecutions:
                 scope.cancel()
 
     def has_active_work(self, thread_ids: frozenset[str]) -> bool:
+        """Drain all dispatch tasks, including refresh probes, during stop and delete."""
         return any(record.thread_id in thread_ids for record in self.runtime.active) or any(
             thread_id in self._deliveries or thread_id in self._scheduled for thread_id in thread_ids
         )
 
     def busy_thread_ids(self, *, exclude_queued_for: frozenset[str] = frozenset()) -> frozenset[str]:
-        """Include completion delivery that can still resume a child lane."""
+        """Report queued or in-flight work; a refresh probe alone leaves the Thread idle."""
         queued = (frozenset(self._pending) | frozenset(self._subagent_inputs)) - exclude_queued_for
-        return (
-            queued
-            | frozenset(self._scheduled)
-            | frozenset(self._deliveries)
-            | frozenset(record.thread_id for record in self.runtime.active)
-        )
+        return queued | frozenset(self._delivering) | frozenset(record.thread_id for record in self.runtime.active)
 
     def _notify_settled(self, thread_id: str) -> None:
         if self.settled is not None:
@@ -440,6 +437,7 @@ class ToolExecutions:
                     return
                 notices = self._subagent_inputs.pop(thread_id, [])
                 if notices and self.deliver_subagent is not None:
+                    self._delivering.add(thread_id)
                     text = "\n\n".join(item[0] for item in notices)
                     references = tuple(dict.fromkeys(key for item in notices for key in item[1]))
                     try:
@@ -451,6 +449,12 @@ class ToolExecutions:
                     if not accepted:
                         self._subagent_inputs.setdefault(thread_id, [])[:0] = notices
                 if self.store is not None:
+                    # Probe idle Threads before touching the OS lock. Re-read
+                    # under ownership because another App may deliver or delete.
+                    if thread_id not in self._pending and not self._offered.get(thread_id):
+                        if not await self.store.pending(thread_id, limit=1):
+                            return
+                        self._delivering.add(thread_id)
                     # Keep the offer owner through Run settlement, not merely
                     # enqueue. Process death releases the OS lock for takeover.
                     if not await self.store.completion_owners.acquire(thread_id):
@@ -464,6 +468,7 @@ class ToolExecutions:
                 if thread_id in self._suppressed or thread_id not in self._pending or self.deliver is None:
                     return
                 # Pop before awaiting: racing completions receive their own hint.
+                self._delivering.add(thread_id)
                 execution_ids = self._pending.pop(thread_id)
                 records = [await self.runtime.info(thread_id, key) for key in sorted(execution_ids)]
                 completion_notices: dict[str, str] = {}
@@ -513,6 +518,7 @@ class ToolExecutions:
             if self.store is not None and not self._offered.get(thread_id):
                 with CancelScope(shield=True):
                     await self.store.completion_owners.release(thread_id)
+            self._delivering.discard(thread_id)
             self._deliveries.pop(thread_id, None)
             self._scheduled.discard(thread_id)
             if thread_id in self._retry:

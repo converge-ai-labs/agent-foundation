@@ -251,12 +251,116 @@ async def test_completion_offer_has_one_app_owner_until_settlement_or_owner_exit
                 await session.run_sync(tool_executions.consume_completions, "thread-a", ("exec-a",))
             owners[0].run_settled("thread-a")
             await owners[0]._deliver("thread-a")
+            assert await second.tool_executions.completion_owners.acquire("thread-a")
+            await second.tool_executions.completion_owners.release("thread-a")
         else:
             # Loss of the offer owner must not consume an uncheckpointed hint.
             owners[0].stop()
             await first.tool_executions.completion_owners.close()
         await owners[1]._deliver("thread-a")
         assert offers == [("exec-a",)] * (1 if checkpointed else 2)
+
+
+@pytest.mark.parametrize("delete_during_probe", [False, True])
+async def test_idle_thread_completion_refresh_does_not_acquire_ownership(tmp_path, monkeypatch, delete_during_probe):
+    from a13n_harness_ui.app import open_harness_ui_app
+
+    from .test_app import _settings, _write_configuration
+
+    path = _write_configuration(tmp_path)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path) as app:
+        thread = await app.create_thread()
+        owner = app._tool_executions
+        repo = app._store.tool_executions
+        pending = repo.pending
+        entered, resume, drained = Event(), Event(), Event()
+
+        async def pause_probe(thread_id, **kwargs):
+            if thread_id == thread.thread_id:
+                entered.set()
+                await resume.wait()
+            return await pending(thread_id, **kwargs)
+
+        settled = owner.settled
+
+        def on_settled(thread_id):
+            if settled is not None:
+                settled(thread_id)
+            if thread_id == thread.thread_id and not owner.has_active_work(frozenset({thread_id})):
+                drained.set()
+
+        monkeypatch.setattr(repo, "pending", pause_probe)
+        monkeypatch.setattr(owner, "settled", on_settled)
+        owner.run_settled(thread.thread_id)
+        with fail_after(5):
+            await entered.wait()
+            assert thread.thread_id not in owner.busy_thread_ids()
+            if delete_during_probe:
+                assert await app.delete_thread(
+                    thread_id=thread.thread_id, expected_version=thread.metadata_version
+                ) == (thread.thread_id,)
+                assert await app._store.threads.get(thread.thread_id) is None
+            else:
+                resume.set()
+            await drained.wait()
+        assert not list(repo.completion_owners.directory.glob("*.lock"))
+
+
+async def test_completion_refresh_rechecks_pending_when_deletion_wins(tmp_path, monkeypatch):
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.storage.ownership import OwnershipLocks
+
+    from .test_app import _settings, _write_configuration
+
+    path = _write_configuration(tmp_path)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path) as app:
+        thread = await app.create_thread()
+        thread_id = thread.thread_id
+        repo = app._store.tool_executions
+        owner = app._tool_executions
+        await repo.save(execution(thread_id=thread_id))
+        pending, delete = repo.pending, app._threads.delete
+        owned_read, deleted, refreshed, offered = Event(), Event(), Event(), Event()
+        contender = OwnershipLocks(repo.completion_owners.directory)
+
+        async def read_pending(candidate, **kwargs):
+            if candidate == thread_id and kwargs.get("limit") != 1:
+                owned_read.set()
+                await deleted.wait()
+            return await pending(candidate, **kwargs)
+
+        async def refresh():
+            await owner._deliver(thread_id)
+            refreshed.set()
+
+        async def offer(*args):
+            offered.set()
+            return True
+
+        async def delete_after_snapshot(*args, **kwargs):
+            assert thread_id not in kwargs["busy_thread_ids"]
+            group.start_soon(refresh)
+            await owned_read.wait()
+            assert thread_id in owner.busy_thread_ids()
+            assert not await contender.acquire(thread_id)
+            result = await delete(*args, **kwargs)
+            deleted.set()
+            await refreshed.wait()
+            # Check the refresh's cleanup before the App also releases ownership.
+            assert await contender.acquire(thread_id)
+            await contender.release(thread_id)
+            return result
+
+        monkeypatch.setattr(repo, "pending", read_pending)
+        monkeypatch.setattr(app._threads, "delete", delete_after_snapshot)
+        monkeypatch.setattr(owner, "deliver", offer)
+        with fail_after(5):
+            async with create_task_group() as group:
+                assert await app.delete_thread(thread_id=thread_id, expected_version=thread.metadata_version) == (
+                    thread_id,
+                )
+        assert not offered.is_set()
+        assert thread_id not in owner.busy_thread_ids()
 
 
 async def test_deletion_blocks_retained_work_and_collects_only_deleted_family(tmp_path):
