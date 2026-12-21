@@ -1437,7 +1437,7 @@
   "Attach files": "파일 첨부",
   "Attach files - you can also paste or drop files": "파일 첨부 - 붙여 넣거나 끌어다 놓을 수도 있습니다",
   "Accepted, waiting to appear": "수락됨, 표시 대기 중",
-  "Previous run · Delivery unconfirmed": "이전 실행 · 전달 미확인",
+  "Previous run, delivery unconfirmed": "이전 실행, 전달 미확인",
   "Syncing edits…": "편집 내용 동기화 중…",
   "Submitting": "제출 중",
   "Steer": "실행 중 지시",
@@ -4701,5 +4701,6 @@
   "Live Computer disconnected.": "Live Computer 연결이 끊겼습니다.",
   "Live Computer connection timed out.": "Live Computer 연결 시간이 초과되었습니다.",
   "Microphone access is unavailable.": "마이크에 접근할 수 없습니다.",
-  "Speaker playback is unavailable.": "스피커에서 소리를 재생할 수 없습니다."
+  "Speaker playback is unavailable.": "스피커에서 소리를 재생할 수 없습니다.",
+  "Retry loading earlier messages": "이전 메시지 다시 불러오기"
 }

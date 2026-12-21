@@ -29,11 +29,12 @@ export function useNoticeLabel() {
     "Tool notification": t("Tool notification"),
     "Tool result": t("Tool result"),
   };
-  return (text: string, source: string, count = 1) => {
+  return (text: string, source: string, count = 1, mixed = false) => {
+    if (count > 1 && mixed) return t("Background notice count", { count });
     const kind = labels[executionHeaders(text)[0]?.kind];
     if (count > 1)
       return kind
-        ? `${kind} · ${count}`
+        ? `${kind} (${count})`
         : t("Background notice count", { count });
     return (
       kind ??

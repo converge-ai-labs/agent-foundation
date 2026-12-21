@@ -29,7 +29,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-from a13n_harness_ui.background_input import ACTIVITY_SOURCES
+from a13n_harness_ui.background_input import ACTIVITY_SOURCES, BACKGROUND_NOTICE_SOURCES
 from a13n_harness_ui.conversation import (
     TRANSCRIPT_PREFIX_LIMIT,
     TRANSCRIPT_TEXT_LIMIT,
@@ -83,7 +83,12 @@ def transcript_inputs(history: tuple[ModelMessage, ...], position_offset: int = 
     inputs: list[tuple[int, str, str]] = []
     for position, message in enumerate(history):
         metadata = message.metadata or {}
-        if not isinstance(message, ModelRequest) or "a13n.steering-run" in metadata or metadata.get("a13n.context"):
+        if (
+            not isinstance(message, ModelRequest)
+            or "a13n.steering-run" in metadata
+            or metadata.get("a13n.context")
+            or metadata.get("a13n.steering-source") in BACKGROUND_NOTICE_SOURCES
+        ):
             continue
         content = request_input_content(message)
         preview = input_excerpt(content)

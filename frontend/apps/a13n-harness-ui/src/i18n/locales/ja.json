@@ -1437,7 +1437,7 @@
   "Attach files": "ファイルを添付",
   "Attach files - you can also paste or drop files": "ファイルを添付 - 貼り付けやドロップでも追加できます",
   "Accepted, waiting to appear": "受理済み、反映待ち",
-  "Previous run · Delivery unconfirmed": "前回の実行 · 配信未確認",
+  "Previous run, delivery unconfirmed": "前回の実行、配信未確認",
   "Syncing edits…": "編集内容を同期中…",
   "Submitting": "送信中",
   "Steer": "途中で指示を送る",
@@ -4701,5 +4701,6 @@
   "Live Computer disconnected.": "Live Computer の接続が切断されました。",
   "Live Computer connection timed out.": "Live Computer の接続がタイムアウトしました。",
   "Microphone access is unavailable.": "マイクにアクセスできません。",
-  "Speaker playback is unavailable.": "スピーカーで再生できません。"
+  "Speaker playback is unavailable.": "スピーカーで再生できません。",
+  "Retry loading earlier messages": "以前のメッセージを再読み込み"
 }
