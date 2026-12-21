@@ -123,6 +123,7 @@ export function ModelOptions({
       </FormField>
       {("thinking" in properties || thinking !== undefined) && (
         <ChoiceField
+          id="run-option-thinking"
           label={t("Thinking effort")}
           value={thinkingValue}
           options={thinkingOptions}

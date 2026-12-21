@@ -39,22 +39,36 @@ import {
 } from "../run-configuration";
 import { ModelOptions, MediaOptions } from "./model-options";
 import { buildRunOptions, hostRulesError } from "./option-values";
+import {
+  readRunPreferences,
+  saveRunPreferences,
+  thinkingOverrides,
+  type RunPreferences,
+} from "./run-preferences";
 import { MemoryOptions } from "./memory-options";
 import styles from "./composer.module.css";
 
 export type OptionField =
-  "agent" | "environment" | "run-environment" | "memories";
+  | "model"
+  | "thinking"
+  | "agent"
+  | "environment"
+  | "run-environment"
+  | "memories";
 
 export function optionFieldId(field: OptionField) {
   return `run-option-${field}`;
 }
 
 /** The next run's overrides, held beside the message they will be sent with. */
-export function useRunOptions() {
+export function useRunOptions(preferenceKey?: string) {
   const { t } = useTranslation();
+  const [preferences, setPreferences] = useState(() =>
+    preferenceKey ? readRunPreferences(preferenceKey) : undefined,
+  );
   const [agent, setAgent] = useState(""),
     [revision, setRevision] = useState(""),
-    [model, setModel] = useState("");
+    [model, setModel] = useState(preferences?.model ?? "");
   const [mediaUnderstanding, setMediaUnderstanding] = useState<
     Schema["MediaUnderstandingSelection"]
   >({});
@@ -72,7 +86,9 @@ export function useRunOptions() {
     agent?: string;
   }>({});
   const [requestLimit, setRequestLimit] = useState("");
-  const [advanced, setAdvanced] = useState("{}");
+  const [advanced, setAdvanced] = useState(() =>
+    thinkingOverrides(preferences?.thinking),
+  );
   const [execution, setExecution] = useState<Schema["ExecutionOverride"]>({});
   const [allowedHosts, setAllowedHosts] = useState(unrestrictedHosts);
   const values = {
@@ -114,17 +130,22 @@ export function useRunOptions() {
   }
   return {
     modified,
+    preferences,
+    remember: preferenceKey
+      ? (built: ReturnType<typeof buildRunOptions>) =>
+          setPreferences(saveRunPreferences(preferenceKey, built))
+      : undefined,
     realtimeDisabledReason:
       allowedHosts.mode !== "unrestricted"
         ? t(
             "Voice calls cannot use these host rules. Choose Unrestricted in Run options or switch to a text model.",
           )
         : undefined,
-    reset: () => {
+    reset: (defaults?: RunPreferences) => {
       setAgent("");
       setRevision("");
       setRequestLimit("");
-      setModel("");
+      setModel(defaults?.model ?? "");
       setInstructions("");
       setOverrideInstructions(false);
       setMediaUnderstanding({});
@@ -135,7 +156,7 @@ export function useRunOptions() {
       setRunWorkingDirectory("");
       setMemories([]);
       setLabels({});
-      setAdvanced("{}");
+      setAdvanced(thinkingOverrides(defaults?.thinking));
       setAllowedHosts(unrestrictedHosts);
     },
     /** Every choice at once, so a dialog dismissed without applying can put them back. */
@@ -337,9 +358,15 @@ export function RunOptionsDialog({
       onOpenChange={(next) => (next ? onOpenChange(true) : onCancel())}
       size="md"
       title={t("Run options")}
-      description={t(
-        "Changes apply to the next run only. Unchanged settings are inherited.",
-      )}
+      description={
+        options.remember
+          ? t(
+              "This browser remembers the model and thinking effort for Composer in this workspace. Other changes apply to the next run only.",
+            )
+          : t(
+              "Changes apply to the next run only. Unchanged settings are inherited.",
+            )
+      }
       closeLabel={t("Close")}
       footer={
         <div className={styles.settingsFooter}>
@@ -377,7 +404,8 @@ export function RunOptionsDialog({
                   return;
                 }
                 try {
-                  options.build({ realtime });
+                  const built = options.build({ realtime });
+                  options.remember?.(built);
                   setValidation(undefined);
                   onOpenChange(false);
                 } catch (error) {

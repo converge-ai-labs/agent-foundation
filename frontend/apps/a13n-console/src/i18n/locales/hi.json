@@ -3843,6 +3843,7 @@
   "Install Envd, desktop dependencies and human control on each new sandbox.": "हर नए सैंडबॉक्स पर Envd, डेस्कटॉप डिपेंडेंसी और मानवीय नियंत्रण इंस्टॉल करें।",
   "Earlier runs": "पहले के Runs",
   "Later runs": "बाद के Runs",
+  "This browser remembers the model and thinking effort for Composer in this workspace. Other changes apply to the next run only.": "यह ब्राउज़र इस वर्कस्पेस में Composer के लिए मॉडल और सोचने का स्तर याद रखता है। अन्य बदलाव केवल अगले रन पर लागू होते हैं।",
   "Changes apply to the next run only. Unchanged settings are inherited.": "बदलाव केवल अगले Run पर लागू होते हैं। जो सेटिंग्स नहीं बदली गईं, वे इनहेरिट होती हैं।",
   "Replace the agent's instructions for this run.": "इस Run के लिए Agent के निर्देशों की जगह नए निर्देश दें।",
   "Advanced overrides": "उन्नत ओवरराइड",

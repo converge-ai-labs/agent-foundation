@@ -16,21 +16,28 @@ import { ToastProvider, TooltipProvider } from "a13n-ui";
 import { ComposerPanelContext } from "./panel-context";
 import { WorkspaceComposer, ComposerShortcut } from "./workspace-composer";
 
+const scope = vi.hoisted(() => ({ user: "usr_test", workspace: "ws_test" }));
 const api = vi.hoisted(() => ({ POST: vi.fn(), GET: vi.fn() }));
 vi.mock("../../auth/context", () => ({
+  useAuth: () => ({ data: { user: { value: { id: scope.user } } } }),
   useClient: () => ({ http: api, workspace: () => api }),
 }));
 vi.mock("../../layout/workspace", () => ({
   useWorkspace: () => ({
-    workspace: { id: "ws_test" },
-    basePath: "/workspace/ws_test",
+    workspace: { id: scope.workspace },
+    basePath: `/workspace/${scope.workspace}`,
     can: () => true,
   }),
 }));
 vi.mock("../conversations/session-stream", () => ({
   SessionStreamProvider: () => null,
 }));
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  scope.user = "usr_test";
+  scope.workspace = "ws_test";
+});
 
 function Location() {
   return <output>{useLocation().pathname}</output>;
@@ -98,22 +105,7 @@ it("names the icon-only shortcut, opens its tooltip to the right, and blocks act
   expect(show).toHaveBeenCalledTimes(1);
 });
 
-it("keeps drafts and retries the first submission in place, then continues and expands the same thread", async () => {
-  const user = userEvent.setup();
-  const message = "Run status?";
-  const instructions = "Be brief.";
-  const thread = {
-    id: "thread_1",
-    session_id: "sess_1",
-    last_run_id: "run_1",
-    current_run_id: null,
-  };
-  const run = {
-    id: "run_1",
-    thread_id: thread.id,
-    session_id: thread.session_id,
-    status: "completed",
-  };
+function mockComposerChoices(thread?: object, run?: object) {
   api.GET.mockImplementation(async (path: string) => ({
     response: new Response(null),
     data:
@@ -137,6 +129,115 @@ it("keeps drafts and retries the first submission in place, then continues and e
               ? thread
               : { items: [] },
   }));
+}
+
+it("remembers applied options across new sessions until defaults are applied", async () => {
+  const user = userEvent.setup();
+  mockComposerChoices();
+  api.POST.mockResolvedValue({ data: { id: "ap_composer" } });
+  async function openPanel() {
+    renderWorkspace();
+    await user.click(screen.getByRole("button", { name: "Ask Composer" }));
+    const panel = within(
+      await screen.findByRole("complementary", { name: "Agent Composer" }),
+    );
+    await panel.findByRole("button", { name: "Run options" });
+    return panel;
+  }
+  const legacyKey = "a13n-composer-options:v1:usr_test:ws_test:ap_composer";
+  localStorage.setItem(
+    legacyKey,
+    JSON.stringify({ options: { overrides: { instructions: "Old draft" } } }),
+  );
+  let panel = await openPanel();
+  expect(localStorage.getItem(legacyKey)).toBeNull();
+  async function newSession() {
+    const input = panel.getByRole("textbox", { name: "Message" });
+    await user.click(panel.getByRole("button", { name: "New session" }));
+    await waitFor(() => expect(input.isConnected).toBe(false));
+  }
+  const edit = async () =>
+    user.click(await panel.findByRole("button", { name: "Run options" }));
+  const click = (name: string) =>
+    user.click(screen.getByRole("button", { name }));
+  await edit();
+  await user.click(await screen.findByRole("combobox", { name: "Model" }));
+  await user.click(await screen.findByRole("option", { name: /Test model/ }));
+  await user.click(
+    screen.getByRole("switch", { name: "Override instructions" }),
+  );
+  await user.type(
+    screen.getByRole("textbox", { name: "Instructions override" }),
+    "Use examples.",
+  );
+  await click("Advanced overrides");
+  fireEvent.change(screen.getByRole("textbox", { name: "Overrides (JSON)" }), {
+    target: {
+      value:
+        '{"model_settings":{"thinking":false,"temperature":0.2},"skills":[]}',
+    },
+  });
+  await click("Apply");
+  await newSession();
+  expect(
+    await panel.findByRole("button", { name: "Model: Test model" }),
+  ).toBeTruthy();
+  await click("Thinking effort: Off");
+  expect(
+    screen
+      .getByRole("switch", { name: "Override instructions" })
+      .getAttribute("aria-checked"),
+  ).toBe("false");
+  await click("Advanced overrides");
+  const json = screen.getByRole("textbox", {
+    name: "Overrides (JSON)",
+  }) as HTMLTextAreaElement;
+  expect(JSON.parse(json.value)).toEqual({
+    model_settings: { thinking: false },
+  });
+  await click("Restore defaults");
+  await click("Cancel");
+
+  // Remount the workspace with the same browser storage.
+  for (const [userId, workspaceId] of [
+    ["usr_other", "ws_test"],
+    ["usr_test", "ws_other"],
+  ] as const) {
+    cleanup();
+    scope.user = userId;
+    scope.workspace = workspaceId;
+    const other = await openPanel();
+    expect(other.queryByRole("img", { name: "Settings modified" })).toBeNull();
+  }
+  cleanup();
+  scope.user = "usr_test";
+  scope.workspace = "ws_test";
+  panel = await openPanel();
+  expect(panel.getByRole("img", { name: "Settings modified" })).toBeTruthy();
+  await edit();
+  await click("Restore defaults");
+  await click("Apply");
+  await newSession();
+  expect(panel.queryByRole("img", { name: "Settings modified" })).toBeNull();
+});
+
+it("keeps drafts and retries the first submission in place, then continues and expands the same thread", async () => {
+  const user = userEvent.setup();
+  const message = "Run status?";
+  const instructions = "Be brief.";
+  const thread = {
+    id: "thread_1",
+    session_id: "sess_1",
+    last_run_id: "run_1",
+    current_run_id: null,
+  };
+  const run = {
+    id: "run_1",
+    thread_id: thread.id,
+    session_id: thread.session_id,
+    status: "completed",
+  };
+  mockComposerChoices(thread, run);
   let first = true;
   api.POST.mockImplementation(async (path: string) => {
     if (path.endsWith("agent-composer")) return { data: { id: "ap_composer" } };
@@ -234,7 +335,7 @@ it("keeps drafts and retries the first submission in place, then continues and e
     asset_id: "asset_1",
   });
   await user.click(panel.getByRole("button", { name: "Remove reference" }));
-  expect(panel.queryByRole("img", { name: "Settings modified" })).toBeNull();
+  expect(panel.getByRole("img", { name: "Settings modified" })).toBeTruthy();
   await user.click(panel.getByRole("button", { name: "Run options" }));
   await user.click(
     screen.getByRole("switch", { name: "Override instructions" }),
@@ -254,12 +355,22 @@ it("keeps drafts and retries the first submission in place, then continues and e
         body: {
           agent_id: "ap_composer",
           delivery: "next_run",
-          options: { overrides: { instructions: instructions } },
+          options: { overrides: { model: "model-test", instructions } },
           input: { content: [{ type: "text", text: "Continue" }] },
         },
       }),
     ),
   );
+  await waitFor(() => expect(input).toHaveProperty("value", ""));
+  await user.click(
+    await panel.findByRole("button", { name: "Model: Test model" }),
+  );
+  expect(
+    screen
+      .getByRole("switch", { name: "Override instructions" })
+      .getAttribute("aria-checked"),
+  ).toBe("false");
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
   await user.click(panel.getByRole("button", { name: "Open conversation" }));
   await screen.findByText(
     /\/sessions\/sess_1\/threads\/thread_1\/runs\/run_1/,

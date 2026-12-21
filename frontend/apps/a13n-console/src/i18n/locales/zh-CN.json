@@ -3966,6 +3966,7 @@
   "Install Envd, desktop dependencies and human control on each new sandbox.": "在每个新沙箱内安装 Envd、桌面依赖和人工接管服务。",
   "Earlier runs": "更早的运行",
   "Later runs": "更晚的运行",
+  "This browser remembers the model and thinking effort for Composer in this workspace. Other changes apply to the next run only.": "此浏览器会记住当前工作区中 Composer 的模型和思考强度。其他修改仅对下一次运行生效。",
   "Changes apply to the next run only. Unchanged settings are inherited.": "仅对下一次运行生效，未修改的设置沿用默认配置。",
   "Replace the agent's instructions for this run.": "仅在本次运行中替换 Agent 的指令。",
   "Advanced overrides": "高级覆盖",

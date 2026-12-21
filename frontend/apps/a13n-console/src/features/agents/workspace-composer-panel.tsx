@@ -11,7 +11,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
-import { useClient } from "../../auth/context";
+import { useAuth, useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
 import { commandHeaders, data, type Schema } from "../../shared/api";
 import { ErrorNotice } from "../../shared/feedback";
@@ -84,7 +84,18 @@ export default function WorkspaceComposerPanel({
       ? { ...reference, label: `Run #${position.data}` }
       : reference;
   const idempotency = useIdempotency();
-  const options = useRunOptions();
+  const userId = useAuth().data?.user.value.id;
+  const scope = userId ? `${userId}:${workspace.id}:${agentId}` : undefined;
+  const options = useRunOptions(scope && `a13n-composer-options:v2:${scope}`);
+  useEffect(() => {
+    if (!scope) return;
+    // Discard full overrides saved by the earlier preview without importing them.
+    try {
+      localStorage.removeItem(`a13n-composer-options:v1:${scope}`);
+    } catch {
+      // Browser storage is optional.
+    }
+  }, [scope]);
   const footer = useRef<HTMLDivElement>(null);
   const threadQuery = useQuery({
     ...conversationQueries(client, workspace.id).thread(threadId),
@@ -198,7 +209,7 @@ export default function WorkspaceComposerPanel({
         cache.setQueryData(keys.run(receipt.run.id), receipt.run);
       setThreadId(receipt.thread.id);
       idempotency.reset();
-      options.reset();
+      options.reset(options.preferences);
       void invalidateConversation(cache, workspace.id, {
         sessionId: receipt.thread.session_id,
         threadId: receipt.thread.id,
