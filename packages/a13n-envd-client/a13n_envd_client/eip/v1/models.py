@@ -298,6 +298,72 @@ class AtspiRangeScrollAlignment(StrEnum):
     ANYWHERE = "anywhere"
 
 
+class BrowserChannel(StrEnum):
+    CHROME = "chrome"
+    CHROME_BETA = "chrome-beta"
+    CHROME_DEV = "chrome-dev"
+    CHROME_CANARY = "chrome-canary"
+    CHROMIUM = "chromium"
+    EDGE = "edge"
+    BRAVE = "brave"
+
+
+class BrowserMode(StrEnum):
+    ATTACH = "attach"
+    MANAGED = "managed"
+
+
+class BrowserPhase(StrEnum):
+    IDLE = "idle"
+    PREPARING = "preparing"
+    AWAITING_APPROVAL = "awaiting_approval"
+    LAUNCHING = "launching"
+    PREPARED = "prepared"
+    OPENING = "opening"
+    CONNECTED = "connected"
+    STOPPING = "stopping"
+    STOPPED = "stopped"
+    DISCONNECTED = "disconnected"
+    FAILED = "failed"
+
+
+class BrowserPolicy(StrEnum):
+    OFF = "off"
+    AUTO = "auto"
+    ATTACH = "attach"
+    MANAGED = "managed"
+
+
+class BrowserReason(StrEnum):
+    NO_ENDPOINT = "no_endpoint"
+    NO_LISTENER = "no_listener"
+    ENDPOINT_UNREADABLE = "endpoint_unreadable"
+    ENDPOINT_INVALID = "endpoint_invalid"
+    APPROVAL_REJECTED = "approval_rejected"
+    APPROVAL_TIMEOUT = "approval_timeout"
+    LOCAL_CONNECTION_FAILED = "local_connection_failed"
+    EXECUTABLE_NOT_FOUND = "executable_not_found"
+    PROFILE_UNAVAILABLE = "profile_unavailable"
+    LAUNCH_FAILED = "launch_failed"
+    LAUNCH_TIMEOUT = "launch_timeout"
+    UNCLAIMED = "unclaimed"
+    CARRIER_LOST = "carrier_lost"
+    LOCAL_CLOSED = "local_closed"
+    TUNNEL_CLOSED = "tunnel_closed"
+    TUNNEL_FAILED = "tunnel_failed"
+    UNAUTHORIZED = "unauthorized"
+    PROTOCOL_ERROR = "protocol_error"
+    TIMEOUT = "timeout"
+    MESSAGE_TOO_LARGE = "message_too_large"
+    INVALID_UTF8 = "invalid_utf8"
+    STOP_FAILED = "stop_failed"
+
+
+class BrowserStopAction(StrEnum):
+    DISCONNECT = "disconnect"
+    STOP = "stop"
+
+
 class CleanupOutcome(StrEnum):
     PENDING = "pending"
     COMPLETE = "complete"
@@ -1635,6 +1701,47 @@ class AtspiValue(EIPModel):
         result = handler(self)
         result["op"] = self.op
         return result
+
+
+class BrowserDescribeParams(EIPModel):
+    expected_device_id: Identifier
+    expected_generation: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
+
+
+class BrowserOpenCdpParams(EIPModel):
+    expected_device_id: Identifier
+    expected_generation: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
+    expected_slot: Identifier
+    tunnel_token: Annotated[StrictStr, Field(min_length=1, max_length=256)]
+
+    def __repr_args__(self) -> list[tuple[None, str]]:
+        return [(None, "[REDACTED]")]
+
+
+class BrowserPrepareParams(EIPModel):
+    expected_device_id: Identifier
+    expected_generation: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
+    expected_slot: Identifier
+    mode: BrowserMode | None = None
+
+
+class BrowserState(EIPResponseModel):
+    device_id: Identifier
+    generation: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
+    slot: Identifier
+    policy: BrowserPolicy
+    mode: BrowserMode | None = None
+    phase: BrowserPhase
+    reason: BrowserReason | None = None
+    channel: BrowserChannel
+    browser_name: Annotated[StrictStr, Field(max_length=256)] | None = None
+
+
+class BrowserStopParams(EIPModel):
+    expected_device_id: Identifier
+    expected_generation: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
+    expected_slot: Identifier
+    action: BrowserStopAction
 
 
 class CommandEnvironment(EIPModel):
@@ -4547,6 +4654,11 @@ AtspiTextRangeTextCut.model_rebuild()
 AtspiTextRangeTextDelete.model_rebuild()
 AtspiTextRangeTextSelectionAdd.model_rebuild()
 AtspiValue.model_rebuild()
+BrowserDescribeParams.model_rebuild()
+BrowserOpenCdpParams.model_rebuild()
+BrowserPrepareParams.model_rebuild()
+BrowserState.model_rebuild()
+BrowserStopParams.model_rebuild()
 CommandEnvironment.model_rebuild()
 CommandLimits.model_rebuild()
 ComputerCloseScreenStreamResult.model_rebuild()
@@ -5034,6 +5146,17 @@ __all__ = [
     "AtspiTextRangeTextDelete",
     "AtspiTextRangeTextSelectionAdd",
     "AtspiValue",
+    "BrowserChannel",
+    "BrowserDescribeParams",
+    "BrowserMode",
+    "BrowserOpenCdpParams",
+    "BrowserPhase",
+    "BrowserPolicy",
+    "BrowserPrepareParams",
+    "BrowserReason",
+    "BrowserState",
+    "BrowserStopAction",
+    "BrowserStopParams",
     "CgroupMetrics",
     "CleanupOutcome",
     "CommandEnvironment",

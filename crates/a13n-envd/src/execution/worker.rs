@@ -68,6 +68,7 @@ impl WorkerConfig {
             launcher: false,
             health: crate::health::Options::default(),
             monitoring: None,
+            browser: crate::config::BrowserConfig::default(),
             computer_use: self.computer_use,
             // Permission readiness belongs to daemon startup, not Session workers.
             computer_use_permission_timeout: Duration::ZERO,

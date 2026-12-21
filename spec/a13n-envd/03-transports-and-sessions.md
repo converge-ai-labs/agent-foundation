@@ -112,6 +112,8 @@ Missing/malformed token, upgrade 401/403, invalid TLS/hostname, endpoint policy,
 
 The listener and HTTP requester belong to trusted Host code. The Host owns product-user authorization, device registration, directory selection and cross-process placement. Browser UI does not receive daemon credentials, raw Session/transfer selectors or native operation authority. Product IDs in an EIP parameter cannot replace this trust boundary. Generic EIP is independent of any Host routing or storage design. In Service, a routed scope advertises the intersection of native methods and the scope transport's supported methods. Scope creation checks required methods against this intersection. Routed file tree and document discovery enforce their file actions on each request; document discovery requires list, stat and text-read authorization. Service preserves native stages and retry hints and forwards the downlink budget separately from operation parameters.
 
+[Device browser CDP](12-browser.md#reverse-websocket-cdp-profile) uses the same endpoint with the separate `a13n.cdp.v1` subprotocol and one-time tunnel admission. CDP failure does not affect EIP; loss of the EIP attachment closes its browser tunnel.
+
 ## Failures and Compatibility
 
 | Failure                                                            | Effect                                                                                 |

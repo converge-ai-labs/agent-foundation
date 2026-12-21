@@ -12,6 +12,11 @@ from .models import (
     AccessibilityRangeResult,
     AccessibilityTree,
     AdmissionClass,
+    BrowserDescribeParams,
+    BrowserOpenCdpParams,
+    BrowserPrepareParams,
+    BrowserState,
+    BrowserStopParams,
     ComputerA11yDescribeParams,
     ComputerA11yFindParams,
     ComputerA11yInspectParams,
@@ -228,6 +233,62 @@ class MethodSpec[P, R]:
     transfer_action: Literal["open", "close", "commit", "abort"] | None = None
     transfer_direction: Literal["server_to_client", "client_to_server"] | None = None
 
+
+BROWSER_DESCRIBE = MethodSpec(
+    name="browser.describe",
+    kind="request_response",
+    replay_class="ledger_external",
+    introduced="1.0",
+    error_family="resource",
+    transfer_action=None,
+    transfer_direction=None,
+    params_type=BrowserDescribeParams,
+    result_type=BrowserState,
+    device_scoped=True,
+    admission=AdmissionClass.ORDINARY,
+)
+
+BROWSER_OPEN_CDP = MethodSpec(
+    name="browser.open_cdp",
+    kind="request_response",
+    replay_class="ledger_external",
+    introduced="1.0",
+    error_family="resource",
+    transfer_action=None,
+    transfer_direction=None,
+    params_type=BrowserOpenCdpParams,
+    result_type=BrowserState,
+    device_scoped=True,
+    admission=AdmissionClass.ORDINARY,
+)
+
+BROWSER_PREPARE = MethodSpec(
+    name="browser.prepare",
+    kind="request_response",
+    replay_class="ledger_external",
+    introduced="1.0",
+    error_family="resource",
+    transfer_action=None,
+    transfer_direction=None,
+    params_type=BrowserPrepareParams,
+    result_type=BrowserState,
+    device_scoped=True,
+    admission=AdmissionClass.ORDINARY,
+)
+
+BROWSER_STOP = MethodSpec(
+    name="browser.stop",
+    kind="request_response",
+    replay_class="ledger_external",
+    introduced="1.0",
+    error_family="resource",
+    transfer_action=None,
+    transfer_direction=None,
+    params_type=BrowserStopParams,
+    result_type=BrowserState,
+    device_scoped=True,
+    admission=AdmissionClass.ORDINARY,
+)
 
 COMPUTER_A11Y_DESCRIBE = MethodSpec(
     name="computer.a11y_describe",
@@ -2303,6 +2364,10 @@ SHELL_EXEC = MethodSpec(
 
 METHODS = MappingProxyType(
     {
+        BROWSER_DESCRIBE.name: BROWSER_DESCRIBE,
+        BROWSER_OPEN_CDP.name: BROWSER_OPEN_CDP,
+        BROWSER_PREPARE.name: BROWSER_PREPARE,
+        BROWSER_STOP.name: BROWSER_STOP,
         COMPUTER_A11Y_DESCRIBE.name: COMPUTER_A11Y_DESCRIBE,
         COMPUTER_A11Y_FIND.name: COMPUTER_A11Y_FIND,
         COMPUTER_A11Y_INSPECT.name: COMPUTER_A11Y_INSPECT,

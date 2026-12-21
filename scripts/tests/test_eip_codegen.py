@@ -143,14 +143,18 @@ def test_checked_inspection_artifacts_follow_eip_json_profile() -> None:
     assert readiness_result["properties"]["device_id"]["minLength"] == 1
 
     methods = json.loads(METHODS_PATH.read_text(encoding="utf-8"))
-    assert methods["method_count"] == 148
+    assert methods["method_count"] == 152
     assert sum(method["replay_class"] == "active_only" for method in methods["methods"]) == 35
     assert sum(method["replay_class"] == "terminal_evidence" for method in methods["methods"]) == 103
-    assert sum(method["replay_class"] == "ledger_external" for method in methods["methods"]) == 10
+    assert sum(method["replay_class"] == "ledger_external" for method in methods["methods"]) == 14
     assert {method["jsonrpc_method"] for method in methods["methods"] if method["device_scoped"]} == {
         "initialize",
         "device.describe",
         "device.metrics",
+        "browser.describe",
+        "browser.prepare",
+        "browser.open_cdp",
+        "browser.stop",
         "directory.list",
         "session.open",
     }

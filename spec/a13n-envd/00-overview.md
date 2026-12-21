@@ -55,6 +55,8 @@ HTTP, reverse WebSocket and stdio implement the same Session semantics. HTTP req
 
 The Host owns a shared local stdio daemon's lifetime. A standalone owner can instead own a dedicated daemon. Neither model changes Session ownership.
 
+A configured outbound Device can also [prepare and connect to a local Chromium browser](12-browser.md). Its browser slot belongs to Envd and the authenticated EIP attachment, independent of Session admission and native computer use. CDP uses a separate reverse WebSocket.
+
 ## Identity and Ownership
 
 A Device identifies a connected daemon installation; generation distinguishes restarts. Hosts own their Environment resource model and supply captured folder bindings. A Session is a volatile resource owner, not a tenant, Run, or Provider lifecycle entity.

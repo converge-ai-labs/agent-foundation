@@ -201,7 +201,7 @@ mod tests {
         assert_eq!(EIP_PROTOCOL_VERSION, "1.0");
         assert_eq!((EIP_PROTOCOL_MAJOR, EIP_PROTOCOL_MINOR), (1, 0));
         assert_eq!(EIP_PROTO_PACKAGE, "a13n.agent_envd.eip.v1");
-        assert_eq!(METHODS.len(), 148);
+        assert_eq!(METHODS.len(), 152);
         assert!(
             METHODS
                 .iter()
@@ -229,6 +229,10 @@ mod tests {
                 .map(|method| method.name)
                 .collect::<Vec<_>>(),
             vec![
+                "browser.describe",
+                "browser.open_cdp",
+                "browser.prepare",
+                "browser.stop",
                 "device.describe",
                 "device.metrics",
                 "directory.list",

@@ -58,6 +58,8 @@ The configured response limit reserves space for the envelope, four maximum enco
 
 Client-actionable bounds and lifecycle timings appear in the descriptor. Specific default sizes and collection intervals are implementation tuning, not additional wire protocols. [Resource Lifetime](09-resource-lifetime-and-reclamation.md) owns eligibility and cleanup semantics.
 
+Optional [browser control](12-browser.md#authority-and-configuration) is disabled by default and admitted only for outbound reverse WebSocket, excluding `connect-service`. Browser policy, channel, managed executable, and managed profile are local bootstrap choices.
+
 ## Execution Identity and Native Sudo
 
 On Linux, omitting `execution.uid`/`gid` keeps the launcher's UID/GID (including root). Explicit UID/GID must be paired (0 is valid; unprivileged launchers cannot switch accounts) and apply to native Session commands, file RPCs, transfers, cwd access, and directory discovery; VM Sessions use guest identity. Switching accounts initializes supplementary groups and `HOME`, `USER`, `LOGNAME`, `SHELL`; root-to-user transitions strip supervisor signaling authority before payload execution. `execution.allow_sudo` defaults to `true` (permitting native setuid/capabilities/sudoers); `false` (`A13N_ENVD_ALLOW_SUDO=false`, `--allow-sudo false`) sets Linux `no_new_privs` on execution workers (rejected on unsupported platforms).
@@ -99,6 +101,8 @@ Session close and collection share one cleanup path. They stop admission, abort 
 Operator shutdown, Host-owned stdio EOF or unrecoverable daemon failure begins drain. There is no EIP daemon-shutdown method. An externally operated daemon does not stop merely because it has no Sessions.
 
 Drain stops new admission, closes Sessions through the same cleanup path, waits boundedly for native cleanup and closes transport/runtime ownership. Failure is reported without claiming that unknown descendants or undeleted bytes are gone. The Host can tear down the outer sandbox when stronger guarantees are required. Resource locks do not remain held across native waits.
+
+Daemon shutdown also settles [browser ownership](12-browser.md#device-operations-and-slot-fence): close CDP sockets and terminate only Envd-managed browser processes.
 
 ## Observability and Failures
 

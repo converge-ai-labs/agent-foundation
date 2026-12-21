@@ -49,6 +49,10 @@ Options:
   --execution-gid GID           Native primary group (paired with UID)
   --allow-sudo BOOL             Permit native privilege gains (default: true)
   --egress-mode MODE            Network: inherit, deny, or controlled
+  --browser MODE                off (default), auto, attach, or managed
+  --browser-channel CHANNEL     chrome (default), chrome-beta, chrome-dev, chrome-canary, chromium, edge, or brave
+  --browser-executable PATH     Absolute executable override for managed launch
+  --browser-profile-dir PATH    Absolute managed profile directory override
   --computer-use BOOL           Enable shared macOS/X11/Windows desktop observation and input (default: false)
 
 Computer use checks desktop readiness before connecting (macOS permissions, X11 access or Windows interactive session).
@@ -111,8 +115,15 @@ impl Arguments {
                         .daemon
                         .push(absolute(PathBuf::from(value))?.into_os_string());
                 }
-                "--allow-sudo" | "--execution-uid" | "--execution-gid" | "--egress-mode"
-                | "--computer-use" => {
+                "--allow-sudo"
+                | "--execution-uid"
+                | "--execution-gid"
+                | "--egress-mode"
+                | "--computer-use"
+                | "--browser"
+                | "--browser-channel"
+                | "--browser-executable"
+                | "--browser-profile-dir" => {
                     result.daemon.push(argument);
                     result.daemon.push(value);
                 }
@@ -187,10 +198,7 @@ pub(crate) async fn prepare(
     };
     let alias = match (&arguments.host, &target_url) {
         (Some(alias), _) => alias.clone(),
-        (None, Some(url)) => format!(
-            "host-{}",
-            &hex(&Sha256::digest(url.as_str().as_bytes()))[..16]
-        ),
+        (None, Some(url)) => default_host_alias(url.as_str()),
         (None, None) => arguments.target.clone(),
     };
     let directory = state.join("hosts").join(&alias);
@@ -230,6 +238,7 @@ pub(crate) async fn prepare(
     let mut config = Config::for_connection(
         arguments.daemon,
         ConnectionBootstrap {
+            service: false,
             device_id: identity,
             name: arguments.name.or_else(|| profile.name.clone()),
             runtime_directory: directory.join("runtime"),
@@ -649,6 +658,10 @@ fn text(value: OsString) -> io::Result<String> {
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+pub(crate) fn default_host_alias(endpoint: &str) -> String {
+    format!("host-{}", &hex(&Sha256::digest(endpoint.as_bytes()))[..16])
 }
 
 fn hex(bytes: &[u8]) -> String {

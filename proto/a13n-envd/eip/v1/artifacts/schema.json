@@ -3919,6 +3919,292 @@
       "title": "AtspiValue",
       "type": "object"
     },
+    "BrowserChannel": {
+      "enum": [
+        "chrome",
+        "chrome-beta",
+        "chrome-dev",
+        "chrome-canary",
+        "chromium",
+        "edge",
+        "brave"
+      ],
+      "title": "BrowserChannel",
+      "type": "string"
+    },
+    "BrowserDescribeParams": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_device_id": {
+          "minLength": 1,
+          "title": "Expected Device Id",
+          "type": "string"
+        },
+        "expected_generation": {
+          "maximum": 18446744073709551615,
+          "minimum": 1,
+          "title": "Expected Generation",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "expected_device_id",
+        "expected_generation"
+      ],
+      "title": "BrowserDescribeParams",
+      "type": "object"
+    },
+    "BrowserMode": {
+      "enum": [
+        "attach",
+        "managed"
+      ],
+      "title": "BrowserMode",
+      "type": "string"
+    },
+    "BrowserOpenCdpParams": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_device_id": {
+          "minLength": 1,
+          "title": "Expected Device Id",
+          "type": "string"
+        },
+        "expected_generation": {
+          "maximum": 18446744073709551615,
+          "minimum": 1,
+          "title": "Expected Generation",
+          "type": "integer"
+        },
+        "expected_slot": {
+          "minLength": 1,
+          "title": "Expected Slot",
+          "type": "string"
+        },
+        "tunnel_token": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Tunnel Token",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_device_id",
+        "expected_generation",
+        "expected_slot",
+        "tunnel_token"
+      ],
+      "title": "BrowserOpenCdpParams",
+      "type": "object"
+    },
+    "BrowserPhase": {
+      "enum": [
+        "idle",
+        "preparing",
+        "awaiting_approval",
+        "launching",
+        "prepared",
+        "opening",
+        "connected",
+        "stopping",
+        "stopped",
+        "disconnected",
+        "failed"
+      ],
+      "title": "BrowserPhase",
+      "type": "string"
+    },
+    "BrowserPolicy": {
+      "enum": [
+        "off",
+        "auto",
+        "attach",
+        "managed"
+      ],
+      "title": "BrowserPolicy",
+      "type": "string"
+    },
+    "BrowserPrepareParams": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_device_id": {
+          "minLength": 1,
+          "title": "Expected Device Id",
+          "type": "string"
+        },
+        "expected_generation": {
+          "maximum": 18446744073709551615,
+          "minimum": 1,
+          "title": "Expected Generation",
+          "type": "integer"
+        },
+        "expected_slot": {
+          "minLength": 1,
+          "title": "Expected Slot",
+          "type": "string"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "expected_device_id",
+        "expected_generation",
+        "expected_slot"
+      ],
+      "title": "BrowserPrepareParams",
+      "type": "object"
+    },
+    "BrowserReason": {
+      "enum": [
+        "no_endpoint",
+        "no_listener",
+        "endpoint_unreadable",
+        "endpoint_invalid",
+        "approval_rejected",
+        "approval_timeout",
+        "local_connection_failed",
+        "executable_not_found",
+        "profile_unavailable",
+        "launch_failed",
+        "launch_timeout",
+        "unclaimed",
+        "carrier_lost",
+        "local_closed",
+        "tunnel_closed",
+        "tunnel_failed",
+        "unauthorized",
+        "protocol_error",
+        "timeout",
+        "message_too_large",
+        "invalid_utf8",
+        "stop_failed"
+      ],
+      "title": "BrowserReason",
+      "type": "string"
+    },
+    "BrowserState": {
+      "properties": {
+        "browser_name": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Browser Name"
+        },
+        "channel": {
+          "$ref": "#/$defs/BrowserChannel"
+        },
+        "device_id": {
+          "minLength": 1,
+          "title": "Device Id",
+          "type": "string"
+        },
+        "generation": {
+          "maximum": 18446744073709551615,
+          "minimum": 1,
+          "title": "Generation",
+          "type": "integer"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "phase": {
+          "$ref": "#/$defs/BrowserPhase"
+        },
+        "policy": {
+          "$ref": "#/$defs/BrowserPolicy"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "slot": {
+          "minLength": 1,
+          "title": "Slot",
+          "type": "string"
+        }
+      },
+      "required": [
+        "device_id",
+        "generation",
+        "slot",
+        "policy",
+        "phase",
+        "channel"
+      ],
+      "title": "BrowserState",
+      "type": "object"
+    },
+    "BrowserStopAction": {
+      "enum": [
+        "disconnect",
+        "stop"
+      ],
+      "title": "BrowserStopAction",
+      "type": "string"
+    },
+    "BrowserStopParams": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/BrowserStopAction"
+        },
+        "expected_device_id": {
+          "minLength": 1,
+          "title": "Expected Device Id",
+          "type": "string"
+        },
+        "expected_generation": {
+          "maximum": 18446744073709551615,
+          "minimum": 1,
+          "title": "Expected Generation",
+          "type": "integer"
+        },
+        "expected_slot": {
+          "minLength": 1,
+          "title": "Expected Slot",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_device_id",
+        "expected_generation",
+        "expected_slot",
+        "action"
+      ],
+      "title": "BrowserStopParams",
+      "type": "object"
+    },
     "CgroupMetrics": {
       "properties": {
         "cpu_max": {

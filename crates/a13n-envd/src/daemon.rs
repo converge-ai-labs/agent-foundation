@@ -165,6 +165,7 @@ impl Drop for OpeningSession {
 pub(crate) struct Daemon {
     config: Config,
     descriptor: DeviceDescriptor,
+    browser: Option<Arc<crate::browser::Supervisor>>,
     monitoring: Option<Arc<crate::monitoring::State>>,
     filesystem: Arc<DeviceFilesystem>,
     retention_quota: RetentionQuota,
@@ -221,6 +222,7 @@ pub(crate) struct Carrier {
     initialized: AtomicBool,
     closed: AtomicBool,
     outbound: mpsc::Sender<eip::DataFrame>,
+    browser_target: Option<Arc<crate::browser::Target>>,
 }
 
 impl Carrier {
@@ -325,11 +327,28 @@ impl Daemon {
             .map_err(|error| DaemonInitError::new(error.to_string()))?;
         let retention_quota = RetentionQuota::new(config)
             .map_err(|_| DaemonInitError::new("invalid retention limits"))?;
+        let browser = if config.browser.mode != eip::BrowserPolicy::Off
+            && matches!(
+                config.transport,
+                crate::config::TransportConfig::ReverseWebSocket(_)
+            ) {
+            Some(Arc::new(
+                crate::browser::Supervisor::new(
+                    config.browser.clone(),
+                    config.device_id.clone(),
+                    generation,
+                )
+                .map_err(|_| DaemonInitError::new("cannot allocate browser slot"))?,
+            ))
+        } else {
+            None
+        };
         let mut available_methods = session_methods(config);
         available_methods.extend(
             eip::METHODS
                 .iter()
                 .filter(|method| method.device_scoped)
+                .filter(|method| !method.name.starts_with("browser.") || browser.is_some())
                 .filter(|method| method.name != "directory.list" || config.directory_discovery)
                 .filter(|method| method.name != "device.metrics" || config.monitoring.is_some())
                 .map(|method| method.name.to_owned()),
@@ -346,6 +365,7 @@ impl Daemon {
                 .map(crate::monitoring::State::new),
             filesystem,
             retention_quota,
+            browser,
             capacity: DeviceCapacity::new(&config.limits),
             request_capacity: Arc::new(Semaphore::new(
                 config.limits.max_device_concurrent_operations as usize,
@@ -453,7 +473,16 @@ impl Daemon {
     }
 
     pub(crate) fn carrier(&self, outbound: mpsc::Sender<eip::DataFrame>) -> Arc<Carrier> {
+        self.reverse_carrier(outbound, None)
+    }
+
+    pub(crate) fn reverse_carrier(
+        &self,
+        outbound: mpsc::Sender<eip::DataFrame>,
+        browser_target: Option<Arc<crate::browser::Target>>,
+    ) -> Arc<Carrier> {
         Arc::new(Carrier {
+            browser_target,
             id: self.next_carrier.fetch_add(1, Ordering::Relaxed),
             authority: CarrierAuthority::Public,
             stateless: false,
@@ -463,8 +492,24 @@ impl Daemon {
         })
     }
 
+    pub(crate) async fn close_reverse_carrier(&self, carrier: &Carrier) {
+        carrier.close();
+        if let Some(browser) = &self.browser
+            && let Some(slot) = browser.carrier_lost(carrier.id)
+        {
+            let _ = slot.await;
+        }
+    }
+
+    pub(crate) async fn shutdown_browser(&self) {
+        if let Some(browser) = &self.browser {
+            browser.shutdown().await;
+        }
+    }
+
     pub(crate) fn http_carrier(&self, outbound: mpsc::Sender<eip::DataFrame>) -> Arc<Carrier> {
         Arc::new(Carrier {
+            browser_target: None,
             id: self.next_carrier.fetch_add(1, Ordering::Relaxed),
             authority: CarrierAuthority::Public,
             stateless: true,
@@ -1410,6 +1455,36 @@ impl Daemon {
     }
 }
 
+impl DeviceRequest<'_> {
+    #[allow(clippy::result_large_err, reason = "generated protocol error contract")]
+    fn browser(
+        &self,
+        id: &str,
+        generation: u64,
+    ) -> Result<(&Arc<crate::browser::Supervisor>, crate::browser::Owner<'_>), EIPError> {
+        let Some((browser, target)) = self
+            .daemon
+            .browser
+            .as_ref()
+            .zip(self.carrier.browser_target.as_ref())
+        else {
+            return Err(protocol_error(
+                ErrorType::Unsupported,
+                "browser control is disabled on this carrier",
+            ));
+        };
+        self.daemon.check_device(id, generation)?;
+        Ok((
+            browser,
+            crate::browser::Owner {
+                carrier: self.carrier.id,
+                closed: &self.carrier.closed,
+                target,
+            },
+        ))
+    }
+}
+
 impl EipDeviceHandler for DeviceRequest<'_> {
     async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult, EIPError> {
         if let Some(expected) = &params.expected_device_id
@@ -1464,6 +1539,41 @@ impl EipDeviceHandler for DeviceRequest<'_> {
         self.daemon
             .metrics_report()
             .ok_or_else(|| protocol_error(ErrorType::Unsupported, "monitoring is disabled"))
+    }
+
+    async fn browser_describe(
+        &self,
+        params: eip::BrowserDescribeParams,
+    ) -> Result<eip::BrowserState, EIPError> {
+        let (browser, _) = self.browser(&params.expected_device_id, params.expected_generation)?;
+        Ok(browser.describe())
+    }
+
+    async fn browser_prepare(
+        &self,
+        params: eip::BrowserPrepareParams,
+    ) -> Result<eip::BrowserState, EIPError> {
+        let (browser, owner) =
+            self.browser(&params.expected_device_id, params.expected_generation)?;
+        browser.prepare(owner, &params.expected_slot, params.mode)
+    }
+
+    async fn browser_open_cdp(
+        &self,
+        params: eip::BrowserOpenCdpParams,
+    ) -> Result<eip::BrowserState, EIPError> {
+        let (browser, owner) =
+            self.browser(&params.expected_device_id, params.expected_generation)?;
+        browser.open_cdp(owner, &params.expected_slot, &params.tunnel_token)
+    }
+
+    async fn browser_stop(
+        &self,
+        params: eip::BrowserStopParams,
+    ) -> Result<eip::BrowserState, EIPError> {
+        let (browser, owner) =
+            self.browser(&params.expected_device_id, params.expected_generation)?;
+        browser.stop(owner, &params.expected_slot, params.action)
     }
 
     async fn directory_list(
@@ -5787,6 +5897,7 @@ fn response_read_only(method: &str) -> bool {
             | "device.describe"
             | "directory.list"
             | "device.metrics"
+            | "browser.describe"
             | "environment.describe"
             | "environment.readiness"
             | "file.stat"
@@ -6114,6 +6225,43 @@ mod tests {
             "client": {"name": "test", "version": "1"},
             "expected_device_id": "env-test"
         })
+    }
+
+    #[tokio::test]
+    async fn disabled_browser_is_neither_advertised_nor_callable() {
+        let fixture = Fixture::new(&Config::for_test("env-test"), 1);
+        let initialized = fixture.call("initialize", initialize_params()).await;
+        let methods = initialized["result"]["descriptor"]["available_methods"]
+            .as_array()
+            .unwrap();
+        assert!(
+            !methods
+                .iter()
+                .any(|method| method.as_str().unwrap().starts_with("browser."))
+        );
+        for (method, extra) in [
+            ("browser.describe", json!({})),
+            ("browser.prepare", json!({"expected_slot": "bs-test"})),
+            (
+                "browser.open_cdp",
+                json!({"expected_slot": "bs-test", "tunnel_token": "mock-token"}),
+            ),
+            (
+                "browser.stop",
+                json!({"expected_slot": "bs-test", "action": "stop"}),
+            ),
+        ] {
+            let mut params = json!({"expected_device_id": "env-test", "expected_generation": 1});
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let result = fixture.call(method, params).await;
+            assert_eq!(
+                result["error"]["data"]["error_type"], "unsupported",
+                "{result}"
+            );
+        }
     }
 
     async fn initialize_protocol(daemon: &Fixture) -> Value {
