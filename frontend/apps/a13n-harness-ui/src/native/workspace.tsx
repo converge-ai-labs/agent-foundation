@@ -569,12 +569,9 @@ export function NativeWorkspace({
   const [changesTreeOpen, setChangesTreeOpen] = useState(
     () => readPreference("changes-tree-open", "true") !== "false",
   );
-  const toggleChangesTree = () => {
-    setChangesTreeOpen((previous) => {
-      const next = !previous;
-      writePreference("changes-tree-open", next ? "true" : "false");
-      return next;
-    });
+  const updateChangesTreeOpen = (open: boolean) => {
+    setChangesTreeOpen(open);
+    writePreference("changes-tree-open", open ? "true" : "false");
   };
   useEffect(() => {
     if (!explorerPane || pane !== "changes" || !supportingExpanded) return;
@@ -2575,7 +2572,9 @@ export function NativeWorkspace({
                               : t("Show changed files")
                           }
                           aria-expanded={changesTreeOpen}
-                          onClick={toggleChangesTree}
+                          onClick={() =>
+                            updateChangesTreeOpen(!changesTreeOpen)
+                          }
                         >
                           <ListBullets />
                         </Button>
@@ -2758,6 +2757,11 @@ export function NativeWorkspace({
                             toolbarHost={diffActionsHost}
                             showFilePicker={
                               !changesHasSplitContent || !changesTreeOpen
+                            }
+                            onCollapseSidebarForSplit={
+                              changesHasSplitContent && changesTreeOpen
+                                ? () => updateChangesTreeOpen(false)
+                                : undefined
                             }
                             threadId={threadId}
                             openFile={(target, line) => void open(target, line)}

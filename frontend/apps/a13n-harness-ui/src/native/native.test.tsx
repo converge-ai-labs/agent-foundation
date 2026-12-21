@@ -188,10 +188,10 @@ it("keeps a Split preference through a narrow pane without moving the selected c
       disconnect() {}
     },
   );
-  const { container } = render(
-    <DiffView selection={selection} openFile={vi.fn()} />,
-    { wrapper: f.Wrapper },
-  );
+  const props = { selection, openFile: vi.fn() };
+  const { container, rerender } = render(<DiffView {...props} />, {
+    wrapper: f.Wrapper,
+  });
   await screen.findByRole("region", { name: /Git patch/ });
   const card = screen.getByRole("article", { name: /^example/ });
   const root = card.parentElement!;
@@ -206,26 +206,55 @@ it("keeps a Split preference through a narrow pane without moving the selected c
       ),
     );
   };
-  const toggle = screen.getByRole("button", {
-    name: "Split",
-  }) as HTMLButtonElement;
-  expect(toggle.disabled).toBe(true);
+  const split = () =>
+    screen.getByRole<HTMLButtonElement>("button", { name: "Split" });
+  resize(559);
+  expect(split().disabled).toBe(true);
+  const user = userEvent.setup();
+  await user.hover(split().parentElement!);
+  expect(
+    (
+      await screen.findByText("Widen the diff pane to use Split view")
+    ).getAttribute("data-slot"),
+  ).toBe("tooltip-popup");
   expect(container.querySelector('[data-mode="unified"]')).not.toBeNull();
-  resize(700);
-  expect(toggle.disabled).toBe(false);
-  fireEvent.click(toggle);
+  resize(560);
+  expect(split().disabled).toBe(false);
+  fireEvent.click(split());
   expect(container.querySelector('[data-mode="split"]')).not.toBeNull();
   expect(localStorage.getItem("a13n-harness-ui.changes-diff-mode")).toBe(
     "split",
   );
-  resize(699);
-  expect(toggle.disabled).toBe(true);
+  resize(559);
+  expect(split().disabled).toBe(true);
   expect(container.querySelector('[data-mode="unified"]')).not.toBeNull();
   expect(localStorage.getItem("a13n-harness-ui.changes-diff-mode")).toBe(
     "split",
   );
-  resize(750);
+
+  // At 760px with the sidebar open, the measured diff is still narrow.
+  resize(489);
+  let toolbarOffset = 0;
+  const collapseSidebar = vi.fn(() => {
+    toolbarOffset += 30;
+  });
+  rerender(<DiffView {...props} onCollapseSidebarForSplit={collapseSidebar} />);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      return this.hasAttribute("data-mode")
+        ? new DOMRect(0, toolbarOffset - root.scrollTop, 0, 0)
+        : new DOMRect();
+    },
+  );
+  root.scrollTop = 45; // 5px down the addition row in Unified.
+  expect(split().disabled).toBe(false);
+  fireEvent.click(split());
+  expect(collapseSidebar).toHaveBeenCalledOnce();
+  expect(container.querySelector('[data-mode="unified"]')).not.toBeNull();
+  resize(745);
   expect(container.querySelector('[data-mode="split"]')).not.toBeNull();
+  // The addition moves up one 20px row and the toolbar adds 30px.
+  expect(root.scrollTop).toBe(55);
   expect(screen.getByRole("article", { name: /^example/ })).toBe(card);
 });
 
