@@ -1,3 +1,4 @@
+import { ExecutionDetailsOpen } from "./execution-details";
 import { ActiveLabel } from "./active-label";
 import { useBackground } from "./background-context";
 import { BackgroundLink, useBackgroundHandoff } from "./background-links";
@@ -503,11 +504,19 @@ function HydratedToolDetails({
   const transport = useTransport();
   const queries = useQueryClient();
   const targets = tool.contentTargets!;
+  const logOpen = useContext(ExecutionDetailsOpen);
   const fields = useQueries({
-    queries: targets.map((target) =>
-      displayContentQuery(transport, queries, target),
-    ),
+    queries: targets.map((target) => ({
+      ...displayContentQuery(transport, queries, target),
+      enabled: logOpen,
+    })),
   });
+  const resultFields = new Set([
+    "value",
+    "result",
+    "result_parts",
+    "applied_edit",
+  ]);
   const hydrated = { ...tool };
   fields.forEach(({ data }, index) => {
     if (!data) return;
@@ -522,15 +531,23 @@ function HydratedToolDetails({
       case "value":
       case "result":
         hydrated.result = data.value;
-        hydrated.resultOmitted = data.truncated;
+        if (
+          hydrated.retry &&
+          hydrated.failureFromResult &&
+          typeof data.value === "string" &&
+          data.value
+        ) {
+          hydrated.failure = data.value;
+          hydrated.generatedFailure = false;
+        }
         break;
       case "result_parts":
         if (Array.isArray(data.value))
           hydrated.resultParts = readContentParts(data.value);
-        hydrated.resultOmitted = data.truncated;
         break;
       case "applied_edit":
         if (
+          !data.truncated &&
           record(data.value) &&
           typeof data.value.file_path === "string" &&
           typeof data.value.before === "string" &&
@@ -541,16 +558,30 @@ function HydratedToolDetails({
             before: data.value.before,
             after: data.value.after,
           };
-          hydrated.editOmitted = data.truncated;
+          hydrated.editOmitted = false;
+        } else {
+          hydrated.editOmitted = true;
         }
         break;
     }
   });
+  if (targets.some((target) => resultFields.has(target.field)))
+    hydrated.resultOmitted = targets.some(
+      (target, index) =>
+        resultFields.has(target.field) &&
+        (!fields[index].data || fields[index].data.truncated),
+    );
   if (hydrated.acp && !hydrated.edit)
     hydrated.edit = acpEdit(hydrated.acp, hydrated.name, hydrated.input);
+  const editAwaitingContent = targets.some(
+    (target, index) => target.field === "applied_edit" && !fields[index].data,
+  );
   return (
     <>
-      <ToolDetailsBody tool={hydrated} />
+      <ToolDetailsBody
+        tool={hydrated}
+        editAwaitingContent={editAwaitingContent}
+      />
       {actions && <ToolActions tool={hydrated} />}
       {fields.some((field) => field.isPending) && (
         <small role="status">{t("Loading…")}</small>
@@ -570,7 +601,13 @@ function HydratedToolDetails({
   );
 }
 
-function ToolDetailsBody({ tool }: { tool: ToolView }) {
+function ToolDetailsBody({
+  tool,
+  editAwaitingContent = false,
+}: {
+  tool: ToolView;
+  editAwaitingContent?: boolean;
+}) {
   const { t } = useTranslation();
   const info = describeTool(tool);
   const textResult = parsed(tool.result);
@@ -632,7 +669,7 @@ function ToolDetailsBody({ tool }: { tool: ToolView }) {
       {((tool.images?.length ?? 0) > 0 || tool.imageUnavailable) && (
         <ToolImages tool={tool} />
       )}
-      {tool.editOmitted && (
+      {tool.editOmitted && !editAwaitingContent && (
         <p role="status">
           {t(
             "This older edit has no saved diff. The current file may have changed since then.",

@@ -591,6 +591,27 @@ export function useHistory(
   const { client } = useTransport();
   const queries = useQueryClient();
   const resetKey = rewind?.continuation;
+  const fetchWindow = async (
+    target: HistoryTarget | undefined,
+    cursor: string | undefined,
+    signal: AbortSignal,
+  ) =>
+    projectDisplay(
+      await result(
+        client.GET("/api/threads/{thread_id}/display", {
+          params: {
+            path: { thread_id: threadId },
+            query: {
+              continuation_id: continuation ?? undefined,
+              window: "conversation",
+              ...(cursor !== undefined ? { cursor } : target),
+            },
+          },
+          signal: historySignal(signal),
+        }),
+      ),
+      threadId,
+    );
   const options = (target?: HistoryTarget) => ({
     queryKey: [
       "thread",
@@ -605,30 +626,13 @@ export function useHistory(
     staleTime: Infinity,
     initialPageParam: undefined as string | undefined,
     retry: false,
-    queryFn: async ({
+    queryFn: ({
       pageParam,
       signal,
     }: {
       pageParam: string | undefined;
       signal: AbortSignal;
-    }) =>
-      projectDisplay(
-        await result(
-          client.GET("/api/threads/{thread_id}/display", {
-            params: {
-              path: { thread_id: threadId },
-              query: {
-                continuation_id: continuation ?? undefined,
-                ...(pageParam !== undefined
-                  ? { cursor: pageParam, limit: 128 }
-                  : (target ?? { window: "conversation" as const })),
-              },
-            },
-            signal: historySignal(signal),
-          }),
-        ),
-        threadId,
-      ),
+    }) => fetchWindow(target, pageParam, signal),
     getNextPageParam: (last: Schema<"TranscriptPage">) =>
       last.earlier_turns_cursor ?? undefined,
     getPreviousPageParam: (first: Schema<"TranscriptPage">) =>
@@ -731,6 +735,57 @@ export function useHistory(
     query.isSuccess,
   );
   const clearAnchor = useCallback(() => setPin(undefined), []);
+  const openingSource = JSON.stringify(queryKey);
+  const earlierCursor = query.data?.pages.at(-1)?.earlier_turns_cursor;
+  const [openingFailure, setOpeningFailure] = useState<{
+    source: string;
+    cursor: string;
+  }>();
+  const openingEarlierFailed =
+    openingFailure?.source === openingSource &&
+    openingFailure.cursor === earlierCursor;
+  const loadOpeningEarlier = () => {
+    // Own only this speculative fetch. The shared query may also be observed by
+    // LiveThreadsProvider; aborting it by key would cancel unrelated reads.
+    const controller = new AbortController();
+    const cursor = earlierCursor;
+    const done = async () => {
+      if (!cursor || queries.getQueryState(queryKey)?.fetchStatus !== "idle")
+        return false;
+      const page = await fetchWindow(
+        undefined,
+        cursor,
+        controller.signal,
+      ).catch((error: unknown) => {
+        if (!controller.signal.aborted)
+          setOpeningFailure({ source: openingSource, cursor });
+        throw error;
+      });
+      if (controller.signal.aborted || page.earlier_turns_cursor === cursor)
+        return false;
+      if (queries.getQueryState(queryKey)?.fetchStatus !== "idle") return false;
+      let inserted = false;
+      queries.setQueryData<typeof query.data>(queryKey, (data) => {
+        if (!data || data.pages.at(-1)?.earlier_turns_cursor !== cursor)
+          return data;
+        inserted = true;
+        return {
+          pages: [...data.pages, page],
+          pageParams: [...data.pageParams, cursor],
+        };
+      });
+      return inserted;
+    };
+    return { done: done(), cancel: () => controller.abort() };
+  };
+  const { fetchNextPage } = query;
+  const fetchEarlier = useCallback(
+    (opts?: Parameters<typeof fetchNextPage>[0]) => {
+      if (openingEarlierFailed) setOpeningFailure(undefined);
+      return fetchNextPage(opts);
+    },
+    [openingEarlierFailed, fetchNextPage],
+  );
   return {
     ...query,
     retryRead,
@@ -741,7 +796,10 @@ export function useHistory(
     isPreviousHistory: !query.data && !!retained,
     anchorUnavailable,
     clearAnchor,
-    cancelEarlier: () => queries.cancelQueries({ queryKey, exact: true }),
+    openingSource,
+    openingEarlierFailed,
+    loadOpeningEarlier,
+    fetchNextPage: fetchEarlier,
   };
 }
 

@@ -48,7 +48,7 @@ import {
   CircleHalf,
 } from "@phosphor-icons/react";
 import { executionTime } from "./execution-time";
-import { ExecutionDetails } from "./execution-details";
+import { ExecutionDetails, ExecutionDetailsOpen } from "./execution-details";
 import { AppCard } from "../mcp-apps/app-card";
 import {
   AsyncQuestionReceiptCard,
@@ -1144,6 +1144,7 @@ function ThinkingBody({
   segments,
   followTail,
   className,
+  autoLoad,
 }: {
   segments: {
     id: string;
@@ -1153,6 +1154,7 @@ function ThinkingBody({
     textTarget?: DisplayContentTarget;
   }[];
   followTail: boolean;
+  autoLoad?: boolean;
   className: string;
 }) {
   const { t } = useTranslation();
@@ -1236,11 +1238,12 @@ function ThinkingBody({
       }}
     >
       {segments.map((segment) =>
-        segment.textTarget ? (
+        segment.textTarget && autoLoad !== undefined ? (
           <SavedDisplayText
             key={segment.id}
             target={segment.textTarget}
             preview={segment.text}
+            autoLoad={autoLoad}
             render={(text) => <MessageText text={text} />}
           />
         ) : (
@@ -1267,6 +1270,7 @@ function Reasoning({
   hasFollowingRow?: boolean;
 }) {
   const { t } = useTranslation();
+  const logOpen = useContext(ExecutionDetailsOpen);
   const hasText = segments.some(
     (segment) => segment.textTarget || segment.text.trim().length > 0,
   );
@@ -1310,6 +1314,7 @@ function Reasoning({
       </summary>
       <ThinkingBody
         segments={segments}
+        autoLoad={logOpen && effectiveOpen}
         followTail={autoOpen && effectiveOpen}
         className={`${styles.reasoningBody} ${styles.innerReader}`}
       />

@@ -634,12 +634,8 @@ it("keeps the saved child thought separate from the child reply and hydrates bot
   const thoughtRegion = within(
     await peer.findByRole("region", { name: "Thought content" }),
   );
-  expect(thoughtRegion.getByText("Child thought preview")).toBeTruthy();
-  expect(thoughtRegion.queryByText("Child reply preview")).toBeNull();
-  fireEvent.click(
-    thoughtRegion.getByRole("button", { name: "Show full message" }),
-  );
   await thoughtRegion.findByText(/end of child reasoning/);
+  expect(thoughtRegion.queryByText("Child reply preview")).toBeNull();
   fireEvent.click(peer.getByRole("button", { name: "Show full message" }));
   await peer.findByText(/end of child reply/);
   expect(reads.map((url) => url.pathname)).toEqual([

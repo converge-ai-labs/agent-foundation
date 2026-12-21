@@ -11,6 +11,7 @@ import { Button } from "a13n-ui";
 import { useTranslation } from "../i18n";
 import { useTransport } from "../transport/context";
 import { result } from "../transport/client";
+import { useConnectivity } from "../shell/connection";
 import { ErrorNotice } from "../shell/ui";
 import { useBackground } from "./background-context";
 import {
@@ -207,27 +208,33 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
   const follow = useRef(true);
   const prepend = useRef<PrependAnchor | null>(null);
   const intent = useReaderScrollIntent();
+  const { canSubmit, canSubmitNow } = useConnectivity();
   const settled = useInitialHistoryFill(reader, {
     enabled: !!history.data,
     skip: detail.isError || history.isError || !!blocks.length,
-    hasEarlier: history.hasNextPage && !history.isPreviousHistory,
-    load: () => ({
-      done: history.fetchNextPage({ cancelRefetch: false }),
-      cancel: () => void history.cancelEarlier(),
-    }),
+    hasEarlier: history.hasNextPage,
+    canLoad: !history.isPreviousHistory && canSubmit && !history.isFetching,
+    source: history.openingSource,
+    pageCount: history.data?.pages.length ?? 0,
+    earlierCursor: history.data?.pages.at(-1)?.earlier_turns_cursor,
+    load: history.loadOpeningEarlier,
   });
-  const requestEarlier = (manual = false) => {
+  const earlierError =
+    history.isFetchNextPageError || history.openingEarlierFailed;
+  const requestEarlier = (trigger: "scroll" | "edge" | "retry") => {
     const element = reader.current;
     if (
       !element ||
       !settled ||
+      !canSubmitNow() ||
       !history.hasNextPage ||
       history.isPreviousHistory ||
       history.isFetching ||
       prepend.current ||
-      (!manual &&
+      (trigger !== "retry" && earlierError) ||
+      (trigger === "edge" && element.scrollTop > 0) ||
+      (trigger === "scroll" &&
         (follow.current ||
-          history.isFetchNextPageError ||
           element.scrollTop >= earlierPrefetchEdge(element.clientHeight)))
     )
       return;
@@ -268,7 +275,12 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
         ref={reader}
         className={`${styles.reader} a13n-scrollbar`}
         data-execution-reader
-        onWheel={intent.gesture}
+        onWheel={(event) => {
+          const element = event.currentTarget;
+          const scrollable = element.scrollHeight > element.clientHeight + 1;
+          if (scrollable) intent.gesture();
+          else if (event.deltaY < 0) requestEarlier("edge");
+        }}
         onTouchStart={intent.gesture}
         onTouchMove={intent.gesture}
         onPointerDown={intent.gesture}
@@ -276,8 +288,12 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
           if (event.buttons) intent.gesture();
         }}
         onKeyDown={(event) => {
-          if (["ArrowUp", "PageUp", "Home"].includes(event.key))
-            intent.gesture();
+          if (["ArrowUp", "PageUp", "Home"].includes(event.key)) {
+            const element = event.currentTarget;
+            const scrollable = element.scrollHeight > element.clientHeight + 1;
+            if (scrollable) intent.gesture();
+            else requestEarlier("edge");
+          }
         }}
         onScroll={() => {
           const element = reader.current!;
@@ -291,7 +307,7 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
             followLatest();
           if (!follow.current)
             readingAnchor.current = captureReadingAnchor(element);
-          if (upward) requestEarlier();
+          if (upward) requestEarlier("scroll");
         }}
       >
         <ErrorNotice
@@ -318,9 +334,9 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
           {history.hasNextPage && (
             <EarlierHistoryBoundary
               loading={history.isFetchingNextPage}
-              failed={history.isFetchNextPageError}
-              disabled={history.isPreviousHistory}
-              retry={() => requestEarlier(true)}
+              failed={earlierError}
+              disabled={history.isPreviousHistory || !canSubmit}
+              retry={() => requestEarlier("retry")}
             />
           )}
           <ChildInputLabels value={true}>

@@ -83,6 +83,7 @@ export function SavedDisplayText({
 }: {
   target: DisplayContentTarget;
   preview: string;
+  autoLoad?: boolean;
   render: (text: string) => ReactNode;
   select?: (value: unknown) => string | undefined;
 }) {
@@ -92,18 +93,21 @@ export function SavedDisplayText({
 export function SavedDisplayContent<T>({
   target,
   preview,
+  autoLoad,
   select,
   render,
 }: {
   target: DisplayContentTarget;
   preview: T;
+  autoLoad?: boolean;
   select: (value: unknown) => T | undefined;
   render: (value: T) => ReactNode;
 }) {
   const { t } = useTranslation();
   const transport = useTransport();
   const queries = useQueryClient();
-  const [expanded, setExpanded] = useState(false);
+  const [manual, setManual] = useState(false);
+  const expanded = autoLoad ?? manual;
   const id = useId();
   const query = useQuery({
     ...displayContentQuery(transport, queries, target),
@@ -114,15 +118,17 @@ export function SavedDisplayContent<T>({
   return (
     <div>
       <div id={id}>{render(expanded ? (full ?? preview) : preview)}</div>
-      <button
-        type="button"
-        className={styles.executionToggle}
-        aria-controls={id}
-        aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}
-      >
-        {expanded ? t("Show less") : t("Show full message")}
-      </button>
+      {autoLoad === undefined && (
+        <button
+          type="button"
+          className={styles.executionToggle}
+          aria-controls={id}
+          aria-expanded={expanded}
+          onClick={() => setManual(!manual)}
+        >
+          {expanded ? t("Show less") : t("Show full message")}
+        </button>
+      )}
       {expanded && query.isFetching && full === undefined && (
         <span role="status">{t("Loading message…")}</span>
       )}

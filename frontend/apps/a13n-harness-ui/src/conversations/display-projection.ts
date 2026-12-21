@@ -137,7 +137,7 @@ function parts(
               ? "success"
               : undefined),
         value: content[resultField] ?? content.failure,
-        text: retry ? (text(content.text) ?? text(content.value)) : undefined,
+        text: retry ? text(content.text) : undefined,
         content_parts: array(content.result_parts),
         tool_images: array(content.tool_images),
         tool_image_unavailable: content.tool_image_unavailable === true,
@@ -288,7 +288,12 @@ export function projectDisplay(
     earlier_turns_cursor: window.earlier_cursor,
     later_turns_cursor: window.later_cursor,
     // Presentation positions retain the wire ordinals; turn ends are exclusive.
-    total: window.items.length ? window.items.at(-1)!.ordinal + 1 : 0,
+    total:
+      window.covered_last != null
+        ? window.covered_last + 1
+        : window.items.length
+          ? window.items.at(-1)!.ordinal + 1
+          : 0,
     entries: window.items.flatMap((item): Schema<"TranscriptEntry">[] => {
       const projected = parts(item, window.continuation_id, threadId);
       const failure =

@@ -462,6 +462,10 @@ it("keeps owner and shared-route scroll positions separate for the same chat", a
       expect(transcript?.parentElement).toBeTruthy();
       return transcript!.parentElement!;
     });
+    Object.defineProperties(reader, {
+      clientHeight: { value: 600 },
+      scrollHeight: { value: 1400 },
+    });
     return {
       reader,
       close: () => {

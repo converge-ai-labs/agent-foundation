@@ -7335,6 +7335,10 @@ export interface components {
             earlier_cursor?: string | null;
             /** Later Cursor */
             later_cursor?: string | null;
+            /** Covered First */
+            covered_first?: number | null;
+            /** Covered Last */
+            covered_last?: number | null;
             position: components["schemas"]["StreamPosition"];
             /** Continuation Id */
             continuation_id: string;

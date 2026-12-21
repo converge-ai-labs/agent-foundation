@@ -1839,11 +1839,19 @@ function mountCheckpointReader() {
   vi.stubGlobal("CSS", { escape: (text: string) => text });
   const { container, unmount } = mount(`/threads/${id}`);
   const reader = container.querySelector<HTMLElement>('[class*="reading"]')!;
+  let height = 1400;
   Object.defineProperties(reader, {
     clientHeight: { value: 600 },
-    scrollHeight: { value: 1400 },
+    scrollHeight: { get: () => height },
   });
-  return { reader, unmount };
+  return {
+    reader,
+    unmount,
+    fit() {
+      height = 600;
+      reader.scrollTop = 0;
+    },
+  };
 }
 
 function replaceCheckpoint(continuation_id: string) {
@@ -1861,6 +1869,43 @@ function assistantItem(item: string, ordinal: number, text: string) {
     text,
   });
 }
+
+it.each(["wheel", "ArrowUp", "PageUp", "Home"])(
+  "loads older messages without detaching on a short conversation (%s)",
+  async (gesture) => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const earlier = vi.fn();
+    vi.mocked(fetch).mockImplementation(async (request) => {
+      const url = new URL((request as Request).url);
+      if (!url.pathname.endsWith("/display")) return original(request);
+      const continuation = url.searchParams.get("continuation_id");
+      const cursor = url.searchParams.get("cursor");
+      if (cursor) earlier(cursor, url.searchParams.get("window"));
+      return json({
+        continuation_id: continuation,
+        items: cursor
+          ? [assistantItem("earlier", 1, "Older answer")]
+          : continuation === "C1"
+            ? [assistantItem("new", 3, "New checkpoint answer")]
+            : [assistantItem("latest", 2, "Current answer")],
+        turns: [],
+        earlier_cursor: !cursor && continuation !== "C1" ? "older" : null,
+      });
+    });
+    const { reader, fit } = mountCheckpointReader();
+    await screen.findByText("Current answer");
+    expect(earlier).not.toHaveBeenCalled();
+    fit();
+    if (gesture === "wheel") fireEvent.wheel(reader, { deltaY: -20 });
+    else fireEvent.keyDown(reader, { key: gesture });
+    await screen.findByText("Older answer");
+    expect(earlier).toHaveBeenCalledExactlyOnceWith("older", "conversation");
+    await replaceCheckpoint("C1");
+    await screen.findByText("New checkpoint answer");
+    expect(screen.queryByRole("button", { name: "New output" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Back to latest" })).toBeNull();
+  },
+);
 
 async function openPendingReadingWindow() {
   let complete!: () => void;

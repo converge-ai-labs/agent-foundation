@@ -24,6 +24,7 @@ export type ToolView = {
   resultOmitted?: boolean;
   outcome?: Schema<"TranscriptPart">["outcome"];
   failure?: string;
+  failureFromResult?: boolean;
   generatedFailure?: boolean;
   retry?: boolean;
   stopped?: boolean;
@@ -131,9 +132,21 @@ const executionTools = new Set([
 ]);
 
 /** These are observations at return, never a live execution subscription. */
-function executionPhase(name: string, output: unknown): string | undefined {
-  if (name === "tool_execution_info" && Array.isArray(output))
-    return `${output.length} execution${output.length === 1 ? "" : "s"} listed`;
+function executionPhase(
+  name: string,
+  output: unknown,
+  resultOmitted?: boolean,
+): string | undefined {
+  if (name === "tool_execution_info") {
+    const count =
+      record(output) && typeof output.executions_listed === "number"
+        ? output.executions_listed
+        : !resultOmitted && Array.isArray(output)
+          ? output.length
+          : undefined;
+    if (count !== undefined)
+      return `${count} execution${count === 1 ? "" : "s"} listed`;
+  }
   if (!record(output)) return;
   if (output.status === "unavailable") return "Unavailable";
   if (
@@ -701,8 +714,8 @@ export function describeTool(tool: ToolView) {
   if (executionTools.has(tool.name)) {
     if (phase === "Awaiting result" && tool.name === "tool_execution_wait")
       phase = "Waiting";
-    else if (phase === "Result received" && !tool.resultOmitted)
-      phase = executionPhase(tool.name, output) ?? phase;
+    else if (phase === "Result received")
+      phase = executionPhase(tool.name, output, tool.resultOmitted) ?? phase;
   }
   if (
     shell &&
@@ -865,13 +878,17 @@ export function savedTools(entries: Schema<"TranscriptEntry">[]) {
           localCall ??
           (part.tool_call_id ? pending.get(identity(part)) : undefined);
         const view = call ? views.get(call) : undefined;
+        const retry = part.kind === "retry";
+        const retryFailure =
+          retry &&
+          (part.text || (typeof part.value === "string" ? part.value : ""));
         const completed: ToolView = {
           ...(view || {
             id: part.display_id ?? `${entry.position}:${index}`,
             name: part.tool_name || "Tool",
           }),
           toolCallId: part.tool_call_id ?? undefined,
-          result: part.kind === "retry" ? part.text : part.value,
+          result: retry ? retryFailure || undefined : part.value,
           resultParts: part.content_parts?.length
             ? readContentParts(part.content_parts)
             : undefined,
@@ -901,11 +918,12 @@ export function savedTools(entries: Schema<"TranscriptEntry">[]) {
           imageUnavailable: part.tool_image_unavailable,
           editOmitted: part.applied_edit?.omitted,
           editPath: part.applied_edit?.file_path,
-          retry: part.kind === "retry",
-          ...(part.kind === "retry"
+          retry,
+          ...(retry
             ? {
-                failure: part.text || "Tool input validation failed.",
-                generatedFailure: !part.text,
+                failure: retryFailure || "Tool input validation failed.",
+                failureFromResult: !part.text,
+                generatedFailure: !retryFailure,
               }
             : {}),
           inputComplete: true,

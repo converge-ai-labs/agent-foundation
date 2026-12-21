@@ -700,3 +700,94 @@ it.each(["steering", "child"])(
     ).toBe("round");
   },
 );
+
+it.each(["saved", "live preview"])(
+  "keeps reasoning hydration behind disclosures (%s)",
+  async (mode) => {
+    const livePreview = mode === "live preview";
+    const GET = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Preview unavailable"))
+      .mockResolvedValue({
+        data: { id: "inline-thought", value: "Complete saved reasoning" },
+      });
+    const queries = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wire = displayFixture({
+      continuation_id: "C0",
+      entries: [
+        input,
+        {
+          position: 1,
+          message_kind: "response",
+          parts: [{ kind: "thinking", text: "Thinking preview" }],
+        },
+        ...(livePreview ? [] : [{ ...output, position: 2 }]),
+      ],
+      turns: [
+        {
+          ...turn,
+          end_position: livePreview ? 2 : 3,
+          final_position: livePreview ? undefined : 2,
+        },
+      ],
+    });
+    const page = projectDisplay(
+      {
+        ...wire,
+        continuation_id: "C0",
+        items: wire.items.map((item) =>
+          item.kind === "reasoning_message"
+            ? {
+                ...item,
+                content_refs: {
+                  text: {
+                    id: "inline-thought",
+                    size_bytes: 800,
+                    media_type: "text/plain",
+                    preview: "Thinking preview",
+                  },
+                },
+              }
+            : item,
+        ),
+      } as Schema<"DisplayWindow">,
+      "one",
+    );
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queries}>
+          <TransportContext value={{ client: { GET } } as unknown as Transport}>
+            <ConversationTranscript
+              {...props}
+              blocks={[]}
+              entries={page.entries}
+              turns={page.turns ?? []}
+              running={livePreview}
+            />
+          </TransportContext>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    const log = screen.getByRole("button", { name: /Work log/i });
+    expect(GET).not.toHaveBeenCalled();
+    if (livePreview) {
+      expect(await screen.findByText("Thinking preview")).toBeTruthy();
+      expect(GET).not.toHaveBeenCalled();
+      queries.clear();
+      return;
+    }
+    fireEvent.click(log);
+    const thought = screen.getByText("Thought");
+    expect(GET).not.toHaveBeenCalled();
+    fireEvent.click(thought);
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await screen.findByText("Complete saved reasoning");
+    expect(GET).toHaveBeenCalledTimes(2);
+    expect(GET.mock.calls[1][1].params.query.ref_id).toBe("inline-thought");
+    fireEvent.click(log);
+    expect(GET).toHaveBeenCalledTimes(2);
+    queries.clear();
+  },
+);

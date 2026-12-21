@@ -13,6 +13,7 @@ from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
 from a13n_harness_ui.display_history import _COMPLETED_KEY, DisplayHistory, import_display_history
 from a13n_harness_ui.display_projection import display_entries
 from a13n_harness_ui.display_reader import DisplayAccess, context_header
+from a13n_harness_ui.display_wire import compact_work
 from a13n_harness_ui.errors import ThreadError
 from a13n_harness_ui.storage import display_index, display_pages, open_local_store
 from a13n_harness_ui.storage.continuations import ContinuationDisplayV2, publish_continuation, read_display_payload
@@ -966,12 +967,248 @@ async def test_conversation_window_accounts_for_encoded_response(tmp_path, monke
         assert tail.earlier_cursor
 
 
-@pytest.mark.parametrize(
-    "target", [{"limit": 64}, {"cursor": "older"}, {"turn_id": "turn"}, {"item_id": "item", "ordinal": 1}]
-)
-def test_conversation_window_rejects_explicit_targets(target):
+def test_conversation_window_accepts_one_target_without_limit():
     from a13n_harness_ui.surfaces import DisplayQuery
     from pydantic import ValidationError
 
-    with pytest.raises(ValidationError, match="without a limit or target"):
+    for target in ({"cursor": "older"}, {"turn_id": "turn"}, {"item_id": "item", "ordinal": 1}):
         DisplayQuery.model_validate({"window": "conversation", **target})
+    with pytest.raises(ValidationError, match="does not accept a limit"):
+        DisplayQuery(window="conversation", limit=64)
+    with pytest.raises(ValidationError, match="only one"):
+        DisplayQuery(window="conversation", cursor="older", turn_id="turn")
+
+
+def work_history(rows):
+    return DisplayHistory(
+        items=tuple(
+            Item(
+                id=f"work-{ordinal}",
+                ordinal=ordinal,
+                kind=kind,
+                state="completed",
+                first_stream_id="1-1",
+                last_stream_id="1-2",
+                started_at=datetime(2026, 1, 1, tzinfo=UTC),
+                content=content,
+            )
+            for ordinal, (kind, content) in enumerate(rows, 1)
+        )
+    )
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_conversation_scans_polluted_pages_and_jumps_to_original_coordinates(tmp_path, monkeypatch, legacy):
+    noise = ("observation", {"name": "a13n.shell.status", "value": {"phase": "running"}})
+    original = work_history(
+        [
+            ("text_message", {"role": "user", "text": "Old request"}),
+            ("observation", {"type": "RUN_FINISHED"}),
+            *([noise] * 1400),
+            ("text_message", {"role": "user", "text": "Latest request"}),
+            ("text_message", {"role": "assistant", "text": "Latest answer"}),
+            *([noise] * 2600),
+        ]
+    )
+    async with selected(tmp_path, monkeypatch, original, legacy=legacy) as (_, store, thread_id, ref, _):
+        reader, source = store.display_reader, ref.logical_digest
+        owner, guest = DisplayAccess(allowed), DisplayAccess(allowed, guest=True)
+        count = len(original.items)
+        raw = await reader.read_window(owner, thread_id, source)
+        assert [row.ordinal for row in raw.items] == list(range(count - 63, count + 1))
+        assert all(row.content["name"] == "a13n.shell.status" for row in raw.items)
+        tail = await reader.read_window(owner, thread_id, source, window="conversation")
+        assert tail.covered_last == count and tail.later_cursor is None
+        assert [row.content.get("text") for row in tail.items] == ["Latest request", "Latest answer"]
+        assert tail.covered_first and count - tail.covered_first < 3072
+        assert tail.earlier_cursor
+        first = await reader.read_window(owner, thread_id, source, window="conversation", cursor=tail.earlier_cursor)
+        assert first.covered_last == tail.covered_first - 1 and first.covered_first == 1
+        assert [row.ordinal for row in first.items] == [1]
+        assert first.later_cursor and first.earlier_cursor is None
+        later = await reader.read_window(owner, thread_id, source, window="conversation", cursor=first.later_cursor)
+        assert (later.covered_first, later.covered_last) == (tail.covered_first, count)
+        assert later.items == tail.items
+
+        empty = await reader.read_window(guest, thread_id, source, window="conversation")
+        assert not empty.items and empty.covered_last == count and empty.covered_first
+        assert count - empty.covered_first < 1024 and empty.earlier_cursor and empty.later_cursor is None
+        preceding = await reader.read_window(
+            guest, thread_id, source, window="conversation", cursor=empty.earlier_cursor
+        )
+        assert preceding.covered_last == empty.covered_first - 1 and preceding.later_cursor
+        assert all(not turn.preview and turn.output_preview is None for turn in preceding.turns)
+
+        jumped = await reader.read_window(owner, thread_id, source, window="conversation", turn_id="work-1")
+        assert jumped.items[0].id == "work-1"
+        telemetry = original.items[-121]
+        exact = await reader.read_window(
+            guest, thread_id, source, window="conversation", item=(telemetry.id, telemetry.ordinal)
+        )
+        (placeholder,) = exact.items
+        assert (placeholder.id, placeholder.ordinal) == (telemetry.id, telemetry.ordinal)
+        assert not placeholder.content and not placeholder.content_refs
+        with pytest.raises(ThreadError) as missing:
+            await reader.read_window(
+                owner, thread_id, source, window="conversation", item=("another-item", telemetry.ordinal)
+            )
+        assert missing.value.code == "display_content_missing"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_conversation_skips_nonrenderable_inline_harness_context(tmp_path, monkeypatch, legacy):
+    payloads = (
+        {"type": "memory_context"},
+        {"type": "skills_catalog_resolved"},
+        {"type": "environment_changed", "kind": "replaced"},
+        {"type": "environment_changed", "kind": "availability_changed"},
+        {"type": "memory_context", "large": "x" * 25_000},
+    )
+    values = [{"event": {"payload": payload}} for payload in payloads] + [{"omitted": True}]
+    original = work_history([("observation", {"name": "a13n.harness.context", "value": value}) for value in values])
+    async with selected(tmp_path, monkeypatch, original, legacy=legacy) as (_, store, thread_id, ref, _):
+        access = DisplayAccess(allowed)
+        reader = store.display_reader
+        raw = await reader.read_window(access, thread_id, ref.logical_digest)
+        assert [item.ordinal for item in raw.items] == list(range(1, 7))
+        assert "value" in raw.items[4].content_refs
+        window = await reader.read_window(access, thread_id, ref.logical_digest, window="conversation")
+        assert (window.covered_first, window.covered_last) == (1, 6)
+        assert window.items == raw.items[3:]
+
+
+async def test_conversation_hydrates_original_json_with_escaped_lone_surrogates(tmp_path, monkeypatch):
+    # The persisted string encodes as UTF-8. Decoding its inner JSON is what
+    # introduces the lone surrogate into a prospective structured preview.
+    payload = dumps({"text": "\ud800", "path": "\udc00", "extra": "x" * 600})
+    original = work_history([("tool_call", {"toolCallName": "view", "value": payload})])
+    async with selected(tmp_path, monkeypatch, original) as (_, store, thread_id, ref, _):
+        reader = store.display_reader
+        for guest in (False, True):
+            access = DisplayAccess(allowed, guest=guest)
+            window = await reader.read_window(access, thread_id, ref.logical_digest, window="conversation")
+            (item,) = window.items
+            preview = item.content["value"]
+            assert isinstance(preview, str) and payload.startswith(preview) and len(preview.encode()) == 512
+            value_ref = item.content_refs["value"]
+            assert value_ref.id.startswith("inline_") and value_ref.size_bytes == len(payload.encode())
+            assert r"\ud800" in window.model_dump_json()
+            full = await reader.read_field_content(
+                access, thread_id, ref.logical_digest, item.id, item.ordinal, "value", value_ref.id
+            )
+            assert full.value == payload and not full.truncated
+
+
+@pytest.mark.parametrize("value", [{"path": "\ud800"}, ["\udfff"]])
+async def test_wire_preview_of_unencodable_structured_value_can_be_serialized(value):
+    (item,) = work_history([("tool_call", {"toolCallName": "view", "value": value})]).items
+    preview = compact_work(item)
+    assert preview.content["value"] == ({} if isinstance(value, dict) else [])
+    assert not preview.content_refs
+    assert preview.model_dump_json()
+
+
+async def test_wire_work_previews_hydrate_only_authorized_exact_fields(tmp_path, monkeypatch):
+    thought = "火 🙂 visible reasoning\n" * 250
+    external_thought = "Previously externalized thought\n" * 900
+    path = "src/really-important-module.py"
+    args = dumps({"path": path, "command": "printf " + "extra " * 300, "payload": thought}, ensure_ascii=False)
+    body = {
+        "ok": False,
+        "execution_id": "exec-exact-id",
+        "status": {"phase": "exited", "exit_code": 42},
+        "stdout": {"text": thought, "content_complete": False, "omitted_before_bytes": 200},
+    }
+    parts = [{"type": "text", "text": thought}]
+    edit = {"file_path": path, "before": thought, "after": thought[::-1]}
+    downloads = [{"ok": True, "url": f"https://example.com/{index}/" + "x" * 250} for index in range(16)]
+    executions = [{"execution_id": f"exec-{index}", "tool_name": "shell_exec", "error": "x" * 80} for index in range(8)]
+    original = work_history(
+        [
+            ("reasoning_message", {"text": thought}),
+            ("reasoning_message", {"text": external_thought}),
+            (
+                "tool_call",
+                {
+                    "toolCallName": "shell_exec",
+                    "arguments_complete": True,
+                    "arguments": args,
+                    "value": body,
+                    "result_parts": parts,
+                    "applied_edit": edit,
+                },
+            ),
+            ("tool_call", {"toolCallName": "ask_user_question", "arguments_complete": True, "arguments": args}),
+            ("tool_call", {"toolCallName": "post_to_inbox", "arguments_complete": True, "arguments": args}),
+            ("tool_call", {"toolCallName": "download", "value": downloads}),
+            ("tool_call", {"toolCallName": "tool_execution_info", "result": dumps(executions)}),
+            (
+                "tool_call",
+                {
+                    "toolCallName": "forward",
+                    "arguments_complete": True,
+                    "arguments": {
+                        "tool": "ask_user_question_async",
+                        "padding": thought,
+                    },
+                },
+            ),
+        ]
+    )
+    async with selected(tmp_path, monkeypatch, original) as (_, store, thread_id, ref, _):
+        owner, guest = DisplayAccess(allowed), DisplayAccess(allowed, guest=True)
+        reader, source = store.display_reader, ref.logical_digest
+        raw = await reader.read_window(owner, thread_id, source)
+        wire = await reader.read_window(owner, thread_id, source, window="conversation")
+        thinking, external, tool, question, inbox, download, execution_list, private = wire.items
+        assert not raw.items[0].content_refs and raw.items[0].content["text"] == thought
+        assert thought.startswith(thinking.content["text"]) and len(thinking.content["text"].encode()) <= 512
+        ref0 = raw.items[1].content_refs["text"]
+        assert external.content_refs["text"].model_dump(exclude={"preview"}) == ref0.model_dump(exclude={"preview"})
+        assert len(external.content_refs["text"].preview.encode()) <= 512
+        assert tool.content["arguments"]["path"] == path
+        assert tool.content["arguments"]["command"].startswith("printf ")
+        assert tool.content["value"] == {**body, "stdout": {"content_complete": False, "omitted_before_bytes": 200}}
+        assert tool.content["result_parts"] == [] and tool.content["applied_edit"] == {
+            "file_path": path,
+            "omitted": True,
+        }
+        assert question.content["arguments"] == inbox.content["arguments"] == args
+        assert not question.content_refs and not inbox.content_refs
+        assert download.content["value"] == []
+        assert execution_list.content["result"] == {"executions_listed": len(executions)}
+
+        async def hydrate(scope, row, field, *, ref_id=None, source_id=source):
+            return await reader.read_field_content(
+                scope, thread_id, source_id, row.id, row.ordinal, field, ref_id or row.content_refs[field].id
+            )
+
+        for row, field, expected in (
+            (thinking, "text", thought),
+            (external, "text", external_thought),
+            (tool, "arguments", args),
+            (tool, "value", body),
+            (tool, "result_parts", parts),
+            (tool, "applied_edit", edit),
+            (download, "value", downloads),
+            (execution_list, "result", dumps(executions)),
+        ):
+            full = await hydrate(owner, row, field)
+            assert full.value == expected and not full.truncated
+        assert thinking.content_refs["text"].size_bytes == len(thought.encode())
+        assert (await hydrate(guest, thinking, "text")).value == thought
+        assert (await hydrate(guest, tool, "arguments")).value == args
+        guest_wire = await reader.read_window(guest, thread_id, source, window="conversation")
+        assert guest_wire.items[-1].content == {"redacted": True}
+        for scope, row, field, ref_id in (
+            (owner, thinking, "text", "inline_wrong"),
+            (owner, tool, "toolCallName", tool.content_refs["arguments"].id),
+            (guest, private, "arguments", None),
+            (guest, tool, "applied_edit", None),
+        ):
+            with pytest.raises(ThreadError) as missing:
+                await hydrate(scope, row, field, ref_id=ref_id)
+            assert missing.value.code == "display_content_missing"
+        with pytest.raises(ThreadError) as changed:
+            await hydrate(owner, thinking, "text", source_id="another-continuation")
+        assert changed.value.code == "thread_history_continuation_changed"
