@@ -79,6 +79,7 @@ from a13n_stream_protocol.realtime import speech_transcript, transcript_event
 _AGUI_EVENT_ADAPTER = TypeAdapter(Event)
 _ANY_ADAPTER = TypeAdapter(Any)
 _SOURCE_CORRELATION_FIELDS = ("thread_id", "run_id", "sequence", "occurred_at")
+_RESPONSES_RAW_REASONING_PROVIDERS = frozenset({"openai", "azure", "bedrock-mantle", "bedrock_mantle"})
 _MUTABLE_FIELDS_BY_EVENT_TYPE: dict[object, frozenset[str]] = {
     TextMessageContentEvent.model_fields["type"].default: frozenset({"delta"}),
     ReasoningMessageContentEvent.model_fields["type"].default: frozenset({"delta"}),
@@ -110,6 +111,10 @@ class _PartCursor:
     emitted_content: bool = False
     emitted_signature: bool = False
     citations: tuple[Citation, ...] = ()
+    # None means no evidence of raw streaming; empty slots still count as entries.
+    raw_entry_lengths: list[int] | None = None
+    # A part that emitted content without a raw entry is locked to summary text.
+    last_raw_entry: int | None = None
 
 
 @dataclass(slots=True)
@@ -598,6 +603,39 @@ def _convert_part_start(item: HarnessEvent, event: PartStartEvent, state: _Obser
     return [*previous, *(started or [_custom_pydantic_event(item, event)])]
 
 
+def _raw_content_entries(details: object) -> list[str] | None:
+    if isinstance(details, dict) and isinstance(raw := details.get("raw_content"), list):
+        return [entry if isinstance(entry, str) else "" for entry in raw]
+    return None
+
+
+def _take_raw_reasoning(cursor: _PartCursor, details: object) -> str:
+    lengths = cursor.raw_entry_lengths
+    if incremental := callable(details):
+        if lengths is None:
+            return ""
+        # Responses updaters append to one slot. Empty strings recover the delta
+        # without retaining earlier reasoning or passing SDK state to the callback.
+        details = details({"raw_content": [""] * len(lengths)})
+    entries = _raw_content_entries(details)
+    if entries is None:
+        return ""
+    if lengths is None:
+        lengths = cursor.raw_entry_lengths = []
+    lengths.extend([0] * (len(entries) - len(lengths)))
+    chunks: list[str] = []
+    for index, text in enumerate(entries):
+        chunk = text if incremental else text[lengths[index] :]
+        if not chunk:
+            continue
+        lengths[index] += len(chunk)
+        if cursor.last_raw_entry is not None and cursor.last_raw_entry != index:
+            chunks.append("\n\n")
+        chunks.append(chunk)
+        cursor.last_raw_entry = index
+    return "".join(chunks)
+
+
 def _start_part(item: HarnessEvent, event: PartStartEvent, state: _ObserverState) -> list[Event]:
     timestamp = _timestamp_ms(item)
     part = event.part
@@ -621,13 +659,18 @@ def _start_part(item: HarnessEvent, event: PartStartEvent, state: _ObserverState
         cursor = _PartCursor(
             kind="reasoning",
             part_id=message_id,
-            emitted_content=bool(part.content),
             emitted_signature=bool(part.signature),
         )
         state.parts[event.index] = cursor
         events = [ReasoningMessageStartEvent(timestamp=timestamp, message_id=message_id, role="reasoning")]
-        if part.content:
-            events.append(ReasoningMessageContentEvent(timestamp=timestamp, message_id=message_id, delta=part.content))
+        content = part.content
+        if not content:
+            content = _take_raw_reasoning(cursor, part.provider_details)
+            if cursor.raw_entry_lengths is None and part.provider_name in _RESPONSES_RAW_REASONING_PROVIDERS:
+                cursor.raw_entry_lengths = []
+        if content:
+            events.append(ReasoningMessageContentEvent(timestamp=timestamp, message_id=message_id, delta=content))
+            cursor.emitted_content = True
         if part.signature:
             events.append(
                 ReasoningEncryptedValueEvent(
@@ -679,14 +722,17 @@ def _convert_part_delta(item: HarnessEvent, event: PartDeltaEvent, state: _Obser
         events = []
         if opened:
             events.append(ReasoningMessageStartEvent(timestamp=timestamp, message_id=cursor.part_id, role="reasoning"))
+            if delta.provider_name in _RESPONSES_RAW_REASONING_PROVIDERS:
+                cursor.raw_entry_lengths = []
+        content = ""
         if delta.content_delta:
-            events.append(
-                ReasoningMessageContentEvent(
-                    timestamp=timestamp,
-                    message_id=cursor.part_id,
-                    delta=delta.content_delta,
-                )
-            )
+            if cursor.last_raw_entry is None:
+                content = delta.content_delta
+                cursor.raw_entry_lengths = None
+        elif not cursor.emitted_content or cursor.last_raw_entry is not None:
+            content = _take_raw_reasoning(cursor, delta.provider_details)
+        if content:
+            events.append(ReasoningMessageContentEvent(timestamp=timestamp, message_id=cursor.part_id, delta=content))
             cursor.emitted_content = True
         if delta.signature_delta:
             events.append(
@@ -735,8 +781,13 @@ def _convert_part_end(item: HarnessEvent, event: PartEndEvent, state: _ObserverS
         events = []
         if opened:
             events.append(ReasoningMessageStartEvent(timestamp=timestamp, message_id=message_id, role="reasoning"))
-        if part.content and not cursor.emitted_content:
-            events.append(ReasoningMessageContentEvent(timestamp=timestamp, message_id=message_id, delta=part.content))
+        content = ""
+        if cursor.last_raw_entry is not None:
+            content = _take_raw_reasoning(cursor, part.provider_details)
+        elif not cursor.emitted_content:
+            content = part.content or _take_raw_reasoning(cursor, part.provider_details)
+        if content:
+            events.append(ReasoningMessageContentEvent(timestamp=timestamp, message_id=message_id, delta=content))
         if part.signature and not cursor.emitted_signature:
             events.append(
                 ReasoningEncryptedValueEvent(

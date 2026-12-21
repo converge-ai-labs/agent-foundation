@@ -22,7 +22,7 @@ from a13n_harness import (
     SafeFailure,
 )
 from a13n_harness.usage import RunUsageSummary
-from a13n_stream_protocol import AguiObservationError, HarnessAguiObserver
+from a13n_stream_protocol import AguiObservationError, HarnessAguiObserver, HarnessAguiStreamObserver
 from ag_ui.core import Event
 from ag_ui.core.events import (
     CustomEvent,
@@ -226,6 +226,123 @@ def test_extended_agent_stream_event_preserves_serialization_aliases(event_type:
         "event_kind": source.event_kind,
         "progressValue": 1,
     }
+
+
+@pytest.mark.parametrize("boundary", ["start", "delta", "end"])
+def test_thinking_summary_wins_when_both_sources_arrive_together(boundary: str) -> None:
+    observer = HarnessAguiObserver()
+    details = {"raw_content": ["unused raw text"]}
+    part = ThinkingPart("summary", provider_details=details)
+    end = PartEndEvent(index=0, part=part)
+    if boundary == "start":
+        sources = [PartStartEvent(index=0, part=part), end]
+    elif boundary == "delta":
+        sources = [
+            PartStartEvent(index=0, part=ThinkingPart("", provider_name="openai")),
+            PartDeltaEvent(index=0, delta=ThinkingPartDelta(content_delta="summary", provider_details=details)),
+            end,
+        ]
+    else:
+        sources = [end]
+
+    start, content, closed = [
+        event for i, source in enumerate(sources) for event in observer.observe(_event(i, source))
+    ]
+    assert isinstance(start, ReasoningMessageStartEvent)
+    assert isinstance(content, ReasoningMessageContentEvent)
+    assert content.delta == "summary"
+    assert isinstance(closed, ReasoningMessageEndEvent)
+
+
+def test_raw_thinking_emits_only_snapshot_suffixes_and_ignores_late_summary() -> None:
+    observer = HarnessAguiObserver()
+    sources = [
+        PartStartEvent(index=0, part=ThinkingPart("", provider_details={"raw_content": [None, "é"]})),
+        PartDeltaEvent(index=0, delta=ThinkingPartDelta(provider_details={"raw_content": ["raw", "é!"]})),
+        PartDeltaEvent(index=0, delta=ThinkingPartDelta(provider_details={"raw_content": ["ra", "é!"]})),
+        PartDeltaEvent(index=0, delta=ThinkingPartDelta(content_delta="late summary")),
+        PartEndEvent(index=0, part=ThinkingPart("late summary", provider_details={"raw_content": ["raw end", "é!"]})),
+    ]
+    batches = [observer.observe(_event(i, source)) for i, source in enumerate(sources)]
+
+    assert [event.delta for batch in batches for event in batch if isinstance(event, ReasoningMessageContentEvent)] == [
+        "é",
+        "\n\nraw\n\n!",
+        "\n\n end",
+    ]
+    assert [event.type for event in batches[2]] == ["CUSTOM"]
+    assert [event.type for event in batches[-1]] == ["REASONING_MESSAGE_CONTENT", "REASONING_MESSAGE_END"]
+
+
+def test_thinking_end_can_supply_first_raw_text() -> None:
+    observer = HarnessAguiObserver()
+    observer.observe(_event(0, PartStartEvent(index=0, part=ThinkingPart(""))))
+    part = ThinkingPart("", provider_details={"raw_content": ["", "first", "", "second"]})
+    content, end = observer.observe(_event(1, PartEndEvent(index=0, part=part)))
+    assert isinstance(content, ReasoningMessageContentEvent)
+    assert content.delta == "first\n\nsecond"
+    assert isinstance(end, ReasoningMessageEndEvent)
+
+
+def test_thinking_signature_and_encrypted_details_do_not_emit_plaintext() -> None:
+    observer = HarnessAguiObserver()
+    part = ThinkingPart("", provider_details={"signature": "provider-signature", "encrypted_content": "ciphertext"})
+    start = observer.observe(_event(0, PartStartEvent(index=0, part=part)))
+    delta = observer.observe(_event(1, PartDeltaEvent(index=0, delta=ThinkingPartDelta(signature_delta="signature"))))
+    end = observer.observe(_event(2, PartEndEvent(index=0, part=part)))
+
+    assert [event.type for event in (*start, *delta, *end)] == [
+        "REASONING_MESSAGE_START",
+        "REASONING_ENCRYPTED_VALUE",
+        "REASONING_MESSAGE_END",
+    ]
+    assert isinstance(delta[0], ReasoningEncryptedValueEvent)
+    assert delta[0].encrypted_value == "signature"
+
+
+def test_empty_thinking_from_unknown_provider_does_not_invoke_updater() -> None:
+    def update(details: dict[str, Any] | None) -> dict[str, Any]:
+        pytest.fail("No raw reasoning evidence justifies running this updater")
+
+    observer = HarnessAguiObserver()
+    part = ThinkingPart("", provider_name="other")
+    observer.observe(_event(0, PartStartEvent(index=0, part=part)))
+    source = PartDeltaEvent(index=0, delta=ThinkingPartDelta(provider_name="other", provider_details=update))
+    [custom] = observer.observe(_event(1, source))
+    assert isinstance(custom, CustomEvent)
+    assert custom.name == "a13n.pydantic_ai.part_delta"
+
+
+@pytest.mark.parametrize("provider", ["openai", "azure", "bedrock-mantle", "bedrock_mantle"])
+def test_raw_thinking_delta_without_start_uses_empty_private_slots(provider: str) -> None:
+    def update(details: dict[str, Any] | None) -> dict[str, Any]:
+        assert details == {"raw_content": []}
+        details["raw_content"].append("first chunk")
+        return details
+
+    source = PartDeltaEvent(index=0, delta=ThinkingPartDelta(provider_name=provider, provider_details=update))
+    start, content = HarnessAguiObserver().observe(_event(0, source))
+    assert isinstance(start, ReasoningMessageStartEvent)
+    assert isinstance(content, ReasoningMessageContentEvent)
+    assert content.delta == "first chunk"
+    assert content.message_id == start.message_id
+    assert source.delta.provider_details is update
+
+
+def test_interleaved_inline_raw_reasoning_tracks_each_run_independently() -> None:
+    observer = HarnessAguiStreamObserver()
+    runs = {"root": "root", "child-a": "long child", "child-b": "b"}
+    for i, (run, text) in enumerate(runs.items()):
+        start = PartStartEvent(index=0, part=ThinkingPart("", id="shared", provider_details={"raw_content": [text]}))
+        observer.observe(_event(i, start, run_id=run))
+    for i, (run, text) in enumerate(reversed(runs.items()), start=len(runs)):
+        end = PartEndEvent(index=0, part=ThinkingPart("", id="shared", provider_details={"raw_content": [text + "!"]}))
+        content, finished = observer.observe(_event(i, end, run_id=run))
+        assert isinstance(content, ReasoningMessageContentEvent)
+        assert content.delta == "!"
+        assert finished.subagent_run_id == content.subagent_run_id == (run if run != "root" else None)
+    contents = [event for event in observer.snapshot() if isinstance(event, ReasoningMessageContentEvent)]
+    assert len({event.message_id for event in contents}) == len(runs)
 
 
 @pytest.mark.parametrize("callback", [False, True])
