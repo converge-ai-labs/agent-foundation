@@ -103,7 +103,10 @@ async def load_harness_ui_settings(
     )
     settings = HarnessUiSettings(
         storage=StorageSettings(
-            data_root=resolved_data_root, max_object_bytes=process.max_object_bytes, object_store=process.object_store
+            data_root=resolved_data_root,
+            max_object_bytes=process.max_object_bytes,
+            object_store=process.object_store,
+            subagent_detail_retention_days=process.subagent_detail_retention_days,
         ),
         log_level=process.log_level,
         log_format=process.log_format,

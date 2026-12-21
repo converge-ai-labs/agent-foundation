@@ -50,7 +50,13 @@ from a13n_harness_ui.environment_bindings import (
 from a13n_harness_ui.environment_profiles import built_in_environment_profile
 from a13n_harness_ui.errors import ConfigurationError
 from a13n_harness_ui.mcp_apps.origins import origin
-from a13n_harness_ui.settings import DEFAULT_MAX_OBJECT_BYTES, ObjectSizeLimit, ObjectStoreSettings
+from a13n_harness_ui.settings import (
+    DEFAULT_MAX_OBJECT_BYTES,
+    DEFAULT_SUBAGENT_DETAIL_RETENTION_DAYS,
+    ObjectSizeLimit,
+    ObjectStoreSettings,
+    SubagentDetailRetentionDays,
+)
 from a13n_harness_ui.subagents import BuiltinSubagentName
 
 MEDIA_KINDS: tuple[NativeInputMediaKind, ...] = ("image", "video", "audio", "document")
@@ -120,6 +126,7 @@ class BackgroundCompactionConfiguration(BackgroundCompactionPolicy, Configuratio
 class ProcessConfiguration(ConfigurationModel):
     object_store: ObjectStoreSettings = Field(default_factory=ObjectStoreSettings)
     max_object_bytes: ObjectSizeLimit = DEFAULT_MAX_OBJECT_BYTES
+    subagent_detail_retention_days: SubagentDetailRetentionDays = DEFAULT_SUBAGENT_DETAIL_RETENTION_DAYS
     pricing_auto_update: bool = True
     update_check: bool = True
     terminal_update_check: bool = True

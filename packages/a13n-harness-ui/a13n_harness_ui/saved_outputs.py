@@ -23,8 +23,9 @@ from a13n_harness_ui.saved_output_models import (
     SavedToolOutputView,
 )
 from a13n_harness_ui.storage import LocalStore, StoredChildCheckpoint
+from a13n_harness_ui.storage.child_display import child_outcome_answer
 from a13n_harness_ui.storage.display_pages import DisplayPage, read_page, read_value, restore_item
-from a13n_harness_ui.storage.objects import ObjectRef
+from a13n_harness_ui.storage.objects import ObjectKind, ObjectRef
 from a13n_harness_ui.thread_projection import _decode_cursor, _encode_cursor
 
 
@@ -136,42 +137,55 @@ class SavedOutputs:
         if (
             head is None
             or head.parent_thread_id != parent_thread_id
-            or head.selected_checkpoint is None
+            or (head.selected_checkpoint is None and head.outcome is None)
             or head.status == "running"
         ):
             raise ThreadError(
                 "Saved child output is unavailable in this parent scope.", code="saved_output_source_unavailable"
             )
-        checkpoint = await self._store.read_child_checkpoint(head)
-        if checkpoint.execution_id != execution_id or checkpoint.child_thread_id != head.child_thread_id:
-            raise ThreadError("Saved child output identity is invalid.", code="saved_output_source_unavailable")
+        if head.outcome is not None:
+            source_id = head.outcome.checkpoint_digest
+            activities = ()
+            final_answer = await child_outcome_answer(self._store.objects, head.outcome.display, execution_id)
+        else:
+            assert head.selected_checkpoint is not None
+            source_id = head.selected_checkpoint.logical_digest
+            checkpoint = await self._store.read_child_checkpoint(head)
+            if checkpoint.execution_id != execution_id or checkpoint.child_thread_id != head.child_thread_id:
+                raise ThreadError("Saved child output identity is invalid.", code="saved_output_source_unavailable")
+            activities = checkpoint.display.activities
+            final_answer = checkpoint.display.final_answer
+        # Activity pagination is tied to full detail, even though the final
+        # answer keeps its old saved-output target after expiry.
+        selection = head.display_source_id
+        assert selection is not None
         position = 0
         if cursor is not None:
             decoded = _decode_cursor(cursor, _ChildOutputCursor, code="saved_output_cursor_invalid")
             if (
                 decoded.parent_thread_id != parent_thread_id
                 or decoded.execution_id != execution_id
-                or decoded.source_id != head.selected_checkpoint.logical_digest
+                or decoded.source_id != selection
                 or decoded.position < 0
             ):
                 raise StoreConflictError("Child output cursor selection changed.", code="saved_output_target_stale")
             position = decoded.position
         values: list[SavedOutputView] = []
-        for index, activity in enumerate(checkpoint.display.activities):
+        for index, activity in enumerate(activities):
             if activity.kind == "text" and activity.text is not None:
                 target = SavedOutputTarget(
                     producing_thread_id=head.child_thread_id,
-                    source_id=head.selected_checkpoint.logical_digest,
+                    source_id=source_id,
                     location=ChildOutputLocation(execution_id=execution_id, activity=index),
                 )
                 values.append(
                     SavedOutputView(target=target, text=activity.text, offset=0, total_characters=len(activity.text))
                 )
-        if checkpoint.display.final_answer is not None:
-            text = checkpoint.display.final_answer
+        if final_answer is not None:
+            text = final_answer
             target = SavedOutputTarget(
                 producing_thread_id=head.child_thread_id,
-                source_id=head.selected_checkpoint.logical_digest,
+                source_id=source_id,
                 location=ChildOutputLocation(execution_id=execution_id),
             )
             end = min(len(text), 64 * 1024)
@@ -194,7 +208,7 @@ class SavedOutputs:
                 _ChildOutputCursor(
                     parent_thread_id=parent_thread_id,
                     execution_id=execution_id,
-                    source_id=head.selected_checkpoint.logical_digest,
+                    source_id=selection,
                     position=end,
                 )
             )
@@ -202,7 +216,8 @@ class SavedOutputs:
             else None
         )
         return SavedChildOutputPage(
-            source_id=head.selected_checkpoint.logical_digest,
+            detail_expired=head.detail_expired,
+            source_id=source_id,
             outputs=tuple(values[position:end]),
             total=len(values),
             next_cursor=next_cursor,
@@ -229,6 +244,10 @@ class SavedOutputs:
                 raise ThreadError(
                     "Saved child output requires a terminal execution.", code="saved_output_source_unavailable"
                 )
+            if head.outcome is not None and head.outcome.checkpoint_digest == target.source_id:
+                if target.location.activity is not None:
+                    raise StoreConflictError("Child activity detail has expired.", code="subagent_detail_expired")
+                return head.outcome.display
             source = head.selected_checkpoint
         if source is None or source.logical_digest != target.source_id:
             raise StoreConflictError(
@@ -274,6 +293,11 @@ class SavedOutputs:
                             return value
                     break
         else:
+            if source.object_kind == ObjectKind.continuation_display:
+                answer = await child_outcome_answer(self._store.objects, source, location.execution_id)
+                if answer is not None:
+                    return answer
+                raise ThreadError("Child outcome has no saved final answer.", code="saved_output_target_invalid")
             checkpoint = await self._store.objects.read_model(source, StoredChildCheckpoint)
             if (
                 checkpoint.execution_id == location.execution_id

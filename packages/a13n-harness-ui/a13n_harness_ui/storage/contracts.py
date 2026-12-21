@@ -590,6 +590,18 @@ class StoredChildCheckpoint(StoredContract):
         return payload
 
 
+EXPIRED_CHILD_SOURCE_PREFIX = "expired:"
+
+
+class ChildOutcome(StoredContract):
+    """Inspection receipt paired with the immutable segment identity and terminal status in the head."""
+
+    root_thread_id: str
+    checkpoint_digest: Digest  # Retained final-output coordinates, not an object-store edge.
+    display: ObjectRef
+    mcp_apps: tuple[AppReference, ...] = ()
+
+
 class ChildExecutionHead(StoredContract):
     execution_id: str
     parent_thread_id: str
@@ -599,6 +611,7 @@ class ChildExecutionHead(StoredContract):
     run_composition: ObjectRef
     status: ExecutionStatus
     selected_checkpoint: ObjectRef | None
+    outcome: ChildOutcome | None = None
     resumed_from: str | None
     failure: SafeFailure | None
     created_at: datetime
@@ -615,8 +628,18 @@ class ChildExecutionHead(StoredContract):
         return value.astimezone(UTC)
 
     @property
+    def detail_expired(self) -> bool:
+        return self.outcome is not None
+
+    @property
+    def display_source_id(self) -> str | None:
+        if self.outcome is not None:
+            return self.outcome.display.logical_digest
+        return self.selected_checkpoint.logical_digest if self.selected_checkpoint is not None else None
+
+    @property
     def resumable(self) -> bool:
-        return self.status == "succeeded" and self.selected_checkpoint is not None
+        return self.status == "succeeded" and self.selected_checkpoint is not None and not self.detail_expired
 
 
 class EnvironmentBindingKey(StoredContract):

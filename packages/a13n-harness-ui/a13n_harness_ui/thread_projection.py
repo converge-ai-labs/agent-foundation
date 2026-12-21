@@ -413,10 +413,13 @@ class ThreadProjectionService:
         thread, summary = await self._thread_with_summary(thread_id)
         continuation_id = None
         requests: tuple[DeferredRequestView, ...] = ()
+        detail_expired = False
         if thread.parent_thread_id is not None:
             child = await self._store.child_executions.latest_checkpoint_for_child(thread_id)
-            if child is not None and child.selected_checkpoint is not None:
-                continuation_id = child.selected_checkpoint.logical_digest
+            if child is not None:
+                detail_expired = child.detail_expired
+                if child.selected_checkpoint is not None:
+                    continuation_id = child.selected_checkpoint.logical_digest
         elif thread.continuation is not None:
             continuation_id = thread.continuation.logical_digest
             if thread.read_model is not None:
@@ -451,6 +454,7 @@ class ThreadProjectionService:
             else None,
             peer_tier=acp_live_peer[2] if is_acp else None,
             continuation_id=continuation_id,
+            detail_expired=detail_expired,
             deferred_requests=requests,
             available_actions=() if thread.memory_scope is not None else tuple(actions),
             model_display=await self._acp_model_display(thread, summary.configuration)
@@ -952,7 +956,7 @@ class ThreadProjectionService:
                 old_tail = (offset, entries, turns)
             history = _TranscriptView(self._store.objects, source, completion_version, (*display.seals, tail))
             history._current = old_tail
-            if child is not None:
+            if child is not None and not child.detail_expired:
                 history.native_child = await reader.child_transcript(child)
                 entries, turns = await to_thread.run_sync(_transcript_rows, history.native_child, 0)
                 history.message_count, history.turn_count = len(entries), len(turns)

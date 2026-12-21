@@ -42,11 +42,14 @@ def _sidecar_ref(digest: str | None) -> ObjectRef | None:
 
 
 def _current_source():
+    from .repositories import child_display_source
+
+    source = child_display_source()
     child = (
-        select(ChildExecutionRecord.selected_checkpoint_digest)
+        select(source)
         .where(
             ChildExecutionRecord.child_thread_id == ThreadRecord.thread_id,
-            ChildExecutionRecord.selected_checkpoint_digest.is_not(None),
+            source.is_not(None),
         )
         .order_by(ChildExecutionRecord.segment_index.desc())
         .limit(1)

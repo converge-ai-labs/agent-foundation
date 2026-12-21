@@ -90,6 +90,7 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
             connection.execute(text("ALTER TABLE thread ADD COLUMN read_model_schema_version VARCHAR(64)"))
             connection.execute(text("ALTER TABLE thread ADD COLUMN read_model_json TEXT"))
             connection.execute(text("ALTER TABLE thread ADD COLUMN last_execution_json TEXT"))
+            connection.execute(text("ALTER TABLE child_execution ADD COLUMN outcome_json TEXT"))
             connection.execute(text("ALTER TABLE thread ADD COLUMN external_context_json TEXT"))
             connection.execute(text("ALTER TABLE thread ADD COLUMN unread BOOLEAN NOT NULL DEFAULT 0"))
             connection.execute(text("ALTER TABLE thread ADD COLUMN read_state_version INTEGER NOT NULL DEFAULT 0"))

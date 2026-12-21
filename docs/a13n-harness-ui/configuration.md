@@ -159,3 +159,14 @@ Configure the optional always-on Bot under `webui.bot:` in `a13n-harness-ui.yaml
 ## Object store
 
 Harness UI automatically retains a local Thread-scoped Object Store (`ObjectStoreSettings` in `HarnessUiSettings` when embedding) so media and large outputs can be reused across tool calls via `object_ref_tools` without repeating base64 payloads in model history.
+
+## Subagent detail retention
+
+Harness UI keeps the detailed history and resumable checkpoint of an idle, settled subagent for seven days by default. After expiry, you can still inspect its status, failure if any, and saved final answer. To continue the work after the checkpoint expires, delegate a new subagent and give it the retained answer as context.
+
+Set a positive number of days in the root YAML file, or set `"never"` to disable expiry. Restart Harness UI to apply the change.
+
+```yaml
+process:
+  subagent_detail_retention_days: "never"
+```

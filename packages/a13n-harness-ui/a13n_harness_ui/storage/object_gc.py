@@ -15,7 +15,7 @@ from typing import Any, Literal
 from anyio import to_thread
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, FiniteFloat, TypeAdapter
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 from a13n_harness_ui.errors import ObjectIntegrityError
 from a13n_harness_ui.restart_models import RestartBatch
@@ -61,7 +61,7 @@ class SweepResult:
 
 
 def _snapshot_refs(rows: tuple[Any, ...]) -> Iterator[ObjectRef]:
-    initial, selected, completion, children, occurrences, restart, sidecars = rows
+    initial, selected, completion, children, outcomes, occurrences, restart, sidecars = rows
     for digest, _, _ in sidecars:
         yield ObjectRef(object_kind=ObjectKind.continuation_display, object_schema_version="1", logical_digest=digest)
     for kind, pairs in (
@@ -69,6 +69,7 @@ def _snapshot_refs(rows: tuple[Any, ...]) -> Iterator[ObjectRef]:
         (ObjectKind.continuation, selected),
         (ObjectKind.continuation, completion),
         (ObjectKind.child_checkpoint, children),
+        (ObjectKind.continuation_display, outcomes),
         (ObjectKind.continuation, occurrences),
     ):
         for version, digest in pairs:
@@ -147,6 +148,15 @@ class CheckpointPruner:
             ):
                 if version is not None or digest is not None:
                     children.add((version, digest))
+            outcomes = set(
+                (version, digest)
+                for version, digest in await session.execute(
+                    select(
+                        func.json_extract(ChildExecutionRecord.outcome_json, "$.display.object_schema_version"),
+                        func.json_extract(ChildExecutionRecord.outcome_json, "$.display.logical_digest"),
+                    ).where(ChildExecutionRecord.outcome_json.is_not(None))
+                )
+            )
             for digest in await session.scalars(
                 select(ScheduleOccurrenceRecord.continuation_digest).where(
                     ScheduleOccurrenceRecord.finished_at.is_(None),
@@ -156,7 +166,7 @@ class CheckpointPruner:
                 occurrences.add(("1", digest))
             restart = await session.scalar(select(PlannedRestartRecord.payload))
             sidecars = frozenset((await session.execute(live_sidecars())).tuples())
-        return initial, selected, completion, children, occurrences, restart, sidecars
+        return initial, selected, completion, children, outcomes, occurrences, restart, sidecars
 
     def _mark(self, roots: set[ObjectRef]) -> tuple[set[ObjectRef], int, int]:
         reachable = set(roots)

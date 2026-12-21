@@ -20,6 +20,7 @@ from .bot import BotRepository
 from .bot_inbox import BotInboxRepository
 from .bot_notes import BotNoteRepository
 from .checkpoint_lock import checkpoint_lock
+from .child_expiry import ChildDetailExpiry
 from .compaction import CompactionRepository
 from .connectors import ConnectorRepository
 from .continuations import ContinuationPayload, read_continuation
@@ -102,6 +103,7 @@ class LocalStore:
         self.mcp_oauth = McpOAuthRepository(database.sessions)
         self.restarts = RestartRepository(database.sessions)
         self.child_executions = ChildExecutionRepository(database.sessions)
+        self.child_detail_expiry = ChildDetailExpiry(database.sessions, objects)
         self.environment_states = EnvironmentStateRepository(database.sessions)
         self.envd_sessions = EnvdSessionRepository(database.sessions)
         self.tool_executions = ToolExecutionRepository(database.sessions, objects, layout.root)

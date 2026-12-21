@@ -4178,6 +4178,7 @@ class HarnessUiApp:
             ("draft_scratch", self._prune_draft_scratch),
             ("object_library", self._prune_object_library),
             ("compaction", self._prune_compactions),
+            ("subagent_detail", self._prune_subagent_detail),
             ("checkpoint", self._store.checkpoints.prune),
             ("display_sidecar", self._store.display_index.prune),
             ("metadata_vacuum", self._store.vacuum_metadata),
@@ -4190,6 +4191,31 @@ class HarnessUiApp:
                 get_logger(__name__).warning(
                     "Storage pruning failed", extra={"kind": kind, "error_type": type(exc).__name__}
                 )
+
+    async def _prune_subagent_detail(self) -> None:
+        expiry = self._store.child_detail_expiry
+        cutoff, prepared = await expiry.prepare(self._settings.storage.subagent_detail_retention_days)
+        if not prepared:
+            return
+        roots = {item.outcome.root_thread_id for item in prepared}
+        idle = set()
+        # Reuse root admission and child settlement fences only for the short
+        # writer phase. Immutable checkpoint reads and publication are above.
+        async with AsyncExitStack() as stack:
+            for root in sorted(roots):
+                if self._root_runs.busy_thread_ids((root,), include_admission=True):
+                    continue
+                try:
+                    await stack.enter_async_context(self._root_runs.require_inactive(root, clear_interaction=False))
+                except RunCoordinationError as exc:
+                    if exc.code != "thread_run_active":
+                        raise
+                else:
+                    idle.add(root)
+            selected = tuple(item for item in prepared if item.outcome.root_thread_id in idle)
+            if selected:
+                async with self._subagent_operator.guard_execution_admission() as active:
+                    await expiry.commit(cutoff, selected, active=active, busy=self._tool_executions.busy_thread_ids())
 
     async def _prune_object_library(self) -> None:
         from a13n_harness_ui.object_store import prune

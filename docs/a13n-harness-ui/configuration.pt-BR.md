@@ -159,3 +159,14 @@ Configure o Bot opcional de funcionamento contínuo em `webui.bot:` no `a13n-har
 ## Armazenamento de objetos
 
 O Harness UI mantém automaticamente um armazenamento local de objetos por thread (`ObjectStoreSettings` em `HarnessUiSettings` quando incorporado a outro aplicativo). Assim, mídias e saídas grandes podem ser reutilizadas entre chamadas de ferramenta com `object_ref_tools`, sem repetir dados em base64 no histórico enviado ao modelo.
+
+## Retenção de detalhes dos subagentes
+
+Por padrão, o Harness UI mantém por sete dias o histórico detalhado e o ponto de retomada de um subagente cuja execução já terminou. Depois desse prazo, ainda é possível consultar o status, eventuais falhas e a resposta final salva. Para continuar o trabalho, delegue a um novo subagente e forneça a resposta salva como contexto.
+
+No arquivo YAML raiz, defina um número inteiro positivo de dias ou use `"never"` para desativar a expiração. Reinicie o Harness UI para aplicar a alteração.
+
+```yaml
+process:
+  subagent_detail_retention_days: "never"
+```

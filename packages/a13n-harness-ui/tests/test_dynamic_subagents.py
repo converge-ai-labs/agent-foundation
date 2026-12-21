@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import yaml
@@ -591,6 +592,62 @@ async def test_repeated_resume_returns_tool_error_without_failing_parent(
             assert "rejected follow-up" not in str(child_calls)
         finally:
             release.set()
+
+
+@pytest.mark.parametrize(("spawn", "source"), [("delegate", "declared"), ("spawn_subagent", "host")])
+async def test_resume_tool_reports_expired_detail(tmp_path, monkeypatch, spawn, source):
+    execution_id = None
+    expired = False
+
+    async def model(messages, info):
+        nonlocal execution_id
+        if "send_parent_message" in {tool.name for tool in info.function_tools}:
+            yield "Retained child answer."
+            return
+        results = returned(messages)
+        if not expired:
+            if not results:
+                name = {"subagent_name": "explorer"} if source == "declared" else {"name": "worker"}
+                yield {0: DeltaToolCall(name=spawn, json_args=json.dumps({**name, "prompt": "initial task"}))}
+            elif results[-1].tool_name == spawn:
+                execution_id = results[-1].content["execution_id"]
+                yield {0: DeltaToolCall(name="wait_subagent", json_args=json.dumps({"execution_id": execution_id}))}
+            else:
+                child = results[-1].content["executions"][0]
+                assert child["status"] == "succeeded" and child.get("source", "declared") == source
+                assert child["resumable"] is True
+                yield "Child settled."
+            return
+        tools = ("subagent_info", "wait_subagent", "resume_subagent")
+        inspections = [part for part in results if part.tool_call_id in tools]
+        if inspections:
+            part = inspections[-1]
+            if part.tool_name == "resume_subagent":
+                assert part.outcome == "failed" and "subagent_detail_expired" in str(part.content)
+                yield "Parent recovered."
+                return
+            child = part.content["executions"][0]
+            assert child["status"] == "succeeded" and child.get("source", "declared") == source
+            assert child["resumable"] is False and child["output"]["detail_expired"] is True
+        tool = tools[len(inspections)]
+        args = {"execution_id": execution_id, **({"prompt": "follow-up"} if tool == "resume_subagent" else {})}
+        yield {0: DeltaToolCall(name=tool, json_args=json.dumps(args), tool_call_id=tool)}
+
+    async with await open_app(tmp_path, monkeypatch, model) as app:
+        app._tool_executions.deliver_subagent = None
+        thread = await new_thread(app)
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Start the child.")
+        result = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
+        assert result.status is RootOperationStatus.completed, result
+        assert execution_id is not None
+        expiry = app._store.child_detail_expiry
+        cutoff, candidates = await expiry.prepare(7, now=datetime.now(UTC) + timedelta(days=8))
+        assert await expiry.commit(cutoff, candidates) == 1
+        expired = True
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Inspect and resume the child.")
+        result = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
+        assert result.status is RootOperationStatus.completed, result
+        assert (await app.query_child_executions(parent_thread_id=thread.thread_id)).total == 1
 
 
 async def test_concurrency_limit_is_shared_by_declared_and_dynamic(tmp_path, monkeypatch):
