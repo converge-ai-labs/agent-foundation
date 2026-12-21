@@ -34,6 +34,7 @@ vi.mock("../conversations/session-stream", () => ({
 }));
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   scope.user = "usr_test";
   scope.workspace = "ws_test";
 });
@@ -143,7 +144,13 @@ it("remembers applied options across new sessions until defaults are applied", a
     await panel.findByRole("button", { name: "Run options" });
     return panel;
   }
+  const legacyKey = "a13n-composer-options:v1:usr_test:ws_test:ap_composer";
+  localStorage.setItem(
+    legacyKey,
+    JSON.stringify({ options: { overrides: { instructions: "Old draft" } } }),
+  );
   let panel = await openPanel();
+  expect(localStorage.getItem(legacyKey)).toBeNull();
   async function newSession() {
     const input = panel.getByRole("textbox", { name: "Message" });
     await user.click(panel.getByRole("button", { name: "New session" }));
@@ -154,6 +161,8 @@ it("remembers applied options across new sessions until defaults are applied", a
   const click = (name: string) =>
     user.click(screen.getByRole("button", { name }));
   await edit();
+  await user.click(await screen.findByRole("combobox", { name: "Model" }));
+  await user.click(await screen.findByRole("option", { name: /Test model/ }));
   await user.click(
     screen.getByRole("switch", { name: "Override instructions" }),
   );
@@ -161,12 +170,31 @@ it("remembers applied options across new sessions until defaults are applied", a
     screen.getByRole("textbox", { name: "Instructions override" }),
     "Use examples.",
   );
+  await click("Advanced overrides");
+  fireEvent.change(screen.getByRole("textbox", { name: "Overrides (JSON)" }), {
+    target: {
+      value:
+        '{"model_settings":{"thinking":false,"temperature":0.2},"skills":[]}',
+    },
+  });
   await click("Apply");
   await newSession();
-  await edit();
   expect(
-    screen.getByRole("textbox", { name: "Instructions override" }),
-  ).toHaveProperty("value", "Use examples.");
+    await panel.findByRole("button", { name: "Model: Test model" }),
+  ).toBeTruthy();
+  await click("Thinking effort: Off");
+  expect(
+    screen
+      .getByRole("switch", { name: "Override instructions" })
+      .getAttribute("aria-checked"),
+  ).toBe("false");
+  await click("Advanced overrides");
+  const json = screen.getByRole("textbox", {
+    name: "Overrides (JSON)",
+  }) as HTMLTextAreaElement;
+  expect(JSON.parse(json.value)).toEqual({
+    model_settings: { thinking: false },
+  });
   await click("Restore defaults");
   await click("Cancel");
 
@@ -333,6 +361,16 @@ it("keeps drafts and retries the first submission in place, then continues and e
       }),
     ),
   );
+  await waitFor(() => expect(input).toHaveProperty("value", ""));
+  await user.click(
+    await panel.findByRole("button", { name: "Model: Test model" }),
+  );
+  expect(
+    screen
+      .getByRole("switch", { name: "Override instructions" })
+      .getAttribute("aria-checked"),
+  ).toBe("false");
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
   await user.click(panel.getByRole("button", { name: "Open conversation" }));
   await screen.findByText(
     /\/sessions\/sess_1\/threads\/thread_1\/runs\/run_1/,

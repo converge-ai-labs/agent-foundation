@@ -39,12 +39,22 @@ import {
 } from "../run-configuration";
 import { ModelOptions, MediaOptions } from "./model-options";
 import { buildRunOptions, hostRulesError } from "./option-values";
-import { readRunPreferences, saveRunPreferences } from "./run-preferences";
+import {
+  readRunPreferences,
+  saveRunPreferences,
+  thinkingOverrides,
+  type RunPreferences,
+} from "./run-preferences";
 import { MemoryOptions } from "./memory-options";
 import styles from "./composer.module.css";
 
 export type OptionField =
-  "agent" | "environment" | "run-environment" | "memories";
+  | "model"
+  | "thinking"
+  | "agent"
+  | "environment"
+  | "run-environment"
+  | "memories";
 
 export function optionFieldId(field: OptionField) {
   return `run-option-${field}`;
@@ -53,42 +63,34 @@ export function optionFieldId(field: OptionField) {
 /** The next run's overrides, held beside the message they will be sent with. */
 export function useRunOptions(preferenceKey?: string) {
   const { t } = useTranslation();
-  const [initial] = useState(() =>
+  const [preferences, setPreferences] = useState(() =>
     preferenceKey ? readRunPreferences(preferenceKey) : undefined,
   );
   const [agent, setAgent] = useState(""),
-    [revision, setRevision] = useState(initial?.revision ?? ""),
-    [model, setModel] = useState(initial?.model ?? "");
+    [revision, setRevision] = useState(""),
+    [model, setModel] = useState(preferences?.model ?? "");
   const [mediaUnderstanding, setMediaUnderstanding] = useState<
     Schema["MediaUnderstandingSelection"]
-  >(initial?.mediaUnderstanding ?? {});
-  const [instructions, setInstructions] = useState(initial?.instructions ?? "");
-  const [overrideInstructions, setOverrideInstructions] = useState(
-    initial?.overrideInstructions ?? false,
-  );
+  >({});
+  const [instructions, setInstructions] = useState("");
+  const [overrideInstructions, setOverrideInstructions] = useState(false);
   const [environment, setEnvironment] = useState("inherit"),
     [workingDirectory, setWorkingDirectory] = useState("");
-  const [runEnvironment, setRunEnvironment] = useState(
-    initial?.runEnvironment ?? "inherit",
-  );
-  const [runWorkingDirectory, setRunWorkingDirectory] = useState(
-    initial?.runWorkingDirectory ?? "",
-  );
+  const [runEnvironment, setRunEnvironment] = useState("inherit");
+  const [runWorkingDirectory, setRunWorkingDirectory] = useState("");
   const [memories, setMemories] = useState<Schema["MemoryMount"][]>([]);
   /** Chips name what was chosen, so the picked labels travel with the values. */
   const [labels, setLabels] = useState<{
     environment?: string;
     runEnvironment?: string;
     agent?: string;
-  }>(initial?.labels ?? {});
+  }>({});
   const [requestLimit, setRequestLimit] = useState("");
-  const [advanced, setAdvanced] = useState(initial?.advanced ?? "{}");
-  const [execution, setExecution] = useState<Schema["ExecutionOverride"]>(
-    initial?.execution ?? {},
+  const [advanced, setAdvanced] = useState(() =>
+    thinkingOverrides(preferences?.thinking),
   );
-  const [allowedHosts, setAllowedHosts] = useState(
-    initial?.allowedHosts ?? unrestrictedHosts,
-  );
+  const [execution, setExecution] = useState<Schema["ExecutionOverride"]>({});
+  const [allowedHosts, setAllowedHosts] = useState(unrestrictedHosts);
   const values = {
     requestLimit,
     execution,
@@ -128,9 +130,10 @@ export function useRunOptions(preferenceKey?: string) {
   }
   return {
     modified,
+    preferences,
     remember: preferenceKey
       ? (built: ReturnType<typeof buildRunOptions>) =>
-          saveRunPreferences(preferenceKey, built, labels.runEnvironment)
+          setPreferences(saveRunPreferences(preferenceKey, built))
       : undefined,
     realtimeDisabledReason:
       allowedHosts.mode !== "unrestricted"
@@ -138,11 +141,11 @@ export function useRunOptions(preferenceKey?: string) {
             "Voice calls cannot use these host rules. Choose Unrestricted in Run options or switch to a text model.",
           )
         : undefined,
-    reset: () => {
+    reset: (defaults?: RunPreferences) => {
       setAgent("");
       setRevision("");
       setRequestLimit("");
-      setModel("");
+      setModel(defaults?.model ?? "");
       setInstructions("");
       setOverrideInstructions(false);
       setMediaUnderstanding({});
@@ -153,7 +156,7 @@ export function useRunOptions(preferenceKey?: string) {
       setRunWorkingDirectory("");
       setMemories([]);
       setLabels({});
-      setAdvanced("{}");
+      setAdvanced(thinkingOverrides(defaults?.thinking));
       setAllowedHosts(unrestrictedHosts);
     },
     /** Every choice at once, so a dialog dismissed without applying can put them back. */
@@ -358,7 +361,7 @@ export function RunOptionsDialog({
       description={
         options.remember
           ? t(
-              "This browser remembers applied options for future Composer runs in this workspace. Do not enter secrets.",
+              "This browser remembers the model and thinking effort for Composer in this workspace. Other changes apply to the next run only.",
             )
           : t(
               "Changes apply to the next run only. Unchanged settings are inherited.",
@@ -440,11 +443,7 @@ export function RunOptionsDialog({
                 id="run-option-instructions-hint"
                 className={styles.settingsHint}
               >
-                {options.remember
-                  ? t(
-                      "Replace the agent's instructions for future Composer runs.",
-                    )
-                  : t("Replace the agent's instructions for this run.")}
+                {t("Replace the agent's instructions for this run.")}
               </p>
             </div>
             <Switch

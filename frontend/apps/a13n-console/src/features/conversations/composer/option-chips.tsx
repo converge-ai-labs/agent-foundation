@@ -1,6 +1,10 @@
 import { SlidersHorizontalIcon } from "@phosphor-icons/react";
+import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { useClient } from "../../../auth/context";
+import { useWorkspace } from "../../../layout/workspace";
+import { workspaceModelsQuery } from "../../models/api";
 import {
   RunOptionsDialog,
   type OptionField,
@@ -28,6 +32,7 @@ export function RunOptions({
   defaultEnvironment?: string;
 }) {
   const { t } = useTranslation();
+  const thinking = options.preferences?.thinking;
   const [open, setOpen] = useState(false);
   const [focus, setFocus] = useState<OptionField>();
   // The choices the dialog opened with, restored when it is cancelled.
@@ -50,6 +55,27 @@ export function RunOptions({
           />
         )}
       </OptionChip>
+      {options.preferences?.model && (
+        <ModelChip
+          model={options.preferences.model}
+          onClick={() => edit("model")}
+        />
+      )}
+      {thinking !== undefined && (
+        <OptionChip
+          onClick={() => edit("thinking")}
+          label={t("Thinking effort")}
+          value={
+            typeof thinking === "boolean"
+              ? thinking
+                ? t("On")
+                : t("Off")
+              : thinking === "max"
+                ? t("Maximum")
+                : t(thinking.charAt(0).toUpperCase() + thinking.slice(1))
+          }
+        />
+      )}
       {showAgent && options.agent && (
         <OptionChip
           onClick={() => edit("agent")}
@@ -103,6 +129,20 @@ export function RunOptions({
         focus={focus}
       />
     </>
+  );
+}
+
+function ModelChip({ model, onClick }: { model: string; onClick: () => void }) {
+  const { t } = useTranslation();
+  const client = useClient();
+  const { workspace } = useWorkspace();
+  const models = useQuery(workspaceModelsQuery(client, workspace.id));
+  return (
+    <OptionChip
+      label={t("Model")}
+      value={models.data?.find((entry) => entry.key === model)?.name ?? model}
+      onClick={onClick}
+    />
   );
 }
 

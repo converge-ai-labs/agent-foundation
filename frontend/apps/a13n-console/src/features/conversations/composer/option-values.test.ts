@@ -104,11 +104,12 @@ it("combines model configuration and sparse execution choices only inside option
   ).toThrow("Foreground wait must be between 0 and 300 seconds.");
 });
 
-it("round-trips applied Composer options without saving inactive fields or conversation setup", () => {
+it("persists only a model key and known thinking effort, even before submission", () => {
   const storage = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => storage.get(key),
     setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
   });
   onTestFinished(() => {
     vi.unstubAllGlobals();
@@ -118,36 +119,76 @@ it("round-trips applied Composer options without saving inactive fields or conve
       ...draft,
       model: "text",
       mediaUnderstanding: { image: "vision" },
-      instructions: "Disabled draft",
-      advanced: '{"model_settings":{"thinking":false}}',
-      execution: { tools: { foreground_wait_seconds: 0 } },
-      allowedHosts: { mode: "specific", text: "one.test\ntwo.test" },
-      runEnvironment: "instance:env_0123456789abcdef0123",
-      runWorkingDirectory: "/project",
+      overrideInstructions: true,
+      instructions: "Private instructions",
+      advanced:
+        '{"model_settings":{"thinking":"high","extra_headers":{"Authorization":"private"}},"skills":[]}',
+      execution: { environment: { API_KEY: "private" } },
+      allowedHosts: { mode: "specific", text: "private.test" },
+      runEnvironment: "template:et_0123456789abcdef0123",
       revision: "rev_0123456789abcdef0123",
-      agent: "other-agent",
     },
     t,
   );
-  saveRunPreferences("panel", built, "Development");
-  expect(storage.get("panel")).not.toMatch(/Disabled draft|other-agent/);
-  const saved = readRunPreferences("panel");
-  expect(saved?.labels.runEnvironment).toBe("Development");
-  expect(saved).toMatchObject({
-    revision: built.agent_revision_id,
-    model: "text",
-    overrideInstructions: false,
-    mediaUnderstanding: { image: "vision" },
-    execution: built.options?.execution,
-    allowedHosts: { mode: "specific", text: "one.test\ntwo.test" },
-    runEnvironment: "instance:env_0123456789abcdef0123",
-    runWorkingDirectory: "/project",
-  });
-  expect(JSON.parse(saved!.advanced)).toEqual({
-    model_settings: { thinking: false },
-  });
-  storage.set("panel", '{"options":{"overrides":{"model":2}}}');
-  expect(readRunPreferences("panel")).toBeUndefined();
+  saveRunPreferences("panel", built);
+  const expected = { model: "text", thinking: "high" };
+  expect(JSON.parse(storage.get("panel")!)).toEqual(expected);
+  expect(readRunPreferences("panel")).toEqual(expected);
+
+  saveRunPreferences(
+    "panel",
+    buildRunOptions(
+      { ...draft, advanced: '{"model_settings":{"thinking":false}}' },
+      t,
+    ),
+  );
+  expect(readRunPreferences("panel")?.thinking).toBe(false);
+  saveRunPreferences(
+    "panel",
+    buildRunOptions(
+      {
+        ...draft,
+        advanced: '{"model_settings":{"thinking":"arbitrary text"}}',
+      },
+      t,
+    ),
+  );
+  expect(storage.has("panel")).toBe(false);
+  storage.set(
+    "panel",
+    '{"model":"bad key","thinking":{"private":true},"instructions":"private"}',
+  );
+  expect(readRunPreferences("panel")).toEqual({});
   storage.set("panel", "malformed");
   expect(readRunPreferences("panel")).toBeUndefined();
+});
+
+it("keeps only safe preferences in memory when storage is blocked", () => {
+  const blocked = () => {
+    throw new Error("Storage blocked");
+  };
+  vi.stubGlobal("localStorage", {
+    getItem: blocked,
+    setItem: blocked,
+    removeItem: blocked,
+  });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  expect(readRunPreferences("panel")).toBeUndefined();
+  expect(
+    saveRunPreferences(
+      "panel",
+      buildRunOptions(
+        {
+          ...draft,
+          model: "text",
+          overrideInstructions: true,
+          instructions: "Once",
+        },
+        t,
+      ),
+    ),
+  ).toEqual({ model: "text" });
+  expect(saveRunPreferences("panel", buildRunOptions(draft, t))).toEqual({});
 });

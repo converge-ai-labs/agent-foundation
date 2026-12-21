@@ -1,34 +1,48 @@
 import { isRecord } from "../../../service-client";
-import { validateRunOptions } from "../../../shared/forms/validation";
-import {
-  type AllowedHostsDraft,
-  allowedHostsMode,
-  parseAllowedHosts,
-} from "../run-configuration";
+import { keyPattern } from "../../models/model-options";
 import type { buildRunOptions } from "./option-values";
 
-/** Save only applied Run fields, excluding inactive inputs and conversation setup. */
+const modelKey = new RegExp(`^${keyPattern}$`);
+// Only the known ThinkingLevel values may cross the browser storage boundary.
+const efforts = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
+
+function preferences(model: unknown, thinking: unknown) {
+  return {
+    model:
+      typeof model === "string" && modelKey.test(model) ? model : undefined,
+    thinking:
+      typeof thinking === "boolean" ||
+      (typeof thinking === "string" && efforts.has(thinking))
+        ? thinking
+        : undefined,
+  };
+}
+
+export type RunPreferences = ReturnType<typeof preferences>;
+
+export function thinkingOverrides(thinking?: RunPreferences["thinking"]) {
+  return thinking === undefined
+    ? "{}"
+    : JSON.stringify({ model_settings: { thinking } }, null, 2);
+}
+
 export function saveRunPreferences(
   key: string,
-  { agent_revision_id: revision, options }: ReturnType<typeof buildRunOptions>,
-  environmentLabel?: string,
-) {
+  { options }: ReturnType<typeof buildRunOptions>,
+): RunPreferences {
+  const overrides = options?.overrides;
+  const next = preferences(
+    overrides?.model,
+    overrides?.model_settings?.thinking,
+  );
   try {
-    if (!revision && !options) {
+    if (!next.model && next.thinking === undefined)
       localStorage.removeItem(key);
-      return;
-    }
-    localStorage.setItem(
-      key,
-      JSON.stringify({
-        revision,
-        options: options ?? {},
-        environmentLabel: options?.environment ? environmentLabel : undefined,
-      }),
-    );
+    else localStorage.setItem(key, JSON.stringify(next));
   } catch {
-    // Storage may be blocked or full. The current panel keeps its choices.
+    // Storage may be blocked or full. Keep the selection for this panel.
   }
+  return next;
 }
 
 export function readRunPreferences(key: string) {
@@ -36,50 +50,8 @@ export function readRunPreferences(key: string) {
     const raw = localStorage.getItem(key);
     if (!raw) return;
     const saved: unknown = JSON.parse(raw);
-    if (
-      !isRecord(saved) ||
-      !validateRunOptions(saved.options) ||
-      (saved.revision !== undefined && typeof saved.revision !== "string")
-    )
-      return;
-
-    const { overrides, environment, execution, configuration } = saved.options;
-    const { model, instructions, media_understanding, ...advanced } =
-      overrides ?? {};
-    const hosts = configuration?.allowed_hosts;
-    const allowedHosts: AllowedHostsDraft = {
-      mode: allowedHostsMode(hosts),
-      text: hosts?.join("\n") ?? "",
-    };
-    if ("error" in parseAllowedHosts(allowedHosts)) return;
-    return {
-      revision: saved.revision,
-      model,
-      instructions,
-      overrideInstructions: instructions != null,
-      mediaUnderstanding: media_understanding,
-      advanced: JSON.stringify(advanced, null, 2),
-      execution,
-      allowedHosts,
-      runEnvironment:
-        environment?.mode === "fresh"
-          ? `template:${environment.template_id}`
-          : environment?.mode === "existing"
-            ? `instance:${environment.environment_id}`
-            : environment?.mode,
-      runWorkingDirectory:
-        environment?.mode === "existing"
-          ? environment.working_directory
-          : undefined,
-      labels: {
-        runEnvironment:
-          typeof saved.environmentLabel === "string"
-            ? saved.environmentLabel
-            : undefined,
-      },
-    };
+    if (isRecord(saved)) return preferences(saved.model, saved.thinking);
   } catch {
     // Unavailable storage and malformed entries must not block Composer.
-    return;
   }
 }
