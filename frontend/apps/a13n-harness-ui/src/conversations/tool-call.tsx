@@ -49,6 +49,7 @@ import {
   sourceText,
   acpContent,
   acpDiffs,
+  acpEdit,
   acpLocations,
   type AppliedEdit,
   type ToolView,
@@ -493,6 +494,9 @@ function HydratedToolDetails({ tool }: { tool: ToolView }) {
   fields.forEach(({ data }, index) => {
     if (!data) return;
     switch (targets[index].field) {
+      case "acp":
+        if (record(data.value)) hydrated.acp = data.value;
+        break;
       case "arguments":
         hydrated.input = data.value;
         hydrated.inputOmitted = data.truncated;
@@ -524,6 +528,8 @@ function HydratedToolDetails({ tool }: { tool: ToolView }) {
         break;
     }
   });
+  if (hydrated.acp !== tool.acp && !hydrated.edit)
+    hydrated.edit = acpEdit(hydrated.acp, hydrated.name, hydrated.input);
   return (
     <>
       <ToolDetailsBody tool={hydrated} />

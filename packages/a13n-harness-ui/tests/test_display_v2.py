@@ -8,10 +8,11 @@ from time import time
 import pytest
 from a13n_harness import HarnessState
 from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
-from a13n_harness_ui.display_history import _COMPLETED_KEY, import_display_history
+from a13n_harness_ui.display_history import _COMPLETED_KEY, DisplayHistory, import_display_history
 from a13n_harness_ui.display_projection import display_entries
 from a13n_harness_ui.display_reader import DisplayAccess, context_header
 from a13n_harness_ui.errors import ThreadError
+from a13n_harness_ui.storage import display_index, open_local_store
 from a13n_harness_ui.storage.continuations import ContinuationDisplayV2, publish_continuation, read_display_payload
 from a13n_harness_ui.storage.contracts import Continuation, ReferencedContinuation, ThreadReadModel
 from a13n_harness_ui.storage.display import (
@@ -426,6 +427,115 @@ async def test_guest_redacts_private_target_beyond_argument_preview(tmp_path, mo
             await reader.read_field_content(
                 guest, thread_id, source, tool.id, tool.ordinal, "arguments", arguments_ref.id
             )
+
+
+async def test_saved_acp_fields_keep_structured_previews_and_hydrate_losslessly_after_restart(tmp_path, monkeypatch):
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    long = "Example 火💡 text \n" * 1100
+    locations = [{"path": f"src/file-{index}.py", "line": index + 1} for index in range(20)]
+    header = {
+        "title": "Edit source file",
+        "kind": "edit",
+        "name": "edit_file",
+        "fallbackName": "Edit",
+        "status": "completed",
+        "hostTool": False,
+        "parentToolUseId": "parent-tool",
+    }
+    acp = {
+        **header,
+        "locations": locations,
+        "content": [{"type": "diff", "path": "src/file-0.py", "oldText": None, "newText": long}],
+        "rawInput": {"input": long},
+        "rawOutput": {"output": long, "private": "tool_execution_result"},
+        "terminalPreview": {"text": long},
+    }
+    observations = {
+        "a13n.acp.compaction": ({"compactionId": "compact", "status": "completed"}, "summary"),
+        "a13n.acp.plan": ({"planId": "plan", "type": "markdown"}, "content"),
+        "a13n.acp.session_message": ({"messageId": "nested", "role": "assistant"}, "text"),
+        "a13n.acp.notice": ({"title": "Peer notice", "severity": "warning"}, "description"),
+        "a13n.context.compaction_summary": ({"operation_id": "native-compact"}, "summary"),
+        "a13n.context.handoff_summary": ({"operation_id": "native-handoff"}, "summary"),
+    }
+    row_values = []
+    for name, (fields, key) in observations.items():
+        payload = {**fields, key: long}
+        row_values.append((name, {"event": payload} if name.startswith("a13n.context.") else payload))
+
+    def item(ordinal, kind, **content):
+        return Item(
+            id=f"item-{ordinal}",
+            ordinal=ordinal,
+            kind=kind,
+            state="completed",
+            first_stream_id="1:1",
+            last_stream_id="1:2",
+            started_at=now,
+            content=content,
+        )
+
+    original = DisplayHistory(
+        items=(
+            item(1, "tool_call", toolCallId="acp-tool", toolCallName="edit_file", acpPeerTool=True, acp=acp),
+            *(item(i, "observation", name=name, value=value) for i, (name, value) in enumerate(row_values, 2)),
+            item(8, "reasoning_message", acpSessionId="child", text=long),
+            item(9, "text_message", acpSessionId="child", role="assistant", text=long),
+        )
+    )
+    async with selected(tmp_path, monkeypatch, original) as (_, _, thread_id, ref, _):
+        pass
+
+    owner, guest = DisplayAccess(allowed), DisplayAccess(allowed, guest=True)
+    source = ref.logical_digest
+    async with open_local_store(_settings(tmp_path).storage) as store:
+        reader = store.display_reader
+        window = await reader.read_window(owner, thread_id, source)
+        tool, *middle, thinking, answer = window.items
+        assert tool.content["acp"] == {**header, "locations": locations[:16]}
+
+        async def hydrate(scope, row, field):
+            ref_id = row.content_refs[field].id
+            return (await reader.read_field_content(scope, thread_id, source, row.id, row.ordinal, field, ref_id)).value
+
+        assert await hydrate(owner, tool, "acp") == acp
+        for row, (name, full) in zip(middle, row_values, strict=True):
+            preview = row.content["value"]
+            assert isinstance(preview, dict)
+            if name.startswith("a13n.context."):
+                preview = preview["event"]
+            assert isinstance(preview, dict)
+            fields, key = observations[name]
+            assert {k: preview[k] for k in fields} == fields
+            text = preview[key]
+            assert isinstance(text, str) and 0 < len(text.encode()) <= 1024 and long.startswith(text)
+            assert await hydrate(owner, row, "value") == full
+        assert (thinking.kind, answer.kind) == ("reasoning_message", "text_message")
+        for row in (thinking, answer):
+            assert row.content["acpSessionId"] == "child"
+            assert await hydrate(owner, row, "text") == long
+
+        guest_rows = (await reader.read_window(guest, thread_id, source)).items
+        assert all(not row.content_refs for row in guest_rows)
+        assert guest_rows[0].content == guest_rows[-2].content == guest_rows[-1].content == {"redacted": True}
+        for row in window.items:
+            for field in row.content_refs:
+                with pytest.raises(ThreadError, match="unavailable"):
+                    await hydrate(guest, row, field)
+
+
+async def test_stale_projection_sidecar_rebuilds_without_changing_selected_history(tmp_path, monkeypatch):
+    async with selected(tmp_path, monkeypatch, history(2), legacy=True) as (_, store, thread_id, ref, _):
+        source = ref.logical_digest
+        owner = DisplayAccess(allowed)
+        assert display_index.PROJECTION_VERSION > 1
+        with monkeypatch.context() as old:
+            old.setattr(display_index, "PROJECTION_VERSION", 1)
+            previous = await store.display_reader.read_window(owner, thread_id, source)
+            assert await store.display_index.sidecar(thread_id, source) is not None
+        assert await store.display_index.sidecar(thread_id, source) is None
+        assert await store.display_reader.read_window(owner, thread_id, source) == previous
+        assert await store.display_index.sidecar(thread_id, source) is not None
 
 
 async def test_child_final_exceeds_old_preview_limit_without_truncation(tmp_path):

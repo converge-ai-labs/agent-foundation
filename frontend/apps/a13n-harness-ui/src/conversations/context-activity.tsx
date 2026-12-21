@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useTranslation } from "../i18n";
 import { MessageText } from "./message-text";
 import { markdownPreview } from "./markdown-preview";
@@ -17,11 +18,13 @@ export function ContextActivity({
   text,
   state,
   diagnostics,
+  children,
 }: {
   context: "handoff" | "compaction";
   text: string;
   state?: ContextState;
   diagnostics?: string[];
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
   // The reducer reports the operation state; backend diagnostics travel beside
@@ -49,7 +52,7 @@ export function ContextActivity({
         </span>
         {text && <span className={styles.contextPreview}>{preview(text)}</span>}
       </summary>
-      {text && <MessageText text={text} />}
+      {children ?? (text && <MessageText text={text} />)}
     </details>
   );
 }

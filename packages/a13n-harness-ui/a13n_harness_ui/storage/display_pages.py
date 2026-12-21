@@ -20,7 +20,14 @@ PAGE_ITEMS = 128
 PAGE_BYTES = 256 * 1024
 INLINE_BYTES = 16 * 1024
 PREVIEW_BYTES = 1024
-_PUBLIC_FIELDS = frozenset({"text", "arguments", "result", "value", "applied_edit", "result_parts"})
+_PUBLIC_FIELDS = frozenset({"text", "arguments", "result", "value", "applied_edit", "result_parts", "acp"})
+_ACP_OBSERVATIONS = (
+    "a13n.acp.compaction",
+    "a13n.acp.plan",
+    "a13n.acp.session_message",
+    "a13n.acp.notice",
+)
+_CONTEXT_SUMMARIES = ("a13n.context.compaction_summary", "a13n.context.handoff_summary")
 _DEDICATED_FIELDS = frozenset({"tool_images", "long_text", "mcp_apps"})
 _JSON = TypeAdapter(JsonValue)
 _UNKNOWN_TIME = datetime(1970, 1, 1, tzinfo=UTC)
@@ -161,6 +168,62 @@ def _encode(value: JsonValue) -> tuple[bytes, Literal["text/plain", "application
     if isinstance(value, str):
         return value.encode(), "text/plain"
     return _JSON.dump_json(value), "application/json"
+
+
+def _preview_text(data: bytes) -> str:
+    return data[:PREVIEW_BYTES].decode(errors="ignore")
+
+
+def _preview_fields(value: dict[str, JsonValue], *fields: str) -> dict[str, JsonValue]:
+    preview: dict[str, JsonValue] = {}
+    for field in fields:
+        if field in value and not isinstance(entry := value[field], (list, dict)):
+            preview[field] = _preview_text(entry.encode()) if isinstance(entry, str) else entry
+    return preview
+
+
+def _inline_preview(item: Item, field: str, value: JsonValue, encoded: bytes) -> JsonValue:
+    if isinstance(value, dict):
+        if item.kind == "tool_call" and field == "acp":
+            header = _preview_fields(
+                value, "title", "kind", "name", "fallbackName", "status", "hostTool", "parentToolUseId"
+            )
+            if isinstance(locations := value.get("locations"), list):
+                header["locations"] = [
+                    _preview_fields(location, "path", "line")
+                    for location in locations[:16]
+                    if isinstance(location, dict)
+                    and isinstance(path := location.get("path"), str)
+                    and len(path.encode()) <= PREVIEW_BYTES
+                ]
+            return header
+        if item.kind == "observation" and field == "value":
+            name = item.content.get("name")
+            metadata = item.content.get("metadata")
+            if item.content.get("type") == "LEGACY_PART" and isinstance(metadata, dict):
+                name = metadata.get("a13n.acp.observation")
+            if name in _ACP_OBSERVATIONS:
+                return _preview_fields(
+                    value,
+                    "compactionId",
+                    "status",
+                    "error",
+                    "type",
+                    "planId",
+                    "title",
+                    "messageId",
+                    "sessionId",
+                    "role",
+                    "severity",
+                    "omitted",
+                    "summary",
+                    "content",
+                    "text",
+                    "description",
+                )
+            if name in _CONTEXT_SUMMARIES and isinstance(event := value.get("event"), dict):
+                return {"event": _preview_fields(event, "operation_id", "summary")}
+    return _preview_text(encoded)
 
 
 def _import_part(item: Item, part: dict[str, JsonValue]) -> tuple[ItemKind, dict[str, JsonValue], str | None] | None:
@@ -326,8 +389,9 @@ async def _externalize(objects: ImmutableObjectStore, item: Item) -> tuple[Item,
                 if key in {"display", "source_id", "a13n.work_id", "a13n.timestamp_unknown", "a13n.acp.peer_tool"}
             }
         if purpose == "value":
-            preview = encoded[:PREVIEW_BYTES].decode(errors="ignore")
-            content[field] = preview
+            inline = _inline_preview(item, field, value, encoded)
+            content[field] = inline
+            preview = inline if isinstance(inline, str) else _preview_text(_JSON.dump_json(inline))
             refs[field] = ContentRef(id=_public_id(ref), size_bytes=len(encoded), media_type=media, preview=preview)
     return item.model_copy(update={"content": content, "content_refs": refs}), tuple(edges)
 

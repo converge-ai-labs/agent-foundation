@@ -15,6 +15,7 @@ export type DisplayContentTarget = {
 export type DisplayPart = Part & {
   contentTargets?: DisplayContentTarget[];
   textTarget?: DisplayContentTarget;
+  valueTarget?: DisplayContentTarget;
 };
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -104,14 +105,17 @@ function parts(
     const hasResult =
       retry ||
       ["value", "result", "failure", "result_parts", "applied_edit"].some(has);
-    if (has("arguments") || !hasResult) {
+    const hasCall = has("arguments") || !hasResult;
+    if (hasCall) {
       values.push({
         ...call,
         kind: "tool_call",
         value: content.arguments,
-        contentTargets: targets("arguments"),
+        contentTargets: targets("arguments", "acp"),
         value_omitted:
-          content.truncated === true || !!item.content_refs?.arguments,
+          content.truncated === true ||
+          !!item.content_refs?.arguments ||
+          !!item.content_refs?.acp,
       });
     }
     if (hasResult) {
@@ -120,6 +124,7 @@ function parts(
         resultField,
         "result_parts",
         "applied_edit",
+        ...(hasCall ? [] : ["acp"]),
       );
       values.push({
         ...call,
@@ -157,6 +162,8 @@ function parts(
         kind: "other",
         text: text(content.text),
         value: content.value,
+        textTarget: targets("text")[0],
+        valueTarget: targets("value")[0],
       },
     ];
   }
@@ -175,6 +182,7 @@ function parts(
         ...base,
         kind: "assistant",
         text: text(value.summary) ?? "",
+        valueTarget: targets("value")[0],
         metadata: {
           ...metadata,
           "a13n.acp.observation": name,
@@ -204,6 +212,7 @@ function parts(
         ...base,
         kind: "other",
         value,
+        valueTarget: targets("value")[0],
         metadata: { ...metadata, "a13n.acp.observation": name },
       },
     ];
@@ -252,6 +261,7 @@ function parts(
           ...base,
           kind: "assistant",
           text: text(event.summary) ?? "",
+          valueTarget: targets("value")[0],
           metadata: {
             ...metadata,
             "a13n.context":

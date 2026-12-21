@@ -819,6 +819,12 @@ export function questionReceipt(tool: ToolView) {
 }
 
 /** Pair only loaded, visible calls with their following result; page-edge results remain visible. */
+function acpOnlyTarget(part: DisplayPart) {
+  return (
+    part.contentTargets?.length === 1 && part.contentTargets[0].field === "acp"
+  );
+}
+
 export function savedTools(entries: Schema<"TranscriptEntry">[]) {
   type Part = DisplayPart;
   const views = new Map<Part, ToolView | null>();
@@ -841,7 +847,7 @@ export function savedTools(entries: Schema<"TranscriptEntry">[]) {
           input: part.value ?? part.text ?? undefined,
           provider: part.provider ?? undefined,
           acp: record(part.metadata?.acp) ? part.metadata.acp : undefined,
-          inputOmitted: part.value_omitted,
+          inputOmitted: part.value_omitted && !acpOnlyTarget(part),
           contentTargets: (part as DisplayPart).contentTargets,
           inputComplete: true,
           stopped: true,
@@ -869,7 +875,7 @@ export function savedTools(entries: Schema<"TranscriptEntry">[]) {
           resultParts: part.content_parts?.length
             ? readContentParts(part.content_parts)
             : undefined,
-          resultOmitted: part.value_omitted,
+          resultOmitted: part.value_omitted && !acpOnlyTarget(part),
           contentTargets: [
             ...(view?.contentTargets ?? []),
             ...((part as DisplayPart).contentTargets ?? []),

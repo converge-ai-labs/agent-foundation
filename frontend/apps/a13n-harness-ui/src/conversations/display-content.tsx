@@ -54,13 +54,27 @@ export function useDisplayTextLoader() {
 }
 
 export function SavedDisplayText({
-  target,
-  preview,
-  render,
+  select = (value) => (typeof value === "string" ? value : undefined),
+  ...props
 }: {
   target: DisplayContentTarget;
   preview: string;
   render: (text: string) => ReactNode;
+  select?: (value: unknown) => string | undefined;
+}) {
+  return <SavedDisplayContent {...props} select={select} />;
+}
+
+export function SavedDisplayContent<T>({
+  target,
+  preview,
+  select,
+  render,
+}: {
+  target: DisplayContentTarget;
+  preview: T;
+  select: (value: unknown) => T | undefined;
+  render: (value: T) => ReactNode;
 }) {
   const { t } = useTranslation();
   const { client } = useTransport();
@@ -71,9 +85,7 @@ export function SavedDisplayText({
     enabled: expanded,
   });
   const full =
-    typeof query.data?.value === "string" && !query.data.truncated
-      ? query.data.value
-      : undefined;
+    query.data && !query.data.truncated ? select(query.data.value) : undefined;
   return (
     <div>
       <div id={id}>{render(expanded ? (full ?? preview) : preview)}</div>

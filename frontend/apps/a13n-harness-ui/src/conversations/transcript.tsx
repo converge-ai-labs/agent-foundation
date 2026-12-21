@@ -72,7 +72,11 @@ import { MessageText } from "./message-text";
 import { MessageActionButton, MessageBranches } from "./message-branch";
 import { RecoveryText } from "./run-activity";
 import { CopyMessage } from "./copy-message";
-import { SavedDisplayText, useDisplayTextLoader } from "./display-content";
+import {
+  SavedDisplayContent,
+  SavedDisplayText,
+  useDisplayTextLoader,
+} from "./display-content";
 import type { DisplayContentTarget, DisplayPart } from "./display-projection";
 import { ContextActivity } from "./context-activity";
 import { FailureNotice } from "./failure-notice";
@@ -170,6 +174,83 @@ function acpActivity(
   return undefined;
 }
 
+type AcpActivity = NonNullable<ReturnType<typeof acpActivity>>;
+
+function AcpActivityContent({
+  activity,
+  dismiss,
+}: {
+  activity: AcpActivity;
+  dismiss: () => void;
+}) {
+  const { t } = useTranslation();
+  if (activity?.kind === "notice") {
+    const { severity, title, description } = activity;
+    return (
+      <aside className={styles.activityNotice} data-severity={severity}>
+        <small>
+          {severity === "error"
+            ? t("Error")
+            : severity === "warning"
+              ? t("Warning")
+              : t("Information")}
+        </small>
+        <strong>{title}</strong>
+        <button
+          type="button"
+          aria-label={t("Dismiss notice")}
+          onClick={dismiss}
+        >
+          ×
+        </button>
+        {description && <span>{description}</span>}
+      </aside>
+    );
+  }
+  if (activity?.kind === "session-message")
+    return (
+      activity.text && <MessageText text={activity.text} previewHtml={false} />
+    );
+  if (activity?.kind === "plan")
+    return (
+      <details open className={styles.acpPlan}>
+        <summary>
+          {t("Agent plan")}
+          {activity.id && <small> · {activity.id}</small>}
+        </summary>
+        {activity.markdown !== undefined ? (
+          <MessageText text={activity.markdown} previewHtml={false} />
+        ) : (
+          <ul>
+            {activity.entries.map((entry, index) => {
+              const StatusIcon =
+                entry.status === "completed"
+                  ? CheckCircle
+                  : entry.status === "in_progress"
+                    ? CircleHalf
+                    : Circle;
+              const status =
+                entry.status === "completed"
+                  ? t("Completed")
+                  : entry.status === "in_progress"
+                    ? t("In progress")
+                    : t("Pending");
+              return (
+                <li key={index} data-status={String(entry.status)}>
+                  <span role="img" aria-label={status} title={status}>
+                    <StatusIcon aria-hidden="true" />
+                  </span>
+                  {entry.content}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </details>
+    );
+  return null;
+}
+
 function ActivityRow({ row }: { row: Extract<Row, { kind: "activity" }> }) {
   const { t } = useTranslation();
   const [dismissed, setDismissed] = useState(false);
@@ -196,71 +277,25 @@ function ActivityRow({ row }: { row: Extract<Row, { kind: "activity" }> }) {
       </aside>
     );
   }
-  if (row.acp?.kind === "notice") {
+  if (row.acp) {
     if (dismissed) return null;
-    const { severity, title, description } = row.acp;
-    return (
-      <aside className={styles.activityNotice} data-severity={severity}>
-        <small>
-          {severity === "error"
-            ? t("Error")
-            : severity === "warning"
-              ? t("Warning")
-              : t("Information")}
-        </small>
-        <strong>{title}</strong>
-        <button
-          type="button"
-          aria-label={t("Dismiss notice")}
-          onClick={() => setDismissed(true)}
-        >
-          ×
-        </button>
-        {description && <span>{description}</span>}
-      </aside>
+    const render = (activity: AcpActivity) => (
+      <AcpActivityContent
+        activity={activity}
+        dismiss={() => setDismissed(true)}
+      />
+    );
+    return row.savedAcpValue ? (
+      <SavedDisplayContent
+        target={row.savedAcpValue.target}
+        preview={row.acp}
+        select={(value) => acpActivity(row.savedAcpValue?.metadata, value)}
+        render={render}
+      />
+    ) : (
+      render(row.acp)
     );
   }
-  if (row.acp?.kind === "session-message")
-    return (
-      row.acp.text && <MessageText text={row.acp.text} previewHtml={false} />
-    );
-  if (row.acp?.kind === "plan")
-    return (
-      <details open className={styles.acpPlan}>
-        <summary>
-          {t("Agent plan")}
-          {row.acp.id && <small> · {row.acp.id}</small>}
-        </summary>
-        {row.acp.markdown !== undefined ? (
-          <MessageText text={row.acp.markdown} previewHtml={false} />
-        ) : (
-          <ul>
-            {row.acp.entries.map((entry, index) => {
-              const StatusIcon =
-                entry.status === "completed"
-                  ? CheckCircle
-                  : entry.status === "in_progress"
-                    ? CircleHalf
-                    : Circle;
-              const status =
-                entry.status === "completed"
-                  ? t("Completed")
-                  : entry.status === "in_progress"
-                    ? t("In progress")
-                    : t("Pending");
-              return (
-                <li key={index} data-status={String(entry.status)}>
-                  <span role="img" aria-label={status} title={status}>
-                    <StatusIcon aria-hidden="true" />
-                  </span>
-                  {entry.content}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </details>
-    );
   const title = row.execution
     ? row.execution === "cancelled"
       ? t("Execution cancelled")
@@ -326,6 +361,7 @@ type Row = {
         text: string;
         durationMs?: number;
         running?: boolean;
+        textTarget?: DisplayContentTarget;
       }[];
     }
   | { kind: "tools"; tools: ToolView[]; nested?: boolean }
@@ -357,6 +393,8 @@ type Row = {
       kind: "context";
       context: "handoff" | "compaction";
       text: string;
+      textTarget?: DisplayContentTarget;
+      valueTarget?: DisplayContentTarget;
       state?: ContextState;
       diagnostics?: string[];
     }
@@ -372,7 +410,11 @@ type Row = {
   | { kind: "failure"; text: string }
   | {
       kind: "activity";
-      acp?: ReturnType<typeof acpActivity>;
+      acp?: AcpActivity;
+      savedAcpValue?: {
+        target: DisplayContentTarget;
+        metadata: DisplayPart["metadata"];
+      };
       name?: string;
       text: string;
       omitted?: boolean;
@@ -383,6 +425,12 @@ type Row = {
       childState?: ChildState;
     }
 );
+
+function contextSummary(value: unknown) {
+  if (!record(value)) return;
+  const event = record(value.event) ? value.event : value;
+  return typeof event.summary === "string" ? event.summary : undefined;
+}
 
 type AssistantRow = Extract<Row, { kind: "assistant" }>;
 
@@ -400,6 +448,7 @@ function mergeAssistantRows(rows: Row[]): Row[] {
       if (
         next?.kind !== "assistant" ||
         first.subagentRunId !== next.subagentRunId ||
+        first.acpScope !== next.acpScope ||
         !(first.position != null
           ? first.position === next.position
           : first.responseGroup != null &&
@@ -550,6 +599,10 @@ function savedRows(
       const part: DisplayPart = value;
       const partStart = rows.length;
       const acpScope = part.metadata?.["a13n.acp.scope"];
+      const acpRole =
+        typeof acpScope === "string"
+          ? part.metadata?.["a13n.acp.role"]
+          : undefined;
       if (part.kind === "app_card") {
         const card = part.app_card;
         if (card) {
@@ -611,6 +664,8 @@ function savedRows(
           kind: "context",
           context,
           text: part.text ?? "",
+          textTarget: part.textTarget,
+          valueTarget: part.valueTarget,
           state,
           diagnostics: diagnostics?.length ? diagnostics : undefined,
         });
@@ -642,7 +697,7 @@ function savedRows(
         const tools = groups.get(part);
         if (tools)
           rows.push({ id: `tools:${tools[0].id}`, kind: "tools", tools });
-      } else if (part.kind === "assistant") {
+      } else if (part.kind === "assistant" || acpRole === "assistant") {
         rows.push({
           id,
           kind: "assistant",
@@ -652,7 +707,7 @@ function savedRows(
           truncated: part.text_truncated,
           textTarget: part.textTarget,
         });
-      } else if (part.kind === "thinking") {
+      } else if (part.kind === "thinking" || acpRole === "thinking") {
         rows.push({
           id,
           kind: "thinking",
@@ -661,6 +716,7 @@ function savedRows(
               id,
               text: part.text ?? "",
               durationMs: part.duration_ms ?? undefined,
+              textTarget: part.textTarget,
             },
           ],
         });
@@ -673,6 +729,10 @@ function savedRows(
               ? "Agent plan"
               : part.kind,
           acp: acpActivity(part.metadata, part.value, part.text),
+          savedAcpValue: part.valueTarget && {
+            target: part.valueTarget,
+            metadata: part.metadata,
+          },
           environmentStatus:
             part.metadata?.["a13n.environment.status"] === true
               ? environmentStatus(part.value)
@@ -1085,6 +1145,7 @@ function ThinkingBody({
     text: string;
     durationMs?: number;
     running?: boolean;
+    textTarget?: DisplayContentTarget;
   }[];
   followTail: boolean;
   className: string;
@@ -1169,9 +1230,18 @@ function ThinkingBody({
         tabIndex: 0,
       }}
     >
-      {segments.map((segment) => (
-        <MessageText key={segment.id} text={segment.text} />
-      ))}
+      {segments.map((segment) =>
+        segment.textTarget ? (
+          <SavedDisplayText
+            key={segment.id}
+            target={segment.textTarget}
+            preview={segment.text}
+            render={(text) => <MessageText text={text} />}
+          />
+        ) : (
+          <MessageText key={segment.id} text={segment.text} />
+        ),
+      )}
     </ScrollArea>
   );
 }
@@ -1186,12 +1256,15 @@ function Reasoning({
     text: string;
     durationMs?: number;
     running?: boolean;
+    textTarget?: DisplayContentTarget;
   }[];
   activeSegment?: boolean;
   hasFollowingRow?: boolean;
 }) {
   const { t } = useTranslation();
-  const hasText = segments.some((segment) => segment.text.trim().length > 0);
+  const hasText = segments.some(
+    (segment) => segment.textTarget || segment.text.trim().length > 0,
+  );
   const running = segments.some((part) => part.running) && !hasFollowingRow;
   const duration = executionTime(
     segments.every((segment) => segment.durationMs != null)
@@ -1345,11 +1418,25 @@ function Rows({
           <Rows rows={row.children} />
         </details>
       ) : row.kind === "assistant" && row.acpScope ? (
-        <MessageText
-          text={row.text}
-          citations={row.citations}
-          previewHtml={false}
-        />
+        row.textTarget ? (
+          <SavedDisplayText
+            target={row.textTarget}
+            preview={row.text}
+            render={(text) => (
+              <MessageText
+                text={text}
+                citations={row.citations}
+                previewHtml={false}
+              />
+            )}
+          />
+        ) : (
+          <MessageText
+            text={row.text}
+            citations={row.citations}
+            previewHtml={false}
+          />
+        )
       ) : row.kind === "assistant" ? (
         <section className={styles.assistantMessage}>
           <AnnotatedReply
@@ -1415,7 +1502,16 @@ function Rows({
           text={row.text}
           state={row.state}
           diagnostics={row.diagnostics}
-        />
+        >
+          {row.valueTarget || row.textTarget ? (
+            <SavedDisplayText
+              target={(row.valueTarget || row.textTarget)!}
+              preview={row.text}
+              select={row.valueTarget ? contextSummary : undefined}
+              render={(text) => <MessageText text={text} />}
+            />
+          ) : undefined}
+        </ContextActivity>
       ) : row.kind === "notifications" ? (
         <details className={styles.activity}>
           <summary className={styles.noticeSummary}>
@@ -1875,7 +1971,7 @@ function TurnRows({
           threadId !== BOT_THREAD_ID ? (
             <Rows
               key={group.presentationKey}
-              rows={questionRows(group.rows)}
+              rows={questionRows(groupAcpRows(group.rows))}
               threadId={threadId}
               activeSegment={running && index === groups.length - 1}
               hasFollowingSegment={index < groups.length - 1}
