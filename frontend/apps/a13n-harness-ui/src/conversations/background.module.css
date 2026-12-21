@@ -342,6 +342,9 @@ a.item:hover .name {
   overflow: hidden auto;
   padding: 8px 20px 24px;
 }
+.reader[data-execution-reader] {
+  overflow-anchor: none;
+}
 .reader h3 {
   font-size: inherit;
   font-weight: 500;
@@ -401,6 +404,13 @@ a.item:hover .name {
   .item {
     min-height: 44px;
   }
+}
+
+.historyActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 20px 12px;
 }
 
 .controlRecovery {

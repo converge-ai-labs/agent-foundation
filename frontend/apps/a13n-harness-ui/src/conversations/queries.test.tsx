@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { TransportContext } from "../transport/context";
 import { ApiError, type Schema, type Transport } from "../transport/client";
 import { seedThreadSnapshot, useHistory, useThread } from "./queries";
+import type { ReadingAnchor } from "./reading-anchor";
 
 afterEach(cleanup);
 it("retains successful history and its identity across replacement loading and error, never across Threads", async () => {
@@ -400,7 +401,18 @@ it("adopts a snapshot source while preserving independently newer fields and fen
   client.clear();
 });
 
-it("keeps the old conversation visible until the replacement includes the exact reading item", async () => {
+it.each([
+  {
+    abandoned: false,
+    description:
+      "keeps the old window until the replacement includes the reading item",
+  },
+  {
+    abandoned: true,
+    description:
+      "ignores a late exact window after the reader leaves the anchor",
+  },
+])("$description", async ({ abandoned }) => {
   let complete!: () => void;
   const reads: unknown[] = [];
   const GET = vi.fn(async (_path, { params: { query } }) => {
@@ -425,7 +437,7 @@ it("keeps the old conversation visible until the replacement includes the exact 
   });
   const queryClient = new QueryClient();
   const transport = { client: { GET } } as unknown as Transport;
-  const anchor = {
+  const anchor: { current: ReadingAnchor | undefined } = {
     current: { id: "row", item: { id: "saved-10", ordinal: 10 }, offset: 0 },
   };
   const hook = renderHook(
@@ -452,11 +464,22 @@ it("keeps the old conversation visible until the replacement includes the exact 
     { continuation_id: "C1", window: "conversation" },
     { continuation_id: "C1", item_id: "saved-10", ordinal: 10 },
   ]);
-  await act(async () => complete());
-  await waitFor(() =>
-    expect(hook.result.current.data?.pages[0].later_turns_cursor).toBe("newer"),
-  );
-  act(() => hook.result.current.clearAnchor());
+  await act(async () => {
+    if (abandoned) anchor.current = undefined;
+    complete();
+  });
+  if (!abandoned) {
+    await waitFor(() =>
+      expect(hook.result.current.data?.pages[0].later_turns_cursor).toBe(
+        "newer",
+      ),
+    );
+    // A committed window stays selected until the reader explicitly leaves it.
+    anchor.current = undefined;
+    hook.rerender({ source: "C1" });
+    expect(hook.result.current.data?.pages[0].later_turns_cursor).toBe("newer");
+    act(() => hook.result.current.clearAnchor());
+  }
   await waitFor(() =>
     expect(hook.result.current.data?.pages[0].entries[0].position).toBe(90),
   );

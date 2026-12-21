@@ -30,8 +30,11 @@ import {
 import { ConversationTranscript, EarlierHistoryBoundary } from "./transcript";
 import {
   capturePrependAnchor,
+  captureReadingAnchor,
   restorePrependAnchor,
+  restoreReadingAnchor,
   type PrependAnchor,
+  type ReadingAnchor,
 } from "./reading-anchor";
 import { sourceText, parsed, describeTool } from "./tool-presentation";
 import styles from "./background.module.css";
@@ -146,7 +149,7 @@ function ExecutionPanel({ target }: { target: BackgroundTarget }) {
             : t("This background item is unavailable.")}
         </p>
       ) : item.child ? (
-        <ChildRecord item={item} />
+        <ChildRecord key={item.child.child_thread_id} item={item} />
       ) : (
         <div className={styles.reader}>
           <h3>{t("Command")}</h3>
@@ -178,12 +181,20 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
       ? (live?.recoveryCheckpoint ?? child.execution_id)
       : child.updated_at,
   );
+  const readingAnchor = useRef<ReadingAnchor | undefined>(undefined);
   const history = useHistory(
     child.child_thread_id,
     detail.data?.continuation_id,
     !!detail.data,
+    undefined,
+    undefined,
+    readingAnchor,
   );
-  const source = history.data?.pages[0]?.continuation_id;
+  const page = history.data?.pages[0];
+  const source = page?.continuation_id;
+  const hasLater = !!page?.later_turns_cursor;
+  const showLive = item.running && !hasLater;
+  const blocks = showLive ? (live?.blocksAfter(source) ?? []) : [];
   const { entries, turns } = useMemo(
     () => transcriptHistory(history.data?.pages),
     [history.data],
@@ -198,8 +209,7 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
   const intent = useReaderScrollIntent();
   const settled = useInitialHistoryFill(reader, {
     enabled: !!history.data,
-    skip:
-      detail.isError || history.isError || !!live?.blocksAfter(source).length,
+    skip: detail.isError || history.isError || !!blocks.length,
     hasEarlier: history.hasNextPage && !history.isPreviousHistory,
     load: () => ({
       done: history.fetchNextPage({ cancelRefetch: false }),
@@ -224,9 +234,16 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
     if (!follow.current) prepend.current = capturePrependAnchor(element);
     void history.fetchNextPage({ cancelRefetch: false });
   };
+  const followLatest = () => {
+    follow.current = true;
+    prepend.current = null;
+    readingAnchor.current = undefined;
+    history.clearAnchor();
+  };
   useLayoutEffect(() => {
     const element = reader.current;
     if (!element) return;
+    if (history.anchorUnavailable) followLatest();
     if (follow.current) {
       prepend.current = null;
       element.scrollTop = Math.max(
@@ -236,6 +253,12 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
     } else if (prepend.current && !history.isFetchingNextPage) {
       restorePrependAnchor(element, prepend.current);
       prepend.current = null;
+      readingAnchor.current = captureReadingAnchor(element);
+    } else if (
+      !prepend.current &&
+      !restoreReadingAnchor(element, readingAnchor.current)
+    ) {
+      readingAnchor.current = captureReadingAnchor(element);
     }
     intent.sync(element);
   });
@@ -244,6 +267,7 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
       <div
         ref={reader}
         className={`${styles.reader} a13n-scrollbar`}
+        data-execution-reader
         onWheel={intent.gesture}
         onTouchStart={intent.gesture}
         onTouchMove={intent.gesture}
@@ -258,21 +282,24 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
         onScroll={() => {
           const element = reader.current!;
           const upward = intent.upward(element);
-          if (upward) {
-            follow.current = false;
-            requestEarlier();
-          } else if (
-            element.scrollHeight - element.clientHeight - element.scrollTop <=
-            1
-          ) {
-            follow.current = true;
-          }
+          if (upward) follow.current = false;
+          else if (
+            !follow.current &&
+            !hasLater &&
+            element.scrollHeight - element.clientHeight - element.scrollTop <= 1
+          )
+            followLatest();
+          if (!follow.current)
+            readingAnchor.current = captureReadingAnchor(element);
+          if (upward) requestEarlier();
         }}
       >
         <ErrorNotice
           error={
             detail.error ??
-            (history.isFetchNextPageError ? undefined : history.error)
+            (history.isFetchNextPageError || history.isFetchPreviousPageError
+              ? undefined
+              : history.error)
           }
           retry={() =>
             void (detail.error ? detail.refetch() : history.retryRead())
@@ -281,7 +308,7 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
         {!detail.isError &&
           history.isPending &&
           !entries.length &&
-          !live?.blocksAfter(source).length && (
+          !blocks.length && (
             <p role="status">{t("Loading subagent conversation…")}</p>
           )}
         <div
@@ -301,16 +328,36 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
               threadId={child.child_thread_id}
               entries={entries}
               turns={turns}
-              blocks={item.running ? (live?.blocksAfter(source) ?? []) : []}
+              blocks={blocks}
               localInputs={[]}
               continuation={source}
-              running={item.running}
-              gap={item.running && live?.gap}
+              running={showLive}
+              gap={showLive && live?.gap}
             />
           </ChildInputLabels>
         </div>
         {child.failure && <p role="alert">{child.failure.message}</p>}
       </div>
+      {hasLater && (
+        <div className={styles.historyActions}>
+          <Button
+            variant="ghost"
+            size="sm"
+            loading={history.isFetchingPreviousPage}
+            disabled={history.isPreviousHistory || history.isFetchingNextPage}
+            onClick={() =>
+              void history.fetchPreviousPage({ cancelRefetch: false })
+            }
+          >
+            {t(
+              history.isFetchPreviousPageError ? "Retry loading" : "Load newer",
+            )}
+          </Button>
+          <Button variant="ghost" size="sm" onClick={followLatest}>
+            {t("Back to latest")}
+          </Button>
+        </div>
+      )}
       <ErrorNotice error={controlState.error} />
       {controlState.unknown && (
         <div className={styles.controlRecovery}>

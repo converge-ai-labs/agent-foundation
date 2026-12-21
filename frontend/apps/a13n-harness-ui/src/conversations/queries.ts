@@ -635,21 +635,32 @@ export function useHistory(
   });
   const latestOptions = options(turnId ? { turn_id: turnId } : undefined);
   const latest = useInfiniteQuery(latestOptions);
+  type AnchorPin = {
+    threadId: string;
+    continuation: string;
+    target: HistoryTarget;
+  };
   const previous = useRef<{
     threadId: string;
     resetKey?: string;
     data: typeof latest.data;
+    pin?: AnchorPin;
   }>(undefined);
-  const [pin, setPin] = useState<{
-    threadId: string;
-    continuation: string;
-    target: HistoryTarget;
-  }>();
+  const [pin, setPin] = useState<AnchorPin>();
   const latestSource = latest.data?.pages[0]?.continuation_id;
-  const pinnedTarget =
+  const matchingPin =
     !turnId && pin?.threadId === threadId && pin.continuation === continuation
-      ? pin.target
+      ? pin
       : undefined;
+  // A pending pin still depends on the reader being away. A response can be
+  // cached before this render, so distinguish a committed window from data alone.
+  const droppedPin =
+    matchingPin &&
+    matchingPin !== previous.current?.pin &&
+    readingAnchor?.current === undefined;
+  if (droppedPin) setPin(undefined);
+  const selectedPin = droppedPin ? undefined : matchingPin;
+  const pinnedTarget = selectedPin?.target;
   // Select the re-anchor before committing a tail that would displace the reader.
   if (
     !turnId &&
@@ -679,8 +690,13 @@ export function useHistory(
   const queryKey = useAnchor ? anchorOptions.queryKey : latestOptions.queryKey;
   useEffect(() => {
     if (query.isSuccess)
-      previous.current = { threadId, resetKey, data: query.data };
-  }, [threadId, resetKey, query.data, query.isSuccess]);
+      previous.current = {
+        threadId,
+        resetKey,
+        data: query.data,
+        pin: useAnchor ? selectedPin : undefined,
+      };
+  }, [threadId, resetKey, query.data, query.isSuccess, useAnchor, selectedPin]);
   // Warm observers share the exact latest query; jump windows are never a tail fallback.
   const cached =
     !query.data &&

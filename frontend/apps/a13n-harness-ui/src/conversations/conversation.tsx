@@ -216,11 +216,8 @@ function findInboxPost(container: HTMLElement, callId: string) {
 
 const EMPTY_BLOCKS: DisplayBlock[] = [];
 const EMPTY_INPUTS: LocalInput[] = [];
-type LiveTail = { id: string; size: number; count: number };
-
-function savedOutputTail(entries: Schema<"TranscriptEntry">[]) {
-  for (let index = entries.length - 1; index >= 0; index--) {
-    const { position, parts, failures } = entries[index];
+function savedOutputs(entries: Schema<"TranscriptEntry">[]) {
+  return entries.flatMap(({ position, parts, failures }) => {
     const output = parts.findLast(
       (part) =>
         part.metadata?.display !== false &&
@@ -232,13 +229,10 @@ function savedOutputTail(entries: Schema<"TranscriptEntry">[]) {
           "app_card",
         ].includes(part.kind),
     );
-    if (output || failures?.length)
-      return {
-        position,
-        id: output?.display_id,
-        size: output?.text?.length ?? 0,
-      };
-  }
+    return output || failures?.length
+      ? [{ position, id: output?.display_id, size: output?.text?.length ?? 0 }]
+      : [];
+  });
 }
 
 function atReaderBottom(element: HTMLDivElement) {
@@ -262,7 +256,7 @@ function FocusedTranscript({
   hasLater: boolean;
   runId?: string | null;
   replacingHistory: boolean;
-  onLayout: (tail: LiveTail | null) => void;
+  onLayout: (blocks: DisplayBlock[]) => void;
   children: (
     display: FocusDisplay,
     presentation: FocusDisplay,
@@ -275,24 +269,11 @@ function FocusedTranscript({
   const live =
     !hasLater &&
     showFocusedOutput(presentation, continuation, runId, replacingHistory);
-  const blocks = live ? presentation.blocksAfter(continuation) : EMPTY_BLOCKS;
-  const visible = blocks.filter(
-    (block) => !block.diagnostic && block.metadata?.display !== false,
+  const blocks = useMemo(
+    () => (live ? presentation.blocksAfter(continuation) : EMPTY_BLOCKS),
+    [live, presentation, continuation, revision],
   );
-  const tail = visible.at(-1);
-  useLayoutEffect(
-    () =>
-      onLayout(
-        tail
-          ? {
-              id: tail.id,
-              size: tail.text.length + (tail.result?.length ?? 0),
-              count: visible.length,
-            }
-          : null,
-      ),
-    [onLayout, revision, tail, visible.length],
-  );
+  useLayoutEffect(() => onLayout(blocks), [onLayout, blocks]);
   return children(display, presentation, live, blocks);
 }
 
@@ -836,13 +817,16 @@ function ConversationContent({
     if (latestLocalInput && latestLocalInput !== previousLocalInput.current) {
       setSelectedTurn(undefined);
       pendingJump.current = undefined;
+      olderAnchor.current = null;
+      readingAnchor.current = undefined;
+      clearAnchor();
       follow.current = true;
       setScrolledAway(false);
       setNewOutput(false);
       scrollToLatest(true);
     }
     previousLocalInput.current = latestLocalInput;
-  }, [latestLocalInput, scrollToLatest]);
+  }, [clearAnchor, latestLocalInput, scrollToLatest]);
   const continuation = history.data?.pages[0]?.continuation_id;
   const publishedBlocks = useMemo(() => {
     if (!publication?.liveBlocks) return undefined;
@@ -1083,14 +1067,15 @@ function ConversationContent({
       operation?.run_id,
       history.isPreviousHistory,
     );
-  const savedTail = useMemo(() => savedOutputTail(entries), [entries]);
+  const saved = useMemo(() => savedOutputs(entries), [entries]);
+  const savedTail = saved.at(-1);
   const lastSaved = useRef<{
     tail: typeof savedTail;
     end: number;
     ready: boolean;
   }>({ tail: undefined, end: 0, ready: false });
-  const lastLive = useRef<LiveTail | null>(null);
-  const layoutTranscript = (liveTail?: LiveTail | null) => {
+  const observedLiveSizes = useRef(new Map<string, number>());
+  const layoutTranscript = (liveBlocks?: DisplayBlock[]) => {
     const element = reader.current;
     if (!pageReady || !element || (!history.data && !publication)) return;
     const restored = !!restoreScroll.current;
@@ -1123,20 +1108,30 @@ function ConversationContent({
       anchorRestored = restoreReadingAnchor(element, readingAnchor.current);
     }
     const previousTail = lastSaved.current.tail;
+    const seen = observedLiveSizes.current;
+    const unseenSaved = ({ id, size }: NonNullable<typeof savedTail>) =>
+      id == null || size > (seen.get(id) ?? -1);
     const savedAdvanced =
       !!savedTail &&
-      (savedTail.position >= lastSaved.current.end ||
-        (previousTail &&
+      (savedTail.position >= lastSaved.current.end
+        ? saved.some(
+            (output) =>
+              output.position >= lastSaved.current.end && unseenSaved(output),
+          )
+        : previousTail &&
           savedTail.position === previousTail.position &&
           savedTail.id === previousTail.id &&
-          savedTail.size > previousTail.size));
-    const previousLive = lastLive.current;
-    const liveAdvanced =
-      !!liveTail &&
-      (!previousLive ||
-        (liveTail.id === previousLive.id
-          ? liveTail.size > previousLive.size
-          : liveTail.count >= previousLive.count));
+          savedTail.size > previousTail.size &&
+          unseenSaved(savedTail));
+    let liveAdvanced = false;
+    for (const block of liveBlocks ?? EMPTY_BLOCKS) {
+      if (block.diagnostic || block.metadata?.display === false) continue;
+      const size = block.text.length + (block.result?.length ?? 0);
+      if (size > (seen.get(block.id) ?? -1)) {
+        seen.set(block.id, size);
+        liveAdvanced = true;
+      }
+    }
     if (
       !follow.current &&
       !restored &&
@@ -1152,7 +1147,6 @@ function ConversationContent({
       end: latestPage?.total ?? 0,
       ready: !hasLater,
     };
-    if (liveTail !== undefined) lastLive.current = liveTail;
     scrollIntent.sync(element);
     rememberReadingPosition(element, anchorRestored);
   };
@@ -1182,14 +1176,14 @@ function ConversationContent({
     }
   };
   const readerLayout = useRef<number | undefined>(undefined);
-  const nextLayoutContent = useRef<LiveTail | null | undefined>(undefined);
+  const nextLayoutContent = useRef<DisplayBlock[] | undefined>(undefined);
   const applyReaderLayout = useEffectEvent(() => {
     const content = nextLayoutContent.current;
     nextLayoutContent.current = undefined;
     layoutTranscript(content);
     landPendingLivePost();
   });
-  const scheduleReaderLayout = useCallback((content?: LiveTail | null) => {
+  const scheduleReaderLayout = useCallback((content?: DisplayBlock[]) => {
     if (content !== undefined) nextLayoutContent.current = content;
     readerLayout.current ??= requestAnimationFrame(() => {
       readerLayout.current = undefined;
@@ -1207,10 +1201,11 @@ function ConversationContent({
   }, [
     pageReady,
     history.data,
+    history.anchorUnavailable,
     publicationHistory?.revision,
     fetchingEarlier,
     responseNeeded,
-    savedTail,
+    saved,
   ]);
   useLayoutEffect(
     () => () => {
@@ -1922,8 +1917,18 @@ function ConversationContent({
               const upward = scrollIntent.upward(element);
               if (upward) interruptScroll();
               // Layout-driven scroll events must not detach an active follower.
-              if (!upward && scrollFrame.current === null && !follow.current)
-                follow.current = !hasLater && atReaderBottom(element);
+              if (
+                !upward &&
+                scrollFrame.current === null &&
+                !follow.current &&
+                !hasLater &&
+                atReaderBottom(element)
+              ) {
+                follow.current = true;
+                olderAnchor.current = null;
+                readingAnchor.current = undefined;
+                clearAnchor();
+              }
               if (follow.current) setNewOutput(false);
               rememberReadingPosition(element);
               if (upward) requestEarlier("scroll");
