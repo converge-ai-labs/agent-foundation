@@ -172,7 +172,7 @@ class CdpBrowserBackend:
             except TimeoutError as error:
                 raise BrowserError(
                     "The selected tab did not respond while reattaching. "
-                    "A modal JavaScript dialog may be open; use human takeover to dismiss it."
+                    "If a modal JavaScript dialog is open, dismiss it directly in the browser."
                 ) from error
             page.requires_observation = True
         return self.page
@@ -379,7 +379,7 @@ class CdpBrowserBackend:
             page = await self._selected_page()
             async with self._page_operation(page):
                 if page.requires_observation:
-                    raise BrowserError("Observe after handback before continuing.")
+                    raise BrowserError("Observe afresh before acting.")
                 try:
                     yield page
                 finally:
@@ -416,7 +416,7 @@ class CdpBrowserBackend:
                     page = await self._selected_page()
                     async with self._page_operation(page):
                         if page.requires_observation:
-                            raise BrowserError("Observe after handback before continuing.")
+                            raise BrowserError("Observe afresh before acting.")
                         # The page operation owns dispatch-aware timeout reporting.
                         admission.reschedule(None)
                         return await self.browser.navigate(page, url, action=action, timeout=end - loop.time())
@@ -465,7 +465,9 @@ class CdpBrowserBackend:
                 self._claim(page.target)
                 self._selected = page.target
                 if self._retired or self._paused:
-                    raise BrowserError("Tab creation was interrupted. List tabs after handback; do not replay it.")
+                    raise BrowserError(
+                        "Tab creation was interrupted. List tabs when browser access resumes; do not replay it."
+                    )
                 async with self._page_operation(page):
                     page.invalidate()
                     page.requires_observation = True

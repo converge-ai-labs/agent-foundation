@@ -398,7 +398,9 @@ async def test_shared_page_switch_expires_references_and_requires_own_observatio
     assert "old" not in page.elements and page.visual is None
     # Observing may read geometry; the rejected input must not send any new CDP commands.
     observation_calls = list(browser.client.send_raw.await_args_list)
-    assert "Observe" in await owner.interact(Press(kind="press", key="Enter"))
+    with pytest.raises(BrowserError, match="Observe afresh before acting"):
+        await owner.js("1")
+    assert "Observe afresh before acting" in await owner.interact(Press(kind="press", key="Enter"))
     assert browser.client.send_raw.await_args_list == observation_calls
     third = await owner.observe()
     assert third.revision != second.revision

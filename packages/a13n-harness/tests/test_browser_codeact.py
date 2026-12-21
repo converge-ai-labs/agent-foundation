@@ -435,7 +435,7 @@ async def test_programming_obeys_pause_fresh_observation_and_live_revocation(sco
     with pytest.raises(BrowserHumanControl):
         await call()
     backend.resume()
-    with pytest.raises(BrowserError, match="Observe after handback"):
+    with pytest.raises(BrowserError, match="Observe afresh before acting"):
         await call()
     backend.page.requires_observation = False
     async with backend.page.lock:

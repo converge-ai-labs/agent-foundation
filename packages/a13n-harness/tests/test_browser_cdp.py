@@ -147,9 +147,9 @@ async def test_discovery_failure_is_a_browser_error(monkeypatch):
         await websocket_url("file:///tmp/browser")
 
 
-async def test_page_input_requires_handback_observation_and_a_supported_key(browser):
+async def test_page_input_requires_fresh_observation_and_a_supported_key(browser):
     page = Page("one", "session", requires_observation=True)
-    assert "Observe after handback" in await interact(browser, page, Press(kind="press", key="Enter"))
+    assert "Observe afresh" in await interact(browser, page, Press(kind="press", key="Enter"))
     page.requires_observation = False
     assert "Unsupported" in await interact(browser, page, Press(kind="press", key="Unknown"))
     browser.client.send_raw.assert_not_awaited()

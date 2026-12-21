@@ -197,7 +197,7 @@ async def interact(browser: Chromium, page: Page, action: Action, *, revision: s
     try:
         browser.require_document(page)
         if page.requires_observation:
-            raise BrowserError("Observe after handback before continuing.")
+            raise BrowserError("Observe afresh before acting.")
         if action.target is not None and not isinstance(action.target, Visual):
             target, revision = await resolve(browser, page, action.target, revision)
             temporary = isinstance(action.target, Locator)
