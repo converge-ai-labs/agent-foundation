@@ -14,7 +14,10 @@ import {
   result,
   type Schema,
 } from "../transport/client";
-import { retainThreadSelections } from "./thread-updates";
+import {
+  mergeThreadSelections,
+  retainThreadSelections,
+} from "./thread-updates";
 import {
   isSidebarPaginationFailure,
   sidebarListFocusRefresh,
@@ -306,8 +309,8 @@ export function useOperation(threadId: string, receipt?: string | null) {
   });
 }
 // Merge the focused cutover without displacing observations made after the
-// subscription started. Read-state and configuration versions also guard
-// optimistic or already-committed edits from a lagging snapshot.
+// subscription started. Preserve newer confirmed versioned fields instead of
+// rejecting a newer continuation or activity from the snapshot.
 export function seedThreadSnapshot(
   client: QueryClient,
   threadId: string,
@@ -320,39 +323,42 @@ export function seedThreadSnapshot(
   const cached = client.getQueryData<Schema<"ThreadDetail">>(key);
   const current = cached?.thread;
   const next = detail.thread;
-  const older =
+  const merged = mergeThreadSelections(next, current);
+  const nextThread =
     current &&
-    (current.metadata_version > next.metadata_version ||
-      current.configuration.version > next.configuration.version ||
-      (current.read_state_version ?? 0) > (next.read_state_version ?? 0) ||
-      (current.completion?.version ?? 0) > (next.completion?.version ?? 0));
-  const write = <T>(
-    queryKey: readonly unknown[],
-    value: T,
-    bootstrapDetail = false,
-  ) => {
+    (current.completion?.version ?? 0) > (merged.completion?.version ?? 0)
+      ? { ...merged, completion: current.completion }
+      : (next.completion?.version ?? 0) > (merged.completion?.version ?? 0)
+        ? { ...merged, completion: next.completion }
+        : merged;
+  const mergedDetail = current ? { ...detail, thread: nextThread } : detail;
+  const detailState = client.getQueryState(key);
+  if ((detailState?.dataUpdatedAt ?? 0) <= requestedAt) {
+    const continuationChanged =
+      cached === undefined || cached.continuation_id !== detail.continuation_id;
+    // Fence a slower initial detail read or one that would revert a newer
+    // continuation from the snapshot.
+    if (continuationChanged && detailState?.fetchStatus === "fetching")
+      void client.cancelQueries({ queryKey: key, exact: true });
+    client.setQueryData(key, mergedDetail);
+  }
+  const write = <T>(queryKey: readonly unknown[], value: T) => {
     const state = client.getQueryState(queryKey);
     if (
       (state?.dataUpdatedAt ?? 0) > requestedAt ||
       (state?.fetchStatus === "fetching" && state.data !== undefined)
     )
       return;
-    // Fence the slower initial detail read, but leave live auxiliary reads in
-    // flight: a permission request can arrive while the snapshot is replaying.
-    if (bootstrapDetail) void client.cancelQueries({ queryKey, exact: true });
     client.setQueryData(queryKey, value);
   };
-  if (!older) {
-    write(key, detail, cached === undefined);
-    write(["thread", threadId, "mcp-inputs"], snapshot.mcp_inputs ?? []);
-    const operation = snapshot.root_operation;
-    if (operation)
-      write(
-        ["thread", threadId, "operation", operation.receipt.receipt_id],
-        operation,
-      );
-  }
-  return !!cached && !matchingThreadSnapshot(cached, detail);
+  write(["thread", threadId, "mcp-inputs"], snapshot.mcp_inputs ?? []);
+  const operation = snapshot.root_operation;
+  if (operation)
+    write(
+      ["thread", threadId, "operation", operation.receipt.receipt_id],
+      operation,
+    );
+  return !!cached && !matchingThreadSnapshot(cached, mergedDetail);
 }
 
 export function historySignal(signal: AbortSignal) {
@@ -591,14 +597,22 @@ export function useHistory(
     if (query.isSuccess)
       previous.current = { threadId, resetKey, data: query.data };
   }, [threadId, resetKey, query.data, query.isSuccess]);
-  // A newly opened page can reuse history warmed by the workbench even while a
-  // newer continuation is loading. Keep its original identity, never relabel it.
+  // A newly opened page can reuse the latest (non-jump) history warmed by the
+  // workbench even while a newer continuation is loading. Keep its original
+  // identity, never relabel it, and never fall back to an old jump window.
   const cached =
-    !query.data && !resetKey && previous.current?.threadId !== threadId
+    !query.data &&
+    !resetKey &&
+    !turnId &&
+    previous.current?.threadId !== threadId
       ? queries
           .getQueryCache()
           .findAll({ queryKey: ["thread", threadId, "history"] })
-          .filter((candidate) => candidate.state.data !== undefined)
+          .filter(
+            (candidate) =>
+              candidate.queryKey.length === 4 &&
+              candidate.state.data !== undefined,
+          )
           .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)[0]
       : undefined;
   const retained =

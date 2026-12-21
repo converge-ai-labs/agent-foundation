@@ -20,7 +20,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("loads directory pages on demand and excludes steer and duplicate local inputs", async () => {
+it("auto-loads directory pages for partial windows, merges newer tail turns without dropping them, and hides load more once complete", async () => {
   const GET = vi
     .fn()
     .mockResolvedValueOnce({
@@ -55,11 +55,11 @@ it("loads directory pages on demand and excludes steer and duplicate local input
           continuation="C1"
           turns={[
             {
-              turn_id: "first",
-              input_position: 0,
-              end_position: 2,
-              preview: "First input",
-              output_preview: "First saved answer",
+              turn_id: "latest",
+              input_position: 20,
+              end_position: 22,
+              preview: "Latest input",
+              output_preview: "Latest saved answer",
             },
           ]}
           hasEarlier
@@ -81,10 +81,10 @@ it("loads directory pages on demand and excludes steer and duplicate local input
               parts: previewInput(state, ["Unconfirmed input"]),
             })),
             {
-              id: "first",
+              id: "latest",
               action: "send",
               state: "accepted",
-              parts: previewInput("first", ["First input"]),
+              parts: previewInput("latest", ["Latest input"]),
             },
             {
               id: "converted",
@@ -120,31 +120,36 @@ it("loads directory pages on demand and excludes steer and duplicate local input
       </TransportContext>
     </QueryClientProvider>,
   );
-  await screen.findByRole("button", { name: "Input 1: First input" });
-  expect(
-    screen.getByRole("button", { name: "Input 2: Locally accepted text…" }),
-  ).toBeTruthy();
-  expect(GET).not.toHaveBeenCalled();
-  expect(
-    screen.queryByRole("button", { name: "Input 2: Second input" }),
-  ).toBeNull();
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Load more inputs" }),
-  );
+  // Partial window auto-fetches page 1 without waiting for a click on "...".
   await waitFor(() => expect(GET).toHaveBeenCalledTimes(1));
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Load more inputs" }),
-  );
-  const second = await screen.findByRole("button", {
-    name: "Input 2: Second input",
-  });
+  await screen.findByRole("button", { name: "Input 1: First input" });
+  // Newer loaded tail turns stay visible without misleading 1-based numbers
+  // while additional directory pages remain.
+  expect(screen.getByRole("button", { name: "Latest input" })).toBeTruthy();
   expect(
-    screen.getAllByRole("button", { name: "Input 1: First input" }),
-  ).toHaveLength(1);
+    screen.getByRole("button", { name: "Locally accepted text…" }),
+  ).toBeTruthy();
   expect(screen.queryByText("Not in directory")).toBeNull();
   expect(
     screen.queryByRole("button", { name: /Unconfirmed input/ }),
   ).toBeNull();
+
+  // Clicking "..." loads the remaining page and merges into exact 1..4 ticks.
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Load more inputs" }),
+  );
+  await waitFor(() => expect(GET).toHaveBeenCalledTimes(2));
+  const second = await screen.findByRole("button", {
+    name: "Input 2: Second input",
+  });
+  expect(
+    screen.getByRole("button", { name: "Input 3: Latest input" }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Input 4: Locally accepted text…" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Load more inputs" })).toBeNull();
+
   fireEvent.focus(screen.getByRole("button", { name: "Input 1: First input" }));
   expect(await screen.findByText("First saved answer")).toBeTruthy();
   fireEvent.click(second);
@@ -153,9 +158,53 @@ it("loads directory pages on demand and excludes steer and duplicate local input
   expect(await screen.findByText("Output: First saved answer")).toBeTruthy();
   fireEvent.click(screen.getByText("Output: First saved answer"));
   expect(select).toHaveBeenLastCalledWith("first");
-  await waitFor(() => expect(GET).toHaveBeenCalledTimes(2));
   expect(GET.mock.calls.every(([path]) => path.endsWith("/inputs"))).toBe(true);
   expect(GET.mock.calls[1][1].params.query.cursor).toBe("next");
+  view.unmount();
+  client.clear();
+});
+
+it("does not fetch directory entries or show load more when the whole chat is already loaded", () => {
+  const GET = vi.fn();
+  const client = new QueryClient();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <TransportContext value={{ client: { GET } } as unknown as Transport}>
+        <InputNavigation
+          threadId="one"
+          continuation="C1"
+          turns={[
+            {
+              turn_id: "first",
+              input_position: 0,
+              end_position: 2,
+              preview: "First input",
+            },
+            {
+              turn_id: "second",
+              input_position: 2,
+              end_position: 4,
+              preview: "Second input",
+            },
+          ]}
+          hasEarlier={false}
+          hasLater={false}
+          reader={createRef()}
+          revision={1}
+          onSelect={() => {}}
+          localInputs={[]}
+        />
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  expect(GET).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole("button", { name: "Input 1: First input" }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Input 2: Second input" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Load more inputs" })).toBeNull();
   view.unmount();
   client.clear();
 });

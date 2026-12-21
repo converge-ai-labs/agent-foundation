@@ -2983,10 +2983,7 @@
   "Retry input navigation": "入力履歴の表示を再試行",
   "Load more inputs": "入力の続きを読み込む",
   "No saved output": "保存済みの出力なし",
-  "Input timeline": "入力のタイムライン",
   "Input history": "入力履歴",
-  "Input {{number}}: {{preview}}": "入力 {{number}}：{{preview}}",
-  "Input {{number}}": "入力 {{number}}",
   "Output: {{output}}": "出力：{{output}}",
   "Media preview: {{name}}": "メディアプレビュー：{{name}}",
   "Loading media preview…": "メディアプレビューを読み込み中…",
@@ -4703,7 +4700,7 @@
   "Microphone access is unavailable.": "マイクにアクセスできません。",
   "Speaker playback is unavailable.": "スピーカーで再生できません。",
   "Retry loading earlier messages": "以前のメッセージを再読み込み",
-  "Refreshing…": "更新中…",
-  "Still refreshing…": "引き続き更新中…",
-  "Still reconnecting…": "引き続き再接続中…"
+  "Input timeline": "入力のタイムライン",
+  "Input {{number}}: {{preview}}": "入力 {{number}}：{{preview}}",
+  "Input {{number}}": "入力 {{number}}"
 }

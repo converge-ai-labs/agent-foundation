@@ -2540,7 +2540,9 @@ div:has(+ .execution) > .assistantMessage {
   display: flex;
   justify-content: center;
   gap: 8px;
-  margin-block: 24px;
+  margin-block: 24px 64px;
+  padding-top: 16px;
+  border-top: 1px solid var(--a13n-border);
 }
 @container conversation-reader (max-width: 600px) {
   .readerFrame .reading {
