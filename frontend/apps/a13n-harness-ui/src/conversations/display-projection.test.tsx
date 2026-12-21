@@ -85,17 +85,19 @@ it("reads and copies complete long user and assistant messages only on demand fr
     { id: "input", role: "user", full: input, preview: "Question preview" },
     { id: "reply", role: "assistant", full: reply, preview: "Answer preview" },
   ];
-  const items = raw.map(({ id, role, full, preview }, index) => ({
-    ...displayItem(id, index + 1, "text_message", { text: preview, role }),
-    content_refs: {
-      text: {
-        id: `ref-${id}`,
-        media_type: "text/plain",
-        size_bytes: full.length,
-        preview,
+  const items: Schema<"Item">[] = raw.map(
+    ({ id, role, full, preview }, index) => ({
+      ...displayItem(id, index + 1, "text_message", { text: preview, role }),
+      content_refs: {
+        text: {
+          id: `ref-${id}`,
+          media_type: "text/plain",
+          size_bytes: full.length,
+          preview,
+        },
       },
-    },
-  }));
+    }),
+  );
   const reads: URL[] = [];
   vi.stubGlobal(
     "fetch",

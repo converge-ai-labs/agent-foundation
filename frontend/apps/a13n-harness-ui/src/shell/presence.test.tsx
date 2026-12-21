@@ -4,14 +4,20 @@ import {
   QueryClientProvider,
   QueryObserver,
 } from "@tanstack/react-query";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTransport, type Schema } from "../transport/client";
 import { TransportContext } from "../transport/context";
 import * as events from "../transport/events";
-import { useLiveWorkbench } from "./presence";
+import { useLiveWorkbench, usePresence, type PresenceStore } from "./presence";
 
 afterEach(() => {
   cleanup();
@@ -341,4 +347,84 @@ it("invalidates loaded ACP option caches on a post-reset summary open without re
     transport.close();
     queries.clear();
   }
+});
+
+it("refreshes only the presence consumer on participant changes and accepts idle pings", () => {
+  vi.useFakeTimers();
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ sources: [] })),
+  );
+  let socket!: PresenceSocket;
+  class PresenceSocket {
+    static OPEN = 1;
+    readyState = 1;
+    onopen?: () => void;
+    onmessage?: (event: { data: string }) => void;
+    close = vi.fn();
+    send() {}
+    constructor() {
+      socket = this;
+    }
+    receive(frame: object) {
+      this.onmessage?.({ data: JSON.stringify(frame) });
+    }
+  }
+  vi.stubGlobal("WebSocket", PresenceSocket);
+  const queries = new QueryClient();
+  const unauthorized = vi.fn();
+  const transport = createTransport("fixture", unauthorized, "share");
+  const conversationRendered = vi.fn();
+  const peopleRendered = vi.fn();
+  function ConversationProbe() {
+    conversationRendered();
+    return <p>Chat body</p>;
+  }
+  function PeopleProbe({ store }: { store: PresenceStore }) {
+    peopleRendered();
+    const { presence } = usePresence(store);
+    return <p>{presence?.participants.length ?? 0} present</p>;
+  }
+  function Workbench() {
+    const { presenceStore } = useLiveWorkbench(
+      { display_name: "Test", color: "#2563eb" },
+      true,
+      unauthorized,
+    );
+    return (
+      <>
+        <ConversationProbe />
+        <PeopleProbe store={presenceStore} />
+      </>
+    );
+  }
+  render(
+    <QueryClientProvider client={queries}>
+      <TransportContext value={transport}>
+        <MemoryRouter>
+          <Workbench />
+        </MemoryRouter>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  act(() => socket.onopen?.());
+  const frame = { kind: "presence", participant_id: "own", participants: [] };
+  act(() => socket.receive(frame));
+  conversationRendered.mockClear();
+  peopleRendered.mockClear();
+  act(() => {
+    vi.advanceTimersByTime(30_000);
+    socket.receive({ kind: "ping" });
+    socket.receive(frame);
+    vi.advanceTimersByTime(30_000);
+  });
+  expect(socket.close).not.toHaveBeenCalled();
+  expect(peopleRendered).not.toHaveBeenCalled();
+  act(() =>
+    socket.receive({ ...frame, participants: [{ participant_id: "own" }] }),
+  );
+  expect(screen.getByText("1 present")).toBeTruthy();
+  expect(peopleRendered).toHaveBeenCalledOnce();
+  expect(conversationRendered).not.toHaveBeenCalled();
 });
