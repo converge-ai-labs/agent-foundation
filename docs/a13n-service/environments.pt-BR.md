@@ -81,7 +81,7 @@ Quando você omite `recipe.image`, o Service usa a imagem `ghcr.io/converge-ai-l
 
 | Build do Service                                                | Tag padrão |
 | --------------------------------------------------------------- | ---------- |
-| Versão estável ou RC                                            | `0.12.1`   |
+| Versão estável ou RC                                            | `1.0.0`    |
 | Código-fonte (`0.0.0`, inclusive com sufixos locais) ou `.devN` | `dev`      |
 
 Para fixar outra imagem, especifique uma tag ou um digest. Use `pull_policy` (`if_missing` ou `never`) para controlar o download. As instâncias existentes mantêm a imagem selecionada até serem recriadas.
