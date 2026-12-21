@@ -956,21 +956,19 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let stale = root.path().join("stale");
         let absent = root.path().join("absent");
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
         fs::create_dir(&stale).unwrap();
         fs::write(
             stale.join(ENDPOINT_FILE),
-            format!(
-                "{}\n/devtools/browser\n",
-                socket.local_addr().unwrap().port()
-            ),
+            format!("{port}\n/devtools/browser\n"),
         )
         .unwrap();
-        assert!(matches!(
-            attach_tcp(&[absent.clone(), stale, absent]).await,
-            Err(Reason::NoListener)
-        ));
+        let reason = attach_tcp(&[absent.clone(), stale, absent])
+            .await
+            .unwrap_err();
+        assert_eq!(reason, Reason::NoListener);
     }
 
     #[tokio::test]

@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{net::SocketAddr, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{TcpListener, TcpSocket, TcpStream},
+    net::{TcpListener, TcpStream},
     time::{sleep, timeout},
 };
 use tokio_tungstenite::{WebSocketStream, accept_hdr_async};
@@ -316,22 +316,22 @@ async fn stopping_browser_preparation_closes_a_pending_discovery_request() {
     device.stop().await;
 }
 
-fn refused_socket() -> (TcpSocket, SocketAddr) {
-    // Reserve the port for the test without listening on it.
-    let socket = TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let address = socket.local_addr().unwrap();
-    (socket, address)
+async fn refused_addr() -> SocketAddr {
+    // Leave no bound socket: an unlistening bound port can time out on macOS.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    address
 }
 
 #[tokio::test]
 async fn configured_cdp_refusal_falls_back_only_in_auto() {
-    let (_refused, address) = refused_socket();
     for (policy, mode, reason) in [
         ("auto", "managed", "executable_not_found"),
         ("attach", "attach", "no_listener"),
     ] {
         let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = refused_addr().await;
         let device = DeviceProcess::start_with(
             "daemon",
             "reverse_websocket",
@@ -356,7 +356,7 @@ async fn configured_cdp_refusal_falls_back_only_in_auto() {
 #[tokio::test]
 async fn linux_attach_discovery_tries_package_roots_until_a_listener_or_hard_error() {
     use std::fs;
-    let (_refused, stale) = refused_socket();
+    let stale = refused_addr().await;
     for (primary, package, reason) in [
         (None, "snap/chromium/common/chromium", None),
         (
