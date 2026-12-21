@@ -664,9 +664,11 @@ async def test_delete_waits_for_child_completion_delivery_and_resumed_run(tmp_pa
                 # The tool has finished, but its in-flight hint can still resume the child.
                 assert not await app._subagent_operator.active_execution_ids()
                 assert child_id not in app._tool_executions._pending
-                assert child_id in app._tool_executions._scheduled
+                assert child_id in app._tool_executions.busy_thread_ids()
                 with pytest.raises(StoreConflictError) as failure:
-                    await app.delete_thread(thread_id=thread.thread_id, expected_version=thread.metadata_version)
+                    await app.delete_thread(
+                        thread_id=thread.thread_id, expected_version=thread.metadata_version, stop_active=False
+                    )
                 assert failure.value.code == "thread_run_active"
                 assert await app._store.threads.get(thread.thread_id) is not None
                 assert await app._store.threads.get(child_id) is not None
