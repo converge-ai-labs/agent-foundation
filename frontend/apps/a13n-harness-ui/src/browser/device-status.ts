@@ -3,7 +3,13 @@ import type { TFunction } from "i18next";
 import { result, type Schema } from "../transport/client";
 import { useTransport } from "../transport/context";
 
-export const CHROME_DEBUGGING = "chrome://inspect/#remote-debugging";
+export function remoteDebuggingUrl(
+  channel: Schema<"DeviceBrowserStatus">["channel"],
+) {
+  return channel === "edge"
+    ? "edge://inspect/#remote-debugging"
+    : "chrome://inspect/#remote-debugging";
+}
 
 export function deviceBrowserHostUpdate(
   status: Schema<"DeviceBrowserStatus"> | undefined,

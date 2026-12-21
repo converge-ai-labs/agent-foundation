@@ -110,7 +110,7 @@ function mount(shareId?: string, primary = workshop) {
   };
 }
 
-it("explains Chrome approval and fallback without exposing viewer or handback controls", async () => {
+it("explains browser approval and fallback without exposing viewer or handback controls", async () => {
   const { get, post } = mount();
   const user = userEvent.setup();
   await user.click(
@@ -134,7 +134,7 @@ it("explains Chrome approval and fallback without exposing viewer or handback co
     workshopRow.getByText("chrome://inspect/#remote-debugging"),
   ).toBeTruthy();
   expect(
-    workshopRow.getByRole("button", { name: "Copy Chrome debugging address" }),
+    workshopRow.getByRole("button", { name: "Copy remote debugging address" }),
   ).toBeTruthy();
   expect(
     studioRow.getByText(/Approve the remote debugging dialog/),
@@ -158,6 +158,30 @@ it("explains Chrome approval and fallback without exposing viewer or handback co
   );
   expect(post).not.toHaveBeenCalled();
 });
+
+it.each([
+  ["edge", "edge://inspect/#remote-debugging"],
+  ["brave", "chrome://inspect/#remote-debugging"],
+  [null, "chrome://inspect/#remote-debugging"],
+] as const)(
+  "shows and copies the remote debugging address for channel %s",
+  async (channel, url) => {
+    mount(undefined, { ...workshop, channel, browser_name: null });
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Device Browser: approval needed",
+      }),
+    );
+    const row = within(await screen.findByRole("region", { name: "Workshop" }));
+    expect(row.getByText(url)).toBeTruthy();
+    await user.click(
+      row.getByRole("button", { name: "Copy remote debugging address" }),
+    );
+    await row.findByText("Copied");
+    expect(await navigator.clipboard.readText()).toBe(url);
+  },
+);
 
 it("guides owners to update the Host client when an opted-in Device browser is unavailable", async () => {
   const { post } = mount(undefined, {
@@ -227,7 +251,7 @@ it("routes Disconnect, Retry, Stop and Switch to the owner's Device resource", a
 it("shows the Chrome approval notice until the Device connects and opens browser details from the notice", async () => {
   const { updateStudio } = mount();
   const user = userEvent.setup();
-  const waiting = /Waiting for Chrome remote debugging approval on Studio\./;
+  const waiting = /Waiting for remote debugging approval on Studio\./;
   const notice = await screen.findByRole("status");
   expect(await within(notice).findByText(waiting)).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Details" }));

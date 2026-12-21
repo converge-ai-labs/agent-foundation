@@ -90,6 +90,30 @@ it("generates explicit independent shell and desktop grants for each terminal", 
   );
 });
 
+it.each(["posix", "powershell"] as const)(
+  "adds only the requested browser flags to %s commands",
+  (shell) => {
+    const origin = "https://workbench.example";
+    const base = connectCommand(origin, shell, false, true);
+    expect(connectCommand(origin, shell, false, true, false, "edge")).toBe(
+      base,
+    );
+    const withArgs = (args: string) =>
+      base.replace("--computer-use true", `--computer-use true ${args}`);
+    expect(connectCommand(origin, shell, false, true, true)).toBe(
+      withArgs("--browser auto"),
+    );
+    expect(connectCommand(origin, shell, false, true, true, "chrome")).toBe(
+      withArgs("--browser auto"),
+    );
+    for (const channel of ["edge", "brave", "chromium"] as const) {
+      expect(connectCommand(origin, shell, false, true, true, channel)).toBe(
+        withArgs(`--browser auto --browser-channel ${channel}`),
+      );
+    }
+  },
+);
+
 const remote: EnvironmentBinding = {
   device_id: "device-build",
   alias: "build",

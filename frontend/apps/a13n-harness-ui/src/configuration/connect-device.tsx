@@ -15,16 +15,29 @@ import { HelpTip } from "../shell/help-tip";
 import { NewResourceButton } from "./sources";
 import { useDeviceInfo } from "./device-directory";
 import {
-  CHROME_DEBUGGING,
   deviceBrowserHostUpdate,
+  remoteDebuggingUrl,
   useDeviceBrowserStatus,
 } from "../browser/device-status";
 
+import {
+  browserChannels,
+  isBrowserChannel,
+  readDeviceBrowserPreference,
+  saveDeviceBrowserPreference,
+} from "./device-browser-preference";
 import { connectCommand } from "./device-command";
 import { copyText } from "../platform";
 import layout from "../shell/workbench.module.css";
 import settingsLayout from "./settings.module.css";
 import styles from "./connect-device.module.css";
+
+const channelOptions = Object.entries(browserChannels).map(
+  ([value, label]) => ({
+    value,
+    label,
+  }),
+);
 
 export function ConnectDevice({
   onConnected,
@@ -83,7 +96,14 @@ function ConnectDeviceSteps({
   const [shell, setShell] = useState<"posix" | "powershell">("posix");
   const [execution, setExecution] = useState(false);
   const [desktop, setDesktop] = useState(false);
-  const [browser, setBrowser] = useState(false);
+  const [browserPreference, setBrowserPreference] = useState(
+    readDeviceBrowserPreference,
+  );
+  const { browser, channel } = browserPreference;
+  function updateBrowserPreference(next: typeof browserPreference) {
+    setBrowserPreference(next);
+    saveDeviceBrowserPreference(next);
+  }
   const [approved, setApproved] = useState<Schema<"DeviceSummary">>();
   const [copied, setCopied] = useState("");
   const pairings = useQuery({
@@ -107,11 +127,12 @@ function ConnectDeviceSteps({
         : t("Browser control is off")))
     : null;
   const command = connectCommand(
-    window.location.origin,
+    globalThis.location?.origin ?? "",
     shell,
     execution,
     desktop,
     browser,
+    channel,
   );
   const copy = useMutation({
     mutationFn: () => copyText(command),
@@ -156,12 +177,24 @@ function ConnectDeviceSteps({
               <SettingsToggle
                 label={t("Browser control")}
                 description={t(
-                  "Connect to Chrome with {{url}} enabled, or use a separate managed browser.",
-                  { url: CHROME_DEBUGGING },
+                  "Use an existing browser or a separate managed profile.",
                 )}
                 checked={browser}
-                onCheckedChange={setBrowser}
+                onCheckedChange={(checked) =>
+                  updateBrowserPreference({ browser: checked, channel })
+                }
               />
+              {browser && (
+                <ChoiceField
+                  label={t("Browser channel")}
+                  value={channel}
+                  onValueChange={(value) => {
+                    if (isBrowserChannel(value))
+                      updateBrowserPreference({ browser, channel: value });
+                  }}
+                  options={channelOptions}
+                />
+              )}
               <details className={settingsLayout.groupDisclosure}>
                 <summary>{t("Desktop access")}</summary>
                 <div>
@@ -176,6 +209,23 @@ function ConnectDeviceSteps({
                 </div>
               </details>
             </SettingsSection>
+            {browser && (
+              <div className={styles.browserHints}>
+                <p>
+                  <Trans
+                    i18nKey="Enable remote debugging at <address>{{url}}</address>. a13n-envd reads <file>DevToolsActivePort</file> automatically."
+                    values={{ url: remoteDebuggingUrl(channel) }}
+                    components={{ address: <code />, file: <code /> }}
+                  />
+                </p>
+                <p>
+                  <Trans
+                    i18nKey="Set <mode>A13N_ENVD_BROWSER_MODE=auto</mode> or use local envd config to keep browser control enabled across reconnects."
+                    components={{ mode: <code /> }}
+                  />
+                </p>
+              </div>
+            )}
             <div className={styles.commandBlock}>
               <div className={styles.commandHeader}>
                 <span>{t("Run command")}</span>
