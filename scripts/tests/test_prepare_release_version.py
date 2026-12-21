@@ -328,18 +328,20 @@ def test_release_sequence_preserves_consumer_requirements(tmp_path: Path) -> Non
     from packaging.requirements import Requirement
 
     copy_release_files(tmp_path)
-    harness_version = "3.2.1"
+    harness_version = "1.0.0"
     for component in ("a13n-harness-ui", "a13n-service"):
         select_harness_pin(tmp_path, component, f"=={harness_version}")
-    envd_requirement = ">=0.9.0,<0.10.0"
+    envd_requirement = ">=1.0.0,<1.1.0"
+    logging_requirement = ">=1.0.0,<2.0.0"
     for component in ("a13n-harness", "a13n-harness-ui", "a13n-service"):
         _replace_release_dependency(tmp_path, component, "a13n-envd-client", envd_requirement)
+        _replace_release_dependency(tmp_path, component, "a13n-logging", logging_requirement)
     releases = (
-        ("a13n-envd", "0.9.0"),
-        ("a13n-logging", "0.2.0"),
+        ("a13n-envd", "1.0.0"),
+        ("a13n-logging", "1.0.0"),
         ("a13n-harness", harness_version),
-        ("a13n-harness-ui", "3.2.4"),
-        ("a13n-service", "1.2.3"),
+        ("a13n-harness-ui", "1.0.0"),
+        ("a13n-service", "1.0.0"),
     )
     for component, version in releases:
         prepared = run_script(PREPARER, tmp_path, component, version)
@@ -354,7 +356,7 @@ def test_release_sequence_preserves_consumer_requirements(tmp_path: Path) -> Non
     for package in ("a13n-harness", "a13n-harness-ui", "a13n-service"):
         manifest = tomllib.loads((tmp_path / f"packages/{package}/pyproject.toml").read_text())
         assert f"a13n-envd-client{envd_requirement}" in manifest["project"]["dependencies"]
-        assert "a13n-logging>=0.2.0,<0.3.0" in manifest["project"]["dependencies"]
+        assert f"a13n-logging{logging_requirement}" in manifest["project"]["dependencies"]
         for dependency in manifest["project"]["dependencies"]:
             requirement = Requirement(dependency)
             if requirement.name in released_versions:
@@ -503,6 +505,7 @@ def test_independent_dependency_ranges_are_injected_and_checked(
     tmp_path: Path, component: str, manifest: str, dependency: str, constraint: str
 ) -> None:
     copy_release_files(tmp_path)
+    _replace_release_dependency(tmp_path, component, dependency, constraint)
     result = run_script(PREPARER, tmp_path, component, "9.8.7")
     assert result.returncode == 0, result.stderr
     path = tmp_path / "packages" / manifest / "pyproject.toml"
@@ -647,7 +650,7 @@ def test_release_dependencies_rejects_unexpected_tables_and_keys() -> None:
         parse_release_dependencies(base + '\n[extra]\na13n-logging = ">=0.2.0,<0.3.0"\n')
 
     with pytest.raises(ReleaseVersionError, match="keys"):
-        parse_release_dependencies(base.replace('a13n-logging = ">=0.2.0,<0.3.0"\n', "", 1))
+        parse_release_dependencies(re.sub(r"(?m)^a13n-logging = .*\n", "", base, count=1))
 
 
 def _replace_dep_text(text: str, component: str, dependency: str, constraint: str) -> str:
