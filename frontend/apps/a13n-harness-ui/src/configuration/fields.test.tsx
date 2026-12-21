@@ -150,6 +150,35 @@ function renderFields(initial: string, group?: RootSettingsGroup) {
   );
 }
 
+it("keeps each chat retention window independent and preserves explicit Never", async () => {
+  renderFields('schema_version: "1"\n', "chats");
+  const user = userEvent.setup();
+  const source = () => parse(screen.getByTestId("source").textContent!);
+  const archiveLabel = "Archive inactive chats after";
+  const archive = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: archiveLabel,
+  });
+  const remove = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Permanently delete archived chats after",
+  });
+  const never = screen.getByRole("button", { name: `Never: ${archiveLabel}` });
+  expect(archive.value).toBe("30");
+  expect(remove.value).toBe("7");
+  await user.click(never);
+  expect(archive.disabled).toBe(true);
+  expect(source().thread_retention).toEqual({ archive_after_days: "never" });
+  await user.clear(remove);
+  await user.type(remove, "14");
+  await user.tab();
+  expect(source().thread_retention).toEqual({
+    archive_after_days: "never",
+    delete_after_archive_days: 14,
+  });
+  await user.click(never);
+  expect(archive.disabled).toBe(false);
+  expect(source().thread_retention).toEqual({ delete_after_archive_days: 14 });
+});
+
 it("writes only non-default workbench shortcuts and removes an empty shortcuts map", async () => {
   renderFields(
     'schema_version: "1"\nwebui: {send_shortcut: mod-enter}\n',

@@ -49,6 +49,7 @@ from .repositories import (
     ProjectModelPreferenceRepository,
     ThreadRepository,
 )
+from .retention import RetentionRepository
 from .tool_executions import ToolExecutionRepository
 from .usage import ThreadUsageRepository
 from .usage_analytics import UsageAnalyticsRepository
@@ -85,6 +86,7 @@ class LocalStore:
         self.configurations = ConfigurationRepository(database.sessions)
         self.project_models = ProjectModelPreferenceRepository(database.sessions)
         self.threads = ThreadRepository(database.sessions)
+        self.retention = RetentionRepository(database.sessions)
         self.drafts = DraftRepository(database.sessions)
         self.new_drafts = NewDraftRepository(database.sessions)
         self.display_index = DisplayIndex(database.sessions)

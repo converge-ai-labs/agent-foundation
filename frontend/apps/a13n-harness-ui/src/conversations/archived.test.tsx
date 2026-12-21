@@ -56,6 +56,35 @@ const row = (id: string, archived = true) => ({
   project_name: "One",
 });
 
+it("renders the server's deletion deadline and keeps protected chats restorable", async () => {
+  const deadline = new Date(Date.now() + 7 * 86_400_000).toISOString();
+  const eligible = row("Eligible");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      json({
+        rows: [
+          {
+            ...eligible,
+            thread: { ...eligible.thread, auto_delete_at: deadline },
+          },
+          row("Protected"),
+        ],
+        next_cursor: null,
+      }),
+    ),
+  );
+  mount();
+  expect(
+    (await screen.findByText("Deletes in 7 days")).getAttribute("datetime"),
+  ).toBe(deadline);
+  expect(screen.getByText("No automatic deletion")).toBeTruthy();
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Restore Protected" })
+      .disabled,
+  ).toBe(false);
+});
+
 it("queries only archived chats with independent search and pagination, then restores without navigating", async () => {
   const urls: URL[] = [];
   let restored = false;

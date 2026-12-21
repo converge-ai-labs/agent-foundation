@@ -108,6 +108,12 @@ Open **Settings → Chats → Chat titles** to choose the title model or give it
 
 Title requests send up to 4,000 characters of your global `AGENTS.md` to the title model for reference. Without custom instructions, the title follows the language of your messages and uses the global communication preference only when there is no clear language, such as for an image alone.
 
+## Chat retention
+
+Harness UI archives eligible chats after 30 days of inactivity and permanently deletes eligible archived chats after 7 days. Change these windows under **Settings → Chats → Chat retention**, or set `thread_retention.archive_after_days` and `thread_retention.delete_after_archive_days` in the root YAML. Use a positive whole number of days or `never` for either setting. The accepted policy applies at the next maintenance sweep.
+
+Pinned and starred chats, open **Needs you** Inbox items, active direct shares, unsent drafts, scheduled chats, and active work are protected. In **Archived chats**, check the remaining grace time or restore a chat to restart its inactivity clock.
+
 ## File memory
 
 Enable persistent Global and Project Markdown memory under `memory/`:

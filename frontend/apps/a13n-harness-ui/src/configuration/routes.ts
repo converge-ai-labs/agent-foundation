@@ -206,6 +206,7 @@ function attributeRootPath(path: string[]): RootKeyAttribution {
     top === "auto_chat_title" ||
     top === "chat_title_model" ||
     top === "chat_title_instructions" ||
+    top === "thread_retention" ||
     top === "input_prediction" ||
     top === "inbox" ||
     top === "input" ||

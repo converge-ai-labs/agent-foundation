@@ -108,6 +108,12 @@ Ouvrez **Settings → Chats → Chat titles** pour choisir le modèle chargé de
 
 Les requêtes de génération de titre transmettent jusqu’à 4 000 caractères de votre `AGENTS.md` global au modèle. Sans consigne personnalisée, le titre suit la langue de vos messages. Harness UI utilise la langue indiquée dans les préférences globales uniquement lorsque le message ne permet pas d’en déterminer une, par exemple s’il contient seulement une image.
 
+## Conservation des chats
+
+Harness UI archive les chats éligibles après 30 jours d’inactivité et supprime définitivement les chats archivés éligibles après 7 jours. Modifiez ces délais dans **Settings → Chats → Chat retention** ou dans le YAML racine avec `thread_retention.archive_after_days` et `thread_retention.delete_after_archive_days`. Chaque option accepte un nombre entier positif de jours ou `never`. La politique enregistrée s’applique au prochain cycle de maintenance.
+
+Les chats épinglés ou favoris, les éléments ouverts dans **Needs you**, les partages directs actifs, les brouillons non envoyés, les chats liés à une tâche planifiée et les tâches en cours sont protégés. Consultez le délai restant dans **Archived chats**. Restaurer un chat remet à zéro son délai d’inactivité.
+
 ## Mémoire sur fichiers
 
 Activez la mémoire Markdown persistante globale et par Project sous `memory/` :

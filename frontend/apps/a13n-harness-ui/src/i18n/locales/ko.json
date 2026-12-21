@@ -1,4 +1,13 @@
 {
+  "Chat retention": "채팅 보관 정책",
+  "Pinned or starred chats, open Needs you items, active shares, unsent drafts, and active work are protected.": "고정하거나 별표를 붙인 채팅, 처리되지 않은 확인 요청, 활성 공유, 보내지 않은 초안 및 진행 중인 작업은 보호됩니다.",
+  "Archive inactive chats after": "비활성 채팅을 보관하기까지의 기간",
+  "Permanently delete archived chats after": "보관된 채팅을 영구 삭제하기까지의 기간",
+  "Never": "안 함",
+  "Never: {{label}}": "안 함: {{label}}",
+  "Deletes {{when}}": "{{when}} 삭제",
+  "Eligible for automatic deletion": "자동 삭제 대상",
+  "No automatic deletion": "자동으로 삭제되지 않음",
   "Remote environment {{name}} is unavailable": "원격 환경 {{name}}을(를) 사용할 수 없습니다",
   "A new session is ready for {{name}}": "{{name}}의 새 세션이 준비되었습니다",
   "Reconnect the device to use this mount in a later run.": "다음 실행에서 이 마운트를 사용하려면 기기를 다시 연결하세요.",

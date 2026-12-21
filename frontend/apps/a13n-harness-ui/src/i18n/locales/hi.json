@@ -1,4 +1,13 @@
 {
+  "Chat retention": "चैट प्रतिधारण",
+  "Pinned or starred chats, open Needs you items, active shares, unsent drafts, and active work are protected.": "पिन या स्टार की गई चैट, आपका ध्यान चाहने वाले खुले आइटम, सक्रिय शेयर, न भेजे गए ड्राफ़्ट और जारी काम सुरक्षित हैं।",
+  "Archive inactive chats after": "निष्क्रिय चैट इतने दिनों बाद आर्काइव करें",
+  "Permanently delete archived chats after": "आर्काइव की गई चैट इतने दिनों बाद हमेशा के लिए मिटाएँ",
+  "Never": "कभी नहीं",
+  "Never: {{label}}": "कभी नहीं: {{label}}",
+  "Deletes {{when}}": "{{when}} मिटेगी",
+  "Eligible for automatic deletion": "अपने आप मिटने के लिए तैयार",
+  "No automatic deletion": "अपने आप नहीं मिटेगी",
   "Remote environment {{name}} is unavailable": "दूरस्थ परिवेश {{name}} उपलब्ध नहीं है",
   "A new session is ready for {{name}}": "{{name}} के लिए नया सत्र तैयार है",
   "Reconnect the device to use this mount in a later run.": "इस माउंट का किसी अगले रन में उपयोग करने के लिए डिवाइस दोबारा कनेक्ट करें।",

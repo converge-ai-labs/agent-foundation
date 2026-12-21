@@ -35,7 +35,8 @@ import {
   acpAvailabilityLabel,
   useAcpPresets,
 } from "./acp-presets";
-import { Button, FormField, Input, Switch, Textarea } from "a13n-ui";
+import { Button, FormField, Input, Switch, Textarea, UnitInput } from "a13n-ui";
+import { useQuantityCopy } from "./quantity-input";
 import { ResourceChoice } from "./resource-choice";
 import { useQuery } from "@tanstack/react-query";
 import { useSelectors, useSources, useTransport } from "../transport/context";
@@ -103,6 +104,55 @@ function DefaultProjectField({
         })),
       ]}
     />
+  );
+}
+
+function RetentionField({
+  id,
+  label,
+  value,
+  defaultDays,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: unknown;
+  defaultDays: number;
+  onChange: (value: number | "never" | undefined) => void;
+}) {
+  const { t } = useTranslation();
+  const { messages, locale } = useQuantityCopy();
+  const never = value === "never";
+  return (
+    <SettingsRow label={label} controlId={id}>
+      <div className={layout.retentionControl}>
+        <UnitInput
+          id={id}
+          label={label}
+          inputMode="numeric"
+          suffix={t("Days")}
+          min={1}
+          step={1}
+          required
+          validValuesOnly
+          revertInvalidOnExit
+          disabled={never}
+          value={typeof value === "number" ? value : defaultDays}
+          messages={messages}
+          locale={locale}
+          onValueChange={onChange}
+        />
+        <Button
+          size="sm"
+          variant={never ? "secondary" : "outline"}
+          aria-pressed={never}
+          aria-label={t("Never: {{label}}", { label })}
+          onClick={() => onChange(never ? undefined : "never")}
+        >
+          {t("Never")}
+        </Button>
+      </div>
+    </SettingsRow>
   );
 }
 
@@ -676,6 +726,38 @@ export function ResourceFields({
           )}
           {(!group || group === "chats") && (
             <>
+              <SettingsSection
+                variant="grouped"
+                title={t("Chat retention")}
+                description={t(
+                  "Pinned or starred chats, open Needs you items, active shares, unsent drafts, and active work are protected.",
+                )}
+              >
+                <RetentionField
+                  id="archive-after-days"
+                  label={t("Archive inactive chats after")}
+                  value={get(["thread_retention", "archive_after_days"])}
+                  defaultDays={30}
+                  onChange={(value) =>
+                    set(["thread_retention", "archive_after_days"], value)
+                  }
+                />
+                <RetentionField
+                  id="delete-after-archive-days"
+                  label={t("Permanently delete archived chats after")}
+                  value={get(["thread_retention", "delete_after_archive_days"])}
+                  defaultDays={7}
+                  onChange={(value) =>
+                    set(
+                      ["thread_retention", "delete_after_archive_days"],
+                      value,
+                    )
+                  }
+                />
+              </SettingsSection>
+              <p className={layout.hint}>
+                <Link to="/archived">{t("View archived chats")}</Link>
+              </p>
               <SettingsSection variant="grouped" title={t("Chat input")}>
                 <ChoiceField
                   label={t("Send messages with")}
@@ -981,11 +1063,6 @@ export function ResourceFields({
                   />
                 </SettingsRow>
               </SettingsSection>
-              {group === "chats" && (
-                <p className={layout.hint}>
-                  <Link to="/archived">{t("View archived chats")}</Link>
-                </p>
-              )}
             </>
           )}
           {(!group || group === "shortcuts") && (

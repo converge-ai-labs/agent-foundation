@@ -108,6 +108,12 @@ Unter **Settings → Chats → Chat titles** wählst du das Modell für Titel od
 
 Bei Titelanfragen erhält das Titelmodell als Referenz bis zu 4.000 Zeichen deiner globalen `AGENTS.md`. Ohne eigene Anweisungen folgt der Titel der Sprache deiner Nachrichten. Ist keine Sprache erkennbar, etwa bei einem einzelnen Bild, greift die globale Sprachpräferenz.
 
+## Chat-Aufbewahrung
+
+Harness UI archiviert geeignete Chats nach 30 Tagen ohne Aktivität und löscht geeignete archivierte Chats nach 7 Tagen endgültig. Die Fristen lassen sich unter **Settings → Chats → Chat retention** oder in der YAML-Hauptdatei über `thread_retention.archive_after_days` und `thread_retention.delete_after_archive_days` ändern. Für jede Einstellung ist eine positive ganze Tageszahl oder `never` zulässig. Die übernommene Richtlinie greift bei der nächsten Wartung.
+
+Angeheftete oder mit einem Stern markierte Chats, offene **Needs you**-Einträge, aktive Direktfreigaben, nicht gesendete Entwürfe, Chats mit Zeitplan und laufende Arbeit sind geschützt. Unter **Archived chats** sehen Sie die verbleibende Frist. Beim Wiederherstellen beginnt die Inaktivitätsfrist erneut.
+
 ## Dateibasierter Speicher
 
 Aktiviere den dauerhaften globalen und Project-bezogenen Markdown-Speicher unter `memory/`:

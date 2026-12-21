@@ -9,17 +9,20 @@ import { ComposerDrafts } from "./composer";
 import { DeleteThread, canDeleteThread } from "./delete-thread";
 import { conversationTitle } from "./local-input";
 import { useThreadArchive } from "./use-thread-archive";
+import { relativeFireTime } from "../schedules/format";
 import styles from "./archived.module.css";
 
 function ThreadListItem({
   thread,
   title,
   project,
+  retention,
   actions,
 }: {
   thread: Schema<"ThreadSummary">;
   title: string;
   project: string;
+  retention: ReactNode;
   actions: ReactNode;
 }) {
   return (
@@ -29,7 +32,10 @@ function ThreadListItem({
         to={`/threads/${encodeURIComponent(thread.thread_id)}`}
       >
         <strong title={title}>{title}</strong>
-        <small>{project}</small>
+        <div className={styles.metadata}>
+          <small>{project}</small>
+          {retention}
+        </div>
       </Link>
       <div className={styles.actions}>{actions}</div>
     </div>
@@ -37,8 +43,11 @@ function ThreadListItem({
 }
 
 function ArchivedThreadItem({ row }: { row: Schema<"ThreadActivityView"> }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { thread } = row;
+  const deadline = thread.auto_delete_at;
+  const locale = i18n.resolvedLanguage ?? "en";
+  const remaining = deadline ? relativeFireTime(deadline, locale) : null;
   const composers = useContext(ComposerDrafts);
   const title = conversationTitle(
     thread,
@@ -59,6 +68,22 @@ function ArchivedThreadItem({ row }: { row: Schema<"ThreadActivityView"> }) {
           (thread.configuration.project_id
             ? t("Unavailable project")
             : t("Without a project"))
+        }
+        retention={
+          deadline ? (
+            <small>
+              <time
+                dateTime={deadline}
+                title={new Date(deadline).toLocaleString(locale)}
+              >
+                {remaining
+                  ? t("Deletes {{when}}", { when: remaining })
+                  : t("Eligible for automatic deletion")}
+              </time>
+            </small>
+          ) : (
+            <small>{t("No automatic deletion")}</small>
+          )
         }
         actions={
           <>

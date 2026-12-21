@@ -196,3 +196,13 @@
   margin-inline-start: auto;
   flex-shrink: 0;
 }
+
+.retentionControl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.retentionControl > :first-child {
+  width: 108px;
+}

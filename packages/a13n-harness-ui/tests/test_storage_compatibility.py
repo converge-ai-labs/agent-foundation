@@ -56,6 +56,9 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
     engine = create_engine(f"sqlite:///{path}")
     try:
         with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE thread ADD COLUMN archived_at DATETIME"))
+            connection.execute(text("ALTER TABLE thread ADD COLUMN archive_grace_until DATETIME"))
+            connection.execute(text("ALTER TABLE thread ADD COLUMN restored_at DATETIME"))
             connection.execute(text("ALTER TABLE thread_configuration ADD COLUMN default_model_id VARCHAR(128)"))
             connection.execute(
                 text("ALTER TABLE thread_configuration ADD COLUMN model_controls_json TEXT NOT NULL DEFAULT '{}'")
@@ -284,6 +287,9 @@ def test_comment_retirement_preserves_threads_and_requires_backup_for_rollback(t
                 "git_branch_snapshot": None,
                 "schedule_id": None,
                 "schedule_occurrence_id": None,
+                "archived_at": None,
+                "archive_grace_until": None,
+                "restored_at": None,
             }
             assert "output_comment" not in inspect(connection).get_table_names()
             assert "output_comment_tombstone" not in inspect(connection).get_table_names()
@@ -344,6 +350,9 @@ async def test_memory_migration_preserves_existing_threads_and_enforces_scope_id
                 "git_branch_snapshot": None,
                 "schedule_id": None,
                 "schedule_occurrence_id": None,
+                "archived_at": None,
+                "archive_grace_until": None,
+                "restored_at": None,
             }
             assert dict(connection.execute(text("SELECT * FROM thread_configuration")).mappings().one()) == {
                 **before_config,

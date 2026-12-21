@@ -108,6 +108,12 @@ Abra **Configurações → Conversas → Títulos de conversas** para escolher o
 
 Ao gerar um título, o Harness UI envia ao modelo até 4.000 caracteres do `AGENTS.md` global como referência. Sem instruções personalizadas, o título segue o idioma das mensagens. A preferência global de idioma só é usada quando não é possível identificar o idioma, como no envio de uma imagem sem texto.
 
+## Retenção de chats
+
+O Harness UI arquiva chats elegíveis após 30 dias de inatividade e exclui permanentemente chats arquivados elegíveis após 7 dias. Altere esses prazos em **Settings → Chats → Chat retention** ou use `thread_retention.archive_after_days` e `thread_retention.delete_after_archive_days` no YAML raiz. Cada opção aceita um número inteiro positivo de dias ou `never`. A política salva passa a valer no próximo ciclo de manutenção.
+
+Chats fixados ou marcados com estrela, itens em aberto em **Needs you**, compartilhamentos diretos ativos, rascunhos não enviados, chats associados a agendamentos e trabalhos em andamento ficam protegidos. Confira o prazo restante em **Archived chats**. Restaurar um chat reinicia seu prazo de inatividade.
+
 ## Memória em arquivos
 
 Ative a memória persistente global e de projeto em Markdown em `memory/`:

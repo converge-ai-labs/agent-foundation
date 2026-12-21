@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import batched
-from typing import Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Literal, TypedDict, cast
 
 from sqlalchemy import (
     ColumnElement,
@@ -149,6 +149,10 @@ class ChildCompletionGuard:
     parent_configuration_version: int
     child_configuration_version: int
     coordinator_configuration_version: int | None = None
+
+
+if TYPE_CHECKING:
+    from a13n_harness_ui.storage.retention import RetentionPlan, RetentionSweep
 
 
 class ProjectModelPreferenceRepository:
@@ -902,6 +906,7 @@ class ThreadRepository:
                 metadata_version=1,
                 title=title,
                 archived=source.archived,
+                archived_at=now if source.archived else None,
                 starred=source.starred,
                 first_input=excerpt.first_input,
                 latest_input=excerpt.latest_input,
@@ -1421,10 +1426,14 @@ class ThreadRepository:
         delete_workers: bool = False,
         workers_digest: str | None = None,
         fenced_worker_ids: frozenset[str] = frozenset(),
+        retention: tuple[RetentionSweep, RetentionPlan] | None = None,
     ) -> DeletedThreadFamily:
         """Remove one root family (and confirmed Coordinator workers) atomically."""
 
         def persist(session: Session) -> DeletedThreadFamily:
+            if retention is not None:
+                sweep, plan = retention
+                sweep.require_plan(session, plan, busy=busy_thread_ids, active_children=active_execution_ids)
             root = session.get(ThreadRecord, thread_id)
             if root is None:
                 raise StoreConflictError("Thread does not exist.", code="thread_not_found")
@@ -1834,7 +1843,7 @@ class ThreadRepository:
             record.metadata_version += 1
             record.title = title
             record.search_text = _search_text(record)
-            record.archived = archived
+            _set_archived(record, archived, now)
             if archived:
                 session.execute(
                     update(ScheduleRecord)
@@ -2738,6 +2747,15 @@ def _search_text(record: ThreadRecord) -> str:
     ).casefold()
 
 
+def _set_archived(record: ThreadRecord, archived: bool, now: datetime) -> None:
+    if record.archived != archived:
+        record.archived = archived
+        record.archived_at = now if archived else None
+        record.archive_grace_until = None
+        if not archived:
+            record.restored_at = now
+
+
 def _thread_value(record: ThreadRecord, configuration: ThreadConfiguration) -> Thread:
     completion = None
     if record.completion_run_id is not None:
@@ -2783,6 +2801,7 @@ def _thread_value(record: ThreadRecord, configuration: ThreadConfiguration) -> T
         activity_at=record.activity_at,
         touched_at=record.touched_at,
         archived=record.archived,
+        archived_at=record.archived_at,
         starred=record.starred,
         pinned_at=record.pinned_at,
         unread=record.unread,
