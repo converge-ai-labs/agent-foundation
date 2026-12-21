@@ -39,7 +39,14 @@ from a13n_harness_ui.storage.contracts import (
 )
 from a13n_harness_ui.storage.display import DisplayArchive
 from a13n_harness_ui.storage.display_index import DisplayHeader
-from a13n_harness_ui.storage.display_pages import DisplayPage, DisplayTurn, read_page, read_value
+from a13n_harness_ui.storage.display_pages import (
+    SCOPE_FIELDS,
+    DisplayPage,
+    DisplayTurn,
+    read_page,
+    read_value,
+    scope_preview,
+)
 from a13n_harness_ui.storage.objects import ObjectKind, ObjectRef
 from a13n_harness_ui.storage.ownership import OwnershipLocks
 
@@ -437,9 +444,15 @@ class DisplayReader:
             await self._locks.release(_MIGRATION_WORKER)
 
     async def _guest(self, page: DisplayPage, item: Item) -> Item:
-        content = _public(item).content
-        if _hidden(item) or item.content.get("subagentRunId") or item.content.get("a13n.legacy_tool_result"):
+        fields = page.fields.get(item.id, ())
+        if (
+            _hidden(item)
+            or SCOPE_FIELDS.intersection(item.content)
+            or any(edge.field in SCOPE_FIELDS for edge in fields)
+            or item.content.get("a13n.legacy_tool_result")
+        ):
             return item.model_copy(update={"content": {"redacted": True}, "content_refs": {}})
+        content = _public(item).content
         # Reuse the live privacy policy against full decision inputs. In
         # particular a short preview cannot identify forwarded private tools.
         decision = content.copy()
@@ -450,7 +463,7 @@ class DisplayReader:
             )
         elif item.kind == "observation":
             policy_fields.add("value")
-        for edge in page.fields.get(item.id, ()):
+        for edge in fields:
             if edge.field in policy_fields:
                 decision[edge.field] = await read_value(self._store.objects, edge, item.content_refs.get(edge.field))
         full = item.model_copy(update={"content": decision})
@@ -502,6 +515,10 @@ class DisplayReader:
         if scope.guest:
             return await self._guest(page, item)
         public = _public(item)
+        # Older pages may have kept the private edge without an inline scope label.
+        for edge in page.fields.get(item.id, ()):
+            if edge.field in SCOPE_FIELDS:
+                public.content.setdefault(edge.field, scope_preview(edge.ref))
         if item.content.get("name") == APP_CARD_EVENT and (ref := item.content_refs.get("value")) is not None:
             # The bounded card can fit 16 KiB while its event envelope does not.
             for edge in page.fields.get(item.id, ()):

@@ -426,12 +426,6 @@ type Row = {
     }
 );
 
-function contextSummary(value: unknown) {
-  if (!record(value)) return;
-  const event = record(value.event) ? value.event : value;
-  return typeof event.summary === "string" ? event.summary : undefined;
-}
-
 type AssistantRow = Extract<Row, { kind: "assistant" }>;
 
 function mergeAssistantRows(rows: Row[]): Row[] {
@@ -1502,16 +1496,8 @@ function Rows({
           text={row.text}
           state={row.state}
           diagnostics={row.diagnostics}
-        >
-          {row.valueTarget || row.textTarget ? (
-            <SavedDisplayText
-              target={(row.valueTarget || row.textTarget)!}
-              preview={row.text}
-              select={row.valueTarget ? contextSummary : undefined}
-              render={(text) => <MessageText text={text} />}
-            />
-          ) : undefined}
-        </ContextActivity>
+          target={row.valueTarget ?? row.textTarget}
+        />
       ) : row.kind === "notifications" ? (
         <details className={styles.activity}>
           <summary className={styles.noticeSummary}>
@@ -1969,13 +1955,14 @@ function TurnRows({
           {group.id === "ungrouped" &&
           !pending &&
           threadId !== BOT_THREAD_ID ? (
-            <Rows
-              key={group.presentationKey}
-              rows={questionRows(groupAcpRows(group.rows))}
-              threadId={threadId}
-              activeSegment={running && index === groups.length - 1}
-              hasFollowingSegment={index < groups.length - 1}
-            />
+            <div data-acp-display-scope>
+              <Rows
+                rows={questionRows(groupAcpRows(group.rows))}
+                threadId={threadId}
+                activeSegment={running && index === groups.length - 1}
+                hasFollowingSegment={index < groups.length - 1}
+              />
+            </div>
           ) : (
             <Turn
               key={group.presentationKey}

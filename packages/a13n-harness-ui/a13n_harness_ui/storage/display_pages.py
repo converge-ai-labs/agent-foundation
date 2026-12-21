@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import UTC, datetime
+from hashlib import sha256
+from itertools import islice
 from typing import Literal
 
 from a13n_stream_protocol.display import ContentRef, DisplayContinuation, Item, ItemKind, StreamPosition
@@ -20,6 +22,8 @@ PAGE_ITEMS = 128
 PAGE_BYTES = 256 * 1024
 INLINE_BYTES = 16 * 1024
 PREVIEW_BYTES = 1024
+STRUCTURED_PREVIEW_BYTES = 4 * 1024
+SCOPE_FIELDS = frozenset({"acpSessionId", "subagentRunId"})
 _PUBLIC_FIELDS = frozenset({"text", "arguments", "result", "value", "applied_edit", "result_parts", "acp"})
 _ACP_OBSERVATIONS = (
     "a13n.acp.compaction",
@@ -174,28 +178,68 @@ def _preview_text(data: bytes) -> str:
     return data[:PREVIEW_BYTES].decode(errors="ignore")
 
 
-def _preview_fields(value: dict[str, JsonValue], *fields: str) -> dict[str, JsonValue]:
+def scope_preview(ref: ObjectRef) -> str:
+    # Equal private scopes have equal references. The display label is not an object reference.
+    return f"scope_{sha256(ref.logical_digest.encode()).hexdigest()[:32]}"
+
+
+def _preview_fields(value: dict[str, JsonValue], *fields: str, text_bytes: int = PREVIEW_BYTES) -> dict[str, JsonValue]:
     preview: dict[str, JsonValue] = {}
     for field in fields:
-        if field in value and not isinstance(entry := value[field], (list, dict)):
-            preview[field] = _preview_text(entry.encode()) if isinstance(entry, str) else entry
+        if field not in value or isinstance(entry := value[field], (list, dict)):
+            continue
+        if isinstance(entry, str):
+            entry = entry.encode()[:text_bytes].decode(errors="ignore")
+            while len(_JSON.dump_json(entry)) > text_bytes + 2:
+                entry = entry[: len(entry) // 2]
+        preview[field] = entry
+        if len(_JSON.dump_json(preview)) > STRUCTURED_PREVIEW_BYTES:
+            del preview[field]
     return preview
+
+
+def _preview_list(preview: dict[str, JsonValue], field: str, entries: Iterable[JsonValue]) -> None:
+    bounded: list[JsonValue] = []
+    for entry in islice(entries, 16):
+        bounded.append(entry)
+        if len(_JSON.dump_json({**preview, field: bounded})) > STRUCTURED_PREVIEW_BYTES:
+            bounded.pop()
+            break
+    if bounded:
+        preview[field] = bounded
 
 
 def _inline_preview(item: Item, field: str, value: JsonValue, encoded: bytes) -> JsonValue:
     if isinstance(value, dict):
         if item.kind == "tool_call" and field == "acp":
             header = _preview_fields(
-                value, "title", "kind", "name", "fallbackName", "status", "hostTool", "parentToolUseId"
+                value, "title", "kind", "name", "fallbackName", "status", "hostTool", "parentToolUseId", text_bytes=512
             )
+            if isinstance(parts := value.get("content"), list):
+                _preview_list(
+                    header,
+                    "content",
+                    (
+                        {"type": "session", "sessionId": session_id}
+                        for part in parts
+                        if isinstance(part, dict)
+                        and part.get("type") == "session"
+                        and isinstance(session_id := part.get("sessionId"), str)
+                        and len(_JSON.dump_json(session_id)) <= PREVIEW_BYTES
+                    ),
+                )
             if isinstance(locations := value.get("locations"), list):
-                header["locations"] = [
-                    _preview_fields(location, "path", "line")
-                    for location in locations[:16]
-                    if isinstance(location, dict)
-                    and isinstance(path := location.get("path"), str)
-                    and len(path.encode()) <= PREVIEW_BYTES
-                ]
+                _preview_list(
+                    header,
+                    "locations",
+                    (
+                        {"path": path, **({"line": line} if type(line := location.get("line")) is int else {})}
+                        for location in locations
+                        if isinstance(location, dict)
+                        and isinstance(path := location.get("path"), str)
+                        and len(path.encode()) <= PREVIEW_BYTES
+                    ),
+                )
             return header
         if item.kind == "observation" and field == "value":
             name = item.content.get("name")
@@ -203,11 +247,10 @@ def _inline_preview(item: Item, field: str, value: JsonValue, encoded: bytes) ->
             if item.content.get("type") == "LEGACY_PART" and isinstance(metadata, dict):
                 name = metadata.get("a13n.acp.observation")
             if name in _ACP_OBSERVATIONS:
-                return _preview_fields(
+                header = _preview_fields(
                     value,
                     "compactionId",
                     "status",
-                    "error",
                     "type",
                     "planId",
                     "title",
@@ -217,10 +260,22 @@ def _inline_preview(item: Item, field: str, value: JsonValue, encoded: bytes) ->
                     "severity",
                     "omitted",
                     "summary",
+                    "error",
                     "content",
                     "text",
                     "description",
                 )
+                if (
+                    name == "a13n.acp.plan"
+                    and value.get("type") == "items"
+                    and isinstance(entries := value.get("entries"), list)
+                ):
+                    _preview_list(
+                        header,
+                        "entries",
+                        (_preview_fields(entry, "content", "status") for entry in entries if isinstance(entry, dict)),
+                    )
+                return header
             if name in _CONTEXT_SUMMARIES and isinstance(event := value.get("event"), dict):
                 return {"event": _preview_fields(event, "operation_id", "summary")}
     return _preview_text(encoded)
@@ -381,6 +436,8 @@ async def _externalize(objects: ImmutableObjectStore, item: Item) -> tuple[Item,
         ).ref
         edges.append(DisplayField(field=field, ref=ref, purpose=purpose))
         del content[field]
+        if field in SCOPE_FIELDS:
+            content[field] = scope_preview(ref)
         if field == "metadata" and isinstance(value, dict):
             # Keep the access policy decidable from a page even when metadata is external.
             content[field] = {

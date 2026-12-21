@@ -15,6 +15,7 @@ import { GuestAccessContext, TransportContext } from "../transport/context";
 import { createTransport, type Schema } from "../transport/client";
 import { projectDisplay } from "./display-projection";
 import { displayItem } from "./test-display-fixture";
+import { OpenHostFile } from "./tool-call";
 import { savedTools } from "./tool-presentation";
 import { ConversationTranscript } from "./transcript";
 
@@ -261,14 +262,17 @@ function renderSaved(items: Schema<"Item">[], fields: Record<string, unknown>) {
     );
   });
   const client = new QueryClient();
+  const openFile = vi.fn();
   const view = render(
     <QueryClientProvider client={client}>
       <TransportContext value={createTransport("owner-key", () => {})}>
-        {transcript(project(items))}
+        <OpenHostFile value={openFile}>
+          {transcript(project(items))}
+        </OpenHostFile>
       </TransportContext>
     </QueryClientProvider>,
   );
-  return { ...view, reads };
+  return { ...view, reads, openFile };
 }
 
 it("renders ACP tool headers immediately and loads peer diffs and terminal output only on expand", async () => {
@@ -328,6 +332,167 @@ it("renders ACP tool headers immediately and loads peer diffs and terminal outpu
   expect(
     reads.map((url) => [url.pathname, url.searchParams.get("ref_id")]),
   ).toEqual([["/api/threads/chat/display/items/edit/content/acp", "ref-edit"]]);
+});
+
+it("keeps preview peer sessions reachable and offers all locations after tool hydration", async () => {
+  const session = { type: "session", sessionId: "peer" };
+  const header = {
+    title: "Inspect checkout",
+    kind: "read",
+    content: [session],
+    locations: [{ path: "/project/src/checkout.ts", line: 1 }],
+  };
+  const full = {
+    ...header,
+    locations: [
+      ...header.locations,
+      { path: "/project/src/retry.ts", line: 48 },
+    ],
+    rawOutput: "Checkout history ".repeat(1200),
+  };
+  const { reads, container, openFile } = renderSaved(
+    [
+      withSavedField(
+        displayItem("peer-tool", 1, "tool_call", {
+          toolCallId: "peer-call",
+          toolCallName: "read_file",
+          acp: header,
+        }),
+        "acp",
+        full,
+      ),
+    ],
+    { "peer-tool/content/acp": full },
+  );
+  const card = container.querySelector<HTMLDetailsElement>(
+    "[data-acp-session-id='peer']",
+  )!;
+  expect(card.open).toBe(false);
+  card.scrollIntoView = vi.fn();
+  expect(reads).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: /src\/checkout\.ts/ }));
+  await screen.findByRole("button", { name: "/project/src/retry.ts:48" });
+  fireEvent.click(
+    screen.getByRole("button", { name: "/project/src/retry.ts:48" }),
+  );
+  expect(openFile).toHaveBeenCalledWith("/project/src/retry.ts", 48);
+  fireEvent.click(screen.getByRole("button", { name: "View peer session" }));
+  expect(card.open).toBe(true);
+  expect(card.scrollIntoView).toHaveBeenCalledOnce();
+  expect(reads.map((url) => url.pathname)).toEqual([
+    "/api/threads/chat/display/items/peer-tool/content/acp",
+  ]);
+});
+
+it("infers an ACP edit from hydrated arguments even with an inline ACP header", async () => {
+  const args = {
+    Path: "src/checkout.ts",
+    Target: "const retryId = newId();",
+    Replacement:
+      "// " + "notes ".repeat(3000) + "\nconst retryId = originalId;",
+  };
+  const { reads } = renderSaved(
+    [
+      withSavedField(
+        displayItem("edit", 1, "tool_call", {
+          toolCallId: "edit",
+          toolCallName: "edit_file",
+          arguments: "partial JSON",
+          acp: {
+            title: "Preserve retry ID",
+            kind: "edit",
+            status: "completed",
+            locations: [{ path: "src/checkout.ts", line: 1 }],
+          },
+        }),
+        "arguments",
+        args,
+      ),
+    ],
+    { "edit/content/arguments": args },
+  );
+  expect(reads).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: /src\/checkout\.ts/ }));
+  expect(
+    await screen.findByRole("region", { name: "Applied edit" }),
+  ).toBeTruthy();
+  expect(reads.map((url) => url.pathname)).toEqual([
+    "/api/threads/chat/display/items/edit/content/arguments",
+  ]);
+});
+
+it("loads a failed compaction diagnostic even when no summary exists", async () => {
+  const preview = {
+    compactionId: "compact",
+    status: "failed",
+    error: "Failure preview",
+  };
+  const full = {
+    ...preview,
+    error: "Peer error: " + "detail ".repeat(3000) + "end of diagnostic",
+  };
+  const { reads } = renderSaved(
+    [
+      withSavedField(
+        displayItem("compaction", 1, "observation", {
+          name: "a13n.acp.compaction",
+          value: preview,
+        }),
+        "value",
+        full,
+      ),
+    ],
+    { "compaction/content/value": full },
+  );
+  expect(screen.getByText("Failed")).toBeTruthy();
+  const details = screen.getByText("Compact Summary").closest("details")!;
+  details.open = true;
+  expect(reads).toHaveLength(0);
+  fireEvent.click(
+    within(details).getByRole("button", { name: "Show full message" }),
+  );
+  await within(details).findByText(/end of diagnostic/);
+  expect(screen.queryByText("Could not load the full message.")).toBeNull();
+});
+
+it("previews checklist entries and restores the complete ordered ACP plan", async () => {
+  const first = {
+    content: "Check the stored purchase identifier",
+    status: "completed",
+  };
+  const preview = { type: "items", planId: "retry-check", entries: [first] };
+  const full = {
+    ...preview,
+    entries: [
+      first,
+      {
+        content: "Read the source " + "notes ".repeat(3000) + "and retry",
+        status: "pending",
+      },
+      { content: "Verify the final charge", status: "in_progress" },
+    ],
+  };
+  const { reads } = renderSaved(
+    [
+      withSavedField(
+        displayItem("plan", 1, "observation", {
+          name: "a13n.acp.plan",
+          value: preview,
+        }),
+        "value",
+        full,
+      ),
+    ],
+    { "plan/content/value": full },
+  );
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  expect(screen.getByText(first.content)).toBeTruthy();
+  expect(reads).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Show full message" }));
+  await screen.findByText("Verify the final charge");
+  expect(
+    screen.getAllByRole("listitem").map((item) => item.textContent),
+  ).toEqual(full.entries.map((entry) => entry.content));
 });
 
 it.each([
@@ -402,6 +567,7 @@ it.each([
 );
 
 it("keeps the saved child thought separate from the child reply and hydrates both in the peer session", async () => {
+  const scopedId = "scope_0123456789abcdef0123456789abcdef";
   const suffix = " nested text".repeat(1600);
   const thought = suffix + " end of child reasoning";
   const reply = suffix + " end of child reply";
@@ -409,7 +575,7 @@ it("keeps the saved child thought separate from the child reply and hydrates bot
     [
       withSavedField(
         displayItem("thought", 1, "reasoning_message", {
-          acpSessionId: "peer",
+          acpSessionId: scopedId,
           text: "Child thought preview",
         }),
         "text",
@@ -417,14 +583,19 @@ it("keeps the saved child thought separate from the child reply and hydrates bot
       ),
       withSavedField(
         displayItem("reply", 2, "text_message", {
-          acpSessionId: "peer",
+          acpSessionId: scopedId,
           role: "assistant",
           text: "Child reply preview",
         }),
         "text",
         reply,
       ),
-      displayItem("root", 3, "text_message", {
+      displayItem("subagent", 3, "text_message", {
+        subagentRunId: scopedId,
+        role: "assistant",
+        text: "Native child output must not become root prose",
+      }),
+      displayItem("root", 4, "text_message", {
         role: "assistant",
         text: "Root reply",
       }),
@@ -433,12 +604,15 @@ it("keeps the saved child thought separate from the child reply and hydrates bot
   );
 
   const card = container.querySelector<HTMLDetailsElement>(
-    "[data-acp-session-id='peer']",
+    `[data-acp-session-id='${scopedId}']`,
   )!;
   card.open = true;
   const peer = within(card);
   expect(peer.getByText("Child reply preview")).toBeTruthy();
   expect(peer.queryByText("Root reply")).toBeNull();
+  expect(
+    screen.queryByText("Native child output must not become root prose"),
+  ).toBeNull();
   expect(peer.queryByRole("button", { name: "Copy message" })).toBeNull();
   expect(reads).toHaveLength(0);
   await userEvent.click(peer.getByText("Thought"));
