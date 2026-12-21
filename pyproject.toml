@@ -94,6 +94,7 @@ include = [
     "scripts/sandbox_smoke.py",
     "scripts/impact.py",
     "scripts/verify.py",
+    "scripts/ci_ui_windows.py",
     "scripts/verify_cache.py",
     "scripts/verify_dependencies.py",
     "scripts/verify_inputs.py",

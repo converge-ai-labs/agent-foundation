@@ -4,6 +4,7 @@ import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
+import httpx
 import pytest
 from a13n_harness import HarnessBuilder, HarnessEvent, HarnessExtensionEvent, RunBindings
 from a13n_stream_protocol import DESKTOP_OVERLAY_EVENT, AguiObservationError, HarnessAguiObserver
@@ -17,6 +18,7 @@ from a13n_stream_protocol.display import (
     apply_item_patch,
     bounded_live_item,
 )
+from a13n_stream_protocol.observer import ObserverContinuation
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability, ModelFallback
 from pydantic_ai.messages import (
@@ -37,8 +39,14 @@ from pydantic_ai.messages import (
     ThinkingPartDelta,
     ToolCallPart,
     ToolReturnPart,
+    UserPromptPart,
 )
+from pydantic_ai.models import ModelRequestParameters
+from pydantic_ai.models.bedrock_mantle import BedrockMantleResponsesModel
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.models.openai import OpenAIResponsesModel
+from pydantic_ai.providers.bedrock_mantle import BedrockMantleProvider
+from pydantic_ai.providers.openai import OpenAIProvider
 
 
 def _argument_delta(text: str) -> dict:
@@ -475,6 +483,125 @@ def test_native_converter_continues_after_each_serialized_cut(reasoning: bool) -
             restored.fold(restored.events(source), source)
         assert restored.export() == expected.export()
         assert restored.observer.event_count == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("provider_name", "empty_summary"), [("openai", False), ("openai", True), ("bedrock-mantle", True)]
+)
+async def test_responses_raw_reasoning_stream_and_serialized_cuts(provider_name: str, empty_summary: bool) -> None:
+    model_name = "openai.gpt-oss-20b" if provider_name == "bedrock-mantle" else "gpt-oss-20b"
+    response = {"id": "resp_test", "object": "response", "model": model_name, "created_at": 1, "output": []}
+    reasoning = {"id": "rs_test", "type": "reasoning", "summary": []}
+    scope = {"item_id": reasoning["id"], "output_index": 0}
+    sse = [
+        {"type": "response.created", "response": {**response, "status": "in_progress"}},
+        {"type": "response.output_item.added", "output_index": 0, "item": reasoning},
+    ]
+    if empty_summary:
+        sse.append(
+            {
+                "type": "response.reasoning_summary_part.added",
+                **scope,
+                "summary_index": 0,
+                "part": {"type": "summary_text", "text": ""},
+            }
+        )
+    chunks = [f"raw-{i:02d}-λ;" for i in range(70)]
+    entries = [int(i % 5 in (2, 3)) for i in range(len(chunks))]
+    for entry, chunk in zip(entries, chunks, strict=True):
+        sse.append({"type": "response.reasoning_text.delta", **scope, "content_index": entry, "delta": chunk})
+    sse.extend(
+        [
+            {"type": "response.output_item.done", "output_index": 0, "item": reasoning},
+            {"type": "response.completed", "response": {**response, "output": [reasoning], "status": "completed"}},
+        ]
+    )
+    body = "".join(f"data: {json.dumps({**event, 'sequence_number': i})}\n\n" for i, event in enumerate(sse))
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+    )
+    display = DisplayFold("run")
+    sources: list[HarnessEvent] = []
+    batches: list[list[dict]] = []
+    expected_deltas = [
+        f"\n\n{chunk}" if i and entry != entries[i - 1] else chunk
+        for i, (entry, chunk) in enumerate(zip(entries, chunks, strict=True))
+    ]
+    async with httpx.AsyncClient(transport=transport) as client:
+        model: OpenAIResponsesModel
+        if provider_name == "bedrock-mantle":
+            model = BedrockMantleResponsesModel(
+                model_name,
+                provider=BedrockMantleProvider(
+                    base_url="https://bedrock.example.test", api_key="synthetic", http_client=client
+                ),
+            )
+        else:
+            model = OpenAIResponsesModel(model_name, provider=OpenAIProvider(api_key="synthetic", http_client=client))
+        async with (
+            model,
+            model.request_stream(
+                [ModelRequest(parts=[UserPromptPart("hello")])], {"openai_transport": "http"}, ModelRequestParameters()
+            ) as stream,
+        ):
+            async for event in stream:
+                source = HarnessEvent(
+                    thread_id="thread",
+                    run_id="run",
+                    sequence=len(sources) + 1,
+                    occurred_at=datetime(2026, 1, 1, tzinfo=UTC),
+                    event=event,
+                )
+                sources.append(source)
+                batch = display.events(source)
+                batches.append(batch)
+                display.fold(batch, source)
+                if isinstance(event, PartEndEvent):
+                    assert isinstance(event.part, ThinkingPart)
+                    assert event.part.provider_name == provider_name
+                    assert event.part.content == ""
+                    assert event.part.provider_details == {
+                        "raw_content": [
+                            "".join(chunk for entry, chunk in zip(entries, chunks, strict=True) if entry == slot)
+                            for slot in (0, 1)
+                        ]
+                    }
+                    assert [item["type"] for item in batch] == ["REASONING_MESSAGE_END"]
+
+    first_batch = [event["type"] for event in batches[0]]
+    assert first_batch == (
+        ["REASONING_MESSAGE_START"] if empty_summary else ["REASONING_MESSAGE_START", "REASONING_MESSAGE_CONTENT"]
+    )
+    events = [event for batch in batches for event in batch]
+    assert [event["type"] for event in events] == [
+        "REASONING_MESSAGE_START",
+        *(["REASONING_MESSAGE_CONTENT"] * len(chunks)),
+        "REASONING_MESSAGE_END",
+    ]
+    assert [event["delta"] for event in events[1:-1]] == expected_deltas
+    expected = display.export()
+    [item] = expected.items
+    assert item.kind == "reasoning_message"
+    assert item.state == "completed"
+    assert item.content == {"messageId": events[0]["messageId"], "role": "reasoning", "text": "".join(expected_deltas)}
+
+    prefix = DisplayFold("run")
+    for cut in range(len(sources) + 1):
+        frozen = prefix.export()
+        encoded_observer = frozen.continuation.observer.model_dump_json()
+        assert "raw-" not in encoded_observer
+        observer = HarnessAguiObserver.restore(ObserverContinuation.model_validate_json(encoded_observer))
+        restored = DisplayFold.restore(DisplaySnapshot.model_validate_json(frozen.model_dump_json()))
+        for source, batch in zip(sources[cut:], batches[cut:], strict=True):
+            assert [event.model_dump(mode="json", by_alias=True) for event in observer.observe(source)] == batch
+            replayed = restored.events(source)
+            assert replayed == batch
+            restored.fold(replayed, source)
+        assert restored.export() == expected, cut
+        if cut < len(sources):
+            source = sources[cut]
+            prefix.fold(prefix.events(source), source)
 
 
 def test_cross_language_item_patch_fixture() -> None:

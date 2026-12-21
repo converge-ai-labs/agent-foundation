@@ -7,13 +7,14 @@ from copy import copy, deepcopy
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from hashlib import sha256
-from typing import Protocol, cast
+from typing import Literal, Protocol, cast
 
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
 from pydantic_ai.messages import (
     BaseToolCallPart,
     BaseToolReturnPart,
+    CachePoint,
     ModelMessage,
     ModelRequest,
     ModelResponse,
@@ -25,12 +26,16 @@ from pydantic_ai.messages import (
     UserContent,
     UserPromptPart,
 )
-from pydantic_ai.models import ModelRequestContext
-from pydantic_ai.settings import ModelSettings, merge_model_settings
+from pydantic_ai.models import Model, ModelRequestContext, ModelRequestParameters
+from pydantic_ai.models._prompt_cache import snap_cache_setting, split_cache_setting
+from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
+from pydantic_ai.models.wrapper import WrapperModel
+from pydantic_ai.settings import CacheConfig, ModelSettings, merge_model_settings
 
 from a13n_harness.content import (
     ContentItem,
     ContentMetadata,
+    annotate_prompt,
     replace_request_parts,
     request_input_content,
     request_parts,
@@ -229,6 +234,7 @@ class ModelContextBlock:
     memory_mount: str | None = None
     context_group: ContextGroupName | None = None
     key: str | None = None
+    scope: Literal["durable", "request"] = "durable"
 
     @property
     def content_hash(self) -> str:
@@ -305,6 +311,15 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
 
     id = MODEL_CONTEXT_COORDINATOR_CAPABILITY_ID
 
+    def __init__(self) -> None:
+        self._request_blocks: tuple[ModelContextBlock, ...] = ()
+        self._request_confirmations: tuple[Callable[[], None], ...] = ()
+        self._request_events_emitted = False
+        self._cache_point: CachePoint | None = None
+
+    async def for_run(self, ctx: RunContext[AgentContext]) -> ModelContextCoordinatorCapability:
+        return ModelContextCoordinatorCapability()
+
     def get_ordering(self) -> CapabilityOrdering:
         return CapabilityOrdering(position="innermost")
 
@@ -313,7 +328,25 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
     ) -> ModelRequestContext:
         # Foreground or background replacement may have committed since the before hook;
         # resolve defaults against the actual attempt model, including on fallback.
-        return await _detach_compacted_remote_history(ctx, request_context)
+        request_context = await _detach_compacted_remote_history(ctx, request_context)
+        self._cache_point = None
+        if not self._request_blocks:
+            return request_context
+        # Background compaction can replace the projection before the first attempt.
+        if not self._request_events_emitted:
+            self._request_events_emitted = True
+            for confirm in self._request_confirmations:
+                confirm()
+            await _emit_context_input(ctx, self._request_blocks)
+        if not _has_conversation_content(request_context.messages):
+            return request_context
+        self._cache_point, settings = _request_tail_cache(request_context)
+        return replace(request_context, model_settings=settings)
+
+    def get_wrapper_model(self, model: Model) -> Model | None:
+        if self._request_blocks:
+            return _RequestContextModel(model, self._request_blocks, self._cache_point)
+        return None
 
     async def before_model_request(
         self,
@@ -326,6 +359,10 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
         )
         from a13n_harness.compaction import COMPACTION_CAPABILITY_ID
 
+        self._request_blocks = ()
+        self._request_confirmations = ()
+        self._request_events_emitted = False
+        self._cache_point = None
         compaction = ctx.capabilities.get(COMPACTION_CAPABILITY_ID)
         if ctx.deps._compacting or (isinstance(compaction, CompactionCapability) and compaction.generating_summary):
             return request_context
@@ -349,15 +386,23 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
         committed = _persist_projection(ctx.messages, request_context.messages, original_request, request, projection)
         if committed is None:
             return request_context
-        projection._confirm(projection.blocks)
-        # Observe only freshly produced overlays, never history replay.
-        for event in input_events(
-            [block.content_item() for block in projection.blocks],
-            source="context",
-            input_id=f"context-{ctx.run_id}-{ctx.run_step}",
-        ):
-            await ctx.emit(event)
+        durable_blocks = tuple(block for block in projection.blocks if block.scope == "durable")
+        self._request_blocks = tuple(block for block in projection.blocks if block.scope == "request")
+        self._request_confirmations = tuple(
+            confirm for block, confirm in projection._confirmations if block in self._request_blocks
+        )
+        projection._confirm(durable_blocks)
+        await _emit_context_input(ctx, durable_blocks)
         return _replace_messages(request_context, committed)
+
+
+async def _emit_context_input(ctx: RunContext[AgentContext], blocks: tuple[ModelContextBlock, ...]) -> None:
+    for event in input_events(
+        [block.content_item() for block in blocks],
+        source="context",
+        input_id=f"context-{ctx.run_id}-{ctx.run_step}",
+    ):
+        await ctx.emit(event)
 
 
 async def _project_model_context(
@@ -417,6 +462,103 @@ async def _detach_compacted_remote_history(
     if state is None or not state.remote_history_detached:
         return request
     return replace(request, model_settings=merge_model_settings(request.model_settings, cast(ModelSettings, overrides)))
+
+
+class _RequestContextModel(WrapperModel):
+    def __init__(self, model: Model, blocks: tuple[ModelContextBlock, ...], cache_point: CachePoint | None) -> None:
+        super().__init__(model)
+        self._blocks = blocks
+        self._cache_point = cache_point
+
+    def prepare_messages(
+        self, messages: list[ModelMessage], model_request_parameters: ModelRequestParameters | None = None
+    ) -> list[ModelMessage]:
+        # Native compaction runs after the prepare hooks but before the serving model's
+        # message preparation. Attach here so compactors see only durable content and
+        # a replacement final request still receives the tail.
+        if messages and isinstance(final := messages[-1], ModelRequest):
+            anchor = self._cache_point
+            if anchor and (_ends_at_cache_point(final) or not _has_conversation_content(messages)):
+                anchor = None
+            tail, items = _prompt_part(self._blocks, cache_point=anchor)
+            updated = annotate_prompt(replace(final, parts=(*final.parts, tail)), len(final.parts), items)
+            messages = [*messages[:-1], updated]
+        return super().prepare_messages(messages, model_request_parameters)
+
+
+def _has_conversation_content(messages: list[ModelMessage]) -> bool:
+    # A CachePoint needs preceding conversation content, not just system instructions.
+    return any(
+        message.parts
+        if isinstance(message, ModelResponse)
+        else any(
+            isinstance(part, BaseToolReturnPart) or (isinstance(part, UserPromptPart) and part.content)
+            for part in message.parts
+        )
+        for message in messages
+    )
+
+
+def _ends_at_cache_point(final: ModelRequest) -> bool:
+    last = next((part for part in reversed(final.parts) if isinstance(part, BaseToolReturnPart | UserPromptPart)), None)
+    # Anthropic's rolling breakpoint respects an authored marker at the same boundary.
+    return (
+        isinstance(last, UserPromptPart)
+        and not isinstance(last.content, str)
+        and bool(last.content)
+        and isinstance(last.content[-1], CachePoint)
+    )
+
+
+def _request_tail_cache(request: ModelRequestContext) -> tuple[CachePoint | None, ModelSettings | None]:
+    """Move Anthropic's rolling breakpoint ahead of the transient text."""
+    model = request.model
+    while isinstance(model, WrapperModel):
+        model = model.wrapped
+    settings = request.model_settings
+    if not isinstance(model, AnthropicModel):
+        return None, settings
+    effective = cast(AnthropicModelSettings, merge_model_settings(request.model.settings, settings) or {})
+    overrides: AnthropicModelSettings
+    if any(
+        key in effective
+        for key in (
+            "anthropic_cache",
+            "anthropic_cache_messages",
+            "anthropic_cache_instructions",
+            "anthropic_cache_tool_definitions",
+        )
+    ):
+        auto_cache = effective.get("anthropic_cache")
+        message_cache = effective.get("anthropic_cache_messages")
+        if auto_cache and message_cache:
+            return None, settings  # Let AnthropicModel reject mutually exclusive settings.
+        if auto_cache:
+            ttl = "5m" if auto_cache is True else auto_cache
+            overrides = {"anthropic_cache": False}
+            if "anthropic_cache_instructions" not in effective:
+                overrides["anthropic_cache_instructions"] = ttl
+            if "anthropic_cache_tool_definitions" not in effective:
+                overrides["anthropic_cache_tool_definitions"] = ttl
+        elif message_cache:
+            ttl = "5m" if message_cache is True else message_cache
+            overrides = {"anthropic_cache_messages": False}
+        else:
+            return None, settings
+    else:
+        cache = effective.get("cache")
+        if cache is None or cache is False or not model.profile.get("supports_cache", False):
+            return None, settings
+        resolved_cache = snap_cache_setting(cache, model.profile.get("supported_cache_retentions", ()))
+        retention, messages = split_cache_setting(resolved_cache)
+        if not messages:
+            return None, settings
+        ttl = retention if retention in ("5m", "1h") else "5m"
+        static_cache = CacheConfig(messages=False)
+        if retention is not True:
+            static_cache["retention"] = retention
+        overrides = {"cache": static_cache}
+    return CachePoint(ttl=ttl), merge_model_settings(settings, overrides)
 
 
 def _projection_boundary(active: list[ModelMessage], outgoing: list[ModelMessage]) -> ModelRequest | None:
@@ -508,6 +650,13 @@ def _validate_projection(
                 "Model context block placement or content is invalid.",
                 code="model_context_projection_invalid",
             )
+        if block.scope not in ("durable", "request"):
+            raise DefinitionError("Model context scope is invalid.", code="model_context_projection_invalid")
+        if block.scope == "request" and block.placement is not ModelContextPlacement.REQUEST_EPILOGUE:
+            raise DefinitionError(
+                "Request-scoped context requires REQUEST_EPILOGUE placement.",
+                code="model_context_placement_invalid",
+            )
         if block.key is not None and (not isinstance(block.key, str) or not block.key or len(block.key) > 4096):
             raise DefinitionError("Model context identity is invalid.", code="model_context_projection_invalid")
         identity = (block.source_id, block.key)
@@ -536,13 +685,23 @@ def _validate_projection(
         )
 
 
-type _ProjectedPart = tuple[ModelContextPlacement, UserPromptPart, list[ContentItem]]
+type _PromptPart = tuple[UserPromptPart, list[ContentItem]]
 
 
-def _projected_parts(projection: ModelContextProjection) -> tuple[_ProjectedPart, ...]:
-    return tuple(
-        (block.placement, UserPromptPart(block.content), [block.content_item()]) for block in projection.blocks
-    )
+def _prompt_part(blocks: Iterable[ModelContextBlock], *, cache_point: CachePoint | None = None) -> _PromptPart:
+    items = [block.content_item() for block in blocks]
+    if cache_point is not None:
+        items.insert(0, ContentItem(cache_point))
+    values = [item.value for item in items]
+    return UserPromptPart(values[0] if len(values) == 1 and isinstance(values[0], str) else values), items
+
+
+def _projected_parts(projection: ModelContextProjection) -> dict[ModelContextPlacement, _PromptPart]:
+    groups: dict[ModelContextPlacement, list[ModelContextBlock]] = {}
+    for block in projection.blocks:
+        if block.scope == "durable":
+            groups.setdefault(block.placement, []).append(block)
+    return {placement: _prompt_part(blocks) for placement, blocks in groups.items()}
 
 
 def _commit_projection(
@@ -550,31 +709,27 @@ def _commit_projection(
     request: ModelContextProjectionRequest,
     projection: ModelContextProjection,
     *,
-    projected_parts: tuple[_ProjectedPart, ...] | None = None,
+    projected_parts: dict[ModelContextPlacement, _PromptPart] | None = None,
 ) -> list[ModelMessage]:
-    if not projection.blocks:
+    selected = _projected_parts(projection) if projected_parts is None else projected_parts
+    if not selected:
         return messages
     if not messages or not isinstance(final := messages[-1], ModelRequest):
         raise DefinitionError("Model context requires a request boundary.", code="model_context_placement_invalid")
-    original_parts = request_parts(final)
-    selected = _projected_parts(projection) if projected_parts is None else projected_parts
-    preamble = [
-        (part, items) for placement, part, items in selected if placement is ModelContextPlacement.INPUT_PREAMBLE
-    ]
-    epilogue = [
-        (part, items) for placement, part, items in selected if placement is ModelContextPlacement.REQUEST_EPILOGUE
-    ]
+    parts = request_parts(final)
+    preamble = selected.get(ModelContextPlacement.INPUT_PREAMBLE)
+    epilogue = selected.get(ModelContextPlacement.REQUEST_EPILOGUE)
 
     if request.kind is ModelContextRequestKind.INPUT and preamble:
-        input_index = next(
-            (index for index, (part, _) in enumerate(original_parts) if isinstance(part, UserPromptPart)), None
-        )
+        input_index = next((index for index, (part, _) in enumerate(parts) if isinstance(part, UserPromptPart)), None)
         if input_index is None:
             raise DefinitionError("An input preamble requires an input part.", code="model_context_placement_invalid")
     else:
-        input_index = len(original_parts)
-
-    parts = [*original_parts[:input_index], *preamble, *original_parts[input_index:], *epilogue]
+        input_index = len(parts)
+    if preamble is not None:
+        parts.insert(input_index, preamble)
+    if epilogue is not None:
+        parts.append(epilogue)
     updated = list(messages)
     updated[-1] = replace_request_parts(final, parts)
     return updated
@@ -590,11 +745,11 @@ def _persist_projection(
     """Commit the same overlay to both views without copying request-only content into history."""
     if _projection_boundary(active_messages, outgoing_messages) is not original_request:
         return None
-    if not projection.blocks:
-        return outgoing_messages
     # Native compaction reconciles the two views by part identity. A shared
     # overlay keeps a request-only suffix distinguishable from a durable edit.
     parts = _projected_parts(projection)
+    if not parts:
+        return outgoing_messages
     committed_request = _commit_projection([original_request], request, projection, projected_parts=parts)[0]
     if outgoing_messages[-1] is original_request:
         outgoing = [*outgoing_messages[:-1], committed_request]

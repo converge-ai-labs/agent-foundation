@@ -68,19 +68,20 @@ async def test_release_and_crash_leave_no_stale_ownership_after_maintenance(tmp_
     assert not list(root.iterdir())
 
     script = """
-import asyncio, sys
+import asyncio, os, sys
 from pathlib import Path
 from a13n_harness_ui.storage.ownership import OwnershipLocks
 async def main():
     owner = OwnershipLocks(Path(sys.argv[1]))
     assert await owner.acquire('crashed')
     print('ready', flush=True)
-    sys.stdin.readline()
+    sys.stdin.buffer.read()
+    os._exit(137)
 asyncio.run(main())
 """
-    async with await open_process([sys.executable, "-c", script, str(root)]) as child:
+    async with await open_process([sys.executable, "-c", script, str(root)], stderr=None) as child:
+        assert child.stdin is not None and child.stdout is not None
         try:
-            assert child.stdout is not None
             with fail_after(10):
                 assert (await child.stdout.receive()).rstrip(b"\r\n") == b"ready"
             (crashed,) = root.iterdir()
@@ -89,8 +90,14 @@ asyncio.run(main())
             await cleanup.prune()
             assert crashed.is_file()
         finally:
-            child.kill()
-            await child.wait()
+            # On Windows the venv launcher can exit before the interpreter it
+            # launched. Make the actual owner exit without running its cleanup.
+            await child.stdin.aclose()
+            with fail_after(10):
+                async for _ in child.stdout:
+                    pass
+                exit_code = await child.wait()
+    assert exit_code == 137
     # Establish expiry independently of the previous owner's open handle and clock.
     age(crashed)
     await cleanup.prune()

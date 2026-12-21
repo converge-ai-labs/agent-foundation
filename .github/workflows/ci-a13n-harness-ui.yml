@@ -20,6 +20,7 @@ on:
       - 'packages/a13n-harness-ui/pyproject.toml'
       - 'conftest.py'
       - 'scripts/run_python_tests.py'
+      - 'scripts/ci_ui_windows.py'
       - '.github/ui-test-durations.json'
       - 'packages/a13n-envd-client/*.py'
       - 'packages/a13n-envd-client/a13n_envd_client/**'
@@ -61,6 +62,10 @@ concurrency:
 jobs:
   changes:
     name: Detect UI changes
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     outputs:
@@ -69,7 +74,9 @@ jobs:
       webui_contract: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.webui_unit == 'true' || steps.filter.outputs.webui_contract == 'true' }}
       packaging: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.assets.outputs.webui == 'true' || steps.assets.outputs.shared == 'true' || steps.filter.outputs.build_inputs == 'true' || steps.filter.outputs.packaging == 'true' }}
       windows_build: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.assets.outputs.webui == 'true' || steps.assets.outputs.shared == 'true' || steps.filter.outputs.build_inputs == 'true' }}
-      windows_tests: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && steps.filter.outputs.tests == 'true') }}
+      windows_tests: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.windows-pr.outputs.targets != '' || steps.windows-batch.outputs.run_full == 'true' }}
+      windows_mode: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.windows-batch.outputs.run_full == 'true') && 'full' || (steps.windows-pr.outputs.targets != '' && 'pr' || '') }}
+      windows_pr_targets: ${{ steps.windows-pr.outputs.targets }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -95,6 +102,7 @@ jobs:
               - 'packages/a13n-harness-ui/pyproject.toml'
               - 'conftest.py'
               - 'scripts/run_python_tests.py'
+              - 'scripts/ci_ui_windows.py'
               - '.github/ui-test-durations.json'
               - 'packages/a13n-envd-client/*.py'
               - 'packages/a13n-envd-client/a13n_envd_client/**'
@@ -219,6 +227,26 @@ jobs:
               - '!**/*.spec.*'
               - '!**/vitest.config.*'
               - '!**/*.md'
+
+      - name: Set up Python for Windows selection
+        if: steps.filter.outputs.tests == 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Select PR Windows tests
+        id: windows-pr
+        if: github.event_name == 'pull_request' && steps.filter.outputs.tests == 'true'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python -m scripts.ci_ui_windows select-pr
+
+      - name: Decide whether to run full Windows tests
+        id: windows-batch
+        if: github.event_name == 'push' && steps.filter.outputs.tests == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -m scripts.ci_ui_windows batch
 
   checks:
     name: UI Python checks
@@ -592,7 +620,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1,2]') }}
+        shard: ${{ fromJSON(needs.changes.outputs.windows_mode == 'full' && '[1,2]' || '[1]') }}
     timeout-minutes: 12
     env:
       PYTEST_ADDOPTS: -v -o faulthandler_timeout=90 --timeout=120 --timeout-method=thread
@@ -621,39 +649,15 @@ jobs:
       - name: Prepare bundled configuration Skill
         run: uv run --locked --no-sync python packages/a13n-harness-ui/build_skills.py
 
-      - name: Test Windows native UI integration
+      - name: Test Windows native UI integration and affected tests
         timeout-minutes: 5
-        if: github.event_name == 'pull_request'
-        # Keep real subprocess, filesystem, shell, and input-backend coverage.
-        # Mocked platform-policy tests still run in the full Linux suite.
-        run: >-
-          uv run --locked --no-sync python -m pytest -n 4 --dist loadgroup --durations=20 --junitxml=test-results/ui-native.xml
-          packages/a13n-harness-ui/tests/test_entrypoint.py
-          packages/a13n-harness-ui/tests/test_acp.py::test_acp_stdio_wire
-          packages/a13n-harness-ui/tests/test_acp_transport.py::test_windows_stdio_pipe_transport
-          packages/a13n-harness-ui/tests/test_acp_execution.py::test_acp_host_inputs_and_inbox_links[files]
-          packages/a13n-harness-ui/tests/test_acp_execution.py::test_acp_attachments_embedded_context_image_fallback_and_multimodal_steering
-          packages/a13n-harness-ui/tests/test_app_plugins.py::test_app_asset_rejects_symlink_outside_root
-          packages/a13n-harness-ui/tests/test_app_plugins.py::test_app_id_segments_and_reserved_name
-          packages/a13n-harness-ui/tests/test_chat_titles.py::test_async_first_title_and_explicit_regeneration
-          packages/a13n-harness-ui/tests/test_chat_titles.py::test_chat_title_instructions_yaml_serialization
-          packages/a13n-harness-ui/tests/test_external_editor.py
-          packages/a13n-harness-ui/tests/test_thread_files.py
-          packages/a13n-harness-ui/tests/test_checkpoint_pruning.py
-          packages/a13n-harness-ui/tests/test_storage_maintenance.py
-          packages/a13n-harness-ui/tests/test_checkpoint_retention.py
-          packages/a13n-harness-ui/tests/test_continuation_objects.py
-          packages/a13n-harness-ui/tests/test_host_files.py
-          packages/a13n-harness-ui/tests/test_host_git.py
-          packages/a13n-harness-ui/tests/test_configuration_mutation.py
-          packages/a13n-harness-ui/tests/test_composition.py::test_full_control_shell_inherits_host_path_and_custom_variables
-          packages/a13n-harness-ui/tests/test_projectless_threads.py::test_scratch_cwd_and_selected_configuration_file_mount
-          packages/a13n-harness-ui/tests/test_cli_interactions.py::test_inline_decision_keys_preserve_preexisting_draft
-          packages/a13n-harness-ui/tests/test_configuration.py::test_loads_multi_file_resources_and_canonical_markdown_set
-          packages/a13n-harness-ui/tests/test_configuration.py::test_rejects_symlinked_canonical_directory
+        if: needs.changes.outputs.windows_mode == 'pr'
+        env:
+          UI_WINDOWS_SELECTION: ${{ needs.changes.outputs.windows_pr_targets }}
+        run: uv run --locked --no-sync python -m scripts.ci_ui_windows test-pr
 
       - name: Test full UI suite on Windows
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        if: needs.changes.outputs.windows_mode == 'full'
         env:
           PYTEST_ADDOPTS: -v -o faulthandler_timeout=90 --timeout=120 --timeout-method=thread --durations=20 --junitxml=test-results/ui-full.xml
         run: >-
@@ -668,6 +672,32 @@ jobs:
           name: ui-windows-${{ matrix.shard }}-${{ github.run_attempt }}
           path: test-results/
           retention-days: 7
+
+  windows-tracker:
+    name: Update full Windows failure tracker
+    needs: [changes, windows]
+    if: >-
+      !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule') &&
+      needs.changes.outputs.windows_tests == 'true' && needs.changes.outputs.windows_mode == 'full' &&
+      (needs.windows.result == 'success' || needs.windows.result == 'failure')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: ui-windows-full-tracker
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Synchronize tracker issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UI_WINDOWS_RESULT: ${{ needs.windows.result }}
+        run: python3 -m scripts.ci_ui_windows tracker
 
   windows-result:
     name: UI (Windows)

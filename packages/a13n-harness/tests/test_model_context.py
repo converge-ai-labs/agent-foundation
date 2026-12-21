@@ -374,7 +374,7 @@ async def test_capability_injection_preserves_the_active_prefix_across_model_req
     for request_number, messages in enumerate(seen, start=1):
         current_request = messages[-1]
         assert isinstance(current_request, ModelRequest)
-        assert user_prompt_content(current_request.parts[-1])[0].content == f"capability context {request_number}"
+        assert user_prompt_content(current_request.parts[-1])[-1].content == f"capability context {request_number}"
 
 
 async def test_host_can_short_circuit_default_projection_without_bypassing_commit() -> None:
@@ -932,3 +932,86 @@ async def test_unchanged_context_does_not_emit_new_input_observations_across_run
     assert [event.content for event in observed] == ["plugin context"]
     assert not observed[0].metadata.display
     assert observed[0].metadata.model_extra["model_context"]["placement"] == "request_epilogue"
+
+
+def test_durable_context_coalesces_by_placement_with_per_item_metadata() -> None:
+    original = ModelRequest(parts=[UserPromptPart("User input")])
+    preamble = ModelContextPlacement.INPUT_PREAMBLE
+    epilogue = ModelContextPlacement.REQUEST_EPILOGUE
+    blocks = (
+        ModelContextBlock("source.file", preamble, "first preamble", key="first", memory_mount="workspace"),
+        ModelContextBlock("source.runtime", epilogue, "first epilogue", key="first", context_group="runtime_state"),
+        ModelContextBlock("source.file", preamble, "second preamble", key="second"),
+        ModelContextBlock("source.runtime", epilogue, "second epilogue", key="second"),
+    )
+    projection = ModelContextProjection(blocks)
+    request = ModelContextProjectionRequest(ModelContextRequestKind.INPUT)
+    committed = _commit_projection([original], request, projection)
+    final = committed[-1]
+    assert isinstance(final, ModelRequest)
+    assert [part.content for part in final.parts if isinstance(part, UserPromptPart)] == [
+        ["first preamble", "second preamble"],
+        "User input",
+        ["first epilogue", "second epilogue"],
+    ]
+    restored = ModelMessagesTypeAdapter.validate_json(ModelMessagesTypeAdapter.dump_json(committed))
+    items = request_input_content(restored[-1])
+    assert [items[i] for i in (0, 3, 1, 4)] == [block.content_item() for block in blocks]
+    history = ModelContextHistory.from_messages(restored)
+    for block in blocks:
+        assert history.matches_latest(block)
+        assert not history.matches_latest(replace(block, content="stale"))
+
+
+def test_request_scope_rejects_input_preamble() -> None:
+    request = ModelContextProjectionRequest(ModelContextRequestKind.INPUT)
+    block = ModelContextBlock("test.volatile", ModelContextPlacement.INPUT_PREAMBLE, "invalid", scope="request")
+    with pytest.raises(DefinitionError, match="REQUEST_EPILOGUE") as error:
+        _validate_projection(ModelContextProjection((block,)), request)
+    assert error.value.code == "model_context_placement_invalid"
+
+
+async def test_request_tail_follows_late_input_and_is_observed_once_per_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    emit = AsyncMock()
+    monkeypatch.setattr(RunContext, "emit", emit)
+    block = ModelContextBlock("test.volatile", ModelContextPlacement.REQUEST_EPILOGUE, "fresh", scope="request")
+    deps = _ProjectionDeps(projection=ModelContextProjection((block,)))
+    original = ModelRequest(parts=[UserPromptPart("User input")])
+    model = FunctionModel(lambda messages, info: "unused")
+    ctx = RunContext(deps=cast(AgentContext, deps), model=model, usage=RunUsage(), messages=[original], run_id="run-1")
+    context = ModelRequestContext(
+        model=model, messages=[original], model_settings=None, model_request_parameters=ModelRequestParameters()
+    )
+    template = ModelContextCoordinatorCapability()
+    coordinator = await template.for_run(ctx)
+    before = await coordinator.before_model_request(ctx, context)
+    emit.assert_not_awaited()  # Request-only events wait until preparation of the surviving request.
+    late = ModelRequest(parts=[*original.parts, UserPromptPart("Late native input")])
+    ctx.messages[-1] = late
+    before = replace(before, messages=[late])
+    for _ in range(2):  # Each native attempt starts from the post-before context.
+        attempt = await coordinator.prepare_model_request(ctx, before)
+        wrapper = coordinator.get_wrapper_model(attempt.model)
+        assert wrapper is not None
+        prepared = wrapper.prepare_messages(attempt.messages, attempt.model_request_parameters)
+        assert prepared is not before.messages
+        assert request_input_content(prepared[-1])[-1] == block.content_item()
+        assert [item.value for item in request_input_content(prepared[-1])] == [
+            "User input",
+            "Late native input",
+            "fresh",
+        ]
+    emit.assert_awaited_once()
+    assert emit.await_args.args[0].content == "fresh"
+    assert deps.projection_calls == 1
+    assert ctx.messages == before.messages == [late]
+
+    other = await template.for_run(ctx)
+    assert await other.prepare_model_request(ctx, before) is before
+    assert other.get_wrapper_model(model) is None
+    deps._compacting = True
+    assert await coordinator.before_model_request(ctx, before) is before
+    assert await coordinator.prepare_model_request(ctx, before) is before
+    assert coordinator.get_wrapper_model(model) is None

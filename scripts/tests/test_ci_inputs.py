@@ -16,6 +16,22 @@ ROOT = Path(__file__).parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
 
 
+def test_windows_pr_runner_passes_targets_literally_and_propagates_pytest_failure(monkeypatch) -> None:
+    from scripts import ci_ui_windows
+
+    targets = ["packages/a13n-harness-ui/tests/sub dir/test_ui.py", "test_acp.py::test_host_inputs[files]"]
+    monkeypatch.setenv("UI_WINDOWS_SELECTION", json.dumps(targets))
+    monkeypatch.setattr(sys, "argv", ["ci_ui_windows.py", "test-pr"])
+
+    def pytest_call(argv):
+        assert argv[:5] == [sys.executable, "-m", "pytest", "-n", "4"]
+        assert argv[-len(targets) :] == targets
+        return 1
+
+    monkeypatch.setattr(subprocess, "call", pytest_call)
+    assert ci_ui_windows.main() == 1
+
+
 def test_failure_report_contains_fixture_phase_and_captured_output(tmp_path: Path) -> None:
     source = tmp_path / "test_failure.py"
     source.write_text(

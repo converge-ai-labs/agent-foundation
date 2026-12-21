@@ -1,11 +1,26 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+import json
+from collections.abc import AsyncIterator, Sequence
 from copy import deepcopy
+from dataclasses import replace
+from typing import Any
 
+import httpx2
 import pytest
+from a13n_harness import (
+    AgentContext,
+    ContextRecoveryPolicy,
+    DeferredToolResume,
+    HarnessBuilder,
+    HarnessEvent,
+    HarnessModelCharacteristics,
+    HarnessState,
+    InputTextEvent,
+    RunBindings,
+)
 from a13n_harness import AgentSpec as HarnessAgentSpec
-from a13n_harness import ContextRecoveryPolicy, HarnessBuilder, HarnessModelCharacteristics, HarnessState, RunBindings
 from a13n_harness._context_recovery import (
     CONTEXT_RECOVERY_STATE_ID,
     DEFAULT_RECOVERY_CHARS,
@@ -14,22 +29,435 @@ from a13n_harness._context_recovery import (
     reconstruct,
 )
 from a13n_harness.capabilities.context import _COMPACTION_PROMPT, CompactionCapability, CompactionPolicy
-from a13n_harness.content import content_items, input_request, merge_request_history
+from a13n_harness.capabilities.context_recovery import ContextRecoveryCapability
+from a13n_harness.content import (
+    CONTENT_METADATA_KEY,
+    ContentItem,
+    content_items,
+    input_request,
+    merge_request_history,
+    replace_request_parts,
+)
+from a13n_harness.model_context import ModelContextBlock, ModelContextPlacement, user_prompt_content
+from pydantic_ai import Tool
 from pydantic_ai.agent.spec import AgentSpec
+from pydantic_ai.capabilities import AbstractCapability, Capability, CapabilityOrdering
 from pydantic_ai.capabilities.model_fallback import ModelFallback
 from pydantic_ai.exceptions import ModelContextWindowExceededError, ModelHTTPError
 from pydantic_ai.messages import (
+    CompactionPart,
+    ImageUrl,
     ModelMessage,
     ModelRequest,
     ModelResponse,
     SystemPromptPart,
+    TextContent,
     TextPart,
+    ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
 )
-from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models import ModelRequestContext
+from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
+from pydantic_ai.models.openai import OpenAIResponsesModel, OpenAIResponsesModelSettings
+from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.tools import RunContext
 from pydantic_ai.usage import RequestUsage
+
+_ITEM_LIMIT_BODY = {"code": 5005, "param": "input", "message": "input: Maximum of 1000 items allowed in input"}
+_STALE_RUNTIME = "<runtime-context>stale</runtime-context>"
+_STALE_HANDOFF = '<context-reminder source="a13n.handoff">stale</context-reminder>'
+_CURRENT_RUNTIME = "<runtime-context>current</runtime-context>"
+_CURRENT_HANDOFF = '<context-reminder source="a13n.handoff">current</context-reminder>'
+_LITERAL_USER_TEXT = "User text mentioning <runtime-context> literally."
+
+
+def _overlay(source: str, text: str, key: str | None = None) -> ContentItem:
+    return ModelContextBlock(source, ModelContextPlacement.REQUEST_EPILOGUE, text, key=key).content_item()
+
+
+def _overlay_history() -> list[ModelMessage]:
+    runtime = "a13n.runtime-context"
+    handoff = "a13n.handoff"
+    provenance = mark_input([_overlay(runtime, "marked user input")], kind="task", run_id="run-old")
+    wrong_digest = _overlay(runtime, "original marker text")
+    wrong_digest = ContentItem("wrong digest", wrong_digest.metadata)
+    native_only = _overlay(runtime, "native metadata only")
+    return [
+        replace_request_parts(
+            ModelRequest(parts=[]),
+            [
+                (UserPromptPart(_LITERAL_USER_TEXT), None),
+                (UserPromptPart(_STALE_RUNTIME), [_overlay(runtime, _STALE_RUNTIME)]),
+                (UserPromptPart(_STALE_HANDOFF), [_overlay(handoff, _STALE_HANDOFF)]),
+                (
+                    UserPromptPart(["old mixed overlay", "user text in a mixed part"]),
+                    [_overlay(runtime, "old mixed overlay"), ContentItem("user text in a mixed part")],
+                ),
+                (UserPromptPart("independent key"), [_overlay(runtime, "independent key", key="other")]),
+                (UserPromptPart("marked user input"), provenance),
+                (UserPromptPart("wrong digest"), [wrong_digest]),
+                (
+                    UserPromptPart([TextContent("native metadata only", metadata=native_only.metadata.model_dump())]),
+                    None,
+                ),
+                (UserPromptPart("notes snapshot"), [_overlay("a13n.notes", "notes snapshot")]),
+            ],
+        ),
+        ModelResponse(
+            parts=[
+                ThinkingPart("kept reasoning", id="rs_test", provider_name="openai"),
+                ToolCallPart("lookup", {"question": "status"}, tool_call_id="call-test"),
+            ],
+            provider_name="openai",
+            provider_url="https://api.openai.com/v1/",
+        ),
+        replace_request_parts(
+            ModelRequest(parts=[]),
+            [
+                (ToolReturnPart("lookup", "unchanged result", tool_call_id="call-test"), None),
+                (UserPromptPart(_CURRENT_RUNTIME), [_overlay(runtime, _CURRENT_RUNTIME)]),
+                (UserPromptPart(_CURRENT_HANDOFF), [_overlay(handoff, _CURRENT_HANDOFF)]),
+                (UserPromptPart("current notes snapshot"), [_overlay("a13n.notes", "current notes snapshot")]),
+            ],
+        ),
+        ModelResponse(parts=[TextPart("ready")]),
+    ]
+
+
+def _completed_responses_stream() -> httpx2.Response:
+    message = {
+        "id": "msg_test",
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": "done", "annotations": []}],
+    }
+    response = {
+        "id": "resp_test",
+        "object": "response",
+        "created_at": 1,
+        "model": "gpt-5.5",
+        "status": "completed",
+        "output": [message],
+        "usage": {"input_tokens": 20, "output_tokens": 1, "total_tokens": 21},
+    }
+    events = [
+        {"type": "response.created", "response": {**response, "status": "in_progress", "output": [], "usage": None}},
+        {
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {**message, "status": "in_progress", "content": []},
+        },
+        {
+            "type": "response.output_text.delta",
+            "item_id": "msg_test",
+            "output_index": 0,
+            "content_index": 0,
+            "delta": "done",
+        },
+        {"type": "response.completed", "response": response},
+    ]
+    content = "".join(f"data: {json.dumps({**event, 'sequence_number': i})}\n\n" for i, event in enumerate(events))
+    return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=content)
+
+
+def _history_text(messages: Sequence[ModelMessage]) -> list[str]:
+    return [
+        value.content if isinstance(value, TextContent) else value
+        for message in messages
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, UserPromptPart)
+        for value in user_prompt_content(part)
+        if isinstance(value, str | TextContent)
+    ]
+
+
+class _ObserveItemLimitRetry(AbstractCapability[AgentContext]):
+    id = "test.item-limit-observer"
+
+    def __init__(self) -> None:
+        self.history: list[tuple[ModelMessage, ...]] = []
+        self.errors: list[Exception] = []
+
+    async def before_model_request(
+        self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        self.history.append(tuple(ctx.messages))
+        return request_context
+
+    async def on_model_request_error(
+        self, ctx: RunContext[AgentContext], *, request_context: ModelRequestContext, error: Exception
+    ) -> ModelResponse:
+        self.errors.append(error)
+        raise error
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("with_image", [False, True])
+async def test_responses_item_limit_retries_with_pruned_canonical_history(with_image: bool) -> None:
+    previous = HarnessState.new(message_history=_overlay_history())
+    prior_history = previous.message_history
+    wire_inputs: list[list[dict[str, Any]]] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        wire_inputs.append(json.loads(request.content)["input"])
+        if len(wire_inputs) == 1:
+            return httpx2.Response(400, json={"error": _ITEM_LIMIT_BODY})
+        return _completed_responses_stream()
+
+    observer = _ObserveItemLimitRetry()
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        model = OpenAIResponsesModel("gpt-5.5", provider=OpenAIProvider(api_key="test", http_client=client))
+        executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=model, capabilities=[observer])
+        prompt = ["continue", ImageUrl("https://example.com/input.png")] if with_image else ["continue"]
+        async with executable.stream(prompt, previous_state=previous) as stream:
+            events = [event async for event in stream]
+            result = stream.result
+
+    assert result is not None
+    assert result.output_or_raise() == "done"
+    assert len(wire_inputs) == 2
+    initial, retried = wire_inputs
+    assert len(retried) == len(initial) - 2
+    for text in (_STALE_RUNTIME, _STALE_HANDOFF, "old mixed overlay"):
+        assert json.dumps(text) in json.dumps(initial)
+        assert json.dumps(text) not in json.dumps(retried)
+    retained = (
+        _CURRENT_RUNTIME,
+        _CURRENT_HANDOFF,
+        _LITERAL_USER_TEXT,
+        "user text in a mixed part",
+        "independent key",
+        "marked user input",
+        "wrong digest",
+        "native metadata only",
+        "notes snapshot",
+        "current notes snapshot",
+        "continue",
+    )
+    for text in retained:
+        assert json.dumps(text) in json.dumps(retried)
+    assert ("https://example.com/input.png" in json.dumps(retried)) == with_image
+    protected_types = {"reasoning", "function_call", "function_call_output"}
+    protected = [item for item in initial if item.get("type") in protected_types]
+    assert {item["type"] for item in protected} == protected_types
+    assert [item for item in retried if item.get("type") in protected_types] == protected
+
+    assert [
+        item.event.content
+        for item in events
+        if isinstance(item, HarnessEvent) and isinstance(item.event, InputTextEvent) and item.event.source == "user"
+    ] == ["continue"]
+    assert len(observer.history) == 1
+    assert result.state is not None
+    for history in (observer.history[0], result.state.message_history):
+        texts = _history_text(history)
+        assert all(text in texts for text in retained)
+        assert not {_STALE_RUNTIME, _STALE_HANDOFF, "old mixed overlay"}.intersection(texts)
+        assert any(isinstance(part, ThinkingPart) for message in history for part in message.parts)
+        original = history[0]
+        assert isinstance(original, ModelRequest)
+        native_index = next(
+            i
+            for i, part in enumerate(original.parts)
+            if isinstance(part, UserPromptPart)
+            and any(
+                isinstance(value, TextContent) and value.content == "native metadata only"
+                for value in user_prompt_content(part)
+            )
+        )
+        assert str(native_index) not in (original.metadata or {})[CONTENT_METADATA_KEY]
+    assert previous.message_history == prior_history
+    assert _STALE_RUNTIME in _history_text(previous.message_history)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("boundary", ["conversation", "compaction"])
+async def test_responses_item_limit_keeps_history_outside_the_native_input_window(boundary: str) -> None:
+    history = _overlay_history()
+    history[-1] = ModelResponse(
+        parts=[TextPart("ready")]
+        if boundary == "conversation"
+        else [CompactionPart(encrypted_content="opaque", provider_name="openai")],
+        provider_name="openai",
+        provider_url="https://api.openai.com/v1/",
+        provider_response_id="resp_previous",
+        provider_details={"conversation_id": "conv_test"} if boundary == "conversation" else None,
+    )
+    wire_requests: list[dict[str, Any]] = []
+
+    def reject(request: httpx2.Request) -> httpx2.Response:
+        wire_requests.append(json.loads(request.content))
+        return httpx2.Response(400, json={"error": _ITEM_LIMIT_BODY})
+
+    observer = _ObserveItemLimitRetry()
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(reject)) as client:
+        model = OpenAIResponsesModel(
+            "gpt-5.5",
+            provider=OpenAIProvider(api_key="test", http_client=client),
+            settings=OpenAIResponsesModelSettings(openai_conversation_id="conv_test")
+            if boundary == "conversation"
+            else None,
+        )
+        executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=model, capabilities=[observer])
+        result = await executable.run("continue", previous_state=HarnessState.new(message_history=history))
+
+    assert result.status == "failed"
+    assert len(wire_requests) == 1
+    if boundary == "conversation":
+        assert wire_requests[0]["conversation"] == "conv_test"
+    else:
+        assert wire_requests[0]["input"][0]["type"] == "compaction"
+    assert json.dumps(_STALE_RUNTIME) not in json.dumps(wire_requests[0]["input"])
+    assert _STALE_RUNTIME in _history_text(observer.history[0])
+
+
+class _DetachBeforeModelRequest(AbstractCapability[AgentContext]):
+    id = "test.detached-baseline"
+
+    def get_ordering(self) -> CapabilityOrdering:
+        return CapabilityOrdering(position="innermost", wrapped_by=(ContextRecoveryCapability,))
+
+    async def before_model_request(
+        self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        return replace(request_context, messages=deepcopy(list(request_context.messages)))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "case", ["unique", "empty_request", "partial_part", "disabled", "detached_baseline", "repeated"]
+)
+async def test_item_limit_propagates_original_rejection_without_another_safe_retry(case: str) -> None:
+    overlay = _overlay("a13n.runtime-context", _STALE_RUNTIME)
+    if case == "empty_request":
+        history: list[ModelMessage] = [input_request([overlay]), ModelResponse(parts=[TextPart("ready")])]
+    elif case == "partial_part":
+        history = [input_request([overlay, ContentItem("keep me")]), ModelResponse(parts=[TextPart("ready")])]
+    elif case == "unique":
+        history = [ModelRequest(parts=[UserPromptPart(_LITERAL_USER_TEXT)]), ModelResponse(parts=[TextPart("ready")])]
+    else:
+        history = _overlay_history()
+    if case in {"unique", "empty_request", "partial_part"}:
+        history.extend(
+            [
+                input_request([_overlay("a13n.runtime-context", _CURRENT_RUNTIME)]),
+                ModelResponse(parts=[TextPart("ready again")]),
+            ]
+        )
+    calls: list[list[str]] = []
+    errors: list[ModelHTTPError] = []
+
+    async def reject(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        calls.append(_history_text(messages))
+        error = ModelHTTPError(400, "reasoning-model", _ITEM_LIMIT_BODY)
+        errors.append(error)
+        raise error
+        yield "unreachable"
+
+    observer = _ObserveItemLimitRetry()
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=reject),
+        context_recovery=ContextRecoveryPolicy(enabled=case != "disabled"),
+        capabilities=[observer, _DetachBeforeModelRequest()] if case == "detached_baseline" else [observer],
+    )
+    result = await executable.run("continue", previous_state=HarnessState.new(message_history=history))
+
+    assert result.status == "failed"
+    assert observer.errors == [errors[-1]]
+    assert len(calls) == (2 if case == "repeated" else 1)
+    if case == "repeated":
+        assert _STALE_RUNTIME in calls[0] and _STALE_RUNTIME not in calls[1]
+    if case in {"empty_request", "partial_part", "disabled", "detached_baseline"}:
+        assert _STALE_RUNTIME in calls[0]
+        assert _STALE_RUNTIME in _history_text(observer.history[0])
+
+
+@pytest.mark.anyio
+async def test_item_limit_stream_stays_lazy_when_no_whole_prompt_part_can_be_pruned() -> None:
+    source = "a13n.runtime-context"
+    history = [
+        input_request([_overlay(source, _STALE_RUNTIME), ContentItem("keep me")]),
+        ModelResponse(parts=[TextPart("ready")]),
+        input_request([_overlay(source, _CURRENT_RUNTIME)]),
+        ModelResponse(parts=[TextPart("ready again")]),
+    ]
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        started.set()
+        await release.wait()
+        yield "done"
+
+    executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=FunctionModel(stream_function=respond))
+    async with executable.stream(
+        "continue", bindings=RunBindings.embedded(), previous_state=HarnessState.new(message_history=history)
+    ) as stream:
+        user_inputs: list[str] = []
+        context_sources: set[str | None] = set()
+        async with asyncio.timeout(2):
+            async for event in stream:
+                if not isinstance(event, HarnessEvent) or not isinstance(event.event, InputTextEvent):
+                    continue
+                if event.event.source == "user":
+                    user_inputs.append(event.event.content)
+                elif event.event.source == "context":
+                    context_sources.add(event.event.metadata.source_id)
+                if (
+                    not release.is_set()
+                    and user_inputs
+                    and {"a13n.environment-mounts", "a13n.agent-context"} <= context_sources
+                ):
+                    assert not started.is_set()
+                    release.set()
+        assert user_inputs == ["continue"]
+        assert release.is_set()
+        assert stream.result is not None and stream.result.output == "done"
+
+
+@pytest.mark.anyio
+async def test_item_limit_keeps_the_exact_deferred_resume_boundary() -> None:
+    calls: list[list[str]] = []
+    tool_calls: list[int] = []
+    rejection = ModelHTTPError(400, "test", _ITEM_LIMIT_BODY)
+
+    def approve(value: int) -> int:
+        tool_calls.append(value)
+        return value
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+        calls.append(_history_text(messages))
+        if len(calls) == 1:
+            yield {0: DeltaToolCall(name="approve", json_args='{"value": 1}', tool_call_id="call-approve")}
+        else:
+            raise rejection
+
+    observer = _ObserveItemLimitRetry()
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=respond),
+        capabilities=[Capability(id="approval", tools=[Tool(approve, requires_approval=True)]), observer],
+    )
+    suspended = await executable.run(
+        "approval needed", previous_state=HarnessState.new(message_history=_overlay_history())
+    )
+    assert suspended.state is not None and suspended.deferred is not None
+    requests = suspended.deferred
+    resumed = await executable.run(
+        previous_state=suspended.state,
+        deferred_resume=DeferredToolResume(requests, requests.build_results(approve_all=True)),
+    )
+    assert resumed.status == "failed"
+    assert observer.errors == [rejection]
+    assert tool_calls == [1]
+    assert len(calls) == 2 and _STALE_RUNTIME in calls[1]
 
 
 def test_reconstruction_preserves_order_roles_and_merged_provenance() -> None:

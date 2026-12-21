@@ -501,6 +501,8 @@ Default rules are narrow tested provider repairs:
 
 Provider-state removal also clears response `canonical_system` provenance. Request-side application `CompactionPart` summaries remain portable history and are preserved.
 
+The `stale_reasoning` rule requires an explicit verification or decryption failure, a rejected input ID that expects a reasoning ID, or an explicit missing or invalid reasoning item, including an `rs_` item without its required following item. Gateway codes and Model names alone do not qualify. An explicit top-level input-item-limit rejection never triggers this rule.
+
 The `anthropic_invalid_thinking_signature` rule matches explicit invalid-signature-in-thinking-block errors in a `ModelAPIError` message or body, including nested or JSON-serialized upstream errors. Matching is case-insensitive and accepts unquoted, backtick, single-quoted, and double-quoted `signature` and `thinking`. Existing block-first errors such as `thinking block has an invalid signature` and `thinking block signature is invalid`, including `redacted_thinking`, remain supported. HTTP status, gateway codes, and Model names alone do not trigger this rule; unrelated authentication signatures and thinking configuration errors remain failures.
 
 Signature recovery removes every complete `ThinkingPart` from all supplied historical assistant messages, including `id="redacted_thinking"`. Native Anthropic serialization therefore omits both `thinking` and `redacted_thinking` blocks on retry. It preserves other content and order, response metadata, tool-call IDs, names and arguments, and completed tool results. This is lossy removal of old reasoning state, including later dependent thinking, rather than signature repair. It neither clears signatures in place nor converts reasoning to text. Current-request thinking settings remain enabled as configured; no `drop_block` support, extra beta header, or provider-specific field is required. Successful requests leave history unchanged; a matching error with no thinking to remove is re-raised without replay.
@@ -510,6 +512,14 @@ Oversized image/video reminders inserted into native user-prompt parts are `Text
 The wrapper does not retry generic transport, rate-limit, tool, output-validation, or cancellation failures. Provider/client `RetryConfig` owns transport retry.
 
 Custom `ModelRecoveryRule` values contain one exact matcher and one history repair function. Their safety is the caller's responsibility; the wrapper still permits at most one replay per request. Direct `SelfHealingModel` construction remains available for callers that already own one concrete Model. Applications that require the former opt-in behavior set `self_healing_enabled=False`; existing definitions and Host captures need no schema rewrite, but rebuilding them with the default builder enables these repairs. This is a behavioral compatibility change, not a new general retry policy.
+
+## Input Item Limit Recovery
+
+With context recovery enabled, `ContextRecoveryCapability` handles an explicit HTTP 400 rejection of the top-level `input` item count on the primary request before any output. Nested field errors, limits on other arrays, and token or context-window limits do not qualify. The same request step can retry once, without rerunning tools or delivering inputs again.
+
+Recovery prunes superseded `a13n.runtime-context` and `a13n.handoff` overlays whose canonical content annotations match the text digest. It retains the newest verified overlay per source and key, semantic inputs, media, other context sources, complete tool pairs, and reasoning state. It preserves nonempty request boundaries and retries only if at least one whole user prompt part was removed. The pruned history is used for the retry and subsequent state exports; prior snapshots remain unchanged.
+
+Compaction requests, provider-managed continuations, and exact boundaries with deferred results, suspended responses, or pending or retained tool calls are excluded. Recovery applies only to requests shared by the canonical history and the retry's input history, after any provider-native compaction boundary. If pruning cannot reduce the top-level item count safely or the retry is rejected, the provider error propagates without LLM compaction for this limit.
 
 ## ModelAttempt Recovery
 
