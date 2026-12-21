@@ -15,11 +15,14 @@ from a13n_harness.providers.environment.direct_local.configuration import (
     DirectLocalShellProfile,
 )
 from a13n_harness.tool_execution import ToolExecutionConfig, ToolExecutionRuntime
+from a13n_harness.toolsets.process_manager import _ProcessController
+from a13n_harness.toolsets.shell import ShellToolset
 from pydantic_ai import ToolReturn
 from pydantic_ai.messages import ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from .environment_helpers import DirectLocalSource
+from .test_monitored_process import _bound_process_environment, _ctx
 
 pytestmark = [pytest.mark.anyio, pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell fixture")]
 
@@ -30,6 +33,121 @@ def _fast_shell_observation(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(process_manager, "_OWNED_OBSERVATION_WAIT_SECONDS", 0.02)
     monkeypatch.setattr(process_manager, "_OBSERVATION_RETRY_BASE_SECONDS", 0.005)
+
+
+@pytest.fixture
+async def status_controller(tmp_path):
+    async with _bound_process_environment(tmp_path) as environment:
+        controller = _ProcessController(environment)
+        try:
+            yield controller
+        finally:
+            await controller.close()
+
+
+async def _start_blocked_process(controller):
+    request = ShellToolset._command_request(
+        "read release", cwd=None, environment=None, execution_timeout_seconds=None, keep_stdin_open=True
+    )
+    started = await controller.start(request, alias=None, yield_time_seconds=0)
+    return controller._entry(started["process_id"])
+
+
+async def _poll_status(controller, entry):
+    return await controller._observe_owned(
+        entry, stdout_offset=0, stderr_offset=0, wait_seconds=0, max_inline_bytes=1024
+    )
+
+
+async def test_internal_shell_status_is_deduplicated_per_process_and_attempt(status_controller):
+    controller = status_controller
+    first = await _start_blocked_process(controller)
+    second = await _start_blocked_process(controller)
+    ctx = _ctx()
+
+    for _ in range(2):
+        async with controller.active_run(ctx):
+            for entry in (first, first, second, second):
+                await _poll_status(controller, entry)
+
+    assert [(event.process_id, event.phase, event.exit_code) for event in ctx.events] == [
+        (first.process_id, "running", None),
+        (second.process_id, "running", None),
+    ] * 2
+
+
+@pytest.mark.parametrize("cancel_delivery", [False, True])
+async def test_internal_shell_status_can_retry_after_unsuccessful_delivery(status_controller, cancel_delivery):
+    controller = status_controller
+    entry = await _start_blocked_process(controller)
+    ctx = _ctx()
+    delivered = ctx.emit
+    delivery_started = asyncio.Event()
+
+    async def fail_delivery(event):
+        delivery_started.set()
+        if cancel_delivery:
+            await asyncio.Future()
+        raise RuntimeError("status delivery failed")
+
+    async with controller.active_run(ctx):
+        ctx.emit = fail_delivery
+        if cancel_delivery:
+            async with asyncio.TaskGroup() as tasks:
+                poll = tasks.create_task(_poll_status(controller, entry))
+                await asyncio.wait_for(delivery_started.wait(), timeout=5)
+                poll.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await poll
+        else:
+            with pytest.raises(RuntimeError, match="status delivery failed"):
+                await _poll_status(controller, entry)
+        assert entry.last_emitted_status is None
+
+        ctx.emit = delivered
+        await _poll_status(controller, entry)
+        await _poll_status(controller, entry)
+
+    assert [(event.phase, event.exit_code) for event in ctx.events] == [("running", None)]
+
+
+@pytest.mark.parametrize("callback_first", [False, True])
+async def test_explicit_shell_status_and_completion_callback_remain_independent(
+    status_controller, monkeypatch, callback_first
+):
+    controller = status_controller
+    ctx = _ctx()
+    original_watch = controller._watch
+    release_watch = asyncio.Event()
+
+    async def gated_watch(entry):
+        await release_watch.wait()
+        await original_watch(entry)
+
+    monkeypatch.setattr(controller, "_watch", gated_watch)
+    async with controller.active_run(ctx):
+        entry = await _start_blocked_process(controller)
+        await _poll_status(controller, entry)
+        for _ in range(2):
+            await controller.wait(entry.process_id, stdout_offset=0, stderr_offset=0, timeout_seconds=0)
+        await _poll_status(controller, entry)
+        assert [(event.phase, event.callback) for event in ctx.events] == [("running", False)] * 4
+
+        await controller.write_input(entry.process_id, data="go\n", close_stdin=True)
+        await controller._environment.processes.wait(entry.handle, condition="initial_terminal", timeout_seconds=5)
+        if callback_first:
+            release_watch.set()
+            await asyncio.wait_for(entry.watcher, timeout=5)
+        await _poll_status(controller, entry)
+        await _poll_status(controller, entry)
+        if not callback_first:
+            release_watch.set()
+            await asyncio.wait_for(entry.watcher, timeout=5)
+
+    assert [(event.phase, event.exit_code, event.callback) for event in ctx.events[4:]] == [
+        ("exited", 0, callback_first),
+        ("exited", 0, not callback_first),
+    ]
 
 
 def source(root, **configuration):
