@@ -177,7 +177,8 @@ it("expands the streamed image in the shared viewer and streams the original dow
     within(dialog).getByRole("button", { name: "Close image preview" }),
   );
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+  fireEvent.click(screen.getByRole("button", { name: "File details" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Download" }));
   await waitFor(() => expect(downloadFile).toHaveBeenCalledWith(source));
   expect(f.post).toHaveBeenLastCalledWith(
     "/api/host/files/transfers",
@@ -196,14 +197,16 @@ it("does not preview oversize images or unsupported binary formats but still all
   const f = fixture(metadata("/code/huge.png", 10 * 1024 * 1024 + 1));
   const view = render(f.tree());
   await screen.findByText("Image exceeds the preview limit");
+  fireEvent.click(screen.getByRole("button", { name: "File details" }));
   await waitFor(() =>
     expect(
-      (screen.getByRole("button", { name: "Download" }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(false),
+      screen
+        .getByRole("menuitem", { name: "Download" })
+        .getAttribute("aria-disabled"),
+    ).not.toBe("true"),
   );
   expect(f.post).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Download" }));
   await waitFor(() =>
     expect(f.post).toHaveBeenCalledWith(
       "/api/host/files/transfers",
@@ -257,7 +260,8 @@ it("streams videos above the attachment limit and releases native playback on cl
   expect(f.create).not.toHaveBeenCalled();
   fireEvent.loadedMetadata(player);
   expect(screen.queryByText("Loading video…")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+  fireEvent.click(screen.getByRole("button", { name: "File details" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Download" }));
   await waitFor(() => expect(f.post).toHaveBeenCalledTimes(2));
   expect(f.post.mock.calls[1]).toMatchObject([
     "/api/host/files/transfers",
@@ -316,7 +320,11 @@ it("refreshes a changed revision and obtains new access after a decode failure",
   expect(f.post.mock.calls[1]![1].body.expected_revision).toBe("second");
   fireEvent.error(screen.getByAltText("screen.png"));
   await screen.findByText(/This image cannot be previewed/);
-  expect(screen.getByRole("button", { name: "Download" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "File details" }));
+  expect(
+    await screen.findByRole("menuitem", { name: "Download" }),
+  ).toBeTruthy();
+  fireEvent.keyDown(document, { key: "Escape" });
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await waitFor(() =>
     expect(screen.getByAltText("screen.png").getAttribute("src")).toBe(
