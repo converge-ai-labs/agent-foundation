@@ -23,7 +23,8 @@
     "./brand/wordmark": "./src/brand/wordmark.tsx",
     "./mermaid-render": "./src/mermaid-render.ts",
     "./markdown-extensions": "./src/markdown-extensions.ts",
-    "./html-code-preview": "./src/html-code-preview.tsx"
+    "./html-code-preview": "./src/html-code-preview.tsx",
+    "./html-preview-frame": "./src/html-preview-frame.tsx"
   },
   "sideEffects": [
     "**/*.css"

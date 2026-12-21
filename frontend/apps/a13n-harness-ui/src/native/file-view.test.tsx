@@ -800,3 +800,41 @@ it.each(["cold read", "stale buffer"])(
     }
   },
 );
+
+it("opens HTML files in sandboxed preview mode by default and toggles to text", async () => {
+  const path = "/project/mockup.html";
+  const html =
+    "<!doctype html><html><body><h1>Before / After</h1><script>alert(1)</script></body></html>";
+  const value = {
+    ...file(html, "rev-html", path),
+    media_type: "text/html",
+  };
+  const queries = new QueryClient();
+  const buffers = new Map<string, FileBuffer>();
+  const GET = vi.fn(async () => ({ data: value }));
+  render(
+    <QueryClientProvider client={queries}>
+      <TransportContext value={{ client: { GET } } as unknown as Transport}>
+        <FileBuffers value={buffers}>
+          <FileView path={path} open={vi.fn()} />
+        </FileBuffers>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  const frame = (await screen.findByTitle("HTML preview")) as HTMLIFrameElement;
+  expect(frame.getAttribute("sandbox")).toBe("");
+  expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
+  expect(frame.getAttribute("srcdoc")).toContain("Before / After");
+  expect(frame.getAttribute("srcdoc")).not.toContain("<script");
+  expect(
+    screen
+      .getByRole("button", { name: "Preview" })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
+
+  fireEvent.click(screen.getByRole("button", { name: "Text" }));
+  await screen.findByLabelText(`File text: ${path}`);
+  expect(
+    screen.getByRole("button", { name: "Text" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+});
