@@ -1438,9 +1438,7 @@ it("keeps Bot next-page failure on its pagination retry surface", async () => {
       ])?.status,
     ).toBe("success"),
   );
-  const reader = document.querySelector(`.${conversationStyles.reading}`)!;
-  // Use the real reader's scroll interaction to request the earlier page.
-  fireEvent.scroll(reader);
+  fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
   await screen.findByRole("button", { name: "Retry loading earlier messages" });
   expect(screen.queryByText("History unavailable")).toBeNull();
   expect(screen.getByText("Readable publication")).toBeTruthy();
@@ -1484,17 +1482,16 @@ it("pages more than 100 proactive publications after native history is exhausted
   mount();
   await screen.findByText("Publication 124");
   await screen.findByText("Only native row");
-  const reader = document.querySelector(`.${conversationStyles.reading}`)!;
   await waitFor(() => expect(publicationCursors).toEqual([null]));
   await waitFor(() =>
     expect(queries.isFetching({ queryKey: ["bot-messages"] })).toBe(0),
   );
-  fireEvent.scroll(reader);
+  fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
   await waitFor(() => expect(publicationCursors).toHaveLength(2));
   await waitFor(() =>
     expect(queries.isFetching({ queryKey: ["bot-messages"] })).toBe(0),
   );
-  fireEvent.scroll(reader);
+  fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
   await screen.findByText("Publication 0");
   expect(publicationCursors).toEqual([null, "notice-075", "notice-025"]);
   expect(screen.getAllByText("Publication 124")).toHaveLength(1);
@@ -1511,8 +1508,7 @@ it("retries publication-only pagination without a native Thread", async () => {
     expect(queries.isFetching({ queryKey: ["bot-messages"] })).toBe(0),
   );
   publicationFailure = true;
-  const reader = document.querySelector(`.${conversationStyles.reading}`)!;
-  fireEvent.scroll(reader);
+  fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
   await screen.findByRole("button", { name: "Retry loading earlier messages" });
   expect(screen.getByText("Publication 124")).toBeTruthy();
   publicationFailure = false;
@@ -1524,7 +1520,7 @@ it("retries publication-only pagination without a native Thread", async () => {
       screen.queryByRole("button", { name: "Retry loading earlier messages" }),
     ).toBeNull(),
   );
-  fireEvent.scroll(reader);
+  fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
   await screen.findByText("Publication 0");
 });
 
@@ -1538,12 +1534,12 @@ it("retains older pages and the reading position across overlapping and disconne
   await waitFor(() =>
     expect(queries.isFetching({ queryKey: ["bot-messages"] })).toBe(0),
   );
-  fireEvent.scroll(reader);
+  fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
   await waitFor(() => expect(publicationCursors).toHaveLength(2));
   await waitFor(() =>
     expect(queries.isFetching({ queryKey: ["bot-messages"] })).toBe(0),
   );
-  fireEvent.scroll(reader);
+  fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
   await screen.findByText("Publication 0");
   Object.defineProperties(reader, {
     scrollHeight: { configurable: true, value: 1000 },
@@ -1577,6 +1573,7 @@ it("retains older pages and the reading position across overlapping and disconne
     configurable: true,
     value: 0,
   });
+  fireEvent.wheel(reader, { deltaY: -400 });
   reader.scrollTop = 0;
   fireEvent.scroll(reader);
   await screen.findByText("Publication 149");

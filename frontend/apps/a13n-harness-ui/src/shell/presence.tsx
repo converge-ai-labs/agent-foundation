@@ -1,5 +1,9 @@
-import { useEffect, useRef, useState } from "react";
-import { useQueryClient, type Query } from "@tanstack/react-query";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  replaceEqualDeep,
+  useQueryClient,
+  type Query,
+} from "@tanstack/react-query";
 import { useLocation } from "react-router";
 import { useSources, useTransport } from "../transport/context";
 import { watchSummary } from "../transport/events";
@@ -78,6 +82,36 @@ export function pageFocus(
   };
 }
 
+function createPresenceStore() {
+  type Snapshot = {
+    presence: Schema<"PresenceFrame"> | null;
+    presenceState: string;
+  };
+  let snapshot: Snapshot = { presence: null, presenceState: "Connecting" };
+  const subscribers = new Set<() => void>();
+  return {
+    getSnapshot: () => snapshot,
+    subscribe(listener: () => void) {
+      subscribers.add(listener);
+      return () => {
+        subscribers.delete(listener);
+      };
+    },
+    update(presence: Snapshot["presence"], presenceState: string) {
+      const next = replaceEqualDeep(snapshot, { presence, presenceState });
+      if (next === snapshot) return;
+      snapshot = next;
+      subscribers.forEach((listener) => listener());
+    },
+  };
+}
+
+export type PresenceStore = ReturnType<typeof createPresenceStore>;
+
+export function usePresence(store: PresenceStore) {
+  return useSyncExternalStore(store.subscribe, store.getSnapshot);
+}
+
 export function useLiveWorkbench(
   profile: Profile,
   enabled: boolean,
@@ -104,10 +138,7 @@ export function useLiveWorkbench(
   const summarySubscription = useRef<ReturnType<typeof watchSummary> | null>(
     null,
   );
-  const [presenceState, setPresenceState] = useState("Connecting");
-  const [presence, setPresence] = useState<Schema<"PresenceFrame"> | null>(
-    null,
-  );
+  const [presenceStore] = useState(createPresenceStore);
   const socket = useRef<WebSocket | null>(null);
   const report = useRef<Schema<"PresenceReport">>({});
   report.current = {
@@ -365,7 +396,7 @@ export function useLiveWorkbench(
 
   useEffect(() => {
     if (!enabled) {
-      setPresenceState("Unavailable");
+      presenceStore.update(null, "Unavailable");
       return;
     }
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -403,7 +434,7 @@ export function useLiveWorkbench(
     };
     function connect() {
       if (!canConnect() || socket.current) return;
-      setPresenceState("Connecting");
+      presenceStore.update(null, "Connecting");
       const generation = pageLifecycle.getSnapshot().generation;
       const ws = new WebSocket(transport.socketUrl("/api/presence/connect"));
       socket.current = ws;
@@ -426,17 +457,17 @@ export function useLiveWorkbench(
         watchStale(ws);
       };
       ws.onmessage = (event) => {
-        if (socket.current !== ws || !pageVisible()) return;
+        if (socket.current !== ws) return;
         try {
           const frame: unknown = JSON.parse(String(event.data));
-          // Pointer delivery is consumed by its own lightweight overlay, not the workbench tree.
-          if (
-            typeof frame === "object" &&
-            frame !== null &&
-            "kind" in frame &&
-            frame.kind === "pointers"
-          )
-            return;
+          if (typeof frame === "object" && frame !== null && "kind" in frame) {
+            // The pointer overlay subscribes to its own frames.
+            if (frame.kind === "pointers") return;
+            if (frame.kind === "ping") {
+              if (pageVisible()) watchStale(ws);
+              return;
+            }
+          }
           if (
             typeof frame !== "object" ||
             frame === null ||
@@ -446,9 +477,8 @@ export function useLiveWorkbench(
             !Array.isArray(frame.participants)
           )
             throw new Error("Invalid presence frame.");
-          watchStale(ws);
-          setPresence(frame as Schema<"PresenceFrame">);
-          setPresenceState("Live");
+          if (pageVisible()) watchStale(ws);
+          presenceStore.update(frame as Schema<"PresenceFrame">, "Live");
           failures = 0;
         } catch {
           ws.close(1002, "Invalid presence frame");
@@ -459,8 +489,7 @@ export function useLiveWorkbench(
         socket.current = null;
         clearInterval(heartbeat);
         clearTimeout(stale);
-        setPresence(null);
-        setPresenceState("Reconnecting");
+        presenceStore.update(null, "Reconnecting");
         if (!canConnect()) return;
         const current = pageLifecycle.getSnapshot().generation;
         if (event.code === 4401) {
@@ -483,7 +512,6 @@ export function useLiveWorkbench(
         send();
         clearInterval(heartbeat);
         clearTimeout(stale);
-        setPresence(null);
       }
       if (
         next.phase === "quiesced" ||
@@ -492,8 +520,7 @@ export function useLiveWorkbench(
           socket.current?.readyState !== WebSocket.OPEN)
       ) {
         disconnect();
-        setPresence(null);
-        setPresenceState("Reconnecting");
+        presenceStore.update(null, "Reconnecting");
       } else if (next.phase === "visible") {
         failures = 0;
         if (socket.current?.readyState === WebSocket.OPEN) {
@@ -526,7 +553,7 @@ export function useLiveWorkbench(
       window.removeEventListener("blur", reportVisible);
       disconnect();
     };
-  }, [transport, enabled, unauthorized]);
+  }, [transport, enabled, unauthorized, presenceStore]);
 
   useEffect(() => {
     if (canConnect() && socket.current?.readyState === WebSocket.OPEN)
@@ -535,8 +562,7 @@ export function useLiveWorkbench(
   return {
     summary,
     retrySummary: () => summarySubscription.current?.retry(),
-    presenceState,
-    presence,
+    presenceStore,
     socket,
     focus: report.current.focus,
   };

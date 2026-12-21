@@ -60,7 +60,8 @@ class DisplayQuery(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     continuation_id: str | None = Field(default=None, min_length=1, max_length=80)
-    limit: int = Field(default=64, ge=1, le=128)
+    window: Literal["raw", "conversation"] = "raw"
+    limit: int | None = Field(default=None, ge=1, le=128)
     cursor: str | None = Field(default=None, min_length=1, max_length=1024)
     turn_id: str | None = Field(default=None, min_length=1, max_length=256)
     item_id: str | None = Field(default=None, min_length=1, max_length=256)
@@ -72,6 +73,10 @@ class DisplayQuery(BaseModel):
             raise ValueError("Display item jumps require both item_id and ordinal.")
         if sum(value is not None for value in (self.cursor, self.turn_id, self.item_id)) > 1:
             raise ValueError("Select only one display cursor or jump target.")
+        if self.window == "conversation" and any(
+            value is not None for value in (self.limit, self.cursor, self.turn_id, self.item_id)
+        ):
+            raise ValueError("The conversation window selects the latest display without a limit or target.")
         return self
 
 

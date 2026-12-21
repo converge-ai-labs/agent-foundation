@@ -12,7 +12,7 @@ import {
   readContentParts,
 } from "a13n-ui";
 import { Link } from "react-router";
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "../i18n";
 import {
   useCanLinkThread,
@@ -500,10 +500,13 @@ function HydratedToolDetails({
   actions: boolean;
 }) {
   const { t } = useTranslation();
-  const { client } = useTransport();
+  const transport = useTransport();
+  const queries = useQueryClient();
   const targets = tool.contentTargets!;
   const fields = useQueries({
-    queries: targets.map((target) => displayContentQuery(client, target)),
+    queries: targets.map((target) =>
+      displayContentQuery(transport, queries, target),
+    ),
   });
   const hydrated = { ...tool };
   fields.forEach(({ data }, index) => {

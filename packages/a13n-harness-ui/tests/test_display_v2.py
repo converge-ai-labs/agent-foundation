@@ -275,7 +275,7 @@ async def test_display_owner_receipts_do_not_surface_the_hidden_input_or_refs(tm
         path = f"/threads/{thread_id}/display"
         owner = {"Authorization": "Bearer owner-test-key"}
         prefix, guest = await create_link(client, "thread", thread_id)
-        response = await client.get("/api" + path, headers=owner)
+        response = await client.get("/api" + path, headers=owner, params={"window": "conversation"})
         assert response.status_code == 200, response.text
         item = response.json()["items"][-1]
         assert item["id"] == hidden.id
@@ -292,7 +292,7 @@ async def test_display_owner_receipts_do_not_surface_the_hidden_input_or_refs(tm
             },
         }
         assert not item.get("content_refs")
-        response = await client.get(prefix + path, headers=guest)
+        response = await client.get(prefix + path, headers=guest, params={"window": "conversation"})
         assert response.status_code == 200, response.text
         item = response.json()["items"][-1]
         assert item["content"] == {"redacted": True}
@@ -855,3 +855,100 @@ async def test_open_while_workers_build_rejects_superseded_source(tmp_path, monk
         assert await store.display_index.sidecar(thread_id, source) is None
         with pytest.raises(ThreadError, match="changed"):
             await reader.read_window(owner, thread_id, source, cursor=window.earlier_cursor)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_conversation_window_covers_turns_across_a_long_work_log(tmp_path, monkeypatch, legacy):
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    messages = [
+        message
+        for index in range(7)
+        for message in (
+            ModelRequest(parts=[UserPromptPart(f"prompt {index}")], timestamp=now),
+            ModelResponse(
+                parts=[
+                    *([ThinkingPart("Plan step") for _ in range(410)] if index == 6 else []),
+                    TextPart(f"answer {index}"),
+                ],
+                timestamp=now,
+            ),
+        )
+    ]
+    async with selected(tmp_path, monkeypatch, import_display_history(messages), legacy=legacy) as (
+        _,
+        store,
+        thread_id,
+        ref,
+        _,
+    ):
+        reader, scope, source = store.display_reader, DisplayAccess(allowed), ref.logical_digest
+        tail = await reader.read_window(scope, thread_id, source, window="conversation")
+        assert 410 < len(tail.items) <= 512
+        assert len(tail.turns) == 4
+        first, last = tail.items[0].ordinal, tail.items[-1].ordinal
+        assert first == tail.turns[0].input_ordinal
+        assert [item.ordinal for item in tail.items] == list(range(first, last + 1))
+        assert tail.later_cursor is None
+        prior = await reader.read_window(scope, thread_id, source, cursor=tail.earlier_cursor)
+        assert prior.items[-1].ordinal == first - 1
+        assert len((await reader.read_window(scope, thread_id, source)).items) == 64
+
+
+@pytest.mark.parametrize("guest,max_items,max_pages", [(False, 512, 8), (True, 256, 4)])
+async def test_conversation_window_stops_at_raw_budget(tmp_path, monkeypatch, guest, max_items, max_pages):
+    original = import_display_history(
+        [
+            ModelRequest(parts=[UserPromptPart("prompt")]),
+            ModelResponse(parts=[ThinkingPart("reasoning") for _ in range(640)]),
+        ]
+    )
+    async with selected(tmp_path, monkeypatch, original) as (_, store, thread_id, ref, _):
+        seen = []
+        read_model = store.objects.read_model
+
+        async def record(reference, model):
+            seen.append(reference.object_kind)
+            return await read_model(reference, model)
+
+        monkeypatch.setattr(store.objects, "read_model", record)
+        reader = store.display_reader
+        scope = DisplayAccess(allowed, guest=guest)
+        tail = await reader.read_window(scope, thread_id, ref.logical_digest, window="conversation")
+        assert len(tail.items) == max_items
+        assert tail.earlier_cursor
+        assert seen.count(ObjectKind.display_page) <= max_pages
+        if guest:
+            assert all(not turn.preview and not turn.output_preview for turn in tail.turns)
+
+
+@pytest.mark.parametrize("preview_size,single_item", [(30_000, False), (600_000, True)])
+async def test_conversation_window_accounts_for_encoded_response(tmp_path, monkeypatch, preview_size, single_item):
+    original = history(35)
+    async with selected(tmp_path, monkeypatch, original) as (_, store, thread_id, ref, _):
+        reader = store.display_reader
+        project = reader._project
+
+        async def large(scope, page, raw):
+            projected = await project(scope, page, raw)
+            return projected.model_copy(update={"content": {"text": "火\n" * preview_size}})
+
+        monkeypatch.setattr(reader, "_project", large)
+        tail = await reader.read_window(DisplayAccess(allowed), thread_id, ref.logical_digest, window="conversation")
+        size = len(tail.model_dump_json().encode())
+        if single_item:
+            assert len(tail.items) == 1 and size > 512 * 1024
+        else:
+            assert len(tail.items) > 1 and size <= 512 * 1024
+            assert size + preview_size * 5 > 512 * 1024
+        assert tail.earlier_cursor
+
+
+@pytest.mark.parametrize(
+    "target", [{"limit": 64}, {"cursor": "older"}, {"turn_id": "turn"}, {"item_id": "item", "ordinal": 1}]
+)
+def test_conversation_window_rejects_explicit_targets(target):
+    from a13n_harness_ui.surfaces import DisplayQuery
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="without a limit or target"):
+        DisplayQuery.model_validate({"window": "conversation", **target})

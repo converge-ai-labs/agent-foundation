@@ -350,6 +350,7 @@ type Row = {
   anchor?: string;
   position?: number;
   readingAnchor?: string;
+  savedItem?: string;
   workId?: string;
   replySlot?: string;
   savedReplyAnchor?: string;
@@ -540,12 +541,24 @@ function appendInput(
 
 // Include the actual entry content so history replacement cannot reuse an unrelated
 // row merely because it occupies the same numeric position.
+function contentIdentity(target?: DisplayContentTarget) {
+  return target && [target.item, target.ordinal, target.field, target.ref.id];
+}
+
 export function savedEntryIdentity(entry: Schema<"TranscriptEntry">) {
   return JSON.stringify([
     entry.position,
     entry.timestamp,
     entry.message_kind,
-    entry.parts,
+    entry.parts.map((value: DisplayPart) => {
+      const { textTarget, valueTarget, contentTargets, ...part } = value;
+      return [
+        part,
+        contentIdentity(textTarget),
+        contentIdentity(valueTarget),
+        contentTargets?.map(contentIdentity),
+      ];
+    }),
     entry.failures,
   ]);
 }
@@ -757,6 +770,7 @@ function savedRows(
         entry.timestamp ?? undefined,
       );
       rows[index].position = entry.position;
+      rows[index].savedItem = displayId ?? entry.failures?.[0]?.id;
       rows[index].readingAnchor =
         `saved:${displayId ?? entry.position}:${index - start}`;
       if (typeof workId === "string") rows[index].workId = workId;
@@ -1344,6 +1358,8 @@ function Rows({
       data-reading-anchor={
         row.kind === "input" ? row.id : (row.readingAnchor ?? row.id)
       }
+      data-reading-item={row.savedItem}
+      data-reading-ordinal={row.position}
       data-message-id={row.kind === "input" ? row.id : undefined}
       data-subagent-run-id={row.acpScope ? undefined : row.subagentRunId}
       className={
@@ -1768,6 +1784,8 @@ export function ConversationTranscript({
     () => new Map(localInputs.map((input) => [`input:${input.id}`, input])),
     [localInputs],
   );
+  // Submission settlement can update an existing preview in place.
+  const localStates = localInputs.map((input) => input.state).join(",");
   const { rows, observed } = useMemo(() => {
     const seen = new Set(savedIds);
     const merged: Row[] = [
@@ -1812,7 +1830,7 @@ export function ConversationTranscript({
         });
     }
     return { rows: merged, observed: seen };
-  }, [saved, live, savedIds, local, t]);
+  }, [saved, live, savedIds, local, localStates, t]);
   return (
     <TerminalTurn value={terminalTurn}>
       <CurrentFailureRun value={currentFailureRunId}>
@@ -2626,10 +2644,12 @@ export function EarlierHistoryBoundary({
   loading,
   failed,
   retry,
+  disabled = false,
 }: {
   loading: boolean;
   failed: boolean;
   retry: () => void;
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
   const [showLoading, setShowLoading] = useState(false);
@@ -2647,13 +2667,14 @@ export function EarlierHistoryBoundary({
         <span className={styles.executionToggle} role="status">
           {t("Loading earlier messages…")}
         </span>
-      ) : !loading && failed ? (
+      ) : !loading ? (
         <button
           type="button"
           className={styles.executionToggle}
           onClick={retry}
+          disabled={disabled}
         >
-          {t("Retry loading earlier messages")}
+          {t(failed ? "Retry loading earlier messages" : "Show more")}
         </button>
       ) : null}
     </div>

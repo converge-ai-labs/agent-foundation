@@ -409,3 +409,24 @@ async def test_cancelled_presence_projection_wakes_followers():
             release.set()
     assert calls == 2
     assert frames[0].participants[0].availability == "available"
+
+
+async def test_idle_presence_pings_and_rechecks_resources(tmp_path, monkeypatch):
+    monkeypatch.setattr(webui, "PRESENCE_REFRESH_SECONDS", 0.05)
+    configuration = _write_configuration(tmp_path)
+    path = tmp_path / "availability.txt"
+    path.write_text("Available")
+    async with listener(tmp_path, configuration_path=configuration) as (http, ws):
+        async with connect(ws + "/api/presence/connect", proxy=None, origin=http) as connection:
+            await join(connection)
+            await connection.send(json.dumps(report({"kind": "file", "path": str(path)})))
+            initial = await frame_until(
+                connection, lambda f: any(p["availability"] == "available" for p in f.get("participants", []))
+            )
+            with fail_after(2):
+                assert json.loads(await connection.recv()) == {"kind": "ping"}
+            path.unlink()
+            updated = await frame_until(
+                connection, lambda f: any(p["availability"] == "unavailable" for p in f.get("participants", []))
+            )
+            assert updated["participant_id"] == initial["participant_id"]

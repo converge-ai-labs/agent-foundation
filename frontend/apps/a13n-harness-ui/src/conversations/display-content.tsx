@@ -1,28 +1,52 @@
-import { QueryClientContext, useQuery } from "@tanstack/react-query";
+import {
+  QueryClientContext,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useContext, useId, useState, type ReactNode } from "react";
 import { useTranslation } from "../i18n";
-import { result, type Transport } from "../transport/client";
+import { result, type Schema, type Transport } from "../transport/client";
 import { TransportContext, useTransport } from "../transport/context";
 import type { DisplayContentTarget } from "./display-projection";
 import styles from "./conversation.module.css";
 
+// A client belongs to a single authenticated transport (including each share).
+const accessScopes = new WeakMap<Transport["client"], number>();
+let nextScope = 0;
+
 export function displayContentQuery(
-  client: Transport["client"],
+  { client }: Transport,
+  queries: QueryClient,
   { threadId, continuation, item, ordinal, field, ref }: DisplayContentTarget,
 ) {
+  let scope = accessScopes.get(client);
+  if (scope === undefined) {
+    scope = ++nextScope;
+    accessScopes.set(client, scope);
+  }
+  const fieldKey = [scope, item, ordinal, field, ref.id] as const;
   return {
     queryKey: [
       "thread",
       threadId,
       "display-content",
       continuation,
-      item,
-      ordinal,
-      field,
-      ref.id,
+      ...fieldKey,
     ],
     staleTime: Infinity,
     retry: false,
+    // The new window has already admitted this exact item, coordinate and ref.
+    // Reuse successful immutable values only; errors and new reads use its source.
+    initialData: () =>
+      queries
+        .getQueriesData<Schema<"DisplayValue">>({
+          queryKey: ["thread", threadId, "display-content"],
+          predicate: ({ queryKey, state }) =>
+            state.status === "success" &&
+            fieldKey.every((value, i) => queryKey[i + 4] === value),
+        })
+        .find(([, data]) => data?.id === ref.id && !data.truncated)?.[1],
     queryFn: ({ signal }: { signal: AbortSignal }) =>
       result(
         client.GET(
@@ -45,7 +69,7 @@ export function useDisplayTextLoader() {
   return async (target: DisplayContentTarget) => {
     if (!transport || !queries) throw new Error("Display text is unavailable");
     const data = await queries.fetchQuery(
-      displayContentQuery(transport.client, target),
+      displayContentQuery(transport, queries, target),
     );
     if (typeof data.value !== "string" || data.truncated)
       throw new Error("Incomplete display text");
@@ -77,11 +101,12 @@ export function SavedDisplayContent<T>({
   render: (value: T) => ReactNode;
 }) {
   const { t } = useTranslation();
-  const { client } = useTransport();
+  const transport = useTransport();
+  const queries = useQueryClient();
   const [expanded, setExpanded] = useState(false);
   const id = useId();
   const query = useQuery({
-    ...displayContentQuery(client, target),
+    ...displayContentQuery(transport, queries, target),
     enabled: expanded,
   });
   const full =
@@ -98,7 +123,7 @@ export function SavedDisplayContent<T>({
       >
         {expanded ? t("Show less") : t("Show full message")}
       </button>
-      {expanded && query.isFetching && (
+      {expanded && query.isFetching && full === undefined && (
         <span role="status">{t("Loading message…")}</span>
       )}
       {expanded &&

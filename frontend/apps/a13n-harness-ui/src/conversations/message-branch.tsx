@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useCallback,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -106,30 +107,33 @@ export function MessageBranchProvider({
     editRequest.current = null;
     setEditLoad(null);
   }, []);
-  function updateDraft(next: InlineEdit | null) {
-    cancelLoad();
-    setEditDraft(next);
-  }
-  async function loadDraft(
-    anchor: string,
-    read: () => Promise<InlineEdit | null>,
-  ) {
-    const request: EditLoad = { anchor, status: "loading" };
-    editRequest.current = request;
-    setEditLoad(request);
-    try {
-      const next = await read();
-      // The content query is shared with copy and preview. Cancel the edit
-      // intent, not the shared read, when another action takes ownership.
-      if (editRequest.current === request) updateDraft(next);
-    } catch {
-      if (editRequest.current === request) {
-        const failed: EditLoad = { anchor, status: "error" };
-        editRequest.current = failed;
-        setEditLoad(failed);
+  const updateDraft = useCallback(
+    (next: InlineEdit | null) => {
+      cancelLoad();
+      setEditDraft(next);
+    },
+    [cancelLoad],
+  );
+  const loadDraft = useCallback(
+    async (anchor: string, read: () => Promise<InlineEdit | null>) => {
+      const request: EditLoad = { anchor, status: "loading" };
+      editRequest.current = request;
+      setEditLoad(request);
+      try {
+        const next = await read();
+        // The content query is shared with copy and preview. Cancel the edit
+        // intent, not the shared read, when another action takes ownership.
+        if (editRequest.current === request) updateDraft(next);
+      } catch {
+        if (editRequest.current === request) {
+          const failed: EditLoad = { anchor, status: "error" };
+          editRequest.current = failed;
+          setEditLoad(failed);
+        }
       }
-    }
-  }
+    },
+    [updateDraft],
+  );
   const [editAnchor, setEditAnchor] = useState<string | null>(null);
   const register = useCallback((anchor: string) => {
     setEditAnchor(anchor);
@@ -153,107 +157,130 @@ export function MessageBranchProvider({
         }),
       ),
   });
-  async function create(key: string) {
-    if (sending.current || !points.data) return;
-    sending.current = true;
-    setPending(true);
-    setError(undefined);
-    try {
-      const copy = await result(
-        transport.client.POST("/api/threads/{thread_id}/branch", {
-          params: { path: { thread_id: thread } },
-          body: {
-            turn_key: key,
-            expected_continuation_id: points.data.source,
-            side: "after",
-          },
-        }),
-      );
-      const target = new ThreadDraft();
-      drafts.set(copy.thread_id, target);
-      void refreshThreadLists(queries);
-      navigate(`/threads/${copy.thread_id}`);
-    } catch (failure) {
-      setError(failure);
-    } finally {
-      sending.current = false;
-      setPending(false);
-    }
-  }
-  async function edit(
-    target: InlineEdit,
-    parts: OrderedInputPart[],
-    attachments: Map<string, Schema<"ThreadAttachment">>,
-  ) {
-    if (sending.current || blocked) return;
-    sending.current = true;
-    setPending(true);
-    onEditPending(true);
-    const id = `input_${crypto.randomUUID().replaceAll("-", "")}`;
-    try {
-      const excludedSlashNames = new Set(acpCommands?.map((item) => item.name));
-      const catalog = hasSkillTrigger(parts, excludedSlashNames)
-        ? await loadThreadSkills(transport, thread)
-        : undefined;
-      const replacement = await result(
-        transport.client.POST("/api/threads/{thread_id}/edit-message", {
-          params: { path: { thread_id: thread } },
-          body: {
-            selection: target.selection,
-            parts,
-            source_id: id,
-            skill_references: skillReferences(parts, catalog, {
-              excludedSlashNames,
-            }),
-          },
-        }),
-      );
-      onRewound(
-        replacement,
-        {
-          id,
-          action: "send",
-          state: "accepted",
-          parts: previewInput(
-            id,
-            parts,
-            attachments,
-            catalog,
-            excludedSlashNames,
-          ),
-        },
-        target,
-      );
-    } finally {
-      sending.current = false;
-      setPending(false);
-      onEditPending(false);
-    }
-  }
-  return (
-    <MessageBranches
-      value={
-        enabled
-          ? {
-              active,
-              blocked,
-              pending,
-              points: points.data?.points,
-              editSource: points.data?.edit_source,
-              create,
-              edit,
-              editor: {
-                draft: editDraft,
-                setDraft: updateDraft,
-                load: editLoad,
-                loadDraft,
-                cancelLoad,
-                register,
-              },
-            }
-          : undefined
+  const create = useCallback(
+    async (key: string) => {
+      if (sending.current || !points.data) return;
+      sending.current = true;
+      setPending(true);
+      setError(undefined);
+      try {
+        const copy = await result(
+          transport.client.POST("/api/threads/{thread_id}/branch", {
+            params: { path: { thread_id: thread } },
+            body: {
+              turn_key: key,
+              expected_continuation_id: points.data.source,
+              side: "after",
+            },
+          }),
+        );
+        const target = new ThreadDraft();
+        drafts.set(copy.thread_id, target);
+        void refreshThreadLists(queries);
+        navigate(`/threads/${copy.thread_id}`);
+      } catch (failure) {
+        setError(failure);
+      } finally {
+        sending.current = false;
+        setPending(false);
       }
-    >
+    },
+    [drafts, navigate, points.data, queries, thread, transport],
+  );
+  const edit = useCallback(
+    async (
+      target: InlineEdit,
+      parts: OrderedInputPart[],
+      attachments: Map<string, Schema<"ThreadAttachment">>,
+    ) => {
+      if (sending.current || blocked) return;
+      sending.current = true;
+      setPending(true);
+      onEditPending(true);
+      const id = `input_${crypto.randomUUID().replaceAll("-", "")}`;
+      try {
+        const excludedSlashNames = new Set(
+          acpCommands?.map((item) => item.name),
+        );
+        const catalog = hasSkillTrigger(parts, excludedSlashNames)
+          ? await loadThreadSkills(transport, thread)
+          : undefined;
+        const replacement = await result(
+          transport.client.POST("/api/threads/{thread_id}/edit-message", {
+            params: { path: { thread_id: thread } },
+            body: {
+              selection: target.selection,
+              parts,
+              source_id: id,
+              skill_references: skillReferences(parts, catalog, {
+                excludedSlashNames,
+              }),
+            },
+          }),
+        );
+        onRewound(
+          replacement,
+          {
+            id,
+            action: "send",
+            state: "accepted",
+            parts: previewInput(
+              id,
+              parts,
+              attachments,
+              catalog,
+              excludedSlashNames,
+            ),
+          },
+          target,
+        );
+      } finally {
+        sending.current = false;
+        setPending(false);
+        onEditPending(false);
+      }
+    },
+    [acpCommands, blocked, onEditPending, onRewound, thread, transport],
+  );
+  const value = useMemo<BranchActions | undefined>(
+    () =>
+      enabled
+        ? {
+            active,
+            blocked,
+            pending,
+            points: points.data?.points,
+            editSource: points.data?.edit_source,
+            create,
+            edit,
+            editor: {
+              draft: editDraft,
+              setDraft: updateDraft,
+              load: editLoad,
+              loadDraft,
+              cancelLoad,
+              register,
+            },
+          }
+        : undefined,
+    [
+      enabled,
+      active,
+      blocked,
+      pending,
+      points.data,
+      create,
+      edit,
+      editDraft,
+      updateDraft,
+      editLoad,
+      loadDraft,
+      cancelLoad,
+      register,
+    ],
+  );
+  return (
+    <MessageBranches value={value}>
       {children}
       {editDraft && !editAnchor && (
         <MessageEditEditor

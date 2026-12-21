@@ -13,7 +13,9 @@ export function mergeThreadSelections(thread: Thread, known?: Thread): Thread {
     known.configuration.version > thread.configuration.version;
   const reading =
     (known.read_state_version ?? 0) > (thread.read_state_version ?? 0);
-  if (!metadata && !configuration && !reading) return thread;
+  const completion =
+    (known.completion?.version ?? 0) > (thread.completion?.version ?? 0);
+  if (!metadata && !configuration && !reading && !completion) return thread;
   return {
     ...thread,
     ...(metadata
@@ -31,9 +33,9 @@ export function mergeThreadSelections(thread: Thread, known?: Thread): Thread {
       ? {
           unread: known.unread,
           read_state_version: known.read_state_version,
-          completion: known.completion,
         }
       : {}),
+    ...(completion ? { completion: known.completion } : {}),
     updated_at:
       known.updated_at > thread.updated_at
         ? known.updated_at

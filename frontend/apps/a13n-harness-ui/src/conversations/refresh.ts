@@ -46,6 +46,7 @@ export function scheduleRefreshes(
       (typeof continuation === "string" || continuation === null) &&
       [
         "history",
+        "display-content",
         "app-recent",
         "turn-history",
         "inputs",

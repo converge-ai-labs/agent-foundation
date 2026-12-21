@@ -909,6 +909,7 @@ it("does not resume an interrupted replacement using the old cursor", async () =
   display.accept(event(110, "Retained"));
   vi.useFakeTimers();
   const { socket, transport } = connectedTransport();
+  const seed = vi.fn();
   const close = watchThread(
     transport,
     "thread-one",
@@ -916,10 +917,15 @@ it("does not resume an interrupted replacement using the old cursor", async () =
     vi.fn(),
     vi.fn(),
     vi.fn(),
+    seed,
   );
   try {
     socket().open();
-    socket().frame(snapshot(2));
+    const replacement = snapshot(2);
+    socket().frame(replacement);
+    expect(seed).toHaveBeenCalledOnce();
+    if (replacement.kind !== "snapshot") throw new Error("Expected snapshot");
+    expect(seed).toHaveBeenCalledWith(replacement.snapshot, expect.any(Number));
     expect(display.cursor).toBeUndefined();
     expect([...display.blocks.values()][0].text).toBe("Retained");
     socket().close();

@@ -480,9 +480,10 @@ def projected_extent(history: DisplayHistory) -> tuple[int, str | None]:
 
 def project_range(
     objects: ImmutableObjectStore, history: DisplayHistory, start: int, anchor: str | None, first: int, last: int
-) -> tuple[DisplayPage, tuple[DisplayTurn, ...]]:
+) -> tuple[list[DisplayPage], tuple[DisplayTurn, ...]]:
     """Project one intersecting legacy cut. Only requested fields need objects."""
     projected, turns, _, _ = _project_span(history, start, 0)
+    pages = []
     items = []
     fields = {}
     run_id = None
@@ -495,7 +496,12 @@ def project_range(
             items.append(item)
             if edges:
                 fields[item.id] = edges
-    return DisplayPage(items=tuple(items), fields=fields), turns
+            if len(items) == PAGE_ITEMS:
+                pages.append(DisplayPage(items=tuple(items), fields=fields))
+                items, fields = [], {}
+    if items:
+        pages.append(DisplayPage(items=tuple(items), fields=fields))
+    return pages, turns
 
 
 def _project_span(

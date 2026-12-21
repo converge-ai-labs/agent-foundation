@@ -48,7 +48,8 @@ it("retains successful history and its identity across replacement loading and e
   );
   hook.rerender({ thread: "one", continuation: "C1" });
   expect(hook.result.current.data?.pages[0].continuation_id).toBe("C0");
-  expect(hook.result.current.hasNextPage).toBe(false);
+  expect(hook.result.current.hasNextPage).toBe(true);
+  expect(hook.result.current.isPreviousHistory).toBe(true);
   await act(async () => reject(new Error("History temporarily unavailable")));
   await waitFor(() => expect(hook.result.current.isError).toBe(true));
   expect(hook.result.current.data?.pages[0].continuation_id).toBe("C0");
@@ -338,4 +339,125 @@ it("refreshes an idle guest badge through only the current shared Thread detail"
     queryClient.clear();
     vi.useRealTimers();
   }
+});
+
+it("adopts a snapshot source while preserving independently newer fields and fencing detail", async () => {
+  const client = new QueryClient();
+  const key = ["thread", "one", "detail"];
+  const summary = {
+    thread_id: "one",
+    metadata_version: 1,
+    title: "Snapshot title",
+    read_state_version: 2,
+    unread: true,
+    configuration: { version: 1 },
+    completion: { version: 4 },
+    root_activity: { state: "inactive" },
+  } as Schema<"ThreadSummary">;
+  const cached = {
+    continuation_id: "C0",
+    thread: {
+      ...summary,
+      metadata_version: 3,
+      title: "Renamed",
+      read_state_version: 3,
+      unread: false,
+      configuration: { ...summary.configuration, version: 2 },
+      completion: { ...summary.completion!, version: 5 },
+    },
+  };
+  client.setQueryData(key, cached, { updatedAt: 1 });
+  let signal!: AbortSignal;
+  let finish!: (value: typeof cached) => void;
+  const read = client
+    .fetchQuery({
+      queryKey: key,
+      queryFn: (ctx) => {
+        signal = ctx.signal;
+        return new Promise<typeof cached>((done) => {
+          finish = done;
+        });
+      },
+    })
+    .catch(() => undefined);
+  seedThreadSnapshot(
+    client,
+    "one",
+    {
+      epoch: "focus",
+      cutover_sequence: 0,
+      thread: { continuation_id: "C1", thread: summary },
+    },
+    2,
+  );
+  expect(signal.aborted).toBe(true);
+  finish(cached);
+  await read;
+  expect(client.getQueryData(key)).toEqual({
+    ...cached,
+    continuation_id: "C1",
+  });
+  client.clear();
+});
+
+it("keeps the old conversation visible until the replacement includes the exact reading item", async () => {
+  let complete!: () => void;
+  const reads: unknown[] = [];
+  const GET = vi.fn(async (_path, { params: { query } }) => {
+    reads.push(query);
+    if (query.item_id)
+      await new Promise<void>((resolve) => {
+        complete = resolve;
+      });
+    return {
+      data: {
+        continuation_id: query.continuation_id,
+        turns: [],
+        items: [
+          displayItem(
+            query.item_id || query.continuation_id === "C0" ? 10 : 90,
+          ),
+        ],
+        earlier_cursor: "older",
+        later_cursor: query.item_id ? "newer" : null,
+      },
+    };
+  });
+  const queryClient = new QueryClient();
+  const transport = { client: { GET } } as unknown as Transport;
+  const anchor = {
+    current: { id: "row", item: { id: "saved-10", ordinal: 10 }, offset: 0 },
+  };
+  const hook = renderHook(
+    ({ source }) =>
+      useHistory("one", source, true, undefined, undefined, anchor),
+    {
+      initialProps: { source: "C0" },
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>
+          <TransportContext value={transport}>{children}</TransportContext>
+        </QueryClientProvider>
+      ),
+    },
+  );
+  await waitFor(() =>
+    expect(hook.result.current.data?.pages[0].continuation_id).toBe("C0"),
+  );
+  hook.rerender({ source: "C1" });
+  await waitFor(() => expect(complete).toBeDefined());
+  expect(hook.result.current.data?.pages[0].continuation_id).toBe("C0");
+  expect(hook.result.current.hasNextPage).toBe(true);
+  expect(reads).toEqual([
+    { continuation_id: "C0", window: "conversation" },
+    { continuation_id: "C1", window: "conversation" },
+    { continuation_id: "C1", item_id: "saved-10", ordinal: 10 },
+  ]);
+  await act(async () => complete());
+  await waitFor(() =>
+    expect(hook.result.current.data?.pages[0].later_turns_cursor).toBe("newer"),
+  );
+  act(() => hook.result.current.clearAnchor());
+  await waitFor(() =>
+    expect(hook.result.current.data?.pages[0].entries[0].position).toBe(90),
+  );
 });

@@ -95,7 +95,9 @@ it.each([true, false])(
       act(() => vi.advanceTimersByTime(30_000));
       expect(first.readyState).toBe(3);
       expect(sockets).toHaveLength(1);
-      expect(view.result.current.presenceState).toBe("Reconnecting");
+      expect(
+        view.result.current.presenceStore.getSnapshot().presenceState,
+      ).toBe("Reconnecting");
       act(() => {
         visibility = "visible";
         document.dispatchEvent(new Event("visibilitychange"));

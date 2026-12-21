@@ -1,9 +1,11 @@
+import { useInitialHistoryFill } from "./opening";
+import { earlierPrefetchEdge, useReaderScrollIntent } from "./reader-scroll";
 import { WorkPanel } from "./work-activity";
 import { ThreadLinksPanel } from "../native/thread-links";
 import { BackgroundStateIcon } from "./background-state-icon";
 import { TerminalWindow, Wrench, CirclesThree } from "@phosphor-icons/react";
 import { ChildInputLabels } from "./input-content";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "a13n-ui";
 import { useTranslation } from "../i18n";
@@ -182,7 +184,10 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
     !!detail.data,
   );
   const source = history.data?.pages[0]?.continuation_id;
-  const { entries, turns } = transcriptHistory(history.data?.pages);
+  const { entries, turns } = useMemo(
+    () => transcriptHistory(history.data?.pages),
+    [history.data],
+  );
   const { state: controlState, update: updateControl } = useChildControlState(
     child.parent_thread_id,
     child.execution_id,
@@ -190,54 +195,78 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
   const reader = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const prepend = useRef<PrependAnchor | null>(null);
-  const requestEarlier = (retry = false) => {
+  const intent = useReaderScrollIntent();
+  const settled = useInitialHistoryFill(reader, {
+    enabled: !!history.data,
+    skip:
+      detail.isError || history.isError || !!live?.blocksAfter(source).length,
+    hasEarlier: history.hasNextPage && !history.isPreviousHistory,
+    load: () => ({
+      done: history.fetchNextPage({ cancelRefetch: false }),
+      cancel: () => void history.cancelEarlier(),
+    }),
+  });
+  const requestEarlier = (manual = false) => {
     const element = reader.current;
     if (
       !element ||
+      !settled ||
       !history.hasNextPage ||
+      history.isPreviousHistory ||
       history.isFetching ||
-      prepend.current
+      prepend.current ||
+      (!manual &&
+        (follow.current ||
+          history.isFetchNextPageError ||
+          element.scrollTop >= earlierPrefetchEdge(element.clientHeight)))
     )
       return;
-    if (!retry && (history.isFetchNextPageError || element.scrollTop >= 160))
-      return;
-    follow.current = false;
-    prepend.current = capturePrependAnchor(element);
-    void history.fetchNextPage();
+    if (!follow.current) prepend.current = capturePrependAnchor(element);
+    void history.fetchNextPage({ cancelRefetch: false });
   };
   useLayoutEffect(() => {
-    if (!reader.current) return;
-    if (prepend.current && !history.isFetchingNextPage) {
-      restorePrependAnchor(reader.current, prepend.current);
+    const element = reader.current;
+    if (!element) return;
+    if (follow.current) {
       prepend.current = null;
-    } else if (follow.current) {
-      const element = reader.current;
       element.scrollTop = Math.max(
         0,
         element.scrollHeight - element.clientHeight,
       );
+    } else if (prepend.current && !history.isFetchingNextPage) {
+      restorePrependAnchor(element, prepend.current);
+      prepend.current = null;
     }
-  });
-  useEffect(() => {
-    const element = reader.current;
-    if (
-      element &&
-      element.clientHeight > 0 &&
-      element.scrollHeight <= element.clientHeight
-    )
-      requestEarlier();
+    intent.sync(element);
   });
   return (
     <>
       <div
         ref={reader}
         className={`${styles.reader} a13n-scrollbar`}
+        onWheel={intent.gesture}
+        onTouchStart={intent.gesture}
+        onTouchMove={intent.gesture}
+        onPointerDown={intent.gesture}
+        onPointerMove={(event) => {
+          if (event.buttons) intent.gesture();
+        }}
+        onKeyDown={(event) => {
+          if (["ArrowUp", "PageUp", "Home"].includes(event.key))
+            intent.gesture();
+        }}
         onScroll={() => {
           const element = reader.current!;
-          follow.current =
-            element.scrollHeight - element.clientHeight - element.scrollTop <
-            32;
-          requestEarlier();
+          const upward = intent.upward(element);
+          if (upward) {
+            follow.current = false;
+            requestEarlier();
+          } else if (
+            element.scrollHeight - element.clientHeight - element.scrollTop <=
+            1
+          ) {
+            follow.current = true;
+          }
         }}
       >
         <ErrorNotice
@@ -255,25 +284,31 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
           !live?.blocksAfter(source).length && (
             <p role="status">{t("Loading subagent conversation…")}</p>
           )}
-        {history.hasNextPage && (
-          <EarlierHistoryBoundary
-            loading={history.isFetchingNextPage}
-            failed={history.isFetchNextPageError}
-            retry={() => requestEarlier(true)}
-          />
-        )}
-        <ChildInputLabels value={true}>
-          <ConversationTranscript
-            threadId={child.child_thread_id}
-            entries={entries}
-            turns={turns}
-            blocks={item.running ? (live?.blocksAfter(source) ?? []) : []}
-            localInputs={[]}
-            continuation={source}
-            running={item.running}
-            gap={item.running && live?.gap}
-          />
-        </ChildInputLabels>
+        <div
+          inert={!settled}
+          style={{ visibility: settled ? undefined : "hidden" }}
+        >
+          {history.hasNextPage && (
+            <EarlierHistoryBoundary
+              loading={history.isFetchingNextPage}
+              failed={history.isFetchNextPageError}
+              disabled={history.isPreviousHistory}
+              retry={() => requestEarlier(true)}
+            />
+          )}
+          <ChildInputLabels value={true}>
+            <ConversationTranscript
+              threadId={child.child_thread_id}
+              entries={entries}
+              turns={turns}
+              blocks={item.running ? (live?.blocksAfter(source) ?? []) : []}
+              localInputs={[]}
+              continuation={source}
+              running={item.running}
+              gap={item.running && live?.gap}
+            />
+          </ChildInputLabels>
+        </div>
         {child.failure && <p role="alert">{child.failure.message}</p>}
       </div>
       <ErrorNotice error={controlState.error} />

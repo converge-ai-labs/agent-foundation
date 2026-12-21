@@ -1513,11 +1513,18 @@ function mockConversationWindows() {
   });
 }
 
-it("returns to the latest window when New output is clicked from a historical input", async () => {
+it("returns from a historical input without treating changes to that window as new tail output", async () => {
   mockConversationWindows();
-  mount(`/threads/${id}`);
+  const { container } = mount(`/threads/${id}`);
+  const reader = container.querySelector<HTMLElement>('[class*="reading"]')!;
+  Object.defineProperties(reader, {
+    clientHeight: { value: 600 },
+    scrollHeight: { value: 650 },
+  });
   await screen.findByText("Latest answer");
-  fireEvent.click(screen.getByRole("button", { name: "Load more inputs" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Load more inputs" }),
+  );
   fireEvent.click(
     await screen.findByRole("button", { name: "Input 1: Earlier task" }),
   );
@@ -1549,7 +1556,10 @@ it("returns to the latest window when New output is clicked from a historical in
         },
     );
   });
-  fireEvent.click(await screen.findByRole("button", { name: "New output" }));
+  expect(screen.queryByRole("button", { name: "New output" })).toBeNull();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Back to latest" }),
+  );
   await screen.findByText("Latest answer");
   expect(screen.queryByText("Earlier answer")).toBeNull();
   expect(screen.queryByRole("button", { name: "Back to latest" })).toBeNull();

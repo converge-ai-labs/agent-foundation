@@ -1686,6 +1686,7 @@ export function watchThread(
   let cursorUsed = false;
   let replacement: FocusDisplay | undefined;
   let reconcileAfterReset = false;
+  let snapshotChangedCache = false;
   let snapshotRequestedAt = Date.now();
   const subscription = transport.realtime.subscribe({
     stream: "focus",
@@ -1733,6 +1734,11 @@ export function watchThread(
           );
         }
         (replacement ?? display).accept(frame);
+        if (frame.kind === "snapshot")
+          snapshotChangedCache = !!snapshotReceived?.(
+            frame.snapshot,
+            snapshotRequestedAt,
+          );
         if (replacement) {
           if (!replacement.ready) {
             connection("Loading current output");
@@ -1750,12 +1756,11 @@ export function watchThread(
             (previous &&
               (previous.epoch !== next.epoch ||
                 !matchingThreadSnapshot(previous.thread, next.thread)));
-          const cachedChanged = snapshotReceived?.(next, snapshotRequestedAt);
           Object.assign(display, replacement);
           display.retainedPresentation = retained;
           replacement = undefined;
           reconcileAfterReset = false;
-          if (reconcile || cachedChanged) invalidate("reconcile");
+          if (reconcile || snapshotChangedCache) invalidate("reconcile");
         }
         const reason = focusRefresh(frame);
         if (reason) invalidate(reason);

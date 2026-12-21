@@ -89,32 +89,38 @@ export function ReplyAnnotations({
     };
   }, [reader, enabled, editing]);
 
-  function edit(note: ReplyAnnotation, trigger: HTMLElement) {
-    const root = reader.current;
-    const key = CSS.escape(note.source);
-    const element = root?.querySelector<HTMLElement>(
-      `[data-reply-source="${key}"], [data-reply-slot="${key}"]`,
-    );
-    const marker = root?.querySelector<HTMLElement>(
-      `[data-reply-marker="${CSS.escape(note.id)}"]`,
-    );
-    const range = element && quoteRange(element, note);
-    if (marker?.getClientRects().length)
-      marker.scrollIntoView({ block: "nearest", inline: "nearest" });
-    const located = range && range.getClientRects().length && element;
-    setSession({
-      stage: "edit",
-      note,
-      quote: note,
-      range: located ? range : undefined,
-      element: located ? (marker ?? located) : trigger,
-      trigger,
-    });
-  }
-  function remove(id: string) {
-    draft.setAnnotations(draft.annotations.filter((n) => n.id !== id));
-    if (!dictating) setSession(undefined);
-  }
+  const edit = useCallback(
+    (note: ReplyAnnotation, trigger: HTMLElement) => {
+      const root = reader.current;
+      const key = CSS.escape(note.source);
+      const element = root?.querySelector<HTMLElement>(
+        `[data-reply-source="${key}"], [data-reply-slot="${key}"]`,
+      );
+      const marker = root?.querySelector<HTMLElement>(
+        `[data-reply-marker="${CSS.escape(note.id)}"]`,
+      );
+      const range = element && quoteRange(element, note);
+      if (marker?.getClientRects().length)
+        marker.scrollIntoView({ block: "nearest", inline: "nearest" });
+      const located = range && range.getClientRects().length && element;
+      setSession({
+        stage: "edit",
+        note,
+        quote: note,
+        range: located ? range : undefined,
+        element: located ? (marker ?? located) : trigger,
+        trigger,
+      });
+    },
+    [reader],
+  );
+  const remove = useCallback(
+    (id: string) => {
+      draft.setAnnotations(draft.annotations.filter((n) => n.id !== id));
+      if (!dictating) setSession(undefined);
+    },
+    [draft, dictating],
+  );
   function save(comment: string) {
     if (!session) return;
     const note = {
@@ -134,24 +140,26 @@ export function ReplyAnnotations({
         ?.focus({ preventScroll: true }),
     );
   }
+  const active = session?.note?.id;
+  const context = useMemo(
+    () =>
+      enabled
+        ? {
+            notes,
+            active,
+            dictating,
+            edit,
+            remove,
+            clear: () => {
+              draft.setAnnotations([]);
+              if (!dictating) setSession(undefined);
+            },
+          }
+        : null,
+    [enabled, notes, active, dictating, edit, remove, draft],
+  );
   return (
-    <AnnotationContext
-      value={
-        enabled
-          ? {
-              notes,
-              active: session?.note?.id,
-              dictating,
-              edit,
-              remove,
-              clear: () => {
-                draft.setAnnotations([]);
-                if (!dictating) setSession(undefined);
-              },
-            }
-          : null
-      }
-    >
+    <AnnotationContext value={context}>
       {children}
       {enabled && session && (
         <SelectionPopup
