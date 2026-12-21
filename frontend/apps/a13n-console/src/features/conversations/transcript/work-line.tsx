@@ -26,9 +26,11 @@ import styles from "./work-line.module.css";
  */
 export function WorkLine({
   entries,
+  anchorId,
   childPath,
 }: {
   entries: readonly WorkEntry[];
+  anchorId: string;
   /** Where the child thread this work delegated to can be opened, if known. */
   childPath?: string | null;
 }) {
@@ -39,7 +41,7 @@ export function WorkLine({
   const delegated = entries.some((work) => work.entry.kind === "subagent");
   return (
     <div className={styles.work}>
-      <div className={styles.workLine}>
+      <div className={styles.workLine} data-message-id={anchorId}>
         <button
           type="button"
           className={styles.workTrigger}
