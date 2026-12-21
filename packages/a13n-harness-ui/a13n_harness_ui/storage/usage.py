@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import cache
+from itertools import groupby
+from operator import itemgetter
 from time import monotonic
 from typing import TYPE_CHECKING, Annotated, NamedTuple
 
@@ -217,7 +219,6 @@ class _Aggregation:
     """Bounded display groups derived from one coherent database read."""
 
     recent_sequences: dict[str, int] = field(default_factory=dict)
-    cursor: int = 0
     first: datetime | None = None
     last: datetime | None = None
     root: _Totals = field(default_factory=_Totals)
@@ -233,20 +234,19 @@ class _Aggregation:
     groups: dict[tuple[str, str, bool, str], _Totals] = field(default_factory=lambda: defaultdict(_Totals))
     other_groups: _Totals = field(default_factory=_Totals)
 
-    def add(
-        self,
-        sequence: int,
-        descendant: bool,
-        record: _Contribution,
-        observed: datetime,
-        observed_through: datetime,
-        recent_sequence: int | None,
-        configured: str | None = None,
-    ) -> None:
+    def observe(self, observed: datetime, observed_through: datetime) -> None:
         observed = observed.replace(tzinfo=UTC)
         observed_through = observed_through.replace(tzinfo=UTC)
         self.first = observed if self.first is None else min(self.first, observed)
         self.last = observed_through if self.last is None else max(self.last, observed_through)
+
+    def add(
+        self,
+        descendant: bool,
+        record: _Contribution,
+        recent_sequence: int | None,
+        configured: str | None = None,
+    ) -> None:
         self.combined.add(record)
         if recent_sequence is not None:
             self.recent_sequences[record.run_id] = recent_sequence
@@ -270,7 +270,6 @@ class _Aggregation:
                     self.reported_names[key].add(record.reported_name)
             else:
                 self.other_groups.add(record)
-        self.cursor = sequence
 
     def view(self, thread_id: str, models: Mapping[str, tuple[str, str]]) -> ThreadUsageView:
         return ThreadUsageView(
@@ -500,7 +499,8 @@ def _winning_entry(*, root_only: bool = False):
 
 def _build_usage_snapshot(
     thread_id: str,
-    raw_rows: Sequence[tuple[int, bool, str, datetime, str | None]],
+    entries: Sequence[tuple[int, str, str]],
+    scopes: Mapping[int, tuple[bool, datetime, str | None]],
     recipe_rows: Sequence[tuple[str, str | None, str | None]],
     model_identities: Mapping[str, tuple[str, str]] | None,
 ) -> ThreadUsageView:
@@ -515,39 +515,23 @@ def _build_usage_snapshot(
         return (entry.key if entry else route).replace(":", "/", 1)
 
     recipes = {recipe_id: (model_id, route) for recipe_id, model_id, route in recipe_rows}
-    deduped: list[tuple[int, bool, _Contribution, datetime, datetime]] = []
-    run_last_seq: dict[str, int] = {}
-    through_by_scope: dict[int, datetime] = {}
-    for sequence, descendant, summary_json, observed_at, scope_json in raw_rows:
-        effective_through = through_by_scope.get(sequence)
-        if effective_through is None:
-            effective_through = (
-                StoredScopeHeader.model_validate_json(scope_json).observed_through if scope_json else observed_at
-            )
-            through_by_scope[sequence] = effective_through
-        record = _SUMMARY.validate_json(summary_json)
-        deduped.append((sequence, descendant, record, observed_at, effective_through))
-        run_last_seq[record.run_id] = sequence
-
+    # Rank Runs from the ordered winners before decoding their individual summaries.
+    run_last_seq = {run_id: sequence for sequence, run_id, _ in entries}
     recent_runs = dict(sorted(run_last_seq.items(), key=lambda item: (-item[1], item[0]))[:_GROUPS])
     models = dict(model_identities or {})
     aggregate = _Aggregation()
-    for sequence, descendant, record, observed_at, effective_through in deduped:
-        configured_id: str | None = None
-        if isinstance(record, _ModelContribution) and record.recipe_id is not None:
-            model_id, route = recipes.get(record.recipe_id, (None, None))
-            configured_id = model_id
-            if model_id and route and model_id not in models:
-                models[model_id] = (display_name(route), route)
-        aggregate.add(
-            sequence,
-            descendant,
-            record,
-            observed_at,
-            effective_through,
-            recent_runs.get(record.run_id),
-            configured=configured_id,
-        )
+    for sequence, winners in groupby(entries, key=itemgetter(0)):
+        descendant, observed_at, scope_json = scopes[sequence]
+        through = StoredScopeHeader.model_validate_json(scope_json).observed_through if scope_json else observed_at
+        aggregate.observe(observed_at, through)
+        for _, run_id, summary_json in winners:
+            record = _SUMMARY.validate_json(summary_json)
+            configured_id: str | None = None
+            if isinstance(record, _ModelContribution) and record.recipe_id is not None:
+                configured_id, route = recipes.get(record.recipe_id, (None, None))
+                if configured_id and route and configured_id not in models:
+                    models[configured_id] = (display_name(route), route)
+            aggregate.add(descendant, record, recent_runs.get(run_id), configured=configured_id)
     return aggregate.view(thread_id, models)
 
 
@@ -936,23 +920,29 @@ class ThreadUsageRepository:
             await session.execute(text("BEGIN"))
             if await self._root_id(session, thread_id) != thread_id:
                 raise ValueError("Thread usage is available for root Threads.")
-            raw_rows = (
+            entries = (
                 (
                     await session.execute(
-                        select(
-                            Entry.usage_sequence,
-                            Ledger.descendant,
-                            Entry.summary_json,
-                            Ledger.observed_at,
-                            Ledger.scope_json,
-                        )
-                        .join(Ledger, Ledger.sequence == Entry.usage_sequence)
+                        select(Entry.usage_sequence, Entry.run_id, Entry.summary_json)
                         .where(Entry.root_thread_id == thread_id, _winning_entry())
                         .order_by(Entry.usage_sequence, Entry.ordinal)
                     )
                 )
                 .tuples()
                 .all()
+            )
+            # Fetch each header once, not once per request in its scope.
+            scopes = (
+                {
+                    sequence: (descendant, observed, scope_json)
+                    for sequence, descendant, observed, scope_json in await session.execute(
+                        select(Ledger.sequence, Ledger.descendant, Ledger.observed_at, Ledger.scope_json).where(
+                            Ledger.root_thread_id == thread_id
+                        )
+                    )
+                }
+                if entries
+                else {}
             )
             recipe_rows = (
                 (
@@ -962,10 +952,12 @@ class ThreadUsageRepository:
                 )
                 .tuples()
                 .all()
-                if raw_rows
+                if entries
                 else ()
             )
-        return await to_thread.run_sync(_build_usage_snapshot, thread_id, raw_rows, recipe_rows, model_identities)
+        return await to_thread.run_sync(
+            _build_usage_snapshot, thread_id, entries, scopes, recipe_rows, model_identities
+        )
 
     @staticmethod
     async def _root_id(session: AsyncSession, thread_id: str) -> str:
