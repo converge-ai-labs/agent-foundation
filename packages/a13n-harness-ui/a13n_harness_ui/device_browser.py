@@ -38,6 +38,7 @@ _DEVICE_TOOLS = frozenset({"observe", "read", "navigate", "act", "wait", "tabs",
 _PREPARING = {BrowserPhase.PREPARING, BrowserPhase.AWAITING_APPROVAL, BrowserPhase.LAUNCHING}
 _TERMINAL = {BrowserPhase.FAILED, BrowserPhase.DISCONNECTED, BrowserPhase.STOPPED}
 _RECOVERY_HINT = "Use the Device browser controls to Retry or Switch Mode."
+_STALE_BINDING = "This Run's Device browser binding is no longer valid. Start a new Run to use the browser."
 _DEBUGGING_URL = "chrome://inspect/#remote-debugging"
 
 
@@ -166,7 +167,7 @@ class DeviceBrowsers:
         reason = state.reason if state is not None else None
         if not online:
             phase, reason = BrowserPhase.DISCONNECTED, "device_offline"
-        elif blocked is not None and (state is None or state.phase not in _TERMINAL):
+        elif blocked is not None:
             phase, reason = blocked
         elif carrier is not None and carrier.task is not None and phase in {BrowserPhase.IDLE, *_TERMINAL}:
             phase, reason = BrowserPhase.PREPARING, None
@@ -210,9 +211,7 @@ class DeviceBrowsers:
         carrier = self.carrier(device_id)
         if carrier is None or not carrier.supported:
             return None
-        return BrowserBinding(
-            device_id, DeviceBrowserBackend(partial(self.scope, carrier, thread_id)), supported_tools=_DEVICE_TOOLS
-        )
+        return BrowserBinding(device_id, DeviceBrowserBackend(self, carrier, thread_id), supported_tools=_DEVICE_TOOLS)
 
     def _require_carrier(self, device_id: str) -> DeviceBrowserCarrier:
         carrier = self.carrier(device_id)
@@ -238,11 +237,21 @@ class DeviceBrowsers:
             )
         carrier = self._require_carrier(device_id)
         async with carrier.command:
+            if command.mode is not None:
+                try:
+                    state = await self._describe(carrier)
+                except (EIPClientError, TimeoutError):
+                    raise DeviceBrowserError(
+                        "Could not check Device browser policy.", code="device_browser_unavailable"
+                    ) from None
+                if not _allows_mode(state.policy, command.mode):
+                    raise DeviceBrowserError(
+                        f"Device browser policy {state.policy} does not allow {command.mode} mode.",
+                        code="device_browser_mode_invalid",
+                    )
             if command.action == "switch" or (command.action == "retry" and device_id in self._blocked):
                 await self._stop_locked(carrier, BrowserStopAction.DISCONNECT)
-            if command.mode is not None:
-                self._requested_modes[device_id] = command.mode
-            await self._start(carrier, explicit=command.action != "prepare")
+            await self._start(carrier, explicit=command.action != "prepare", mode=command.mode)
         return self.snapshot(device_id, carrier)
 
     async def stop(self, device_id: str, action: BrowserStopAction) -> DeviceBrowserStatus:
@@ -278,7 +287,7 @@ class DeviceBrowsers:
             raise DeviceBrowserError("Device browser stop did not complete.", code="device_browser_stop_failed")
 
     async def _start(
-        self, carrier: DeviceBrowserCarrier, *, explicit: bool = False
+        self, carrier: DeviceBrowserCarrier, *, explicit: bool = False, mode: BrowserMode | None = None
     ) -> asyncio.Task[Chromium | None] | None:
         self._check_live(carrier)
         if carrier.chromium is not None:
@@ -295,7 +304,7 @@ class DeviceBrowsers:
             )
         self._blocked.pop(carrier.device_id, None)
         task = asyncio.create_task(
-            self._prepare(carrier, self._requested_modes.get(carrier.device_id), explicit=explicit),
+            self._prepare(carrier, mode, explicit=explicit),
             name="harness-ui-device-browser-prepare",
         )
         carrier.task = task
@@ -304,16 +313,27 @@ class DeviceBrowsers:
     async def _prepare(
         self, carrier: DeviceBrowserCarrier, mode: BrowserMode | None, *, explicit: bool
     ) -> Chromium | None:
+        failure_reason = "prepare_failed"
+        device_id = carrier.device_id
         try:
             async with asyncio.timeout(150):
-                state = await self._describe(carrier)
+                state = carrier.state = await self._describe(carrier)
                 if state.phase in _TERMINAL and not explicit:
-                    carrier.state = state
-                    self._blocked[carrier.device_id] = (state.phase, state.reason)
+                    self._blocked[device_id] = (state.phase, state.reason)
+                    return None
+                if mode is None:
+                    mode = self._requested_modes.get(device_id)
+                    if mode is not None and not _allows_mode(state.policy, mode):
+                        self._requested_modes.pop(device_id)
+                        mode = None
+                elif not _allows_mode(state.policy, mode):
+                    self._blocked[device_id] = (BrowserPhase.FAILED, "mode_disallowed")
                     return None
                 state = await carrier.connection.browser_prepare(state.slot, mode=mode)
                 self._check_live(carrier)
                 carrier.state = state
+                if mode is not None:
+                    self._requested_modes[device_id] = mode
                 slot = state.slot
                 delay = 0.5
                 while state.phase in _PREPARING:
@@ -324,19 +344,18 @@ class DeviceBrowsers:
                         raise BrowserError("Device browser preparation changed slots.")
                     carrier.state = state
                 if state.phase != BrowserPhase.PREPARED:
-                    self._blocked[carrier.device_id] = (state.phase, state.reason)
+                    self._blocked[device_id] = (state.phase, state.reason)
                     return None
+                failure_reason = "tunnel_failed"
                 chromium = await self._open(carrier, state)
                 carrier.chromium = chromium
                 self._check_live(carrier)
                 carrier.state = state.model_copy(update={"phase": BrowserPhase.CONNECTED})
                 return chromium
         except (BrowserError, EIPClientError, TimeoutError) as error:
-            reason = "timeout" if isinstance(error, TimeoutError) else "tunnel_failed"
-            if carrier.state is not None and carrier.state.phase in _TERMINAL:
-                reason = carrier.state.reason or reason
             if self.connected(carrier):
-                self._blocked[carrier.device_id] = (BrowserPhase.FAILED, reason)
+                reason = "timeout" if isinstance(error, TimeoutError) else failure_reason
+                self._blocked[device_id] = (BrowserPhase.FAILED, reason)
             await self._retire(carrier, cancel=False)
             return None
         finally:
@@ -450,11 +469,15 @@ class DeviceBrowsers:
         return carrier.scopes[thread_id]
 
 
+def _allows_mode(policy: BrowserPolicy, mode: BrowserMode) -> bool:
+    return policy is BrowserPolicy.AUTO or policy.value == mode.value
+
+
 def _digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-class DeviceBrowserBackend:
+class _LazyBrowserBackend:
     """Lazy browser facade. Binding/catalog creation never opens Chrome."""
 
     def __init__(self, open_scope: Callable[[], Awaitable[CdpBrowserBackend]]) -> None:
@@ -506,8 +529,37 @@ class DeviceBrowserBackend:
         raise BrowserError("Device browsers do not use human takeover or handback.")
 
 
+class DeviceBrowserBackend(_LazyBrowserBackend):
+    def __init__(self, browsers: DeviceBrowsers, carrier: DeviceBrowserCarrier, thread_id: str) -> None:
+        super().__init__(partial(browsers.scope, carrier, thread_id))
+        self._browsers = browsers
+        self._carrier = carrier
+        self._thread_id = thread_id
+
+    def _current(self) -> bool:
+        carrier = self._carrier
+        scope = self._selected_scope
+        return self._browsers.connected(carrier) and (
+            scope is None or (carrier.scopes.get(self._thread_id) is scope and scope.browser.connected)
+        )
+
+    async def _scope(self) -> CdpBrowserBackend:
+        if not self._current():
+            raise BrowserError(_STALE_BINDING)
+        return await super()._scope()
+
+    def status(self) -> str:
+        if not self._current():
+            return f"unavailable: {_STALE_BINDING}"
+        carrier = self._carrier
+        status = self._browsers.snapshot(carrier.device_id, carrier)
+        phase = status.phase.value
+        label = "ready" if phase == "connected" else "lazy" if phase == "idle" else phase
+        return f"{label} ({status.reason})" if status.reason else label
+
+
 def unavailable_browser_binding(key: str, reason: str) -> BrowserBinding:
     async def unavailable() -> CdpBrowserBackend:
         raise BrowserError(reason)
 
-    return BrowserBinding(key, DeviceBrowserBackend(unavailable), supported_tools=frozenset())
+    return BrowserBinding(key, _LazyBrowserBackend(unavailable), supported_tools=frozenset())

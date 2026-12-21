@@ -230,6 +230,11 @@ class ThreadConfigurationPatch(StoredContract):
     def is_empty(self) -> bool:
         return not self.model_fields_set
 
+    def deferred_override_fields(self) -> frozenset[str]:
+        """Only an explicit source selection replaces the full captured bundle."""
+        supplied = frozenset(self.model_fields_set)
+        return supplied | DIRECTORY_FIELDS if "working_directory_mode" in supplied else supplied
+
     def apply(self, current: ThreadConfiguration) -> ThreadConfiguration:
         updates: dict[str, object] = {}
         for name in self.model_fields_set:

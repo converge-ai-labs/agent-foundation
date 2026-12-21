@@ -12,7 +12,9 @@ from typing import TYPE_CHECKING
 import httpx
 import pytest
 from a13n_envd_client.browser import CDP_SUBPROTOCOL, CDP_TUNNEL_TOKEN_HEADER, CdpMessageDecoder, encode_cdp_message
+from a13n_envd_client.eip.v1.models import BrowserMode
 from a13n_harness.capabilities.browser import BrowserError
+from a13n_harness.model_context import ModelContextProjection, ModelContextProjectionRequest, ModelContextRequestKind
 from a13n_harness_ui.configuration.models import ApiKeyAuthentication, PairedDeviceAuthentication
 from a13n_harness_ui.device_browser import DeviceBrowserPrepare
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyInput, ApiKeyStore
@@ -73,11 +75,14 @@ def _descriptor():
 
 @dataclass
 class BrowserPeer:
+    policy: str = "auto"
     phase: str = "idle"
+    mode: str | None = None
     generation: int = 1
     slot: str = "slot-idle"
     token: asyncio.Future[str] = field(default_factory=lambda: asyncio.get_running_loop().create_future(), repr=False)
     commands: list[str] = field(default_factory=list)
+    requested_modes: list[str | None] = field(default_factory=list)
     targets: list[str] = field(default_factory=lambda: ["user-tab"])
 
     async def eip(self, socket: ClientConnection):
@@ -92,6 +97,23 @@ class BrowserPeer:
                 assert call["params"]["expected_device_id"] == _NATIVE
                 if method == "browser.prepare":
                     assert call["params"]["expected_slot"] == self.slot
+                    mode = call["params"].get("mode")
+                    self.requested_modes.append(mode)
+                    if mode is not None and self.policy not in ("auto", mode):
+                        await socket.send(
+                            json.dumps(
+                                {
+                                    "jsonrpc": "2.0",
+                                    "id": call["id"],
+                                    "error": {
+                                        "code": -32000,
+                                        "message": "Requested mode is forbidden by daemon policy",
+                                    },
+                                }
+                            )
+                        )
+                        continue
+                    self.mode = mode or ("managed" if self.policy == "managed" else "attach")
                     self.slot = "slot-prepared"
                     self.phase = "prepared"
                 elif method == "browser.open_cdp":
@@ -107,8 +129,8 @@ class BrowserPeer:
                     "device_id": _NATIVE,
                     "generation": self.generation,
                     "slot": self.slot,
-                    "policy": "auto",
-                    "mode": None if self.phase == "idle" else "attach",
+                    "policy": self.policy,
+                    "mode": self.mode,
                     "phase": self.phase,
                     "channel": "chrome",
                 }
@@ -145,7 +167,22 @@ class BrowserPeer:
 
 
 @asynccontextmanager
-async def attached_browser(tmp_path, *, credential_ref=False):
+async def attached_peer(app, path, peer):
+    async with connect(
+        path, subprotocols=["eip.v1"], additional_headers={"Authorization": f"Bearer {_CREDENTIAL}"}, proxy=None
+    ) as socket:
+        listener = asyncio.create_task(peer.eip(socket))
+        try:
+            await eventually(lambda: app._devices.browsers.carrier(_DEVICE))
+            yield socket
+        finally:
+            listener.cancel()
+            with suppress(asyncio.CancelledError):
+                await listener
+
+
+@asynccontextmanager
+async def attached_browser(tmp_path, *, credential_ref=False, policy="auto"):
     if credential_ref:
         store = ApiKeyStore(tmp_path / "data/auth.json")
         await store.put(ApiKeyInput.model_validate({"credential_ref": _CREDENTIAL_REF, "key": _CREDENTIAL}))
@@ -155,18 +192,9 @@ async def attached_browser(tmp_path, *, credential_ref=False):
     recipe = resource("websocket", "").model_copy(update={"authentication": auth})
     async with app_listener(tmp_path, recipe) as (app, http, ws):
         path = ws + f"/api/devices/{_DEVICE}/connect"
-        async with connect(
-            path, subprotocols=["eip.v1"], additional_headers={"Authorization": f"Bearer {_CREDENTIAL}"}, proxy=None
-        ) as socket:
-            peer = BrowserPeer()
-            listener = asyncio.create_task(peer.eip(socket))
-            try:
-                await eventually(lambda: app._devices.browsers.carrier(_DEVICE))
-                yield app, http, path, socket, peer
-            finally:
-                listener.cancel()
-                with suppress(asyncio.CancelledError):
-                    await listener
+        peer = BrowserPeer(policy=policy)
+        async with attached_peer(app, path, peer) as socket:
+            yield app, http, path, socket, peer
 
 
 def cdp_connect(path, token, *, credential=_CREDENTIAL, protocols=(CDP_SUBPROTOCOL,)):
@@ -255,7 +283,7 @@ async def test_shared_device_tunnel_preserves_eip_and_owned_scope_cleanup(tmp_pa
                             await eip.close()
                         await asyncio.wait_for(tunnel.wait_closed(), 8)
                         assert not chromium.connected
-                        with pytest.raises(BrowserError, match=r"closed|disconnected|owner recovery"):
+                        with pytest.raises(BrowserError, match=r"no longer valid"):
                             await first.backend.tabs("list")
                     finally:
                         responder.cancel()
@@ -287,3 +315,116 @@ async def test_pending_device_browser_upgrade_fences(tmp_path, fence):
         assert not pending.consumed
         if fence == "expiry":
             assert await browsers.carrier(_DEVICE).connection.browser_describe()
+
+
+@asynccontextmanager
+async def opened_peer_tunnel(path, peer):
+    token = await asyncio.wait_for(asyncio.shield(peer.token), 8)
+    async with cdp_connect(path, token) as tunnel:
+        responder = asyncio.create_task(peer.cdp(tunnel))
+        try:
+            yield tunnel
+        finally:
+            responder.cancel()
+            with suppress(asyncio.CancelledError, ConnectionClosed):
+                await responder
+
+
+async def test_disallowed_browser_switch_leaves_attach_only_tunnel_and_retry_intact(tmp_path):
+    async with attached_browser(tmp_path, policy="attach") as (app, http, path, _, peer):
+        browsers = app._devices.browsers
+        first = browsers.binding(_DEVICE, "thread-first")
+        assert first is not None
+        await app.prepare_device_browser(_DEVICE, DeviceBrowserPrepare())
+        async with opened_peer_tunnel(path, peer):
+            assert (await first.backend.tabs("list"))[0].target == "user-tab"
+            async with httpx.AsyncClient(base_url=http, headers=HEADERS, trust_env=False) as api:
+                rejected = await api.post(
+                    f"/api/devices/{_DEVICE}/browser/prepare", json={"action": "switch", "mode": "managed"}
+                )
+                assert rejected.status_code == 400 and "does not allow managed mode" in rejected.text
+                assert "browser.stop" not in peer.commands
+                assert peer.requested_modes == [None]
+                assert (await first.backend.tabs("list"))[0].target == "user-tab"
+                assert browsers.snapshot(_DEVICE).phase == "connected"
+                stopped = await api.post(f"/api/devices/{_DEVICE}/browser/stop", json={"action": "disconnect"})
+                assert stopped.status_code == 200, stopped.text
+        peer.token = asyncio.get_running_loop().create_future()
+        await app.prepare_device_browser(_DEVICE, DeviceBrowserPrepare(action="retry"))
+        second = browsers.binding(_DEVICE, "thread-second")
+        assert second is not None
+        async with opened_peer_tunnel(path, peer):
+            assert (await second.backend.tabs("list"))[0].target == "user-tab"
+            assert peer.requested_modes == [None, None]
+
+
+async def browser_context_text(catalog):
+    async def handler(request):
+        return ModelContextProjection()
+
+    projection = await catalog.context.wrap_model_context(
+        None, ModelContextProjectionRequest(kind=ModelContextRequestKind.INPUT), handler
+    )
+    return projection.blocks[0].content
+
+
+@pytest.mark.parametrize("recovery", ["reconnect", "switch", "retry"])
+async def test_browser_context_does_not_rebind_a_run_after_device_recovery(tmp_path, recovery):
+    async with attached_browser(tmp_path) as (app, _, path, eip, peer):
+        browsers = app._devices.browsers
+        thread = await app.create_thread(defaults=NewThreadDefaults(browser_bindings=(_DEVICE,)))
+        executor = app._root_runs._executor
+
+        async def capture_catalog():
+            admitted = await executor.capture(thread_id=thread.thread_id, prompt="Use the bound Device browser")
+            return admitted.browser_catalog
+
+        old_catalog = await capture_catalog()
+        old_backend = old_catalog.bindings[0].backend
+        original = browsers.carrier(_DEVICE)
+        initial = (
+            DeviceBrowserPrepare(action="switch", mode=BrowserMode.MANAGED)
+            if recovery == "reconnect"
+            else DeviceBrowserPrepare()
+        )
+        await app.prepare_device_browser(_DEVICE, initial)
+
+        async def verify_new_run():
+            new_catalog = await capture_catalog()
+            async with opened_peer_tunnel(path, peer):
+                assert (await new_catalog.bindings[0].backend.tabs("list"))[0].target == "user-tab"
+                assert f"{_DEVICE}: ready" in await browser_context_text(new_catalog)
+                context = await browser_context_text(old_catalog)
+                assert f"{_DEVICE}: ready" not in context
+                assert "binding is no longer valid" in context and "new Run" in context
+                with pytest.raises(BrowserError, match="Start a new Run"):
+                    await old_backend.tabs("list")
+
+        async with opened_peer_tunnel(path, peer) as tunnel:
+            assert (await old_backend.tabs("list"))[0].target == "user-tab"
+            assert f"{_DEVICE}: ready" in await browser_context_text(old_catalog)
+            if recovery == "reconnect":
+                assert peer.requested_modes == ["managed"]
+                await eip.close()
+            elif recovery == "retry":
+                await tunnel.close()
+                await eventually(lambda: browsers.snapshot(_DEVICE).phase == "disconnected")
+            else:
+                peer.token = asyncio.get_running_loop().create_future()
+                await app.prepare_device_browser(
+                    _DEVICE, DeviceBrowserPrepare(action="switch", mode=BrowserMode.MANAGED)
+                )
+        if recovery == "reconnect":
+            await eventually(lambda: not app._devices._browser_carriers)
+            peer = BrowserPeer(policy="attach")
+            async with attached_peer(app, path, peer):
+                assert browsers.carrier(_DEVICE) is not original
+                await app.prepare_device_browser(_DEVICE, DeviceBrowserPrepare(action="retry"))
+                await verify_new_run()
+                assert peer.requested_modes == [None] and peer.mode == "attach"
+        else:
+            assert browsers.carrier(_DEVICE) is original
+            if recovery == "retry":
+                peer.token = asyncio.get_running_loop().create_future()
+                await app.prepare_device_browser(_DEVICE, DeviceBrowserPrepare(action="retry"))
+            await verify_new_run()

@@ -90,7 +90,7 @@ from a13n_harness_ui.composition import (
 from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedAgentNode
 from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration, canonical_digest
 from a13n_harness_ui.conversation import ConversationExcerpt, ExcerptCollector, checkpoint_excerpt
-from a13n_harness_ui.device_browser import DeviceBrowsers, unavailable_browser_binding
+from a13n_harness_ui.device_browser import DeviceBrowserBackend, DeviceBrowsers, unavailable_browser_binding
 from a13n_harness_ui.diagnostics import exception_feedback
 from a13n_harness_ui.directory_aliases import local_root_aliases
 from a13n_harness_ui.display_history import (
@@ -505,6 +505,7 @@ class RootRunExecutor:
         devices = self._device_browsers
         catalog: list[BrowserBinding] = []
         unavailable: dict[str, str] = {}
+        device_status_readers: dict[str, Callable[[], str]] = {}
         eligible = False
         restricted = composition.run_configuration.allowed_hosts is not None
         for key in keys:
@@ -530,18 +531,14 @@ class RootRunExecutor:
                 binding = unavailable_browser_binding(key, reason)
             else:
                 eligible = True
+                if isinstance(binding.backend, DeviceBrowserBackend):
+                    device_status_readers[key] = binding.backend.status
             catalog.append(binding)
 
         def device_status(key: str) -> str:
             if key in unavailable:
                 return unavailable[key]
-            assert devices is not None
-            status = devices.snapshot(key)
-            phase = status.phase.value
-            label = "ready" if phase == "connected" else "lazy" if phase == "idle" else phase
-            if not status.online:
-                label = "offline"
-            return f"{label} ({status.reason})" if status.reason else label
+            return device_status_readers[key]()
 
         return BrowserRunCatalog(
             tuple(catalog) if eligible else (),
@@ -1093,11 +1090,8 @@ class RootRunExecutor:
             published = PublishedRunComposition(value=previous, reference=previous_composition)
         elif restart is None:
             source = await self._required_configuration()
-            patched = frozenset() if mutation is None else frozenset(mutation.patch.model_fields_set)
-            if patched & DIRECTORY_FIELDS or "working_directory_mode" in patched:
-                patched |= DIRECTORY_FIELDS
-            # Deferred responses retain the captured directories, even when the
-            # next-run source has since changed. Explicit directory edits opt out.
+            patched = frozenset() if mutation is None else mutation.patch.deferred_override_fields()
+            # Retain each captured directory axis unless response admission overrides it.
             captured_environment = previous if response is not None else None
             if captured_environment is not None and not patched & DIRECTORY_FIELDS:
                 selection = replace(
