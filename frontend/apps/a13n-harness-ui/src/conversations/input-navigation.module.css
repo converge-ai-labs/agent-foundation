@@ -63,11 +63,15 @@
 }
 .preview {
   width: min(360px, calc(100vw - 64px));
-  padding: 8px;
+  padding: 10px 12px;
   line-height: 1.5;
   text-align: start;
   text-wrap: pretty;
   transition-duration: 80ms;
+  background-color: var(--popover);
+  color: var(--popover-foreground);
+  border-color: var(--a13n-border);
+  box-shadow: var(--a13n-shadow);
 }
 .preview small {
   color: var(--a13n-secondary);
