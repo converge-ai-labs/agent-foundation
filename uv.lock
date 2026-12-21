@@ -39,7 +39,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "httpx2", specifier = ">=2.5,<2.15" },
+    { name = "httpx2", specifier = ">=2.5,<3" },
     { name = "pydantic", specifier = ">=2.12,<3" },
     { name = "websockets", specifier = ">=15,<16" },
 ]
@@ -403,7 +403,7 @@ requires-dist = [
     { name = "opentelemetry-api", specifier = ">=1.39,<1.45" },
     { name = "opentelemetry-exporter-otlp-proto-common", specifier = ">=1.39,<1.45" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.39,<1.45" },
-    { name = "opentelemetry-exporter-prometheus", specifier = ">=0.60b0,<0.66" },
+    { name = "opentelemetry-exporter-prometheus", specifier = ">=0.60b0,<0.66.dev0" },
     { name = "opentelemetry-proto", specifier = ">=1.39,<1.45" },
     { name = "opentelemetry-sdk", specifier = ">=1.39,<1.45" },
     { name = "packaging", specifier = ">=24,<25.1" },
