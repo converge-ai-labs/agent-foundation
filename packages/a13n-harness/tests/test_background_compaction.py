@@ -6,8 +6,8 @@ from copy import deepcopy
 from io import BytesIO
 
 import pytest
-from a13n_harness import AgentSpec, HarnessBuilder, HarnessModelCharacteristics, HarnessState, compaction
-from a13n_harness.capabilities import CompactionCapability, CompactionPolicy
+from a13n_harness import AgentSpec, HarnessBuilder, HarnessEvent, HarnessModelCharacteristics, HarnessState, compaction
+from a13n_harness.capabilities import CompactionCapability, CompactionPolicy, RuntimeContextCapability
 from a13n_harness.capabilities.context import _COMPACTION_PROMPT
 from a13n_harness.compaction import (
     BackgroundCompactionPolicy,
@@ -22,7 +22,9 @@ from a13n_harness.compaction import (
     compaction_disposition,
     generate_compaction,
 )
+from a13n_harness.content import request_input_content
 from a13n_harness.errors import DefinitionError
+from a13n_harness.events import InputTextEvent
 from a13n_harness.model_affinity import derive_model_affinity_id
 from a13n_harness.model_calls import ModelCallCheckError
 from a13n_harness.model_context import _last_complete_history_boundary, _requires_exact_history
@@ -1634,14 +1636,39 @@ async def test_wait_failure_uses_current_history_for_synchronous_fallback():
         ),
         model=_CountingModel(stream_function=stream),
         output_type=str,
-        capabilities=(CompactionCapability(background=True, operator=operator),),
+        capabilities=(CompactionCapability(background=True, operator=operator), RuntimeContextCapability()),
     )
-    result = await executable.run("new input after background capture", previous_state=previous)
+    observed = []
+    async with executable.stream("new input after background capture", previous_state=previous) as run:
+        async for event in run:
+            if (
+                isinstance(event, HarnessEvent)
+                and isinstance(event.event, InputTextEvent)
+                and event.event.metadata.source_id == RuntimeContextCapability.id
+            ):
+                observed.append(event.event.content)
+    result = run.result
+    assert result is not None
     assert result.output_or_raise() == "done"
     assert operator.waiting.is_set() and operator.submissions == 0
     assert len(requests) == 2
-    assert "new input after background capture" in _user_values(requests[0])
-    assert "old history" not in _user_values(requests[1])
+    summary, serving = requests
+    assert "new input after background capture" in _user_values(summary)
+    assert "old history" not in _user_values(serving)
+
+    def runtime_context(messages):
+        return [
+            item.value
+            for message in messages
+            if isinstance(message, ModelRequest)
+            for item in request_input_content(message)
+            if item.metadata.source_id == RuntimeContextCapability.id
+        ]
+
+    assert runtime_context(summary) == []
+    sent = runtime_context(serving)
+    assert len(sent) == 1
+    assert observed == sent
     assert await compaction_disposition(result.state, basis=operator.operation.input.basis) == "skipped"
 
 

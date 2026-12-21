@@ -134,6 +134,34 @@ async def test_openai_wire_keeps_a_stable_durable_prefix_over_three_tool_steps()
     assert "<context-reminder" not in second.state.model_dump_json()
 
 
+async def test_durable_runtime_metadata_clears_and_restores_selected_values():
+    async def stream(messages, info):
+        yield "done"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=stream),
+        capabilities=(RuntimeContextCapability(RuntimeContextConfiguration(metadata_keys=("tenant",))),),
+    )
+    absent = RunBindings.embedded(metadata={"unselected": "ignored"})
+    selected = RunBindings.embedded(metadata={"tenant": "alpha"})
+    alpha = {"metadata": {"tenant": "alpha"}}
+    cleared = {"metadata": {}}
+    previous = None
+    for bindings, expected in (
+        (absent, []),
+        (selected, [alpha]),
+        (absent, [alpha, cleared]),
+        (absent, [alpha, cleared]),
+        (selected, [alpha, cleared, alpha]),
+    ):
+        result = await executable.run("next", previous_state=previous, bindings=bindings)
+        assert result.output_or_raise() == "done"
+        previous = result.state
+        assert _runtime_contents(previous.message_history) == expected
+
+
 @pytest.mark.parametrize("current_time", [False, True])
 async def test_time_only_runtime_context_emits_on_input_and_tools_or_omits_empty_payload(current_time):
     seen = []
@@ -205,6 +233,10 @@ def _anthropic_reply():
         pytest.param({"cache": False}, None, None, None, id="disabled"),
         pytest.param({"cache": True}, "5m", "5m", "5m", id="unified-default"),
         pytest.param({"cache": "1h"}, "1h", "1h", "1h", id="unified-hour"),
+        pytest.param({"cache": "12h"}, "1h", "1h", "1h", id="unified-snapped"),
+        pytest.param(
+            {"cache": CacheConfig(retention="12h", messages=True)}, "1h", "1h", "1h", id="unified-config-snapped"
+        ),
         pytest.param({"cache": CacheConfig(retention="1h", messages=False)}, None, "1h", "1h", id="static-only"),
         pytest.param({"anthropic_cache": "1h"}, "1h", "1h", "1h", id="provider-automatic"),
         pytest.param({"anthropic_cache_messages": "5m"}, "5m", None, None, id="provider-explicit"),

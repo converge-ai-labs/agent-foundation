@@ -7,6 +7,7 @@ from dataclasses import replace
 import httpx2
 import pytest
 from a13n_harness import HarnessBuilder, HarnessState
+from a13n_harness.capabilities import RuntimeContextCapability
 from a13n_harness.compaction import CompactionInput, CompactionResult
 from a13n_harness.models.responses import ResponsesModel
 from a13n_harness.state import encode_messages
@@ -301,8 +302,15 @@ async def test_responses_stateless_replay_preserves_assistant_phase(model_name, 
     assert "phase" not in unlabelled
 
 
-@pytest.mark.parametrize("provider_compaction", [False, True], ids=["response-id", "provider-compaction-item"])
-async def test_background_compaction_starts_a_fresh_openai_auto_chain(provider_compaction):
+@pytest.mark.parametrize(
+    ("provider_compaction", "request_context"),
+    [
+        pytest.param(False, False, id="local-summary"),
+        pytest.param(True, False, id="provider-compaction"),
+        pytest.param(False, True, id="outgoing-only-context"),
+    ],
+)
+async def test_background_compaction_replays_or_chains_openai_history(provider_compaction, request_context):
     settings = {"openai_transport": "websocket", "openai_store": True, "openai_previous_response_id": "auto"}
     async with endpoint(settings=settings, report_store=True, model_name="gpt-4.1") as (
         model,
@@ -330,6 +338,10 @@ async def test_background_compaction_starts_a_fresh_openai_auto_chain(provider_c
             item = CompactionPart(provider_name="openai", encrypted_content="opaque-old-prefix")
             latest = replace(latest, parts=[item, *latest.parts])
             previous = previous.model_copy(update={"message_history_json": encode_messages([*prefix, latest])})
+        if request_context:
+            executable = HarnessBuilder(instrumentation=None).build(
+                AgentSpec(), model=model, output_type=str, capabilities=(RuntimeContextCapability(),)
+            )
         applied = await executable.run(
             "after compaction",
             previous_state=previous,
@@ -345,10 +357,38 @@ async def test_background_compaction_starts_a_fresh_openai_auto_chain(provider_c
 
         following = await executable.run("keep chaining", previous_state=applied.state)
         assert following.status == "completed", following.failure
-        assert requests[3]["previous_response_id"] == "resp-3"
         replay = json.dumps(requests[3]["input"])
-        assert "keep chaining" in replay and "summary of the old prefix" not in replay
+        assert "keep chaining" in replay
+        if request_context:
+            assert requests[3].get("previous_response_id") is None
+            assert all(text in replay for text in ("summary of the old prefix", "retained delta", "after compaction"))
+            assert "original long history" not in replay
+            assert body.count("<runtime-context ") == replay.count("<runtime-context ") == 1
+            assert "<runtime-context " not in applied.state.model_dump_json()
+            assert "<runtime-context " not in following.state.model_dump_json()
+        else:
+            assert requests[3]["previous_response_id"] == "resp-3"
+            assert "summary of the old prefix" not in replay
         assert not http_requests
+
+
+async def test_responses_conversation_receives_request_scoped_input():
+    async with endpoint(model_name="gpt-4.1", settings={"openai_conversation_id": "conv_test"}) as (
+        model,
+        _,
+        requests,
+        http_requests,
+    ):
+        executable = HarnessBuilder(instrumentation=None).build(
+            AgentSpec(), model=model, output_type=str, capabilities=(RuntimeContextCapability(),)
+        )
+        result = await executable.run("Send to the conversation")
+        assert result.status == "completed", result.failure
+        assert not requests
+        (payload,) = http_requests
+        assert payload["conversation"] == "conv_test"
+        assert "<runtime-context " in json.dumps(payload["input"][-1])
+        assert "<runtime-context " not in result.state.model_dump_json()
 
 
 @pytest.mark.parametrize("from_model", [False, True], ids=["agent-settings", "model-settings"])

@@ -168,11 +168,11 @@ class RuntimeContextCapability(AbstractModelContextCapability):
         projection = await handler(request)
         blocks = list(projection.blocks)
         configuration = self.configuration
-        if request.kind is ModelContextRequestKind.INPUT:
+        if request.kind is ModelContextRequestKind.INPUT and configuration.metadata_keys:
             selected_metadata = {
                 key: ctx.deps.metadata[key] for key in configuration.metadata_keys if key in ctx.deps.metadata
             }
-            if selected_metadata:
+            if selected_metadata or request.history.has_identity(RUNTIME_CONTEXT_CAPABILITY_ID, "metadata"):
                 encoded = dump_json_bytes({"metadata": cast(JsonValue, selected_metadata)}, sort_keys=True)
                 if len(encoded) <= configuration.max_bytes:
                     block = self._block(encoded, key="metadata")

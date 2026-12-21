@@ -27,7 +27,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models import Model, ModelRequestContext, ModelRequestParameters
-from pydantic_ai.models._prompt_cache import split_cache_setting
+from pydantic_ai.models._prompt_cache import snap_cache_setting, split_cache_setting
 from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import CacheConfig, ModelSettings, merge_model_settings
@@ -313,6 +313,8 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
 
     def __init__(self) -> None:
         self._request_blocks: tuple[ModelContextBlock, ...] = ()
+        self._request_confirmations: tuple[Callable[[], None], ...] = ()
+        self._request_events_emitted = False
         self._cache_point: CachePoint | None = None
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> ModelContextCoordinatorCapability:
@@ -328,7 +330,15 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
         # resolve defaults against the actual attempt model, including on fallback.
         request_context = await _detach_compacted_remote_history(ctx, request_context)
         self._cache_point = None
-        if not self._request_blocks or not _has_conversation_content(request_context.messages):
+        if not self._request_blocks:
+            return request_context
+        # Background compaction can replace the projection before the first attempt.
+        if not self._request_events_emitted:
+            self._request_events_emitted = True
+            for confirm in self._request_confirmations:
+                confirm()
+            await _emit_context_input(ctx, self._request_blocks)
+        if not _has_conversation_content(request_context.messages):
             return request_context
         self._cache_point, settings = _request_tail_cache(request_context)
         return replace(request_context, model_settings=settings)
@@ -350,6 +360,8 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
         from a13n_harness.compaction import COMPACTION_CAPABILITY_ID
 
         self._request_blocks = ()
+        self._request_confirmations = ()
+        self._request_events_emitted = False
         self._cache_point = None
         compaction = ctx.capabilities.get(COMPACTION_CAPABILITY_ID)
         if ctx.deps._compacting or (isinstance(compaction, CompactionCapability) and compaction.generating_summary):
@@ -374,16 +386,23 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
         committed = _persist_projection(ctx.messages, request_context.messages, original_request, request, projection)
         if committed is None:
             return request_context
+        durable_blocks = tuple(block for block in projection.blocks if block.scope == "durable")
         self._request_blocks = tuple(block for block in projection.blocks if block.scope == "request")
-        projection._confirm(projection.blocks)
-        # Observe only freshly produced overlays, never history replay.
-        for event in input_events(
-            [block.content_item() for block in projection.blocks],
-            source="context",
-            input_id=f"context-{ctx.run_id}-{ctx.run_step}",
-        ):
-            await ctx.emit(event)
+        self._request_confirmations = tuple(
+            confirm for block, confirm in projection._confirmations if block in self._request_blocks
+        )
+        projection._confirm(durable_blocks)
+        await _emit_context_input(ctx, durable_blocks)
         return _replace_messages(request_context, committed)
+
+
+async def _emit_context_input(ctx: RunContext[AgentContext], blocks: tuple[ModelContextBlock, ...]) -> None:
+    for event in input_events(
+        [block.content_item() for block in blocks],
+        source="context",
+        input_id=f"context-{ctx.run_id}-{ctx.run_step}",
+    ):
+        await ctx.emit(event)
 
 
 async def _project_model_context(
@@ -530,7 +549,8 @@ def _request_tail_cache(request: ModelRequestContext) -> tuple[CachePoint | None
         cache = effective.get("cache")
         if cache is None or cache is False or not model.profile.get("supports_cache", False):
             return None, settings
-        retention, messages = split_cache_setting(cache)
+        resolved_cache = snap_cache_setting(cache, model.profile.get("supported_cache_retentions", ()))
+        retention, messages = split_cache_setting(resolved_cache)
         if not messages:
             return None, settings
         ttl = retention if retention in ("5m", "1h") else "5m"

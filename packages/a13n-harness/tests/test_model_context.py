@@ -987,6 +987,7 @@ async def test_request_tail_follows_late_input_and_is_observed_once_per_step(mon
     template = ModelContextCoordinatorCapability()
     coordinator = await template.for_run(ctx)
     before = await coordinator.before_model_request(ctx, context)
+    emit.assert_not_awaited()  # Request-only events wait until preparation of the surviving request.
     late = ModelRequest(parts=[*original.parts, UserPromptPart("Late native input")])
     ctx.messages[-1] = late
     before = replace(before, messages=[late])
