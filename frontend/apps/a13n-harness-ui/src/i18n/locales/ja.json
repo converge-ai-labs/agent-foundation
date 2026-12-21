@@ -4702,5 +4702,8 @@
   "Live Computer connection timed out.": "Live Computer の接続がタイムアウトしました。",
   "Microphone access is unavailable.": "マイクにアクセスできません。",
   "Speaker playback is unavailable.": "スピーカーで再生できません。",
-  "Retry loading earlier messages": "以前のメッセージを再読み込み"
+  "Retry loading earlier messages": "以前のメッセージを再読み込み",
+  "Refreshing…": "更新中…",
+  "Still refreshing…": "引き続き更新中…",
+  "Still reconnecting…": "引き続き再接続中…"
 }

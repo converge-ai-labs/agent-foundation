@@ -4754,5 +4754,8 @@
   "Live Computer connection timed out.": "Zeitüberschreitung bei der Verbindung zu Live Computer.",
   "Microphone access is unavailable.": "Mikrofonzugriff nicht verfügbar.",
   "Speaker playback is unavailable.": "Lautsprecherwiedergabe nicht verfügbar.",
-  "Retry loading earlier messages": "Frühere Nachrichten erneut laden"
+  "Retry loading earlier messages": "Frühere Nachrichten erneut laden",
+  "Refreshing…": "Wird aktualisiert…",
+  "Still refreshing…": "Aktualisierung läuft noch…",
+  "Still reconnecting…": "Verbindung wird weiterhin wiederhergestellt…"
 }
