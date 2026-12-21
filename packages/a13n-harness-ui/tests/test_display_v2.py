@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import sys
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from json import dumps
@@ -9,6 +10,7 @@ from time import time
 
 import pytest
 from a13n_harness import HarnessState
+from a13n_harness_ui import display_reader, display_worker
 from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
 from a13n_harness_ui.display_history import _COMPLETED_KEY, DisplayHistory, import_display_history
 from a13n_harness_ui.display_projection import display_entries
@@ -843,24 +845,46 @@ async def test_context_header_write_does_not_uncheck_concurrent_materialization(
         assert await store.display_index.sidecar(other, other_ref.logical_digest) is not None
 
 
-async def test_open_while_workers_build_rejects_superseded_source(tmp_path, monkeypatch):
-    from a13n_harness_ui import display_reader
+async def test_app_joins_cancelled_display_migration_worker_and_pipes(tmp_path, monkeypatch):
+    started = asyncio.Event()
+    processes = []
+    open_pipes = display_worker.NativeProcessTrees.open_pipes
 
+    @asynccontextmanager
+    async def blocked_worker(trees, _argv, cwd, environment):
+        # This peer never returns a migration result. App shutdown must reap it.
+        argv = (sys.executable, "-c", "import sys, time; sys.stdin.buffer.readline(); time.sleep(60)")
+        async with open_pipes(trees, argv, cwd, environment) as process:
+            processes.append(process)
+            started.set()
+            yield process
+
+    monkeypatch.setattr(display_worker.NativeProcessTrees, "open_pipes", blocked_worker)
+    async with asyncio.timeout(15), selected(tmp_path, monkeypatch, history(2), legacy=True) as (app, store, *_):
+        app._background_tasks.start_soon(store.display_reader.migrate_next)
+        await started.wait()
+    (process,) = processes
+    assert process.returncode is not None
+    assert process.stdin.is_closing()
+    assert process.stdout.at_eof() and process.stderr.at_eof()
+
+
+async def test_open_while_workers_build_rejects_superseded_source(tmp_path, monkeypatch):
     async with selected(tmp_path, monkeypatch, history(5), legacy=True) as (app, store, thread_id, ref, value):
         _, other, other_ref, _ = await select_history(app, history(3), legacy=True)
         reader = store.display_reader
         source = ref.logical_digest
         owner = DisplayAccess(allowed)
         started, release = asyncio.Event(), asyncio.Event()
-        run = display_reader.to_process.run_sync
+        run = display_reader.build_sidecar_in_worker
 
-        async def build(fn, settings, selected_ref, selected_thread, **kwargs):
+        async def build(settings, selected_ref, selected_thread):
             if selected_thread == thread_id:
                 started.set()
                 await release.wait()
-            return await run(fn, settings, selected_ref, selected_thread, **kwargs)
+            return await run(settings, selected_ref, selected_thread)
 
-        monkeypatch.setattr(display_reader.to_process, "run_sync", build)
+        monkeypatch.setattr(display_reader, "build_sidecar_in_worker", build)
         reader.request_materialization(thread_id)
         async with asyncio.timeout(30), asyncio.TaskGroup() as tasks:
             first = tasks.create_task(reader.migrate_next())

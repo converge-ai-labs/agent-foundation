@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Literal
 
 from a13n_logging import get_logger
 from a13n_stream_protocol.display import Item, StreamPosition
-from anyio import Event, move_on_after, sleep, to_process, to_thread
+from anyio import Event, move_on_after, sleep, to_thread
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from pydantic_ai.messages import ModelResponse
 
@@ -21,6 +21,7 @@ from a13n_harness_ui import __version__
 from a13n_harness_ui.app_cards import APP_CARD_EVENT, parse_app_card
 from a13n_harness_ui.display_history import DisplayHistory, import_display_history, live_telemetry
 from a13n_harness_ui.display_wire import compact_work
+from a13n_harness_ui.display_worker import build_sidecar_in_worker
 from a13n_harness_ui.errors import HarnessUiError, ObjectIntegrityError, StoreConflictError, ThreadError
 from a13n_harness_ui.guest_tool_privacy import guest_item, private_tool_payload
 from a13n_harness_ui.question_receipts import QUESTION_RECEIPTS_KEY, question_receipts_from_metadata
@@ -236,8 +237,7 @@ def _build_sidecar(
     try:
         return asyncio.run(build())
     except HarnessUiError as exc:
-        # Host exceptions have required keyword-only arguments and cannot be
-        # reconstructed by a process pool. Keep diagnostics free of payloads.
+        # Report an invalid source to the parent without sending stored payloads.
         raise ValueError(exc.code) from None
 
 
@@ -495,9 +495,7 @@ class DisplayReader:
                     thread, ref, _ = await self._require_current(thread_id, source_id)
                     if await self._store.display_index.sidecar(thread_id, source_id) is not None:
                         continue
-                    composition, sidecar, delta = await to_process.run_sync(
-                        _build_sidecar, self._store.settings, ref, thread_id, cancellable=True
-                    )
+                    composition, sidecar, delta = await build_sidecar_in_worker(self._store.settings, ref, thread_id)
                     self._store.objects.record_publications(delta)
                     await self._index(thread, source_id, _header(thread, composition, None), sidecar)
                     return True
