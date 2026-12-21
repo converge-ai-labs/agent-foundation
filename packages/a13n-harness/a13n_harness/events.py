@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 from weakref import WeakKeyDictionary
 
@@ -346,10 +347,21 @@ class UsageReportPayload(_FirstPartyPayload):
         return self
 
 
+MAX_CODEACT_OUTER_CALL_ID = 256
+
+
+def codeact_outer_call_key(outer_call_id: str) -> str:
+    """Capture the same bounded correlation key in diagnostics and display."""
+    if len(outer_call_id) <= MAX_CODEACT_OUTER_CALL_ID:
+        return outer_call_id
+    return sha256(outer_call_id.encode()).hexdigest()
+
+
 class CodeActExecutionStartedPayload(_FirstPartyPayload):
     type: Literal["codeact_execution_started"] = "codeact_execution_started"
     execution_id: str = Field(pattern=r"^codeact-[a-f0-9]{32}$", max_length=64)
-    outer_tool_call_id: str = Field(min_length=1, max_length=256)
+    outer_tool_call_id: str = Field(min_length=1, max_length=MAX_CODEACT_OUTER_CALL_ID)
+    outer_tool_call_id_hashed: bool = Field(default=False, exclude_if=lambda value: not value)
     kind: Literal["inline", "program"]
     source_digest: str = Field(pattern=r"^[a-f0-9]{64}$", max_length=64)
     source_path: str | None = Field(default=None, min_length=1, max_length=4096)

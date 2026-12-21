@@ -62,6 +62,8 @@ def _parts(item: Item) -> list[dict[str, Any]]:
     if item.kind == "tool_call":
         if isinstance(acp := content.get("acp"), dict):
             metadata = {**metadata, "acp": acp}
+        if isinstance(codeact := content.get("codeact"), dict):
+            metadata = {**metadata, "codeact": codeact}
         if content.get("acpPeerTool"):
             metadata = {**metadata, "a13n.acp.peer_tool": True}
         common = {

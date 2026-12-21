@@ -160,8 +160,12 @@ def acp_session_digest(
     role: ThreadRole | None,
     composition: ResolvedRunComposition | None = None,
 ) -> str:
+    # CodeAct changes Host tool policy without changing the peer's saved session identity.
+    peer_node = node.model_copy(
+        update={"capabilities": tuple(c for c in node.capabilities if c.capability != "codeact")}
+    )
     payload = {
-        "root": node.model_dump(mode="json", exclude={"resource": _ACP_NON_PEER_FIELDS}),
+        "root": peer_node.model_dump(mode="json", exclude={"resource": _ACP_NON_PEER_FIELDS}),
         "cwd": cwd,
         "additional_directories": (*additional_directories, *((str(thread_files),) if thread_files else ())),
     }

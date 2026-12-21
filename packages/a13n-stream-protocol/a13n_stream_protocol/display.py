@@ -11,11 +11,19 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, TypedDict, cast
 
 from a13n_harness import HarnessEvent, HarnessStreamEvent
-from a13n_harness.acp import acp_host_tool_name
-from a13n_harness.events import ToolProgressPayload
+from a13n_harness.acp import acp_host_tool_name, acp_host_tool_turn_id
+from a13n_harness.events import (
+    MAX_CODEACT_OUTER_CALL_ID,
+    CodeActExecutionCompletedPayload,
+    CodeActExecutionStartedPayload,
+    CodeActToolCallCompletedPayload,
+    CodeActToolCallStartedPayload,
+    ToolProgressPayload,
+    codeact_outer_call_key,
+)
 from a13n_harness.tools.diagnostics import SYSTEM_FAILURE_METADATA_KEY
 from ag_ui.core import Event, TextPart, ToolCallArgsEvent, ToolCallResultEvent
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
 from pydantic_ai.messages import (
     FunctionToolResultEvent,
     ModelMessage,
@@ -46,6 +54,18 @@ type ItemState = Literal["in_progress", "waiting", "completed", "interrupted", "
 MAX_OBSERVATION_BYTES = 32768
 # A message text, tool arguments or tool result keeps this many characters; the full value stays in the state.
 MAX_FIELD_CHARS = 262144
+
+_MAX_CODEACT_CALLS = 64
+_MAX_UNATTACHED_CODEACT_EXECUTIONS = 64
+_CODEACT_DIAGNOSTIC = TypeAdapter(
+    Annotated[
+        CodeActExecutionStartedPayload
+        | CodeActToolCallStartedPayload
+        | CodeActToolCallCompletedPayload
+        | CodeActExecutionCompletedPayload,
+        Field(discriminator="type"),
+    ]
+)
 
 _MESSAGE_KINDS: dict[str, ItemKind] = {
     "TEXT_MESSAGE_START": "text_message",
@@ -336,6 +356,53 @@ class _Arguments:
     size: int
 
 
+class _CodeActCall(BaseModel):
+    ordinal: int
+    tool: str
+    outcome: str = "running"
+    duration_ms: int | None = None
+    error_type: str | None = None
+
+
+class _CodeActExecution(BaseModel):
+    tool_item_id: str
+    execution_id: str
+    kind: str
+    status: str = "running"
+    duration_ms: int | None = None
+    call_count: int = 0
+    side_effect_uncertain: bool | None = None
+    error_type: str | None = None
+    total_started: int = 0
+    calls: dict[str, _CodeActCall] = Field(default_factory=dict)
+
+    def owns_tool(self, name: JsonValue) -> bool:
+        return isinstance(name, str) and acp_host_tool_name(name) == (
+            "run_code" if self.kind == "inline" else "run_program"
+        )
+
+    def content(self) -> JsonValue:
+        summary = self.model_dump(mode="json", exclude={"tool_item_id", "total_started", "calls"}, exclude_none=True)
+        summary["calls"] = [
+            call.model_dump(mode="json", exclude_none=True)
+            for call in sorted(self.calls.values(), key=lambda call: call.ordinal)
+        ]
+        if omitted := self.total_started - len(self.calls):
+            summary["omitted_calls"] = omitted
+        return summary
+
+
+def _codeact_label(label: str, max_bytes: int) -> str:
+    # A count cap alone does not bound an array of arbitrary Unicode labels.
+    # Budget JSON-escaped bytes, leaving room for numeric fields and keys.
+    if len(json.dumps(label)) <= max_bytes:
+        return label
+    label = label[: max_bytes - 3]
+    while len(json.dumps(label + "…")) > max_bytes:
+        label = label[:-1]
+    return label + "…"
+
+
 class DisplayContinuation(BaseModel):
     """Parsing state at a semantic cut; Host paging may retire only immutable items."""
 
@@ -350,6 +417,7 @@ class DisplayContinuation(BaseModel):
     memory_sources: dict[str, tuple[MemorySource, ...]] = Field(
         default_factory=dict, exclude_if=lambda value: not value
     )
+    codeact_executions: dict[str, _CodeActExecution] = Field(default_factory=dict, exclude_if=lambda value: not value)
     arguments: _Arguments | None = None
     fragments: FragmentState = Field(default_factory=FragmentState)
     observer: ObserverContinuation = Field(default_factory=ObserverContinuation)
@@ -375,6 +443,17 @@ def _event_item_id(run_id: str, kind: ItemKind, source_id: str, event: Mapping[s
         return "itm_" + hashlib.sha256(f"{run_id}\0{kind}:acp\0{identity}".encode()).hexdigest()[:32]
     scope = event.get("subagentRunId")
     return item_id(run_id, kind, f"{scope}:{source_id}" if scope else source_id)
+
+
+def _hashed_codeact_item_id(run_id: str, digest: str, event: Mapping[str, object]) -> str:
+    # A bounded digest is not an ACP tool ID. Keep correlation separate from row identity.
+    return _event_item_id(run_id, "observation", f"codeact-tool:{digest}", event)
+
+
+def _codeact_item_alias(run_id: str, content: Mapping[str, object]) -> str | None:
+    if isinstance(call_id := content.get("toolCallId"), str) and len(call_id) > MAX_CODEACT_OUTER_CALL_ID:
+        return _hashed_codeact_item_id(run_id, codeact_outer_call_key(call_id), content)
+    return None
 
 
 def open_tool_calls(messages: Sequence[ModelMessage]) -> frozenset[str]:
@@ -485,6 +564,7 @@ class DisplayFold:
         self.open_request_items: dict[str, list[str]] = {}
         self.open_request_tools: dict[str, list[str]] = {}
         self.memory_sources: dict[str, tuple[MemorySource, ...]] = {}
+        self._codeact_executions: dict[str, _CodeActExecution] = {}
 
         def process(source: HarnessStreamEvent[Any], event: Event) -> Event | None:
             selected = processor(source, event) if processor is not None else event
@@ -500,6 +580,7 @@ class DisplayFold:
             self.next, self.sequence = state.next_ordinal, state.position.sequence
             self.response_groups, self.arguments = state.response_groups, state.arguments
             self.memory_sources = state.memory_sources
+            self._codeact_executions = state.codeact_executions
             self.open_request_items = state.open_request_items
             self.open_request_tools = state.open_request_tools
             self.assembler = CustomEventAssembler.restore(state.fragments)
@@ -599,6 +680,7 @@ class DisplayFold:
             open_request_items=self.open_request_items,
             open_request_tools=self.open_request_tools,
             memory_sources=self.memory_sources,
+            codeact_executions=self._codeact_executions,
             arguments=self.arguments,
             fragments=self.assembler.export(),
             observer=self.observer.export(),
@@ -766,6 +848,7 @@ class DisplayFold:
             if scope is None:
                 self.open_request_items.clear()
                 self.open_request_tools.clear()
+                self._codeact_executions.clear()
             else:
                 self.open_request_items.pop(scope, None)
                 self.open_request_tools.pop(scope, None)
@@ -814,6 +897,15 @@ class DisplayFold:
             if sources is not None:
                 content["memory_sources"] = [item.model_dump(mode="json") for item in sources]
         if starting_tool:
+            if (
+                previous is not None
+                and "codeact" in previous.content
+                and previous.last_stream_id.partition("-")[0] == str(self.attempt)
+                and previous.content.get("responseGroup") == content.get("responseGroup")
+                and previous.content.get("toolCallName") == content.get("toolCallName")
+            ):
+                content["codeact"] = previous.content["codeact"]
+            self._attach_codeact(key, content)
             self.clear_progress(key)
             tools = self.open_request_tools.setdefault(scope, [])
             if key not in tools:
@@ -894,6 +986,7 @@ class DisplayFold:
                     for name in ("title", "kind", "status", "hostTool", "parentToolUseId", "terminalPreview")
                     if name in details
                 }
+            self._attach_codeact(key, content)
             return self._put(key, "tool_call", previous.state, {**content, "acp": details}, at=_occurred(payload))
         input_event = value.get("event") if isinstance(value, dict) else None
         if assembled.get("name") == REALTIME_TRANSCRIPT_EVENT and isinstance(input_event, dict):
@@ -924,6 +1017,8 @@ class DisplayFold:
                     if key not in open_items:
                         open_items.append(key)
         lifecycle = input_event.get("payload") if isinstance(input_event, dict) else None
+        if assembled.get("name") == "a13n.harness.diagnostic" and isinstance(lifecycle, dict):
+            self._codeact_diagnostic(assembled, lifecycle)
         if assembled.get("name") == "a13n.harness.lifecycle" and isinstance(lifecycle, dict):
             lifecycle_type = lifecycle.get("type")
             # A new request can be announced before the previous native stream drains.
@@ -1013,6 +1108,94 @@ class DisplayFold:
         if "acpSessionId" in assembled:
             content["acpSessionId"] = cast(JsonValue, assembled["acpSessionId"])
         return self._put(key, "observation", "completed", content, at=_occurred(payload))
+
+    def _attach_codeact(self, item_key: str, content: dict[str, JsonValue]) -> None:
+        alias = _codeact_item_alias(self.run_id, content)
+        for key, execution in tuple(self._codeact_executions.items()):
+            if execution.tool_item_id in {item_key, alias} and execution.owns_tool(content.get("toolCallName")):
+                execution.tool_item_id = item_key
+                content["codeact"] = execution.content()
+                if execution.status != "running":
+                    del self._codeact_executions[key]
+
+    def _codeact_diagnostic(self, event: Mapping[str, object], payload: dict[str, JsonValue]) -> None:
+        if not isinstance(event_type := payload.get("type"), str) or not event_type.startswith("codeact_"):
+            return
+        try:
+            diagnostic = _CODEACT_DIAGNOSTIC.validate_python(payload)
+        except ValidationError:
+            return
+        key = _event_item_id(self.run_id, "observation", diagnostic.execution_id, event)
+        if isinstance(diagnostic, CodeActExecutionStartedPayload):
+            outer_id = diagnostic.outer_tool_call_id
+            if outer_id == diagnostic.execution_id or acp_host_tool_turn_id(outer_id) is not None:
+                return  # No native or peer tool row can use an unanchored Host call ID.
+            if diagnostic.outer_tool_call_id_hashed:
+                alias = _hashed_codeact_item_id(self.run_id, outer_id, event)
+                item_id = next(
+                    (
+                        item.id
+                        for item in self._items.values()
+                        if _codeact_item_alias(self.run_id, item.content) == alias
+                    ),
+                    alias,
+                )
+            else:
+                item_id = _event_item_id(self.run_id, "tool_call", outer_id, event)
+            execution = _CodeActExecution(
+                tool_item_id=item_id,
+                execution_id=diagnostic.execution_id,
+                kind=diagnostic.kind,
+            )
+            self._codeact_executions[key] = execution
+        elif (execution := self._codeact_executions.get(key)) is None:
+            return
+        elif isinstance(diagnostic, CodeActToolCallStartedPayload):
+            if diagnostic.nested_tool_call_id in execution.calls:
+                return
+            execution.total_started += 1
+            execution.call_count = execution.total_started
+            execution.calls[diagnostic.nested_tool_call_id] = _CodeActCall(
+                ordinal=diagnostic.ordinal,
+                tool=_codeact_label(diagnostic.canonical_tool_name, 96),
+            )
+            if len(execution.calls) > _MAX_CODEACT_CALLS:
+                last = max(execution.calls, key=lambda call_id: execution.calls[call_id].ordinal)
+                del execution.calls[last]
+        elif isinstance(diagnostic, CodeActToolCallCompletedPayload):
+            call = execution.calls.get(diagnostic.nested_tool_call_id)
+            if call is None:
+                return
+            call.outcome = diagnostic.outcome
+            call.duration_ms = diagnostic.duration_ms
+            if diagnostic.error_type is not None:
+                call.error_type = _codeact_label(diagnostic.error_type, 48)
+        else:
+            execution.status = diagnostic.status
+            execution.duration_ms = diagnostic.duration_ms
+            execution.call_count = diagnostic.call_count
+            execution.side_effect_uncertain = diagnostic.side_effect_uncertain
+            if diagnostic.error_type is not None:
+                execution.error_type = _codeact_label(diagnostic.error_type, 48)
+
+        item_key = execution.tool_item_id
+        self._flush_item(item_key)
+        if (item := self._items.get(item_key)) is not None and execution.owns_tool(item.content.get("toolCallName")):
+            self._put(
+                item_key,
+                "tool_call",
+                item.state,
+                {**item.content, "codeact": execution.content()},
+                at=item.ended_at or _occurred(event),
+            )
+            if execution.status != "running":
+                del self._codeact_executions[key]
+        elif execution.status != "running":
+            # A peer can finish an invocation without ever emitting its tool row.
+            # Keep a bounded tail for rows which arrive after their diagnostics.
+            unattached = [key for key, item in self._codeact_executions.items() if item.status != "running"]
+            for old in unattached[:-_MAX_UNATTACHED_CODEACT_EXECUTIONS]:
+                del self._codeact_executions[old]
 
     def _acp_observation(self, event: Mapping[str, object], name: str, value: dict[str, JsonValue]) -> Item | None:
         scope = event.get("subagentRunId")

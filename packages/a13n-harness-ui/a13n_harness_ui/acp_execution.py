@@ -32,6 +32,7 @@ from a13n_harness.acp import (
 from a13n_harness.acp.profile import PROFILE, PROFILE_VERSION
 from a13n_harness.audio_input import AudioInputPolicy
 from a13n_harness.capabilities import AsyncUserInteractionCapability
+from a13n_harness.capabilities.codeact import CODEACT_CATALOG_SOURCE
 from a13n_harness.capabilities.context import restored_history_summary
 from a13n_harness.capabilities.skills import BoundSkillCatalog, SkillManager
 from a13n_harness.content import ContentItem, content_items, input_request, request_input_content
@@ -123,6 +124,7 @@ _NATIVE_STEER_SETTLEMENT_SECONDS = 5.0
 _EXCLUDED_ACP_CONTEXT_SOURCES = frozenset({"a13n.environment", "a13n.environment-mounts"})
 _GOAL_GUIDANCE_SOURCE = "a13n-harness-ui.goal-guidance"
 _HOST_TOOLS_SOURCE = "a13n.acp.host_tools"
+_CODEACT_RUNNERS = ("run_code", "run_program")
 _INBOX_REMINDER_SOURCE = "a13n-harness-ui.inbox-reminder"
 _INPUT_SURFACE_SOURCE = "a13n-harness-ui.input-surface"
 _SKILLS_SELECTION_SOURCE = "a13n-harness-ui.skills"
@@ -247,6 +249,13 @@ def _host_framing(available_tools: frozenset[str], *, devices: bool = False) -> 
             "tools only for attached remote Devices. Select the advertised /environment/<alias> root or shell alias; "
             "omit the selector only for a listed default_mount. Inside commands use target-native paths. "
             "Read local output spill files with your built-in tools."
+        )
+    if runners := [name for name in _CODEACT_RUNNERS if name in available_tools]:
+        hints.append(
+            f"Use harness-host {' or '.join(runners)} to run restricted Python. Batch tools listed in the CodeAct "
+            "catalog, such as multi-step browser workflows, or manage explicit state with store, load and forget. "
+            "In Python, call the listed functions by their Python names with keyword arguments. "
+            "Continue to use your built-in tools for local files and shell commands."
         )
     if "ask_user_question_async" in available_tools:
         hints.append("Use harness-host ask_user_question_async for structured choices the user can answer later.")
@@ -1867,6 +1876,17 @@ class AcpTurn(AbstractHarnessPlugin):
                             )
                             if not history.matches_latest(goal_block):
                                 context_blocks = (*context_blocks, goal_block)
+                        if not tool_names.intersection(_CODEACT_RUNNERS) and history.has_identity(
+                            CODEACT_CATALOG_SOURCE, None
+                        ):
+                            catalog_tombstone = ModelContextBlock(
+                                source_id=CODEACT_CATALOG_SOURCE,
+                                context_group="runtime_state",
+                                placement=ModelContextPlacement.REQUEST_EPILOGUE,
+                                content="CodeAct is unavailable for this turn. Do not use the previous CodeAct catalog.",
+                            )
+                            if not history.matches_latest(catalog_tombstone):
+                                context_blocks = (*context_blocks, catalog_tombstone)
                         withheld = sorted(bridge.advertised_tool_names - tool_names)
                         if withheld or history.has_identity(_HOST_TOOLS_SOURCE, None):
                             host_tools_block = ModelContextBlock(

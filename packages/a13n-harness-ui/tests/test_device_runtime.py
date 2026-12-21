@@ -980,6 +980,7 @@ async def test_acp_device_tools_and_local_callbacks(tmp_path, monkeypatch, mixed
             assert [Path(path) for path in payload["additional"]] == ([additional] if mixed else [])
             if mixed:
                 assert payload["session"] == prewarmed
+            assert {"run_code", "run_program"} <= set(payload["tools"])
             assert "Device source" in str(payload["remote"])
             assert "device-shell" in str(payload["shell"])
             assert payload["retained"] == mixed

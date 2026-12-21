@@ -1286,3 +1286,247 @@ async def test_acp_callback_errors_preserve_codes_with_descriptive_messages(tmp_
         with pytest.raises(RequestError, match="4 MiB read limit") as oversized:
             await client.read_text_file("fixture-session", "/workspace/text")
     assert (oversized.value.code, oversized.value.data) == (-32602, {"code": "acp_file_too_large"})
+
+
+@pytest.mark.parametrize("http", [True, False], ids=["http", "stdio"])
+async def test_acp_codeact_browser_mcp_restores_values_and_anchors_diagnostics(tmp_path, http):
+    import json
+    from base64 import b64encode
+    from hashlib import sha256
+    from io import BytesIO
+    from unittest.mock import AsyncMock
+
+    from a13n_harness import HarnessBuilder, HarnessEvent, HarnessExtensionEvent, HarnessState, RunBindings
+    from a13n_harness.capabilities import BrowserUseCapability, CodeActCapability
+    from a13n_harness.capabilities.browser import BrowserBackend, BrowserObservation, BrowserScreenshot
+    from PIL import Image
+    from pydantic_ai.agent.spec import AgentSpec
+    from pydantic_ai.models.function import FunctionModel
+
+    with BytesIO() as buffer, Image.new("RGB", (16, 16), "blue") as image:
+        image.save(buffer, "JPEG")
+        jpeg = buffer.getvalue()
+    backend = AsyncMock(spec=BrowserBackend)
+    backend.navigate.return_value = '{"dispatch": "dispatched"}'
+    backend.observe.return_value = BrowserObservation("Browser page", "revision", ())
+    backend.screenshot.return_value = BrowserScreenshot(jpeg, "token", 16, 16)
+    bridge = AcpHostToolBridge([BrowserUseCapability(backend), CodeActCapability(allow_owned_handoff=False)])
+
+    async def model(*_):
+        yield "done"
+
+    executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=FunctionModel(stream_function=model))
+    state = HarnessState.new()
+
+    transport = local(tmp_path, "ui", *(("use-http",) if http else ()))
+    async with asyncio.timeout(15), AcpSessionRuntime.open(transport, host_tools=bridge) as acp:
+        for call_id, code in [
+            (
+                "claude-1",
+                'await browser_navigate(url="https://example.test")\n'
+                'await browser_observe()\nawait store(key="reference", value={"ok": True})\nawait browser_screenshot()',
+            ),
+            ("claude-2", 'state = await load(key="reference")\nawait forget(key="reference")\nstate'),
+            ("x" * 300, "await load()"),
+        ]:
+            async with executable.stream(
+                "native fixture", bindings=RunBindings.embedded(), previous_state=state
+            ) as stream:
+                ctx = RunContext(deps=stream.context, model=TestModel(), usage=RunUsage(), run_id=stream.context.run_id)
+                async with bridge.prepare(ctx) as scope:
+                    if acp.session_id is None:
+                        await acp.open_session(setup(tmp_path), discovery=scope)
+                    reply = []
+                    prompt = "codeact-mcp:" + json.dumps(
+                        {"name": "run_code", "arguments": {"code": code}, "call_id": call_id}
+                    )
+                    await acp.prompt(
+                        [schema.TextContentBlock(text=prompt)],
+                        binding=AcpRunBinding(host_tools=scope, on_update=reply.append),
+                    )
+                diagnostics = [
+                    payload
+                    async for event in stream
+                    if isinstance(event, HarnessEvent)
+                    and isinstance(event.event, HarnessExtensionEvent)
+                    and event.event.kind == "diagnostic"
+                    and isinstance(payload := event.event.payload, dict)
+                ]
+                result = stream.result
+                assert result is not None
+                result_state = result.state
+                assert result_state is not None
+                state = HarnessState.model_validate_json(result_state.model_dump_json())
+            mcp = json.loads(
+                "".join(update.content.text for update in reply if isinstance(update, schema.AgentMessageChunk))
+            )
+            assert mcp["isError"] is False
+            started = next(payload for payload in diagnostics if payload["type"] == "codeact_execution_started")
+            if len(call_id) <= 256:
+                assert started["outer_tool_call_id"] == call_id and "outer_tool_call_id_hashed" not in started
+            else:
+                assert started["outer_tool_call_id"] == sha256(call_id.encode()).hexdigest()
+                assert started["outer_tool_call_id_hashed"] is True
+            stored = state.agent_context_state.entries["a13n.codeact"].data
+            assert isinstance(stored, dict)
+            if call_id == "claude-1":
+                assert {"type": "image", "data": b64encode(jpeg).decode(), "mimeType": "image/jpeg"} in mcp["content"]
+                assert stored["values"] == {"reference": {"ok": True}}
+            else:
+                assert json.loads(mcp["content"][0]["text"]) == ({"ok": True} if call_id == "claude-2" else [])
+                assert stored["values"] == {}
+
+    backend.navigate.assert_awaited_once()
+    backend.observe.assert_awaited_once()
+    backend.screenshot.assert_awaited_once()
+
+
+async def test_acp_codeact_catalog_and_state_deduplicate_independently(reviewer_context, tmp_path):
+    from a13n_harness.capabilities import CodeActCapability
+    from a13n_harness.model_context import ModelContextHistory
+    from a13n_harness.tools.prefix import MAX_ACP_EXPORT_TOOL_NAME_LENGTH, compact_tool_name
+    from a13n_harness.toolsets.codeact import CodeActPolicyToolset, CodeActToolPolicy
+
+    native = "lookup." + "x" * 60
+    sandbox = native.replace(".", "_")
+    wire = compact_tool_name(native, max_length=MAX_ACP_EXPORT_TOOL_NAME_LENGTH)
+    tools: FunctionToolset[AgentContext] = FunctionToolset()
+
+    @tools.tool_plain(name=native)
+    def lookup() -> str:
+        return "found"
+
+    bridge = AcpHostToolBridge(
+        [CodeActCapability(allow_owned_handoff=False)],
+        toolsets=[CodeActPolicyToolset(wrapped=tools, policy=CodeActToolPolicy(default=True))],
+    )
+    path = tmp_path / "batch.codeact.py"
+    path.write_text(f'async def main(inputs):\n    return {{"output": await {sandbox}(), "input": inputs["input"]}}\n')
+    runtime = create_environment_runtime(mounts={"workspace": source(tmp_path)}, default_mount="workspace")
+    async with bind(runtime) as environment:
+        context = replace(reviewer_context, environment=environment)
+        ctx = RunContext(deps=context, model=TestModel(), usage=RunUsage())
+        async with bridge.prepare(ctx) as scope:
+            blocks = {block.source_id: block for block in await scope.prompt_context_blocks()}
+            catalog, keys = blocks["codeact.catalog"], blocks["codeact.stored_keys"]
+            assert f"`{sandbox}` (MCP tool `{wire}`)" in catalog.content
+            assert "Default mount: `workspace`" in catalog.content
+            assert await scope._call(
+                {"name": "run_program", "arguments": {"path": "batch.codeact.py", "inputs": {"input": 5}}}, None
+            ) == {
+                "content": [{"type": "text", "text": '{"output": "found", "input": 5}'}],
+                "isError": False,
+            }
+
+            def history(*blocks):
+                return ModelContextHistory(tuple((block.source_id, block.key, block.content_hash) for block in blocks))
+
+            async def sources(prior):
+                return {block.source_id for block in await scope.prompt_context_blocks(history=prior)}
+
+            assert "codeact.catalog" in await sources(history(keys))
+            assert "codeact.stored_keys" in await sources(history(catalog))
+            assert {"codeact.catalog", "codeact.stored_keys"}.isdisjoint(await sources(history(catalog, keys)))
+            await scope._call({"name": "store", "arguments": {"key": "new", "value": 1}}, None)
+            assert {"codeact.stored_keys"} == (await sources(history(catalog, keys))) & {
+                "codeact.catalog",
+                "codeact.stored_keys",
+            }
+        await context._close_run_cleanups()
+
+
+async def test_acp_codeact_proxy_group_only_dispatches_through_controls(reviewer_context):
+    from a13n_harness.capabilities import CodeActCapability
+    from a13n_harness.capabilities.tool_search import ToolSearchCapability, ToolSearchGroup
+    from a13n_harness.toolsets.codeact import CodeActPolicyToolset, CodeActToolPolicy
+
+    tools: FunctionToolset[AgentContext] = FunctionToolset()
+
+    @tools.tool_plain
+    def lookup_private() -> str:
+        return "found via proxy"
+
+    bridge = AcpHostToolBridge(
+        [
+            CodeActCapability(allow_owned_handoff=False),
+            ToolSearchCapability(
+                groups={
+                    "connector": ToolSearchGroup(
+                        source=CodeActPolicyToolset(wrapped=tools, policy=CodeActToolPolicy(default=True)),
+                        description="Connector operations",
+                    )
+                }
+            ),
+        ]
+    )
+    ctx = RunContext(deps=reviewer_context, model=TestModel(), usage=RunUsage())
+    async with bridge.prepare(ctx) as scope:
+        names = await scope.tool_names()
+        assert {"call_tool", "run_code"} <= names
+        assert "lookup_private" not in names
+        with pytest.raises(RequestError, match="Unknown host tool"):
+            await scope._call({"name": "lookup_private"}, None)
+        catalog = next(block for block in await scope.prompt_context_blocks() if block.source_id == "codeact.catalog")
+        assert "`call_tool`" in catalog.content and "`lookup_private`" not in catalog.content
+        result = await scope._call(
+            {
+                "name": "run_code",
+                "arguments": {"code": 'await call_tool(group="connector", tool="lookup_private", arguments={})'},
+            },
+            "proxy-call",
+        )
+        assert result == {"isError": False, "content": [{"type": "text", "text": "found via proxy"}]}
+    await reviewer_context._close_run_cleanups()
+
+
+async def test_acp_codeact_concurrent_mcp_calls_are_isolated_and_cancel_drains(reviewer_context):
+    from a13n_harness.capabilities import CodeActCapability, ToolExecutionCapability
+    from a13n_harness.tool_execution import ToolExecutionRuntime
+    from a13n_harness.toolsets.codeact import CodeActPolicyToolset, CodeActToolPolicy
+
+    entered = asyncio.Event()
+    drained = asyncio.Event()
+    tools: FunctionToolset[AgentContext] = FunctionToolset()
+
+    @tools.tool_plain
+    async def wait_for_cancel() -> None:
+        entered.set()
+        try:
+            await sleep_forever()
+        finally:
+            drained.set()
+
+    bridge = AcpHostToolBridge(
+        [CodeActCapability(), ToolExecutionCapability()],
+        toolsets=[CodeActPolicyToolset(wrapped=tools, policy=CodeActToolPolicy(default=True))],
+    )
+    runtime = ToolExecutionRuntime()
+    context = replace(reviewer_context, tool_execution=runtime)
+    ctx = RunContext(deps=context, model=TestModel(), usage=RunUsage())
+    async with asyncio.timeout(10), bridge.prepare(ctx) as scope:
+        assert context._tool_executions.enabled
+        bridge._bind(scope, "prompt")
+        first = asyncio.create_task(
+            bridge._dispatch(
+                "tools/call", {"name": "run_code", "arguments": {"code": "await wait_for_cancel()"}}, "first"
+            )
+        )
+        try:
+            await entered.wait()
+            result, names = await asyncio.gather(
+                bridge._dispatch(
+                    "tools/call", {"name": "run_code", "arguments": {"code": "1", "restart": True}}, "second"
+                ),
+                bridge._dispatch("tools/list", {}),
+            )
+            assert '"status": "busy"' in result["content"][0]["text"] and not result["isError"]
+            assert "run_code" in {tool["name"] for tool in names["tools"]}
+            assert scope.context.tool_manager is None
+        finally:
+            await bridge._unbind()
+            with pytest.raises(RequestError):
+                await first
+        assert drained.is_set()
+        assert not bridge._calls and not runtime.active
+    await context._close_run_cleanups()
+    await runtime.close()

@@ -451,6 +451,7 @@ class RootRunExecutor:
                 {
                     "generation_digest": composition.generation_digest,
                     "connectors": [item.connector_id for item in composition.connectors],
+                    "codeact": any(recipe.capability == "codeact" for recipe in node.capabilities),
                 }
             ),
             setup=AcpSessionSetup(
@@ -939,6 +940,7 @@ class RootRunExecutor:
                     model_resolver=reconstructed.model_resolver,
                     unattended=self._unattended,
                     tool_execution=self._tool_executions.runtime if self._tool_executions is not None else None,
+                    codeact_state=self._tool_executions.state(thread_id) if self._tool_executions is not None else None,
                 )
                 try:
                     async with reconstructed.executable.stream(bindings=bindings, previous_state=state) as stream:
@@ -1607,11 +1609,7 @@ class RootRunExecutor:
                 metadata=admission.external_context.model_copy(deep=True).metadata,
                 request_context=admission.external_context.request_context(),
                 tool_execution=self._tool_executions.runtime if self._tool_executions is not None else None,
-                codeact_state=(
-                    self._tool_executions.state(thread_id)
-                    if self._tool_executions is not None and acp_turn is None
-                    else None
-                ),
+                codeact_state=self._tool_executions.state(thread_id) if self._tool_executions is not None else None,
                 instance=instance,
                 configuration=reconstructed.run_configuration,
                 environment=None if environment is None else environment.runtime,

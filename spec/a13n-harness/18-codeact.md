@@ -166,6 +166,8 @@ Both runner definitions are sequential parent tools within their native model-re
 
 Only one `run_code` call can own its inline session at a time. An overlapping entry, including one from a later model response while the first feed is retained, returns a normal result with `codeact: {status: "busy", inline_state: "unchanged", executed: false}` and guidance to wait for and inspect the active execution. Its completion event has status `busy`, zero nested calls, no error type, and `side_effect_uncertain: false`. The request evaluates no source and preserves the active feed even with `restart=True`. `run_program` always uses a fresh session. Independent retained programs from successive model responses, or a program and an inline feed, may overlap under ordinary parallel policy. Each execution retains its original catalog, budget, result and cancellation ownership; cancelling one does not cancel its sibling. Shared external effects and stored keys still require Agent-chosen ordering.
 
+In an outbound [ACP prompt](25-acp.md#host-tools-and-instructions), the Host bridge keeps CodeAct runners inline. Prompt cancellation revokes the runner and drains its nested callbacks. The ACP runners do not submit native final output.
+
 One lazily initialized worker pool belongs to the logical Run. Concurrent first use initializes it once; independent sessions acquire separate checkouts. The pool admits at most four workers, so occupied checkouts can impose capacity backpressure. A persistent inline session holds its checkout between successful feeds. This capacity wait is separate from explicit Thread ordering and the inline busy guard.
 
 ## `run_code`
@@ -261,6 +263,8 @@ The projection is produced after callback cleanup from the same observations use
 ## Events and Data Safety
 
 CodeAct emits typed Harness `diagnostic` extension payloads for execution start/completion and nested call start/completion. Correlation includes a fresh execution ID, the outer tool-call ID, nested call IDs and ordinals, canonical and sandbox names, execution kind, source digest and optional logical path, terminal status, durations, byte counts, error category, and side-effect uncertainty.
+
+Native and ACP display streams correlate these observations to the owning runner tool row within the same display scope. The `content.codeact` summary contains `execution_id`, `kind`, `status`, `call_count`, and ordered `calls`, with `duration_ms`, `error_type`, and `side_effect_uncertain` when known. Each call contains `ordinal`, `tool`, and `outcome`, with `duration_ms` and `error_type` when known. The summary retains the first 64 calls by ordinal, reports further calls as `omitted_calls`, and bounds label sizes. A delayed tool row receives the matching summary; an unanchored execution has no synthetic tool row. Raw diagnostic events remain available to stream observers.
 
 An inline approval override that triggers skill review after a nested call's start event settles that event pair with `outcome=paused` and no side-effect uncertainty. The pause return's `started_calls` and `completed_calls` exclude that unexecuted call.
 

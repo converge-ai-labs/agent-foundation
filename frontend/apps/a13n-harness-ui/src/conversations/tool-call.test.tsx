@@ -205,6 +205,83 @@ it("keeps shell output readable and exposes complete input and result without De
   expect(screen.getByText("warning")).toBeTruthy();
 });
 
+it("expands CodeAct with Python highlighting, nested outcomes, and uncertain effects", async () => {
+  render(
+    <ToolCall
+      tool={{
+        id: "code",
+        name: "run_code",
+        acp: { name: "mcp__harness-host__run_code", kind: "execute" },
+        input: { code: "await browser_act()" },
+        codeact: {
+          execution_id: "exec",
+          kind: "inline",
+          status: "timed_out",
+          error_type: "TimeoutError",
+          side_effect_uncertain: true,
+          call_count: 3,
+          omitted_calls: 1,
+          calls: [
+            {
+              ordinal: 1,
+              tool: "browser_observe",
+              outcome: "completed",
+              duration_ms: 42,
+            },
+            {
+              ordinal: 2,
+              tool: "browser_act",
+              outcome: "failed",
+              error_type: "BrowserError",
+            },
+          ],
+        },
+      }}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Run code" }));
+  const rows = within(
+    screen.getByRole("list", { name: "Tool calls" }),
+  ).getAllByRole("listitem");
+  expect(within(rows[0]).getByText("browser_observe")).toBeTruthy();
+  expect(within(rows[0]).getByText("Completed")).toBeTruthy();
+  expect(within(rows[1]).getByText("browser_act")).toBeTruthy();
+  expect(within(rows[1]).getByText("Failed")).toBeTruthy();
+  expect(within(rows[1]).getByText("BrowserError")).toBeTruthy();
+  expect(screen.queryByText("42 ms")).toBeNull();
+  expect(screen.getByText("1 call omitted")).toBeTruthy();
+  expect(screen.getByText("Some actions may have taken effect.")).toBeTruthy();
+  expect(screen.getByText(/TimeoutError/)).toBeTruthy();
+  expect((await screen.findByText("await")).closest("code")?.textContent).toBe(
+    "await browser_act()",
+  );
+});
+
+it("keeps the program path as the summary during a nested browser call", () => {
+  const tool = {
+    id: "program",
+    live: true,
+    name: "run_program",
+    input: { path: "demo.codeact.py" },
+    codeact: {
+      execution_id: "exec",
+      kind: "program" as const,
+      status: "running" as const,
+      call_count: 1,
+      calls: [{ ordinal: 1, tool: "browser_act", outcome: "running" as const }],
+    },
+  };
+  expect(describeTool(tool)).toMatchObject({
+    label: "Run program",
+    summary: "demo.codeact.py",
+  });
+  render(<ToolCall tool={tool} />);
+  fireEvent.click(
+    screen.getByRole("button", { name: /Run program demo.codeact.py/ }),
+  );
+  expect(screen.getByText("browser_act")).toBeTruthy();
+});
+
 it("discloses omitted input and results instead of presenting empty data as complete", () => {
   render(
     <ToolCall
