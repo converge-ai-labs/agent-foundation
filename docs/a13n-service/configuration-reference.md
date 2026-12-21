@@ -352,9 +352,9 @@ The tables are generated from `Settings`. Contributors updating those definition
 
 ## `composer`
 
-| Setting           | Environment variable    | Type / choices  | Constraints and default                                                                |
-| ----------------- | ----------------------- | --------------- | -------------------------------------------------------------------------------------- |
-| `composer.models` | `A13N_COMPOSER__MODELS` | array of string | default=["gpt-5.6-luna", "claude-sonnet-5", "deepseek-v4.1-flash", "gemini-3.8-flash"] |
+| Setting           | Environment variable    | Type / choices  | Constraints and default                                                                                                                             |
+| ----------------- | ----------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `composer.models` | `A13N_COMPOSER__MODELS` | array of string | default=["claude-opus-5-6", "claude-sonnet-5-6", "gpt-5.6-luna", "claude-sonnet-5-5", "claude-sonnet-5", "deepseek-v4.1-flash", "gemini-3.8-flash"] |
 
 ## `telemetry`
 

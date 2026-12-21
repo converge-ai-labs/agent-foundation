@@ -91,6 +91,8 @@ API_MODEL_SUGGESTIONS: dict[str, tuple[str, ...]] = {
     "openai-responses": (*_OPENAI_MODELS[:2], GPT_63_ASTRA, *_OPENAI_MODELS[2:]),
     "openai-chat": _OPENAI_MODELS,
     "anthropic": (
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
         "claude-sonnet-5-5",
         "claude-opus-5-5",
         "claude-haiku-5-5",
@@ -108,7 +110,8 @@ API_MODEL_SUGGESTIONS: dict[str, tuple[str, ...]] = {
         "gemini-3.5-flash",
     ),
     "openrouter": (
-        "anthropic/claude-sonnet-5.5",
+        "anthropic/claude-opus-5.6",
+        "anthropic/claude-sonnet-5.6",
         "openai/gpt-6.1-sol",
         "moonshotai/kimi-k3",
         "anthropic/claude-sonnet-4.6",
@@ -130,8 +133,18 @@ API_MODEL_SUGGESTIONS: dict[str, tuple[str, ...]] = {
     "fireworks": ("accounts/fireworks/models/ember-1", "accounts/fireworks/models/gpt-oss-120b"),
     "cerebras": ("gpt-oss-120b", "qwen-3.8-27b"),
     "sambanova": ("MiniMax-M2.7", "DeepSeek-V3.1", "Meta-Llama-3.3-70B-Instruct", "gpt-oss-120b"),
-    "cloudflare": ("openai/gpt-5.4", "anthropic/claude-sonnet-4.6", "google/gemini-3-flash"),
-    "vercel": ("anthropic/claude-sonnet-5.5", "openai/gpt-6.1-sol", "moonshotai/kimi-k3"),
+    "cloudflare": (
+        "openai/gpt-5.4",
+        "anthropic/claude-opus-5.6",
+        "anthropic/claude-sonnet-5.6",
+        "google/gemini-3-flash",
+    ),
+    "vercel": (
+        "anthropic/claude-opus-5.6",
+        "anthropic/claude-sonnet-5.6",
+        "openai/gpt-6.1-sol",
+        "moonshotai/kimi-k3",
+    ),
     "grok": ("grok-4.7", "grok-4.6", "grok-4.5", "grok-4.20-0309-reasoning"),
     "xai": ("grok-4.7", "grok-4.6", "grok-4.5", "grok-4.20-0309-reasoning"),
 }
@@ -238,6 +251,8 @@ def known_model_characteristics(route: str, *, identity: str | None = None) -> H
         # Reviewed routed spellings; do not strip arbitrary suffixes or rewrite
         # version punctuation on custom model IDs.
         catalog_key = {
+            "anthropic/claude-opus-5.6": "anthropic:claude-opus-5-6",
+            "anthropic/claude-sonnet-5.6": "anthropic:claude-sonnet-5-6",
             "anthropic/claude-sonnet-5.5": "anthropic:claude-sonnet-5-5",
             "anthropic/claude-opus-5.5": "anthropic:claude-opus-5-5",
             "anthropic/claude-haiku-5.5": "anthropic:claude-haiku-5-5",
@@ -329,6 +344,8 @@ _OUTPUT_PRESET_MODELS: dict[str, frozenset[str]] = {
     "openai": frozenset({"gpt-5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra"}),
     "anthropic": frozenset(
         {
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
             "claude-sonnet-5-5",
             "claude-opus-5-5",
             "claude-haiku-5-5",
@@ -399,6 +416,8 @@ def settings_presets(provider: str, model_id: str) -> tuple[SettingsPreset, ...]
         # Routed limits can differ from the native endpoint; only reviewed routes
         # receive a budget. Do not normalize arbitrary aliases or route suffixes.
         budget_provider, model_id = {
+            "anthropic/claude-opus-5.6": ("anthropic", "claude-opus-5-6"),
+            "anthropic/claude-sonnet-5.6": ("anthropic", "claude-sonnet-5-6"),
             "anthropic/claude-sonnet-4.6": ("anthropic", "claude-sonnet-4-6"),
             "openai/gpt-5.4": ("openai", "gpt-5.4"),
             "google/gemini-2.5-pro": ("google", "gemini-2.5-pro"),

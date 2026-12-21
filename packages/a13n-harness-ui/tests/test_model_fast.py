@@ -9,7 +9,13 @@ from pydantic import ValidationError
 
 @pytest.mark.parametrize(
     "route",
-    ["grok-build:grok-4", "anthropic:claude-sonnet-4-6"],
+    [
+        "grok-build:grok-4",
+        "anthropic:claude-sonnet-4-6",
+        "anthropic:claude-opus-5-6",
+        "anthropic:claude-opus-5-6-20261221",
+        "anthropic:claude-sonnet-5-6",
+    ],
 )
 def test_unreviewed_connections_reject_override_but_preserve_defaults(route):
     assert not describe_fast(route, {}).supported
@@ -17,6 +23,12 @@ def test_unreviewed_connections_reject_override_but_preserve_defaults(route):
         with pytest.raises(CompositionError, match="Fast controls"):
             apply_fast(route, {}, selected)
     assert apply_fast(route, {"custom": True}, None) == {"custom": True}
+
+
+def test_anthropic_opus_5_5_still_supports_fast():
+    route = "anthropic:claude-opus-5-5"
+    assert describe_fast(route, {}).supported
+    assert apply_fast(route, {}, True) == {"anthropic_speed": "fast"}
 
 
 @pytest.mark.parametrize(

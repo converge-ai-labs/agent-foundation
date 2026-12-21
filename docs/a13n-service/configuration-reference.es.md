@@ -352,9 +352,9 @@ Las tablas se generan a partir de `Settings`. Si modificas esas definiciones, vu
 
 ## `composer`
 
-| Ajuste            | Variable de entorno     | Tipo / opciones  | Restricciones y valor predeterminado                                                   |
-| ----------------- | ----------------------- | ---------------- | -------------------------------------------------------------------------------------- |
-| `composer.models` | `A13N_COMPOSER__MODELS` | lista de cadenas | default=["gpt-5.6-luna", "claude-sonnet-5", "deepseek-v4.1-flash", "gemini-3.8-flash"] |
+| Ajuste            | Variable de entorno     | Tipo / opciones  | Restricciones y valor predeterminado                                                                                                                |
+| ----------------- | ----------------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `composer.models` | `A13N_COMPOSER__MODELS` | lista de cadenas | default=["claude-opus-5-6", "claude-sonnet-5-6", "gpt-5.6-luna", "claude-sonnet-5-5", "claude-sonnet-5", "deepseek-v4.1-flash", "gemini-3.8-flash"] |
 
 ## `telemetry`
 

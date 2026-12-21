@@ -352,9 +352,9 @@ Les tableaux sont générés à partir de `Settings`. Les contributeurs qui modi
 
 ## `composer`
 
-| Paramètre         | Variable d’environnement | Type / choix       | Contraintes et valeur par défaut                                                       |
-| ----------------- | ------------------------ | ------------------ | -------------------------------------------------------------------------------------- |
-| `composer.models` | `A13N_COMPOSER__MODELS`  | tableau de chaînes | default=["gpt-5.6-luna", "claude-sonnet-5", "deepseek-v4.1-flash", "gemini-3.8-flash"] |
+| Paramètre         | Variable d’environnement | Type / choix       | Contraintes et valeur par défaut                                                                                                                    |
+| ----------------- | ------------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `composer.models` | `A13N_COMPOSER__MODELS`  | tableau de chaînes | default=["claude-opus-5-6", "claude-sonnet-5-6", "gpt-5.6-luna", "claude-sonnet-5-5", "claude-sonnet-5", "deepseek-v4.1-flash", "gemini-3.8-flash"] |
 
 ## `telemetry`
 

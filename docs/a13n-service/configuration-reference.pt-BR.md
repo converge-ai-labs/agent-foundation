@@ -352,9 +352,9 @@ As tabelas são geradas a partir de `Settings`. Contribuidores que alterarem ess
 
 ## `composer`
 
-| Configuração      | Variável de ambiente    | Tipo / opções    | Restrições e valor padrão                                                              |
-| ----------------- | ----------------------- | ---------------- | -------------------------------------------------------------------------------------- |
-| `composer.models` | `A13N_COMPOSER__MODELS` | array de strings | default=["gpt-5.6-luna", "claude-sonnet-5", "deepseek-v4.1-flash", "gemini-3.8-flash"] |
+| Configuração      | Variável de ambiente    | Tipo / opções    | Restrições e valor padrão                                                                                                                           |
+| ----------------- | ----------------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `composer.models` | `A13N_COMPOSER__MODELS` | array de strings | default=["claude-opus-5-6", "claude-sonnet-5-6", "gpt-5.6-luna", "claude-sonnet-5-5", "claude-sonnet-5", "deepseek-v4.1-flash", "gemini-3.8-flash"] |
 
 ## `telemetry`
 

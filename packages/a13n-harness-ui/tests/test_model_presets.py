@@ -13,12 +13,32 @@ from a13n_harness_ui.errors import CompositionError
 from a13n_harness_ui.interactive.onboarding import SetupCancelled, run_setup
 from a13n_harness_ui.interactive.setup import SetupWizard
 from a13n_harness_ui.model_adapters import PydanticAiModelAdapter
-from a13n_harness_ui.model_presets import settings_presets
+from a13n_harness_ui.model_presets import known_model_characteristics, settings_presets
 from a13n_harness_ui.model_prompt_cache import apply_prompt_cache_defaults
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 
 pytestmark = pytest.mark.usefixtures("migrated_databases")
+
+
+@pytest.mark.parametrize("variant", ["opus", "sonnet"])
+@pytest.mark.parametrize("provider", ["openrouter", "vercel"])
+def test_routed_claude_5_6_inherits_image_input_without_assuming_context_size(provider, variant):
+    facts = known_model_characteristics(f"{provider}:anthropic/claude-{variant}-5.6")
+    assert facts is not None
+    assert facts.capabilities == {"image_understanding"}
+    assert facts.context_window_tokens is None
+
+
+@pytest.mark.parametrize("variant", ["opus", "sonnet"])
+def test_openrouter_claude_5_6_reasoning_presets_include_output_budgets(variant):
+    presets = settings_presets("openrouter", f"anthropic/claude-{variant}-5.6")
+    assert {preset.key: preset.settings.get("max_tokens") for preset in presets} == {
+        "high": 32768,
+        "medium": 32768,
+        "low": 16384,
+        "default": None,
+    }
 
 
 @pytest.mark.anyio
