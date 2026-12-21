@@ -54,7 +54,7 @@ Envd reports `awaiting_approval` for up to 120 seconds during WebSocket upgrade.
 
 ### Managed
 
-Envd discovers the configured channel or uses the trusted executable override. The managed profile is created or adopted only when empty or already marked as an Envd profile, outside personal browser directories (including package directories and any explicit user data override), and exclusively locked for the lifetime of the owned process. Envd does not copy or commandeer a personal profile.
+Envd discovers the configured channel or uses the trusted executable override. The managed profile is created or adopted only when empty or already marked as an Envd profile, outside personal browser directories (including package directories and any explicit user data override), and exclusively locked for the lifetime of the owned process. Envd checks for overlap before and after creating the managed directory, and rejects unresolved personal paths before marking the directory as owned.
 
 Envd launches the browser with `--user-data-dir=<managed_profile_dir>`, `--remote-debugging-address=127.0.0.1`, `--remote-debugging-port=0`, `--no-first-run`, `--no-default-browser-check`, and `about:blank`. Envd waits up to 20 seconds for the managed endpoint and upgrades its browser-level socket. Preparation can reuse a still-running browser that Envd launched. Explicit stop and graceful shutdown request browser exit, with bounded forced cleanup if the owned process does not leave.
 

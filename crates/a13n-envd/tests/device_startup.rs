@@ -141,6 +141,24 @@ fn startup_rejects_browser_profile_before_cleaning_stale_runtime_generations() {
 }
 
 #[test]
+fn unknown_browser_option_does_not_echo_an_inline_value() {
+    let fixture = Fixture::new();
+    let mut command = fixture.command();
+    command.args([
+        "daemon",
+        "--browser",
+        "attach",
+        "--browser-cdp-url=ws://127.0.0.1:9222/devtools/browser/49d7b7a3-58a7-420f-ae71-aedf53bad5ad?secret=synthetic",
+    ]);
+    let output = fixture.reject(command);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unknown argument: --browser-cdp-url"));
+    assert!(!stderr.contains("ws://"));
+    assert!(!stderr.contains("49d7b7a3"));
+    assert!(!stderr.contains("secret=synthetic"));
+}
+
+#[test]
 fn explicit_daemon_mode_preserves_stdio_eof_and_startup_options() {
     let fixture = Fixture::new();
     let mut command = fixture.command();

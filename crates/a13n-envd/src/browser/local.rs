@@ -620,7 +620,12 @@ impl Launch {
         profile: &Path,
     ) -> Result<Self, Reason> {
         let executable = executable(channel, override_path).ok_or(Reason::ExecutableNotFound)?;
-        let (path, owner) = lock_profile(profile).map_err(|_| Reason::ProfileUnavailable)?;
+        let roots = CHANNELS.into_iter().flat_map(standard_user_data_roots);
+        #[cfg(target_os = "linux")]
+        let roots = roots.chain(user_data_override(Channel::Chrome).and_then(explicit_root));
+        let roots: Vec<_> = roots.collect();
+        let (path, owner) =
+            lock_profile(profile, &roots).map_err(|_| Reason::ProfileUnavailable)?;
         Ok(Self {
             path,
             executable,
@@ -676,25 +681,30 @@ impl Drop for ProfileLock {
     }
 }
 
-fn lock_profile(path: &Path) -> io::Result<(PathBuf, ProfileLock)> {
+fn lock_profile(path: &Path, personal_roots: &[PathBuf]) -> io::Result<(PathBuf, ProfileLock)> {
     use std::io::{Read, Write};
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "not an envd managed profile");
-    // Resolve aliases before comparing with personal browser roots, including
-    // an absolute Linux override. An existing directory is never adopted if populated.
+    let ensure_separate = |path: &Path| {
+        for root in personal_roots {
+            // An unresolved alias may lead into the proposed profile. Require
+            // a resolved path instead of comparing the alias lexically.
+            let root = crate::config::canonical_prospective_path(root).map_err(io::Error::other)?;
+            if path.starts_with(&root) || root.starts_with(path) {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    };
     if fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_dir()) {
         return Err(invalid());
     }
     let path = crate::config::canonical_prospective_path(path).map_err(io::Error::other)?;
-    let roots = CHANNELS.into_iter().flat_map(standard_user_data_roots);
-    #[cfg(target_os = "linux")]
-    let roots = roots.chain(user_data_override(Channel::Chrome).and_then(explicit_root));
-    if roots.into_iter().any(|root| {
-        let root = crate::config::canonical_prospective_path(&root).unwrap_or(root);
-        path.starts_with(&root) || root.starts_with(&path)
-    }) {
-        return Err(invalid());
-    }
+    ensure_separate(&path)?;
     fs::create_dir_all(&path)?;
+    // Once the path exists, canonicalization can resolve aliases that depend
+    // on filesystem case or normalization rules. Check before marking it owned.
+    let path = fs::canonicalize(path)?;
+    ensure_separate(&path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -991,9 +1001,20 @@ mod tests {
         let launch = Launch::prepare(Channel::Chrome, Some(&executable), &profile).unwrap();
         let mut browser = launch.spawn(None).await.unwrap();
         assert!(browser.running());
-        assert!(lock_profile(&profile).is_err());
+        assert!(lock_profile(&profile, &[]).is_err());
         assert!(browser.stop().await);
-        assert!(lock_profile(&profile).is_ok());
+        assert!(lock_profile(&profile, &[]).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_admission_rejects_a_dangling_personal_alias_before_creating_its_target() {
+        let root = tempfile::tempdir().unwrap();
+        let personal = root.path().join("personal");
+        let managed = root.path().join("managed");
+        std::os::unix::fs::symlink("managed", &personal).unwrap();
+        assert!(lock_profile(&managed, &[personal]).is_err());
+        assert!(!managed.exists());
     }
 
     #[test]
@@ -1002,12 +1023,12 @@ mod tests {
         let personal = root.path().join("existing");
         fs::create_dir(&personal).unwrap();
         fs::write(personal.join("Preferences"), b"user data").unwrap();
-        assert!(lock_profile(&personal).is_err());
+        assert!(lock_profile(&personal, &[]).is_err());
         assert!(!personal.join(PROFILE_MARKER).exists());
         let managed = root.path().join("managed");
-        let (_, first) = lock_profile(&managed).unwrap();
-        assert!(lock_profile(&managed).is_err());
+        let (_, first) = lock_profile(&managed, &[]).unwrap();
+        assert!(lock_profile(&managed, &[]).is_err());
         drop(first);
-        lock_profile(&managed).unwrap();
+        lock_profile(&managed, &[]).unwrap();
     }
 }

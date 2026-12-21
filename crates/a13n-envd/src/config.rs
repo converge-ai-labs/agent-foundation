@@ -1316,7 +1316,8 @@ impl StartupArguments {
                     | "--browser-profile-dir"
                     | "--browser-cdp-url"
             ) {
-                return Err(ConfigError::new(format!("unknown argument: {flag}")));
+                let name = flag.split_once('=').map_or(flag.as_str(), |(name, _)| name);
+                return Err(ConfigError::new(format!("unknown argument: {name}")));
             }
             if !seen.insert(flag.clone()) {
                 return Err(ConfigError::new(format!("duplicate argument: {flag}")));
