@@ -4,11 +4,12 @@ import re
 from pathlib import Path
 
 import pytest
+from a13n_harness.content import request_input_content
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.errors import ThreadError
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.surfaces import BranchRequest, NewThreadDefaults, RootOperationStatus
-from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
+from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelRequest
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from .test_app import _settings, _write_configuration
@@ -32,10 +33,10 @@ async def test_tools_project_updates_fork_and_branch_independently(tmp_path, mon
                     block
                     for message in messages
                     if isinstance(message, ModelRequest)
-                    for part in message.parts
-                    if isinstance(part, UserPromptPart)
+                    for item in request_input_content(message)
+                    if isinstance(item.value, str)
                     for block in re.findall(
-                        r'<thread-links thread_id="[^"]+">.*?</thread-links>', str(part.content), re.DOTALL
+                        r'<thread-links thread_id="[^"]+">.*?</thread-links>', item.value, re.DOTALL
                     )
                 ]
             )

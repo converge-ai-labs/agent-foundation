@@ -152,7 +152,7 @@ class RuntimeContextConfiguration(BaseModel):
 
 @dataclass(init=False)
 class RuntimeContextCapability(AbstractModelContextCapability):
-    """Append one bounded current runtime projection at eligible boundaries."""
+    """Retain selected Host metadata and project current telemetry per request."""
 
     id = RUNTIME_CONTEXT_CAPABILITY_ID
 
@@ -166,52 +166,59 @@ class RuntimeContextCapability(AbstractModelContextCapability):
         handler: ModelContextNext,
     ) -> ModelContextProjection:
         projection = await handler(request)
-        payload: dict[str, JsonValue] = {}
-        if self.configuration.include_elapsed_time:
-            payload["elapsed_seconds"] = round(ctx.deps.elapsed_seconds, 1)
-        if self.configuration.context_window_tokens is not None:
-            payload["context_window_tokens"] = self.configuration.context_window_tokens
-        latest_request_tokens = _latest_request_tokens(ctx.messages)
-        if self.configuration.include_latest_request_usage and latest_request_tokens is not None:
-            payload["latest_request_tokens"] = latest_request_tokens
+        blocks = list(projection.blocks)
+        configuration = self.configuration
         if request.kind is ModelContextRequestKind.INPUT:
-            if self.configuration.include_current_time:
-                payload["current_time"] = datetime.now(UTC).isoformat()
-            if self.configuration.include_usage:
-                payload["usage"] = {
-                    "requests": ctx.usage.requests,
-                    "tool_calls": ctx.usage.tool_calls,
-                    "input_tokens": ctx.usage.input_tokens,
-                    "output_tokens": ctx.usage.output_tokens,
-                }
             selected_metadata = {
-                key: ctx.deps.metadata[key] for key in self.configuration.metadata_keys if key in ctx.deps.metadata
+                key: ctx.deps.metadata[key] for key in configuration.metadata_keys if key in ctx.deps.metadata
             }
             if selected_metadata:
-                payload["metadata"] = cast(JsonValue, selected_metadata)
-        encoded = dump_json_bytes(payload, sort_keys=True)
-        if len(encoded) > self.configuration.max_bytes:
-            payload.pop("metadata", None)
+                encoded = dump_json_bytes({"metadata": cast(JsonValue, selected_metadata)}, sort_keys=True)
+                if len(encoded) <= configuration.max_bytes:
+                    block = self._block(encoded, key="metadata")
+                    if not request.history.matches_latest(block):
+                        blocks.append(block)
+
+        payload: dict[str, JsonValue] = {}
+        if configuration.include_elapsed_time:
+            payload["elapsed_seconds"] = round(ctx.deps.elapsed_seconds, 1)
+        if configuration.context_window_tokens is not None:
+            payload["context_window_tokens"] = configuration.context_window_tokens
+        if (
+            configuration.include_latest_request_usage
+            and (latest_request_tokens := _latest_request_tokens(ctx.messages)) is not None
+        ):
+            payload["latest_request_tokens"] = latest_request_tokens
+        if configuration.include_current_time:
+            payload["current_time"] = datetime.now(UTC).isoformat()
+        if configuration.include_usage and request.kind is ModelContextRequestKind.INPUT:
+            payload["usage"] = {
+                "requests": ctx.usage.requests,
+                "tool_calls": ctx.usage.tool_calls,
+                "input_tokens": ctx.usage.input_tokens,
+                "output_tokens": ctx.usage.output_tokens,
+            }
+        if payload:
             encoded = dump_json_bytes(payload, sort_keys=True)
-        if len(encoded) > self.configuration.max_bytes:
-            raise DefinitionError(
-                "Runtime context byte limit cannot encode its minimum projection.",
-                code="runtime_context_limit_invalid",
-            )
-        reminder = f"{_RUNTIME_OPEN}\n{encoded.decode('utf-8')}\n{_RUNTIME_CLOSE}"
-        block = ModelContextBlock(
+            if len(encoded) > configuration.max_bytes:
+                raise DefinitionError(
+                    "Runtime context byte limit cannot encode its minimum projection.",
+                    code="runtime_context_limit_invalid",
+                )
+            blocks.append(self._block(encoded, scope="request"))
+        return replace(projection, blocks=tuple(blocks))
+
+    @staticmethod
+    def _block(
+        encoded: bytes, *, key: str | None = None, scope: Literal["durable", "request"] = "durable"
+    ) -> ModelContextBlock:
+        return ModelContextBlock(
             source_id=RUNTIME_CONTEXT_CAPABILITY_ID,
             context_group="runtime_state",
             placement=ModelContextPlacement.REQUEST_EPILOGUE,
-            content=reminder,
-        )
-        if request.history.matches_latest(block):
-            return projection
-        return ModelContextProjection(
-            blocks=(
-                *projection.blocks,
-                block,
-            )
+            content=f"{_RUNTIME_OPEN}\n{encoded.decode('utf-8')}\n{_RUNTIME_CLOSE}",
+            key=key,
+            scope=scope,
         )
 
 
@@ -849,6 +856,7 @@ class HandoffCapability(AbstractModelContextCapability):
                     context_group="conversation",
                     placement=ModelContextPlacement.REQUEST_EPILOGUE,
                     content=content,
+                    scope="request",
                 ),
             )
         )

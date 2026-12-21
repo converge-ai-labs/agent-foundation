@@ -945,7 +945,6 @@ async def test_compaction_preserves_native_provider_cache_prefixes() -> None:
             output_type=str,
             model=model,
             capabilities=(
-                RuntimeContextCapability(),
                 WorkingStateCapability(),
                 CompactionCapability(CompactionPolicy(trigger_tokens=threshold)),
             ),
@@ -2027,7 +2026,7 @@ async def test_handoff_reminder_switches_independently_control_each_phase(
     assert ("Use `summarize` when the current phase" in requests[1]) is tool_results_expected
 
 
-async def test_new_task_summary_reminder_is_not_duplicated_on_recovery() -> None:
+async def test_new_task_summary_reminder_is_not_replayed_from_recovery_history() -> None:
     calls: list[str] = []
 
     async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
@@ -2057,7 +2056,8 @@ async def test_new_task_summary_reminder_is_not_duplicated_on_recovery() -> None
         ),
     )
     assert result.output_or_raise() == "done"
-    assert [call.count("Last observed context:") for call in calls] == [1, 1]
+    assert [call.count("Last observed context:") for call in calls] == [1, 0]
+    assert "Last observed context:" not in _user_text(list(result.state.message_history))
 
 
 async def test_deferred_resume_skips_summary_reminders_at_the_exact_boundary() -> None:
@@ -2162,7 +2162,8 @@ async def test_notes_workspace_and_file_context_are_input_only_while_runtime_and
     assert "Keep prefix" not in input_text
     assert '<context-reminder source="a13n.handoff">' not in input_text
 
-    assert seen[1][0] == seen[0][0]
+    assert _user_text([seen[1][0]]) == _user_text([result.state.message_history[0]])
+    assert '<runtime-context source="a13n-harness">' not in _user_text([seen[1][0]])
     tool_results_text = _user_text([seen[1][-1]])
     assert "Workspace file outline (content not loaded)" not in tool_results_text
     assert "Default repository guidance" not in tool_results_text
@@ -2214,7 +2215,9 @@ async def test_runtime_and_file_context_preserve_history_and_refresh_current_val
     first_text = _user_text(seen[0])
     second_text = _user_text(seen[1])
     assert "Repository guidance v1" in first_text
-    assert ModelMessagesTypeAdapter.dump_json([seen[1][0]]) == ModelMessagesTypeAdapter.dump_json([seen[0][0]])
+    assert ModelMessagesTypeAdapter.dump_json([seen[1][0]]) == ModelMessagesTypeAdapter.dump_json(
+        [first.state.message_history[0]]
+    )
     assert "Repository guidance v1" in second_text
     assert "Repository guidance v2" in second_text
     assert "/workspace/new-project/AGENTS.md" not in first_text
@@ -2223,7 +2226,8 @@ async def test_runtime_and_file_context_preserve_history_and_refresh_current_val
     assert '"tenant":"alpha"' in second_text
     assert '"tenant":"beta"' in second_text
     assert "secret" not in second_text
-    assert second_text.count('<runtime-context source="a13n-harness">') == 2
+    assert second_text.count('<runtime-context source="a13n-harness">') == 3
+    assert _user_text(list(second.state.message_history)).count('<runtime-context source="a13n-harness">') == 2
     # Paths stay selected; only the independent body and guidance index change.
     assert second_text.count("Current file context paths:") == 1
     assert second_text.count('<file-context source="a13n-harness">') == 5
