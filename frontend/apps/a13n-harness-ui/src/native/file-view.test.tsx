@@ -416,8 +416,13 @@ it("dismisses the capture offer on Escape, Wrap, or a real click on Markdown Pre
   await user.keyboard("{Escape}");
   expect(editor.dom.querySelector(".cm-tooltip")).toBeNull();
   await select(7);
-  await user.click(mode("Wrap long lines"));
-  expect(document.activeElement).toBe(editor.contentDOM);
+  await user.click(
+    within(f.details).getByRole("button", { name: "File details" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitemcheckbox", { name: "Wrap long lines" }),
+  );
+  await waitFor(() => expect(document.activeElement).toBe(editor.contentDOM));
   expect(editor.dom.querySelector(".cm-tooltip")).toBeNull();
   await select(8);
   await user.click(mode("Preview"));
@@ -611,7 +616,10 @@ it("does not capture Find matches or offer to capture the match after closing Fi
   await enabledHeader(f.toolbar);
   const editor = await captureEditor(path);
   act(() => editor.focus());
-  fireEvent.click(within(f.toolbar).getByRole("button", { name: "Find" }));
+  await userEvent.click(
+    within(f.details).getByRole("button", { name: "File details" }),
+  );
+  await userEvent.click(await screen.findByRole("menuitem", { name: /Find/ }));
   const find = await screen.findByRole("textbox", { name: "Find" });
   fireEvent.change(find, { target: { value: "second" } });
   fireEvent.keyDown(find, { key: "Enter" });
@@ -800,3 +808,75 @@ it.each(["cold read", "stale buffer"])(
     }
   },
 );
+
+it("opens HTML files in sandboxed preview mode by default and toggles to text", async () => {
+  const path = "/project/mockup.html";
+  const html =
+    "<!doctype html><html><body><h1>Before / After</h1><script>alert(1)</script></body></html>";
+  const value = {
+    ...file(html, "rev-html", path),
+    media_type: "text/html",
+  };
+  const queries = new QueryClient();
+  const buffers = new Map<string, FileBuffer>();
+  const GET = vi.fn(async () => ({ data: value }));
+  render(
+    <QueryClientProvider client={queries}>
+      <TransportContext value={{ client: { GET } } as unknown as Transport}>
+        <FileBuffers value={buffers}>
+          <FileView path={path} open={vi.fn()} />
+        </FileBuffers>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  const frame = (await screen.findByTitle("HTML preview")) as HTMLIFrameElement;
+  expect(frame.getAttribute("sandbox")).toBe("");
+  expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
+  expect(frame.getAttribute("srcdoc")).toContain("Before / After");
+  expect(frame.getAttribute("srcdoc")).not.toContain("<script");
+  expect(
+    screen
+      .getByRole("button", { name: "Preview" })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
+
+  fireEvent.click(screen.getByRole("button", { name: "Text" }));
+  await screen.findByLabelText(`File text: ${path}`);
+  expect(
+    screen.getByRole("button", { name: "Text" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+});
+
+it("moves secondary actions into the overflow menu and reveals the file in Finder", async () => {
+  const path = "/project/notes.ts";
+  const queries = new QueryClient();
+  const buffers = new Map<string, FileBuffer>();
+  const GET = vi.fn(async () => ({
+    data: file("export const value = 1;\n", "rev-1", path),
+  }));
+  const POST = vi.fn(async () => ({
+    response: new Response(null, { status: 204 }),
+  }));
+  render(
+    <QueryClientProvider client={queries}>
+      <TransportContext
+        value={{ client: { GET, POST } } as unknown as Transport}
+      >
+        <FileBuffers value={buffers}>
+          <FileView path={path} fileManager="finder" open={vi.fn()} />
+        </FileBuffers>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  await screen.findByLabelText(`File text: ${path}`);
+  const trigger = screen.getByRole("button", { name: "File details" });
+  expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Wrap long lines" })).toBeNull();
+  await userEvent.click(trigger);
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Show in Finder" }),
+  );
+  expect(POST).toHaveBeenCalledWith("/api/host/files/reveal", {
+    params: { query: { path } },
+  });
+});

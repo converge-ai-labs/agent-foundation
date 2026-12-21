@@ -25,7 +25,7 @@ export function LiveConnectionStatus({
       setDelayed(false);
       return;
     }
-    const timer = setTimeout(() => setDelayed(true), 1500);
+    const timer = setTimeout(() => setDelayed(true), 400);
     return () => clearTimeout(timer);
   }, [pending]);
   if (!pending || !delayed) return null;

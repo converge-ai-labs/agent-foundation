@@ -2235,33 +2235,17 @@ dl.detailGrid > .detailLongRow dd {
   /* Match the fade depth so the first message stays fully legible
      at scroll origin, then dissolves as it approaches the titlebar. */
   padding-top: var(--reader-fade-top);
-  /* Fade content with an alpha mask so custom theme backgrounds (solid,
-     gradient, or image) show through untouched while keeping the scrollbar crisp. */
-  --reader-scrollbar-guard: max(var(--reader-scrollbar, 0px), 12px);
-  mask-image:
-    linear-gradient(
-      to bottom,
-      transparent 0,
-      rgb(0 0 0 / 8%) calc(var(--reader-fade-top) * 0.2),
-      rgb(0 0 0 / 32%) calc(var(--reader-fade-top) * 0.4),
-      rgb(0 0 0 / 68%) calc(var(--reader-fade-top) * 0.65),
-      rgb(0 0 0 / 92%) calc(var(--reader-fade-top) * 0.85),
-      #000 var(--reader-fade-top)
-    ),
-    linear-gradient(#000, #000);
-  mask-size:
-    100% 100%,
-    var(--reader-scrollbar-guard) 100%;
-  mask-position:
-    0 0,
-    100% 0;
-  mask-repeat: no-repeat;
-  mask-composite: add;
-}
-:global([dir="rtl"]) .readerFrame .reading {
-  mask-position:
-    0 0,
-    0 0;
+  /* Fade content with a single alpha mask so custom theme backgrounds show
+     through without dual-layer composite flicker during streaming. */
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    rgb(0 0 0 / 8%) calc(var(--reader-fade-top) * 0.2),
+    rgb(0 0 0 / 32%) calc(var(--reader-fade-top) * 0.4),
+    rgb(0 0 0 / 68%) calc(var(--reader-fade-top) * 0.65),
+    rgb(0 0 0 / 92%) calc(var(--reader-fade-top) * 0.85),
+    #000 var(--reader-fade-top)
+  );
 }
 .innerReader {
   --reader-fade-top: 14px;
@@ -2339,23 +2323,21 @@ dl.detailGrid > .detailLongRow dd {
 .readerFrame:has(~ .composer) .reading {
   padding-bottom: 96px;
   /* Finish the fade before the activity row; its backdrop stays clean. */
-  mask-image:
-    linear-gradient(
-      to bottom,
-      transparent 0,
-      rgb(0 0 0 / 8%) calc(var(--reader-fade-top) * 0.2),
-      rgb(0 0 0 / 32%) calc(var(--reader-fade-top) * 0.4),
-      rgb(0 0 0 / 68%) calc(var(--reader-fade-top) * 0.65),
-      rgb(0 0 0 / 92%) calc(var(--reader-fade-top) * 0.85),
-      #000 var(--reader-fade-top),
-      #000 calc(100% - var(--reader-fade-bottom)),
-      rgb(0 0 0 / 84%) calc(100% - var(--reader-fade-bottom) * 0.88),
-      rgb(0 0 0 / 50%) calc(100% - var(--reader-fade-bottom) * 0.7),
-      rgb(0 0 0 / 16%) calc(100% - var(--reader-fade-bottom) * 0.52),
-      transparent calc(100% - var(--reader-fade-bottom) * 0.4),
-      transparent 100%
-    ),
-    linear-gradient(#000, #000);
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    rgb(0 0 0 / 8%) calc(var(--reader-fade-top) * 0.2),
+    rgb(0 0 0 / 32%) calc(var(--reader-fade-top) * 0.4),
+    rgb(0 0 0 / 68%) calc(var(--reader-fade-top) * 0.65),
+    rgb(0 0 0 / 92%) calc(var(--reader-fade-top) * 0.85),
+    #000 var(--reader-fade-top),
+    #000 calc(100% - var(--reader-fade-bottom)),
+    rgb(0 0 0 / 84%) calc(100% - var(--reader-fade-bottom) * 0.88),
+    rgb(0 0 0 / 50%) calc(100% - var(--reader-fade-bottom) * 0.7),
+    rgb(0 0 0 / 16%) calc(100% - var(--reader-fade-bottom) * 0.52),
+    transparent calc(100% - var(--reader-fade-bottom) * 0.4),
+    transparent 100%
+  );
 }
 .turn {
   margin-bottom: 32px;
@@ -2412,7 +2394,7 @@ div:has(+ .execution) > .assistantMessage {
 .executionPreview {
   flex: 1;
   min-width: 0;
-  max-width: 360px;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2764,6 +2746,35 @@ div:has(+ .execution) > .assistantMessage {
 
 .noticeSummary {
   gap: 8px;
+}
+
+.noticeList {
+  display: grid;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.noticeItem {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.noticeItemHeader {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.noticeItemKind {
+  font-size: var(--a13n-text-sm);
+  color: var(--a13n-secondary);
+}
+
+.acpPlanId {
+  margin-inline-start: 8px;
 }
 
 .acpPlan {

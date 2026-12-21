@@ -1463,7 +1463,7 @@
   "Attach files": "Joindre des fichiers",
   "Attach files - you can also paste or drop files": "Joindre des fichiers – vous pouvez aussi les coller ou les déposer ici",
   "Accepted, waiting to appear": "Accepté, en attente d’affichage",
-  "Previous run · Delivery unconfirmed": "Exécution précédente · Réception non confirmée",
+  "Previous run, delivery unconfirmed": "Exécution précédente, réception non confirmée",
   "Syncing edits…": "Synchronisation des modifications…",
   "Submitting": "Envoi en cours",
   "Steer": "Guider",
@@ -4805,5 +4805,9 @@
   "Live Computer disconnected.": "Live Computer déconnecté.",
   "Live Computer connection timed out.": "Délai de connexion de Live Computer dépassé.",
   "Microphone access is unavailable.": "Accès au microphone indisponible.",
-  "Speaker playback is unavailable.": "Lecture sur le haut-parleur indisponible."
+  "Speaker playback is unavailable.": "Lecture sur le haut-parleur indisponible.",
+  "Retry loading earlier messages": "Réessayer de charger les messages précédents",
+  "Refreshing…": "Actualisation…",
+  "Still refreshing…": "Actualisation toujours en cours…",
+  "Still reconnecting…": "Reconnexion toujours en cours…"
 }

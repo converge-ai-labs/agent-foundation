@@ -1441,11 +1441,15 @@ it("stops automatic history reads on failure and retries from the single boundar
   });
   await screen.findByText("Current answer");
   expect(requests).toEqual(["latest"]);
-  expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Retry loading earlier messages" }),
+  ).toBeNull();
   fireEvent.wheel(reader, { deltaY: -100 });
   reader.scrollTop = 40;
   fireEvent.scroll(reader);
-  const retry = await screen.findByRole("button", { name: "Show more" });
+  const retry = await screen.findByRole("button", {
+    name: "Retry loading earlier messages",
+  });
   fireEvent.scroll(reader);
   await act(async () => {});
   expect(requests).toEqual(["latest", "previous"]);
@@ -1454,7 +1458,9 @@ it("stops automatic history reads on failure and retries from the single boundar
   await screen.findByText("Previous answer");
   expect(requests).toEqual(["latest", "previous", "previous"]);
   expect(top).toBe(940);
-  expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Retry loading earlier messages" }),
+  ).toBeNull();
 });
 
 function mockConversationWindows() {
@@ -3143,7 +3149,7 @@ it("blocks during ACP option updates, steers the active receipt, and refreshes w
     "Chat status is unavailable or out of date. Refresh before sending.",
   );
   expect(screen.getByRole("button", { name: "Refresh chat" })).toBeTruthy();
-  await screen.findByText("Previous run · Delivery unconfirmed");
+  await screen.findByText("Previous run, delivery unconfirmed");
   expect(screen.queryByText(waiting)).toBeNull();
   expect(
     (screen.getByRole("button", { name: "Send" }) as HTMLButtonElement)

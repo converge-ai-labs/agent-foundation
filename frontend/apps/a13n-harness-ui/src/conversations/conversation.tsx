@@ -112,6 +112,7 @@ import {
   isUnavailableChat,
 } from "./conversation-unavailable";
 import { LiveConnectionStatus } from "./live-connection";
+import { RefreshIndicator } from "./refresh-indicator";
 import {
   ConversationTranscript,
   EarlierHistoryBoundary,
@@ -1726,6 +1727,22 @@ function ConversationContent({
           </div>
         )}
         <div className={styles.readerFrame}>
+          {pageReady && !disconnected && (
+            <RefreshIndicator
+              active={
+                !pageError &&
+                (history.isPreviousHistory ||
+                  (history.isFetching && !history.isFetchingPreviousPage) ||
+                  (connection !== "Live" && reconnections > 0))
+              }
+              reconnecting={connection !== "Live" && reconnections > 0}
+              retry={() => {
+                if (history.isPreviousHistory || history.error)
+                  void history.retryRead();
+                else reconcile();
+              }}
+            />
+          )}
           {!publication && (
             <InputNavigation
               threadId={threadId}

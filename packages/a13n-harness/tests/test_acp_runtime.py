@@ -33,6 +33,7 @@ from a13n_harness.model_context import ModelContextProjection
 from a13n_harness.providers.environment.direct_local.provider import DIRECT_LOCAL
 from a13n_harness.providers.memory import Changes
 from acp import RequestError, schema
+from anyio import CancelScope, sleep_forever
 from pydantic_ai import BinaryContent, FunctionToolset, RunContext, TextContent, ToolReturn
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
@@ -485,6 +486,28 @@ async def test_abandoned_agent_descendant_stops(tmp_path):
                     await asyncio.sleep(0.01)
                 else:
                     break
+
+
+async def test_native_stdio_cancellation_preserves_pipe_cleanup(tmp_path):
+    script = "import sys; print('{}', flush=True); sys.stdin.read(); open('eof', 'w').close()"
+    transport = LocalStdioTransport(sys.executable, str(tmp_path), ("-c", script))
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+    errors = []
+    loop.set_exception_handler(lambda _, context: errors.append(context))
+    try:
+        async with asyncio.timeout(6):
+            with CancelScope() as scope:
+                async with transport.open() as channel:
+                    assert await channel.receive() == {}
+                    scope.cancel()
+                    await channel.close()
+                    await sleep_forever()
+        assert scope.cancelled_caught
+        assert (tmp_path / "eof").exists()
+        assert not errors
+    finally:
+        loop.set_exception_handler(previous)
 
 
 async def test_native_stdio_reads_past_command_observation_limit(tmp_path):
@@ -1021,12 +1044,7 @@ async def test_windows_local_transport_overlays_environment_case_insensitively(t
         captured.update(environment)
         yield SimpleNamespace(stdin=object(), stdout=object())
 
-    @asynccontextmanager
-    async def channel(_stdout, _stdin):
-        yield object()
-
     monkeypatch.setattr(NativeProcessTrees, "open_pipes", open_pipes)
-    monkeypatch.setattr(transport, "_stream_channel", channel)
     local_transport = LocalStdioTransport(
         "agent.exe", str(tmp_path), environment={"Path": "selected"}, inherit_environment=True
     )

@@ -1450,7 +1450,7 @@
   "Attach files": "फ़ाइलें अटैच करें",
   "Attach files - you can also paste or drop files": "फ़ाइलें अटैच करें - आप फ़ाइलें पेस्ट या ड्रॉप भी कर सकते हैं",
   "Accepted, waiting to appear": "स्वीकार हुआ, दिखने का इंतज़ार है",
-  "Previous run · Delivery unconfirmed": "पिछला रन · डिलीवरी की पुष्टि नहीं हुई",
+  "Previous run, delivery unconfirmed": "पिछला रन, डिलीवरी की पुष्टि नहीं हुई",
   "Syncing edits…": "बदलाव सिंक हो रहे हैं…",
   "Submitting": "सबमिट हो रहा है",
   "Steer": "दिशा बदलें",
@@ -4753,5 +4753,9 @@
   "Live Computer disconnected.": "लाइव कंप्यूटर डिसकनेक्ट हो गया।",
   "Live Computer connection timed out.": "लाइव कंप्यूटर कनेक्शन का समय समाप्त हुआ।",
   "Microphone access is unavailable.": "माइक्रोफ़ोन की पहुँच उपलब्ध नहीं है।",
-  "Speaker playback is unavailable.": "स्पीकर पर ऑडियो चलाना उपलब्ध नहीं है।"
+  "Speaker playback is unavailable.": "स्पीकर पर ऑडियो चलाना उपलब्ध नहीं है।",
+  "Retry loading earlier messages": "पिछले संदेश फिर से लोड करें",
+  "Refreshing…": "ताज़ा किया जा रहा है…",
+  "Still refreshing…": "अभी भी ताज़ा किया जा रहा है…",
+  "Still reconnecting…": "अभी भी फिर से कनेक्ट हो रहा है…"
 }

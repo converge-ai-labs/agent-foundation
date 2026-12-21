@@ -1463,7 +1463,7 @@
   "Attach files": "Anexar arquivos",
   "Attach files - you can also paste or drop files": "Anexar arquivos — você também pode colar ou arrastar",
   "Accepted, waiting to appear": "Aceita, aguardando exibição",
-  "Previous run · Delivery unconfirmed": "Execução anterior · Entrega não confirmada",
+  "Previous run, delivery unconfirmed": "Execução anterior, entrega não confirmada",
   "Syncing edits…": "Sincronizando alterações…",
   "Submitting": "Enviando",
   "Steer": "Orientar",
@@ -4805,5 +4805,9 @@
   "Live Computer disconnected.": "Live Computer desconectado.",
   "Live Computer connection timed out.": "A conexão do Live Computer excedeu o tempo limite.",
   "Microphone access is unavailable.": "O acesso ao microfone está indisponível.",
-  "Speaker playback is unavailable.": "A reprodução pelo alto-falante está indisponível."
+  "Speaker playback is unavailable.": "A reprodução pelo alto-falante está indisponível.",
+  "Retry loading earlier messages": "Tentar carregar mensagens anteriores novamente",
+  "Refreshing…": "Atualizando…",
+  "Still refreshing…": "Ainda atualizando…",
+  "Still reconnecting…": "Ainda reconectando…"
 }

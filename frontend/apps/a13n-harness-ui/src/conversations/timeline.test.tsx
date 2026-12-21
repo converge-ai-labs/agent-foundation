@@ -684,7 +684,7 @@ it("separates an unconfirmed ACP steer from the active run until its source appe
   input.state = "unconfirmed";
   view.rerender(renderPreview([]));
   expect(screen.getByRole("status").textContent).toBe(
-    "Previous run · Delivery unconfirmed",
+    "Previous run, delivery unconfirmed",
   );
   expect(screen.getByText("Hello").closest("aside")).toBeTruthy();
   expect(screen.getByRole("button", { name: /Copy/ })).toBeTruthy();

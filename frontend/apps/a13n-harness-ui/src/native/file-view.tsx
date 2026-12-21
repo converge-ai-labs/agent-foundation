@@ -1,5 +1,7 @@
 import { useTranslation } from "../i18n";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -13,18 +15,21 @@ import { createPortal } from "react-dom";
 import {
   Button,
   FileTypeIcon,
-  Popover,
-  PopoverPopup,
-  PopoverTitle,
-  PopoverTrigger,
-  Tooltip,
-  TooltipTrigger,
-  TooltipPopup,
+  Menu,
+  MenuCheckboxItem,
+  MenuGroup,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
 } from "a13n-ui";
 import {
   ArrowClockwise,
+  Copy,
   DotsThree,
   DownloadSimple,
+  FolderOpen,
+  LinkSimple,
   MagnifyingGlass,
   ArrowBendDownLeft,
 } from "@phosphor-icons/react";
@@ -53,17 +58,20 @@ import {
 import { FileMedia } from "./file-media";
 import { downloadFile, fileTransfer } from "./file-transfer";
 import { isAmbiguousTsMedia, mediaKind, MAX_MEDIA_BYTES } from "./media-kind";
-import { modifierLabel } from "../platform";
+import { copyText, modifierLabel } from "../platform";
 import { isFindShortcut } from "../platform/find-shortcut";
 import styles from "./native.module.css";
 
 const MAX_CAPTURE_BYTES = 10 * 1024 * 1024;
+const HtmlPreviewFrame = lazy(() => import("a13n-ui/html-preview-frame"));
 
 type FileViewProps = {
   toolbarHost?: HTMLDivElement | null;
   detailsHost?: HTMLDivElement | null;
   path: string;
   threadId?: string;
+  fileManager?: "finder" | "explorer" | null;
+  getLink?: () => string | undefined;
   open: (path: string) => void;
   lineJump?: { line: number };
   anchorJump?: { anchor: string };
@@ -105,6 +113,8 @@ function FileContent({
   detailsHost,
   path,
   threadId,
+  fileManager,
+  getLink,
   open,
   lineJump,
   anchorJump,
@@ -116,6 +126,7 @@ function FileContent({
   const [error, setError] = useState<unknown>(null);
   const [wrap, setWrap] = useState(() => /\.(?:md|markdown|txt)$/i.test(path));
   const editor = useRef<SourceEditorHandle>(null);
+  const focusEditorOnClose = useRef(false);
   const preview = useRef<HTMLElement>(null);
   const markdownPreview = useRef<HTMLElement>(null);
   const requestedAnchor = useRef<FileViewProps["anchorJump"]>(undefined);
@@ -213,12 +224,14 @@ function FileContent({
   };
   const isText = observed?.presentation === "text";
   const markdown = isText && /\.(?:md|markdown)$/i.test(path);
+  const html =
+    isText && (/\.html?$/i.test(path) || observed?.media_type === "text/html");
   const svg = observed?.media_type === "image/svg+xml";
   const media =
     observed &&
     (svg ? "image" : !isText ? mediaKind(observed.media_type) : null);
   const mode =
-    chosenMode ?? ((markdown || svg) && !lineJump ? "preview" : "text");
+    chosenMode ?? ((markdown || svg || html) && !lineJump ? "preview" : "text");
   const captureSource = observed && {
     file: { ...observed, entry: { ...observed.entry, path } },
   };
@@ -287,19 +300,94 @@ function FileContent({
     if (next.isSuccess && next.data.entry.revision === revision)
       setImageAttempt((value) => value + 1);
   };
+  const reveal = async () => {
+    setError(null);
+    const { error: failure } = await client.POST("/api/host/files/reveal", {
+      params: { query: { path } },
+    });
+    if (failure) {
+      setError(new Error(t("Could not show this item in the file manager.")));
+    }
+  };
   const fileDetails = (
-    <Popover>
-      <PopoverTrigger
+    <Menu>
+      <MenuTrigger
         render={<Button variant="ghost" size="icon-sm" disabled={!observed} />}
         aria-label={t("File details")}
         title={t("File details")}
       >
         <DotsThree />
-      </PopoverTrigger>
+      </MenuTrigger>
       {observed && (
-        <PopoverPopup align="end" className={styles.fileDetailsCard}>
+        <MenuPopup
+          align="end"
+          className={styles.fileDetailsCard}
+          finalFocus={() => {
+            if (!focusEditorOnClose.current) return true;
+            focusEditorOnClose.current = false;
+            editor.current?.focus();
+            return false;
+          }}
+        >
+          <MenuGroup>
+            {isText && mode === "text" && (
+              <>
+                <MenuCheckboxItem
+                  variant="switch"
+                  checked={wrap}
+                  closeOnClick
+                  onCheckedChange={(checked) => {
+                    focusEditorOnClose.current = true;
+                    setWrap(!!checked);
+                  }}
+                >
+                  <span className={styles.menuCheckboxLabel}>
+                    <ArrowBendDownLeft aria-hidden="true" />
+                    <span>{t("Wrap long lines")}</span>
+                  </span>
+                </MenuCheckboxItem>
+                <MenuItem
+                  disabled={!editorReady}
+                  onClick={() => editor.current?.find()}
+                >
+                  <MagnifyingGlass />
+                  {t("Find")} ({modifierLabel()} F)
+                </MenuItem>
+              </>
+            )}
+            <MenuItem
+              disabled={!observed || read.isFetching || !!read.error}
+              onClick={() => void download()}
+            >
+              <DownloadSimple />
+              {t("Download")}
+            </MenuItem>
+            {fileManager && (
+              <MenuItem onClick={() => void reveal()}>
+                <FolderOpen />
+                {fileManager === "finder"
+                  ? t("Show in Finder")
+                  : t("Show in File Explorer")}
+              </MenuItem>
+            )}
+            <MenuItem onClick={() => void copyText(path)}>
+              <Copy />
+              {t("Copy path")}
+            </MenuItem>
+            {getLink && (
+              <MenuItem
+                onClick={() => {
+                  const href = getLink();
+                  if (href) void copyText(href);
+                }}
+              >
+                <LinkSimple />
+                {t("Copy link")}
+              </MenuItem>
+            )}
+          </MenuGroup>
+          <MenuSeparator />
           <div className={styles.fileDetailsBody}>
-            <PopoverTitle>{t("File details")}</PopoverTitle>
             <p className={styles.fileDetailsPath}>{path}</p>
             <p>
               {t("{{size}} bytes - {{type}}", {
@@ -324,51 +412,13 @@ function FileContent({
               </p>
             </DebugOnly>
           </div>
-        </PopoverPopup>
+        </MenuPopup>
       )}
-    </Popover>
+    </Menu>
   );
   const toolbar = (
     <div className={styles.fileToolbar}>
       <div className={styles.actions} aria-label={t("File actions")}>
-        {isText && mode === "text" && (
-          <>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    size="icon-sm"
-                    variant={wrap ? "secondary" : "ghost"}
-                  />
-                }
-                aria-label={t("Wrap long lines")}
-                aria-pressed={wrap}
-                onClick={() => {
-                  setWrap(!wrap);
-                  editor.current?.focus();
-                }}
-              >
-                <ArrowBendDownLeft />
-              </TooltipTrigger>
-              <TooltipPopup>{t("Wrap long lines")}</TooltipPopup>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger
-                render={<Button size="icon-sm" variant="ghost" />}
-                aria-label={t("Find")}
-                disabled={!editorReady}
-                onClick={() => editor.current?.find()}
-              >
-                <MagnifyingGlass />
-              </TooltipTrigger>
-              <TooltipPopup>
-                {t("Find in file ({{shortcut}} F)", {
-                  shortcut: modifierLabel(),
-                })}
-              </TooltipPopup>
-            </Tooltip>
-          </>
-        )}
         <Button
           variant="ghost"
           size="icon-sm"
@@ -378,16 +428,6 @@ function FileContent({
           disabled={read.isFetching}
         >
           <ArrowClockwise />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={t("Download")}
-          title={t("Download file")}
-          onClick={() => void download()}
-          disabled={!observed || read.isFetching || !!read.error}
-        >
-          <DownloadSimple />
         </Button>
         <CaptureAction
           source={captureSource}
@@ -403,7 +443,7 @@ function FileContent({
         />
         {!detailsHost && fileDetails}
       </div>
-      {isText && (markdown || svg) && (
+      {isText && (markdown || svg || html) && (
         <div className={styles.viewControls} aria-label={t("File view")}>
           <Button
             variant={mode === "preview" ? "secondary" : "ghost"}
@@ -523,6 +563,16 @@ function FileContent({
                   onLineJump={jumpToLine}
                 />
               </article>
+            )}
+            {mode === "preview" && html && (
+              <Suspense fallback={null}>
+                <div className={styles.htmlPreview}>
+                  <HtmlPreviewFrame
+                    source={observed.text ?? ""}
+                    title={t("HTML preview")}
+                  />
+                </div>
+              </Suspense>
             )}
             {mode === "preview" && svg && (
               <FileMedia

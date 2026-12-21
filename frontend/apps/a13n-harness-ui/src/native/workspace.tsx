@@ -49,15 +49,20 @@ import { Link, matchPath, useLocation, useNavigate } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Button,
+  ContextMenu,
+  ContextMenuTrigger,
   Menu,
   MenuItem,
   MenuPopup,
+  MenuSeparator,
   MenuTrigger,
   useMediaQuery,
 } from "a13n-ui";
 import {
+  Copy,
   DotsThree,
   Folder,
+  FolderOpen,
   FileText,
   Plus,
   Globe,
@@ -83,6 +88,7 @@ import {
   Wrench,
 } from "@phosphor-icons/react";
 import { ApiError, result, type Schema } from "../transport/client";
+import { copyText } from "../platform";
 import { useProjects, useStatus, useTransport } from "../transport/context";
 import { ErrorNotice } from "../shell/ui";
 import { isUnavailableChat } from "../conversations/conversation-unavailable";
@@ -1359,6 +1365,18 @@ export function NativeWorkspace({
     );
   };
   // Conversation and navigation own their query failures; this slot only owns pane actions.
+  const fileManager = status.data?.features?.file_manager;
+  const revealLabel =
+    fileManager === "finder" ? t("Show in Finder") : t("Show in File Explorer");
+  const revealInFileManager = async (targetPath: string) => {
+    setError(null);
+    const { error: failure } = await client.POST("/api/host/files/reveal", {
+      params: { query: { path: targetPath } },
+    });
+    if (failure) {
+      setError(new Error(t("Could not show this item in the file manager.")));
+    }
+  };
   const showWorkingFolders =
     pane === "changes" && localRoots.length > 1 && localRoots.includes(root);
   const folderBreadcrumbs =
@@ -1366,82 +1384,100 @@ export function NativeWorkspace({
     directory &&
     pane === "files" &&
     (view === "page" || directoryTrail.length > 1 || localRoots.length > 1) ? (
-      <nav
-        ref={folderTrail}
-        className={styles.breadcrumbs}
-        aria-label={t("Current folder")}
-        onScroll={(event) => {
-          const trail = event.currentTarget;
-          trail.dataset.clipped = String(trail.scrollLeft > 0);
-        }}
-      >
-        <ol>
-          {directoryTrail.map((part, index) => (
-            <li key={part}>
-              {index > 0 && <CaretRight aria-hidden="true" />}
-              {index === 0 &&
-              (localRoots.length > 1 ||
-                (!fileRoot && localRoots.length > 0)) ? (
-                <Menu>
-                  <MenuTrigger
-                    render={<Button size="sm" variant="ghost" />}
-                    aria-label={t("Working folders")}
+      <ContextMenu>
+        <ContextMenuTrigger
+          render={
+            <nav
+              ref={folderTrail}
+              className={styles.breadcrumbs}
+              aria-label={t("Current folder")}
+              onScroll={(event) => {
+                const trail = event.currentTarget;
+                trail.dataset.clipped = String(trail.scrollLeft > 0);
+              }}
+            />
+          }
+        >
+          <ol>
+            {directoryTrail.map((part, index) => (
+              <li key={part}>
+                {index > 0 && <CaretRight aria-hidden="true" />}
+                {index === 0 &&
+                (localRoots.length > 1 ||
+                  (!fileRoot && localRoots.length > 0)) ? (
+                  <Menu>
+                    <MenuTrigger
+                      render={<Button size="sm" variant="ghost" />}
+                      aria-label={t("Working folders")}
+                      title={part}
+                    >
+                      <span>{basename(part)}</span>
+                      <CaretDown
+                        className={styles.folderCaret}
+                        aria-hidden="true"
+                      />
+                    </MenuTrigger>
+                    <MenuPopup align="start">
+                      {(!fileRoot && part !== directory
+                        ? [part, ...localRoots]
+                        : localRoots
+                      ).map((folder) => (
+                        <MenuItem
+                          key={folder}
+                          title={folder}
+                          onClick={() =>
+                            navigateTab({
+                              kind: "files",
+                              directory: folder,
+                              root: folder,
+                            })
+                          }
+                        >
+                          <span>
+                            {localRoots.some(
+                              (other) =>
+                                other !== folder &&
+                                basename(other) === basename(folder),
+                            )
+                              ? folder
+                              : basename(folder)}
+                          </span>
+                          {folder === fileRoot && <Check aria-hidden="true" />}
+                        </MenuItem>
+                      ))}
+                    </MenuPopup>
+                  </Menu>
+                ) : part === directory ? (
+                  <span title={part} aria-current="location">
+                    {basename(part)}
+                  </span>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="ghost"
                     title={part}
+                    onClick={() => void open(part)}
                   >
                     <span>{basename(part)}</span>
-                    <CaretDown
-                      className={styles.folderCaret}
-                      aria-hidden="true"
-                    />
-                  </MenuTrigger>
-                  <MenuPopup align="start">
-                    {(!fileRoot && part !== directory
-                      ? [part, ...localRoots]
-                      : localRoots
-                    ).map((folder) => (
-                      <MenuItem
-                        key={folder}
-                        title={folder}
-                        onClick={() =>
-                          navigateTab({
-                            kind: "files",
-                            directory: folder,
-                            root: folder,
-                          })
-                        }
-                      >
-                        <span>
-                          {localRoots.some(
-                            (other) =>
-                              other !== folder &&
-                              basename(other) === basename(folder),
-                          )
-                            ? folder
-                            : basename(folder)}
-                        </span>
-                        {folder === fileRoot && <Check aria-hidden="true" />}
-                      </MenuItem>
-                    ))}
-                  </MenuPopup>
-                </Menu>
-              ) : part === directory ? (
-                <span title={part} aria-current="location">
-                  {basename(part)}
-                </span>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  title={part}
-                  onClick={() => void open(part)}
-                >
-                  <span>{basename(part)}</span>
-                </Button>
-              )}
-            </li>
-          ))}
-        </ol>
-      </nav>
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ol>
+        </ContextMenuTrigger>
+        <MenuPopup align="start" sideOffset={2}>
+          {fileManager && (
+            <MenuItem onClick={() => void revealInFileManager(directory)}>
+              <FolderOpen />
+              {revealLabel}
+            </MenuItem>
+          )}
+          <MenuItem onClick={() => void copyText(directory)}>
+            <Copy />
+            {t("Copy path")}
+          </MenuItem>
+        </MenuPopup>
+      </ContextMenu>
     ) : null;
   const nativeFeedback = !!error && (
     <div className={styles.paneFeedback}>
@@ -2016,12 +2052,14 @@ export function NativeWorkspace({
                     tabs[next].focus();
                   }}
                 >
-                  {workspaceViews.map(({ key, label, icon, tab }) => (
-                    <span
-                      className={styles.workspaceTab}
-                      key={key}
-                      data-active={activeView === key || undefined}
-                    >
+                  {workspaceViews.map(({ key, label, icon, tab }) => {
+                    const tabPath =
+                      tab?.kind === "file"
+                        ? tab.path
+                        : tab?.kind === "files"
+                          ? tab.directory
+                          : undefined;
+                    const tabButton = (
                       <Button
                         variant="ghost"
                         size="sm"
@@ -2050,20 +2088,56 @@ export function NativeWorkspace({
                         )}{" "}
                         <span>{label}</span>
                       </Button>
-                      {tab && (
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label={t("Close tab: {{label}}", { label })}
-                          title={t("Close {{label}}", { label })}
-                          disabled={projectLoading}
-                          onClick={() => closeTab(tab.id)}
-                        >
-                          <X />
-                        </Button>
-                      )}
-                    </span>
-                  ))}
+                    );
+                    return (
+                      <span
+                        className={styles.workspaceTab}
+                        key={key}
+                        data-active={activeView === key || undefined}
+                      >
+                        {tab && tabPath ? (
+                          <ContextMenu>
+                            <ContextMenuTrigger render={tabButton} />
+                            <MenuPopup align="start" sideOffset={2}>
+                              {fileManager && (
+                                <MenuItem
+                                  onClick={() =>
+                                    void revealInFileManager(tabPath)
+                                  }
+                                >
+                                  <FolderOpen />
+                                  {revealLabel}
+                                </MenuItem>
+                              )}
+                              <MenuItem onClick={() => void copyText(tabPath)}>
+                                <Copy />
+                                {t("Copy path")}
+                              </MenuItem>
+                              <MenuSeparator />
+                              <MenuItem onClick={() => closeTab(tab.id)}>
+                                <X />
+                                {t("Close")}
+                              </MenuItem>
+                            </MenuPopup>
+                          </ContextMenu>
+                        ) : (
+                          tabButton
+                        )}
+                        {tab && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={t("Close tab: {{label}}", { label })}
+                            title={t("Close {{label}}", { label })}
+                            disabled={projectLoading}
+                            onClick={() => closeTab(tab.id)}
+                          >
+                            <X />
+                          </Button>
+                        )}
+                      </span>
+                    );
+                  })}
                 </div>
                 <Button
                   variant="ghost"
@@ -2454,17 +2528,22 @@ export function NativeWorkspace({
                           className={styles.paneActionHost}
                         />
                       )}
-                      <ViewLink
-                        getLink={() => {
-                          const target = nativeTarget();
-                          return target
-                            ? new URL(
-                                pageLink({ target, root_thread_id: threadId })!,
-                                window.location.origin,
-                              ).href
-                            : undefined;
-                        }}
-                      />
+                      {view !== "file" && (
+                        <ViewLink
+                          getLink={() => {
+                            const target = nativeTarget();
+                            return target
+                              ? new URL(
+                                  pageLink({
+                                    target,
+                                    root_thread_id: threadId,
+                                  })!,
+                                  window.location.origin,
+                                ).href
+                              : undefined;
+                          }}
+                        />
+                      )}
                       {view === "file" && (
                         <div
                           ref={setFileDetailsHost}
@@ -2559,6 +2638,16 @@ export function NativeWorkspace({
                         detailsHost={fileDetailsHost}
                         key={path}
                         path={path}
+                        fileManager={fileManager}
+                        getLink={() => {
+                          const target = nativeTarget();
+                          return target
+                            ? new URL(
+                                pageLink({ target, root_thread_id: threadId })!,
+                                window.location.origin,
+                              ).href
+                            : undefined;
+                        }}
                         lineJump={fileJump}
                         anchorJump={fileAnchorJump}
                         threadId={threadId}
