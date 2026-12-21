@@ -1,12 +1,13 @@
 .identity {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
+  composes: entity from "../shell/settings.module.css";
 }
-.identity > span:last-child {
-  min-width: 0;
-  overflow-wrap: anywhere;
+.account small {
+  padding-inline-start: var(--harness-identity-inset);
+}
+@media (max-width: 760px) {
+  .account > .operations {
+    padding-inline-start: var(--harness-identity-inset);
+  }
 }
 .actions {
   padding-inline: 16px;

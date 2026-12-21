@@ -129,8 +129,11 @@ export function DeviceDirectory({
       )}
       <ErrorNotice error={info.error} retry={() => void info.refetch()} />
       {location && (
-        <div className="flex flex-col gap-2 rounded-lg bg-muted/40 p-3">
-          <div className="flex items-center justify-between gap-2">
+        <div
+          data-harness-group
+          className="flex flex-col gap-2 rounded-lg bg-muted/40 p-3"
+        >
+          <div className="-me-3 flex items-center justify-between gap-2">
             <span className="break-all text-sm">
               {page?.path ?? location.path}
             </span>
@@ -183,12 +186,14 @@ export function DeviceDirectory({
                     onClick={() => open(entry.path)}
                   >
                     <FolderIcon />
-                    {entry.name}
+                    <span className="truncate" title={entry.name}>
+                      {entry.name}
+                    </span>
                   </Button>
                 ))}
                 {!page.entries?.length && <p>{t("No subdirectories.")}</p>}
               </ScrollArea>
-              <div className="flex justify-between gap-2">
+              <div className="-mx-3 flex justify-between gap-2">
                 <Button
                   type="button"
                   size="sm"

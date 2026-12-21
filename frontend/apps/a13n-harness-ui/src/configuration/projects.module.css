@@ -7,7 +7,7 @@
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) 14px;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   padding: 8px 12px;
   min-height: 48px;
   border-radius: 4px;
@@ -33,11 +33,15 @@
   font-weight: 500;
   line-height: 20px;
 }
+.project strong,
 .project span,
 .project small {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.project span,
+.project small {
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-body);
   line-height: 20px;

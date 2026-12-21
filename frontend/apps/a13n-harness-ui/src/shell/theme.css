@@ -37,6 +37,7 @@
   --harness-section-gap: 32px;
   --harness-field-gap: 16px;
   --harness-group-inset: 16px;
+  --harness-identity-inset: 26px; /* 18px mark + 8px gap */
   --harness-prose-size: 15px;
   --harness-prose-leading: 1.7;
   --harness-placeholder: color-mix(
@@ -304,6 +305,18 @@ body {
 [data-slot="tabs-list"][data-variant="underline"]
   > [data-slot="tabs-tab"][aria-selected="true"]::after {
   background: currentColor;
+}
+
+/* Group and overlay fills can coincide in dark themes. */
+[data-slot="dialog-popup"],
+[data-slot="popover-popup"] {
+  --harness-group-border: 1px solid var(--a13n-border-soft);
+}
+:where(
+  [data-slot="settings-section-content"][data-variant="grouped"],
+  [data-harness-group]
+) {
+  border: var(--harness-group-border, 0);
 }
 
 [data-a13n-modal] {

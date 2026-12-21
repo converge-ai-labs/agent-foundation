@@ -256,7 +256,7 @@ function DeviceBrowserRow({
   return (
     <section className={styles.device} aria-label={name}>
       <div className={styles.identity}>
-        <h3>{name}</h3>
+        <h3 title={name}>{name}</h3>
         {isDefault && <span className={styles.badge}>{t("Default")}</span>}
       </div>
       <p className={styles.meta}>

@@ -137,7 +137,7 @@ export function WebProviderIdentity({
   return (
     <span className={styles.identity}>
       <BrandIcon identity={type} alias={type} size={18} />
-      <span>{name}</span>
+      <span title={name}>{name}</span>
     </span>
   );
 }

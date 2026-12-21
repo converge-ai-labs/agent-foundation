@@ -85,7 +85,7 @@ export function WebProvidersSection() {
             path && (
               <Link
                 key={account.id}
-                className={styles.resourceRow}
+                className={`${styles.resourceRow} ${webStyles.account}`}
                 to={`/settings/source?path=${encodeURIComponent(path)}`}
               >
                 <div>

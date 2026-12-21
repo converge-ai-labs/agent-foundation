@@ -20,6 +20,7 @@ import { useSetup, useStatus, useTransport } from "../transport/context";
 import { result } from "../transport/client";
 import { basename, parentPath } from "../native/buffer";
 import { ErrorNotice, TextField } from "../shell/ui";
+import environmentStyles from "./environments.module.css";
 import styles from "./project-folders.module.css";
 
 export function ProjectFolders({
@@ -128,7 +129,7 @@ export function ProjectFolders({
   return (
     <div className={styles.folders}>
       <div className={styles.folderHeading}>
-        <div className={styles.environmentIdentity}>
+        <div className={environmentStyles.heading}>
           <DesktopIcon aria-hidden />
           <div>
             <h4>{t("Local environment")}</h4>
@@ -139,6 +140,7 @@ export function ProjectFolders({
           {headerAction}
           <Button
             ref={addButton}
+            className={environmentStyles.edgeAction}
             type="button"
             variant="ghost"
             size="sm"
@@ -177,16 +179,6 @@ export function ProjectFolders({
                 <span dir="auto">{root.path}</span>
               </div>
             )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={t("Edit directory {{number}}", { number: index + 1 })}
-              title={t("Edit directory {{number}}", { number: index + 1 })}
-              onClick={() => setEditing({ index, path: root.path })}
-            >
-              <PencilSimpleIcon />
-            </Button>
             {index > 0 && (
               <Button
                 type="button"
@@ -204,6 +196,16 @@ export function ProjectFolders({
                 <ArrowLineUpIcon />
               </Button>
             )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t("Edit directory {{number}}", { number: index + 1 })}
+              title={t("Edit directory {{number}}", { number: index + 1 })}
+              onClick={() => setEditing({ index, path: root.path })}
+            >
+              <PencilSimpleIcon />
+            </Button>
             {(allowEmpty || roots.length > 1) && (
               <Button
                 type="button"

@@ -27,6 +27,11 @@
   font-size: calc(var(--a13n-text-body) * 13 / 14);
   font-weight: 400;
 }
+.heading button,
+.bulk button:last-child {
+  margin-inline-end: -8px;
+  padding-inline: 8px;
+}
 .heading button {
   color: var(--a13n-secondary);
 }

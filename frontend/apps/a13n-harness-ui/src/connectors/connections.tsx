@@ -153,30 +153,32 @@ export function ConnectorsSection() {
                 key={instance.connector_id}
                 className={styles.instanceRow}
                 label={
-                  <span className={styles.identity}>
-                    <ConnectorIcon declaration={item?.declaration} />
-                    <span>{instance.name}</span>
+                  <span className={styles.instanceIdentity}>
+                    <ConnectorIcon declaration={item?.declaration} size={18} />
+                    <span title={instance.name}>{instance.name}</span>
                   </span>
                 }
                 description={item?.declaration?.name ?? instance.kind}
               >
                 <div className={styles.rowActions}>
-                  <ConnectorStatus instance={instance} />
-                  {instance.status.state === "unconfigured" && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={!available || busy}
-                      onClick={() =>
-                        setSetup({
-                          id: instance.connector_id,
-                          intent: "configure",
-                        })
-                      }
-                    >
-                      {t("Continue setup")}
-                    </Button>
-                  )}
+                  <div className={styles.statusActions}>
+                    <ConnectorStatus instance={instance} />
+                    {instance.status.state === "unconfigured" && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={!available || busy}
+                        onClick={() =>
+                          setSetup({
+                            id: instance.connector_id,
+                            intent: "configure",
+                          })
+                        }
+                      >
+                        {t("Continue setup")}
+                      </Button>
+                    )}
+                  </div>
                   <Menu>
                     <MenuTrigger
                       render={

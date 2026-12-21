@@ -24,6 +24,30 @@
   background: var(--card);
   border-color: var(--input);
 }
+.entity {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  font-weight: 500;
+  vertical-align: middle;
+}
+.entity > :last-child {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* Only the outer text action may borrow space from a group's inset. */
+[data-variant="grouped"]
+  > .row
+  > :last-child
+  > button:where(
+    [data-variant="ghost"]:is([data-size="sm"], [data-size="default"])
+  ):last-child {
+  margin-inline-end: -8px;
+  padding-inline: 8px;
+}
 .row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) fit-content(60%);

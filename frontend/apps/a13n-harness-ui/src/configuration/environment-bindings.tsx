@@ -263,11 +263,11 @@ export function EnvironmentBindings({
               <div className={styles.heading}>
                 <DesktopIcon aria-hidden />
                 <div>
-                  <h3>{name}</h3>
+                  <h3 title={name}>{name}</h3>
                   {configured === false && <p>{t("Device not configured")}</p>}
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-3">
+              <div className={styles.deviceActions}>
                 {configured !== false && <BindingStatus deviceId={deviceId} />}
                 <DeviceBrowserToggle
                   deviceId={deviceId}
@@ -280,7 +280,7 @@ export function EnvironmentBindings({
               </div>
             </div>
             {!groups.length && (
-              <div className={styles.remoteCardHeader}>
+              <div className={styles.directoryActions}>
                 {browserOn && (
                   <p className="text-sm text-muted-foreground">
                     {t("No directories mounted from this Device")}
@@ -292,6 +292,7 @@ export function EnvironmentBindings({
                     size="sm"
                     variant="ghost"
                     disabled={bindings.length >= 64}
+                    className={styles.edgeAction}
                     aria-label={t("Add directory to {{name}}", { name })}
                     onClick={() => setEditing({ deviceId })}
                   >
@@ -319,17 +320,16 @@ export function EnvironmentBindings({
                         `${permissionLabel(policy.permission_ceiling)} · `}
                       {directoryCount(group.directories.length)}
                     </p>
-                    <div className="flex flex-wrap gap-1">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setEditing({ group })}
-                        aria-label={t("Edit {{name}} environment", { name })}
-                      >
-                        {t("Edit")}
-                      </Button>
-                    </div>
+                    <Button
+                      className={styles.edgeAction}
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setEditing({ group })}
+                      aria-label={t("Edit {{name}} environment", { name })}
+                    >
+                      {t("Edit")}
+                    </Button>
                   </div>
                   {(customPermissions || customRules) && (
                     <p className={styles.policySummary}>
@@ -362,6 +362,7 @@ export function EnvironmentBindings({
                           type="button"
                           size="sm"
                           variant="ghost"
+                          className={styles.edgeAction}
                           aria-label={t("Remove directory {{path}}", {
                             path: binding.working_directory,
                           })}
@@ -376,12 +377,13 @@ export function EnvironmentBindings({
                       </li>
                     ))}
                   </ul>
-                  <div>
+                  <div className={styles.directoryActions}>
                     <Button
                       type="button"
                       size="sm"
                       variant="ghost"
                       disabled={bindings.length >= 64}
+                      className={styles.edgeAction}
                       aria-label={t("Add directory to {{name}}", { name })}
                       onClick={() => setEditing({ group, addDirectory: true })}
                     >
@@ -672,6 +674,7 @@ function DeviceEnvironmentEditor({
             {index >= initial.length &&
               directories.length > Math.max(initial.length, 1) && (
                 <Button
+                  className={styles.edgeAction}
                   type="button"
                   variant="ghost"
                   size="sm"
@@ -685,8 +688,9 @@ function DeviceEnvironmentEditor({
           </div>
         ))}
       {deviceId && (
-        <div>
+        <div className={styles.directoryActions}>
           <Button
+            className={styles.edgeAction}
             type="button"
             variant="ghost"
             size="sm"

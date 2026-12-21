@@ -50,11 +50,19 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.instanceRow > :first-child > p {
-  padding-inline-start: 28px;
+.instanceIdentity {
+  composes: entity from "../shell/settings.module.css";
 }
+.instanceRow > :first-child > p {
+  padding-inline-start: var(--harness-identity-inset);
+}
+.statusActions {
+  flex-wrap: wrap;
+}
+.statusActions,
 .rowActions {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 8px;
 }
@@ -214,6 +222,7 @@
     grid-row: 2;
     justify-self: stretch;
   }
+  .statusActions,
   .rowActions {
     width: 100%;
     gap: 4px;
