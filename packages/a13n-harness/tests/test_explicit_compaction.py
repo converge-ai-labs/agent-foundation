@@ -162,8 +162,12 @@ async def test_compact_preserves_provider_cache_prefixes_and_cold_tool_returns()
     chat = OpenAIChatModel("gpt-4.1", provider=OpenAIProvider(api_key="test-only"))
     responses = OpenAIResponsesModel("gpt-4.1", provider=OpenAIProvider(api_key="test-only"))
     claude = AnthropicModel("claude-sonnet-4-6", provider=AnthropicProvider(api_key="test-only"))
+    previous, previous_settings, previous_parameters = calls[-2]
+    assert "<runtime-context" in str(previous)
+    assert "<runtime-context" not in str(calls[-1][0])
+    durable_prefix = list(first.state.message_history[:-1])
     projections = []
-    for messages, settings, parameters in (calls[-2], calls[-1]):
+    for messages, settings, parameters in ((durable_prefix, previous_settings, previous_parameters), calls[-1]):
         settings = settings or {}
         chat_messages = await chat._map_messages(messages, parameters, model_settings=settings)
         instructions, response_messages = await responses._map_messages(messages, settings, parameters)

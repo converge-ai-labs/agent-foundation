@@ -110,7 +110,8 @@ async def test_checkpoint_exports_committed_handoff_and_context_not_provider_mer
     assert "Continue with the completed design." in text
     assert "Build the feature" in text
     assert "Obsolete background" not in text
-    assert '<runtime-context source="a13n-harness">' in text
+    assert '<runtime-context source="a13n-harness">' not in text
+    assert '<runtime-context source="a13n-harness">' in _user_text(calls[-1])
     assert not any(isinstance(part, ToolCallPart) for message in checkpoint.message_history for part in message.parts)
     # Native preparation merges requests only for the provider. The checkpoint
     # must retain the separate canonical messages after the before-hook rewrite.
