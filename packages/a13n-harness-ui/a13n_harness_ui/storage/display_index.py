@@ -13,7 +13,7 @@ from .database import DatabaseSessions, short_session, write_transaction
 from .models import ChildExecutionRecord, DisplayIndexRecord, DisplaySidecarRecord, ThreadRecord
 from .objects import ObjectKind, ObjectRef
 
-PROJECTION_VERSION = 1
+PROJECTION_VERSION = 2
 _INDEX_BATCH = 128
 
 

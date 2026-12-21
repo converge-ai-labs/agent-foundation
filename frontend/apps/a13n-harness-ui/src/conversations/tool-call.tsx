@@ -49,6 +49,7 @@ import {
   sourceText,
   acpContent,
   acpDiffs,
+  acpEdit,
   acpLocations,
   type AppliedEdit,
   type ToolView,
@@ -474,15 +475,30 @@ export function ShellOutput({ tool }: { tool: ToolView }) {
   );
 }
 
-function ToolDetails({ tool }: { tool: ToolView }) {
+function ToolDetails({
+  tool,
+  actions = false,
+}: {
+  tool: ToolView;
+  actions?: boolean;
+}) {
   return tool.contentTargets?.length ? (
-    <HydratedToolDetails tool={tool} />
+    <HydratedToolDetails tool={tool} actions={actions} />
   ) : (
-    <ToolDetailsBody tool={tool} />
+    <>
+      <ToolDetailsBody tool={tool} />
+      {actions && <ToolActions tool={tool} />}
+    </>
   );
 }
 
-function HydratedToolDetails({ tool }: { tool: ToolView }) {
+function HydratedToolDetails({
+  tool,
+  actions,
+}: {
+  tool: ToolView;
+  actions: boolean;
+}) {
   const { t } = useTranslation();
   const { client } = useTransport();
   const targets = tool.contentTargets!;
@@ -493,6 +509,9 @@ function HydratedToolDetails({ tool }: { tool: ToolView }) {
   fields.forEach(({ data }, index) => {
     if (!data) return;
     switch (targets[index].field) {
+      case "acp":
+        if (record(data.value)) hydrated.acp = data.value;
+        break;
       case "arguments":
         hydrated.input = data.value;
         hydrated.inputOmitted = data.truncated;
@@ -524,9 +543,12 @@ function HydratedToolDetails({ tool }: { tool: ToolView }) {
         break;
     }
   });
+  if (hydrated.acp && !hydrated.edit)
+    hydrated.edit = acpEdit(hydrated.acp, hydrated.name, hydrated.input);
   return (
     <>
       <ToolDetailsBody tool={hydrated} />
+      {actions && <ToolActions tool={hydrated} />}
       {fields.some((field) => field.isPending) && (
         <small role="status">{t("Loading…")}</small>
       )}
@@ -721,6 +743,7 @@ function ToolDetailsBody({ tool }: { tool: ToolView }) {
 function ToolOperation({ tool }: { tool: ToolView }) {
   const { t } = useTranslation();
   const detail = describeTool(tool);
+  const hydrateActions = !!(tool.acp && tool.contentTargets?.length);
   const handoff = useBackgroundHandoff(
     !tool.acp || tool.acp.hostTool === true ? tool : undefined,
   );
@@ -745,9 +768,9 @@ function ToolOperation({ tool }: { tool: ToolView }) {
           <small className={styles.phase}>{toolPhase(detail.phase, t)}</small>
         )}
         {handoff}
-        <ToolActions tool={tool} />
+        {!hydrateActions && <ToolActions tool={tool} />}
       </header>
-      <ToolDetails tool={tool} />
+      <ToolDetails tool={tool} actions={hydrateActions} />
     </section>
   );
 }
@@ -1020,6 +1043,7 @@ export const ToolCall = memo(function ToolCall({ tool }: { tool: ToolView }) {
     };
   if (tool.name === "ask_user_question")
     return <QuestionInteraction tool={tool} />;
+  const hydrateActions = !!(tool.acp && tool.contentTargets?.length);
   return (
     <section
       className={styles.tool}
@@ -1052,12 +1076,12 @@ export const ToolCall = memo(function ToolCall({ tool }: { tool: ToolView }) {
           ) : undefined
         }
       >
-        <ToolDetails tool={tool} />
+        <ToolDetails tool={tool} actions={hydrateActions} />
       </DisclosureSection>
       {info.running && tool.progress && (
         <ToolProgressLine value={tool.progress} label={toolLabel(info, t)} />
       )}
-      <ToolActions tool={tool} />
+      {!hydrateActions && <ToolActions tool={tool} />}
     </section>
   );
 });
@@ -1241,10 +1265,7 @@ export const ToolActivity = memo(function ToolActivity({
       >
         <div className={styles.operations}>
           {tools.length === 1 ? (
-            <>
-              <ToolDetails tool={tools[0]} />
-              <ToolActions tool={tools[0]} />
-            </>
+            <ToolDetails tool={tools[0]} actions />
           ) : (
             tools.map((tool) => <ToolOperation key={tool.id} tool={tool} />)
           )}

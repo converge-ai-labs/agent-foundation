@@ -3,15 +3,17 @@
 import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from json import dumps
 from time import time
 
 import pytest
 from a13n_harness import HarnessState
 from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
-from a13n_harness_ui.display_history import _COMPLETED_KEY, import_display_history
+from a13n_harness_ui.display_history import _COMPLETED_KEY, DisplayHistory, import_display_history
 from a13n_harness_ui.display_projection import display_entries
 from a13n_harness_ui.display_reader import DisplayAccess, context_header
 from a13n_harness_ui.errors import ThreadError
+from a13n_harness_ui.storage import display_index, display_pages, open_local_store
 from a13n_harness_ui.storage.continuations import ContinuationDisplayV2, publish_continuation, read_display_payload
 from a13n_harness_ui.storage.contracts import Continuation, ReferencedContinuation, ThreadReadModel
 from a13n_harness_ui.storage.display import (
@@ -426,6 +428,234 @@ async def test_guest_redacts_private_target_beyond_argument_preview(tmp_path, mo
             await reader.read_field_content(
                 guest, thread_id, source, tool.id, tool.ordinal, "arguments", arguments_ref.id
             )
+
+
+async def test_saved_acp_fields_keep_structured_previews_and_hydrate_losslessly_after_restart(tmp_path, monkeypatch):
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    long = "Example 火💡 text \n" * 1100
+    locations = [{"path": f"src/file-{index}.py", "line": index + 1} for index in range(20)]
+    header = {
+        "title": "Edit source file",
+        "kind": "edit",
+        "name": "edit_file",
+        "fallbackName": "Edit",
+        "status": "completed",
+        "hostTool": False,
+        "parentToolUseId": "parent-tool",
+    }
+    acp = {
+        **header,
+        "locations": locations,
+        "content": [
+            {"type": "diff", "path": "src/file-0.py", "oldText": None, "newText": long},
+            {"type": "session", "sessionId": "child", "title": "Not required for routing"},
+        ],
+        "rawInput": {"input": long},
+        "rawOutput": {"output": long, "private": "tool_execution_result"},
+        "terminalPreview": {"text": long},
+    }
+    observations = {
+        "a13n.acp.compaction": ({"compactionId": "compact", "status": "completed"}, "summary"),
+        "a13n.acp.plan": ({"planId": "plan", "type": "markdown"}, "content"),
+        "a13n.acp.session_message": ({"messageId": "nested", "role": "assistant"}, "text"),
+        "a13n.acp.notice": ({"title": "Peer notice", "severity": "warning"}, "description"),
+        "a13n.context.compaction_summary": ({"operation_id": "native-compact"}, "summary"),
+        "a13n.context.handoff_summary": ({"operation_id": "native-handoff"}, "summary"),
+    }
+    row_values = []
+    for name, (fields, key) in observations.items():
+        payload = {**fields, key: long}
+        row_values.append((name, {"event": payload} if name.startswith("a13n.context.") else payload))
+
+    def item(ordinal, kind, **content):
+        return Item(
+            id=f"item-{ordinal}",
+            ordinal=ordinal,
+            kind=kind,
+            state="completed",
+            first_stream_id="1:1",
+            last_stream_id="1:2",
+            started_at=now,
+            content=content,
+        )
+
+    original = DisplayHistory(
+        items=(
+            item(1, "tool_call", toolCallId="acp-tool", toolCallName="edit_file", acpPeerTool=True, acp=acp),
+            *(item(i, "observation", name=name, value=value) for i, (name, value) in enumerate(row_values, 2)),
+            item(8, "reasoning_message", acpSessionId="child", text=long),
+            item(9, "text_message", acpSessionId="child", role="assistant", text=long),
+        )
+    )
+    async with selected(tmp_path, monkeypatch, original) as (_, _, thread_id, ref, _):
+        pass
+
+    owner, guest = DisplayAccess(allowed), DisplayAccess(allowed, guest=True)
+    source = ref.logical_digest
+    async with open_local_store(_settings(tmp_path).storage) as store:
+        reader = store.display_reader
+        window = await reader.read_window(owner, thread_id, source)
+        tool, *middle, thinking, answer = window.items
+        assert tool.content["acp"] == {
+            **header,
+            "locations": locations[:16],
+            "content": [{"type": "session", "sessionId": "child"}],
+        }
+
+        async def hydrate(scope, row, field):
+            ref_id = row.content_refs[field].id
+            return (await reader.read_field_content(scope, thread_id, source, row.id, row.ordinal, field, ref_id)).value
+
+        assert await hydrate(owner, tool, "acp") == acp
+        for row, (name, full) in zip(middle, row_values, strict=True):
+            preview = row.content["value"]
+            assert isinstance(preview, dict)
+            if name.startswith("a13n.context."):
+                preview = preview["event"]
+            assert isinstance(preview, dict)
+            fields, key = observations[name]
+            assert {k: preview[k] for k in fields} == fields
+            text = preview[key]
+            assert isinstance(text, str) and 0 < len(text.encode()) <= 1024 and long.startswith(text)
+            assert await hydrate(owner, row, "value") == full
+        assert (thinking.kind, answer.kind) == ("reasoning_message", "text_message")
+        for row in (thinking, answer):
+            assert row.content["acpSessionId"] == "child"
+            assert await hydrate(owner, row, "text") == long
+
+        guest_rows = (await reader.read_window(guest, thread_id, source)).items
+        assert all(not row.content_refs for row in guest_rows)
+        assert guest_rows[0].content == guest_rows[-2].content == guest_rows[-1].content == {"redacted": True}
+        for row in window.items:
+            for field in row.content_refs:
+                with pytest.raises(ThreadError, match="unavailable"):
+                    await hydrate(guest, row, field)
+
+
+@pytest.mark.parametrize("scope_field", ["acpSessionId", "subagentRunId"])
+@pytest.mark.parametrize("inline_scope", [True, False], ids=["new-page", "old-page"])
+async def test_externalized_scope_never_turns_child_output_into_guest_prose(
+    tmp_path, monkeypatch, scope_field, inline_scope
+):
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    scope_id = "s" * (16 * 1024 + 1)
+    text = "Child output " * 1800
+    original = DisplayHistory(
+        items=tuple(
+            Item(
+                id=f"child-{ordinal}",
+                ordinal=ordinal,
+                kind="text_message",
+                state="completed",
+                first_stream_id="1:1",
+                last_stream_id="1:2",
+                started_at=now,
+                content={scope_field: scope_id, "text": text, "role": "assistant"},
+            )
+            for ordinal in (1, 2)
+        )
+    )
+    if not inline_scope:
+        externalize = display_pages._externalize
+
+        async def legacy_externalize(objects, item):
+            projected, edges = await externalize(objects, item)
+            if any(edge.field == scope_field for edge in edges):
+                del projected.content[scope_field]
+            return projected, edges
+
+        monkeypatch.setattr(display_pages, "_externalize", legacy_externalize)
+
+    async with selected(tmp_path, monkeypatch, original) as (_, store, thread_id, ref, _):
+        reader = store.display_reader
+        source = ref.logical_digest
+        async with reader.selected(thread_id, source) as (_, display):
+            page = await read_page(store.objects, display.pages()[0])
+            assert all((scope_field in item.content) is inline_scope for item in page.items)
+            assert all(
+                any(edge.field == scope_field and edge.purpose == "private" for edge in page.fields[item.id])
+                for item in page.items
+            )
+        owner, guest = DisplayAccess(allowed), DisplayAccess(allowed, guest=True)
+        first, second = (await reader.read_window(owner, thread_id, source)).items
+        scope = first.content[scope_field]
+        assert isinstance(scope, str) and scope.startswith("scope_") and len(scope) < 64
+        assert second.content[scope_field] == scope
+        assert scope_field not in first.content_refs
+        target = (thread_id, source, first.id, first.ordinal, "text", first.content_refs["text"].id)
+        assert (await reader.read_field_content(owner, *target)).value == text
+        assert all(
+            item.content == {"redacted": True} and not item.content_refs
+            for item in (await reader.read_window(guest, thread_id, source)).items
+        )
+        with pytest.raises(ThreadError, match="unavailable"):
+            await reader.read_field_content(guest, *target)
+
+
+async def test_saved_structured_previews_fit_json_budget_without_losing_full_values(tmp_path, monkeypatch):
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    # A 1 KiB source path can take almost 6 KiB in JSON; a count limit alone is insufficient.
+    locations = [{"path": f"src/{i}/" + "\x00" * 1000, "line": i + 1} for i in range(16)]
+    locations.insert(0, {"path": "src/entry.py", "line": 1})
+    acp = {"title": "Peer read", "kind": "read", "locations": locations}
+    entries = [{"content": f"Step {i} " + "\x00" * 900, "status": "pending"} for i in range(16)]
+    plan = {"type": "items", "planId": "tasks", "entries": entries}
+    failure = {"compactionId": "compact", "status": "failed", "error": "Full diagnostic\n" * 1300}
+    original = DisplayHistory(
+        items=tuple(
+            Item(
+                id=f"activity-{ordinal}",
+                ordinal=ordinal,
+                kind=kind,
+                state="completed",
+                first_stream_id="1:1",
+                last_stream_id="1:2",
+                started_at=now,
+                content=content,
+            )
+            for ordinal, (kind, content) in enumerate(
+                (
+                    ("tool_call", {"toolCallName": "peer", "acp": acp}),
+                    ("observation", {"name": "a13n.acp.plan", "value": plan}),
+                    ("observation", {"name": "a13n.acp.compaction", "value": failure}),
+                ),
+                1,
+            )
+        )
+    )
+    async with selected(tmp_path, monkeypatch, original) as (_, store, thread_id, ref, _):
+        owner = DisplayAccess(allowed)
+        source = ref.logical_digest
+        tool, tasks, compaction = (await store.display_reader.read_window(owner, thread_id, source)).items
+        for row, field, full in ((tool, "acp", acp), (tasks, "value", plan), (compaction, "value", failure)):
+            assert len(dumps(row.content[field], ensure_ascii=False, separators=(",", ":")).encode()) <= 4096
+            data = await store.display_reader.read_field_content(
+                owner, thread_id, source, row.id, row.ordinal, field, row.content_refs[field].id
+            )
+            assert data.value == full
+        assert tool.content["acp"] == {"title": "Peer read", "kind": "read", "locations": locations[:1]}
+        preview = tasks.content["value"]
+        assert isinstance(preview, dict) and preview["planId"] == "tasks"
+        preview_entries = preview["entries"]
+        assert isinstance(preview_entries, list) and 0 < len(preview_entries) < len(entries)
+        for i, entry in enumerate(preview_entries):
+            assert isinstance(entry, dict) and entry["status"] == "pending"
+            assert entries[i]["content"].startswith(entry["content"]) and entry["content"].startswith(f"Step {i} ")
+        assert "summary" not in compaction.content["value"]
+
+
+async def test_stale_projection_sidecar_rebuilds_without_changing_selected_history(tmp_path, monkeypatch):
+    async with selected(tmp_path, monkeypatch, history(2), legacy=True) as (_, store, thread_id, ref, _):
+        source = ref.logical_digest
+        owner = DisplayAccess(allowed)
+        assert display_index.PROJECTION_VERSION > 1
+        with monkeypatch.context() as old:
+            old.setattr(display_index, "PROJECTION_VERSION", 1)
+            previous = await store.display_reader.read_window(owner, thread_id, source)
+            assert await store.display_index.sidecar(thread_id, source) is not None
+        assert await store.display_index.sidecar(thread_id, source) is None
+        assert await store.display_reader.read_window(owner, thread_id, source) == previous
+        assert await store.display_index.sidecar(thread_id, source) is not None
 
 
 async def test_child_final_exceeds_old_preview_limit_without_truncation(tmp_path):
