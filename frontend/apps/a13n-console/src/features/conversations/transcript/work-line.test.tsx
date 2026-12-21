@@ -140,6 +140,28 @@ it("shows reasoning on request and preserves the reader's choice as tools update
   expect(screen.queryByRole("list")).toBeNull();
 });
 
+it("keeps expanded work mounted across a contiguous prepend and live append", () => {
+  const existing = tool("existing", "read_file", { path: "src/plan.md" });
+  const turn = (...work: PresentedItem[]) => (
+    <AgentTurn runId="run" blocks={blocks(work, "running")} />
+  );
+  const { rerender } = render(turn(existing));
+  const trigger = screen.getByRole("button", { name: /read_file/ });
+  fireEvent.click(trigger);
+  const earlier = item("earlier", "reasoning_message", {
+    text: "Read the saved plan first",
+  });
+  rerender(turn(earlier, existing));
+  expect(screen.getByRole("button", { name: /read_file/ })).toBe(trigger);
+  expect(screen.getByText("Read the saved plan first")).toBeTruthy();
+  rerender(
+    turn(earlier, existing, tool("later", "list_files", { path: "src" })),
+  );
+  expect(screen.getByRole("button", { name: /read_file/ })).toBe(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("list").children).toHaveLength(3);
+});
+
 it("says what it is waiting for instead of opening the rows", () => {
   const markup = renderToStaticMarkup(
     <AgentTurn

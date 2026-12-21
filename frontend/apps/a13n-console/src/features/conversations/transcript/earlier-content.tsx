@@ -1,43 +1,61 @@
 import { Button } from "a13n-ui";
-import { useLayoutEffect, useRef } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { ErrorNotice } from "../../../shared/feedback";
+import type { ViewLevel } from "../api";
 import type { useRunHistory } from "../run-history";
+import { useEarlierBoundary } from "./earlier-boundary";
 import styles from "./transcript.module.css";
 
-/** Unloaded history is a reader action, distinct from missing or failed content. */
+/** One bounded window of older Items within a Run. */
 export function EarlierContent({
   history,
+  level,
   first,
   preservePosition,
 }: {
   history: ReturnType<typeof useRunHistory>;
+  level: ViewLevel;
   first: number;
   preservePosition: () => () => void;
 }) {
   const { t } = useTranslation();
+  const errorId = useId();
   const restore = useRef<(() => void) | undefined>(undefined);
+  const { earlier, read } = history;
   useLayoutEffect(() => {
     restore.current?.();
     restore.current = undefined;
-  });
+  }, [read.data]);
+  const { marker, start } = useEarlierBoundary(
+    level === "chat" && first > 1,
+    earlier.isPending
+      ? "busy"
+      : earlier.isError || read.isFetching
+        ? "blocked"
+        : "ready",
+    earlier.variables,
+    () =>
+      history.loadEarlier(first, () => {
+        restore.current = preservePosition();
+      }),
+  );
   if (first <= 1) return null;
-  const load = () =>
-    history.loadEarlier(first, () => {
-      restore.current = preservePosition();
-    });
   return (
-    <div className={styles.earlierRuns}>
-      <ErrorNotice error={history.earlier.error} retry={load} />
+    <div ref={marker} className={styles.earlierRuns}>
+      <span id={errorId} role="status" className={styles.earlierContentError}>
+        {earlier.isError && t("Could not load earlier content.")}
+      </span>
       <Button
         type="button"
         size="sm"
         variant="ghost"
-        loading={history.earlier.isPending}
-        disabled={history.earlier.isPending || history.read.isFetching}
-        onClick={load}
+        className={styles.earlierRunsAction}
+        aria-describedby={earlier.isError ? errorId : undefined}
+        loading={earlier.isPending}
+        disabled={read.isFetching}
+        onClick={start}
       >
-        {t("Load earlier content")}
+        {earlier.isError ? t("Retry") : t("Load earlier content")}
       </Button>
     </div>
   );
