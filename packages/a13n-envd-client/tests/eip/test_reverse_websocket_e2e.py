@@ -562,7 +562,12 @@ def test_browser_uses_one_approved_socket_and_disconnects_with_its_exact_carrier
                                 return None
 
                         message = '{"id":7,"result":"' + "é" * 600_000 + '"}'
-                        transport = CdpTunnelTransport(receive=receive, send_bytes=data.send, close_socket=data.close)
+                        transport = CdpTunnelTransport(
+                            receive=receive,
+                            send_bytes=data.send,
+                            close_socket=data.close,
+                            abort_socket=data.transport.abort,
+                        )
                         await transport.send(message)
                         assert await transport.recv() == message
                         # A protocol failure on CDP must leave the exact EIP carrier usable.

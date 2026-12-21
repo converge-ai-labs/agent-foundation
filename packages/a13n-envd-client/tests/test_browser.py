@@ -1,9 +1,12 @@
 import asyncio
 
+import a13n_envd_client.browser as browser
 import pytest
 from a13n_envd_client import CdpMessageDecoder, CdpTunnelError, CdpTunnelTransport, encode_cdp_message
 from a13n_envd_client.browser import CDP_MAX_FRAME_BYTES, CDP_MAX_MESSAGE_BYTES
-from a13n_envd_client.eip.v1 import BrowserOpenCdpParams
+from a13n_envd_client.eip.v1 import BrowserOpenCdpParams, JsonRpcRequest
+from a13n_envd_client.transport import ControlFrame
+from pydantic import ValidationError
 
 
 @pytest.mark.parametrize("frame", [b"", b"\x01", b"\x00x", b"\x80x", "text", b"\x01" * (CDP_MAX_FRAME_BYTES + 1)])
@@ -25,11 +28,23 @@ def test_logical_limit_applies_across_chunks() -> None:
 
 
 def test_browser_tunnel_token_is_redacted_in_generated_debug_output() -> None:
+    token = "synthetic-test-token"
     params = BrowserOpenCdpParams(
-        expected_device_id="device", expected_generation=1, expected_slot="bs-id", tunnel_token="synthetic-test-token"
+        expected_device_id="device", expected_generation=1, expected_slot="bs-id", tunnel_token=token
     )
-    assert "synthetic-test-token" not in repr(params)
-    assert params.model_dump()["tunnel_token"] == "synthetic-test-token"
+    request = JsonRpcRequest(jsonrpc="2.0", id=1, method="browser.open_cdp", params=params.model_dump())
+    frame = ControlFrame(request.model_dump_json().encode())
+    for model in (params, request, frame):
+        assert token not in repr(model)
+    assert token.encode() in frame.payload
+
+    with pytest.raises(ValidationError, match="expected_slot") as missing_slot:
+        BrowserOpenCdpParams.model_validate(params.model_dump(exclude={"expected_slot"}))
+    with pytest.raises(ValidationError, match="id") as missing_id:
+        JsonRpcRequest.model_validate(request.model_dump(exclude={"id"}))
+    for result in (missing_slot, missing_id):
+        assert token not in str(result.value)
+        assert token not in repr(result.value)
 
 
 def test_adapter_round_trips_message_larger_than_one_mib() -> None:
@@ -101,6 +116,60 @@ def test_close_wakes_blocked_receive_and_is_idempotent() -> None:
             await reader
         assert failure.value.close_code == 1000
         assert codes == [1000]
+
+    asyncio.run(scenario())
+
+
+def test_close_cancels_and_settles_a_hanging_socket_before_returning(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(browser, "_CLOSE_TIMEOUT", 0.02)
+
+    async def scenario() -> None:
+        async def close(code: int) -> None:
+            assert code == 1000
+            try:
+                await asyncio.Future()
+            finally:
+                settled.set()
+
+        def abort() -> None:
+            assert settled.is_set()
+            aborted.set()
+
+        settled = asyncio.Event()
+        aborted = asyncio.Event()
+        wire: asyncio.Queue[bytes | str | None] = asyncio.Queue()
+        transport = CdpTunnelTransport(receive=wire.get, send_bytes=wire.put, close_socket=close, abort_socket=abort)
+        await asyncio.wait_for(transport.close(), 0.5)
+        assert settled.is_set()
+        assert aborted.is_set()
+        assert not transport.connected
+
+    asyncio.run(scenario())
+
+
+def test_send_expires_the_logical_message_before_individual_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(browser, "_ASSEMBLY_TIMEOUT", 0.05)
+    monkeypatch.setattr(browser, "_WRITE_TIMEOUT", 0.5)
+
+    async def scenario() -> None:
+        delivered: list[int] = []
+        closed: list[int] = []
+        wire: asyncio.Queue[bytes | str | None] = asyncio.Queue()
+
+        async def send(frame: bytes) -> None:
+            if delivered:
+                await asyncio.sleep(0.02)
+            delivered.append(frame[0])
+
+        async def close(code: int) -> None:
+            closed.append(code)
+
+        transport = CdpTunnelTransport(receive=wire.get, send_bytes=send, close_socket=close)
+        with pytest.raises(CdpTunnelError) as failure:
+            await asyncio.wait_for(transport.send("x" * (5 * CDP_MAX_FRAME_BYTES)), 1)
+        assert failure.value.close_code == 1011
+        assert delivered and all(flag == 0 for flag in delivered)
+        assert closed == [1011]
 
     asyncio.run(scenario())
 

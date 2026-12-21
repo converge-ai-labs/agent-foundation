@@ -60,7 +60,7 @@ The [Python EIP client guide](../../docs/a13n-envd/python-client.md) covers ever
 
 A Device with advertised `browser.*` methods supports `browser_describe()`, `browser_prepare(slot)`, `browser_open_cdp(slot, tunnel_token=...)`, and `browser_stop(slot, action=...)` without opening a Session. Use the slot returned by the most recent state observation and wait for `prepared` before requesting a tunnel. See the [Device browser contract](../../spec/a13n-envd/12-browser.md) for policy and status semantics.
 
-Use `CdpTunnelTransport` to adapt an authenticated, accepted `a13n.cdp.v1` WebSocket into a message-oriented CDP connection. Wire its receive, binary-send, and close callbacks to the accepted socket. `encode_cdp_message` and `CdpMessageDecoder` expose the same framing separately for other integrations.
+Use `CdpTunnelTransport` to adapt an authenticated, accepted `a13n.cdp.v1` WebSocket into a message-oriented CDP connection. Wire its receive, binary-send, and close callbacks to the accepted socket. The adapter cancels a graceful close after two seconds. Supply `abort_socket` when cancelling the close callback can leave the connection open. `encode_cdp_message` and `CdpMessageDecoder` expose the same framing separately for other integrations.
 
 ## Failure semantics
 

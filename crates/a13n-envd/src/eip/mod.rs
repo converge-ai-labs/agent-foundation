@@ -22,6 +22,24 @@ mod tests {
         decode, decode_data_frame, encode, encode_data_frame,
     };
 
+    #[test]
+    fn browser_tunnel_token_is_redacted_in_request_debug_but_preserved_on_the_wire() {
+        let token = "synthetic-test-token";
+        let payload = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "browser.open_cdp",
+            "params": {
+                "expected_device_id": "device", "expected_generation": 1,
+                "expected_slot": "bs-id", "tunnel_token": token,
+            },
+        });
+        let request: JsonRpcRequest = decode(&payload.to_string()).unwrap();
+        let params: super::BrowserOpenCdpParams =
+            serde_json::from_value(payload["params"].clone()).unwrap();
+        assert!(!format!("{request:?}").contains(token));
+        assert!(!format!("{params:?}").contains(token));
+        assert_eq!(serde_json::to_value(request).unwrap(), payload);
+    }
+
     fn assert_golden<T>(value: serde_json::Value)
     where
         T: DeserializeOwned + Serialize + EipValidate,

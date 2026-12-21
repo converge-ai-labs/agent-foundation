@@ -229,6 +229,32 @@ impl Default for BrowserConfig {
 }
 
 impl BrowserConfig {
+    #[cfg(target_os = "linux")]
+    fn validate_execution(&self, sandbox: &Sandbox, egress: Egress) -> Result<(), ConfigError> {
+        if self.mode != BrowserPolicy::Off && crate::execution::boundary::managed(sandbox, egress) {
+            return Err(ConfigError::new(
+                "browser must be off with the Linux managed broker (controlled egress or deny egress without a restricted sandbox)",
+            ));
+        }
+        Ok(())
+    }
+
+    fn prepare_profile(&mut self, runtime: &Path) -> Result<(), ConfigError> {
+        if matches!(self.mode, BrowserPolicy::Auto | BrowserPolicy::Managed)
+            && let Some(configured) = &self.profile_dir
+        {
+            let mut resolved = validate_browser_profile_path(runtime, configured)?;
+            if !runtime.exists() {
+                // Resolve again once the OS can identify case or normalization aliases
+                // of this directory. Generation cleanup has not started yet.
+                RuntimeState::ensure_parent(runtime).map_err(ConfigError::new)?;
+                resolved = validate_browser_profile_path(runtime, configured)?;
+            }
+            self.profile_dir = Some(resolved);
+        }
+        Ok(())
+    }
+
     fn validate(&self, transport: &TransportConfig, service: bool) -> Result<(), ConfigError> {
         if self.mode != BrowserPolicy::Off
             && (service || !matches!(transport, TransportConfig::ReverseWebSocket(_)))
@@ -421,6 +447,9 @@ impl Config {
                 .as_ref()
                 .is_some_and(|connection| connection.service),
         )?;
+        #[cfg(target_os = "linux")]
+        file.browser
+            .validate_execution(&file.sandbox, file.egress)?;
 
         if let Some(monitoring) = &mut file.monitoring {
             monitoring.validate()?;
@@ -500,6 +529,7 @@ impl Config {
         let allow_sudo = file.execution.allow_sudo().map_err(ConfigError::new)?;
         let limits = file.limits;
         validate_limits(&limits)?;
+        file.browser.prepare_profile(&runtime_dir)?;
         let runtime = Some(RuntimeState::prepare(&runtime_dir).map_err(ConfigError::new)?);
         bootstrap_files.push(runtime_dir.clone());
         match &transport {
@@ -1061,6 +1091,34 @@ fn installation_state_path(runtime: &Path, state: Option<&Path>) -> Result<PathB
         ));
     }
     Ok(state)
+}
+
+fn validate_browser_profile_path(
+    runtime: &Path,
+    configured: &Path,
+) -> Result<PathBuf, ConfigError> {
+    let runtime = canonical_prospective_path(runtime)?;
+    let profile = canonical_prospective_path(configured)?;
+    // Check the configured route too: cleanup can remove a stale generation
+    // on the route even when a nested symlink points to a profile outside it.
+    if runtime.starts_with(&profile)
+        || profile.starts_with(&runtime)
+        || configured
+            .ancestors()
+            .skip(1)
+            .filter_map(|path| fs::canonicalize(path).ok())
+            .any(|path| path.starts_with(&runtime))
+    {
+        return Err(ConfigError::new(
+            "browser.profile_dir and the Envd runtime directory must not overlap",
+        ));
+    }
+    if fs::symlink_metadata(configured).is_ok_and(|meta| !meta.is_dir()) {
+        return Err(ConfigError::new(
+            "browser.profile_dir must be a real directory",
+        ));
+    }
+    Ok(profile)
 }
 
 // Resolve existing parents (including symlink aliases) without creating a
@@ -1740,6 +1798,99 @@ mod tests {
                 .validate(&TransportConfig::Stdio, false)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn browser_profile_must_not_overlap_the_runtime_directory() {
+        use super::{BrowserConfig, BrowserPolicy};
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("runtime");
+        let mut browser = BrowserConfig::default();
+        for mode in [BrowserPolicy::Auto, BrowserPolicy::Managed] {
+            browser.mode = mode;
+            for path in [
+                root.path().to_owned(),
+                runtime.clone(),
+                runtime.join("generation-0123456789abcdef0123456789abcdef"),
+            ] {
+                browser.profile_dir = Some(path);
+                let error = browser.prepare_profile(&runtime).unwrap_err();
+                assert!(error.to_string().contains("must not overlap"));
+            }
+        }
+        assert!(!runtime.exists());
+        browser.profile_dir = Some(root.path().join("profile"));
+        browser.prepare_profile(&runtime).unwrap();
+        #[cfg(unix)]
+        {
+            let alias = root.path().join("alias");
+            std::os::unix::fs::symlink(&runtime, &alias).unwrap();
+            browser.profile_dir = Some(alias.join("profile"));
+            assert!(browser.prepare_profile(&runtime).is_err());
+
+            let generation = runtime.join("generation-0123456789abcdef0123456789abcdef");
+            let outside = root.path().join("outside");
+            std::fs::create_dir(&generation).unwrap();
+            std::fs::create_dir(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, generation.join("escape")).unwrap();
+            browser.profile_dir =
+                Some(alias.join("generation-0123456789abcdef0123456789abcdef/escape/profile"));
+            assert!(browser.prepare_profile(&runtime).is_err());
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn first_start_compares_profile_paths_with_the_volumes_case_rules() {
+        use super::{BrowserConfig, BrowserPolicy};
+        let root = tempfile::tempdir().unwrap();
+        let probe = root.path().join("Case-Probe");
+        std::fs::create_dir(&probe).unwrap();
+        let case_insensitive = root.path().join("case-probe").exists();
+        let runtime = root.path().join("runtime");
+        let mut browser = BrowserConfig {
+            mode: BrowserPolicy::Managed,
+            profile_dir: Some(root.path().join("Runtime/profile")),
+            ..BrowserConfig::default()
+        };
+        assert!(!runtime.exists());
+        assert_eq!(browser.prepare_profile(&runtime).is_err(), case_insensitive);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn browser_is_incompatible_with_the_linux_managed_broker() {
+        use super::{BrowserConfig, BrowserPolicy, Egress, Sandbox};
+        let mut browser = BrowserConfig::default();
+        let unrestricted = Sandbox::Disabled {};
+        let restricted = Sandbox::Restricted {
+            grants: vec![],
+            full_disk_read: false,
+        };
+        for mode in [
+            BrowserPolicy::Attach,
+            BrowserPolicy::Auto,
+            BrowserPolicy::Managed,
+        ] {
+            browser.mode = mode;
+            for (sandbox, egress) in [
+                (&unrestricted, Egress::Controlled {}),
+                (&restricted, Egress::Controlled {}),
+                (&unrestricted, Egress::Deny {}),
+            ] {
+                let error = browser.validate_execution(sandbox, egress).unwrap_err();
+                assert!(error.to_string().contains("Linux managed broker"));
+            }
+            browser
+                .validate_execution(&restricted, Egress::Deny {})
+                .unwrap();
+            browser
+                .validate_execution(&unrestricted, Egress::Inherit {})
+                .unwrap();
+        }
+        BrowserConfig::default()
+            .validate_execution(&unrestricted, Egress::Controlled {})
+            .unwrap();
     }
 
     #[test]

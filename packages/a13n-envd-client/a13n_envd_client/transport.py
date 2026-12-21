@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol, runtime_checkable
 
 from a13n_envd_client.eip.v1 import DataFrame
@@ -8,7 +8,7 @@ from a13n_envd_client.eip.v1 import DataFrame
 
 @dataclass(frozen=True, slots=True)
 class ControlFrame:
-    payload: bytes
+    payload: bytes = field(repr=False)
 
 
 EIPTransportFrame = ControlFrame | DataFrame

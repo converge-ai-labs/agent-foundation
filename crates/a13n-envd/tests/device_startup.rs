@@ -112,6 +112,35 @@ fn standalone_device_identity_survives_restart_and_eof_cleans_runtime() {
 }
 
 #[test]
+fn startup_rejects_browser_profile_before_cleaning_stale_runtime_generations() {
+    let fixture = Fixture::new();
+    let profile = fixture
+        .0
+        .join("runtime/generation-0123456789abcdef0123456789abcdef");
+    fs::create_dir_all(&profile).unwrap();
+    let data = profile.join("profile-data");
+    fs::write(&data, "keep this profile").unwrap();
+    // If startup reaches runtime preparation, fail without opening a network connection.
+    fs::write(fixture.0.join("runtime/unexpected-entry"), "").unwrap();
+    let credential = fixture.0.join("credential");
+    fs::write(&credential, "synthetic-credential").unwrap();
+    let mut command = fixture.command();
+    command
+        .env("A13N_ENVD_TRANSPORT", "reverse_websocket")
+        .env("A13N_ENVD_REVERSE_WS_URL", "ws://127.0.0.1:1/connect")
+        .env("A13N_ENVD_REVERSE_WS_CREDENTIAL_FILE", credential)
+        .args(["--browser", "managed", "--browser-profile-dir"])
+        .arg(&profile);
+    let output = fixture.reject(command);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("browser.profile_dir and the Envd runtime directory must not overlap"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read_to_string(data).unwrap(), "keep this profile");
+}
+
+#[test]
 fn explicit_daemon_mode_preserves_stdio_eof_and_startup_options() {
     let fixture = Fixture::new();
     let mut command = fixture.command();

@@ -13,9 +13,9 @@ The trusted `browser` configuration object accepts these fields. Ordinary startu
 | `executable`  | `A13N_ENVD_BROWSER_EXECUTABLE`  | `--browser-executable`  | Optional absolute native path; managed launch only                                               |
 | `profile_dir` | `A13N_ENVD_BROWSER_PROFILE_DIR` | `--browser-profile-dir` | Optional absolute native path; managed launch only                                               |
 
-`connect` and standalone `reverse_websocket` support this capability. HTTP, stdio, and `connect-service` reject non-`off` configuration at startup. A disabled daemon does not advertise browser methods and rejects direct calls. No browser setting changes Session admission.
+`connect` and standalone `reverse_websocket` support this capability. HTTP, stdio, and `connect-service` reject non-`off` configuration at startup. On Linux, startup also rejects non-`off` with the managed broker: `egress=controlled`, or `egress=deny` without a restricted sandbox. The broker's private root cannot host a local desktop browser. A disabled daemon does not advertise browser methods and rejects direct calls. No browser setting changes Session admission.
 
-With `connect`, the default managed profile is `<instance>/hosts/<host>/browser/<channel>/`. In standalone reverse-WebSocket mode the installation-state directory holds the same layout with a stable Host alias derived from the configured endpoint. The profile is persistent and distinct from the disposable generation runtime directory.
+With `connect`, the default managed profile is `<instance>/hosts/<host>/browser/<channel>/`. In standalone reverse-WebSocket mode the installation-state directory holds the same layout with a stable Host alias derived from the configured endpoint. The profile is persistent. For `auto` and `managed`, startup rejects a profile and runtime directory that resolve to the same path or when either contains the other.
 
 ## Device Operations and Slot Fence
 
@@ -56,7 +56,7 @@ Envd dials the same configured URL with the same TLS trust and Device Bearer cre
 
 Each WebSocket binary message contains one byte of flags and 1–262,143 payload bytes. Bit 0 is `END`; other bits are zero. A non-final chunk has exactly 262,143 payload bytes. Each direction sends non-interleaved sequences of chunks. At `END`, the receiver validates and forwards the reassembled UTF-8 CDP message as one text message, with a maximum logical size of 32 MiB. A WebSocket text message on the tunnel, an invalid chunk size, or invalid flags are protocol errors.
 
-The upgrade and each write have a 10-second deadline. A logical message must finish within 30 seconds of its first non-final chunk. Envd sends Ping every 20 seconds and requires the matching Pong within 10 seconds. Failure closes the tunnel and its local CDP socket. No pending chunks are replayed.
+The upgrade and each write have a 10-second deadline. Each direction bounds a logical message to 30 seconds from the first non-final chunk, starting at its first write attempt for the sender and at receipt for the receiver. Envd sends Ping every 20 seconds and requires the matching Pong within 10 seconds. Failure closes the tunnel and its local CDP socket. No pending chunks are replayed.
 
 | Close code | Meaning                                     |
 | ---------- | ------------------------------------------- |

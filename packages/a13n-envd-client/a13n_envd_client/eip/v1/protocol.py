@@ -41,12 +41,13 @@ class JsonRpcEnvelope(BaseModel):
 
 
 class JsonRpcRequest(JsonRpcEnvelope):
+    model_config = ConfigDict(hide_input_in_errors=True)
     eip_owner_epoch: Annotated[StrictInt, Field(ge=1, le=2**64 - 1)] | None = None
     eip_max_response_bytes: Annotated[StrictInt, Field(ge=4096, le=2**64 - 1)] | None = None
     jsonrpc: Literal["2.0"]
     id: JsonRpcId
     method: StrictStr
-    params: dict[str, object]
+    params: dict[str, object] = Field(repr=False)
 
 
 class JsonRpcResponseHeader(JsonRpcEnvelope):

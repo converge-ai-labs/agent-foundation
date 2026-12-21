@@ -1709,6 +1709,7 @@ class BrowserDescribeParams(EIPModel):
 
 
 class BrowserOpenCdpParams(EIPModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
     expected_device_id: Identifier
     expected_generation: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
     expected_slot: Identifier
@@ -1947,6 +1948,7 @@ class EIPServerInfo(EIPResponseModel):
 
 
 class EgressSecret(EIPModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
     env: Annotated[StrictStr, Field(min_length=1, max_length=128)]
     value: Annotated[StrictStr, Field(min_length=1, max_length=8192)]
     inject_hosts: Annotated[tuple[StrictStr, ...], Field(min_length=1, max_length=256)]

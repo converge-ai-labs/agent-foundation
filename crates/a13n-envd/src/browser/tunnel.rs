@@ -308,16 +308,11 @@ async fn local_to_host(
 ) -> End {
     loop {
         match incoming.next().await {
-            Some(Ok(Message::Text(message))) => match frames(message.as_str()) {
-                Ok(frames) => {
-                    for frame in frames {
-                        if let Err(end) = send(host, frame).await {
-                            return end;
-                        }
-                    }
+            Some(Ok(Message::Text(message))) => {
+                if let Err(end) = send_cdp(host, message.as_str()).await {
+                    return end;
                 }
-                Err(end) => return end,
-            },
+            }
             Some(Ok(Message::Ping(_))) => {
                 if let Err(end) = flush(local).await {
                     return end;
@@ -361,16 +356,41 @@ async fn heartbeat(
     unreachable!("heartbeat sequence exhausted")
 }
 
+async fn send_cdp(
+    sink: &Mutex<impl Sink<Message, Error = Error> + Unpin>,
+    message: &str,
+) -> Result<(), End> {
+    let frames = frames(message)?;
+    let message_deadline =
+        (message.len() > PAYLOAD_LIMIT).then(|| Instant::now() + ASSEMBLY_TIMEOUT);
+    for frame in frames {
+        let now = Instant::now();
+        let write_deadline = now + WRITE_TIMEOUT;
+        let deadline = message_deadline.map_or(write_deadline, |end| end.min(write_deadline));
+        if now >= deadline {
+            return Err(End::TIMEOUT);
+        }
+        send_before(sink, frame, deadline).await?;
+    }
+    Ok(())
+}
+
 async fn send(
     sink: &Mutex<impl Sink<Message, Error = Error> + Unpin>,
     message: Message,
 ) -> Result<(), End> {
-    timeout(WRITE_TIMEOUT, async {
-        sink.lock().await.send(message).await
-    })
-    .await
-    .map_err(|_| End::TIMEOUT)?
-    .map_err(|_| End::FAILED)
+    send_before(sink, message, Instant::now() + WRITE_TIMEOUT).await
+}
+
+async fn send_before(
+    sink: &Mutex<impl Sink<Message, Error = Error> + Unpin>,
+    message: Message,
+    deadline: Instant,
+) -> Result<(), End> {
+    timeout_at(deadline, async { sink.lock().await.send(message).await })
+        .await
+        .map_err(|_| End::TIMEOUT)?
+        .map_err(|_| End::FAILED)
 }
 
 async fn flush(sink: &Mutex<impl Sink<Message, Error = Error> + Unpin>) -> Result<(), End> {
@@ -410,6 +430,23 @@ mod tests {
             result = assembly.chunk(&frame).unwrap();
         }
         assert_eq!(result.as_deref(), Some(text.as_str()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sender_stops_at_the_logical_deadline_even_when_each_write_is_fast_enough() {
+        let delivered = std::cell::Cell::new(0);
+        let sink = Mutex::new(futures_util::sink::unfold((), |(), _: Message| {
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_secs(8)).await;
+                delivered.set(delivered.get() + 1);
+                Ok(())
+            })
+        }));
+        let started = Instant::now();
+        let result = send_cdp(&sink, &"x".repeat(4 * PAYLOAD_LIMIT)).await;
+        assert_eq!(result, Err(End::TIMEOUT));
+        assert_eq!(Instant::now() - started, ASSEMBLY_TIMEOUT);
+        assert_eq!(delivered.get(), 3);
     }
 
     #[test]

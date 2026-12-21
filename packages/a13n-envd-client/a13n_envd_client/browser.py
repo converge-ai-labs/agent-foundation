@@ -14,6 +14,7 @@ CDP_MAX_MESSAGE_BYTES = 32 * 1024 * 1024
 _PAYLOAD_BYTES = CDP_MAX_FRAME_BYTES - 1
 _WRITE_TIMEOUT = 10.0
 _ASSEMBLY_TIMEOUT = 30.0
+_CLOSE_TIMEOUT = 2.0
 
 
 class CdpTunnelError(Exception):
@@ -85,6 +86,8 @@ class CdpTunnelTransport:
     the next complete WebSocket binary or text message, or ``None`` on EOF. It may
     raise ``CdpTunnelError`` with a known peer close code. The WebSocket server owns
     control frames. Configure its message limit to admit at least CDP_MAX_FRAME_BYTES.
+    The close callback must settle on cancellation. Supply ``abort_socket`` if
+    cancelling a graceful close can leave the underlying connection open.
     """
 
     def __init__(
@@ -93,10 +96,12 @@ class CdpTunnelTransport:
         receive: Callable[[], Awaitable[bytes | str | None]],
         send_bytes: Callable[[bytes], Awaitable[None]],
         close_socket: Callable[[int], Awaitable[None]],
+        abort_socket: Callable[[], None] | None = None,
     ) -> None:
         self._receive = receive
         self._send_bytes = send_bytes
         self._close_socket = close_socket
+        self._abort_socket = abort_socket
         self._read_lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
         self._close_code: int | None = None
@@ -132,8 +137,16 @@ class CdpTunnelTransport:
         async with self._write_lock:
             self._ensure_open()
             try:
+                loop = asyncio.get_running_loop()
+                message_deadline: float | None = None
                 for frame in encode_cdp_message(message):
-                    async with asyncio.timeout(_WRITE_TIMEOUT):
+                    now = loop.time()
+                    if message_deadline is None and frame[0] == 0:
+                        message_deadline = now + _ASSEMBLY_TIMEOUT
+                    write_deadline = now + _WRITE_TIMEOUT
+                    if message_deadline is not None:
+                        write_deadline = min(write_deadline, message_deadline)
+                    async with asyncio.timeout_at(write_deadline):
                         await self._io(lambda frame=frame: self._send_bytes(frame))
             except asyncio.CancelledError:
                 await self._finish(1011)
@@ -182,7 +195,11 @@ class CdpTunnelTransport:
         await asyncio.shield(self._close_task)
 
     async def _close(self, code: int) -> None:
-        # The WebSocket may already be closed or have lost the connection.
-        with suppress(Exception):
-            async with asyncio.timeout(_WRITE_TIMEOUT):
+        try:
+            async with asyncio.timeout(_CLOSE_TIMEOUT):
                 await self._close_socket(code)
+        except Exception:
+            if self._abort_socket is not None:
+                # The WebSocket may already be closed or have lost the connection.
+                with suppress(Exception):
+                    self._abort_socket()
