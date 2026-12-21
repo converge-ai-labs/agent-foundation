@@ -982,6 +982,63 @@ it("retains visible output until replacement saved history arrives (next run: fa
   }
 });
 
+it("seeds snapshot state before root_stream replay completes while keeping live output atomic", () => {
+  const display = new FocusDisplay();
+  display.accept(snapshot(0));
+  display.accept(focusFrame({ kind: "ready", resume_cursor: "old" }));
+  display.accept(event(110, "Old output"));
+  const replacement = snapshot(1);
+  if (replacement.kind !== "snapshot") throw new Error("Expected snapshot");
+  replacement.snapshot.thread.continuation_id = "saved-new";
+  const snapshotReceived = vi.fn(() => true);
+  const invalidate = vi.fn();
+  const { socket, transport } = connectedTransport();
+  const close = watchThread(
+    transport,
+    "thread-one",
+    display,
+    vi.fn(),
+    vi.fn(),
+    invalidate,
+    snapshotReceived,
+  );
+  try {
+    socket().open();
+    socket().frame(replacement);
+    expect(snapshotReceived).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith("reconcile");
+    // Live display stays on the previous ready output until ready arrives.
+    expect([...display.blocks.values()].map((block) => block.text)).toEqual([
+      "Old output",
+    ]);
+    socket().frame(
+      focusFrame({
+        kind: "root_stream",
+        run_id: "run-one",
+        events: [
+          {
+            index: 0,
+            event_type: "TEXT_MESSAGE_CONTENT",
+            payload_omitted: false,
+            payload: {
+              type: "TEXT_MESSAGE_CONTENT",
+              messageId: "message-new",
+              delta: "New replayed output",
+            },
+          },
+        ],
+      }),
+    );
+    socket().frame(focusFrame({ kind: "ready", resume_cursor: "new" }));
+    expect(snapshotReceived).toHaveBeenCalledTimes(1);
+    expect([...display.blocks.values()].map((block) => block.text)).toEqual([
+      "New replayed output",
+    ]);
+  } finally {
+    close();
+  }
+});
+
 it("backs off repeated snapshot races after one immediate retry while retaining visible output", async () => {
   vi.useFakeTimers();
   const display = new FocusDisplay();

@@ -1523,13 +1523,17 @@ it("returns from a historical input without treating changes to that window as n
   });
   await screen.findByText("Latest answer");
   fireEvent.click(
-    await screen.findByRole("button", { name: "Load more inputs" }),
-  );
-  fireEvent.click(
     await screen.findByRole("button", { name: "Input 1: Earlier task" }),
   );
   await screen.findByText("Earlier answer");
   expect(screen.queryByText("Latest answer")).toBeNull();
+  // Jumping to an older window shows one Back to latest pill (not duplicate
+  // Back to latest + New output).
+  expect(
+    screen.getAllByRole("button", { name: "Back to latest" }),
+  ).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "New output" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Load newer" })).toBeTruthy();
   // A refreshed checkpoint adds output while this historical window is open.
   await act(async () => {
     queries.setQueriesData<{ pages: Schema<"TranscriptPage">[] }>(
@@ -1563,6 +1567,130 @@ it("returns from a historical input without treating changes to that window as n
   await screen.findByText("Latest answer");
   expect(screen.queryByText("Earlier answer")).toBeNull();
   expect(screen.queryByRole("button", { name: "Back to latest" })).toBeNull();
+});
+
+it("keeps Back to latest when a ResizeObserver pass runs before a deferred historical window arrives", async () => {
+  const originalResizeObserver = globalThis.ResizeObserver;
+  const resizeCallbacks: ResizeObserverCallback[] = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  try {
+    mockConversationWindows();
+    const baseFetch = vi.mocked(fetch).getMockImplementation()!;
+    let releaseOld!: () => void;
+    const oldGate = new Promise<void>((resolve) => {
+      releaseOld = resolve;
+    });
+    vi.mocked(fetch).mockImplementation(async (request) => {
+      const url = new URL((request as Request).url);
+      if (
+        /\/(display|transcript)$/.test(url.pathname) &&
+        url.searchParams.get("turn_id") === "old"
+      ) {
+        await oldGate;
+        return json(
+          displayFixture({
+            continuation_id: "initial:one",
+            entries: [
+              {
+                position: 0,
+                message_kind: "request" as const,
+                parts: [{ kind: "user", text: "Earlier task" }],
+              },
+              {
+                position: 1,
+                message_kind: "response" as const,
+                parts: [{ kind: "assistant", text: "Earlier answer" }],
+              },
+              {
+                position: 2,
+                message_kind: "response" as const,
+                parts: [{ kind: "assistant", text: "Earlier follow-up" }],
+              },
+            ],
+            turns: [
+              {
+                turn_id: "old",
+                input_position: 0,
+                end_position: 3,
+                final_position: 2,
+                preview: "Earlier task",
+                tool_count: 0,
+                steering_count: 0,
+              },
+            ],
+            newer_cursor: "later",
+            earlier_turns_cursor: null,
+          }),
+        );
+      }
+      return baseFetch(request);
+    });
+    mountCheckpointReader();
+    await screen.findByText("Latest answer");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Input 1: Earlier task" }),
+    );
+    // Simulate an intervening ResizeObserver layout pass while the old window is still loading.
+    await act(async () => {
+      for (const callback of resizeCallbacks)
+        callback([], {} as ResizeObserver);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    await act(async () => releaseOld());
+    await screen.findByText("Earlier follow-up");
+    expect(
+      screen.getAllByRole("button", { name: "Back to latest" }),
+    ).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "New output" })).toBeNull();
+  } finally {
+    vi.stubGlobal("ResizeObserver", originalResizeObserver);
+  }
+});
+
+it("keeps following bottom after clicks or taps without scrolling, and pauses only when scrolling upward", async () => {
+  mockConversationWindows();
+  const view = mountCheckpointReader();
+  const answer = await screen.findByText("Latest answer");
+  await waitFor(() => expect(view.reader.scrollTop).toBe(800));
+
+  // Clicking or tapping text inside the transcript without scrolling must not
+  // detach bottom-following or persist follow: false.
+  fireEvent.pointerDown(answer);
+  fireEvent.touchStart(answer);
+  view.unmount();
+  expect(
+    JSON.parse(localStorage.getItem(`a13n-harness-ui.scroll.${id}`) ?? "{}"),
+  ).toMatchObject({ follow: true });
+
+  // A warm reopen can measure synchronously during mount, before a test can
+  // define geometry on the new reader element.
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(
+    function (this: Element) {
+      return this.matches('[class*="reading"]') ? 600 : 0;
+    },
+  );
+  vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(
+    function (this: Element) {
+      return this.matches('[class*="reading"]') ? 1400 : 0;
+    },
+  );
+  const reopened = mountCheckpointReader();
+  await screen.findByText("Latest answer");
+  await waitFor(() => expect(reopened.reader.scrollTop).toBe(800));
+  scrollUpFromLatest(reopened.reader);
+  reopened.unmount();
+  expect(
+    JSON.parse(localStorage.getItem(`a13n-harness-ui.scroll.${id}`) ?? "{}"),
+  ).toMatchObject({ top: 500, follow: false });
 });
 
 const acpQuestionText = "Which output format?";
@@ -1709,13 +1837,13 @@ function mountCheckpointReader() {
     removeEventListener() {},
   }));
   vi.stubGlobal("CSS", { escape: (text: string) => text });
-  const { container } = mount(`/threads/${id}`);
+  const { container, unmount } = mount(`/threads/${id}`);
   const reader = container.querySelector<HTMLElement>('[class*="reading"]')!;
   Object.defineProperties(reader, {
     clientHeight: { value: 600 },
     scrollHeight: { value: 1400 },
   });
-  return reader;
+  return { reader, unmount };
 }
 
 function replaceCheckpoint(continuation_id: string) {
@@ -1760,7 +1888,7 @@ async function openPendingReadingWindow() {
       later_cursor: item ? "newer" : null,
     });
   });
-  const reader = mountCheckpointReader();
+  const { reader } = mountCheckpointReader();
   const rect = HTMLElement.prototype.getBoundingClientRect;
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
     function (this: HTMLElement) {
@@ -1828,7 +1956,7 @@ it("does not announce a previously displayed live block when the checkpoint save
       event_count: 0,
     },
   };
-  const reader = mountCheckpointReader();
+  const { reader } = mountCheckpointReader();
   await screen.findByText("Saved context");
   const [subscription] = vi
     .mocked(Realtime.prototype.subscribe)

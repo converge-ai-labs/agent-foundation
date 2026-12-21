@@ -107,7 +107,7 @@ New chat places draft discovery below the composer, outside its centered layout.
 
 ### Reader Edges
 
-The refresh indicator reports reconnect and refresh recovery. Earlier and later pagination use their own controls, and a routine saved checkpoint keeps the existing reader visible without a global refresh indicator.
+Earlier and later pagination use controls at the reading boundary. A checkpoint keeps the reader visible during the transition. The main reader uses one floating return action for **Response needed**, **New output**, or **Back to latest**, in that order of priority. A historical subagent record uses quiet **Load newer** and **Back to latest** actions below its reader.
 
 Content fades continuously toward the header and composer. No hard seam, ghosted text, text-shadow halo or blurred strip crosses a readable line. Apply the effect at the reading boundary; keep controls crisp and content fully readable away from it. Prose, tables and code retain their geometry through scrolling.
 

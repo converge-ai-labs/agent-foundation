@@ -3016,10 +3016,7 @@
   "Retry input navigation": "Retry input navigation",
   "Load more inputs": "Load more inputs",
   "No saved output": "No saved output",
-  "Input timeline": "Input timeline",
   "Input history": "Input history",
-  "Input {{number}}: {{preview}}": "Input {{number}}: {{preview}}",
-  "Input {{number}}": "Input {{number}}",
   "Output: {{output}}": "Output: {{output}}",
   "Media preview: {{name}}": "Media preview: {{name}}",
   "Loading media preview…": "Loading media preview…",
@@ -4755,7 +4752,7 @@
   "Microphone access is unavailable.": "Microphone access is unavailable.",
   "Speaker playback is unavailable.": "Speaker playback is unavailable.",
   "Retry loading earlier messages": "Retry loading earlier messages",
-  "Refreshing…": "Refreshing…",
-  "Still refreshing…": "Still refreshing…",
-  "Still reconnecting…": "Still reconnecting…"
+  "Input timeline": "Input timeline",
+  "Input {{number}}: {{preview}}": "Input {{number}}: {{preview}}",
+  "Input {{number}}": "Input {{number}}"
 }

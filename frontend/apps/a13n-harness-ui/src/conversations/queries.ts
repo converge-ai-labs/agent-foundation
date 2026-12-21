@@ -317,8 +317,8 @@ export function useOperation(threadId: string, receipt?: string | null) {
   });
 }
 // Merge the focused cutover without displacing observations made after the
-// subscription started. Read-state and configuration versions also guard
-// optimistic or already-committed edits from a lagging snapshot.
+// subscription started. Preserve newer confirmed versioned fields instead of
+// rejecting a newer continuation or activity from the snapshot.
 export function seedThreadSnapshot(
   client: QueryClient,
   threadId: string,
@@ -329,6 +329,10 @@ export function seedThreadSnapshot(
   if (detail.thread.thread_id !== threadId) return;
   const key = ["thread", threadId, "detail"];
   const cached = client.getQueryData<Schema<"ThreadDetail">>(key);
+  const mergedDetail = {
+    ...detail,
+    thread: mergeThreadSelections(detail.thread, cached?.thread),
+  };
   const state = client.getQueryState(key);
   const changedSource =
     !cached || cached.continuation_id !== detail.continuation_id;
@@ -338,12 +342,9 @@ export function seedThreadSnapshot(
     (state?.dataUpdatedAt ?? 0) <= requestedAt &&
     (changedSource || state?.fetchStatus !== "fetching")
   ) {
-    if (changedSource)
+    if (changedSource && state?.fetchStatus === "fetching")
       void client.cancelQueries({ queryKey: key, exact: true });
-    client.setQueryData(key, {
-      ...detail,
-      thread: mergeThreadSelections(detail.thread, cached?.thread),
-    });
+    client.setQueryData(key, mergedDetail);
   }
   const write = <T>(queryKey: readonly unknown[], value: T) => {
     const previous = client.getQueryState(queryKey);
@@ -363,7 +364,7 @@ export function seedThreadSnapshot(
       ["thread", threadId, "operation", operation.receipt.receipt_id],
       operation,
     );
-  return !!cached && !matchingThreadSnapshot(cached, detail);
+  return !!cached && !matchingThreadSnapshot(cached, mergedDetail);
 }
 
 export function historySignal(signal: AbortSignal) {

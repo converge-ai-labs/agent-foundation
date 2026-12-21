@@ -25,12 +25,18 @@ import { inputAttachment, inputLongText } from "./input-content";
 import type { LocalInput } from "./local-input";
 import styles from "./input-navigation.module.css";
 
+type InputItem = Pick<
+  Schema<"TranscriptTurn">,
+  "turn_id" | "preview" | "output_preview"
+>;
+
 export function InputNavigation({
   threadId,
   continuation,
   localInputs,
   turns,
   hasEarlier,
+  hasLater = false,
   reader,
   revision,
   onSelect,
@@ -40,6 +46,7 @@ export function InputNavigation({
   localInputs: LocalInput[];
   turns: Schema<"TranscriptTurn">[];
   hasEarlier: boolean;
+  hasLater?: boolean;
   reader: RefObject<HTMLDivElement | null>;
   revision: unknown;
   onSelect: (id: string) => void;
@@ -51,13 +58,13 @@ export function InputNavigation({
   const [hovered, setHovered] = useState<number>();
   const [focused, setFocused] = useState<number>();
   const [open, setOpen] = useState(false);
-  const [directoryRequested, setDirectoryRequested] = useState(false);
   // On phones the trigger floats over prose, so it appears while reading moves.
   const [scrolling, setScrolling] = useState(false);
   const waveOrigin = hovered ?? focused;
+  const needsDirectory = !!continuation && (hasEarlier || hasLater);
   const query = useInfiniteQuery({
     queryKey: ["thread", threadId, "inputs", continuation],
-    enabled: !!continuation && directoryRequested,
+    enabled: needsDirectory,
     staleTime: Infinity,
     retry: retryHistoryRead,
     initialPageParam: undefined as string | undefined,
@@ -83,18 +90,40 @@ export function InputNavigation({
     query.refetch,
     query.isSuccess,
   );
-  const items: Pick<
-    Schema<"TranscriptTurn">,
-    "turn_id" | "preview" | "output_preview"
-  >[] = query.data?.pages.flatMap((page) => page.turns) ?? [...turns];
+  // Merge oldest-first directory pages with loaded turns and accepted local
+  // sends, deduplicating by turn_id so newer ticks never vanish above 100 turns.
+  const loadedById = new Map<string, InputItem>(
+    turns.map((turn) => [turn.turn_id, turn]),
+  );
+  const directoryItems: InputItem[] = [];
+  const seen = new Set<string>();
+  for (const page of query.data?.pages ?? []) {
+    for (const turn of page.turns) {
+      if (seen.has(turn.turn_id)) continue;
+      seen.add(turn.turn_id);
+      const loaded = loadedById.get(turn.turn_id);
+      directoryItems.push(
+        loaded && !turn.output_preview && loaded.output_preview
+          ? { ...turn, output_preview: loaded.output_preview }
+          : turn,
+      );
+    }
+  }
+  const tailItems: InputItem[] = [];
+  for (const turn of turns) {
+    if (seen.has(turn.turn_id)) continue;
+    seen.add(turn.turn_id);
+    tailItems.push(turn);
+  }
   for (const input of localInputs) {
     if (
       input.action !== "send" ||
       input.state !== "accepted" ||
-      items.some((item) => item.turn_id === input.id)
+      seen.has(input.id)
     )
       continue;
-    items.push({
+    seen.add(input.id);
+    tailItems.push({
       turn_id: input.id,
       preview:
         input.parts
@@ -182,15 +211,14 @@ export function InputNavigation({
     setActive(id);
     onSelect(id);
   };
-  const canOpenDirectory = !!continuation && hasEarlier && !directoryRequested;
-  if (
-    items.length < 2 &&
-    !canOpenDirectory &&
-    !query.hasNextPage &&
-    !query.isError
-  )
-    return null;
+  const totalCount = directoryItems.length + tailItems.length;
   const localError = query.isError && !owns(query.error);
+  const canLoad = !owns(query.error) && (query.hasNextPage || localError);
+  if (totalCount < 2 && !canLoad) return null;
+  const tailNumbered =
+    directoryItems.length > 0
+      ? !query.hasNextPage && query.isSuccess
+      : !hasEarlier;
   const moreLabel = query.isFetchingNextPage
     ? t("Loading more inputs")
     : localError
@@ -198,22 +226,102 @@ export function InputNavigation({
       : t("Load more inputs");
   const loadMore = () => {
     if (owns(query.error)) return;
-    if (canOpenDirectory) {
-      setDirectoryRequested(true);
-      return;
-    }
     if (query.isFetchNextPageError) void query.fetchNextPage();
     else if (localError) void retryRead();
     else if (query.hasNextPage) void query.fetchNextPage();
     else void query.refetch();
   };
-  const canLoad =
-    !owns(query.error) && (canOpenDirectory || query.hasNextPage || localError);
   const MoreIcon = query.isFetchingNextPage
     ? CircleNotch
     : localError
       ? ArrowClockwise
       : DotsThree;
+  const renderTick = (
+    item: InputItem,
+    visualIndex: number,
+    number?: number,
+  ) => (
+    <Tooltip key={item.turn_id}>
+      <TooltipTrigger
+        render={<button type="button" className={styles.tick} />}
+        aria-label={
+          number !== undefined
+            ? t("Input {{number}}: {{preview}}", {
+                number,
+                preview: item.preview,
+              })
+            : item.preview
+        }
+        aria-current={active === item.turn_id ? "location" : undefined}
+        data-proximity={
+          waveOrigin === undefined
+            ? undefined
+            : Math.abs(visualIndex - waveOrigin)
+        }
+        delay={80}
+        onMouseEnter={() => setHovered(visualIndex)}
+        onFocus={() => setFocused(visualIndex)}
+        onBlur={() => setFocused(undefined)}
+        onClick={() => select(item.turn_id)}
+      >
+        <span aria-hidden="true" />
+      </TooltipTrigger>
+      <TooltipPopup side="right" align="center" className={styles.preview}>
+        <small>
+          {number !== undefined
+            ? t("Input {{number}}", { number })
+            : t("Input history")}
+        </small>
+        <p>{item.preview}</p>
+        <div className={styles.output}>
+          <small>{t("Output")}</small>
+          <p className={!item.output_preview ? styles.emptyOutput : undefined}>
+            {item.output_preview || t("No saved output")}
+          </p>
+        </div>
+      </TooltipPopup>
+    </Tooltip>
+  );
+  const renderMenuButton = (item: InputItem, number?: number) => (
+    <button
+      type="button"
+      key={item.turn_id}
+      aria-current={active === item.turn_id ? "location" : undefined}
+      onClick={() => select(item.turn_id)}
+    >
+      {number !== undefined && <small>{number}</small>}
+      <span className={styles.menuPreview}>
+        <span>{item.preview}</span>
+        <span className={styles.menuOutput}>
+          {t("Output: {{output}}", {
+            output: item.output_preview || t("No saved output"),
+          })}
+        </span>
+      </span>
+    </button>
+  );
+  const railMore = canLoad ? (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      aria-label={moreLabel}
+      title={moreLabel}
+      disabled={query.isFetching}
+      onClick={loadMore}
+    >
+      <MoreIcon aria-hidden="true" />
+    </Button>
+  ) : null;
+  const menuMore = canLoad ? (
+    <Button
+      variant="ghost"
+      size="sm"
+      disabled={query.isFetching}
+      onClick={loadMore}
+    >
+      {moreLabel}
+    </Button>
+  ) : null;
   return (
     <>
       <nav
@@ -221,60 +329,19 @@ export function InputNavigation({
         aria-label={t("Input timeline")}
         onMouseLeave={() => setHovered(undefined)}
       >
-        {items.map((item, index) => (
-          <Tooltip key={item.turn_id}>
-            <TooltipTrigger
-              render={<button type="button" className={styles.tick} />}
-              aria-label={t("Input {{number}}: {{preview}}", {
-                number: index + 1,
-                preview: item.preview,
-              })}
-              aria-current={active === item.turn_id ? "location" : undefined}
-              data-proximity={
-                waveOrigin === undefined
-                  ? undefined
-                  : Math.abs(index - waveOrigin)
-              }
-              delay={80}
-              onMouseEnter={() => setHovered(index)}
-              onFocus={() => setFocused(index)}
-              onBlur={() => setFocused(undefined)}
-              onClick={() => select(item.turn_id)}
-            >
-              <span aria-hidden="true" />
-            </TooltipTrigger>
-            <TooltipPopup
-              side="right"
-              align="center"
-              className={styles.preview}
-            >
-              <small>{t("Input {{number}}", { number: index + 1 })}</small>
-              <p>{item.preview}</p>
-              <div className={styles.output}>
-                <small>{t("Output")}</small>
-                <p
-                  className={
-                    !item.output_preview ? styles.emptyOutput : undefined
-                  }
-                >
-                  {item.output_preview || t("No saved output")}
-                </p>
-              </div>
-            </TooltipPopup>
-          </Tooltip>
-        ))}
-        {canLoad && (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={moreLabel}
-            title={moreLabel}
-            disabled={query.isFetching}
-            onClick={loadMore}
-          >
-            <MoreIcon aria-hidden="true" />
-          </Button>
+        {directoryItems.length === 0 && railMore}
+        {directoryItems.map((item, index) =>
+          renderTick(item, index, index + 1),
         )}
+        {directoryItems.length > 0 && tailItems.length > 0 && railMore}
+        {tailItems.map((item, index) =>
+          renderTick(
+            item,
+            directoryItems.length + index,
+            tailNumbered ? directoryItems.length + index + 1 : undefined,
+          ),
+        )}
+        {directoryItems.length > 0 && tailItems.length === 0 && railMore}
       </nav>
       <div
         className={styles.mobile}
@@ -296,37 +363,19 @@ export function InputNavigation({
           <PopoverPopup side="bottom" align="start" className={styles.menu}>
             <PopoverTitle>{t("Input history")}</PopoverTitle>
             <nav aria-label={t("Input history")}>
-              {items.map((item, index) => (
-                <button
-                  type="button"
-                  key={item.turn_id}
-                  aria-current={
-                    active === item.turn_id ? "location" : undefined
-                  }
-                  onClick={() => select(item.turn_id)}
-                >
-                  <small>{index + 1}</small>
-                  <span className={styles.menuPreview}>
-                    <span>{item.preview}</span>
-                    <span className={styles.menuOutput}>
-                      {t("Output: {{output}}", {
-                        output: item.output_preview || t("No saved output"),
-                      })}
-                    </span>
-                  </span>
-                </button>
-              ))}
+              {directoryItems.length === 0 && menuMore}
+              {directoryItems.map((item, index) =>
+                renderMenuButton(item, index + 1),
+              )}
+              {directoryItems.length > 0 && tailItems.length > 0 && menuMore}
+              {tailItems.map((item, index) =>
+                renderMenuButton(
+                  item,
+                  tailNumbered ? directoryItems.length + index + 1 : undefined,
+                ),
+              )}
+              {directoryItems.length > 0 && tailItems.length === 0 && menuMore}
             </nav>
-            {canLoad && (
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={query.isFetching}
-                onClick={loadMore}
-              >
-                {moreLabel}
-              </Button>
-            )}
           </PopoverPopup>
         </Popover>
       </div>

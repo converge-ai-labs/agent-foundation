@@ -112,7 +112,6 @@ import {
   isUnavailableChat,
 } from "./conversation-unavailable";
 import { LiveConnectionStatus } from "./live-connection";
-import { RefreshIndicator } from "./refresh-indicator";
 import {
   ConversationTranscript,
   EarlierHistoryBoundary,
@@ -1075,9 +1074,11 @@ function ConversationContent({
     ready: boolean;
   }>({ tail: undefined, end: 0, ready: false });
   const observedLiveSizes = useRef(new Map<string, number>());
+  const lastRenderedWindow = useRef(selectedTurn);
   const layoutTranscript = (liveBlocks?: DisplayBlock[]) => {
     const element = reader.current;
     if (!pageReady || !element || (!history.data && !publication)) return;
+    const switchedWindow = lastRenderedWindow.current !== selectedTurn;
     const restored = !!restoreScroll.current;
     if (restoreScroll.current) {
       try {
@@ -1135,6 +1136,7 @@ function ConversationContent({
     if (
       !follow.current &&
       !restored &&
+      !switchedWindow &&
       !pendingJump.current &&
       !hasLater &&
       !history.isPreviousHistory &&
@@ -1149,6 +1151,7 @@ function ConversationContent({
     };
     scrollIntent.sync(element);
     rememberReadingPosition(element, anchorRestored);
+    if (!history.isPreviousHistory) lastRenderedWindow.current = selectedTurn;
   };
   // Replay or the terminal checkpoint can supply the card after we return to Latest.
   const landPendingLivePost = () => {
@@ -1859,25 +1862,6 @@ function ConversationContent({
           </div>
         )}
         <div className={styles.readerFrame}>
-          {pageReady && !disconnected && (
-            <RefreshIndicator
-              active={
-                !pageError &&
-                ((history.isFetching &&
-                  !!history.data &&
-                  !history.isPreviousHistory &&
-                  !history.isFetchingNextPage &&
-                  !history.isFetchingPreviousPage) ||
-                  (connection !== "Live" && reconnections > 0))
-              }
-              reconnecting={connection !== "Live" && reconnections > 0}
-              retry={() => {
-                if (history.isPreviousHistory || history.error)
-                  void history.retryRead();
-                else reconcile();
-              }}
-            />
-          )}
           {!publication && (
             <InputNavigation
               threadId={threadId}
@@ -1885,6 +1869,7 @@ function ConversationContent({
               localInputs={draft.localInputs}
               turns={turns}
               hasEarlier={!!hasEarlier}
+              hasLater={!!hasLater}
               reader={reader}
               revision={entries}
               onSelect={jumpToInput}
@@ -1915,15 +1900,10 @@ function ConversationContent({
               if (!pageReady) return;
               const element = reader.current!;
               const upward = scrollIntent.upward(element);
-              if (upward) interruptScroll();
+              const atBottom = !hasLater && atReaderBottom(element);
               // Layout-driven scroll events must not detach an active follower.
-              if (
-                !upward &&
-                scrollFrame.current === null &&
-                !follow.current &&
-                !hasLater &&
-                atReaderBottom(element)
-              ) {
+              if (upward && !atBottom) interruptScroll();
+              if (atBottom && scrollFrame.current === null && !follow.current) {
                 follow.current = true;
                 olderAnchor.current = null;
                 readingAnchor.current = undefined;
@@ -1931,7 +1911,7 @@ function ConversationContent({
               }
               if (follow.current) setNewOutput(false);
               rememberReadingPosition(element);
-              if (upward) requestEarlier("scroll");
+              if (upward && !atBottom) requestEarlier("scroll");
             }}
           >
             <div className={styles.transcript} data-harness-region="transcript">
@@ -2086,9 +2066,6 @@ function ConversationContent({
                           : "Load newer",
                       )}
                     </Button>
-                    <Button variant="ghost" onClick={backToLatest}>
-                      {t("Back to latest")}
-                    </Button>
                   </div>
                 )}
                 {!terminalTurn && failureNotice}
@@ -2137,14 +2114,18 @@ function ConversationContent({
             </div>
           </div>
         </div>
-        {(newOutput || (responseNeeded && (hasLater || scrolledAway))) && (
+        {(newOutput || hasLater || (responseNeeded && scrolledAway)) && (
           <Button
             className={styles.newOutput}
             variant="outline"
             onClick={backToLatest}
           >
             <ArrowDown />
-            {responseNeeded ? t("Response needed") : t("New output")}
+            {responseNeeded && (hasLater || scrolledAway)
+              ? t("Response needed")
+              : newOutput
+                ? t("New output")
+                : t("Back to latest")}
           </Button>
         )}
         {!hasComposer && renderWorkInspector?.()}

@@ -168,6 +168,117 @@ it("keeps an MCP input read in flight while a matching focus snapshot is applied
   client.clear();
 });
 
+it("adopts a newer continuation from a snapshot despite higher cached versions or an in-flight detail read", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const key = ["thread", "one", "detail"];
+  const current = {
+    continuation_id: "C1",
+    thread: {
+      thread_id: "one",
+      metadata_version: 3,
+      read_state_version: 5,
+      title: "Confirmed title",
+      unread: false,
+      configuration: {
+        version: 2,
+        agent_source: { kind: "agent", id: "agent-one" },
+        environment_profile_id: "local",
+      },
+      completion: { version: 1 },
+      root_activity: { state: "inactive" },
+    },
+  } as Schema<"ThreadDetail">;
+  client.setQueryData(key, current);
+  let signal!: AbortSignal;
+  const staleRead = client
+    .fetchQuery({
+      queryKey: key,
+      queryFn: (ctx) => {
+        signal = ctx.signal;
+        return new Promise(() => {});
+      },
+    })
+    .catch(() => undefined);
+  const snapshot = {
+    epoch: "focus",
+    cutover_sequence: 1,
+    thread: {
+      continuation_id: "C2",
+      thread: {
+        ...current.thread,
+        metadata_version: 2,
+        read_state_version: 4,
+        title: "Stale title",
+        unread: true,
+        configuration: { ...current.thread.configuration, version: 1 },
+        completion: { version: 2 },
+        root_activity: { state: "running", receipt_id: "rec-2" },
+      },
+    },
+    mcp_inputs: [],
+  } as unknown as Schema<"ThreadFocusSnapshot">;
+  expect(seedThreadSnapshot(client, "one", snapshot, Date.now() + 1000)).toBe(
+    true,
+  );
+  expect(signal.aborted).toBe(true);
+  await staleRead;
+  const merged = client.getQueryData<Schema<"ThreadDetail">>(key)!;
+  expect(merged.continuation_id).toBe("C2");
+  expect(merged.thread.root_activity).toEqual({
+    state: "running",
+    receipt_id: "rec-2",
+  });
+  expect(merged.thread.title).toBe("Confirmed title");
+  expect(merged.thread.metadata_version).toBe(3);
+  expect(merged.thread.read_state_version).toBe(5);
+  expect(merged.thread.unread).toBe(false);
+  expect(merged.thread.configuration.version).toBe(2);
+  expect(merged.thread.completion?.version).toBe(2);
+  client.clear();
+});
+
+it("falls back only to a cached latest history window, never to an old jump window", async () => {
+  const GET = vi.fn(() => new Promise(() => {}));
+  const { queryClient, wrapper } = turnHistoryHarness(GET);
+  queryClient.setQueryData(["thread", "one", "history", "C1", "jump-turn"], {
+    pages: [
+      {
+        continuation_id: "C1",
+        entries: [],
+        turns: [],
+        total: 1,
+        newer_cursor: "later",
+      },
+    ],
+    pageParams: [undefined],
+  });
+  const withoutLatest = renderHook(() => useHistory("one", "C2", true), {
+    wrapper,
+  });
+  expect(withoutLatest.result.current.data).toBeUndefined();
+  withoutLatest.unmount();
+
+  queryClient.setQueryData(["thread", "one", "history", "C1"], {
+    pages: [
+      {
+        continuation_id: "C1",
+        entries: [],
+        turns: [],
+        total: 1,
+      },
+    ],
+    pageParams: [undefined],
+  });
+  const withLatest = renderHook(() => useHistory("one", "C2", true), {
+    wrapper,
+  });
+  expect(withLatest.result.current.data?.pages[0].continuation_id).toBe("C1");
+  withLatest.unmount();
+  queryClient.clear();
+});
+
 function displayItem(
   ordinal: number,
   body = `Message ${ordinal}`,

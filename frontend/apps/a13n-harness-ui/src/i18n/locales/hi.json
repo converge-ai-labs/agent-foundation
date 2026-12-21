@@ -3030,10 +3030,7 @@
   "Retry input navigation": "इनपुट नेविगेशन की फिर से कोशिश करें",
   "Load more inputs": "और इनपुट लोड करें",
   "No saved output": "कोई सहेजा गया आउटपुट नहीं",
-  "Input timeline": "इनपुट टाइमलाइन",
   "Input history": "इनपुट इतिहास",
-  "Input {{number}}: {{preview}}": "इनपुट {{number}}: {{preview}}",
-  "Input {{number}}": "इनपुट {{number}}",
   "Output: {{output}}": "आउटपुट: {{output}}",
   "Media preview: {{name}}": "मीडिया प्रीव्यू: {{name}}",
   "Loading media preview…": "मीडिया प्रीव्यू लोड हो रहा है…",
@@ -4755,7 +4752,7 @@
   "Microphone access is unavailable.": "माइक्रोफ़ोन की पहुँच उपलब्ध नहीं है।",
   "Speaker playback is unavailable.": "स्पीकर पर ऑडियो चलाना उपलब्ध नहीं है।",
   "Retry loading earlier messages": "पिछले संदेश फिर से लोड करें",
-  "Refreshing…": "ताज़ा किया जा रहा है…",
-  "Still refreshing…": "अभी भी ताज़ा किया जा रहा है…",
-  "Still reconnecting…": "अभी भी फिर से कनेक्ट हो रहा है…"
+  "Input timeline": "इनपुट टाइमलाइन",
+  "Input {{number}}: {{preview}}": "इनपुट {{number}}: {{preview}}",
+  "Input {{number}}": "इनपुट {{number}}"
 }
