@@ -2,6 +2,7 @@
 
 import asyncio
 import sys
+from contextlib import suppress
 from threading import Event
 from time import time
 
@@ -138,12 +139,21 @@ async def test_old_reuse_waits_on_peer_unlink_but_young_reuse_does_not(tmp_path)
         age_objects(store, [old])
         young = await segment(store, "young file")
         lock = tmp_path / "objects.gc.lock"
+        script = """
+from pathlib import Path
+import sys
+from filelock import FileLock
+
+with FileLock(sys.argv[1]):
+    print('locked', flush=True)
+    if sys.stdin.buffer.readline() == b'release\\n':
+        Path(sys.argv[2]).unlink()
+"""
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-u",
             "-c",
-            "import pathlib, sys; from filelock import FileLock\n"
-            "with FileLock(sys.argv[1]):\n print('locked'); input(); pathlib.Path(sys.argv[2]).unlink()",
+            script,
             str(lock),
             str(store.objects._path_for(old)),
             stdin=asyncio.subprocess.PIPE,
@@ -151,7 +161,7 @@ async def test_old_reuse_waits_on_peer_unlink_but_young_reuse_does_not(tmp_path)
         )
         assert process.stdin is not None and process.stdout is not None
         try:
-            assert await asyncio.wait_for(process.stdout.readline(), 20) == b"locked\n"
+            assert await asyncio.wait_for(process.stdout.readline(), 20) in (b"locked\n", b"locked\r\n")
             assert await asyncio.wait_for(segment(store, "young file"), 5) == young
             pending = asyncio.create_task(segment(store, "old file"))
             done, _ = await asyncio.wait({pending}, timeout=0.1)
@@ -159,12 +169,21 @@ async def test_old_reuse_waits_on_peer_unlink_but_young_reuse_does_not(tmp_path)
             process.stdin.write(b"release\n")
             await process.stdin.drain()
             assert await asyncio.wait_for(pending, 5) == old
-            assert await asyncio.wait_for(process.wait(), 5) == 0
-            assert await store.objects.read(old)
         finally:
-            if process.returncode is None:
-                process.kill()
-                await process.wait()
+            # EOF lets the peer itself exit even if a venv launcher owns its PID.
+            try:
+                await asyncio.wait_for(process.communicate(), 5)
+            except TimeoutError:
+                if process.returncode is None:
+                    with suppress(ProcessLookupError):
+                        process.kill()
+                await process.communicate()
+                raise
+            finally:
+                with suppress(ConnectionError):
+                    await process.stdin.wait_closed()
+        assert process.returncode == 0
+        assert await store.objects.read(old)
 
 
 async def test_cancelled_ledger_update_keeps_collector_lock(tmp_path, monkeypatch):
