@@ -55,7 +55,7 @@ vi.mock("../run-display", () => ({
   useRunDisplay: () => ({
     first: 1,
     items: [],
-    earlier: { items: [], more: false, loading: false, error: null },
+    history: { read: {}, earlier: {} },
     attempts: [],
     state: "connected",
     execution: {

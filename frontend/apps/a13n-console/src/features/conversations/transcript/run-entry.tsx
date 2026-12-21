@@ -61,15 +61,16 @@ export function RunEntry({
     return <ErrorNotice error={live.error} retry={live.reconnect} />;
   const active = isActiveRun(run.status);
   const stopped = ["failed", "cancelled"].includes(run.status);
+  const earlier = (
+    <EarlierContent
+      history={live.history}
+      level={level}
+      first={live.first}
+      preservePosition={preservePosition}
+    />
+  );
   return (
     <StoredContents runId={runId} items={live.displayItems}>
-      {level === "chat" && (
-        <EarlierContent
-          history={live.history}
-          first={live.first}
-          preservePosition={preservePosition}
-        />
-      )}
       {live.gap && (
         <p role="status" className={styles.notice}>
           {live.incomplete
@@ -90,13 +91,7 @@ export function RunEntry({
           thread={thread}
           timeline={timeline}
           index={number(run.id)}
-          earlier={
-            <EarlierContent
-              history={live.history}
-              first={live.first}
-              preservePosition={preservePosition}
-            />
-          }
+          earlier={earlier}
           resubmit={prefill}
           jumpToDock={jumpToDock}
         />
@@ -108,6 +103,7 @@ export function RunEntry({
             timeline={timeline}
             agentName={agentName}
             agentImageUrl={agentImageUrl}
+            earlier={earlier}
           >
             {active && <WorkingRow connected={live.connected} />}
             {(run.failure != null || stopped) && (

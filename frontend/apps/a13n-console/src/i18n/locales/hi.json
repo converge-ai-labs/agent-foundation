@@ -3815,6 +3815,7 @@
   "Building desktop snapshot in Daytona": "Daytona में डेस्कटॉप स्नैपशॉट बनाया जा रहा है",
   "The first Daytona desktop creation builds a snapshot and can take several minutes. Later creations reuse it. You can leave this page while creation continues.": "पहली बार Daytona डेस्कटॉप बनाते समय एक स्नैपशॉट बनता है और इसमें कई मिनट लग सकते हैं। बाद में बनने वाले डेस्कटॉप उसी का दोबारा उपयोग करते हैं। बनने की प्रक्रिया जारी रहते हुए आप यह पेज छोड़ सकते हैं।",
   "Load earlier content": "पुरानी सामग्री लोड करें",
+  "Could not load earlier content.": "पहले की सामग्री लोड नहीं हो सकी।",
   "Load newer runs": "नए Runs लोड करें",
   "Environment variables": "एनवायरनमेंट वेरिएबल",
   "Defaults for commands and child processes. Values are stored as ordinary configuration, not secrets.": "कमांड और चाइल्ड प्रोसेस के लिए डिफ़ॉल्ट। मान सामान्य कॉन्फ़िगरेशन के रूप में सहेजे जाते हैं, सीक्रेट के रूप में नहीं।",

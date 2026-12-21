@@ -3872,6 +3872,7 @@
   "Building desktop snapshot in Daytona": "Creando imagen instantánea del escritorio en Daytona",
   "The first Daytona desktop creation builds a snapshot and can take several minutes. Later creations reuse it. You can leave this page while creation continues.": "Al crear el primer escritorio de Daytona, se genera una imagen instantánea. Puede tardar varios minutos. Los escritorios siguientes la reutilizan. Puedes salir de esta página mientras se crea.",
   "Load earlier content": "Cargar contenido anterior",
+  "Could not load earlier content.": "No se pudo cargar el contenido anterior.",
   "Load newer runs": "Cargar ejecuciones más recientes",
   "Environment variables": "Variables de entorno",
   "Defaults for commands and child processes. Values are stored as ordinary configuration, not secrets.": "Valores predeterminados para comandos y procesos secundarios. Los valores se guardan como configuración ordinaria, no como secretos.",

@@ -267,7 +267,11 @@ Console uses the existing workspace-scoped asset reads and prepares previews in 
 
 Once authentication and Workspace are known, deep links load Session, Thread, selected Run, Run list, and newest display in parallel and subscribe to the [session stream](../a13n-service/07-facts-and-delivery.md#the-session-stream). `thread` frames update Thread, Run views, and loaded list metadata monotonically; membership changes refresh affected entry pages.
 
-Active Runs render from stream `items` and subsequent deltas; sealed Runs read their committed display. Earlier content loads on demand in bounded windows (Debug loads one ancestor's newest window per Earlier Runs request; Chat loads bounded batches while scrolling up), preserving reading position before paint. After a `gap`, the Run marks output missing until the next `items`; reconnect replaces unfinished display from the fresh snapshot and rereads Runs that ended while disconnected. Output replaced by a newer attempt is discarded, `in_progress` items on sealed Runs render as interrupted, and Run status always comes from the Run record.
+Active Runs render from stream `items` and subsequent deltas; sealed Runs read their committed display.
+
+In Chat, scrolling up near unloaded history requests one bounded batch at a time. The nearest earlier-content boundary in the reading direction takes priority over older Runs. A failed load within a Run waits for an explicit retry. Debug loads earlier history only on request; **Load earlier runs** adds one ancestor's newest window per request. Prepending history preserves the reading position before paint and keeps expanded work disclosures open.
+
+After a `gap`, the Run marks output missing until the next `items`; reconnect replaces unfinished display from the fresh snapshot and rereads Runs that ended while disconnected. Output replaced by a newer attempt is discarded, `in_progress` items on sealed Runs render as interrupted, and Run status always comes from the Run record.
 
 ## Usage
 
