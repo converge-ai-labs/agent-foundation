@@ -185,6 +185,7 @@ export class FocusDisplay {
   runId?: string;
   // Live-only activity signal retained across reconnect snapshots; the viewer owns reveal policy.
   browserActivityRunId?: string;
+  explicitHostBrowserActivityRunId?: string;
   baseContinuation?: string | null;
   blocks = new Map<string, DisplayBlock>();
   private items = new Map<string, DisplayItem>();
@@ -372,8 +373,13 @@ export class FocusDisplay {
             object(args) &&
             (args.action === "new" || args.action === "select"))) &&
         item.content.outcome === "success"
-      )
-        this.browserActivityRunId = event.run_id;
+      ) {
+        const browser = object(args) ? args.browser : undefined;
+        if (browser === "host")
+          this.explicitHostBrowserActivityRunId = event.run_id;
+        if (browser == null || browser === "host")
+          this.browserActivityRunId = event.run_id;
+      }
     }
   }
   private foldChild(event: Schema<"LiveEvent">) {

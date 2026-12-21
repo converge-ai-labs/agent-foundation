@@ -3,22 +3,32 @@ import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { BrowserActivity } from "./activity";
 const live = vi.hoisted(() => ({
-  display: { browserActivityRunId: undefined as string | undefined },
+  display: {
+    browserActivityRunId: undefined as string | undefined,
+    explicitHostBrowserActivityRunId: undefined as string | undefined,
+  },
 }));
 vi.mock("../conversations/live-threads", () => ({ useLiveThread: () => live }));
 afterEach(() => {
   cleanup();
   localStorage.clear();
   live.display.browserActivityRunId = undefined;
+  live.display.explicitHostBrowserActivityRunId = undefined;
   vi.unstubAllGlobals();
 });
-function setup({ occupied = false, narrow = false, threadId = "thread" } = {}) {
+function setup({
+  occupied = false,
+  narrow = false,
+  threadId = "thread",
+  hostIsDefault = true,
+} = {}) {
   vi.stubGlobal("matchMedia", () => ({ matches: narrow }));
   const reveal = vi.fn();
   const open = vi.fn();
   const view = (visible = false, busy = occupied) => (
     <BrowserActivity
       threadId={threadId}
+      hostIsDefault={hostIsDefault}
       occupied={busy}
       visible={visible}
       reveal={reveal}
@@ -86,3 +96,13 @@ it.each([{ narrow: true }])(
     expect(screen.queryByRole("button")).toBeNull();
   },
 );
+
+it("does not reveal the Host drawer on implicit Device activity in a mixed chat", () => {
+  const view = setup({ hostIsDefault: false });
+  live.display.browserActivityRunId = "device-run";
+  view.update();
+  expect(view.reveal).not.toHaveBeenCalled();
+  live.display.explicitHostBrowserActivityRunId = "host-run";
+  view.update();
+  expect(view.reveal).toHaveBeenCalledOnce();
+});

@@ -348,6 +348,7 @@ function NewConversation({
     delete next.local_roots;
     delete next.environment_bindings;
     delete next.default_environment;
+    delete next.browser_bindings;
     delete next.environment_profile_id;
     session.changeSettings({
       defaults: { ...next, ...environment },
@@ -372,6 +373,7 @@ function NewConversation({
           local_roots: creationProject.roots,
           environment_bindings: creationProject.defaults?.environment_bindings,
           default_environment: creationProject.defaults?.default_environment,
+          browser_bindings: creationProject.defaults?.browser_bindings,
         }
       : previewProjectDirectories;
   const followDirectories = ownerId

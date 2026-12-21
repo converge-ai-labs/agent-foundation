@@ -14,6 +14,11 @@ import { ErrorNotice } from "../shell/ui";
 import { HelpTip } from "../shell/help-tip";
 import { NewResourceButton } from "./sources";
 import { useDeviceInfo } from "./device-directory";
+import {
+  CHROME_DEBUGGING,
+  deviceBrowserHostUpdate,
+  useDeviceBrowserStatus,
+} from "../browser/device-status";
 
 import { connectCommand } from "./device-command";
 import { copyText } from "../platform";
@@ -24,9 +29,11 @@ import styles from "./connect-device.module.css";
 export function ConnectDevice({
   onConnected,
   label,
+  compact = false,
 }: {
   onConnected?: (device: Schema<"DeviceSummary">) => void;
   label?: string;
+  compact?: boolean;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -37,7 +44,11 @@ export function ConnectDevice({
       title={t("Connect device")}
       closeLabel={t("Close dialog")}
       trigger={
-        <Button type="button" variant={onConnected ? "outline" : "default"}>
+        <Button
+          type="button"
+          size={compact ? "sm" : undefined}
+          variant={compact || onConnected ? "outline" : "default"}
+        >
           {label ?? t("Connect device")}
         </Button>
       }
@@ -72,6 +83,7 @@ function ConnectDeviceSteps({
   const [shell, setShell] = useState<"posix" | "powershell">("posix");
   const [execution, setExecution] = useState(false);
   const [desktop, setDesktop] = useState(false);
+  const [browser, setBrowser] = useState(false);
   const [approved, setApproved] = useState<Schema<"DeviceSummary">>();
   const [copied, setCopied] = useState("");
   const pairings = useQuery({
@@ -82,11 +94,24 @@ function ConnectDeviceSteps({
     enabled: !approved,
   });
   const info = useDeviceInfo(approved?.id ?? "", true, true);
+  const browserStatus = useDeviceBrowserStatus(approved?.id ?? "", {
+    enabled: !!info.data?.available,
+    poll: true,
+  });
+  const status = browserStatus.data;
+  const hostUpdate = deviceBrowserHostUpdate(status, t);
+  const browserCapability = status?.online
+    ? (hostUpdate?.label ??
+      (status.browser_supported
+        ? t("Browser control available")
+        : t("Browser control is off")))
+    : null;
   const command = connectCommand(
     window.location.origin,
     shell,
     execution,
     desktop,
+    browser,
   );
   const copy = useMutation({
     mutationFn: () => copyText(command),
@@ -127,6 +152,15 @@ function ConnectDeviceSteps({
                 )}
                 checked={execution}
                 onCheckedChange={setExecution}
+              />
+              <SettingsToggle
+                label={t("Browser control")}
+                description={t(
+                  "Connect to Chrome with {{url}} enabled, or use a separate managed browser.",
+                  { url: CHROME_DEBUGGING },
+                )}
+                checked={browser}
+                onCheckedChange={setBrowser}
               />
               <details className={settingsLayout.groupDisclosure}>
                 <summary>{t("Desktop access")}</summary>
@@ -224,7 +258,16 @@ function ConnectDeviceSteps({
               ? t("Device online")
               : t("Approved - waiting for Device connection")}
           </p>
-          <ErrorNotice error={info.error} />
+          {info.data?.available && (
+            <p>
+              {info.data.directory_discovery
+                ? t("Directory browsing available")
+                : t("Directory browsing is off")}
+              {browserCapability && ` · ${browserCapability}`}
+            </p>
+          )}
+          {info.data?.available && hostUpdate && <p>{hostUpdate.guidance}</p>}
+          <ErrorNotice error={info.error ?? browserStatus.error} />
           {info.data && !info.data.available && (
             <p>
               {t(

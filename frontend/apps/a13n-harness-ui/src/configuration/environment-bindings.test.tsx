@@ -1,13 +1,19 @@
 // @vitest-environment jsdom
 import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { i18n } from "../i18n";
 import { TransportContext } from "../transport/context";
-import { createTransport } from "../transport/client";
+import { createTransport, type Schema } from "../transport/client";
 import {
   EnvironmentBindings,
   type EnvironmentBinding,
@@ -21,6 +27,7 @@ let requests: Request[];
 let available: boolean;
 let discovery: boolean;
 let blocked: boolean;
+let browserStatus: Schema<"DeviceBrowserStatus">;
 const binding: EnvironmentBinding = {
   device_id: "device-build",
   alias: "build",
@@ -40,6 +47,13 @@ beforeEach(() => {
   available = true;
   discovery = true;
   blocked = false;
+  browserStatus = {
+    device_id: binding.device_id,
+    online: true,
+    browser_supported: true,
+    phase: "idle",
+    policy: "auto",
+  };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (request: Request) => {
@@ -62,6 +76,16 @@ beforeEach(() => {
           { id: "device-build", name: "Build machine", transport: "http" },
           { id: "device-other", name: "Second machine", transport: "http" },
         ]);
+      if (url.pathname === "/api/devices/device-build/browser")
+        return json(browserStatus);
+      if (url.pathname === "/api/devices/device-other/browser")
+        return json({
+          device_id: "device-other",
+          online: false,
+          browser_supported: false,
+          phase: "disconnected",
+          reason: "device_offline",
+        });
       if (url.pathname === "/api/devices/device-other")
         return json({
           id: "device-other",
@@ -96,6 +120,12 @@ beforeEach(() => {
             name: "Build project",
             roots: ["/local"],
             defaults: { environment_bindings: [binding] },
+          },
+          {
+            project_id: "project-browser",
+            name: "Browser project",
+            roots: [],
+            defaults: { browser_bindings: ["device-build"] },
           },
         ]);
       if (url.pathname === "/api/configuration/sources")
@@ -138,6 +168,7 @@ function Fields({
   initialDefault?: string | null;
 }) {
   const [bindings, setBindings] = useState(initial);
+  const [browsers, setBrowsers] = useState(["host"]);
   const [defaultEnvironment, setDefault] = useState<string | null | undefined>(
     localRoots.length ? "workspace" : initialDefault,
   );
@@ -145,6 +176,8 @@ function Fields({
     <>
       <EnvironmentBindings
         bindings={bindings}
+        browserBindings={browsers}
+        onBrowsersChange={setBrowsers}
         defaultEnvironment={defaultEnvironment}
         localRoots={localRoots}
         onChange={(next, value) => {
@@ -176,6 +209,30 @@ async function chooseDevice(alias = "build") {
   }
   return user;
 }
+it("shows the Host client prerequisite and prevents enabling the unavailable Device browser", async () => {
+  browserStatus = {
+    device_id: binding.device_id,
+    online: true,
+    browser_supported: false,
+    phase: "failed",
+    reason: "envd_client_upgrade_required",
+  };
+  mount(<Fields />);
+  const row = within(
+    await screen.findByRole("region", { name: "Build machine" }),
+  );
+  const toggle = await row.findByRole<HTMLButtonElement>("switch", {
+    name: "Browser control for Build machine",
+    description: /Update a13n-envd-client on the Harness Host/,
+  });
+  expect(
+    toggle.disabled || toggle.getAttribute("aria-disabled") === "true",
+  ).toBe(true);
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(row.getByTitle("Host client update required")).toBeTruthy();
+  expect(row.queryByTitle("Browser control is off on this Device")).toBeNull();
+});
+
 it("selects an explicit Device directory and preserves it when reopening", async () => {
   mount(<Fields />);
   const user = await chooseDevice();
@@ -346,6 +403,7 @@ it("forgets local configuration through the existing API without any Device conn
   );
   const link = await screen.findByRole("link", { name: "Build project" });
   expect(link.getAttribute("href")).toContain("projects%2Fbuild.yaml");
+  expect(await screen.findByText("Browser project")).toBeTruthy();
   blocked = true;
   await user.click(screen.getByRole("button", { name: "Forget" }));
   await screen.findByText("Configuration references are invalid.");

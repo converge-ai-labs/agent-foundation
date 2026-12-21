@@ -168,7 +168,11 @@ function parseLegacyInput(saved: {
       const options = optionsDoc.getMap("options");
       const environment =
         saved.defaults ?? options.get("environment") ?? saved.environment;
-      for (const key of ["local_roots", "environment_bindings"] as const) {
+      for (const key of [
+        "local_roots",
+        "environment_bindings",
+        "browser_bindings",
+      ] as const) {
         if (Array.isArray(environment?.[key]))
           Object.assign(defaults, { [key]: environment[key] });
       }

@@ -164,6 +164,12 @@ export function ProjectFields({
         ["defaults", "default_environment"],
         patch.default_environment || undefined,
       );
+    if (patch.browser_bindings !== undefined)
+      next = updateDocument(
+        next,
+        ["defaults", "browser_bindings"],
+        patch.browser_bindings ?? undefined,
+      );
     onChange(next);
   };
   return (
@@ -191,6 +197,7 @@ export function ProjectFields({
               environment_profile_id: defaults.environment_profile || null,
               environment_bindings: bindings,
               default_environment: defaultEnvironment,
+              browser_bindings: strings(defaults.browser_bindings),
             }}
             profiles={catalog?.environments}
             inheritedProfile={inheritedProfile}

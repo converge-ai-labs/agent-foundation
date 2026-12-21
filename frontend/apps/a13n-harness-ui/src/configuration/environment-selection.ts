@@ -4,6 +4,16 @@ import type { Schema } from "../transport/client";
 export type EnvironmentSelection = Schema<"EnvironmentSelectionPatch">;
 export type EnvironmentBinding = Schema<"EnvironmentBindingSelection">;
 
+export const HOST_BROWSER = "host";
+
+export function selectedBrowsers(value: EnvironmentSelection) {
+  return value.browser_bindings ?? [HOST_BROWSER];
+}
+
+export function hasDeviceBrowser(value: EnvironmentSelection) {
+  return value.browser_bindings?.some((key) => key !== HOST_BROWSER) ?? false;
+}
+
 export const FULL_CONTROL_PROFILE_ID = "environment-native";
 
 const aliasPattern = /^[a-z0-9](?:[a-z0-9._-]{0,61}[a-z0-9])?$/;
@@ -395,6 +405,8 @@ export function invalidEnvironments(
     (!!value.default_environment &&
       !choices.includes(selectedWorkingDirectory(value))) ||
     (bindings.length > 0 && !value.default_environment) ||
-    (requireWorkspace && roots.length + bindings.length === 0)
+    (requireWorkspace &&
+      roots.length + bindings.length === 0 &&
+      !hasDeviceBrowser(value))
   );
 }

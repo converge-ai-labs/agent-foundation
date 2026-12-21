@@ -53,7 +53,7 @@ it("keeps dirty selections on external changes and requires review before versio
     PATCH,
     GET: vi.fn(async (path) => ({
       data:
-        path === "/api/projects"
+        path === "/api/projects" || path === "/api/devices"
           ? []
           : {
               agents: [],
@@ -210,7 +210,7 @@ it("disables selection editing during the submitted versioned write", async () =
     PATCH,
     GET: vi.fn(async (path) => ({
       data:
-        path === "/api/projects"
+        path === "/api/projects" || path === "/api/devices"
           ? []
           : {
               agents: [],

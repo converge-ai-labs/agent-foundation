@@ -51,6 +51,8 @@ class LiveThread {
       terminalFailure: display.terminalFailure,
       terminalFailureCode: display.terminalFailureCode,
       browserActivityRunId: display.browserActivityRunId,
+      explicitHostBrowserActivityRunId:
+        display.explicitHostBrowserActivityRunId,
     };
   }
   private fields = this.controlFields();

@@ -72,19 +72,26 @@ export function withoutDirectories(patch: Patch) {
   delete next.local_roots;
   delete next.environment_bindings;
   delete next.default_environment;
+  delete next.browser_bindings;
   return next;
 }
 
 export function directoryBundle(
   value?: Pick<
     Patch,
-    "local_roots" | "environment_bindings" | "default_environment"
+    | "local_roots"
+    | "environment_bindings"
+    | "default_environment"
+    | "browser_bindings"
   >,
 ) {
   return {
     local_roots: value?.local_roots ?? [],
     environment_bindings: value?.environment_bindings ?? [],
     default_environment: value?.default_environment ?? null,
+    ...(value?.browser_bindings == null
+      ? {}
+      : { browser_bindings: value.browser_bindings }),
   };
 }
 
@@ -106,7 +113,8 @@ export function rebaseDirectoryEdits(
     patch.working_directory_mode === "custom" ||
     "local_roots" in patch ||
     "environment_bindings" in patch ||
-    "default_environment" in patch;
+    "default_environment" in patch ||
+    "browser_bindings" in patch;
   if (!following || !editsDirectories) return patch;
   return { ...patch, ...customDirectories({ ...base, ...patch }) };
 }
@@ -154,6 +162,7 @@ export function useEnvironmentFields({
     local_roots: project?.roots ?? [],
     environment_bindings: project?.defaults?.environment_bindings ?? [],
     default_environment: project?.defaults?.default_environment ?? null,
+    browser_bindings: project?.defaults?.browser_bindings,
   };
   const followsCurrent =
     mode === currentMode && projectId === latest.project_id;
@@ -177,6 +186,7 @@ export function useEnvironmentFields({
           ownerConfiguration.working_directories_available === false);
   const environments = {
     ...configuration,
+    browser_bindings: undefined,
     ...directoryBundle(unavailable ? undefined : directories),
     ...patch,
     environment_profile_id:
@@ -224,7 +234,8 @@ export function useEnvironmentFields({
             const editsDirectories =
               "local_roots" in value ||
               "environment_bindings" in value ||
-              "default_environment" in value;
+              "default_environment" in value ||
+              "browser_bindings" in value;
             const next = {
               ...patch,
               ...(mode !== "custom" && editsDirectories
