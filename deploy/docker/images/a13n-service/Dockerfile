@@ -37,7 +37,7 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy
 WORKDIR /app
 
-FROM python-builder AS workspace
+FROM python-builder AS workspace-lock
 COPY pyproject.toml uv.lock ./
 COPY packages/a13n-envd-client/pyproject.toml packages/a13n-envd-client/pyproject.toml
 COPY packages/a13n-harness/pyproject.toml packages/a13n-harness/pyproject.toml
@@ -45,6 +45,8 @@ COPY packages/a13n-stream-protocol/pyproject.toml packages/a13n-stream-protocol/
 COPY packages/a13n-harness-ui/pyproject.toml packages/a13n-harness-ui/pyproject.toml
 COPY packages/a13n-logging/pyproject.toml packages/a13n-logging/pyproject.toml
 COPY packages/a13n-service/pyproject.toml packages/a13n-service/pyproject.toml
+
+FROM workspace-lock AS workspace
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --package a13n-service --no-install-workspace
 
@@ -64,9 +66,13 @@ COPY --from=console --chmod=u=rwX,go=rX /src/frontend/apps/a13n-console/dist /ap
 # supplies matching library wheels to test this path before those libraries ship.
 FROM python-builder AS release-wheel
 RUN --mount=type=bind,from=service-wheel,target=/dist \
+    --mount=type=bind,from=workspace-lock,source=/app,target=/lock \
     --mount=type=cache,target=/root/.cache/uv \
     uv venv --python /usr/local/bin/python3.13 /app/.venv \
-    && uv pip install --no-sources --python /app/.venv/bin/python /dist/*.whl \
+    && uv export --directory /lock --locked --no-dev --package a13n-service \
+        --no-emit-workspace --no-hashes --output-file /tmp/constraints.txt \
+    && uv pip install --no-sources --constraint /tmp/constraints.txt --python /app/.venv/bin/python /dist/*.whl \
+    && rm /tmp/constraints.txt \
     && uv pip check --python /app/.venv/bin/python
 
 FROM ${SERVICE_INSTALL_SOURCE} AS service-install

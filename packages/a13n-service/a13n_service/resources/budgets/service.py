@@ -236,9 +236,9 @@ async def reset(
 ) -> BudgetRow:
     await _projection_lock(session, scope.workspace_id)
     row = await _locked_budget(session, scope.workspace_id, budget_id, if_match)
+    row.last_reset_at = await now(session)
     row.reset_seq += 1
     row.rearmed_seq += 1
-    row.last_reset_at = await now(session)
     row.updated_by_id = actor.id
     audit_row(session, actor, row, "reset")
     await session.flush()

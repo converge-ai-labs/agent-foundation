@@ -196,6 +196,7 @@ async def test_delta_refinement_replay_checkpoint_late_and_reset(service, script
     assert live["state"] == "normal"
     reset = await service.client.post(f"{endpoint}/reset", headers=tagged(created))
     assert reset.status_code == 200, reset.text
+    assert reset.json()["version"] == created.json()["version"] + 1
     assert Decimal(reset.json()["spent_amount"]) == 0
     assert reset.json()["last_reset_at"] == reset.json()["effective_start"]
     await ingest_delta(storage, lease.run_id, lease.attempt_id, usage("delta-budget", 25, 3, cost=Decimal("0.25")), {})

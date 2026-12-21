@@ -15,7 +15,7 @@ from a13n_service.runs.tables import InboxEntryRow, RunRow, ThreadRow
 from a13n_service.tenancy.tables import PrincipalRow
 from sqlalchemy import event, func, select
 
-from .conftest import domain_http
+from .conftest import domain_http, flushing_now
 
 pytestmark = pytest.mark.anyio
 
@@ -64,7 +64,10 @@ async def observed_execution(service, schedule, occurrence_id):  # type: ignore[
     return response.json()["execution"]
 
 
-async def test_manual_replay_concurrent_processing_and_run_origin(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
+async def test_manual_replay_concurrent_processing_and_run_origin(
+    service, scripted_model, runs_kit, monkeypatch
+) -> None:
+    monkeypatch.setattr(dispatch, "now", flushing_now)
     schedule, _ = await schedule_for(service, scripted_model, runs_kit)
     item = await trigger(service, schedule, runs_kit)
     assert item["status"] == "pending" and item["thread_id"] is None
@@ -77,6 +80,7 @@ async def test_manual_replay_concurrent_processing_and_run_origin(service, scrip
     async with short_session(service.runtime.storage) as session:
         stored = await session.get_one(OccurrenceRow, item["id"])
         assert stored.status == "submitted" and stored.next_attempt_at is None
+        assert stored.dispatch_attempts == 1 and stored.finished_at is not None
         entry = await session.get_one(InboxEntryRow, stored.entry_id)
         assert entry.status == "assigned"
         thread = await session.get_one(ThreadRow, stored.thread_id)

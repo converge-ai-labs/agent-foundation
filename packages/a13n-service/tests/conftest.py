@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import replace
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -69,7 +70,7 @@ from pydantic import SecretStr
 from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy import util as sa_util
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from starlette.datastructures import URLPath
 from starlette.routing import BaseRoute, Match
 from starlette.types import Receive, Scope, Send
@@ -1778,6 +1779,12 @@ async def domain_http(runtime: Runtime, *routers: APIRouter) -> AsyncGenerator[S
     app.openapi = openapi
     async with _signed_in(app, runtime) as served:
         yield served
+
+
+async def flushing_now(session: AsyncSession) -> datetime:
+    """Exercise callers with a flush at each clock read, even on SQLAlchemy 2.0."""
+    await session.flush()
+    return await db_module.now(session)
 
 
 @pytest.fixture
