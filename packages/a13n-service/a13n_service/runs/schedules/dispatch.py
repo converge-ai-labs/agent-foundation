@@ -187,9 +187,10 @@ async def process(runtime: Runtime, schedule_id: str) -> None:
                 item.session_id = thread.session_id
             await accept(session, runtime, thread, explicit=source)
             assert source.entry is not None
+            finished_at = await now(session)
             item.dispatch_attempts += 1
             item.thread_id, item.entry_id = thread.id, source.entry.id
-            await lifecycle.finish(session, runtime, row, item, await now(session), status="submitted", reason=None)
+            await lifecycle.finish(session, runtime, row, item, finished_at, status="submitted", reason=None)
             await session.flush()
             log_after_commit(session, row, item, run_id=source.entry.assigned_run_id)
     except Exception as error:

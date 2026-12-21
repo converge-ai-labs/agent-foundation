@@ -200,6 +200,8 @@ jobs:
               - '.github/actions/build-service-release-image/**'
               - 'deploy/docker/images/a13n-service/**'
               - 'Makefile'
+              - 'pyproject.toml'
+              - 'uv.lock'
               - 'packages/a13n-service/pyproject.toml'
               - 'packages/a13n-service/hatch_build.py'
             packaging:
@@ -591,10 +593,17 @@ jobs:
         run: |
           image=a13n-service:wheel-smoke
           docker run --rm --network none "$image" a13n-service --help
-          docker run --rm -i --network none --entrypoint python "$image" - <<'PY'
+          docker run --rm -i --network none -v "$PWD/uv.lock:/uv.lock:ro" --entrypoint python "$image" - <<'PY'
           import os
-          from importlib.metadata import distribution
+          import tomllib
+          from importlib.metadata import distribution, version
           from pathlib import Path
+
+          packages = tomllib.loads(Path('/uv.lock').read_text())['package']
+          for name in ('sqlalchemy', 'alembic', 'fastapi', 'starlette'):
+              expected, = (p['version'] for p in packages if p['name'] == name)
+              installed = version(name)
+              assert installed == expected, f'{name}: installed {installed}, locked {expected}'
 
           assert os.getuid() != 0
           assert not Path('/app/packages').exists(), 'The wheel image must not include the source workspace'

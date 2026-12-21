@@ -234,6 +234,7 @@ async def begin(
     delete_reason: DeleteReason = "explicit",
 ) -> None:
     """Start a new operation. The caller holds the row lock and has proved the previous one can no longer act."""
+    current = await now(session)
     if phase in {"creating", "starting"} and environment.handle is not None:
         handle = Handle.model_validate(environment.handle)
         if handle.recipe.get("envd_management") == "managed":
@@ -258,7 +259,6 @@ async def begin(
     environment.status = phase
     environment.generation += 1
     environment.operation_id = new_object_id("envoper")
-    current = await now(session)
     environment.operation_started_at = current
     if phase in {"creating", "starting"} and environment.reclamation is not None:
         environment.preparation_deadline = current + timedelta(seconds=environment.reclamation["preparation_seconds"])

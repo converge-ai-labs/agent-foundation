@@ -205,8 +205,9 @@ def assign(row: object, changes: Mapping[str, object]) -> list[str]:
 
 
 async def now(session: AsyncSession) -> datetime:
-    """Fresh database time; `now()` is frozen at transaction start and is wrong after waiting for locks."""
-    return (await session.execute(select(func.clock_timestamp()))).scalar_one()
+    """Read fresh database time without flushing pending changes, even after waiting for locks."""
+    with session.no_autoflush:
+        return (await session.execute(select(func.clock_timestamp()))).scalar_one()
 
 
 async def advisory_lock(session: AsyncSession, *key: str) -> None:

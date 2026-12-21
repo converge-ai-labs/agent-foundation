@@ -42,7 +42,7 @@ from a13n_service.tenancy.authorize import ExecutionAuthority, WorkspaceScope
 from a13n_service.tenancy.member_routes import router as members_router
 from sqlalchemy import select, text
 
-from .conftest import domain_http
+from .conftest import domain_http, flushing_now
 from .environments_support import (
     BACKEND,
     DEFAULT_SESSION,
@@ -248,10 +248,12 @@ async def test_acceptance_freezes_mounts_and_edits_follow_the_thread_version(env
     assert (await client.get(f"{env.api}/runs/{run['id']}")).json()["environment_mounts"] == run["environment_mounts"]
 
 
-async def test_a_reserved_sandbox_is_created_by_maintenance_and_mounted_by_a_new_thread(env) -> None:  # type: ignore[no-untyped-def]
+async def test_a_reserved_sandbox_is_created_by_maintenance_and_mounted_by_a_new_thread(env, monkeypatch) -> None:
+    monkeypatch.setattr(lifecycle, "now", flushing_now)
     client, environments = env.client, f"{env.api}/environments"
     sandbox = await reserve(env, env.template["id"])
     assert (sandbox["status"], sandbox["template_id"], sandbox["name"]) == ("creating", env.template["id"], "Box")
+    assert sandbox["operation_id"] and sandbox["operation_started_at"]
     assert sandbox["device_id"] is None and sandbox["owner_principal_id"] is None
     await maintain_environments(env.runtime, owner="sweep")
     assert (await environment(env, sandbox["id"]))["status"] == "ready"
@@ -2236,8 +2238,8 @@ async def test_instance_idle_delete_excludes_active_run_and_retained_tool(env):
     assert (await environment(env, environment_id))["status"] == "reserved"
     async with transaction(env.runtime.storage) as session:
         tool = await session.get(ToolExecutionRow, "exec-retained")
-        tool.status = "succeeded"
         tool.completed_at = await now(session)
+        tool.status = "succeeded"
         tool.expires_at = tool.completed_at + timedelta(hours=1)
     await maintain_environments(env.runtime, owner="released")
     assert (await environment(env, environment_id))["status"] == "deleted"

@@ -492,8 +492,8 @@ async def test_returning_release_keeps_borrower_and_claim_gates_and_suppresses_n
     assert (await runs_kit.get_run(service, lease.run_id))["status"] == "completed"
     async with transaction(service.runtime.storage) as session:
         row = await session.get_one(BrowserRow, browser["id"])
-        row.claim_id = "claim_test"
         row.claim_until = await now(session) + timedelta(seconds=60)
+        row.claim_id = "claim_test"
     response = await release()
     assert response.status_code == 409
     async with transaction(service.runtime.storage) as session:
