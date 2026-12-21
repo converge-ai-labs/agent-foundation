@@ -29,6 +29,7 @@ from sqlalchemy.pool import AsyncAdaptedQueuePool
 from a13n_harness_ui.errors import StoreConflictError, StoreError, StoreIntegrityError
 from a13n_harness_ui.settings import DEFAULT_SQLITE_BUSY_TIMEOUT_SECONDS
 
+from ._workers import settle_worker
 from .migration import DatabaseMigrator, DatabaseSchemaError, MigrationGraphError
 
 if TYPE_CHECKING:
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
 _POOL_SIZE = 5
 _MAX_OVERFLOW = 10
 _WRITE_BATCH_LIMIT = 32
+_INCREMENTAL_VACUUM_PAGES = 256
 logger = get_logger(__name__)
 
 # Keep the lifecycle gate after incomplete disposal, just like native file
@@ -104,23 +106,20 @@ class _SQLiteWriter:
         return result
 
     def _run_batch(self, batch: list[_Write[object]], *, advisory: bool) -> None:
-        try:
-            self._execute(batch, advisory=advisory)
-        finally:
-            with self._admission:
-                self._queued_batches -= 1
-
-    def _execute(self, batch: list[_Write[object]], *, advisory: bool) -> None:
         with self._admission:
             if self._pending is batch:
                 self._pending = None
-        admitted = [item for item in batch if item.result.set_running_or_notify_cancel()]
-        if not admitted:
-            return
         started = monotonic()
         acquired = started
         results: list[tuple[object, Exception | None]] = []
+        admitted: list[_Write[object]] = []
+        batch_failure: BaseException | None = None
         try:
+            for item in batch:
+                if item.result.set_running_or_notify_cancel():
+                    admitted.append(item)
+            if not admitted:
+                return
             with self._engine.connect() as connection:
                 driver = cast(sqlite3.Connection, connection.connection.driver_connection)
                 if advisory:
@@ -162,8 +161,14 @@ class _SQLiteWriter:
                     if advisory:
                         connection.exec_driver_sql(f"PRAGMA busy_timeout={int(timeout)}")
         except BaseException as exc:
+            batch_failure = exc
+        finally:
+            # A caller observing its settled commit must not see that batch as queued.
+            with self._admission:
+                self._queued_batches -= 1
+        if batch_failure is not None:
             for item in admitted:
-                item.result.set_exception(exc)
+                item.result.set_exception(batch_failure)
         else:
             for item, (value, failure) in zip(admitted, results, strict=True):
                 if failure is None:
@@ -288,7 +293,7 @@ async def open_database(path: Path, settings: StorageSettings) -> AsyncGenerator
             try:
                 await asyncio.shield(closing_task)
             except asyncio.CancelledError:
-                await _settle(closing_task)
+                await settle_worker(closing_task)
                 raise
 
 
@@ -423,18 +428,8 @@ async def _await_write[T](result: Future[T]) -> T:
             # The writer accepted this work: hold the caller's lifecycle fences
             # until the transaction has committed or rolled back.
             with suppress(Exception):
-                await _settle(wrapped)
+                await settle_worker(wrapped)
         raise
-
-
-async def _settle[T](future: asyncio.Future[T]) -> T:
-    with CancelScope(shield=True):
-        while not future.done():
-            try:
-                return await asyncio.shield(future)
-            except asyncio.CancelledError:
-                continue
-    return future.result()
 
 
 async def try_write_transaction(factory: DatabaseSessions, apply: Callable[[Session], None]) -> None:
@@ -443,6 +438,31 @@ async def try_write_transaction(factory: DatabaseSessions, apply: Callable[[Sess
     result = factory._writer.try_submit(apply)
     if result is not None:
         await _await_write(result)
+
+
+async def incremental_vacuum(factory: DatabaseSessions) -> None:
+    """Reclaim a bounded number of free pages only when the writer is idle."""
+    async with short_session(factory) as session:
+        if await session.scalar(text("PRAGMA auto_vacuum")) != 2 or not await session.scalar(
+            text("PRAGMA freelist_count")
+        ):
+            return
+
+    def reclaim(session: Session) -> None:
+        # SQLite emits zero-column rows, one per step. SQLAlchemy closes
+        # such results early; drain the cursor on the existing writer handle.
+        driver = cast(sqlite3.Connection, session.connection().connection.driver_connection)
+        with closing(driver.execute(f"PRAGMA incremental_vacuum({_INCREMENTAL_VACUUM_PAGES})")) as cursor:
+            cursor.fetchall()
+
+    try:
+        await try_write_transaction(factory, reclaim)
+    except OperationalError as exc:
+        if not is_sqlite_busy(exc):
+            raise
+    except sqlite3.OperationalError as exc:
+        if not _sqlite_busy(exc):
+            raise
 
 
 def is_sqlite_busy(error: OperationalError) -> bool:

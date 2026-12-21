@@ -11,14 +11,16 @@ from enum import StrEnum
 from functools import partial
 from itertools import chain, islice
 from pathlib import Path
+from stat import S_ISREG
 from threading import Lock
-from time import sleep
+from time import sleep, time
 from typing import TYPE_CHECKING, Annotated, TypeVar
 from uuid import uuid4
 
 import zstandard
 from a13n_logging import get_logger
 from anyio import to_thread
+from filelock import FileLock, Timeout
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError, field_validator
 
 from a13n_harness_ui._json_chunks import iter_json_chunks
@@ -33,6 +35,7 @@ _SCHEMA_VERSION = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[
 _DIGEST = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 _SUPPORTED_OBJECT_SCHEMA_VERSION = "1"
 _SUPPORTED_PAYLOAD_CODEC_VERSIONS = frozenset({"1", "2"})
+OBJECT_GRACE_SECONDS = 86400
 _REFERENCE_READ_AHEAD = 256  # One entry per possible two-digit digest prefix.
 _ObjectModelT = TypeVar("_ObjectModelT", bound=BaseModel)
 _PAYLOAD_ADAPTER = TypeAdapter(JsonValue)
@@ -159,6 +162,7 @@ class ImmutableObjectStore:
         self._producer_release = producer_release
         self._count_delta = 0
         self._count_lock = Lock()
+        self._gc_lock = layout.root / "objects.gc.lock"
 
     def take_count_delta(self) -> int:
         with self._count_lock:
@@ -332,6 +336,32 @@ class ImmutableObjectStore:
 
         return await to_thread.run_sync(remove)
 
+    def remove_gc_batch(self, references: tuple[tuple[ObjectRef, int], ...], cutoff: float) -> int | None:
+        """Recheck age and unlink under the same OS lock as old-object reuse."""
+        removed = 0
+        try:
+            with FileLock(self._gc_lock, timeout=0):
+                for ref, stamp in references:
+                    path = self._path_for(ref)
+                    try:
+                        stat = path.stat(follow_symlinks=False)
+                        if not S_ISREG(stat.st_mode) or stat.st_mtime_ns != stamp or stat.st_mtime >= cutoff:
+                            continue
+                        path.unlink()
+                    except FileNotFoundError:
+                        continue
+                    except PermissionError as exc:
+                        if getattr(exc, "winerror", None) in (5, 32):
+                            continue
+                        raise
+                    removed += 1
+        except Timeout:
+            return None
+        finally:
+            with self._count_lock:
+                self._count_delta -= removed
+        return removed
+
     async def references(self, kind: ObjectKind | None = None) -> tuple[ObjectRef, ...]:
         """List object files currently present in the local store."""
 
@@ -474,9 +504,8 @@ class ImmutableObjectStore:
         envelope = envelope.model_copy(update={"logical_digest": digest})
         header_fields["logical_digest"] = _canonical_json(digest)
         target = self._path_for(envelope.ref)
-        if target.exists():
-            del header_fields
-            return self._read_ref(envelope.ref)
+        if target.exists() and (published := self._reuse(envelope.ref, target)) is not None:
+            return published
         uncompressed_len = (
             identity_len
             + len(b',"created_at":')
@@ -574,25 +603,40 @@ class ImmutableObjectStore:
         reference = envelope.ref
         target = self._path_for(reference)
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for _ in range(4):
+            try:
+                os.link(stage, target)
+            except FileExistsError:
+                if (published := self._reuse(reference, target)) is not None:
+                    return published
+                continue
+            try:
+                # Start grace at publication, not at the staging write.
+                os.utime(target, None)
+                if os.name != "nt":
+                    target.chmod(0o600)
+            except FileNotFoundError:
+                continue
+            with self._count_lock:
+                self._count_delta += 1
+            return envelope
+        raise ObjectIntegrityError("Immutable object disappeared during publication.", code="object_unreadable")
+
+    def _reuse(self, reference: ObjectRef, target: Path) -> ObjectEnvelope | None:
         try:
-            os.link(stage, target)
-        except FileExistsError:
+            if target.stat().st_mtime < time() - OBJECT_GRACE_SECONDS / 2:
+                with FileLock(self._gc_lock):
+                    os.utime(target, None)
+            else:
+                os.utime(target, None)
             published = self._read_ref(reference)
-            if published.ref != reference:
-                raise ObjectIntegrityError(
-                    "Published immutable object does not match its expected reference.",
-                    code="object_publication_mismatch",
-                    details={"logical_digest": reference.logical_digest},
-                ) from None
-            return published
-        if reference.object_kind is ObjectKind.tool_execution:
-            # Measure orphan grace from publication, not from writing the staging file.
-            os.utime(target, None)
-        if os.name != "nt":
-            target.chmod(0o600)
-        with self._count_lock:
-            self._count_delta += 1
-        return envelope
+        except FileNotFoundError:
+            return None
+        except ObjectIntegrityError as exc:
+            if exc.code == "object_unreadable" and isinstance(exc.__cause__, FileNotFoundError):
+                return None
+            raise
+        return published
 
     def _read_ref(self, reference: ObjectRef) -> ObjectEnvelope:
         envelope = self._read_path(self._path_for(reference))

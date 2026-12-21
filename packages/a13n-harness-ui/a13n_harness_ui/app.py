@@ -4139,6 +4139,7 @@ class HarnessUiApp:
             ("object_library", self._prune_object_library),
             ("compaction", self._prune_compactions),
             ("checkpoint", self._store.checkpoints.prune),
+            ("metadata_vacuum", self._store.vacuum_metadata),
             ("tool_execution", partial(self._store.tool_executions.prune, limit=500)),
             ("inspection", self._store.inspections.prune),
             ("object_count", self._store.refresh_object_count),

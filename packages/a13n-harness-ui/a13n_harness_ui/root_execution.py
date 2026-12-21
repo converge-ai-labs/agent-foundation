@@ -1251,9 +1251,11 @@ class RootRunExecutor:
                 excerpt = await to_thread.run_sync(checkpoint_excerpt, thread.excerpt, history)
                 # RootCheckpointCapability joins this operation and its marker
                 # before propagating either native or AnyIO cancellation.
+                previous_checkpoint = run_checkpoint
+                advances_restart = self._restart is not None and admission.restart_eligible and acp_turn is None
                 selected = await self._select_state(
                     thread=thread,
-                    superseded=run_checkpoint,
+                    superseded=None if advances_restart else previous_checkpoint,
                     composition=published.reference,
                     memory_positions=reconstructed.memory_cursors.snapshot(),
                     interactive_schedules=admission.interactive_schedules,
@@ -1278,7 +1280,7 @@ class RootRunExecutor:
                 if strict_inputs is not None:
                     strict_inputs.commit(state, steers, messages=history)
                 del history
-                if self._restart is not None and admission.restart_eligible and acp_turn is None:
+                if self._restart is not None and advances_restart:
                     await self._restart.boundary(
                         RestartItem(
                             thread_id=thread_id,
@@ -1289,6 +1291,9 @@ class RootRunExecutor:
                             checkpoint=selected.reference,
                         )
                     )
+                    if previous_checkpoint is not None and previous_checkpoint != selected.reference:
+                        async with checkpoint_lock(self._store.layout.root, thread_id):
+                            await self._remove_run_checkpoint(thread_id, previous_checkpoint)
                 if self._summary_hub is not None:
                     await self._summary_hub.publish(kind="thread", thread_id=thread_id)
                 return selected.reference.logical_digest, str(frozen.position)
@@ -2181,13 +2186,7 @@ class RootRunExecutor:
                 # Only this Run's previous successful checkpoint is replaceable.
                 # Previous Runs, completions, and finalized restart handoffs stay immutable.
                 if superseded is not None and superseded == thread.continuation and superseded != published_ref:
-                    try:
-                        await remove_continuation(self._store.objects, superseded)
-                    except Exception as exc:
-                        get_logger(__name__).warning(
-                            "Could not remove superseded Run checkpoint",
-                            extra={"thread_id": thread.thread_id, "error_type": type(exc).__name__},
-                        )
+                    await self._remove_run_checkpoint(thread.thread_id, superseded)
         except Exception as exc:
             return RootContinuationSelection(status="failed", reference=published_ref, error=exc)
         step_expected_source = (
@@ -2223,6 +2222,20 @@ class RootRunExecutor:
         )
         self._last_indexed_sources.pop(thread.thread_id, None)
         return RootContinuationSelection(status="selected", reference=published_ref)
+
+    async def _remove_run_checkpoint(self, thread_id: str, reference: ObjectRef) -> None:
+        try:
+            # A watching boundary stays rooted until its successor is durable.
+            if self._restart is not None:
+                batch = await self._store.restarts.get()
+                if batch is not None and any(item.checkpoint == reference for item in batch.items):
+                    return
+            await remove_continuation(self._store.objects, reference)
+        except Exception as exc:
+            get_logger(__name__).warning(
+                "Could not remove superseded Run checkpoint",
+                extra={"thread_id": thread_id, "error_type": type(exc).__name__},
+            )
 
     def _schedule_inspection(
         self,

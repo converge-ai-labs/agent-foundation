@@ -20,7 +20,6 @@ from .bot import BotRepository
 from .bot_inbox import BotInboxRepository
 from .bot_notes import BotNoteRepository
 from .checkpoint_lock import checkpoint_lock
-from .checkpoint_pruning import CheckpointPruner
 from .compaction import CompactionRepository
 from .connectors import ConnectorRepository
 from .continuations import ContinuationPayload, read_continuation
@@ -31,7 +30,7 @@ from .contracts import (
     StoredChildCheckpoint,
     StoredThreadInitialState,
 )
-from .database import Database, open_database, short_session, write_transaction
+from .database import Database, incremental_vacuum, open_database, short_session, write_transaction
 from .drafts import DraftRepository, NewDraftRepository
 from .envd_sessions import EnvdSessionRepository
 from .inbox import InboxRepository
@@ -40,6 +39,7 @@ from .layout import StorageLayout
 from .lock_cleanup import LockCleanup
 from .mcp_oauth import McpOAuthRepository
 from .models import UsageModelRecord
+from .object_gc import CheckpointPruner
 from .objects import ImmutableObjectStore, ObjectEnvelope, ObjectKind, ObjectRef
 from .read_models import project_continuation
 from .repositories import (
@@ -76,7 +76,7 @@ class LocalStore:
         self.layout = layout
         self.database = database
         self.objects = objects
-        self.checkpoints = CheckpointPruner(database.sessions, objects)
+        self.checkpoints = CheckpointPruner(database.sessions, objects, layout.root)
         self.locks = LockCleanup(layout.root)
         self._object_count = 0
         self.configurations = ConfigurationRepository(database.sessions)
@@ -276,6 +276,9 @@ class LocalStore:
                 after = thread_id
                 await sleep(0)
         return tuple(dict.fromkeys(repaired))
+
+    async def vacuum_metadata(self) -> None:
+        await incremental_vacuum(self.database.sessions)
 
     async def refresh_object_count(self) -> None:
         # Reset local delta before scanning so writes during the scan are preserved.
