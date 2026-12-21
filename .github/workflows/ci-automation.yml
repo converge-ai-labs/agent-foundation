@@ -259,7 +259,7 @@ jobs:
             python scripts/prepare-release-version.py "$component" 0.0.1
             env_path="$RUNNER_TEMP/harness-pin-$component"
             uv venv --python 3.13 "$env_path"
-            uv pip install --no-sources --python "$env_path/bin/python" --editable "./packages/$component"
+            uv pip install --no-sources --refresh-package a13n-harness --refresh-package a13n-stream-protocol --python "$env_path/bin/python" --editable "./packages/$component"
             "$env_path/bin/$component" --help
             # Service's CLI already imports its app; UI's WebUI needs a separate import.
             if [ "$component" = a13n-harness-ui ]; then
