@@ -12,7 +12,7 @@ from a13n_harness_ui.settings import StorageSettings
 from a13n_harness_ui.storage import objects
 from a13n_harness_ui.storage.layout import StorageLayout
 from a13n_harness_ui.storage.objects import ImmutableObjectStore, ObjectKind, ObjectRef
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
 from .object_store_test_support import unlink_permission_error
 
@@ -222,6 +222,19 @@ async def test_object_encoding_uses_validated_payload_without_copying_its_contai
     assert "payload" not in fields
     raw = b"".join(objects._iter_canonical_envelope(fields, envelope.payload, sort_payload=codec == "1"))
     assert raw == objects._canonical_json(dict(sorted(original.items())), sort_keys=codec == "1")
+
+
+def test_publication_batches_small_tokens_without_buffering_the_entire_envelope(monkeypatch):
+    monkeypatch.setattr(objects, "_PUBLICATION_BLOCK_BYTES", 4096)
+    payload: JsonValue = {"entries": [{"index": i, "text": "a" * 32} for i in range(500)], "tail": "界" * 40_000}
+    parts = objects._iter_canonical_envelope({}, payload, sort_payload=False)
+    blocks = objects._publication_blocks(parts)
+    first = next(blocks)
+    assert 4096 <= len(first) < 4200
+    # The remaining input includes memoryview slices of a long string and a short final block.
+    rest = list(blocks)
+    assert all(len(block) >= 4096 for block in rest[:-1])
+    assert first + b"".join(rest) == objects._canonical_json({"payload": payload}, sort_keys=False)
 
 
 async def test_object_publish_uses_level_one_and_reuses_existing_level_three_frames(tmp_path: Path) -> None:
