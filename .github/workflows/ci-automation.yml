@@ -38,6 +38,8 @@ on:
       - "scripts/run_python_tests.py"
       - "conftest.py"
       - "scripts/tests/test_ci_inputs.py"
+      - "scripts/tests/test_ci_ui_windows.py"
+      - "scripts/ci_ui_windows.py"
       - "scripts/tests/test_image_workflows.py"
       - "scripts/tests/test_release_images.py"
       - "scripts/tests/test_local_validation.py"
@@ -97,6 +99,8 @@ on:
       - "scripts/run_python_tests.py"
       - "conftest.py"
       - "scripts/tests/test_ci_inputs.py"
+      - "scripts/tests/test_ci_ui_windows.py"
+      - "scripts/ci_ui_windows.py"
       - "scripts/tests/test_image_workflows.py"
       - "scripts/tests/test_release_images.py"
       - "scripts/tests/test_local_validation.py"
@@ -187,6 +191,7 @@ jobs:
           scripts/release_images.py
           scripts/run_python_tests.py
           scripts/verify.py
+          scripts/ci_ui_windows.py
           scripts/verify_inputs.py
           scripts/verify_cache.py
           scripts/verify_dependencies.py
@@ -212,6 +217,7 @@ jobs:
           scripts/tests/test_pr_change_breakdown.py
           scripts/tests/test_first_pr_welcome.py
           scripts/tests/test_ci_inputs.py
+          scripts/tests/test_ci_ui_windows.py
           scripts/tests/test_image_workflows.py
           scripts/tests/test_release_images.py
           scripts/tests/test_local_validation.py
