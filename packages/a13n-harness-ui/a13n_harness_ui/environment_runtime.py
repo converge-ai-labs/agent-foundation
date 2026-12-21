@@ -640,12 +640,12 @@ class EnvironmentRunService:
         """Add captured Project mounts to Bot's active native runtime on demand."""
         if target.unavailable is not None:
             raise EnvironmentLifecycleError(target.unavailable, code="bot_environment_unavailable")
-        selected = _target_composition(composition, target)
-        await self.validate_admission(selected)
         aliases = target_mount_aliases(target)
         pending = {local: alias for local, alias in aliases.items() if alias not in existing_aliases}
         if not pending:
             return
+        selected = _target_composition(composition, target)
+        await self.validate_admission(selected)
         reconstructed = self._reconstructor.reconstruct(selected.environment_profile)
         roots = await _normalized_captured_roots(selected)
         local_runtime = (

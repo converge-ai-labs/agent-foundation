@@ -2,7 +2,7 @@
 
 ## Design Position
 
-A Project is the optional Harness UI concept for grouping working context and organizing project-bound root Threads. It may select remote [Environment bindings](04a-devices-and-environment-bindings.md) without any local roots. It owns a mutable named ordered root list and Project-scoped creation configuration for project-bound conversations. Threads can run without selecting a Project. Harness UI defines no separate Workspace resource, Workspace root collection, or `WorkspaceBinding` input.
+A Project is the optional Harness UI concept for grouping working context and organizing project-bound root Threads. A Project may contain local roots, remote [Environment bindings](04a-devices-and-environment-bindings.md), Device [browser bindings](11-browser.md#device-browser-bindings), or a combination. It owns a mutable named ordered root list and Project-scoped creation configuration for project-bound conversations. Threads can run without selecting a Project. Harness UI defines no separate Workspace resource, Workspace root collection, or `WorkspaceBinding` input.
 
 A Thread is one continuation-backed root or child conversation. It owns mutable sticky selections for Project, Agent, optional default Model, ordered local directory references, local Environment profile, additional Environment bindings and default mount, Harness Plugins, Environment Run Extensions and MCP servers. A Run can atomically patch those selections and captures their complete effective values before execution. Subsequent Project or Thread changes do not affect the admitted Run.
 
@@ -173,6 +173,7 @@ class ThreadConfiguration(BaseModel):
     environment_profile_id: EnvironmentProfileId
     environment_bindings: tuple[EnvironmentBindingSelection, ...]
     default_environment: str | None
+    browser_bindings: tuple[str, ...]
     harness_plugin_ids: tuple[PluginId, ...]
     environment_run_extension_ids: tuple[RunExtensionId, ...]
     mcp_server_ids: tuple[McpServerId, ...]
@@ -192,17 +193,21 @@ A child Thread stores the selected roster entry as either an Agent resource or M
 
 ### Working Directory Source
 
-A working directory bundle contains ordered local roots, remote Environment bindings, and the optional default environment. `working_directory_mode` selects one source for the whole bundle:
+A working directory bundle contains ordered local roots, remote Environment bindings, the optional default environment, and ordered browser bindings. `working_directory_mode` selects one source for the whole bundle:
 
 | Mode          | Source                                                                                    |
 | ------------- | ----------------------------------------------------------------------------------------- |
 | `custom`      | The Thread's saved bundle.                                                                |
-| `project`     | The associated Project's roots, bindings (empty if omitted), and default environment.     |
+| `project`     | The associated Project's roots and defaults, including browser bindings.                  |
 | `coordinator` | The direct owner's effective bundle, including an archived Coordinator's saved selection. |
 
-Followers store empty directory collections and a null default. Project follow requires a Project ID; Coordinator follow requires an owned worker in the Coordinator's Project. Coordinator resolution stops at the owner or its Project. Missing sources are reported as unavailable. Project/Coordinator updates affect effective directory projections and future admission; admitted and retained Run compositions stay unchanged. Projections and previews expose both the source and effective bundle. The local execution profile, Model, Agent, Plugins, Extensions, and MCP choices retain their independent rules.
+Followers store empty collections for roots, Environment bindings and browser bindings, and a null default environment. The mode distinguishes follower storage from a Custom empty browser selection. Project follow requires a Project ID; Coordinator follow requires an owned worker in the Coordinator's Project. Coordinator resolution stops at the owner or its Project. Missing sources are reported as unavailable. Project/Coordinator updates affect effective directory projections and future admission; admitted and retained Run compositions stay unchanged. Projections and previews expose both the source and effective bundle. The local execution profile, Model, Agent, Plugins, Extensions, and MCP choices retain their independent rules.
 
-An owned worker defaults to Coordinator follow. Other new Project-bound root Threads default to Project follow. An explicit directory field selects Custom using creation precedence for omitted fields; projectless roots default to an empty Custom bundle. Child, Bot, Live, Memory, and App Threads always use Custom. A fork or reply branch copies the source and stored bundle from the original Thread.
+An owned worker defaults to Coordinator follow. Other new Project-bound root Threads default to Project follow. An explicit directory field selects Custom using creation precedence for omitted fields; projectless roots default to a Custom bundle with no working directories and the legacy `host` browser. Child, Bot, Live, Memory, and App Threads always use Custom. A fork or reply branch copies the source and stored bundle from the original Thread.
+
+`Project.defaults.browser_bindings` inherits the legacy `("host",)` on omission. Explicit `[]` disables all browser bindings. Root creation resolves each axis from explicit input, the effective Coordinator bundle for a worker, Project defaults, then built-in defaults. A browser-only Project opens no remote Environment Sessions and falls back to Thread Files for its working directory.
+
+Patching one of the four fields freezes the full effective bundle into Custom mode; a legacy three-field directory patch preserves the effective browser list when the source is available. Switching to a follower clears all four stored fields. Unlinking a Project follower starts from the projectless Custom default rather than retaining the former Project's browser authority. Existing Custom and legacy rows receive `host` on upgrade; preexisting follower headers remain empty.
 
 ## Configuration Patch and Run Admission
 
@@ -219,6 +224,7 @@ class ThreadConfigurationPatch(BaseModel):
     environment_profile_id: EnvironmentProfileId | Unset
     environment_bindings: tuple[EnvironmentBindingSelection, ...] | Unset
     default_environment: str | None | Unset
+    browser_bindings: tuple[str, ...] | Unset
     harness_plugin_ids: tuple[PluginId, ...] | Unset
     environment_run_extension_ids: tuple[RunExtensionId, ...] | Unset
     mcp_server_ids: tuple[McpServerId, ...] | Unset
@@ -249,9 +255,9 @@ A follow-mode patch rejects accompanying directory fields and clears the stored 
 
 The accepted patch applies to this Run and subsequent Runs. A separate update during an active Run is allowed but affects only the next admission. Steering never changes captured configuration. Active ACP session retirement follows the [ACP session contract](14-agent-client-protocol.md).
 
-Root prompt admission also accepts an optional Run-only `environment` patch with local roots, local profile, remote bindings, and default environment. Omitted axes retain the Thread selection; empty lists clear that selection; explicit null clears only the default environment. The resolver validates the resulting combination and captures it before runtime entry without changing the Thread head or its version. Unknown profiles and failed preparation never fall back to another mode. Environment state continues to use the captured profile's existing binding key. Paths reference the same files across mode changes.
+Root prompt admission also accepts an optional Run-only `environment` patch with local roots, local profile, remote bindings, default environment, and browser bindings. Omitted axes retain the Thread selection; empty lists clear that selection; explicit null clears only the default environment. The resolver validates the resulting combination and captures it before runtime entry without changing the Thread head or its version. Unknown profiles and failed preparation never fall back to another mode. Environment state continues to use the captured profile's existing binding key. Paths reference the same files across mode changes.
 
-Deferred responses, including automatic interaction timeout responses, retain local roots, Environment profile, remote bindings, and default environment from the selected continuation's captured composition unless response admission explicitly mutates that axis. Unrelated configuration mutations do not drop captured environment selections. The retained ID is resolved against the accepted generation; this does not freeze a custom profile's old recipe. A later ordinary prompt without an override again follows the Thread selection. Delayed child auto-continuation checks the captured parent's configuration version, the child's version, the accepted generation, and the Coordinator configuration version when the parent follows its Coordinator. New child Threads inherit the admitting parent's captured profile; existing child Threads retain their independent configuration when resumed.
+Deferred responses, including automatic interaction timeout responses, retain local roots, Environment profile, remote bindings, default environment, and browser bindings from the selected continuation's captured composition unless response admission explicitly mutates that axis. Unrelated configuration mutations do not drop captured environment selections. The retained ID is resolved against the accepted generation; this does not freeze a custom profile's old recipe. A later ordinary prompt without an override again follows the Thread selection. Delayed child auto-continuation checks the captured parent's configuration version, the child's version, the accepted generation, and the Coordinator configuration version when the parent follows its Coordinator. New child Threads inherit the admitting parent's captured profile; existing child Threads retain their independent configuration when resumed.
 
 ## Thread Queries
 

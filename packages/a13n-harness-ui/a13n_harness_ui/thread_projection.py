@@ -1301,6 +1301,7 @@ def _configuration(value: ResolvedThreadConfiguration) -> ThreadConfigurationVie
         environment_profile_id=value.environment_profile_id,
         environment_bindings=value.environment_bindings,
         default_environment=value.default_environment,
+        browser_bindings=value.browser_bindings,
         harness_plugin_ids=value.harness_plugin_ids,
         environment_run_extension_ids=value.environment_run_extension_ids,
         mcp_server_ids=value.mcp_server_ids,

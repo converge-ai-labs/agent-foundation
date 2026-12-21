@@ -11,7 +11,7 @@ from a13n_envd_client.eip.v1.models import AbsoluteEIPPath
 from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement, EnvdSessionConfiguration
 from a13n_harness.environment.models import FILE_EXECUTION_ACTIONS, EnvironmentPermissionSet
 from a13n_harness.mount_names import MOUNT_NAME_PATTERN
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from a13n_harness_ui.directory_aliases import (
     default_local_root as default_local_root,
@@ -46,6 +46,24 @@ def validate_local_roots(roots: tuple[str, ...]) -> tuple[str, ...]:
 
 
 type LocalRoots = Annotated[tuple[str, ...], Field(max_length=64), AfterValidator(validate_local_roots)]
+
+
+DEFAULT_BROWSER_BINDINGS = ("host",)
+
+
+def _unique_browser_bindings(keys: tuple[str, ...]) -> tuple[str, ...]:
+    if len(keys) != len(set(keys)):
+        raise ValueError("Browser bindings must be unique and ordered")
+    return keys
+
+
+type BrowserBindingKey = Annotated[str, Field(max_length=128, pattern=r"^(host|device-[a-z0-9]+(?:-[a-z0-9]+)*)$")]
+type BrowserBindingKeys = Annotated[
+    tuple[BrowserBindingKey, ...],
+    Field(max_length=64),
+    BeforeValidator(lambda value: tuple(value) if isinstance(value, list) else value),
+    AfterValidator(_unique_browser_bindings),
+]
 
 
 class EnvironmentBindingSelection(BaseModel):
@@ -95,6 +113,7 @@ class EnvironmentSelectionPatch(BaseModel):
     environment_profile_id: str | None = Field(default=None, min_length=1, max_length=128)
     environment_bindings: tuple[EnvironmentBindingSelection, ...] | None = Field(default=None, max_length=64)
     default_environment: str | None = Field(default=None, min_length=1, max_length=63)
+    browser_bindings: BrowserBindingKeys | None = None
 
     @model_validator(mode="after")
     def _non_null_selections(self) -> Self:

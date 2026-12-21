@@ -501,6 +501,7 @@ class ThreadRepository:
                     record.working_directory_mode = mode
                     record.local_roots_json = "[]"
                     record.environment_bindings_json = "[]"
+                    record.browser_bindings_json = "[]"
                     record.default_environment = None
             return True
 
@@ -2666,6 +2667,7 @@ def _configuration_record(thread_id: str, value: ThreadConfiguration) -> ThreadC
         environment_profile_id=value.environment_profile_id,
         environment_bindings_json=json.dumps([item.model_dump(mode="json") for item in value.environment_bindings]),
         default_environment=value.default_environment,
+        browser_bindings_json=_json_list(value.browser_bindings),
         harness_plugin_ids_json=_json_list(value.harness_plugin_ids),
         environment_run_extension_ids_json=_json_list(value.environment_run_extension_ids),
         mcp_server_ids_json=_json_list(value.mcp_server_ids),
@@ -2684,6 +2686,7 @@ def _assign_configuration(record: ThreadConfigurationRecord, value: ThreadConfig
     record.environment_profile_id = value.environment_profile_id
     record.environment_bindings_json = json.dumps([item.model_dump(mode="json") for item in value.environment_bindings])
     record.default_environment = value.default_environment
+    record.browser_bindings_json = _json_list(value.browser_bindings)
     record.harness_plugin_ids_json = _json_list(value.harness_plugin_ids)
     record.environment_run_extension_ids_json = _json_list(value.environment_run_extension_ids)
     record.mcp_server_ids_json = _json_list(value.mcp_server_ids)
@@ -2735,6 +2738,7 @@ def _configuration_value(record: ThreadConfigurationRecord) -> ThreadConfigurati
             EnvironmentBindingSelection.model_validate(item) for item in json.loads(record.environment_bindings_json)
         ),
         default_environment=record.default_environment,
+        browser_bindings=tuple(json.loads(record.browser_bindings_json)),
         harness_plugin_ids=_parse_list(record.harness_plugin_ids_json),
         environment_run_extension_ids=_parse_list(record.environment_run_extension_ids_json),
         mcp_server_ids=_parse_list(record.mcp_server_ids_json),

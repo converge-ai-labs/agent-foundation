@@ -56,6 +56,7 @@ def test_model_controls_forward_upgrade_preserves_saved_configuration_and_captur
             assert connection.execute(text("SELECT * FROM thread_configuration")).mappings().one() == {
                 **before_config,
                 "model_controls_json": "{}",
+                "browser_bindings_json": '["host"]',
             }
         controls = next(
             c for c in inspect(engine).get_columns("thread_configuration") if c["name"] == "model_controls_json"

@@ -108,6 +108,37 @@ async def test_each_model_request_observes_current_gate_without_registering(brow
     browsers.runtime.send.assert_not_called()
 
 
+@pytest.mark.parametrize("host_eligible", [True, False])
+async def test_mixed_run_keeps_device_available_during_host_takeover(browsers, host_eligible):
+    browsers.human_thread = "thread-b"
+    browsers.handback.takeover()
+    context = BrowserContextCapability(
+        capability(browsers).backend if host_eligible else None,
+        unavailable="Full Control is required for host",
+        keys=("host", "device-build"),
+        device_status=lambda _: "lazy",
+    )
+    assert (context.get_toolset() is not None) is host_eligible
+    seen = []
+
+    async def stream(messages, info):
+        assert [tool.name for tool in info.function_tools] == (["browser_notify_on_handback"] if host_eligible else [])
+        seen.extend(part.value for part in request_input_content(messages[-1]) if part.metadata.source_id == context.id)
+        yield "done"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(), output_type=str, model=FunctionModel(stream_function=stream), capabilities=(context,)
+    )
+    assert (await executable.run("start", bindings=RunBindings.embedded())).output_or_raise() == "done"
+    assert len(seen) == 1
+    assert "Default browser: host" in seen[0] and "device-build: lazy" in seen[0]
+    assert "takeover and handback apply only to host" in seen[0]
+    assert "tools are absent" not in seen[0]
+    assert ("Human takeover blocks browser page operations" in seen[0]) is host_eligible
+    assert not browsers.handback._pending
+    browsers.runtime.send.assert_not_called()
+
+
 async def test_unbound_run_projects_reason_without_browser_tools():
     context = BrowserContextCapability(unavailable="Browser startup failed: <missing display>")
     assert context.get_toolset() is None

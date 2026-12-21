@@ -1,4 +1,4 @@
-# Host Browser and Native Viewer
+# Browser Bindings and Host Native Viewer
 
 ## Design Position
 
@@ -114,3 +114,13 @@ Remote input and plain-text clipboard synchronization are suspended while this v
 Viewer transports display native pixels rather than reconstructing DOM or streaming CDP screenshots. Local Chromium starts muted; the viewer does not transport audio.
 
 The local profile retains cookies, saved passwords and configuration subject to Chromium and its platform password store. Native takeover can operate browser-level UI, but third-party password managers, extensions, OS dialogs, file transfer and IME require their own end-to-end validation. Clipboard support does not imply file transport. Agent tools cover owned same-process and out-of-process frames, JavaScript dialogs, Host-path upload and observed downloads on local backends as defined by [Browser Use](../a13n-harness/23-browser-use.md). Native OS dialogs and extension management remain human browser workflows; direct file operations do not imply a client file-transfer bridge. Installed use requires no separately installed Node.js, and ordinary Files, Shell and chat do not allocate conversation browser pages.
+
+## Device Browser Bindings
+
+A Run captures an ordered list of unique browser keys: `host` for the Host backend and configured Device resource IDs for Envd backends. The first key is the default; name another key to select it explicitly. An unavailable first key keeps its position, so implicit calls never run against another browser. When no configured backend is eligible, the browser toolset is absent. An old Run without a browser selection uses the original Host gates. The Host browser still requires the WebUI's computer-sharing gates and Full Control. Device admission is independent of Host computer sharing, local Full Control, and Envd Full Control. Browsers are unavailable under restrictive Run `allowed_hosts`.
+
+A Device uses one shared Chromium runtime per live EIP carrier, daemon generation, and browser slot. The [Device tunnel](04a-devices-and-environment-bindings.md#browser-tunnel-admission) carries CDP separately from the EIP control plane. Listing, status, context projection, and ACP prewarm leave Chrome unopened. The first tool call or an owner Prepare, Retry, or Switch request starts shared preparation; concurrent callers join it. Envd's `auto` policy tries an existing Chromium endpoint and falls back to its managed profile only for `no_endpoint` or `no_listener` during initial attach. Approval denial, tunnel failure, and disconnect require explicit owner recovery. An approved connection survives across Runs while its Device incarnation remains live.
+
+Device scopes can select and operate the same global tabs. They own only targets created through that scope and close only those owned targets on cleanup. Losing a selected tab leaves selection empty until the caller selects or creates another. Transport loss retires all scopes and their references. Device bindings do not expose native files, v1 viewport resize, viewer tickets, pause, or handback. The model sees each binding's availability. In a mixed Run, `browser_notify_on_handback` is available only for an eligible `host` binding and applies only to it.
+
+Owner status is available at `GET /api/devices/{device_id}/browser` and `GET /api/threads/{thread_id}/device-browsers`. Status reports online/support, policy, channel, selected mode, phase, reason, and browser name. Approval and managed fallback report `chrome://inspect/#remote-debugging` guidance when applicable. `POST /api/devices/{device_id}/browser/prepare` accepts `prepare`, `retry`, or `switch` (the last requires `attach` or `managed`). `POST /api/devices/{device_id}/browser/stop` accepts `disconnect` to close the slot or `stop` to also terminate Envd's managed browser. Neither terminates an attached user browser. Lifecycle completion is observed in status.

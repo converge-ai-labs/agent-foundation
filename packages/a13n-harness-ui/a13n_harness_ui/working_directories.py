@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from a13n_harness_ui.configuration.models import LoadedHarnessUiConfiguration, ProjectResource
+from a13n_harness_ui.environment_bindings import DEFAULT_BROWSER_BINDINGS
 from a13n_harness_ui.errors import ThreadError
 from a13n_harness_ui.storage.contracts import (
     ResolvedThreadConfiguration,
@@ -22,6 +23,9 @@ def project_working_directories(project: ProjectResource) -> WorkingDirectories:
         local_roots=tuple(root.path for root in project.roots),
         environment_bindings=project.defaults.environment_bindings or (),
         default_environment=project.defaults.default_environment,
+        browser_bindings=(
+            DEFAULT_BROWSER_BINDINGS if project.defaults.browser_bindings is None else project.defaults.browser_bindings
+        ),
     )
 
 
@@ -71,5 +75,5 @@ async def resolve_thread_working_directories(
 def persisted_configuration(resolved: ResolvedThreadConfiguration) -> ThreadConfiguration:
     values = resolved.model_dump()
     if resolved.working_directory_mode != "custom":
-        values.update(WorkingDirectories().directory_values())
+        values.update(WorkingDirectories(browser_bindings=()).directory_values())
     return ThreadConfiguration.model_validate(values)

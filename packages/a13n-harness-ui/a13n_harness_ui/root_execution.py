@@ -33,7 +33,7 @@ from a13n_harness import (
 from a13n_harness import __version__ as harness_version
 from a13n_harness.acp import AcpError
 from a13n_harness.capabilities import AskUserQuestionRequest, UserQuestionAnswers
-from a13n_harness.capabilities.browser import BrowserUseCapability
+from a13n_harness.capabilities.browser import BrowserBinding, BrowserUseCapability
 from a13n_harness.capabilities.memory import clear_file_memory_observations
 from a13n_harness.capabilities.skills import BoundSkillCatalog, SkillCatalogResolvedEvent, SkillsCapability
 from a13n_harness.context import AgentContext
@@ -76,7 +76,7 @@ from a13n_harness_ui.acp_sessions import (
 from a13n_harness_ui.app_plugin_types import AppIngress
 from a13n_harness_ui.bot_environments import BotEnvironmentsCapability
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
-from a13n_harness_ui.browser import HostBrowsers
+from a13n_harness_ui.browser import HostBrowserBackend, HostBrowsers
 from a13n_harness_ui.browser_context import BrowserContextCapability
 from a13n_harness_ui.capability_runtime import production_run_bindings
 from a13n_harness_ui.compaction import BackgroundCompaction
@@ -90,6 +90,7 @@ from a13n_harness_ui.composition import (
 from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedAgentNode
 from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration, canonical_digest
 from a13n_harness_ui.conversation import ConversationExcerpt, ExcerptCollector, checkpoint_excerpt
+from a13n_harness_ui.device_browser import DeviceBrowsers, unavailable_browser_binding
 from a13n_harness_ui.diagnostics import exception_feedback
 from a13n_harness_ui.directory_aliases import local_root_aliases
 from a13n_harness_ui.display_history import (
@@ -201,6 +202,12 @@ class RootRunOutcome:
 
 
 @dataclass(frozen=True, slots=True)
+class BrowserRunCatalog:
+    bindings: tuple[BrowserBinding, ...] = ()
+    context: BrowserContextCapability | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RootRunAdmission:
     """Detached input captured before scheduling, with no live Environment resources."""
 
@@ -217,8 +224,7 @@ class RootRunAdmission:
     resume_from_restart: bool = False
     task_input: bool = False
     display: DisplayArchive | None = None
-    browser_binding: str | None = None
-    browser_unavailable: str = ""
+    browser_catalog: BrowserRunCatalog = field(default_factory=BrowserRunCatalog, repr=False)
     external_context: ExternalContext = field(default_factory=ExternalContext, repr=False)
     acp_state: AcpSessionState | None = field(default=None, repr=False)
     strict_inputs: StrictRootInputs | None = field(default=None, repr=False)
@@ -302,6 +308,7 @@ class RootRunExecutor:
         restart_coordinator: GracefulRestart | None = None,
         mcp_apps: AppSnapshots | None = None,
         browsers: HostBrowsers | None = None,
+        device_browsers: DeviceBrowsers | None = None,
         tool_executions: ToolExecutions | None = None,
         compaction: BackgroundCompaction | None = None,
         unattended: bool = False,
@@ -314,6 +321,7 @@ class RootRunExecutor:
         self.acp_sessions = AcpSessions(on_options_change=self._publish_acp_options)
         self._unattended = unattended
         self._browsers = browsers
+        self._device_browsers = device_browsers
         self._compaction = compaction
         self._input_prediction = input_prediction
         self._tool_executions = tool_executions
@@ -488,11 +496,62 @@ class RootRunExecutor:
         binding = await self._browsers.admit(composition.thread_id)
         return binding, "" if binding is not None else self._browsers.unavailable_reason()
 
+    async def _capture_browsers(self, composition: ResolvedRunComposition) -> BrowserRunCatalog:
+        keys = composition.browser_bindings
+        if not keys:
+            return BrowserRunCatalog()
+        host: HostBrowserBackend | None = None
+        host_reason = ""
+        devices = self._device_browsers
+        catalog: list[BrowserBinding] = []
+        unavailable: dict[str, str] = {}
+        eligible = False
+        restricted = composition.run_configuration.allowed_hosts is not None
+        for key in keys:
+            binding = None
+            if restricted:
+                reason = "Browser traffic cannot enforce this Run's restricted allowed_hosts."
+            elif key == "host":
+                identity, reason = await self._capture_browser(composition)
+                browsers = self._browsers
+                if identity is not None and browsers is not None:
+                    host = browsers.backend(composition.thread_id, identity)
+                    binding = BrowserBinding(
+                        key, host, on_human_control=partial(browsers.handback.blocked, composition.thread_id)
+                    )
+            else:
+                binding = devices.binding(key, composition.thread_id) if devices is not None else None
+                status = devices.snapshot(key) if devices is not None else None
+                reason = "offline" if status is not None and not status.online else "unavailable"
+            if binding is None:
+                unavailable[key] = reason
+                if key == "host":
+                    host_reason = reason
+                binding = unavailable_browser_binding(key, reason)
+            else:
+                eligible = True
+            catalog.append(binding)
+
+        def device_status(key: str) -> str:
+            if key in unavailable:
+                return unavailable[key]
+            assert devices is not None
+            status = devices.snapshot(key)
+            phase = status.phase.value
+            label = "ready" if phase == "connected" else "lazy" if phase == "idle" else phase
+            if not status.online:
+                label = "offline"
+            return f"{label} ({status.reason})" if status.reason else label
+
+        return BrowserRunCatalog(
+            tuple(catalog) if eligible else (),
+            BrowserContextCapability(host, unavailable=host_reason, keys=keys, device_status=device_status),
+        )
+
     def _conversation_capabilities(
         self,
         composition: ResolvedRunComposition,
-        browser_binding: str | None,
-        browser_unavailable: str,
+        browser_catalog: BrowserRunCatalog,
         *,
         local: bool = True,
     ) -> tuple[AbstractCapability[AgentContext], ...]:
@@ -504,14 +563,10 @@ class RootRunExecutor:
         ):
             return ()
         capabilities: list[AbstractCapability[AgentContext]] = []
-        browsers = self._browsers
-        backend = browsers.backend(thread_id, browser_binding) if browsers is not None and browser_binding else None
-        if local:
-            capabilities.append(BrowserContextCapability(backend, unavailable=browser_unavailable))
-        if backend is not None and browsers is not None:
-            capabilities.append(
-                BrowserUseCapability(backend, on_human_control=partial(browsers.handback.blocked, thread_id))
-            )
+        if local and browser_catalog.context is not None:
+            capabilities.append(browser_catalog.context)
+        if browser_catalog.bindings:
+            capabilities.append(BrowserUseCapability())
         if (
             local
             and self._restart is not None
@@ -643,7 +698,10 @@ class RootRunExecutor:
         reconstructed = self._agents.reconstruct(
             composition,
             subagent_operator=self._subagent_operator,
-            root_capabilities=self._conversation_capabilities(composition, None, "Unavailable in side preparation."),
+            root_capabilities=self._conversation_capabilities(
+                composition,
+                BrowserRunCatalog(context=BrowserContextCapability(unavailable="Unavailable in side preparation.")),
+            ),
             subscription_sources=self._subscription_sources,
             memory_positions=positions,
         )
@@ -853,13 +911,13 @@ class RootRunExecutor:
                         include_coordinator_skills=composition.role == "coordinator",
                     )
                 state, _, _, _, positions, _, _ = await self._load_run_state(thread)
-                browser_binding, browser_unavailable = await self._capture_browser(composition)
+                browser_catalog = await self._capture_browsers(composition)
                 reconstructed = self._agents.reconstruct(
                     composition,
                     subagent_operator=None,
                     acp_turn=turn,
                     root_capabilities=(
-                        *self._conversation_capabilities(composition, browser_binding, browser_unavailable),
+                        *self._conversation_capabilities(composition, browser_catalog),
                         # Discovery only. The prompt's own admission supplies execution authority.
                         *(self.acp_schedule_catalog(composition) if self.acp_schedule_catalog is not None else ()),
                     ),
@@ -874,6 +932,7 @@ class RootRunExecutor:
                         host_refs={"thread_id": thread_id},
                     ),
                     environment=plan.runtime if plan is not None else None,
+                    browser_bindings=browser_catalog.bindings,
                     configuration=reconstructed.run_configuration,
                     model_resolver=reconstructed.model_resolver,
                     unattended=self._unattended,
@@ -1096,7 +1155,7 @@ class RootRunExecutor:
             # conversation's cursor or observed versions to authorize the other's writes.
             positions = {}
             previous_state = clear_file_memory_observations(previous_state)
-        browser_binding, browser_unavailable = await self._capture_browser(published.value)
+        browser_catalog = await self._capture_browsers(published.value)
         return RootRunAdmission(
             thread,
             source,
@@ -1110,8 +1169,7 @@ class RootRunExecutor:
             resume_from_restart=restart is not None,
             interactive_schedules=interactive_schedules,
             display=archive,
-            browser_binding=browser_binding,
-            browser_unavailable=browser_unavailable,
+            browser_catalog=browser_catalog,
             external_context=await self._store.threads.external_context(thread_id),
             acp_state=(rewind.acp_state if rewind is not None else await self._read_acp_state(thread_id))
             if isinstance(published.value.root, ResolvedAcpNode)
@@ -1427,8 +1485,7 @@ class RootRunExecutor:
                     _ToolPresentationCapability(retain_tool_presentation),
                     *self._conversation_capabilities(
                         published.value,
-                        admission.browser_binding,
-                        admission.browser_unavailable,
+                        admission.browser_catalog,
                         local=admission.organization is None,
                     ),
                 ),
@@ -1547,6 +1604,7 @@ class RootRunExecutor:
 
             bindings = RunBindings(
                 unattended=self._unattended,
+                browser_bindings=admission.browser_catalog.bindings,
                 metadata=admission.external_context.model_copy(deep=True).metadata,
                 request_context=admission.external_context.request_context(),
                 tool_execution=self._tool_executions.runtime if self._tool_executions is not None else None,

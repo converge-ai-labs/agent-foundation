@@ -71,6 +71,9 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
             )
             connection.execute(text("ALTER TABLE thread_configuration ADD COLUMN default_environment VARCHAR(63)"))
             connection.execute(
+                text("ALTER TABLE thread_configuration ADD COLUMN browser_bindings_json TEXT NOT NULL DEFAULT '[]'")
+            )
+            connection.execute(
                 text(
                     "ALTER TABLE thread_configuration ADD COLUMN working_directory_mode VARCHAR(16) NOT NULL DEFAULT 'custom' "
                     "CHECK (working_directory_mode IN ('custom', 'project', 'coordinator', 'legacy'))"
@@ -358,6 +361,7 @@ async def test_memory_migration_preserves_existing_threads_and_enforces_scope_id
                 **before_config,
                 "model_controls_json": "{}",
                 "working_directory_mode": "legacy",
+                "browser_bindings_json": '["host"]',
             }
         async with open_harness_ui_app(settings, configuration_path=configuration) as app:
             memory = await app._threads.memory_thread(scope="global", project_id=None, model_id="model-primary")

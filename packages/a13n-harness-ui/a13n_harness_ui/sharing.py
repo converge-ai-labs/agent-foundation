@@ -42,6 +42,7 @@ def guest_thread_summary(thread: ThreadSummary) -> ThreadSummary:
                     "local_roots": (),
                     "environment_bindings": (),
                     "default_environment": None,
+                    "browser_bindings": (),
                 }
             ),
         }

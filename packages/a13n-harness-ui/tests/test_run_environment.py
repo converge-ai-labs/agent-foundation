@@ -337,6 +337,8 @@ async def test_captured_full_control_browser_survives_next_run_default_changes(
 
     from a13n_harness.capabilities.browser.cdp import Page
     from a13n_harness.capabilities.browser.scope import CdpBrowserBackend
+    from pydantic_ai.messages import ToolReturnPart
+    from pydantic_ai.models.function import DeltaToolCall
 
     from .test_app import _reconstructed
 
@@ -345,14 +347,17 @@ async def test_captured_full_control_browser_survives_next_run_default_changes(
 
     class Reconstructor:
         def reconstruct(self, composition, *, root_capabilities=(), **kwargs):
-            capability = next(cap for cap in root_capabilities if isinstance(cap, BrowserUseCapability))
-
             async def model(messages, info):
-                used.append(await capability.backend.tabs("list"))
-                entered.set()
-                await proceed.wait()
-                used.append(await capability.backend.tabs("list"))
-                yield "done"
+                for part in messages[-1].parts:
+                    if isinstance(part, ToolReturnPart) and part.tool_name == "browser_tabs":
+                        used.append(part.content)
+                if len(used) == 1:
+                    entered.set()
+                    await proceed.wait()
+                if len(used) < 2:
+                    yield {0: DeltaToolCall(name="browser_tabs", json_args="{}", tool_call_id=f"tabs-{len(used)}")}
+                else:
+                    yield "done"
 
             return _reconstructed(model, root_capabilities)
 
@@ -372,7 +377,9 @@ async def test_captured_full_control_browser_survives_next_run_default_changes(
         runtime = browser_runtime
         page = Page("tab", "session")
         runtime.pages[page.target] = page
-        runtime.send = AsyncMock(return_value={"targetInfos": [{"type": "page", "targetId": "tab"}]})
+        runtime.send = AsyncMock(
+            return_value={"targetInfos": [{"type": "page", "targetId": "tab", "title": "Captured Host tab"}]}
+        )
         host.bindings[thread.thread_id] = Binding(status="ready", scope=CdpBrowserBackend(runtime, page))
         receipt = await app.submit_thread(
             thread_id=thread.thread_id,
@@ -391,7 +398,7 @@ async def test_captured_full_control_browser_survives_next_run_default_changes(
         finally:
             proceed.set()
         assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
-        assert len(used) == 2 and used[0][0].target == used[1][0].target == "tab"
+        assert len(used) == 2 and used[0] == used[1] and "Captured Host tab" in used[0]
 
 
 @pytest.mark.parametrize(

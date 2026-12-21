@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from a13n_envd_client.browser import CdpTunnelTransport
 from anyio import Event
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
@@ -12,6 +13,17 @@ class DeviceWebSocket:
     def __init__(self, socket: WebSocket) -> None:
         self._socket = socket
         self._closed = Event()
+
+    def cdp_transport(self) -> CdpTunnelTransport:
+        async def receive() -> str | bytes | None:
+            try:
+                return await self.recv()
+            except EOFError:
+                return None
+
+        # The WebUI uses Uvicorn's websockets-sansio: ASGI close writes the
+        # close frame and closes the TCP transport without a peer round trip.
+        return CdpTunnelTransport(receive=receive, send_bytes=self.send, close_socket=self.close)
 
     async def send(self, message: str | bytes) -> None:
         try:

@@ -49,6 +49,8 @@ from a13n_harness_ui.configuration.models import (
     SubscriptionGroupResource,
 )
 from a13n_harness_ui.environment_bindings import (
+    DEFAULT_BROWSER_BINDINGS,
+    BrowserBindingKeys,
     EnvironmentBindingSelection,
     EnvironmentSelectionPatch,
     validate_environment_selection,
@@ -122,6 +124,7 @@ class ThreadCompositionSelection:
     default_model_id: str | None = None
     model_controls: ModelControlSelection = field(default_factory=ModelControlSelection)
     environment_bindings: tuple[EnvironmentBindingSelection, ...] = ()
+    browser_bindings: BrowserBindingKeys = DEFAULT_BROWSER_BINDINGS
     default_environment: str | None = None
     role: Literal["ordinary", "coordinator", "worker"] = "ordinary"
     coordinator_thread_id: str | None = None
@@ -163,6 +166,7 @@ class ThreadCompositionSelection:
             environment_profile_id=configuration.environment_profile_id,
             environment_bindings=configuration.environment_bindings,
             default_environment=configuration.default_environment,
+            browser_bindings=configuration.browser_bindings,
             harness_plugin_ids=configuration.harness_plugin_ids,
             environment_run_extension_ids=configuration.environment_run_extension_ids,
             mcp_server_ids=configuration.mcp_server_ids,
@@ -187,6 +191,9 @@ class ThreadCompositionSelection:
                     if environment.environment_bindings is None
                     else environment.environment_bindings
                 ),
+                browser_bindings=(
+                    self.browser_bindings if environment.browser_bindings is None else environment.browser_bindings
+                ),
                 default_environment=(
                     environment.default_environment
                     if "default_environment" in environment.model_fields_set
@@ -207,6 +214,9 @@ class ThreadCompositionSelection:
                     selection.environment_bindings
                     if "environment_bindings" in patched
                     else tuple(item.selection for item in captured.environment_bindings)
+                ),
+                browser_bindings=(
+                    selection.browser_bindings if "browser_bindings" in patched else captured.browser_bindings
                 ),
                 default_environment=(
                     selection.default_environment if "default_environment" in patched else captured.default_environment
@@ -592,6 +602,7 @@ class AgentCompositionResolver:
                 for item in selection.environment_bindings
             ),
             default_environment=selection.default_environment,
+            browser_bindings=selection.browser_bindings,
             environment_targets=targets,
             environment_run_extensions=run_extensions,
             dependencies=tuple(sorted(unique.values(), key=lambda item: (item.kind, item.key))),

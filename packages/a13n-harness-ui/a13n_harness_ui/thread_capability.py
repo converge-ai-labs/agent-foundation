@@ -434,6 +434,7 @@ class ThreadToolController:
                         "local_roots": configuration.local_roots,
                         "environment_bindings": configuration.environment_bindings,
                         "default_environment": configuration.default_environment,
+                        "browser_bindings": configuration.browser_bindings,
                     }
                 )
         else:

@@ -36,7 +36,7 @@ Harness UI depends on the [Harness](../a13n-harness/README.md), including its [E
 
 [MCP Apps Host](09-mcp-apps.md) owns opt-in retained tool-result Apps, connection and View lifetimes, same-server interaction authority, explicit model context/messages, and browser isolation.
 
-[Host Browser](11-browser.md) owns the optional Linux/macOS headed browser, persistent profile, Linux VNC viewer, macOS native-window preview and Agent/human handoff.
+[Browser Bindings](11-browser.md) owns Run browser selection, Envd Device browsers, and the Host browser with its native viewer and Agent/human handoff.
 
 [Bot and Connector Ingress](12-bot-and-connector-ingress.md) owns the built-in personal assistant, heartbeat scheduling, intentional messages, coordination workspace, cross-Project memory reads, and shared Connector database/inbox boundaries.
 

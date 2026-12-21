@@ -18,6 +18,7 @@ from a13n_harness_ui.app_cards import AppCard
 from a13n_harness_ui.configuration.models import DictationConfiguration, ProjectDefaults
 from a13n_harness_ui.conversation import ConversationExcerpt
 from a13n_harness_ui.environment_bindings import (
+    BrowserBindingKeys,
     EnvironmentBindingSelection,
     LocalRoots,
     validate_environment_bindings,
@@ -139,6 +140,7 @@ class NewThreadDefaults(SurfaceModel):
     environment_profile_id: str | None = Field(default=None, min_length=1, max_length=128)
     environment_bindings: tuple[EnvironmentBindingSelection, ...] | None = Field(default=None, max_length=64)
     default_environment: str | None = Field(default=None, min_length=1, max_length=63)
+    browser_bindings: BrowserBindingKeys | None = None
     harness_plugin_ids: tuple[str, ...] | None = None
     environment_run_extension_ids: tuple[str, ...] | None = None
     mcp_server_ids: tuple[str, ...] | None = None
@@ -156,6 +158,7 @@ class ThreadConfigurationView(SurfaceModel):
     environment_profile_id: str = Field(min_length=1, max_length=128)
     environment_bindings: tuple[EnvironmentBindingSelection, ...] = ()
     default_environment: str | None = None
+    browser_bindings: BrowserBindingKeys = ()
     harness_plugin_ids: tuple[str, ...] = ()
     environment_run_extension_ids: tuple[str, ...] = ()
     mcp_server_ids: tuple[str, ...] = ()
@@ -173,6 +176,7 @@ class ConfigurationProvenance(SurfaceModel):
     environment_profile_id: ConfigurationOrigin
     environment_bindings: ConfigurationOrigin = "builtin"
     default_environment: ConfigurationOrigin = "builtin"
+    browser_bindings: ConfigurationOrigin = "builtin"
     harness_plugin_ids: ConfigurationOrigin
     environment_run_extension_ids: ConfigurationOrigin
     mcp_server_ids: ConfigurationOrigin
@@ -1060,6 +1064,7 @@ class ThreadConfigurationPatch(SurfaceModel):
     environment_profile_id: str | None = Field(default=None, min_length=1, max_length=128)
     environment_bindings: tuple[EnvironmentBindingSelection, ...] | None = Field(default=None, max_length=64)
     default_environment: str | None = Field(default=None, min_length=1, max_length=63)
+    browser_bindings: BrowserBindingKeys | None = None
     harness_plugin_ids: tuple[str, ...] | None = None
     environment_run_extension_ids: tuple[str, ...] | None = None
     mcp_server_ids: tuple[str, ...] | None = None

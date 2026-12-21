@@ -39,7 +39,7 @@ Guest access reports `target_role` for a Thread target and null for a Project ta
 
 Permissions apply on the server to finite requests and interactive connections. Guests enter an explicitly admitted API surface; existing administrative routes do not accept share keys. Child, operation and attachment identifiers are checked against their owning Thread rather than being treated as capabilities. Project creation ignores no supplied overrides: its narrow schema accepts only a create-only Thread identity and optional title.
 
-Guest Thread metadata omits local roots, remote Device bindings and their working directories, default mount aliases, retained Git branches and Device display values, and Thread URL links and their observations (`url_links`). This redaction applies to list, detail, creation, and realtime Thread snapshots. Prompt execution continues to use the owner's existing selection.
+Guest Thread metadata omits local roots, remote Device bindings and their working directories, default mount aliases, browser binding keys and any derived default browser, retained Git branches and Device display values, and Thread URL links and their observations (`url_links`). This redaction applies to list, detail, creation, and realtime Thread snapshots. Prompt execution continues to use the owner's existing selection, including Device browser bindings. Device browser status and lifecycle commands are owner-only.
 
 Both interaction deadline extension routes are owner-only. Guests cannot extend a native decision or an in-Thread MCP/ACP input, even when their share allows prompts.
 

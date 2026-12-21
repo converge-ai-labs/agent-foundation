@@ -19,6 +19,7 @@ from urllib.parse import quote, urlsplit
 
 import click
 import uvicorn
+from a13n_envd_client.browser import CDP_SUBPROTOCOL, CDP_TUNNEL_TOKEN_HEADER
 from a13n_envd_client.eip.v1 import DirectoryListResult
 from a13n_harness.providers.environment.remote_envd.pairing import (
     PAIRING_PATH,
@@ -101,6 +102,7 @@ from a13n_harness_ui.configuration.views import (
 )
 from a13n_harness_ui.configuration_inspection import ThreadConfigurationInspection
 from a13n_harness_ui.connectors.api import register_connector_routes
+from a13n_harness_ui.device_browser import DeviceBrowserPrepare, DeviceBrowserStatus, DeviceBrowserStop
 from a13n_harness_ui.device_transport import DeviceWebSocket
 from a13n_harness_ui.devices import DeviceInfo, DeviceSummary
 from a13n_harness_ui.dictation import DictationInput, DictationResult
@@ -1120,20 +1122,59 @@ def create_webui(
     ) -> DirectoryListResult:
         return await app().device_directories(device_id, path=path, offset=offset, limit=limit)
 
+    @server.get("/api/devices/{device_id}/browser")
+    async def device_browser_status(device_id: str) -> DeviceBrowserStatus:
+        return await app().device_browser_status(device_id)
+
+    @server.get("/api/threads/{thread_id}/device-browsers")
+    async def thread_device_browser_status(thread_id: str) -> tuple[DeviceBrowserStatus, ...]:
+        return await app().thread_device_browser_status(thread_id)
+
+    @server.post("/api/devices/{device_id}/browser/prepare", openapi_extra=_body(DeviceBrowserPrepare))
+    async def prepare_device_browser(device_id: str, request: Request) -> DeviceBrowserStatus:
+        return await app().prepare_device_browser(device_id, await _document(request, DeviceBrowserPrepare))
+
+    @server.post("/api/devices/{device_id}/browser/stop", openapi_extra=_body(DeviceBrowserStop))
+    async def stop_device_browser(device_id: str, request: Request) -> DeviceBrowserStatus:
+        return await app().stop_device_browser(device_id, (await _document(request, DeviceBrowserStop)).action)
+
     @server.websocket("/api/devices/{device_id}/connect")
     async def connect_device(socket: WebSocket, device_id: str) -> None:
         # Device carriers authenticate at upgrade, never through human login or
         # query parameters. Browser-facing APIs never return this credential.
-        authorization = socket.headers.get("authorization", "")
+        authorization = socket.headers.getlist("authorization")
+        protocols = tuple(socket.scope.get("subprotocols", ()))
         if (
             socket.query_params
-            or not authorization.startswith("Bearer ")
-            or "eip.v1" not in socket.scope.get("subprotocols", [])
+            or len(authorization) != 1
+            or not authorization[0].startswith("Bearer ")
+            or protocols not in (("eip.v1",), (CDP_SUBPROTOCOL,))
         ):
             await socket.close(code=4403)
             return
+        credential = authorization[0][7:]
+        if protocols == (CDP_SUBPROTOCOL,):
+            tokens = socket.headers.getlist(CDP_TUNNEL_TOKEN_HEADER)
+            if len(tokens) != 1 or len(tokens[0]) != 43:
+                await socket.close(code=4403)
+                return
+            try:
+                pending = await app().claim_device_browser_tunnel(device_id, credential, tokens[0])
+            except HarnessUiError:
+                pending = None
+            if pending is None:
+                await socket.close(code=4403)
+                return
+            await socket.accept(subprotocol=CDP_SUBPROTOCOL)
+            connection = DeviceWebSocket(socket)
+            try:
+                await app().serve_device_browser_tunnel(pending, connection)
+            finally:
+                with CancelScope(shield=True):
+                    await connection.close()
+            return
         try:
-            attachment = await app().authenticate_device_attachment(device_id, authorization[7:])
+            attachment = await app().authenticate_device_attachment(device_id, credential)
         except HarnessUiError:
             await socket.close(code=4403)
             return
