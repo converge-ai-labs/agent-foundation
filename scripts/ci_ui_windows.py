@@ -3,19 +3,41 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import subprocess
 import sys
-from collections.abc import Callable, Iterable
+from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-UI_TESTS = Path("packages/a13n-harness-ui/tests")
-UI_SOURCE = Path("packages/a13n-harness-ui/a13n_harness_ui")
-WORKFLOW = Path(".github/workflows/ci-a13n-harness-ui.yml")
+UI_PACKAGE = Path("packages/a13n-harness-ui")
+UI_TESTS = UI_PACKAGE / "tests"
+UI_SOURCE = UI_PACKAGE / "a13n_harness_ui"
+WORKFLOW = ".github/workflows/ci-a13n-harness-ui.yml"
+UI_TEST_INPUTS = (
+    UI_PACKAGE.as_posix(),
+    "packages/a13n-harness/a13n_harness",
+    "packages/a13n-stream-protocol/a13n_stream_protocol",
+    "packages/a13n-logging/a13n_logging",
+    "packages/a13n-envd-client/a13n_envd_client",
+    "packages/a13n-harness/pyproject.toml",
+    "packages/a13n-stream-protocol/pyproject.toml",
+    "packages/a13n-logging/pyproject.toml",
+    "packages/a13n-envd-client/pyproject.toml",
+    "conftest.py",
+    "Makefile",
+    "pyproject.toml",
+    "uv.lock",
+    "scripts/ci_ui_windows.py",
+    "scripts/run_python_tests.py",
+    ".github/ui-test-durations.json",
+    WORKFLOW,
+)
 CORE_PR_TESTS = (
     "test_entrypoint.py",
     "test_acp.py::test_acp_stdio_wire",
@@ -44,18 +66,15 @@ CORE_PR_TESTS = (
 GRAPH_LIMIT = 20
 BATCH_COMMITS = 5
 BATCH_AGE = timedelta(hours=6)
-TRACKER_EVENTS = {"push", "schedule"}
-FULL_EVENTS = TRACKER_EVENTS | {"workflow_dispatch"}
+BACKSTOP_EVENTS = {"schedule", "workflow_dispatch"}
 WINDOWS_JOBS = {"UI Windows (1)", "UI Windows (2)"}
-FULL_STEP = "Test full UI suite on Windows"
-ADMISSION_STEP = "Admit full Windows tests"
 TRACKER_MARKER = "<!-- a13n-ui-windows-full-tracker -->"
 TRACKER_ASSIGNEE = "Wh1isper"
+OPEN_TRACKERS = "issues?state=open&creator=github-actions%5Bbot%5D&per_page=100"
 
 
 def changed_pr_paths(root: Path, base_sha: str) -> list[Path]:
-    # HEAD is the PR merge checkout. Disable rename detection to get the destination
-    # as an addition and the old path as a deletion, then check existence in HEAD.
+    # HEAD is the PR merge checkout. Treat a renamed test as a new destination.
     changed = subprocess.check_output(
         ["git", "diff", "--name-only", "--no-renames", "-z", base_sha, "HEAD", "--", str(UI_SOURCE), str(UI_TESTS)],
         cwd=root,
@@ -63,42 +82,68 @@ def changed_pr_paths(root: Path, base_sha: str) -> list[Path]:
     return [Path(os.fsdecode(path)) for path in changed.split(b"\0") if path]
 
 
-def deduplicate_targets(targets: Iterable[str]) -> list[str]:
-    unique = dict.fromkeys(targets)
-    return [target for target in unique if "::" not in target or target.split("::", 1)[0] not in unique]
+def module_name(path: Path) -> str:
+    parts = path.relative_to(UI_PACKAGE).with_suffix("").parts
+    return ".".join(parts[:-1] if path.name == "__init__.py" else parts)
 
 
-def select_pr_targets(root: Path, changed: Iterable[Path]) -> list[str]:
-    from scripts.verify import PythonGraph, is_test_file
+def import_affected(root: Path, changed: set[Path]) -> set[Path]:
+    """Walk reverse edges for static imports between UI source and test modules."""
+    importers: dict[str, set[Path]] = defaultdict(set)
+    for directory in (UI_SOURCE, UI_TESTS):
+        for file in (root / directory).rglob("*.py"):
+            path = file.relative_to(root)
+            package = module_name(path).split(".")
+            if path.name != "__init__.py":
+                package.pop()
+            try:
+                tree = ast.parse(file.read_bytes(), filename=str(path))
+            except SyntaxError:
+                continue  # Lint and pytest report invalid Python; keep selecting the core tests.
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    prefix = package[: max(0, len(package) + 1 - node.level)] if node.level else []
+                    base = ".".join([*prefix, node.module or ""]).rstrip(".")
+                    names = [base, *(f"{base}.{alias.name}" for alias in node.names)]
+                else:
+                    continue
+                for name in names:
+                    while name.partition(".")[0] in {"a13n_harness_ui", "tests"}:
+                        importers[name].add(path)
+                        name = name.rpartition(".")[0]
+    queue = list(changed)
+    seen = set(changed)
+    while queue:
+        for path in importers[module_name(queue.pop())] - seen:
+            seen.add(path)
+            queue.append(path)
+    return seen - changed
 
-    def existing_ui_test(path: Path) -> bool:
-        return path.is_relative_to(UI_TESTS) and is_test_file(path) and (root / path).is_file()
 
-    changed = set(changed)
+def select_pr_targets(root: Path, changed: list[Path]) -> list[str]:
+    def ui_test(path: Path) -> bool:
+        return (
+            path.is_relative_to(UI_TESTS)
+            and (path.match("test_*.py") or path.match("*_test.py"))
+            and (root / path).is_file()
+        )
+
     core = [
         (UI_TESTS / target).as_posix()
         for target in CORE_PR_TESTS
         if (root / UI_TESTS / target.split("::", 1)[0]).is_file()
     ]
-    direct = {path.as_posix() for path in changed if existing_ui_test(path)}
-    sources = [root / path for path in changed if path.is_relative_to(UI_SOURCE) and path.suffix == ".py"]
-    extra: set[str] = set()
-    if sources:
-        extra = (
-            {
-                path.as_posix()
-                for affected in PythonGraph(root).affected_tests(sources)
-                if existing_ui_test(path := affected.relative_to(root))
-            }
-            - direct
-            - set(core)
-        )
-        if len(extra) > GRAPH_LIMIT:
-            print(
-                f"Skipping import-graph expansion: {len(extra)} extra UI test files exceeds the {GRAPH_LIMIT}-file cap."
-            )
-            extra.clear()
-    targets = deduplicate_targets([*core, *sorted(direct | extra)])
+    direct = {path.as_posix() for path in changed if ui_test(path)}
+    sources = {path for path in changed if path.is_relative_to(UI_SOURCE) and path.suffix == ".py"}
+    affected = import_affected(root, sources) if sources else set()
+    extra = {path.as_posix() for path in affected if ui_test(path)} - direct - set(core)
+    if len(extra) > GRAPH_LIMIT:
+        print(f"Skipping import-graph expansion: {len(extra)} extra UI test files exceed the {GRAPH_LIMIT}-file cap.")
+        extra.clear()
+    files = direct | extra
+    targets = [target for target in core if target.split("::", 1)[0] not in files] + sorted(files)
     print(
         f"Selected {len(targets)} Windows targets ({len(direct)} changed files; {len(extra)} extra import-graph files)."
     )
@@ -110,198 +155,73 @@ class FullRun:
     sha: str
     completed_at: datetime
     failed: bool
-    run_id: int
 
 
-def windows_run_state(
-    jobs: list[dict[str, Any]], run: dict[str, Any], *, tracking: bool = False
-) -> tuple[bool, FullRun | None]:
-    shards = [job for job in jobs if job["name"] in WINDOWS_JOBS and job["conclusion"] != "skipped"]
-    # The push admission marker covers the gap before GitHub creates its matrix.
-    # On main, scheduled and manual runs already have unconditional admission.
-    if run["status"] != "completed" and (
-        any(job["status"] != "completed" for job in shards)
-        or (
-            len(shards) < len(WINDOWS_JOBS)
-            and (
-                run["event"] != "push"
-                or any(
-                    step["name"] == ADMISSION_STEP and step["conclusion"] == "success"
-                    for job in jobs
-                    if job["name"] == "Detect UI changes"
-                    for step in job["steps"]
-                )
-            )
-        )
-    ):
-        return True, None
-    if len(shards) != len(WINDOWS_JOBS) or any(job["status"] != "completed" for job in shards):
-        return False, None
-    ran_tests = any(
-        step["name"] == FULL_STEP and step["conclusion"] in {"success", "failure"}
-        for job in shards
-        for step in job["steps"]
-    )
-    conclusions = {job["conclusion"] for job in shards}
-    # For batching, only a run that reached the test phase provides a baseline.
-    # The issue also tracks selected runs that failed during setup on both shards.
-    if (not ran_tests and not tracking) or not conclusions <= {"success", "failure", "timed_out"}:
-        return False, None
-    return False, FullRun(
-        run["head_sha"],
-        max(datetime.fromisoformat(job["completed_at"]) for job in shards),
-        conclusions != {"success"},
-        run["id"],
-    )
-
-
-def windows_jobs(api: Callable[..., Any], run: dict[str, Any]) -> list[dict[str, Any]]:
-    endpoint = f"actions/runs/{run['id']}/jobs"
-    jobs = api(f"{endpoint}?filter=latest&per_page=100")["jobs"]
-    if run["run_attempt"] > 1 and not WINDOWS_JOBS <= {job["name"] for job in jobs}:
-        # GitHub can rerun only failed jobs; reuse an earlier shard if it was not rerun.
-        all_jobs = api(f"{endpoint}?filter=all&per_page=100", paginate=True)
-        newest = {job["name"]: job for job in jobs}
-        for job in sorted((job for page in all_jobs for job in page["jobs"]), key=lambda job: -job["run_attempt"]):
-            if job["name"] in WINDOWS_JOBS or job["name"] == "Detect UI changes":
-                newest.setdefault(job["name"], job)
-        return list(newest.values())
-    return jobs
-
-
-def windows_history(
-    api: Callable[..., Any], current_run_id: int, *, now: datetime, tracking_since: FullRun | None = None
-) -> tuple[bool, FullRun | None]:
-    # Runs are listed by creation, not rerun time. GitHub allows reruns for 30 days.
-    since = (now - timedelta(days=31)).date()
-    pages = api(f"actions/workflows/{WORKFLOW.name}/runs?branch=main&created=%3E%3D{since}&per_page=100", paginate=True)
-    recent = [run for page in pages for run in page["workflow_runs"]]
-    latest = tracking_since
-    events = TRACKER_EVENTS if tracking_since is not None else FULL_EVENTS
-    for run in sorted(recent, key=lambda run: run["updated_at"], reverse=True):
-        if run["id"] == current_run_id or run["event"] not in events:
+def windows_history(api: Callable[..., Any], current_run_id: int) -> tuple[bool, FullRun | None]:
+    workflow = Path(WORKFLOW).name
+    recent = api(f"actions/workflows/{workflow}/runs?branch=main&per_page=30")["workflow_runs"]
+    for run in recent:
+        if run["id"] == current_run_id or run["event"] not in BACKSTOP_EVENTS | {"push"}:
             continue
-        if run["status"] == "completed" and datetime.fromisoformat(run["updated_at"]) < (
-            latest.completed_at if latest is not None else now - BATCH_AGE
-        ):
-            # A workflow that predates the baseline cannot supersede it. In the
-            # batch gate, any completed suite older than six hours already admits.
-            continue
-        in_progress, completed = windows_run_state(windows_jobs(api, run), run, tracking=tracking_since is not None)
-        if in_progress and tracking_since is None:
+        active = run["status"] != "completed"
+        if active and run["event"] in BACKSTOP_EVENTS:
             return True, None
-        if completed is not None and (
-            latest is None or (completed.completed_at, completed.run_id) > (latest.completed_at, latest.run_id)
+        jobs = api(f"actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+        shards = {job["name"]: job for job in jobs if job["name"] in WINDOWS_JOBS}
+        if active:
+            if any(job["status"] != "completed" for job in shards.values()):
+                return True, None
+        elif shards.keys() == WINDOWS_JOBS and all(
+            job["status"] == "completed" and job["conclusion"] in {"success", "failure", "timed_out"}
+            for job in shards.values()
         ):
-            latest = completed
-    return False, latest
-
-
-def is_latest_tracker_run(
-    api: Callable[..., Any], *, run_id: int, event: str, sha: str, attempt: int, now: datetime
-) -> bool:
-    run = {"id": run_id, "event": event, "head_sha": sha, "status": "in_progress", "run_attempt": attempt}
-    _, current = windows_run_state(windows_jobs(api, run), run, tracking=True)
-    if current is None:
-        raise RuntimeError(f"Could not read the completed Windows jobs for workflow run {run_id}")
-    _, latest = windows_history(api, run_id, now=now, tracking_since=current)
-    return latest == current
+            finished = max(datetime.fromisoformat(job["completed_at"]) for job in shards.values())
+            failed = any(job["conclusion"] != "success" for job in shards.values())
+            return False, FullRun(run["head_sha"], finished, failed)
+    return False, None
 
 
 def ui_commits_since(root: Path, sha: str) -> int | None:
-    known = subprocess.run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd=root, capture_output=True)
-    if known.returncode != 0:
+    if subprocess.run(["git", "merge-base", "--is-ancestor", sha, "HEAD"], cwd=root, capture_output=True).returncode:
         return None
-    reachable = subprocess.run(["git", "merge-base", "--is-ancestor", sha, "HEAD"], cwd=root, check=False)
-    if reachable.returncode == 1:
-        return None
-    reachable.check_returncode()
-
-    import yaml
-
-    # Read the same positive globs dorny/paths-filter uses. Git's glob pathspecs
-    # preserve the distinction between `*.py` (one directory) and `/**` (recursive).
-    workflow = yaml.safe_load((root / WORKFLOW).read_text(encoding="utf-8"))
-    filters = next(
-        step["with"]["filters"] for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter"
-    )
-    patterns: list[str] = yaml.safe_load(filters)["tests"]
     commits = subprocess.check_output(
-        [
-            "git",
-            "rev-list",
-            "--first-parent",
-            f"--max-count={BATCH_COMMITS}",
-            f"{sha}..HEAD",
-            "--",
-            *(f":(top,glob){pattern}" for pattern in patterns),
-        ],
+        ["git", "rev-list", "--first-parent", f"--max-count={BATCH_COMMITS}", f"{sha}..HEAD", "--", *UI_TEST_INPUTS],
         cwd=root,
-        text=True,
     )
     return len(commits.splitlines())
 
 
-def batch_decision(
-    *, active: bool, latest: FullRun | None, now: datetime, count_commits: Callable[[str], int | None]
-) -> tuple[bool, str]:
+def should_run_full(active: bool, latest: FullRun | None, now: datetime, count: Callable[[str], int | None]) -> bool:
     if active:
-        return False, "another main full Windows run is active"
-    if latest is None:
-        return True, "no recent completed full Windows run"
-    if latest.failed:
-        return True, "the latest full Windows run failed"
-    if now - latest.completed_at >= BATCH_AGE:
-        return True, "at least six hours since the latest full Windows run"
-    count = count_commits(latest.sha)
-    if count is None:
-        return True, "the previous full Windows SHA is not an ancestor"
-    if count >= BATCH_COMMITS:
-        return True, f"at least {BATCH_COMMITS} UI test input commits since the latest full Windows run"
-    return False, f"only {count} UI test input commits and less than six hours since the latest full Windows run"
+        return False
+    if latest is None or latest.failed or now - latest.completed_at >= BATCH_AGE:
+        return True
+    commits = count(latest.sha)
+    return commits is None or commits >= BATCH_COMMITS
 
 
-def gh_api(endpoint: str, *, payload: dict[str, Any] | None = None, method: str = "GET", paginate: bool = False) -> Any:
+def gh_api(endpoint: str, *, payload: dict[str, Any] | None = None, method: str = "GET") -> Any:
     command = ["gh", "api", "--method", method, f"repos/{os.environ['GITHUB_REPOSITORY']}/{endpoint}"]
-    if paginate:
-        command.extend(["--paginate", "--slurp"])
     if payload is not None:
         command.extend(["--input", "-"])
-    response = subprocess.run(
-        command,
-        input=json.dumps(payload) if payload is not None else None,
-        check=True,
-        stdout=subprocess.PIPE,
-        encoding="utf-8",
-    )
-    return json.loads(response.stdout)
+    data = json.dumps(payload).encode() if payload is not None else None
+    return json.loads(subprocess.check_output(command, input=data))
 
 
 def sync_tracker(api: Callable[..., Any], *, failed: bool, run_url: str, sha: str, event: str, now: datetime) -> None:
-    pages = api("issues?state=open&per_page=100", paginate=True)
     issue = next(
-        (
-            issue
-            for page in pages
-            for issue in page
-            if "pull_request" not in issue
-            and issue["user"]["login"] == "github-actions[bot]"
-            and TRACKER_MARKER in (issue["body"] or "")
-        ),
+        (item for item in api(OPEN_TRACKERS) if "pull_request" not in item and TRACKER_MARKER in (item["body"] or "")),
         None,
     )
     if failed:
         body = (
             f"{TRACKER_MARKER}\n\n"
             "### Component\n\nCI, release, or repository tooling\n\n"
-            "### Initial checks\n\n- [x] Looked for an open tracker before filing.\n"
-            "- [x] Observed the failure on `main`.\n\n"
-            "### Actual and expected behavior\n\n"
-            "The full Harness UI Windows test job failed on `main`. Both shards should pass. "
+            "### Initial checks\n\n- [x] Looked for an open tracker before filing.\n- [x] Observed the failure on `main`.\n\n"
+            "### Actual and expected behavior\n\nThe full Harness UI Windows suite failed on `main`. Both shards should pass. "
             f"@{TRACKER_ASSIGNEE}, please triage the failing shard in the linked run.\n\n"
             f"### Reproduction\n\nSee the [latest failing run]({run_url}) and its Windows test logs.\n\n"
-            f"### Environment\n\n- Runner: `windows-2025`\n- Commit: `{sha}`\n"
-            f"- Trigger: `{event}`\n- Detected at: {now.isoformat(timespec='seconds')}\n"
+            f"### Environment\n\n- Runner: `windows-2025`\n- Commit: `{sha}`\n- Trigger: `{event}`\n- Detected at: {now.isoformat(timespec='seconds')}\n"
         )
         if issue is None:
             api(
@@ -330,64 +250,33 @@ def sync_tracker(api: Callable[..., Any], *, failed: bool, run_url: str, sha: st
         api(endpoint, method="PATCH", payload={"state": "closed", "state_reason": "completed"})
 
 
-def output(name: str, value: str) -> None:
-    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as stream:
-        print(f"{name}={value}", file=stream)
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("select-pr", "test-pr", "batch", "tracker"))
     command = parser.parse_args().command
     root = Path.cwd()
+    env = os.environ
+    if command == "test-pr":
+        targets = json.loads(env["UI_WINDOWS_SELECTION"])
+        flags = "-n 4 --dist loadgroup --durations=20 --junitxml=test-results/ui-native.xml".split()
+        return subprocess.call([sys.executable, "-m", "pytest", *flags, *targets])
+    if command == "tracker":
+        url = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
+        failed, sha, event = env["UI_WINDOWS_RESULT"] == "failure", env["GITHUB_SHA"], env["GITHUB_EVENT_NAME"]
+        sync_tracker(gh_api, failed=failed, run_url=url, sha=sha, event=event, now=datetime.now(UTC))
+        return 0
     if command == "select-pr":
-        targets = select_pr_targets(root, changed_pr_paths(root, os.environ["PR_BASE_SHA"]))
+        targets = select_pr_targets(root, changed_pr_paths(root, env["PR_BASE_SHA"]))
         if not targets:
             raise SystemExit("No Windows PR test targets exist in this checkout")
-        output("targets", json.dumps(targets))
-    elif command == "test-pr":
-        targets = json.loads(os.environ["UI_WINDOWS_SELECTION"])
-        return subprocess.call(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "-n",
-                "4",
-                "--dist",
-                "loadgroup",
-                "--durations=20",
-                "--junitxml=test-results/ui-native.xml",
-                *targets,
-            ]
-        )
-    elif command == "batch":
-        now = datetime.now(UTC)
-        active, latest = windows_history(gh_api, int(os.environ["GITHUB_RUN_ID"]), now=now)
-        run, reason = batch_decision(
-            active=active, latest=latest, now=now, count_commits=lambda sha: ui_commits_since(root, sha)
-        )
-        print(f"Full Windows batch: {reason}.")
-        output("run_full", str(run).lower())
+        output = f"targets={json.dumps(targets)}"
     else:
-        run_url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
-        sha = os.environ["GITHUB_SHA"]
-        event = os.environ["GITHUB_EVENT_NAME"]
-        now = datetime.now(UTC)
-        run_id = int(os.environ["GITHUB_RUN_ID"])
-        if is_latest_tracker_run(
-            gh_api, run_id=run_id, event=event, sha=sha, attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]), now=now
-        ):
-            sync_tracker(
-                gh_api,
-                failed=os.environ["UI_WINDOWS_RESULT"] == "failure",
-                run_url=run_url,
-                sha=sha,
-                event=event,
-                now=now,
-            )
-        else:
-            print("Skipping tracker update: a newer full Windows verdict is available.")
+        active, latest = windows_history(gh_api, int(env["GITHUB_RUN_ID"]))
+        run = should_run_full(active, latest, datetime.now(UTC), lambda sha: ui_commits_since(root, sha))
+        print(f"Full Windows batch: {'selected' if run else 'skipped'} (active={active}, latest={latest})")
+        output = f"run_full={str(run).lower()}"
+    with Path(env["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as stream:
+        print(output, file=stream)
     return 0
 
 

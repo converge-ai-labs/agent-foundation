@@ -21,8 +21,6 @@ on:
       - 'conftest.py'
       - 'scripts/run_python_tests.py'
       - 'scripts/ci_ui_windows.py'
-      - 'scripts/verify*.py'
-      - 'scripts/impact.py'
       - '.github/ui-test-durations.json'
       - 'packages/a13n-envd-client/*.py'
       - 'packages/a13n-envd-client/a13n_envd_client/**'
@@ -68,10 +66,6 @@ jobs:
       contents: read
       pull-requests: read
       actions: read
-    # Serialize push admission without canceling Linux checks on earlier pushes.
-    concurrency:
-      group: ui-windows-admission-${{ github.event_name == 'push' && 'main' || github.run_id }}
-      queue: max
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     outputs:
@@ -109,8 +103,6 @@ jobs:
               - 'conftest.py'
               - 'scripts/run_python_tests.py'
               - 'scripts/ci_ui_windows.py'
-              - 'scripts/verify*.py'
-              - 'scripts/impact.py'
               - '.github/ui-test-durations.json'
               - 'packages/a13n-envd-client/*.py'
               - 'packages/a13n-envd-client/a13n_envd_client/**'
@@ -242,10 +234,6 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install Windows selection dependency
-        if: steps.filter.outputs.tests == 'true'
-        run: python -m pip install --disable-pip-version-check PyYAML==6.0.3
-
       - name: Select PR Windows tests
         id: windows-pr
         if: github.event_name == 'pull_request' && steps.filter.outputs.tests == 'true'
@@ -259,11 +247,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python -m scripts.ci_ui_windows batch
-
-      # This marker is visible in the jobs API before the Windows matrix is queued.
-      - name: Admit full Windows tests
-        if: steps.windows-batch.outputs.run_full == 'true'
-        run: echo 'Full Windows suite selected'
 
   checks:
     name: UI Python checks
@@ -700,11 +683,10 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      actions: read
       issues: write
     concurrency:
       group: ui-windows-full-tracker
-      queue: max
+      cancel-in-progress: false
     steps:
       - name: Checkout
         uses: actions/checkout@v6

@@ -292,10 +292,6 @@ def _parse_imports(source: bytes, path: Path) -> RawImports:
     return imports
 
 
-def is_test_file(path: Path) -> bool:
-    return path.match("test_*.py") or path.match("*_test.py")
-
-
 class PythonGraph:
     """Reverse import graph over workspace packages, their tests and scripts."""
 
@@ -425,7 +421,7 @@ class PythonGraph:
                 continue
             seen.add(current)
             queue.extend(self._importers.get(current, ()))
-        return {path for path in seen if is_test_file(path)}
+        return {path for path in seen if path.name.startswith("test_") and path.name.endswith(".py")}
 
 
 # --------------------------------------------------------------------------- planning
@@ -582,7 +578,13 @@ def plan(
             tests_dir = _distribution_tests(path)
             if posix.endswith(".py") and path.is_file():
                 result.python_files.add(posix)
-            if tests_dir and posix.startswith(tests_dir + "/") and is_test_file(path) and path.is_file():
+            if (
+                tests_dir
+                and posix.startswith(tests_dir + "/")
+                and path.suffix == ".py"
+                and path.name.startswith("test_")
+                and path.is_file()
+            ):
                 # Recorded node IDs cannot cover newly added, renamed or reparametrized tests.
                 result.python_tests.add(posix)
             if path.suffix == ".py" and tests_dir and path.name != "conftest.py":
@@ -647,7 +649,7 @@ def plan(
         posix = path.relative_to(REPOSITORY_ROOT).as_posix()
         if path in mapped:
             continue
-        if is_test_file(path) and posix.startswith(f"{_distribution_tests(path)}/") and path.is_file():
+        if path.name.startswith("test_") and posix.startswith(f"{_distribution_tests(path)}/") and path.is_file():
             result.python_tests.add(posix)
         else:
             python_sources.append(path)
