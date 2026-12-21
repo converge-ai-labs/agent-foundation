@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
+import { useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -35,12 +37,16 @@ const studio: Schema<"DeviceBrowserStatus"> = {
 
 afterEach(cleanup);
 
-function mount(shareId?: string) {
-  let primary = workshop;
+function mount(shareId?: string, primary = workshop) {
+  let secondary = studio;
+  const queries = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const queryKey = ["thread-device-browsers", "thread-test"];
   const get = vi.fn(async (route: string) => ({
     data:
       route === "/api/threads/{thread_id}/device-browsers"
-        ? [primary, studio]
+        ? [primary, secondary]
         : [
             { id: workshop.device_id, name: "Workshop" },
             { id: studio.device_id, name: "Studio" },
@@ -67,25 +73,41 @@ function mount(shareId?: string) {
       return { data: primary };
     },
   );
+  function Fixture() {
+    const [noticeHost, setNoticeHost] = useState<HTMLDivElement | null>(null);
+    return (
+      <>
+        <DeviceBrowserChip
+          threadId="thread-test"
+          bindings={[workshop.device_id, "host", studio.device_id]}
+          noticeHost={noticeHost}
+        />
+        <div ref={setNoticeHost} />
+      </>
+    );
+  }
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
+    <QueryClientProvider client={queries}>
       <TransportContext
         value={
           { client: { GET: get, POST: post }, shareId } as unknown as Transport
         }
       >
-        <DeviceBrowserChip
-          threadId="thread-test"
-          bindings={[workshop.device_id, "host", studio.device_id]}
-        />
+        <Fixture />
       </TransportContext>
     </QueryClientProvider>,
   );
-  return { get, post };
+  return {
+    get,
+    post,
+    async updateStudio(phase: Schema<"DeviceBrowserStatus">["phase"]) {
+      secondary = { ...secondary, phase };
+      await queries.invalidateQueries({ queryKey });
+    },
+    seedApproval() {
+      queries.setQueryData(queryKey, [primary, secondary]);
+    },
+  };
 }
 
 it("explains Chrome approval and fallback without exposing viewer or handback controls", async () => {
@@ -137,6 +159,32 @@ it("explains Chrome approval and fallback without exposing viewer or handback co
   expect(post).not.toHaveBeenCalled();
 });
 
+it("guides owners to update the Host client when an opted-in Device browser is unavailable", async () => {
+  const { post } = mount(undefined, {
+    device_id: workshop.device_id,
+    online: true,
+    browser_supported: false,
+    phase: "failed",
+    reason: "envd_client_upgrade_required",
+  });
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", {
+      name: "Device Browser: approval needed",
+    }),
+  );
+  const row = within(await screen.findByRole("region", { name: "Workshop" }));
+  expect(row.getByText("Online · Host client update required")).toBeTruthy();
+  expect(
+    row.getByText(/Update a13n-envd-client on the Harness Host/),
+  ).toBeTruthy();
+  expect(
+    row.queryByText(/Browser control is off|remote debugging/i),
+  ).toBeNull();
+  expect(row.queryByRole("button")).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+});
+
 it("routes Disconnect, Retry, Stop and Switch to the owner's Device resource", async () => {
   const { post } = mount();
   const user = userEvent.setup();
@@ -176,9 +224,26 @@ it("routes Disconnect, Retry, Stop and Switch to the owner's Device resource", a
   );
 });
 
+it("shows the Chrome approval notice until the Device connects and opens browser details from the notice", async () => {
+  const { updateStudio } = mount();
+  const user = userEvent.setup();
+  const waiting = /Waiting for Chrome remote debugging approval on Studio\./;
+  const notice = await screen.findByRole("status");
+  expect(await within(notice).findByText(waiting)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Details" }));
+  expect(
+    await screen.findByRole("dialog", { name: "Device browsers" }),
+  ).toBeTruthy();
+  await act(() => updateStudio("connected"));
+  await waitFor(() => expect(screen.queryByText(waiting)).toBeNull());
+  expect(screen.queryByRole("button", { name: "Details" })).toBeNull();
+});
+
 it("does not show or request Device browser data in scoped guest views", () => {
-  const { get, post } = mount("share-test");
+  const { get, post, seedApproval } = mount("share-test");
+  seedApproval();
   expect(screen.queryByRole("button", { name: /device browser/i })).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
   expect(get).not.toHaveBeenCalled();
   expect(post).not.toHaveBeenCalled();
 });

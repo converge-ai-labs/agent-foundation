@@ -4,7 +4,7 @@ import {
   SettingsChoice as ChoiceField,
   SettingsSection,
 } from "../shell/settings";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { Button, ModalFrame, Switch } from "a13n-ui";
 import {
   DesktopIcon,
@@ -14,7 +14,10 @@ import {
 } from "@phosphor-icons/react";
 import styles from "./environments.module.css";
 import type { Schema } from "../transport/client";
-import { useDeviceBrowserStatus } from "../browser/device-status";
+import {
+  deviceBrowserHostUpdate,
+  useDeviceBrowserStatus,
+} from "../browser/device-status";
 import { ErrorNotice } from "../shell/ui";
 import { DeviceDirectory, useDeviceInfo, useDevices } from "./device-directory";
 import { ConnectDevice } from "./connect-device";
@@ -825,22 +828,35 @@ function DeviceBrowserToggle({
   onChange: (checked: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const status = useDeviceBrowserStatus(deviceId, { enabled: configured });
-  const unavailable = status.data?.online && !status.data.browser_supported;
+  const hintId = useId();
+  const { data: status } = useDeviceBrowserStatus(deviceId, {
+    enabled: configured,
+  });
+  const hostUpdate = deviceBrowserHostUpdate(status, t);
+  const unavailable = status?.online && !status.browser_supported;
   return (
-    <span
-      className="flex items-center gap-2 text-sm"
-      title={
-        unavailable ? t("Browser control is off on this Device") : undefined
-      }
-    >
-      {t("Browser")}
-      <Switch
-        aria-label={t("Browser control for {{name}}", { name })}
-        checked={checked}
-        disabled={!checked && (!configured || !canAdd || !!unavailable)}
-        onCheckedChange={onChange}
-      />
-    </span>
+    <div>
+      <span
+        className="flex items-center gap-2 text-sm"
+        title={
+          hostUpdate?.label ??
+          (unavailable ? t("Browser control is off on this Device") : undefined)
+        }
+      >
+        {t("Browser")}
+        <Switch
+          aria-label={t("Browser control for {{name}}", { name })}
+          aria-describedby={hostUpdate ? hintId : undefined}
+          checked={checked}
+          disabled={!checked && (!configured || !canAdd || !!unavailable)}
+          onCheckedChange={onChange}
+        />
+      </span>
+      {hostUpdate && (
+        <p id={hintId} className="mt-1 max-w-xs text-sm text-muted-foreground">
+          {hostUpdate.guidance}
+        </p>
+      )}
+    </div>
   );
 }

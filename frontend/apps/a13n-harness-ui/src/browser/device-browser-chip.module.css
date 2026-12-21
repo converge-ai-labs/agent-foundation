@@ -15,6 +15,35 @@
   background: var(--a13n-success);
 }
 
+.approvalNotice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(800px, calc(100% - 32px));
+  margin: 4px auto 8px;
+  padding: 4px 8px 4px 12px;
+  border-radius: var(--harness-radius-control);
+  background: var(--a13n-surface);
+  font-size: var(--a13n-text-sm);
+}
+
+.approvalNotice > i,
+.approvalNotice > button {
+  flex-shrink: 0;
+}
+
+.approvalMessages {
+  flex: 1;
+  min-width: 0;
+  max-height: 6rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.approvalMessages > p + p {
+  margin-top: 4px;
+}
+
 .popup {
   width: min(380px, calc(100vw - 24px));
   border-radius: var(--harness-radius-panel);

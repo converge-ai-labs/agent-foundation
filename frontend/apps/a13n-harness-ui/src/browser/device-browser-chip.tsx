@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useId, useState } from "react";
+import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Globe } from "@phosphor-icons/react";
 import {
@@ -15,7 +16,7 @@ import { copyText } from "../platform";
 import { ErrorNotice } from "../shell/ui";
 import { result, type Schema } from "../transport/client";
 import { useGuestAccess, useTransport } from "../transport/context";
-import { CHROME_DEBUGGING } from "./device-status";
+import { CHROME_DEBUGGING, deviceBrowserHostUpdate } from "./device-status";
 import styles from "./device-browser-chip.module.css";
 
 type Status = Schema<"DeviceBrowserStatus">;
@@ -29,9 +30,11 @@ type Command = {
 export function DeviceBrowserChip({
   threadId,
   bindings,
+  noticeHost,
 }: {
   threadId: string;
   bindings?: readonly string[] | null;
+  noticeHost: HTMLDivElement | null;
 }) {
   const guest = useGuestAccess();
   const { shareId } = useTransport();
@@ -42,6 +45,7 @@ export function DeviceBrowserChip({
       key={threadId}
       threadId={threadId}
       bindings={bindings}
+      noticeHost={noticeHost}
     />
   );
 }
@@ -49,12 +53,16 @@ export function DeviceBrowserChip({
 function OwnerDeviceBrowsers({
   threadId,
   bindings,
+  noticeHost,
 }: {
   threadId: string;
   bindings: readonly string[];
+  noticeHost: HTMLDivElement | null;
 }) {
   const { t } = useTranslation();
   const { client } = useTransport();
+  const triggerId = useId();
+  const popupId = useId();
   const [open, setOpen] = useState(false);
   const queryKey = ["thread-device-browsers", threadId] as const;
   const browsers = useQuery({
@@ -68,30 +76,69 @@ function OwnerDeviceBrowsers({
       ),
     refetchInterval: open ? 2000 : 8000,
   });
-  const devices = useDevices(open);
-  const awaiting = browsers.data?.some(
-    ({ phase }) => phase === "awaiting_approval",
+  const selected = bindings.filter((key) => key !== HOST_BROWSER);
+  const awaiting = selected.filter((key) =>
+    browsers.data?.some(
+      (status) =>
+        status.device_id === key && status.phase === "awaiting_approval",
+    ),
   );
+  const approvalNeeded = awaiting.length > 0;
+  const devices = useDevices(open || approvalNeeded);
+  const deviceName = (id: string) =>
+    devices.data?.find((device) => device.id === id)?.name ?? id;
   const connected = browsers.data?.some(({ phase }) => phase === "connected");
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={setOpen} triggerId={triggerId}>
       <PopoverTrigger
+        id={triggerId}
         className={styles.trigger}
         aria-label={
-          awaiting ? t("Device Browser: approval needed") : t("Device Browser")
+          approvalNeeded
+            ? t("Device Browser: approval needed")
+            : t("Device Browser")
         }
         render={<Button type="button" size="sm" variant="outline" />}
       >
         <Globe aria-hidden />
         <span>{t("Device Browser")}</span>
-        {(awaiting || connected) && (
+        {(approvalNeeded || connected) && (
           <i
-            className={awaiting ? styles.attention : styles.connected}
+            className={approvalNeeded ? styles.attention : styles.connected}
             aria-hidden
           />
         )}
       </PopoverTrigger>
-      <PopoverPopup align="end" className={styles.popup}>
+      {noticeHost &&
+        approvalNeeded &&
+        createPortal(
+          <div className={styles.approvalNotice}>
+            <i className={styles.attention} aria-hidden />
+            <div role="status" className={styles.approvalMessages}>
+              {awaiting.map((id) => (
+                <p key={id}>
+                  {t(
+                    "Waiting for Chrome remote debugging approval on {{name}}. Click Allow in Chrome on that device.",
+                    { name: deviceName(id) },
+                  )}
+                </p>
+              ))}
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              aria-haspopup="dialog"
+              aria-expanded={open}
+              aria-controls={open ? popupId : undefined}
+              onClick={() => setOpen(true)}
+            >
+              {t("Details")}
+            </Button>
+          </div>,
+          noticeHost,
+        )}
+      <PopoverPopup id={popupId} align="end" className={styles.popup}>
         <PopoverTitle className={styles.title}>
           {t("Device browsers")}
         </PopoverTitle>
@@ -105,19 +152,15 @@ function OwnerDeviceBrowsers({
               {t("Loading…")}
             </p>
           )}
-          {bindings
-            .filter((key) => key !== HOST_BROWSER)
-            .map((key) => (
-              <DeviceBrowserRow
-                key={key}
-                queryKey={queryKey}
-                name={
-                  devices.data?.find((device) => device.id === key)?.name ?? key
-                }
-                isDefault={bindings[0] === key}
-                status={browsers.data?.find((item) => item.device_id === key)}
-              />
-            ))}
+          {selected.map((key) => (
+            <DeviceBrowserRow
+              key={key}
+              queryKey={queryKey}
+              name={deviceName(key)}
+              isDefault={bindings[0] === key}
+              status={browsers.data?.find((item) => item.device_id === key)}
+            />
+          ))}
         </div>
       </PopoverPopup>
     </Popover>
@@ -180,6 +223,7 @@ function DeviceBrowserRow({
     failed: t("Failed"),
   };
   const phase = status?.phase;
+  const hostUpdate = deviceBrowserHostUpdate(status, t);
   const actionable =
     status?.online && status.browser_supported && status.policy !== "off";
   const terminal =
@@ -218,9 +262,10 @@ function DeviceBrowserRow({
         {status
           ? [
               status.online ? t("Online") : t("Offline"),
-              status.online && !status.browser_supported
-                ? t("Browser control is off")
-                : phases[status.phase],
+              hostUpdate?.label ??
+                (status.online && !status.browser_supported
+                  ? t("Browser control is off")
+                  : phases[status.phase]),
               status.mode === "attach"
                 ? t("Attach")
                 : status.mode === "managed"
@@ -232,7 +277,12 @@ function DeviceBrowserRow({
               .join(" · ")
           : t("Status unavailable")}
       </p>
-      {(needsApproval || fallback || missingChrome) && (
+      {hostUpdate && (
+        <div className={styles.guidance}>
+          <p>{hostUpdate.guidance}</p>
+        </div>
+      )}
+      {!hostUpdate && (needsApproval || fallback || missingChrome) && (
         <div className={styles.guidance}>
           <p>
             {needsApproval

@@ -231,6 +231,8 @@ export function NativeWorkspace({
     botMode && !bot.data?.thread ? "" : (threadId ?? ""),
   );
   const browsers = selectedBrowsers(thread.data?.thread.configuration ?? {});
+  const [browserNoticeHost, setBrowserNoticeHost] =
+    useState<HTMLDivElement | null>(null);
   const hostBrowserBound = browsers.includes(HOST_BROWSER);
   const hostBrowserAvailable =
     hostBrowserBound && status.data?.features?.browser;
@@ -1871,7 +1873,11 @@ export function NativeWorkspace({
                 )}
               </div>
               {isWorkspace && threadId && (
-                <DeviceBrowserChip threadId={threadId} bindings={browsers} />
+                <DeviceBrowserChip
+                  threadId={threadId}
+                  bindings={browsers}
+                  noticeHost={browserNoticeHost}
+                />
               )}
               {isWorkspace &&
                 threadId &&
@@ -2177,6 +2183,7 @@ export function NativeWorkspace({
               hidden={isWorkspace && singleView && nativeActive}
               inert={sideVisible && narrow}
             >
+              {isWorkspace && threadId && <div ref={setBrowserNoticeHost} />}
               {sideChat.error && (
                 <div className={styles.sideError}>
                   <p role="alert">{sideChat.error}</p>

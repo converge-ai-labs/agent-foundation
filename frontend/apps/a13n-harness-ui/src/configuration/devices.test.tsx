@@ -12,7 +12,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { i18n } from "../i18n";
 import { TransportContext } from "../transport/context";
-import { createTransport } from "../transport/client";
+import { createTransport, type Schema } from "../transport/client";
 import { DevicesSection } from "./devices";
 import { NewProject } from "../conversations/new-project";
 import { parse } from "yaml";
@@ -25,6 +25,7 @@ let requests: string[];
 let pending: boolean;
 let savedContent: string | undefined;
 let online: boolean;
+let browserStatus: Schema<"DeviceBrowserStatus"> | undefined;
 let registration: "paired" | "revoked" | null;
 const device = {
   id: "device-one",
@@ -46,6 +47,7 @@ beforeEach(() => {
   registration = null;
   savedContent = undefined;
   online = true;
+  browserStatus = undefined;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (request: Request) => {
@@ -105,13 +107,15 @@ beforeEach(() => {
         return json({ ...device, registration });
       }
       if (path === "/api/devices/device-one/browser")
-        return json({
-          device_id: device.id,
-          online,
-          browser_supported: online,
-          phase: "idle",
-          policy: "auto",
-        });
+        return json(
+          browserStatus ?? {
+            device_id: device.id,
+            online,
+            browser_supported: online,
+            phase: "idle",
+            policy: "auto",
+          },
+        );
       if (path === "/api/devices/device-one")
         return json({
           ...device,
@@ -345,6 +349,35 @@ it("offers Browser control during pairing and shows the connected Device capabil
       /Directory browsing is off · Browser control available/,
     ),
   ).toBeTruthy();
+});
+
+it("explains the Host client prerequisite after approving an online Device", async () => {
+  browserStatus = {
+    device_id: device.id,
+    online: true,
+    browser_supported: false,
+    phase: "failed",
+    reason: "envd_client_upgrade_required",
+  };
+  const user = userEvent.setup();
+  mount(<ConnectDevice />);
+  await user.click(screen.getByRole("button", { name: "Connect device" }));
+  const wizard = within(
+    await screen.findByRole("dialog", { name: "Connect device" }),
+  );
+  await user.click(
+    await wizard.findByRole("button", { name: "Approve Device" }),
+  );
+  await wizard.findByText("Device online");
+  expect(
+    await wizard.findByText(
+      /Directory browsing is off · Host client update required/,
+    ),
+  ).toBeTruthy();
+  expect(
+    wizard.getByText(/Update a13n-envd-client on the Harness Host/),
+  ).toBeTruthy();
+  expect(wizard.queryByText(/Browser control is off/)).toBeNull();
 });
 
 it("saves a Project with a default Device browser and no mounted directories", async () => {

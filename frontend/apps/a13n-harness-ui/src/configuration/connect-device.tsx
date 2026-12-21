@@ -16,6 +16,7 @@ import { NewResourceButton } from "./sources";
 import { useDeviceInfo } from "./device-directory";
 import {
   CHROME_DEBUGGING,
+  deviceBrowserHostUpdate,
   useDeviceBrowserStatus,
 } from "../browser/device-status";
 
@@ -97,6 +98,14 @@ function ConnectDeviceSteps({
     enabled: !!info.data?.available,
     poll: true,
   });
+  const status = browserStatus.data;
+  const hostUpdate = deviceBrowserHostUpdate(status, t);
+  const browserCapability = status?.online
+    ? (hostUpdate?.label ??
+      (status.browser_supported
+        ? t("Browser control available")
+        : t("Browser control is off")))
+    : null;
   const command = connectCommand(
     window.location.origin,
     shell,
@@ -254,10 +263,10 @@ function ConnectDeviceSteps({
               {info.data.directory_discovery
                 ? t("Directory browsing available")
                 : t("Directory browsing is off")}
-              {browserStatus.data?.online &&
-                ` · ${browserStatus.data.browser_supported ? t("Browser control available") : t("Browser control is off")}`}
+              {browserCapability && ` · ${browserCapability}`}
             </p>
           )}
+          {info.data?.available && hostUpdate && <p>{hostUpdate.guidance}</p>}
           <ErrorNotice error={info.error ?? browserStatus.error} />
           {info.data && !info.data.available && (
             <p>
