@@ -462,6 +462,20 @@ Index(
     sqlite_where=text("+memory_scope IS NULL AND +parent_thread_id IS NULL AND hidden IS 0"),
 )
 
+# SQLite matches partial indexes against the literal predicate, including the JSON path.
+WAITING_ROOT = text(
+    "parent_thread_id IS NULL AND memory_scope IS NULL AND archived IS 0 "
+    "AND read_model_digest = continuation_digest AND read_model_schema_version = continuation_schema_version "
+    "AND CASE WHEN json_valid(read_model_json) THEN json_type(read_model_json, '$.deferred_requests') END = 'object'"
+)
+Index(
+    "ix_thread_waiting_root",
+    ThreadRecord.memory_scope,
+    ThreadRecord.parent_thread_id,
+    ThreadRecord.thread_id,
+    sqlite_where=WAITING_ROOT,
+)
+
 Index(
     "ix_thread_unread",
     ThreadRecord.memory_scope,
