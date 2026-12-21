@@ -1476,7 +1476,7 @@ function mockConversationWindows() {
       tool_count: 0,
       steering_count: 0,
     });
-    if (url.pathname === `/api/threads/${id}/inputs`)
+    if (url.pathname === `/api/threads/${id}/display/inputs`)
       return json({
         continuation_id: "initial:one",
         turns: [turn(true), turn(false)],

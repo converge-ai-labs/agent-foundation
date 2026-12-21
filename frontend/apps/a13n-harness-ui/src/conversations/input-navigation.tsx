@@ -25,10 +25,7 @@ import { inputAttachment, inputLongText } from "./input-content";
 import type { LocalInput } from "./local-input";
 import styles from "./input-navigation.module.css";
 
-type InputItem = Pick<
-  Schema<"TranscriptTurn">,
-  "turn_id" | "preview" | "output_preview"
->;
+type InputItem = Schema<"InputPreview">;
 
 export function InputNavigation({
   threadId,
@@ -52,7 +49,10 @@ export function InputNavigation({
   onSelect: (id: string) => void;
 }) {
   const { t } = useTranslation();
-  const { client } = useTransport();
+  const { client, shareId } = useTransport();
+  const inputsPath = shareId
+    ? "/api/threads/{thread_id}/inputs"
+    : "/api/threads/{thread_id}/display/inputs";
   const { owns } = useConnectivity();
   const [active, setActive] = useState<string>();
   const [hovered, setHovered] = useState<number>();
@@ -70,7 +70,7 @@ export function InputNavigation({
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) =>
       result(
-        client.GET("/api/threads/{thread_id}/inputs", {
+        client.GET(inputsPath, {
           params: {
             path: { thread_id: threadId },
             query: {

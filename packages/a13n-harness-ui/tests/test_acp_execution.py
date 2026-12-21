@@ -2945,6 +2945,9 @@ async def test_acp_compaction_negotiation_projection_goal_semantics_and_context_
 
         transcript = await app.get_thread_transcript(thread_id=thread.thread_id)
         assert transcript.turns[-1].output_preview == "Done after compact."
+        previews = await app.get_thread_input_previews(thread_id=thread.thread_id)
+        assert previews.turns[-1].turn_id == transcript.turns[-1].turn_id
+        assert previews.turns[-1].output_preview == "Done after compact."
         assert usage.peer_reported_session_cost is not None
         assert usage.peer_reported_session_cost.model_dump() == {"amount": 2.5, "currency": "credits"}
         assert (await app.thread_usage(thread_id=thread.thread_id)).combined == ledger_before

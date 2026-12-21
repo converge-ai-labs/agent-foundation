@@ -158,7 +158,9 @@ it("auto-loads directory pages for partial windows, merges newer tail turns with
   expect(await screen.findByText("Output: First saved answer")).toBeTruthy();
   fireEvent.click(screen.getByText("Output: First saved answer"));
   expect(select).toHaveBeenLastCalledWith("first");
-  expect(GET.mock.calls.every(([path]) => path.endsWith("/inputs"))).toBe(true);
+  expect(
+    GET.mock.calls.every(([path]) => path.endsWith("/display/inputs")),
+  ).toBe(true);
   expect(GET.mock.calls[1][1].params.query.cursor).toBe("next");
   view.unmount();
   client.clear();

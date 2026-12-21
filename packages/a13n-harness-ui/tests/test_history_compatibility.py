@@ -146,6 +146,8 @@ async def test_old_v2_tail_counts_legacy_rows_without_part_links(tmp_path):
         old = await objects.publish_model(object_kind=ObjectKind.continuation_display, value=legacy)
         assert await app._store.display_index.select(thread.thread_id, source, DisplayHeader(), old.ref)
 
+        previews = await app.get_thread_input_previews(thread_id=thread.thread_id)
+        assert [turn.preview for turn in previews.turns] == ["Question"]
         page = await app.get_thread_transcript(thread_id=thread.thread_id, limit=1)
         assert page.total == 3 and page.entries[0].position == 2
         earlier = await app.get_thread_transcript(thread_id=thread.thread_id, cursor=page.next_cursor, limit=1)
@@ -220,6 +222,12 @@ async def test_history_http_pages_and_originals_never_rewrite_selected_storage(t
                 return response.json()
 
             await get("")
+            previews = await get("/display/inputs", expected_continuation_id=source)
+            more = await get("/display/inputs", cursor=previews["next_cursor"])
+            assert len(previews["turns"]) == 100 and more["next_cursor"] is None
+            assert previews["turns"] + more["turns"] == [
+                {key: turn[key] for key in ("turn_id", "preview", "output_preview")} for turn in expected_turns
+            ]
             directory = await get("/inputs", limit=100)
             assert directory["turns"] == expected_turns[:100]
             rest = await get("/inputs", cursor=directory["next_cursor"], limit=100)
@@ -278,6 +286,8 @@ async def test_history_http_pages_and_originals_never_rewrite_selected_storage(t
             for path, params, status, code in (
                 ("/transcript", {"cursor": "broken"}, 400, "thread_history_cursor_invalid"),
                 ("/inputs", {"cursor": "broken"}, 400, "thread_history_cursor_invalid"),
+                ("/display/inputs", {"cursor": "broken"}, 400, "thread_history_cursor_invalid"),
+                ("/display/inputs", {"expected_continuation_id": "wrong"}, 400, "thread_history_continuation_changed"),
                 ("/transcript", {"expected_continuation_id": "wrong"}, 400, "thread_history_continuation_changed"),
                 ("/inputs", {"expected_continuation_id": "wrong"}, 400, "thread_history_continuation_changed"),
                 ("/transcript", {"turn_id": "missing"}, 400, "thread_history_input_missing"),
