@@ -25,11 +25,13 @@ Harness is one consumer through the provider-neutral [Environment integration](.
 
 [10-computer-use.md](10-computer-use.md) owns optional native desktop targets, observations, input effects and cleanup. [11-resource-monitoring.md](11-resource-monitoring.md) owns Device system information, optional cross-platform resource observations, Prometheus HTTP exposition, native OTLP export, metric scopes and sampler lifecycle.
 
+[12-browser.md](12-browser.md) owns optional Device browser preparation, slot fencing, and the outbound CDP data plane.
+
 ## Reading Paths
 
 - Architecture: `00`, `01`, `02`, `09`.
 - Provider/client integration: `02`, `03`, `08` and the Environment contracts.
-- Native operations: `04`, `05`, `06`, `07`, `10`.
+- Native operations: `04`, `05`, `06`, `07`, `10`, `12`.
 - Lifetime and failure review: `03`, `05`, `06`, `09`.
 
 ## Ownership Rules

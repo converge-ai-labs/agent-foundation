@@ -1,0 +1,116 @@
+syntax = "proto3";
+
+package a13n.agent_envd.eip.v1;
+
+import "a13n-envd/eip/v1/options.proto";
+
+enum BrowserPolicy {
+  BROWSER_POLICY_UNSPECIFIED = 0;
+  BROWSER_POLICY_OFF = 1 [(eip_enum_value).json_name = "off"];
+  BROWSER_POLICY_AUTO = 2 [(eip_enum_value).json_name = "auto"];
+  BROWSER_POLICY_ATTACH = 3 [(eip_enum_value).json_name = "attach"];
+  BROWSER_POLICY_MANAGED = 4 [(eip_enum_value).json_name = "managed"];
+}
+
+enum BrowserMode {
+  BROWSER_MODE_UNSPECIFIED = 0;
+  BROWSER_MODE_ATTACH = 1 [(eip_enum_value).json_name = "attach"];
+  BROWSER_MODE_MANAGED = 2 [(eip_enum_value).json_name = "managed"];
+}
+
+enum BrowserChannel {
+  BROWSER_CHANNEL_UNSPECIFIED = 0;
+  BROWSER_CHANNEL_CHROME = 1 [(eip_enum_value).json_name = "chrome"];
+  BROWSER_CHANNEL_CHROME_BETA = 2 [(eip_enum_value).json_name = "chrome-beta"];
+  BROWSER_CHANNEL_CHROME_DEV = 3 [(eip_enum_value).json_name = "chrome-dev"];
+  BROWSER_CHANNEL_CHROME_CANARY = 4 [(eip_enum_value).json_name = "chrome-canary"];
+  BROWSER_CHANNEL_CHROMIUM = 5 [(eip_enum_value).json_name = "chromium"];
+  BROWSER_CHANNEL_EDGE = 6 [(eip_enum_value).json_name = "edge"];
+  BROWSER_CHANNEL_BRAVE = 7 [(eip_enum_value).json_name = "brave"];
+}
+
+enum BrowserPhase {
+  BROWSER_PHASE_UNSPECIFIED = 0;
+  BROWSER_PHASE_IDLE = 1 [(eip_enum_value).json_name = "idle"];
+  BROWSER_PHASE_PREPARING = 2 [(eip_enum_value).json_name = "preparing"];
+  BROWSER_PHASE_AWAITING_APPROVAL = 3 [(eip_enum_value).json_name = "awaiting_approval"];
+  BROWSER_PHASE_LAUNCHING = 4 [(eip_enum_value).json_name = "launching"];
+  BROWSER_PHASE_PREPARED = 5 [(eip_enum_value).json_name = "prepared"];
+  BROWSER_PHASE_OPENING = 6 [(eip_enum_value).json_name = "opening"];
+  BROWSER_PHASE_CONNECTED = 7 [(eip_enum_value).json_name = "connected"];
+  BROWSER_PHASE_STOPPING = 8 [(eip_enum_value).json_name = "stopping"];
+  BROWSER_PHASE_STOPPED = 9 [(eip_enum_value).json_name = "stopped"];
+  BROWSER_PHASE_DISCONNECTED = 10 [(eip_enum_value).json_name = "disconnected"];
+  BROWSER_PHASE_FAILED = 11 [(eip_enum_value).json_name = "failed"];
+}
+
+enum BrowserStopAction {
+  BROWSER_STOP_ACTION_UNSPECIFIED = 0;
+  BROWSER_STOP_ACTION_DISCONNECT = 1 [(eip_enum_value).json_name = "disconnect"];
+  BROWSER_STOP_ACTION_STOP = 2 [(eip_enum_value).json_name = "stop"];
+}
+
+enum BrowserReason {
+  BROWSER_REASON_UNSPECIFIED = 0;
+  BROWSER_REASON_NO_ENDPOINT = 1 [(eip_enum_value).json_name = "no_endpoint"];
+  BROWSER_REASON_NO_LISTENER = 2 [(eip_enum_value).json_name = "no_listener"];
+  BROWSER_REASON_ENDPOINT_UNREADABLE = 3 [(eip_enum_value).json_name = "endpoint_unreadable"];
+  BROWSER_REASON_ENDPOINT_INVALID = 4 [(eip_enum_value).json_name = "endpoint_invalid"];
+  BROWSER_REASON_APPROVAL_REJECTED = 5 [(eip_enum_value).json_name = "approval_rejected"];
+  BROWSER_REASON_APPROVAL_TIMEOUT = 6 [(eip_enum_value).json_name = "approval_timeout"];
+  BROWSER_REASON_LOCAL_CONNECTION_FAILED = 7 [(eip_enum_value).json_name = "local_connection_failed"];
+  BROWSER_REASON_EXECUTABLE_NOT_FOUND = 8 [(eip_enum_value).json_name = "executable_not_found"];
+  BROWSER_REASON_PROFILE_UNAVAILABLE = 9 [(eip_enum_value).json_name = "profile_unavailable"];
+  BROWSER_REASON_LAUNCH_FAILED = 10 [(eip_enum_value).json_name = "launch_failed"];
+  BROWSER_REASON_LAUNCH_TIMEOUT = 11 [(eip_enum_value).json_name = "launch_timeout"];
+  BROWSER_REASON_UNCLAIMED = 12 [(eip_enum_value).json_name = "unclaimed"];
+  BROWSER_REASON_CARRIER_LOST = 13 [(eip_enum_value).json_name = "carrier_lost"];
+  BROWSER_REASON_LOCAL_CLOSED = 14 [(eip_enum_value).json_name = "local_closed"];
+  BROWSER_REASON_TUNNEL_CLOSED = 15 [(eip_enum_value).json_name = "tunnel_closed"];
+  BROWSER_REASON_TUNNEL_FAILED = 16 [(eip_enum_value).json_name = "tunnel_failed"];
+  BROWSER_REASON_UNAUTHORIZED = 17 [(eip_enum_value).json_name = "unauthorized"];
+  BROWSER_REASON_PROTOCOL_ERROR = 18 [(eip_enum_value).json_name = "protocol_error"];
+  BROWSER_REASON_TIMEOUT = 19 [(eip_enum_value).json_name = "timeout"];
+  BROWSER_REASON_MESSAGE_TOO_LARGE = 20 [(eip_enum_value).json_name = "message_too_large"];
+  BROWSER_REASON_INVALID_UTF8 = 21 [(eip_enum_value).json_name = "invalid_utf8"];
+  BROWSER_REASON_STOP_FAILED = 22 [(eip_enum_value).json_name = "stop_failed"];
+}
+
+message BrowserDescribeParams {
+  string expected_device_id = 1 [(eip_field).string_format = EIP_STRING_FORMAT_IDENTIFIER];
+  uint64 expected_generation = 2 [(eip_field).minimum = 1];
+}
+
+message BrowserPrepareParams {
+  string expected_device_id = 1 [(eip_field).string_format = EIP_STRING_FORMAT_IDENTIFIER];
+  uint64 expected_generation = 2 [(eip_field).minimum = 1];
+  string expected_slot = 3 [(eip_field).string_format = EIP_STRING_FORMAT_IDENTIFIER];
+  optional BrowserMode mode = 4;
+}
+
+message BrowserOpenCdpParams {
+  option (eip_message).redacted_debug = true;
+  string expected_device_id = 1 [(eip_field).string_format = EIP_STRING_FORMAT_IDENTIFIER];
+  uint64 expected_generation = 2 [(eip_field).minimum = 1];
+  string expected_slot = 3 [(eip_field).string_format = EIP_STRING_FORMAT_IDENTIFIER];
+  string tunnel_token = 4 [(eip_field).min_length = 1, (eip_field).max_length = 256];
+}
+
+message BrowserStopParams {
+  string expected_device_id = 1 [(eip_field).string_format = EIP_STRING_FORMAT_IDENTIFIER];
+  uint64 expected_generation = 2 [(eip_field).minimum = 1];
+  string expected_slot = 3 [(eip_field).string_format = EIP_STRING_FORMAT_IDENTIFIER];
+  BrowserStopAction action = 4;
+}
+
+message BrowserState {
+  string device_id = 1 [(eip_field).string_format = EIP_STRING_FORMAT_IDENTIFIER];
+  uint64 generation = 2 [(eip_field).minimum = 1];
+  string slot = 3 [(eip_field).string_format = EIP_STRING_FORMAT_IDENTIFIER];
+  BrowserPolicy policy = 4;
+  optional BrowserMode mode = 5;
+  BrowserPhase phase = 6;
+  optional BrowserReason reason = 7;
+  BrowserChannel channel = 8;
+  optional string browser_name = 9 [(eip_field).max_length = 256];
+}

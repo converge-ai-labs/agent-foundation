@@ -56,6 +56,12 @@ HTTPS attachments use the operator's environment proxy settings; permitted plain
 
 The [Python EIP client guide](../../docs/a13n-envd/python-client.md) covers every transport/session option, all error classes, explicit writer commit, output paging, timeout semantics, and the complete generated method reference. The [Envd operator guide](../../docs/a13n-envd/configuration.md) owns standalone bootstrap, including `A13N_ENVD_RUNTIME_DIR`.
 
+## Device browser control
+
+A Device with advertised `browser.*` methods supports `browser_describe()`, `browser_prepare(slot)`, `browser_open_cdp(slot, tunnel_token=...)`, and `browser_stop(slot, action=...)` without opening a Session. Use the slot returned by the most recent state observation and wait for `prepared` before requesting a tunnel. See the [Device browser contract](../../spec/a13n-envd/12-browser.md) for policy and status semantics.
+
+Use `CdpTunnelTransport` to adapt an authenticated, accepted `a13n.cdp.v1` WebSocket into a message-oriented CDP connection. Wire its receive, binary-send, and close callbacks to the accepted socket. The adapter cancels a graceful close after two seconds. Supply `abort_socket` when cancelling the close callback can leave the connection open. `encode_cdp_message` and `CdpMessageDecoder` expose the same framing separately for other integrations.
+
 ## Failure semantics
 
 A carrier timeout, cancellation, or connection failure does not prove an already dispatched mutation failed or was absent. The client does not automatically retry ambiguous operations. Reconcile with the same operation ID and semantic request where permitted, a receipt, or native-state inspection.

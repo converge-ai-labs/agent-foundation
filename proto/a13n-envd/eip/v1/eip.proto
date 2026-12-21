@@ -3,6 +3,7 @@ syntax = "proto3";
 package a13n.agent_envd.eip.v1;
 
 import "a13n-envd/eip/v1/accessibility.proto";
+import "a13n-envd/eip/v1/browser.proto";
 import "a13n-envd/eip/v1/common.proto";
 import "a13n-envd/eip/v1/discovery.proto";
 import "a13n-envd/eip/v1/computer.proto";
@@ -346,6 +347,18 @@ service EnvironmentInteractionProtocol {
   }
   rpc DeviceMetrics(DeviceMetricsParams) returns (DeviceMetricsResult) {
     option (eip_method) = { jsonrpc_method: "device.metrics" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE device_scoped: true };
+  }
+  rpc BrowserDescribe(BrowserDescribeParams) returns (BrowserState) {
+    option (eip_method) = { jsonrpc_method: "browser.describe" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE device_scoped: true };
+  }
+  rpc BrowserPrepare(BrowserPrepareParams) returns (BrowserState) {
+    option (eip_method) = { jsonrpc_method: "browser.prepare" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE device_scoped: true };
+  }
+  rpc BrowserOpenCdp(BrowserOpenCdpParams) returns (BrowserState) {
+    option (eip_method) = { jsonrpc_method: "browser.open_cdp" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE device_scoped: true };
+  }
+  rpc BrowserStop(BrowserStopParams) returns (BrowserState) {
+    option (eip_method) = { jsonrpc_method: "browser.stop" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE device_scoped: true };
   }
   rpc DirectoryList(DirectoryListParams) returns (DirectoryListResult) {
     option (eip_method) = { jsonrpc_method: "directory.list" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE device_scoped: true };

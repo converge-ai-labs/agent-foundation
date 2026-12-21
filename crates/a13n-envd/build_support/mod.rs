@@ -1733,7 +1733,7 @@ fn validate_jsonrpc_envelope(
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct JsonRpcRequest {
     pub jsonrpc: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1747,6 +1747,19 @@ pub struct JsonRpcRequest {
     pub params: BTreeMap<String, serde_json::Value>,
     #[serde(default, flatten, skip_serializing)]
     pub extensions: BTreeMap<String, serde_json::Value>,
+}
+
+impl std::fmt::Debug for JsonRpcRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsonRpcRequest")
+            .field("jsonrpc", &self.jsonrpc)
+            .field("eip_owner_epoch", &self.eip_owner_epoch)
+            .field("eip_max_response_bytes", &self.eip_max_response_bytes)
+            .field("eip_session", &self.eip_session)
+            .field("id", &self.id)
+            .field("method", &self.method)
+            .finish_non_exhaustive()
+    }
 }
 
 impl EipValidate for JsonRpcRequest {

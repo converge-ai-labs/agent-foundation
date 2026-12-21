@@ -242,13 +242,33 @@ pub(crate) async fn serve(
             shutdown.clone(),
         )
         .await;
+        let browser_target = if config.browser.mode != crate::eip::BrowserPolicy::Off
+            && matches!(connected, Ok(Some(_)))
+        {
+            Some(
+                crate::browser::Target::new(websocket, connector.clone(), &credential).map_err(
+                    |()| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "invalid attachment credential")
+                    },
+                )?,
+            )
+        } else {
+            None
+        };
         drop(credential);
 
         match connected {
             Ok(None) => break Ok(()),
             Ok(Some(socket)) => {
                 let started = Instant::now();
-                match serve_connection(socket, Arc::clone(&daemon), config, shutdown.clone()).await
+                match serve_connection(
+                    socket,
+                    Arc::clone(&daemon),
+                    config,
+                    shutdown.clone(),
+                    browser_target,
+                )
+                .await
                 {
                     Ok(()) | Err(ConnectionFailure::Transient) => {
                         if started.elapsed() >= STABILITY_INTERVAL {
@@ -304,21 +324,11 @@ async fn connect(
     config: &Config,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<Option<Socket>, ConnectionFailure> {
-    let mut request = websocket
-        .endpoint
-        .as_str()
-        .into_client_request()
-        .map_err(|_| ConnectionFailure::Fatal("invalid reverse WebSocket endpoint"))?;
     let mut authorization = HeaderValue::from_str(&format!("Bearer {credential}"))
         .map_err(|_| ConnectionFailure::Fatal("invalid attachment credential"))?;
     authorization.set_sensitive(true);
-    request
-        .headers_mut()
-        .insert(header::AUTHORIZATION, authorization);
-    request.headers_mut().insert(
-        header::SEC_WEBSOCKET_PROTOCOL,
-        HeaderValue::from_static(EIP_SUBPROTOCOL),
-    );
+    let request = outbound_request(&websocket.endpoint, authorization, EIP_SUBPROTOCOL)
+        .map_err(|()| ConnectionFailure::Fatal("invalid reverse WebSocket endpoint"))?;
 
     let max_message_bytes = usize::try_from(
         config
@@ -374,6 +384,22 @@ async fn connect(
     Ok(Some(socket))
 }
 
+pub(crate) fn outbound_request(
+    endpoint: &str,
+    authorization: HeaderValue,
+    protocol: &'static str,
+) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, ()> {
+    let mut request = endpoint.into_client_request().map_err(|_| ())?;
+    request
+        .headers_mut()
+        .insert(header::AUTHORIZATION, authorization);
+    request.headers_mut().insert(
+        header::SEC_WEBSOCKET_PROTOCOL,
+        HeaderValue::from_static(protocol),
+    );
+    Ok(request)
+}
+
 async fn receive_initialize_message<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     socket: &mut WebSocketStream<S>,
     max_request_bytes: usize,
@@ -409,6 +435,7 @@ async fn serve_connection<
     daemon: Arc<Daemon>,
     config: &Config,
     mut shutdown: watch::Receiver<bool>,
+    browser_target: Option<Arc<crate::browser::Target>>,
 ) -> Result<(), ConnectionFailure> {
     let max_request_bytes = usize::try_from(config.limits.max_request_bytes)
         .map_err(|_| ConnectionFailure::Fatal("request limit does not fit this platform"))?;
@@ -427,7 +454,7 @@ async fn serve_connection<
     let (data_tx, mut data_rx) = mpsc::channel::<DataFrame>(data_capacity);
     let (inbound_data_tx, mut inbound_data_rx) = mpsc::channel::<DataFrame>(data_capacity);
     let _connection = daemon.connection_guard();
-    let carrier = daemon.carrier(data_tx.clone());
+    let carrier = daemon.reverse_carrier(data_tx.clone(), browser_target);
 
     let mut inbound_dispatch =
         DataDispatcher::new(daemon.clone(), carrier.clone(), data_tx.clone(), config);
@@ -685,6 +712,8 @@ async fn serve_connection<
         }
     };
 
+    daemon.close_reverse_carrier(&carrier).await;
+
     // Cancellation abandons this attachment, never reconstructs/retries its partial write.
     // Recover the same sink only to run the existing bounded close/Session cleanup.
     writer.stop.send_replace(true);
@@ -722,7 +751,7 @@ async fn cleanup_connection<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Un
     mut requests: JoinSet<()>,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    carrier.close();
+    daemon.close_reverse_carrier(carrier).await;
     drop(inbound_data_tx);
     if *shutdown.borrow() {
         inbound_data_task.abort();
@@ -1174,7 +1203,9 @@ mod tests {
         let mut peer = WebSocketStream::from_raw_socket(peer, Role::Client, None).await;
         let (stop, shutdown) = watch::channel(false);
         let serving =
-            tokio::spawn(async move { serve_connection(socket, daemon, &config, shutdown).await });
+            tokio::spawn(
+                async move { serve_connection(socket, daemon, &config, shutdown, None).await },
+            );
         peer.send(Message::text(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"client":{"name":"test","version":"1"},"expected_device_id":"env-test"}}).to_string())).await.unwrap();
         let initialized: serde_json::Value =
             serde_json::from_str(peer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();

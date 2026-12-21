@@ -488,6 +488,8 @@ def render_models(index: SchemaIndex, options: OptionReader) -> str:
         model_classes.append(message.name)
         base = "EIPResponseModel" if full_name in responses else "EIPModel"
         lines.extend(["", f"class {message.name}({base}):"])
+        if message_option is not None and message_option.redacted_debug:
+            lines.append("    model_config = ConfigDict(hide_input_in_errors=True)")
         if not message.field:
             lines.append("    pass")
         for field in message.field:
@@ -1030,12 +1032,13 @@ class JsonRpcEnvelope(BaseModel):
 
 
 class JsonRpcRequest(JsonRpcEnvelope):
+    model_config = ConfigDict(hide_input_in_errors=True)
     eip_owner_epoch: Annotated[StrictInt, Field(ge=1, le=2**64 - 1)] | None = None
     eip_max_response_bytes: Annotated[StrictInt, Field(ge=4096, le=2**64 - 1)] | None = None
     jsonrpc: Literal["2.0"]
     id: JsonRpcId
     method: StrictStr
-    params: dict[str, object]
+    params: dict[str, object] = Field(repr=False)
 
 
 class JsonRpcResponseHeader(JsonRpcEnvelope):

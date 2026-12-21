@@ -1,6 +1,7 @@
 use std::{error::Error, sync::Arc};
 
 mod accessibility;
+mod browser;
 mod capacity;
 mod computer;
 mod config;
@@ -322,12 +323,12 @@ async fn serve(config: config::Config) -> Result<(), Box<dyn Error + Send + Sync
     let monitoring = daemon.start_monitoring()?;
     let carrier = async {
         match &config.transport {
-            config::TransportConfig::Stdio => stdio::serve(daemon, &config).await,
+            config::TransportConfig::Stdio => stdio::serve(daemon.clone(), &config).await,
             config::TransportConfig::Http(http_config) => {
-                http::serve(daemon, &config, http_config).await
+                http::serve(daemon.clone(), &config, http_config).await
             }
             config::TransportConfig::ReverseWebSocket(websocket_config) => {
-                websocket::serve(daemon, &config, websocket_config).await
+                websocket::serve(daemon.clone(), &config, websocket_config).await
             }
         }
     };
@@ -335,6 +336,7 @@ async fn serve(config: config::Config) -> Result<(), Box<dyn Error + Send + Sync
         result = carrier => result,
         result = health::serve(listener) => result,
     };
+    daemon.shutdown_browser().await;
     if let Some(monitoring) = monitoring {
         monitoring.shutdown().await;
     }

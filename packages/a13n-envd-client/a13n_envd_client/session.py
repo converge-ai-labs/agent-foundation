@@ -11,6 +11,13 @@ from types import TracebackType
 
 from a13n_envd_client.eip.v1 import (
     METHODS,
+    BrowserDescribeParams,
+    BrowserMode,
+    BrowserOpenCdpParams,
+    BrowserPrepareParams,
+    BrowserState,
+    BrowserStopAction,
+    BrowserStopParams,
     ComputerOpenScreenStreamParams,
     ComputerRegion,
     DeviceDescribeParams,
@@ -155,6 +162,73 @@ class EIPDeviceConnection:
                 expected_generation=self._descriptor.generation,
             )
         )
+        if (result.device_id, result.generation) != (self._descriptor.device_id, self._descriptor.generation):
+            await self.close()
+            raise EIPProtocolError("Device identity or generation changed on its connection")
+        return result
+
+    async def browser_describe(self) -> BrowserState:
+        """Read the current Device browser slot without probing or opening a Session."""
+        self._require_browser_method("browser.describe")
+        result = await self._client.browser_describe(
+            BrowserDescribeParams(
+                expected_device_id=self._descriptor.device_id,
+                expected_generation=self._descriptor.generation,
+            )
+        )
+        return await self._check_browser_state(result)
+
+    async def browser_prepare(self, expected_slot: str, *, mode: BrowserMode | None = None) -> BrowserState:
+        """Claim the observed slot and start local approval or managed launch."""
+        self._require_browser_method("browser.prepare")
+        result = await self._client.browser_prepare(
+            BrowserPrepareParams(
+                expected_device_id=self._descriptor.device_id,
+                expected_generation=self._descriptor.generation,
+                expected_slot=expected_slot,
+                mode=mode,
+            )
+        )
+        return await self._check_browser_state(result)
+
+    async def browser_open_cdp(self, expected_slot: str, *, tunnel_token: str) -> BrowserState:
+        """Claim the prepared local socket and request the outbound CDP tunnel."""
+        self._require_browser_method("browser.open_cdp")
+        if (
+            not isinstance(tunnel_token, str)
+            or not 1 <= len(tunnel_token) <= 256
+            or not all(33 <= ord(character) <= 126 for character in tunnel_token)
+        ):
+            raise ValueError("invalid browser tunnel token")
+        result = await self._client.browser_open_cdp(
+            BrowserOpenCdpParams(
+                expected_device_id=self._descriptor.device_id,
+                expected_generation=self._descriptor.generation,
+                expected_slot=expected_slot,
+                tunnel_token=tunnel_token,
+            )
+        )
+        return await self._check_browser_state(result)
+
+    async def browser_stop(self, expected_slot: str, *, action: BrowserStopAction) -> BrowserState:
+        """Disconnect the slot, or also stop the envd-managed browser process."""
+        self._require_browser_method("browser.stop")
+        result = await self._client.browser_stop(
+            BrowserStopParams(
+                expected_device_id=self._descriptor.device_id,
+                expected_generation=self._descriptor.generation,
+                expected_slot=expected_slot,
+                action=action,
+            )
+        )
+        return await self._check_browser_state(result)
+
+    def _require_browser_method(self, method: str) -> None:
+        self._ensure_open()
+        if method not in self._descriptor.available_methods:
+            raise EIPSessionStateError(f"Device does not advertise {method}")
+
+    async def _check_browser_state(self, result: BrowserState) -> BrowserState:
         if (result.device_id, result.generation) != (self._descriptor.device_id, self._descriptor.generation):
             await self.close()
             raise EIPProtocolError("Device identity or generation changed on its connection")

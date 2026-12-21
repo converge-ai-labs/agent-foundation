@@ -1,5 +1,5 @@
 {
-  "descriptor_sha256": "89c457d35beb98db5dfca08d3611a8f1e0698a393fd671d40e06f92540aeffc8",
+  "descriptor_sha256": "d2b82d25c472b834e525b23f0fe2e85424e00892c5669e5484b701158a6d728e",
   "files": [
     "crates/a13n-envd/protocol/eip/v1/descriptor.pb",
     "packages/a13n-envd-client/a13n_envd_client/eip/v1/__init__.py",

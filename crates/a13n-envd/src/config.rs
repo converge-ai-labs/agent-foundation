@@ -9,7 +9,11 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{eip::EIPLimits, retention::minimum_response_bytes, runtime::RuntimeState};
+use crate::{
+    eip::{BrowserChannel, BrowserPolicy, EIPLimits},
+    retention::minimum_response_bytes,
+    runtime::RuntimeState,
+};
 
 const DEFAULT_MAX_REQUEST_BYTES: u64 = 16 * 1024 * 1024;
 const DEFAULT_MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
@@ -56,6 +60,10 @@ const KNOWN_ENVIRONMENT_VARIABLES: &[&str] = &[
     "A13N_ENVD_FULL_CONTROL",
     "A13N_ENVD_COMPUTER_USE",
     "A13N_ENVD_COMPUTER_USE_PERMISSION_TIMEOUT_MS",
+    "A13N_ENVD_BROWSER_MODE",
+    "A13N_ENVD_BROWSER_CHANNEL",
+    "A13N_ENVD_BROWSER_EXECUTABLE",
+    "A13N_ENVD_BROWSER_PROFILE_DIR",
     MACOS_EVENT_USER_DATA_ENV,
 ];
 
@@ -111,6 +119,8 @@ struct FileConfig {
     #[serde(default)]
     health: crate::health::Options,
     monitoring: Option<crate::monitoring::Options>,
+    #[serde(default)]
+    browser: BrowserConfig,
     #[serde(default)]
     execution: crate::execution::Options,
     #[serde(default)]
@@ -199,6 +209,75 @@ impl DaemonLimits {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct BrowserConfig {
+    pub(crate) mode: BrowserPolicy,
+    pub(crate) channel: BrowserChannel,
+    pub(crate) executable: Option<PathBuf>,
+    pub(crate) profile_dir: Option<PathBuf>,
+}
+
+impl Default for BrowserConfig {
+    fn default() -> Self {
+        Self {
+            mode: BrowserPolicy::Off,
+            channel: BrowserChannel::Chrome,
+            executable: None,
+            profile_dir: None,
+        }
+    }
+}
+
+impl BrowserConfig {
+    #[cfg(target_os = "linux")]
+    fn validate_execution(&self, sandbox: &Sandbox, egress: Egress) -> Result<(), ConfigError> {
+        if self.mode != BrowserPolicy::Off && crate::execution::boundary::managed(sandbox, egress) {
+            return Err(ConfigError::new(
+                "browser must be off with the Linux managed broker (controlled egress or deny egress without a restricted sandbox)",
+            ));
+        }
+        Ok(())
+    }
+
+    fn prepare_profile(&mut self, runtime: &Path) -> Result<(), ConfigError> {
+        if matches!(self.mode, BrowserPolicy::Auto | BrowserPolicy::Managed)
+            && let Some(configured) = &self.profile_dir
+        {
+            let mut resolved = validate_browser_profile_path(runtime, configured)?;
+            if !runtime.exists() {
+                // Resolve again once the OS can identify case or normalization aliases
+                // of this directory. Generation cleanup has not started yet.
+                RuntimeState::ensure_parent(runtime).map_err(ConfigError::new)?;
+                resolved = validate_browser_profile_path(runtime, configured)?;
+            }
+            self.profile_dir = Some(resolved);
+        }
+        Ok(())
+    }
+
+    fn validate(&self, transport: &TransportConfig, service: bool) -> Result<(), ConfigError> {
+        if self.mode != BrowserPolicy::Off
+            && (service || !matches!(transport, TransportConfig::ReverseWebSocket(_)))
+        {
+            return Err(ConfigError::new(
+                "browser must be off unless using outbound reverse WebSocket (connect or reverse_websocket); connect-service does not support browser control",
+            ));
+        }
+        for (path, label) in [
+            (&self.executable, "browser.executable"),
+            (&self.profile_dir, "browser.profile_dir"),
+        ] {
+            if path.as_ref().is_some_and(|path| !path.is_absolute()) {
+                return Err(ConfigError::new(format!(
+                    "{label} must be an absolute native path"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub(crate) enum TransportConfig {
     Stdio,
     Http(HttpConfig),
@@ -221,6 +300,7 @@ pub(crate) struct ReverseWebSocketConfig {
 }
 
 pub(crate) struct ConnectionBootstrap {
+    pub(crate) service: bool,
     pub(crate) device_id: String,
     pub(crate) name: Option<String>,
     pub(crate) runtime_directory: PathBuf,
@@ -241,6 +321,8 @@ pub(crate) struct Config {
     pub(crate) monitoring: Option<crate::monitoring::Options>,
     #[serde(default)]
     pub(crate) computer_use: bool,
+    #[serde(default)]
+    pub(crate) browser: BrowserConfig,
     pub(crate) computer_use_permission_timeout: Duration,
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     #[serde(skip)]
@@ -359,10 +441,21 @@ impl Config {
             }
         };
 
+        file.browser.validate(
+            &transport,
+            connection
+                .as_ref()
+                .is_some_and(|connection| connection.service),
+        )?;
+        #[cfg(target_os = "linux")]
+        file.browser
+            .validate_execution(&file.sandbox, file.egress)?;
+
         if let Some(monitoring) = &mut file.monitoring {
             monitoring.validate()?;
         }
 
+        let paired = connection.is_some();
         let runtime_dir = match connection {
             Some(connection) => connection.runtime_directory,
             None => PathBuf::from(required_unicode("A13N_ENVD_RUNTIME_DIR")?),
@@ -384,6 +477,30 @@ impl Config {
             }
         };
         validate_identity(&device_id, "device_id")?;
+        if matches!(
+            file.browser.mode,
+            BrowserPolicy::Auto | BrowserPolicy::Managed
+        ) && file.browser.profile_dir.is_none()
+        {
+            let host = if paired {
+                runtime_dir
+                    .parent()
+                    .expect("paired runtime has a Host directory")
+                    .to_path_buf()
+            } else {
+                let TransportConfig::ReverseWebSocket(websocket) = &transport else {
+                    unreachable!("managed browser requires reverse WebSocket");
+                };
+                installation_state_path(&runtime_dir, file.installation_state_directory.as_deref())?
+                    .join("hosts")
+                    .join(crate::connect::default_host_alias(&websocket.endpoint))
+            };
+            file.browser.profile_dir = Some(
+                host.join("browser")
+                    .join(crate::browser::channel_name(file.browser.channel)),
+            );
+        }
+
         let default_native = file
             .default_working_directory
             .map(Ok)
@@ -412,6 +529,7 @@ impl Config {
         let allow_sudo = file.execution.allow_sudo().map_err(ConfigError::new)?;
         let limits = file.limits;
         validate_limits(&limits)?;
+        file.browser.prepare_profile(&runtime_dir)?;
         let runtime = Some(RuntimeState::prepare(&runtime_dir).map_err(ConfigError::new)?);
         bootstrap_files.push(runtime_dir.clone());
         match &transport {
@@ -496,6 +614,7 @@ impl Config {
             health: file.health,
             monitoring: file.monitoring,
             computer_use,
+            browser: file.browser,
             computer_use_permission_timeout: Duration::from_millis(permission_timeout_ms),
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             managed: false,
@@ -529,6 +648,7 @@ impl Config {
             health: crate::health::Options::default(),
             monitoring: None,
             computer_use: false,
+            browser: BrowserConfig::default(),
             computer_use_permission_timeout: Duration::from_secs(120),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             managed: false,
@@ -973,9 +1093,37 @@ fn installation_state_path(runtime: &Path, state: Option<&Path>) -> Result<PathB
     Ok(state)
 }
 
+fn validate_browser_profile_path(
+    runtime: &Path,
+    configured: &Path,
+) -> Result<PathBuf, ConfigError> {
+    let runtime = canonical_prospective_path(runtime)?;
+    let profile = canonical_prospective_path(configured)?;
+    // Check the configured route too: cleanup can remove a stale generation
+    // on the route even when a nested symlink points to a profile outside it.
+    if runtime.starts_with(&profile)
+        || profile.starts_with(&runtime)
+        || configured
+            .ancestors()
+            .skip(1)
+            .filter_map(|path| fs::canonicalize(path).ok())
+            .any(|path| path.starts_with(&runtime))
+    {
+        return Err(ConfigError::new(
+            "browser.profile_dir and the Envd runtime directory must not overlap",
+        ));
+    }
+    if fs::symlink_metadata(configured).is_ok_and(|meta| !meta.is_dir()) {
+        return Err(ConfigError::new(
+            "browser.profile_dir must be a real directory",
+        ));
+    }
+    Ok(profile)
+}
+
 // Resolve existing parents (including symlink aliases) without creating a
 // directory inside a runtime root we are about to reject.
-fn canonical_prospective_path(path: &Path) -> Result<PathBuf, ConfigError> {
+pub(crate) fn canonical_prospective_path(path: &Path) -> Result<PathBuf, ConfigError> {
     if !path.is_absolute() {
         return Err(ConfigError::new(
             "runtime and installation state directories must be absolute",
@@ -1119,6 +1267,10 @@ struct StartupArguments {
     execution_gid: Option<u32>,
     egress_mode: Option<Egress>,
     computer_use: Option<bool>,
+    browser_mode: Option<BrowserPolicy>,
+    browser_channel: Option<BrowserChannel>,
+    browser_executable: Option<PathBuf>,
+    browser_profile_dir: Option<PathBuf>,
 }
 
 impl StartupArguments {
@@ -1142,6 +1294,10 @@ impl StartupArguments {
                     | "--execution-gid"
                     | "--egress-mode"
                     | "--computer-use"
+                    | "--browser"
+                    | "--browser-channel"
+                    | "--browser-executable"
+                    | "--browser-profile-dir"
             ) {
                 return Err(ConfigError::new(format!("unknown argument: {flag}")));
             }
@@ -1151,15 +1307,22 @@ impl StartupArguments {
             let value = arguments
                 .next()
                 .ok_or_else(|| ConfigError::new(format!("{flag} requires a value")))?;
-            if matches!(flag.as_str(), "--config" | "--default-working-directory") {
+            if matches!(
+                flag.as_str(),
+                "--config"
+                    | "--default-working-directory"
+                    | "--browser-executable"
+                    | "--browser-profile-dir"
+            ) {
                 let path = PathBuf::from(value);
                 if !path.is_absolute() {
                     return Err(ConfigError::new(format!("{flag} path must be absolute")));
                 }
-                if flag == "--config" {
-                    result.config = Some(path);
-                } else {
-                    result.default_working_directory = Some(path);
+                match flag.as_str() {
+                    "--config" => result.config = Some(path),
+                    "--browser-executable" => result.browser_executable = Some(path),
+                    "--browser-profile-dir" => result.browser_profile_dir = Some(path),
+                    _ => result.default_working_directory = Some(path),
                 }
                 continue;
             }
@@ -1172,6 +1335,18 @@ impl StartupArguments {
                 "--description" => result.description = Some(value),
                 "--allow-sudo" => result.allow_sudo = Some(parse_bool(&value, &flag)?),
                 "--computer-use" => result.computer_use = Some(parse_bool(&value, &flag)?),
+                "--browser" => {
+                    result.browser_mode =
+                        Some(serde_json::from_value(value.into()).map_err(|_| {
+                            ConfigError::new("--browser must be off, auto, attach, or managed")
+                        })?)
+                }
+                "--browser-channel" => {
+                    result.browser_channel = Some(
+                        serde_json::from_value(value.into())
+                            .map_err(|_| ConfigError::new("invalid --browser-channel"))?,
+                    )
+                }
                 "--egress-mode" => result.egress_mode = Some(parse_egress(&value)?),
                 "--execution-uid" | "--execution-gid" => {
                     let value = value.parse().map_err(|_| {
@@ -1191,6 +1366,10 @@ impl StartupArguments {
 
     fn apply(self, file: &mut FileConfig) -> Result<(), ConfigError> {
         file.computer_use = self.computer_use.or(file.computer_use);
+        file.browser.mode = self.browser_mode.unwrap_or(file.browser.mode);
+        file.browser.channel = self.browser_channel.unwrap_or(file.browser.channel);
+        file.browser.executable = self.browser_executable.or(file.browser.executable.take());
+        file.browser.profile_dir = self.browser_profile_dir.or(file.browser.profile_dir.take());
         file.execution.allow_sudo = self.allow_sudo.or(file.execution.allow_sudo);
         file.execution.uid = self.execution_uid.or(file.execution.uid);
         file.execution.gid = self.execution_gid.or(file.execution.gid);
@@ -1303,6 +1482,16 @@ fn apply_environment(value: &mut serde_json::Value) -> Result<(), ConfigError> {
     ] {
         if let Some(text) = optional_unicode(name)? {
             value[field] = text.into();
+        }
+    }
+    for (name, field) in [
+        ("A13N_ENVD_BROWSER_MODE", "mode"),
+        ("A13N_ENVD_BROWSER_CHANNEL", "channel"),
+        ("A13N_ENVD_BROWSER_EXECUTABLE", "executable"),
+        ("A13N_ENVD_BROWSER_PROFILE_DIR", "profile_dir"),
+    ] {
+        if let Some(text) = optional_unicode(name)? {
+            set_config_field(value, &["browser", field], text.into());
         }
     }
     if let Some(bind) = optional_unicode("A13N_ENVD_HEALTH_BIND")? {
@@ -1549,6 +1738,159 @@ mod tests {
         for value in ["", "yes", "False", " true", "2"] {
             assert!(super::parse_bool(value, "flag").is_err());
         }
+    }
+
+    #[test]
+    fn browser_options_validate_transport_policy_and_cli_precedence() {
+        use super::{
+            BrowserChannel, BrowserConfig, BrowserPolicy, FileConfig, HttpConfig,
+            ReverseWebSocketConfig, StartupArguments, TransportConfig,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let profile_path = root.path().join("browser-profile");
+        let websocket = TransportConfig::ReverseWebSocket(ReverseWebSocketConfig {
+            endpoint: "ws://127.0.0.1/connect".to_owned(),
+            credential_file: root.path().join("credential"),
+            tls_ca_file: None,
+        });
+        let http = TransportConfig::Http(HttpConfig {
+            bind: "127.0.0.1:8080".parse().unwrap(),
+            credential_file: root.path().join("credential"),
+            tls_certificate_file: None,
+            tls_private_key_file: None,
+        });
+        let mut file: FileConfig = serde_json::from_value(serde_json::json!({
+            "browser": { "mode": "attach", "channel": "chrome-beta", "executable": "relative" }
+        }))
+        .unwrap();
+        assert!(file.browser.validate(&websocket, false).is_err());
+        assert!(
+            StartupArguments::parse(["--browser-executable".into(), "relative".into()]).is_err()
+        );
+        assert!(StartupArguments::parse(["--browser".into(), "enabled".into()]).is_err());
+        assert!(StartupArguments::parse(["--browser-channel".into(), "firefox".into()]).is_err());
+        assert!(StartupArguments::parse(["--browser-only".into()]).is_err());
+        file.browser.executable = None;
+        let args = StartupArguments::parse([
+            "--browser".into(),
+            "managed".into(),
+            "--browser-profile-dir".into(),
+            profile_path.clone().into_os_string(),
+        ])
+        .unwrap();
+        args.apply(&mut file).unwrap();
+        assert_eq!(file.browser.mode, BrowserPolicy::Managed);
+        assert_eq!(file.browser.channel, BrowserChannel::ChromeBeta);
+        assert_eq!(
+            file.browser.profile_dir.as_deref(),
+            Some(profile_path.as_path())
+        );
+        assert!(file.browser.validate(&websocket, false).is_ok());
+        assert!(file.browser.validate(&websocket, true).is_err());
+        assert!(file.browser.validate(&http, false).is_err());
+        assert!(
+            file.browser
+                .validate(&TransportConfig::Stdio, false)
+                .is_err()
+        );
+        assert!(
+            BrowserConfig::default()
+                .validate(&TransportConfig::Stdio, false)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn browser_profile_must_not_overlap_the_runtime_directory() {
+        use super::{BrowserConfig, BrowserPolicy};
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("runtime");
+        let mut browser = BrowserConfig::default();
+        for mode in [BrowserPolicy::Auto, BrowserPolicy::Managed] {
+            browser.mode = mode;
+            for path in [
+                root.path().to_owned(),
+                runtime.clone(),
+                runtime.join("generation-0123456789abcdef0123456789abcdef"),
+            ] {
+                browser.profile_dir = Some(path);
+                let error = browser.prepare_profile(&runtime).unwrap_err();
+                assert!(error.to_string().contains("must not overlap"));
+            }
+        }
+        assert!(!runtime.exists());
+        browser.profile_dir = Some(root.path().join("profile"));
+        browser.prepare_profile(&runtime).unwrap();
+        #[cfg(unix)]
+        {
+            let alias = root.path().join("alias");
+            std::os::unix::fs::symlink(&runtime, &alias).unwrap();
+            browser.profile_dir = Some(alias.join("profile"));
+            assert!(browser.prepare_profile(&runtime).is_err());
+
+            let generation = runtime.join("generation-0123456789abcdef0123456789abcdef");
+            let outside = root.path().join("outside");
+            std::fs::create_dir(&generation).unwrap();
+            std::fs::create_dir(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, generation.join("escape")).unwrap();
+            browser.profile_dir =
+                Some(alias.join("generation-0123456789abcdef0123456789abcdef/escape/profile"));
+            assert!(browser.prepare_profile(&runtime).is_err());
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn first_start_compares_profile_paths_with_the_volumes_case_rules() {
+        use super::{BrowserConfig, BrowserPolicy};
+        let root = tempfile::tempdir().unwrap();
+        let probe = root.path().join("Case-Probe");
+        std::fs::create_dir(&probe).unwrap();
+        let case_insensitive = root.path().join("case-probe").exists();
+        let runtime = root.path().join("runtime");
+        let mut browser = BrowserConfig {
+            mode: BrowserPolicy::Managed,
+            profile_dir: Some(root.path().join("Runtime/profile")),
+            ..BrowserConfig::default()
+        };
+        assert!(!runtime.exists());
+        assert_eq!(browser.prepare_profile(&runtime).is_err(), case_insensitive);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn browser_is_incompatible_with_the_linux_managed_broker() {
+        use super::{BrowserConfig, BrowserPolicy, Egress, Sandbox};
+        let mut browser = BrowserConfig::default();
+        let unrestricted = Sandbox::Disabled {};
+        let restricted = Sandbox::Restricted {
+            grants: vec![],
+            full_disk_read: false,
+        };
+        for mode in [
+            BrowserPolicy::Attach,
+            BrowserPolicy::Auto,
+            BrowserPolicy::Managed,
+        ] {
+            browser.mode = mode;
+            for (sandbox, egress) in [
+                (&unrestricted, Egress::Controlled {}),
+                (&restricted, Egress::Controlled {}),
+                (&unrestricted, Egress::Deny {}),
+            ] {
+                let error = browser.validate_execution(sandbox, egress).unwrap_err();
+                assert!(error.to_string().contains("Linux managed broker"));
+            }
+            browser
+                .validate_execution(&restricted, Egress::Deny {})
+                .unwrap();
+            browser
+                .validate_execution(&unrestricted, Egress::Inherit {})
+                .unwrap();
+        }
+        BrowserConfig::default()
+            .validate_execution(&unrestricted, Egress::Controlled {})
+            .unwrap();
     }
 
     #[test]

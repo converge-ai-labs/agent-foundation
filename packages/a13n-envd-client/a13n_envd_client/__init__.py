@@ -2,6 +2,14 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
+from .browser import (
+    CDP_SUBPROTOCOL,
+    CDP_TUNNEL_TOKEN_HEADER,
+    CdpMessageDecoder,
+    CdpTunnelError,
+    CdpTunnelTransport,
+    encode_cdp_message,
+)
 from .errors import (
     EIPClientError,
     EIPConnectionError,
@@ -32,7 +40,12 @@ except PackageNotFoundError:  # pragma: no cover - source-tree imports without i
     __version__ = "0.0.0"
 
 __all__ = [
+    "CDP_SUBPROTOCOL",
+    "CDP_TUNNEL_TOKEN_HEADER",
     "AcceptedWebSocketTransport",
+    "CdpMessageDecoder",
+    "CdpTunnelError",
+    "CdpTunnelTransport",
     "ControlFrame",
     "EIPClientError",
     "EIPComputerObservationReader",
@@ -64,5 +77,6 @@ __all__ = [
     "StdioTransport",
     "WebSocketConnection",
     "__version__",
+    "encode_cdp_message",
     "normalize_http_endpoint",
 ]

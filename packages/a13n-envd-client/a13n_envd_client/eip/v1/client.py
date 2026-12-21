@@ -4,6 +4,10 @@ from __future__ import annotations
 from typing import Protocol
 
 from .methods import (
+    BROWSER_DESCRIBE,
+    BROWSER_OPEN_CDP,
+    BROWSER_PREPARE,
+    BROWSER_STOP,
     COMPUTER_A11Y_DESCRIBE,
     COMPUTER_A11Y_FIND,
     COMPUTER_A11Y_INSPECT,
@@ -160,6 +164,11 @@ from .models import (
     AccessibilityMutationResult,
     AccessibilityRangeResult,
     AccessibilityTree,
+    BrowserDescribeParams,
+    BrowserOpenCdpParams,
+    BrowserPrepareParams,
+    BrowserState,
+    BrowserStopParams,
     ComputerA11yDescribeParams,
     ComputerA11yFindParams,
     ComputerA11yInspectParams,
@@ -369,6 +378,18 @@ class EIPRequester(Protocol):
 class EIPClient:
     def __init__(self, requester: EIPRequester) -> None:
         self._requester = requester
+
+    async def browser_describe(self, params: BrowserDescribeParams) -> BrowserState:
+        return await self._requester.request(BROWSER_DESCRIBE, params)
+
+    async def browser_open_cdp(self, params: BrowserOpenCdpParams) -> BrowserState:
+        return await self._requester.request(BROWSER_OPEN_CDP, params)
+
+    async def browser_prepare(self, params: BrowserPrepareParams) -> BrowserState:
+        return await self._requester.request(BROWSER_PREPARE, params)
+
+    async def browser_stop(self, params: BrowserStopParams) -> BrowserState:
+        return await self._requester.request(BROWSER_STOP, params)
 
     async def computer_a11y_describe(self, params: ComputerA11yDescribeParams) -> AccessibilityDescription:
         return await self._requester.request(COMPUTER_A11Y_DESCRIBE, params)

@@ -36,7 +36,7 @@ impl RuntimeState {
         Self::prepare_directory(parent, false)
     }
 
-    fn prepare_directory(parent: &Path, broker: bool) -> Result<Self, String> {
+    pub(crate) fn ensure_parent(parent: &Path) -> Result<(), String> {
         fs::create_dir_all(parent)
             .map_err(|error| format!("cannot create runtime parent: {error}"))?;
         let metadata = fs::symlink_metadata(parent)
@@ -44,6 +44,11 @@ impl RuntimeState {
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
             return Err("runtime parent must be a directory, not a symlink".to_owned());
         }
+        Ok(())
+    }
+
+    fn prepare_directory(parent: &Path, broker: bool) -> Result<Self, String> {
+        Self::ensure_parent(parent)?;
         protect_directory(parent)?;
         let parent = crate::device_path::canonicalize(parent)
             .map_err(|error| format!("cannot canonicalize runtime parent: {error}"))?;

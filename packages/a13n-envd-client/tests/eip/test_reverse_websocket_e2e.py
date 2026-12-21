@@ -10,9 +10,22 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
-from a13n_envd_client import AcceptedWebSocketTransport, EIPDeviceConnection, EIPMethodError, EIPTransportClosedError
+from a13n_envd_client import (
+    CDP_SUBPROTOCOL,
+    CDP_TUNNEL_TOKEN_HEADER,
+    AcceptedWebSocketTransport,
+    CdpTunnelTransport,
+    EIPDeviceConnection,
+    EIPMethodError,
+    EIPTransportClosedError,
+)
 from a13n_envd_client.eip.v1 import (
     ArgvCommand,
+    BrowserMode,
+    BrowserPhase,
+    BrowserReason,
+    BrowserState,
+    BrowserStopAction,
     CommandRequest,
     EIPCallContext,
     EIPPath,
@@ -27,6 +40,7 @@ from a13n_envd_client.eip.v1 import (
     ReceiptGetParams,
 )
 from websockets.asyncio.server import Server, ServerConnection, serve
+from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
 from .test_stdio_e2e import device_path
@@ -53,6 +67,7 @@ async def start_daemon(
     config_file: Path,
     runtime_dir: Path,
     ca_file: Path | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> asyncio.subprocess.Process:
     environment = {
         "A13N_ENVD_DEVICE_ID": _DEVICE_ID,
@@ -66,6 +81,8 @@ async def start_daemon(
         environment["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     if ca_file is not None:
         environment["A13N_ENVD_REVERSE_WS_CA_FILE"] = str(ca_file)
+    if extra_env is not None:
+        environment.update(extra_env)
     return await asyncio.create_subprocess_exec(
         str(binary),
         "--config",
@@ -400,5 +417,256 @@ def test_rejected_token_stops_daemon_without_leaking_it(tmp_path: Path) -> None:
         assert returncode != 0
         assert b"attachment authorization failed" in stderr
         assert _TOKEN.encode() not in stderr
+
+    asyncio.run(scenario())
+
+
+def browser_home(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    root = tmp_path / "desktop"
+    if sys.platform == "win32":
+        directory = root / "Google/Chrome/User Data"
+        environment = {"LOCALAPPDATA": str(root)}
+    elif sys.platform == "darwin":
+        directory = root / "Library/Application Support/Google/Chrome"
+        environment = {"HOME": str(root)}
+    else:
+        directory = root / "google-chrome"
+        environment = {"XDG_CONFIG_HOME": str(root)}
+    directory.mkdir(parents=True)
+    return directory, environment
+
+
+async def observe_browser_phase(connection: EIPDeviceConnection, phase: BrowserPhase) -> BrowserState:
+    async with asyncio.timeout(5):
+        while True:
+            snapshot = await connection.browser_describe()
+            if snapshot.phase == phase:
+                return snapshot
+            assert phase == BrowserPhase.FAILED or snapshot.phase != BrowserPhase.FAILED, snapshot
+            await asyncio.sleep(0.01)
+
+
+def test_browser_uses_one_approved_socket_and_disconnects_with_its_exact_carrier(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        binary = a13n_envd_binary()
+        directory, environment = browser_home(tmp_path)
+        runtime, _, credential, config = prepare_config(tmp_path)
+        profile = tmp_path / "managed"
+        config.write_text(json.dumps({"browser": {"mode": "auto", "profile_dir": str(profile)}}))
+        upgrade_started = asyncio.Event()
+        approve = asyncio.Event()
+        browser_fds: asyncio.Queue[ServerConnection] = asyncio.Queue()
+        carriers: asyncio.Queue[ServerConnection] = asyncio.Queue()
+        tunnels: asyncio.Queue[ServerConnection] = asyncio.Queue()
+        browser_requests: list[str] = []
+        tunnel_token = "fictional-conformance-token"
+        path = "/api/devices/dev-resource/connect"
+
+        async def approve_browser(_connection: ServerConnection, request: Request) -> Response | None:
+            browser_requests.append(request.path)
+            upgrade_started.set()
+            await approve.wait()
+            return None
+
+        async def echo_browser(connection: ServerConnection) -> None:
+            await browser_fds.put(connection)
+            async for message in connection:
+                assert isinstance(message, str)
+                assert '"Browser.close"' not in message
+                await connection.send(message)
+
+        async def authorize(connection: ServerConnection, request: Request) -> Response | None:
+            assert request.path == path
+            assert request.headers["Authorization"] == f"Bearer {_TOKEN}"
+            assert "Sec-WebSocket-Extensions" not in request.headers
+            protocol = request.headers["Sec-WebSocket-Protocol"]
+            if protocol == CDP_SUBPROTOCOL:
+                if request.headers[CDP_TUNNEL_TOKEN_HEADER] != tunnel_token:
+                    return connection.respond(403, "invalid token")
+            else:
+                assert protocol == "eip.v1"
+                assert CDP_TUNNEL_TOKEN_HEADER not in request.headers
+            return None
+
+        async def route(connection: ServerConnection) -> None:
+            await (tunnels if connection.subprotocol == CDP_SUBPROTOCOL else carriers).put(connection)
+            await connection.wait_closed()
+
+        ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ssl_context.load_cert_chain(_TLS_FIXTURES / "server.pem", _TLS_FIXTURES / "server-key.pem")
+        async with (
+            serve(
+                echo_browser, "127.0.0.1", 0, process_request=approve_browser, compression=None, max_size=2**21
+            ) as browser,
+            serve(
+                route,
+                "127.0.0.1",
+                0,
+                subprotocols=["eip.v1", CDP_SUBPROTOCOL],
+                process_request=authorize,
+                ssl=ssl_context,
+                compression=None,
+                max_size=2**20,
+            ) as host,
+        ):
+            assert browser.sockets and host.sockets
+            (directory / "DevToolsActivePort").write_text(f"{browser.sockets[0].getsockname()[1]}\n/devtools/browser\n")
+            process = await start_daemon(
+                binary,
+                endpoint=f"wss://127.0.0.1:{host.sockets[0].getsockname()[1]}{path}",
+                credential_file=credential,
+                config_file=config,
+                runtime_dir=runtime,
+                ca_file=_TLS_FIXTURES / "ca.pem",
+                extra_env=environment,
+            )
+            try:
+                async with asyncio.timeout(15):
+                    carrier = await carriers.get()
+                    async with await EIPDeviceConnection.initialize(
+                        AcceptedWebSocketTransport(carrier), expected_device_id=_DEVICE_ID
+                    ) as device:
+                        idle = await device.browser_describe()
+                        assert idle.phase == BrowserPhase.IDLE and idle.slot
+                        assert not browser_requests
+                        first = await device.browser_prepare(idle.slot)
+                        assert first.phase == BrowserPhase.PREPARING and first.slot != idle.slot
+                        with pytest.raises(EIPMethodError) as fenced:
+                            await device.browser_prepare(idle.slot)
+                        assert fenced.value.error.data.error_type == ErrorType.CONFLICT
+                        await upgrade_started.wait()
+                        assert (await device.browser_describe()).phase == BrowserPhase.AWAITING_APPROVAL
+                        same = await device.browser_prepare(first.slot, mode=BrowserMode.ATTACH)
+                        assert same.slot == first.slot
+                        with pytest.raises(EIPMethodError) as conflict:
+                            await device.browser_prepare(first.slot, mode=BrowserMode.MANAGED)
+                        assert conflict.value.error.data.error_type == ErrorType.CONFLICT
+                        approve.set()
+                        first_local = await browser_fds.get()
+                        prepared = await observe_browser_phase(device, BrowserPhase.PREPARED)
+                        assert prepared.slot == first.slot and prepared.mode == BrowserMode.ATTACH
+                        assert (
+                            await device.browser_open_cdp(first.slot, tunnel_token=tunnel_token)
+                        ).phase == BrowserPhase.OPENING
+                        data = await tunnels.get()
+                        await observe_browser_phase(device, BrowserPhase.CONNECTED)
+                        with pytest.raises(EIPMethodError) as already_claimed:
+                            await device.browser_open_cdp(first.slot, tunnel_token=tunnel_token)
+                        assert already_claimed.value.error.data.error_type == ErrorType.CONFLICT
+                        assert browser_requests == ["/devtools/browser"]
+
+                        async def receive() -> str | bytes | None:
+                            try:
+                                return await data.recv()
+                            except ConnectionClosed:
+                                return None
+
+                        message = '{"id":7,"result":"' + "é" * 600_000 + '"}'
+                        transport = CdpTunnelTransport(
+                            receive=receive,
+                            send_bytes=data.send,
+                            close_socket=data.close,
+                            abort_socket=data.transport.abort,
+                        )
+                        await transport.send(message)
+                        assert await transport.recv() == message
+                        # A protocol failure on CDP must leave the exact EIP carrier usable.
+                        await data.send(b"\x08x")
+                        await data.wait_closed()
+                        assert data.close_code == 1002
+                        await first_local.wait_closed()
+                        ended = await observe_browser_phase(device, BrowserPhase.DISCONNECTED)
+                        assert ended.reason == BrowserReason.PROTOCOL_ERROR
+                        second = await device.browser_prepare(ended.slot)
+                        second_local = await browser_fds.get()
+                        await observe_browser_phase(device, BrowserPhase.PREPARED)
+                        await device.browser_open_cdp(second.slot, tunnel_token=tunnel_token)
+                        data = await tunnels.get()
+                        await observe_browser_phase(device, BrowserPhase.CONNECTED)
+                        await carrier.close()
+                        await asyncio.gather(data.wait_closed(), second_local.wait_closed())
+
+                    replacement = await carriers.get()
+                    async with await EIPDeviceConnection.initialize(
+                        AcceptedWebSocketTransport(replacement), expected_device_id=_DEVICE_ID
+                    ) as device:
+                        observed = await device.browser_describe()
+                        assert (observed.generation, observed.slot) == (idle.generation, second.slot)
+                        assert (observed.phase, observed.reason) == (
+                            BrowserPhase.DISCONNECTED,
+                            BrowserReason.CARRIER_LOST,
+                        )
+                        assert (
+                            await device.browser_stop(observed.slot, action=BrowserStopAction.STOP)
+                        ).phase == BrowserPhase.STOPPED
+                        assert not profile.exists()
+            finally:
+                approve.set()
+                stderr = await stop_daemon(process)
+                assert tunnel_token.encode() not in stderr
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("condition", "reason", "mode"),
+    [
+        ("absent", BrowserReason.EXECUTABLE_NOT_FOUND, BrowserMode.MANAGED),
+        ("refused", BrowserReason.EXECUTABLE_NOT_FOUND, BrowserMode.MANAGED),
+        ("denied", BrowserReason.APPROVAL_REJECTED, BrowserMode.ATTACH),
+        ("corrupt", BrowserReason.ENDPOINT_INVALID, BrowserMode.ATTACH),
+    ],
+)
+def test_auto_selects_managed_only_without_an_endpoint_or_listener(
+    tmp_path: Path,
+    condition: str,
+    reason: BrowserReason,
+    mode: BrowserMode,
+) -> None:
+    async def scenario() -> None:
+        binary = a13n_envd_binary()
+        directory, environment = browser_home(tmp_path)
+        runtime, _, credential, config = prepare_config(tmp_path)
+        config.write_text(json.dumps({"browser": {"mode": "auto", "executable": str(tmp_path / "missing-browser")}}))
+
+        async def reject(connection: ServerConnection, _request: Request) -> Response:
+            return connection.respond(403, "approval rejected")
+
+        async def unaccepted(_connection: ServerConnection) -> None:
+            pytest.fail("refusing browser cannot accept a socket")
+
+        async def authorize(_connection: ServerConnection, _request: Request) -> None:
+            return None
+
+        server, accepted, endpoint = await open_listener(tls=False, authorize=authorize)
+        async with server, serve(unaccepted, "127.0.0.1", 0, process_request=reject) as browser:
+            assert browser.sockets
+            port = browser.sockets[0].getsockname()[1]
+            if condition == "refused":
+                browser.close()
+                await browser.wait_closed()
+            if condition in ("refused", "denied"):
+                (directory / "DevToolsActivePort").write_text(f"{port}\n/devtools/browser\n")
+            elif condition == "corrupt":
+                (directory / "DevToolsActivePort").write_text(f"{port}\n/devtools/page/unsafe\n")
+            process = await start_daemon(
+                binary,
+                endpoint=endpoint,
+                credential_file=credential,
+                config_file=config,
+                runtime_dir=runtime,
+                extra_env=environment,
+            )
+            try:
+                carrier = await asyncio.wait_for(accepted.get(), 5)
+                async with await EIPDeviceConnection.initialize(
+                    AcceptedWebSocketTransport(carrier), expected_device_id=_DEVICE_ID
+                ) as device:
+                    idle = await device.browser_describe()
+                    await device.browser_prepare(idle.slot)
+                    failed = await observe_browser_phase(device, BrowserPhase.FAILED)
+                    assert (failed.reason, failed.mode) == (reason, mode)
+            finally:
+                await stop_daemon(process)
 
     asyncio.run(scenario())

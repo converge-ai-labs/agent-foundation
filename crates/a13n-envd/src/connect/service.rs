@@ -217,6 +217,7 @@ pub(crate) async fn prepare(
     let mut config = Config::for_connection(
         arguments.daemon,
         ConnectionBootstrap {
+            service: true,
             device_id: identity,
             name: arguments.name.or_else(|| profile.name.clone()),
             runtime_directory: directory.join("runtime"),

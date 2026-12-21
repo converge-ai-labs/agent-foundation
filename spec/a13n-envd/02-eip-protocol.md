@@ -138,7 +138,7 @@ Response handoff and evidence publication are bounded and atomic at the operatio
 
 | Domain                      | Methods                                                                                                                                                                                          | Replay class                        |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- |
-| Device                      | `initialize`, `device.describe`, `device.metrics`, `directory.list`, `session.open`                                                                                                              | Ledger-external                     |
+| Device                      | `initialize`, `device.describe`, `device.metrics`, `directory.list`, `session.open`, optional [`browser.*`](12-browser.md#device-operations-and-slot-fence)                                      | Ledger-external                     |
 | Session lifecycle           | `session.attach`, `session.detach`, `session.keepalive`, `session.close`                                                                                                                         | Ledger-external                     |
 | Session observation         | `environment.readiness`, `environment.describe`                                                                                                                                                  | `active_only`                       |
 | Evidence/control            | `operation.cancel`, `receipt.get`                                                                                                                                                                | `active_only`                       |
@@ -153,6 +153,8 @@ Response handoff and evidence publication are bounded and atomic at the operatio
 [Computer use](10-computer-use.md) includes active-only `computer.describe`, `computer.observe`, `computer.zoom`, `computer.close_observation`, and `computer.read_clipboard`, plus terminal-evidence `computer.click`, `computer.move`, `computer.drag`, `computer.scroll`, `computer.type_text`, `computer.press_keys`, and `computer.write_clipboard`. The active-only `computer.open_screen_stream` and `computer.close_screen_stream` methods use the same observation authority. Screenshot and [live frame](10-computer-use.md#live-screen-streams) bytes use the reader data plane. The canonical accessibility IDL defines seven active-only `computer.a11y_*` reads and 81 independent terminal-evidence AX/UIA/AT-SPI mutations. Their native ownership, bounded reads and uncertain-dispatch semantics belong to [native accessibility](10-computer-use.md#native-accessibility).
 
 Unknown methods return `method_not_found`; known unavailable methods return `unsupported` before dispatch. Exact available methods determine support. `ExecutionFeatures` advertises optional native resource limits and signals, not per-command sandbox/network policy.
+
+[Device browser operations](12-browser.md#device-operations-and-slot-fence) are session-free and ledger-external. Clients use `available_methods` to discover them; the Device descriptor has no browser-specific fields.
 
 ## Opaque Selectors
 
