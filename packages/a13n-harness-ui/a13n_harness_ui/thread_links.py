@@ -378,6 +378,10 @@ class ThreadLinks:
             views = tuple(self._url_view(link) for link in retained.get(thread.thread_id, ()))
             saved = False
         else:
+            if mode == "background":
+                # Match the cached snapshot order. Otherwise every multi-URL refresh
+                # emits another links hint, which also refreshes sidebar activity.
+                urls.sort(key=lambda link: link.created_at, reverse=True)
             views, saved = await self._refresh_urls(thread.thread_id, urls)
         return ThreadLinksView(worktrees=worktrees, worktree_mode_available=mode_available, urls=views), saved
 

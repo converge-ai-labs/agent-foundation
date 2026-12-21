@@ -87,6 +87,13 @@ async def test_status_partitions_off_page_attention_and_coordinator_workers(tmp_
             unread.thread_id,
         }
         assert pending[waiting.thread_id]["waiting_worker"]
+        assert await app._store.threads.waiting_root_ids(coordinators=[waiting.thread_id]) == (
+            waiting_worker.thread_id,
+        )
+        assert not await app._store.threads.waiting_root_ids(coordinators=[working.thread_id])
+        lookup = await app.lookup_thread_activity(thread_ids=(waiting.thread_id, working.thread_id))
+        assert {row.thread.thread_id for row in lookup if row.waiting_worker} == {waiting.thread_id}
+        assert {row.thread.thread_id for row in lookup if row.active_worker_count} == {working.thread_id}
         assert pending[decision.thread_id]["pending_decision"]["count"] == 1
         assert pending[orphaned_attempt.thread_id]["thread"]["last_execution"]["status"] == "unknown"
         assert list(keyed(first["rows"])) == [newer[-1].thread_id]

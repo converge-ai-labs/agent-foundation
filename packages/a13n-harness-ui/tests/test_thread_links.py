@@ -249,6 +249,8 @@ async def test_background_links_return_cached_targets_and_signal_only_changes(tm
         target = "https://github.com/example/project/pull/8"
         params = {"refresh": "background"}
         headers = {"Authorization": "Bearer owner-test-key"}
+        # Multiple targets must not turn an unchanged refresh into another links hint.
+        await app._store.threads.link(deferred, "url", "https://example.com/guide", None)
         for thread_id in (first, other, deferred):
             await app._store.threads.link(thread_id, "url", target, None)
         save_statuses = app._store.threads.save_url_link_statuses

@@ -5,14 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Generator, Iterator, Mapping
+from collections.abc import Generator, Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
 from itertools import chain, islice
 from pathlib import Path
 from stat import S_ISREG
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from time import sleep, time
 from typing import TYPE_CHECKING, Annotated, TypeVar
 from uuid import uuid4
@@ -39,6 +39,8 @@ OBJECT_GRACE_SECONDS = 86400
 _REFERENCE_READ_AHEAD = 256  # One entry per possible two-digit digest prefix.
 _SMALL_ENVELOPE_BYTES = 1024 * 1024
 _PUBLICATION_BLOCK_BYTES = 1024 * 1024
+_CHECKPOINT_REPLAY_BYTES = 16 * 1024 * 1024
+_CHECKPOINT_REPLAY_SLOTS = BoundedSemaphore(4)
 _ObjectModelT = TypeVar("_ObjectModelT", bound=BaseModel)
 _PAYLOAD_ADAPTER = TypeAdapter(JsonValue)
 _LOGGER = get_logger(__name__)
@@ -232,6 +234,7 @@ class ImmutableObjectStore:
         value: BaseModel,
         object_schema_version: str = "1",
         payload_codec_version: str | None = None,
+        bounded_display_value: bool = False,
     ) -> ObjectEnvelope:
         """Publish inside an existing storage worker without another thread hop."""
         payload = value.model_dump(mode="json")
@@ -242,6 +245,7 @@ class ImmutableObjectStore:
             payload_codec_version=self._resolve_codec(object_kind, payload_codec_version),
             created_at=None,
             trusted_payload=True,
+            bounded_display_value=bounded_display_value,
         )
 
     @staticmethod
@@ -484,6 +488,7 @@ class ImmutableObjectStore:
         payload_codec_version: str,
         created_at: datetime | None,
         trusted_payload: bool = False,
+        bounded_display_value: bool = False,
     ) -> ObjectEnvelope:
         try:
             envelope = ObjectEnvelope(
@@ -503,19 +508,39 @@ class ImmutableObjectStore:
                 code="object_payload_invalid",
                 details={"object_kind": object_kind.value},
             ) from exc
+        # Only retain blocks for this publication. Concurrent writers never wait
+        # for memory, and the existing streaming path handles overflow.
+        checkpoint = object_kind in {
+            ObjectKind.continuation_state,
+            ObjectKind.continuation_display,
+            ObjectKind.display_content,
+        }
+        if trusted_payload and (object_kind == ObjectKind.display_page or bounded_display_value):
+            encoded = _canonical_json(payload, sort_keys=payload_codec_version == "1")
+            return self._publish_envelope(envelope, encoded=encoded)
+        if checkpoint and _CHECKPOINT_REPLAY_SLOTS.acquire(blocking=False):
+            replay: list[bytes] = []
+            try:
+                return self._publish_envelope(envelope, replay=replay)
+            finally:
+                replay.clear()
+                _CHECKPOINT_REPLAY_SLOTS.release()
+        return self._publish_envelope(envelope)
+
+    def _publish_envelope(
+        self, envelope: ObjectEnvelope, *, encoded: bytes | None = None, replay: list[bytes] | None = None
+    ) -> ObjectEnvelope:
         header_fields = _encoded_header_fields(envelope)
         sort_payload = envelope.payload_codec_version == "1"
-        # Display pages are byte bounded by the writer. Encode once for both
-        # identity and compression; keep unbounded checkpoint fields streaming.
-        encoded = (
-            _canonical_json(payload, sort_keys=sort_payload)
-            if trusted_payload and object_kind == ObjectKind.display_page
-            else None
+        identity_payload = (
+            _capture_payload(_iter_canonical_json(envelope.payload, sort_keys=sort_payload), replay)
+            if replay is not None
+            else encoded
         )
         identity_hasher = hashlib.sha256()
         identity_len = 0
         identity = _iter_canonical_envelope(
-            header_fields, envelope.payload, sort_payload=sort_payload, identity=True, encoded_payload=encoded
+            header_fields, envelope.payload, sort_payload=sort_payload, identity=True, encoded_payload=identity_payload
         )
         for chunk in _publication_blocks(identity):
             identity_hasher.update(chunk)
@@ -541,7 +566,7 @@ class ImmutableObjectStore:
                 "Increase process.max_object_bytes and restart the application before retrying.",
                 code="object_too_large",
                 details={
-                    "object_kind": object_kind.value,
+                    "object_kind": envelope.object_kind.value,
                     "actual_bytes": uncompressed_len,
                     "max_object_bytes": self._settings.max_object_bytes,
                 },
@@ -554,7 +579,7 @@ class ImmutableObjectStore:
                 envelope.payload,
                 sort_payload=sort_payload,
                 uncompressed_len=uncompressed_len,
-                encoded_payload=encoded,
+                encoded_payload=replay or encoded,
             )
             del header_fields
             if not self._verify_stage_stream(stage, expected_size=uncompressed_len, digests=digests):
@@ -575,7 +600,7 @@ class ImmutableObjectStore:
         *,
         sort_payload: bool,
         uncompressed_len: int,
-        encoded_payload: bytes | None = None,
+        encoded_payload: bytes | Iterable[bytes] | None = None,
     ) -> tuple[bytes, bytes]:
         full_hasher = hashlib.sha256()
         frame_hasher = hashlib.sha256()
@@ -837,7 +862,7 @@ def _iter_canonical_envelope(
     *,
     sort_payload: bool,
     identity: bool = False,
-    encoded_payload: bytes | None = None,
+    encoded_payload: bytes | Iterable[bytes] | None = None,
 ) -> Iterator[bytes | memoryview]:
     # Codec 2 retains payload mapping order: providers render structured tool
     # results as text, so sorting a checkpoint would change the resumed prompt.
@@ -855,13 +880,31 @@ def _iter_canonical_envelope(
         yield _canonical_json(key)
         yield b":"
         if key == "payload":
-            if encoded_payload is not None:
+            if isinstance(encoded_payload, bytes):
                 yield encoded_payload
+            elif encoded_payload is not None:
+                yield from encoded_payload
             else:
                 yield from _iter_canonical_json(payload, sort_keys=sort_payload)
         else:
             yield header_fields[key]
     yield b"}"
+
+
+def _capture_payload(parts: Iterator[bytes | memoryview], replay: list[bytes]) -> Iterator[bytes]:
+    # Only the payload is identical between the identity and stored envelopes.
+    # On overflow, finish hashing this stream and re-encode for staging as usual.
+    remaining = _CHECKPOINT_REPLAY_BYTES
+    blocks = _publication_blocks(parts)
+    for block in blocks:
+        remaining -= len(block)
+        if remaining < 0:
+            replay.clear()
+            yield block
+            yield from blocks
+            return
+        replay.append(block)
+        yield block
 
 
 def _publication_blocks(parts: Iterator[bytes | memoryview]) -> Iterator[bytes]:

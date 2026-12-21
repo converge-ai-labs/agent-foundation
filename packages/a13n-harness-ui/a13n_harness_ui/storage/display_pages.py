@@ -438,7 +438,11 @@ def _externalize(objects: ImmutableObjectStore, item: Item) -> tuple[Item, tuple
         purpose: Literal["value", "private"] = "value" if field in _PUBLIC_FIELDS else "private"
         ref = (
             objects.publish_model_sync(
-                object_kind=ObjectKind.display_content, value=DisplayContent(purpose=purpose, value=value)
+                object_kind=ObjectKind.display_content,
+                value=DisplayContent(purpose=purpose, value=value),
+                # The field was already sized for its public reference. Small
+                # values can use the same single encoding as a bounded page.
+                bounded_display_value=len(encoded) <= PAGE_BYTES,
             )
         ).ref
         edges.append(DisplayField(field=field, ref=ref, purpose=purpose))
@@ -702,7 +706,7 @@ async def write_tail(
                 value=DisplayContent(purpose="continuation", value=history.continuation.model_dump(mode="json")),
             )
         ).ref
-    return DisplayTail(**span.model_dump(), parser_ref=parser_ref)
+    return DisplayTail(**dict(span), parser_ref=parser_ref)
 
 
 async def read_page(objects: ImmutableObjectStore, pointer: DisplayPageRef) -> DisplayPage:
