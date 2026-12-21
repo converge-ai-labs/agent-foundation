@@ -4699,5 +4699,8 @@
   "Live Computer connection timed out.": "Live Computer の接続がタイムアウトしました。",
   "Microphone access is unavailable.": "マイクにアクセスできません。",
   "Speaker playback is unavailable.": "スピーカーで再生できません。",
-  "Retry loading earlier messages": "以前のメッセージを再読み込み"
+  "Retry loading earlier messages": "以前のメッセージを再読み込み",
+  "Input timeline": "入力のタイムライン",
+  "Input {{number}}: {{preview}}": "入力 {{number}}：{{preview}}",
+  "Input {{number}}": "入力 {{number}}"
 }

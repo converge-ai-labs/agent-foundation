@@ -20,7 +20,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("loads directory pages only while open, merges newer tail turns without dropping them, and avoids misleading numbers", async () => {
+it("auto-loads directory pages for partial windows, merges newer tail turns without dropping them, and hides load more once complete", async () => {
   const GET = vi
     .fn()
     .mockResolvedValueOnce({
@@ -47,12 +47,12 @@ it("loads directory pages only while open, merges newer tail turns without dropp
     defaultOptions: { queries: { retry: false } },
   });
   const select = vi.fn();
-  const renderNav = (continuation: string) => (
+  const view = render(
     <QueryClientProvider client={client}>
       <TransportContext value={{ client: { GET } } as unknown as Transport}>
         <InputNavigation
           threadId="one"
-          continuation={continuation}
+          continuation="C1"
           turns={[
             {
               turn_id: "latest",
@@ -118,50 +118,93 @@ it("loads directory pages only while open, merges newer tail turns without dropp
           ]}
         />
       </TransportContext>
-    </QueryClientProvider>
+    </QueryClientProvider>,
   );
-  const view = render(renderNav("C1"));
-  // Never fetches on mount before the user opens the popover.
-  expect(GET).not.toHaveBeenCalled();
-
-  fireEvent.click(screen.getByRole("button", { name: "Input history" }));
+  // Partial window auto-fetches page 1 without waiting for a click on "...".
   await waitFor(() => expect(GET).toHaveBeenCalledTimes(1));
-  const first = await screen.findByRole("button", { name: /First input/ });
-  // Directory entry 1 is numbered; newer loaded tail turns remain visible
-  // without misleading 1-based numbers while more pages exist.
-  expect(first.querySelector("small")?.textContent).toBe("1");
-  const latest = screen.getByRole("button", { name: /Latest input/ });
-  expect(latest.querySelector("small")).toBeNull();
-  const converted = screen.getByRole("button", {
-    name: /Locally accepted text…/,
-  });
-  expect(converted.querySelector("small")).toBeNull();
+  await screen.findByRole("button", { name: "Input 1: First input" });
+  // Newer loaded tail turns stay visible without misleading 1-based numbers
+  // while additional directory pages remain.
+  expect(screen.getByRole("button", { name: "Latest input" })).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Locally accepted text…" }),
+  ).toBeTruthy();
   expect(screen.queryByText("Not in directory")).toBeNull();
-  expect(screen.queryByText(/Unconfirmed input/)).toBeNull();
-  expect(screen.getByText("Output: First saved answer")).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: /Unconfirmed input/ }),
+  ).toBeNull();
 
-  fireEvent.click(screen.getByRole("button", { name: "Load more inputs" }));
+  // Clicking "..." loads the remaining page and merges into exact 1..4 ticks.
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Load more inputs" }),
+  );
   await waitFor(() => expect(GET).toHaveBeenCalledTimes(2));
-  const second = await screen.findByRole("button", { name: /Second input/ });
-  expect(second.querySelector("small")?.textContent).toBe("2");
+  const second = await screen.findByRole("button", {
+    name: "Input 2: Second input",
+  });
   expect(
-    screen.getByRole("button", { name: /Latest input/ }).querySelector("small")
-      ?.textContent,
-  ).toBe("3");
+    screen.getByRole("button", { name: "Input 3: Latest input" }),
+  ).toBeTruthy();
   expect(
-    screen
-      .getByRole("button", { name: /Locally accepted text…/ })
-      .querySelector("small")?.textContent,
-  ).toBe("4");
-  expect(GET.mock.calls.every(([path]) => path.endsWith("/inputs"))).toBe(true);
-  expect(GET.mock.calls[1][1].params.query.cursor).toBe("next");
+    screen.getByRole("button", { name: "Input 4: Locally accepted text…" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Load more inputs" })).toBeNull();
 
+  fireEvent.focus(screen.getByRole("button", { name: "Input 1: First input" }));
+  expect(await screen.findByText("First saved answer")).toBeTruthy();
   fireEvent.click(second);
   expect(select).toHaveBeenCalledWith("second");
+  fireEvent.click(screen.getByRole("button", { name: "Input history" }));
+  expect(await screen.findByText("Output: First saved answer")).toBeTruthy();
+  fireEvent.click(screen.getByText("Output: First saved answer"));
+  expect(select).toHaveBeenLastCalledWith("first");
+  expect(GET.mock.calls.every(([path]) => path.endsWith("/inputs"))).toBe(true);
+  expect(GET.mock.calls[1][1].params.query.cursor).toBe("next");
+  view.unmount();
+  client.clear();
+});
 
-  // Checkpoint turnover while closed must not trigger a background refetch.
-  view.rerender(renderNav("C2"));
-  await waitFor(() => expect(GET).toHaveBeenCalledTimes(2));
+it("does not fetch directory entries or show load more when the whole chat is already loaded", () => {
+  const GET = vi.fn();
+  const client = new QueryClient();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <TransportContext value={{ client: { GET } } as unknown as Transport}>
+        <InputNavigation
+          threadId="one"
+          continuation="C1"
+          turns={[
+            {
+              turn_id: "first",
+              input_position: 0,
+              end_position: 2,
+              preview: "First input",
+            },
+            {
+              turn_id: "second",
+              input_position: 2,
+              end_position: 4,
+              preview: "Second input",
+            },
+          ]}
+          hasEarlier={false}
+          hasLater={false}
+          reader={createRef()}
+          revision={1}
+          onSelect={() => {}}
+          localInputs={[]}
+        />
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  expect(GET).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole("button", { name: "Input 1: First input" }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Input 2: Second input" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Load more inputs" })).toBeNull();
   view.unmount();
   client.clear();
 });

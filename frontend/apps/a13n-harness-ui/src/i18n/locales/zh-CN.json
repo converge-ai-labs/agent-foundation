@@ -4699,5 +4699,8 @@
   "Live Computer connection timed out.": "连接电脑协作超时。",
   "Microphone access is unavailable.": "无法访问麦克风。",
   "Speaker playback is unavailable.": "无法通过扬声器播放音频。",
-  "Retry loading earlier messages": "重试加载更早消息"
+  "Retry loading earlier messages": "重试加载更早消息",
+  "Input timeline": "输入时间线",
+  "Input {{number}}: {{preview}}": "输入 {{number}}：{{preview}}",
+  "Input {{number}}": "输入 {{number}}"
 }

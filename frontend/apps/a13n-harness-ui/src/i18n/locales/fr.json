@@ -4803,5 +4803,8 @@
   "Live Computer connection timed out.": "Délai de connexion de Live Computer dépassé.",
   "Microphone access is unavailable.": "Accès au microphone indisponible.",
   "Speaker playback is unavailable.": "Lecture sur le haut-parleur indisponible.",
-  "Retry loading earlier messages": "Réessayer de charger les messages précédents"
+  "Retry loading earlier messages": "Réessayer de charger les messages précédents",
+  "Input timeline": "Chronologie des entrées",
+  "Input {{number}}: {{preview}}": "Entrée {{number}} : {{preview}}",
+  "Input {{number}}": "Entrée {{number}}"
 }

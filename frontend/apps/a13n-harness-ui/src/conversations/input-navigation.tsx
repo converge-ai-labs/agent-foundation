@@ -8,9 +8,13 @@ import {
   PopoverTrigger,
   PopoverPopup,
   PopoverTitle,
+  Tooltip,
+  TooltipTrigger,
+  TooltipPopup,
 } from "a13n-ui";
 import {
   ListBullets,
+  DotsThree,
   CircleNotch,
   ArrowClockwise,
 } from "@phosphor-icons/react";
@@ -51,13 +55,16 @@ export function InputNavigation({
   const { client } = useTransport();
   const { owns } = useConnectivity();
   const [active, setActive] = useState<string>();
+  const [hovered, setHovered] = useState<number>();
+  const [focused, setFocused] = useState<number>();
   const [open, setOpen] = useState(false);
   // On phones the trigger floats over prose, so it appears while reading moves.
   const [scrolling, setScrolling] = useState(false);
+  const waveOrigin = hovered ?? focused;
   const needsDirectory = !!continuation && (hasEarlier || hasLater);
   const query = useInfiniteQuery({
     queryKey: ["thread", threadId, "inputs", continuation],
-    enabled: open && needsDirectory,
+    enabled: needsDirectory,
     staleTime: Infinity,
     retry: retryHistoryRead,
     initialPageParam: undefined as string | undefined,
@@ -83,8 +90,8 @@ export function InputNavigation({
     query.refetch,
     query.isSuccess,
   );
-  // Merge oldest-first directory pages with the currently loaded turns and
-  // accepted local sends, deduplicating by turn_id so newer turns never vanish.
+  // Merge oldest-first directory pages with loaded turns and accepted local
+  // sends, deduplicating by turn_id so newer ticks never vanish above 100 turns.
   const loadedById = new Map<string, InputItem>(
     turns.map((turn) => [turn.turn_id, turn]),
   );
@@ -173,6 +180,11 @@ export function InputNavigation({
         setScrolling(false);
       }, 2000);
     };
+    // Only the reader's own touch or wheel movement reveals the trigger, so a
+    // jump that scrolls programmatically never covers the turn it lands on.
+    // Momentum scrolling keeps a revealed trigger visible. Listen at the
+    // document so a remounted reader element (for example after a workspace
+    // layout change) still reveals; scroll does not bubble, so capture.
     const gesture = (event: Event) => {
       if (
         event.target instanceof Node &&
@@ -200,15 +212,14 @@ export function InputNavigation({
     onSelect(id);
   };
   const totalCount = directoryItems.length + tailItems.length;
-  if (totalCount < 2 && !hasEarlier && !hasLater && !query.isError) return null;
   const localError = query.isError && !owns(query.error);
-  const showLoadControl =
-    !owns(query.error) && (query.isFetching || query.hasNextPage || localError);
+  const canLoad = !owns(query.error) && (query.hasNextPage || localError);
+  if (totalCount < 2 && !canLoad) return null;
   const tailNumbered =
     directoryItems.length > 0
       ? !query.hasNextPage && query.isSuccess
       : !hasEarlier;
-  const moreLabel = query.isFetching
+  const moreLabel = query.isFetchingNextPage
     ? t("Loading more inputs")
     : localError
       ? t("Retry input navigation")
@@ -220,29 +231,58 @@ export function InputNavigation({
     else if (query.hasNextPage) void query.fetchNextPage();
     else void query.refetch();
   };
-  const MoreIcon = query.isFetching
+  const MoreIcon = query.isFetchingNextPage
     ? CircleNotch
     : localError
       ? ArrowClockwise
-      : undefined;
-  const loadControl = showLoadControl ? (
-    <Button
-      variant="ghost"
-      size="sm"
-      className={styles.more}
-      disabled={query.isFetching}
-      onClick={loadMore}
-    >
-      {MoreIcon && (
-        <MoreIcon
-          aria-hidden="true"
-          className={query.isFetching ? styles.spinner : undefined}
-        />
-      )}
-      {moreLabel}
-    </Button>
-  ) : null;
-  const renderItem = (item: InputItem, number?: number) => (
+      : DotsThree;
+  const renderTick = (
+    item: InputItem,
+    visualIndex: number,
+    number?: number,
+  ) => (
+    <Tooltip key={item.turn_id}>
+      <TooltipTrigger
+        render={<button type="button" className={styles.tick} />}
+        aria-label={
+          number !== undefined
+            ? t("Input {{number}}: {{preview}}", {
+                number,
+                preview: item.preview,
+              })
+            : item.preview
+        }
+        aria-current={active === item.turn_id ? "location" : undefined}
+        data-proximity={
+          waveOrigin === undefined
+            ? undefined
+            : Math.abs(visualIndex - waveOrigin)
+        }
+        delay={80}
+        onMouseEnter={() => setHovered(visualIndex)}
+        onFocus={() => setFocused(visualIndex)}
+        onBlur={() => setFocused(undefined)}
+        onClick={() => select(item.turn_id)}
+      >
+        <span aria-hidden="true" />
+      </TooltipTrigger>
+      <TooltipPopup side="right" align="center" className={styles.preview}>
+        <small>
+          {number !== undefined
+            ? t("Input {{number}}", { number })
+            : t("Input history")}
+        </small>
+        <p>{item.preview}</p>
+        <div className={styles.output}>
+          <small>{t("Output")}</small>
+          <p className={!item.output_preview ? styles.emptyOutput : undefined}>
+            {item.output_preview || t("No saved output")}
+          </p>
+        </div>
+      </TooltipPopup>
+    </Tooltip>
+  );
+  const renderMenuButton = (item: InputItem, number?: number) => (
     <button
       type="button"
       key={item.turn_id}
@@ -260,34 +300,85 @@ export function InputNavigation({
       </span>
     </button>
   );
+  const railMore = canLoad ? (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      aria-label={moreLabel}
+      title={moreLabel}
+      disabled={query.isFetching}
+      onClick={loadMore}
+    >
+      <MoreIcon aria-hidden="true" />
+    </Button>
+  ) : null;
+  const menuMore = canLoad ? (
+    <Button
+      variant="ghost"
+      size="sm"
+      disabled={query.isFetching}
+      onClick={loadMore}
+    >
+      {moreLabel}
+    </Button>
+  ) : null;
   return (
-    <div className={styles.root} data-revealed={scrolling || open || undefined}>
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger
-          render={
-            <Button variant="ghost" size="icon-sm" className={styles.trigger} />
-          }
-          aria-label={t("Input history")}
-          title={t("Input history")}
-        >
-          <ListBullets aria-hidden="true" />
-        </PopoverTrigger>
-        <PopoverPopup side="bottom" align="start" className={styles.menu}>
-          <PopoverTitle>{t("Input history")}</PopoverTitle>
-          <nav aria-label={t("Input history")}>
-            {directoryItems.length === 0 && loadControl}
-            {directoryItems.map((item, index) => renderItem(item, index + 1))}
-            {directoryItems.length > 0 && tailItems.length > 0 && loadControl}
-            {tailItems.map((item, index) =>
-              renderItem(
-                item,
-                tailNumbered ? directoryItems.length + index + 1 : undefined,
-              ),
-            )}
-            {directoryItems.length > 0 && tailItems.length === 0 && loadControl}
-          </nav>
-        </PopoverPopup>
-      </Popover>
-    </div>
+    <>
+      <nav
+        className={styles.rail}
+        aria-label={t("Input timeline")}
+        onMouseLeave={() => setHovered(undefined)}
+      >
+        {directoryItems.length === 0 && railMore}
+        {directoryItems.map((item, index) =>
+          renderTick(item, index, index + 1),
+        )}
+        {directoryItems.length > 0 && tailItems.length > 0 && railMore}
+        {tailItems.map((item, index) =>
+          renderTick(
+            item,
+            directoryItems.length + index,
+            tailNumbered ? directoryItems.length + index + 1 : undefined,
+          ),
+        )}
+        {directoryItems.length > 0 && tailItems.length === 0 && railMore}
+      </nav>
+      <div
+        className={styles.mobile}
+        data-revealed={scrolling || open || undefined}
+      >
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className={styles.mobileTrigger}
+              />
+            }
+            aria-label={t("Input history")}
+          >
+            <ListBullets aria-hidden="true" />
+          </PopoverTrigger>
+          <PopoverPopup side="bottom" align="start" className={styles.menu}>
+            <PopoverTitle>{t("Input history")}</PopoverTitle>
+            <nav aria-label={t("Input history")}>
+              {directoryItems.length === 0 && menuMore}
+              {directoryItems.map((item, index) =>
+                renderMenuButton(item, index + 1),
+              )}
+              {directoryItems.length > 0 && tailItems.length > 0 && menuMore}
+              {tailItems.map((item, index) =>
+                renderMenuButton(
+                  item,
+                  tailNumbered ? directoryItems.length + index + 1 : undefined,
+                ),
+              )}
+              {directoryItems.length > 0 && tailItems.length === 0 && menuMore}
+            </nav>
+          </PopoverPopup>
+        </Popover>
+      </div>
+    </>
   );
 }

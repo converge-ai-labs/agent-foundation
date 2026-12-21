@@ -1013,9 +1013,12 @@ function ConversationContent({
     );
   const visibleSaved = `${publication?.revision ?? ""}:${continuation}:${entries.length}:${draft.localInputs.map((input) => input.id).join(",")}`;
   const lastContent = useRef("");
+  const lastSelectedTurn = useRef(selectedTurn);
   const layoutTranscript = (visibleContent?: string) => {
     const element = reader.current;
     if (!pageReady || !element || (!history.data && !publication)) return;
+    const switchedWindow = lastSelectedTurn.current !== selectedTurn;
+    lastSelectedTurn.current = selectedTurn;
     const restored = !!restoreScroll.current;
     if (restoreScroll.current) {
       try {
@@ -1047,6 +1050,7 @@ function ConversationContent({
       if (scrollFrame.current === null) scrollToLatest(true);
     } else if (
       !restored &&
+      !switchedWindow &&
       !olderAnchor.current &&
       visibleContent !== undefined &&
       lastContent.current !== visibleContent
@@ -1916,9 +1920,6 @@ function ConversationContent({
                           : "Load newer",
                       )}
                     </Button>
-                    <Button variant="ghost" onClick={backToLatest}>
-                      {t("Back to latest")}
-                    </Button>
                   </div>
                 )}
                 {!terminalTurn && failureNotice}
@@ -1967,14 +1968,18 @@ function ConversationContent({
             </div>
           </div>
         </div>
-        {(newOutput || (responseNeeded && (hasLater || scrolledAway))) && (
+        {(newOutput || hasLater || (responseNeeded && scrolledAway)) && (
           <Button
             className={styles.newOutput}
             variant="outline"
             onClick={backToLatest}
           >
             <ArrowDown />
-            {responseNeeded ? t("Response needed") : t("New output")}
+            {responseNeeded && (hasLater || scrolledAway)
+              ? t("Response needed")
+              : newOutput
+                ? t("New output")
+                : t("Back to latest")}
           </Button>
         )}
         {!hasComposer && renderWorkInspector?.()}

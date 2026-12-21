@@ -4751,5 +4751,8 @@
   "Live Computer connection timed out.": "लाइव कंप्यूटर कनेक्शन का समय समाप्त हुआ।",
   "Microphone access is unavailable.": "माइक्रोफ़ोन की पहुँच उपलब्ध नहीं है।",
   "Speaker playback is unavailable.": "स्पीकर पर ऑडियो चलाना उपलब्ध नहीं है।",
-  "Retry loading earlier messages": "पिछले संदेश फिर से लोड करें"
+  "Retry loading earlier messages": "पिछले संदेश फिर से लोड करें",
+  "Input timeline": "इनपुट टाइमलाइन",
+  "Input {{number}}: {{preview}}": "इनपुट {{number}}: {{preview}}",
+  "Input {{number}}": "इनपुट {{number}}"
 }

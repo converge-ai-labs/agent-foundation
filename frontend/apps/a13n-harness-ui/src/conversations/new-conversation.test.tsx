@@ -1517,10 +1517,18 @@ it("returns to the latest window when New output is clicked from a historical in
   mockConversationWindows();
   mount(`/threads/${id}`);
   await screen.findByText("Latest answer");
-  fireEvent.click(screen.getByRole("button", { name: "Input history" }));
-  fireEvent.click(await screen.findByRole("button", { name: /Earlier task/ }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Input 1: Earlier task" }),
+  );
   await screen.findByText("Earlier answer");
   expect(screen.queryByText("Latest answer")).toBeNull();
+  // Jumping to an older window shows one Back to latest pill (not duplicate
+  // Back to latest + New output).
+  expect(
+    screen.getAllByRole("button", { name: "Back to latest" }),
+  ).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "New output" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Load newer" })).toBeTruthy();
   // A refreshed checkpoint adds output while this historical window is open.
   await act(async () => {
     queries.setQueriesData<{ pages: Schema<"TranscriptPage">[] }>(

@@ -4751,5 +4751,8 @@
   "Live Computer connection timed out.": "Live Computer connection timed out.",
   "Microphone access is unavailable.": "Microphone access is unavailable.",
   "Speaker playback is unavailable.": "Speaker playback is unavailable.",
-  "Retry loading earlier messages": "Retry loading earlier messages"
+  "Retry loading earlier messages": "Retry loading earlier messages",
+  "Input timeline": "Input timeline",
+  "Input {{number}}: {{preview}}": "Input {{number}}: {{preview}}",
+  "Input {{number}}": "Input {{number}}"
 }

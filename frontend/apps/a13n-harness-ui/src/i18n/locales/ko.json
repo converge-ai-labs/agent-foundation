@@ -4699,5 +4699,8 @@
   "Live Computer connection timed out.": "Live Computer 연결 시간이 초과되었습니다.",
   "Microphone access is unavailable.": "마이크에 접근할 수 없습니다.",
   "Speaker playback is unavailable.": "스피커에서 소리를 재생할 수 없습니다.",
-  "Retry loading earlier messages": "이전 메시지 다시 불러오기"
+  "Retry loading earlier messages": "이전 메시지 다시 불러오기",
+  "Input timeline": "입력 타임라인",
+  "Input {{number}}: {{preview}}": "입력 {{number}}: {{preview}}",
+  "Input {{number}}": "입력 {{number}}"
 }
