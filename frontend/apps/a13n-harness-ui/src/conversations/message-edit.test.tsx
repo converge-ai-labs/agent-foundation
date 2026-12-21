@@ -28,6 +28,7 @@ import { displayItem } from "./test-display-fixture";
 const checking = new ConnectivityStore(isConnectionError, () => {});
 
 const source = "input_" + "a".repeat(32);
+const nextSource = "input_" + "d".repeat(32);
 const receipt = "receipt-" + "b".repeat(32);
 const continuation = "c".repeat(64);
 const turn = "active-input";
@@ -88,6 +89,7 @@ function setup({
   parts = original,
   checkpointed = false,
   retainedText = "",
+  nextInput = "",
 } = {}) {
   const queries = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -112,6 +114,16 @@ function setup({
               end_ordinal: 2,
               preview: textPreview,
             },
+            ...(nextInput
+              ? [
+                  {
+                    turn_id: "next-turn",
+                    input_ordinal: 2,
+                    end_ordinal: 3,
+                    preview: nextInput,
+                  },
+                ]
+              : []),
           ],
           items: [
             {
@@ -129,6 +141,15 @@ function setup({
                 },
               },
             },
+            ...(nextInput
+              ? [
+                  displayItem("next-input", 2, "text_message", {
+                    role: "user",
+                    text: nextInput,
+                    metadata: { ...inputMetadata(0), source_id: nextSource },
+                  }),
+                ]
+              : []),
           ],
         },
         "one",
@@ -157,6 +178,9 @@ function setup({
                 edit_source: active ? receipt : continuation,
                 points: {
                   [checkpointed ? source : turn]: { edit: true, branch: false },
+                  ...(nextInput && {
+                    [nextSource]: { edit: true, branch: false },
+                  }),
                 },
               },
             },
@@ -441,4 +465,46 @@ it("loads the complete saved user body when editing without expanding the previe
       }),
     ],
   ]);
+});
+
+it("keeps the newer edit when an earlier saved message finishes loading", async () => {
+  const text = "Checkpointed input " + "abcd ".repeat(4000);
+  const nextInput = "A newer short message";
+  const { get } = setup({ checkpointed: true, retainedText: text, nextInput });
+  let resolveText!: (response: {
+    data: { value: string; truncated: boolean };
+  }) => void;
+  const fullText = new Promise<{ data: { value: string; truncated: boolean } }>(
+    (resolve) => {
+      resolveText = resolve;
+    },
+  );
+  await waitFor(() =>
+    expect(
+      screen.getAllByRole("button", { name: "Edit message" }),
+    ).toHaveLength(2),
+  );
+  const [editLong, editShort] = screen.getAllByRole("button", {
+    name: "Edit message",
+  });
+  get.mockImplementationOnce(() => fullText);
+  fireEvent.click(editLong);
+  expect(screen.getByText("Loading message…")).toBeTruthy();
+  fireEvent.click(editShort);
+  const editor = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Edit message",
+  });
+  expect(editor.value).toBe(nextInput);
+  fireEvent.change(editor, { target: { value: "My unsaved edit" } });
+  const stillLoading = screen.queryByText("Loading message…");
+
+  await act(async () => {
+    resolveText({ data: { value: text, truncated: false } });
+  });
+  expect(
+    screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Edit message" })
+      .value,
+  ).toBe("My unsaved edit");
+  expect(stillLoading).toBeNull();
+  expect(screen.queryByText("Loading message…")).toBeNull();
 });

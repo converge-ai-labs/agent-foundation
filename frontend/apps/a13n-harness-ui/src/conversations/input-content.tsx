@@ -407,11 +407,6 @@ export function InputContent({
   const transport = useContext(TransportContext);
   const [expanded, setExpanded] = useState(false);
   const loadSavedText = useDisplayTextLoader();
-  const [editLoad, setEditLoad] = useState<"idle" | "loading" | "error">(
-    "idle",
-  );
-  const editRequest = useRef<AbortController>(undefined);
-  useEffect(() => () => editRequest.current?.abort(), []);
   const contentId = useId();
   const guest = useGuestAccess();
   const canLink = useCanLinkThread();
@@ -493,6 +488,13 @@ export function InputContent({
       : undefined;
   const actions = useContext(MessageBranches);
   const editor = actions?.editor;
+  const editLoad =
+    editor?.load?.anchor === contentId ? editor.load.status : undefined;
+  const cancelEditLoad = editor?.cancelLoad;
+  useLayoutEffect(
+    () => () => cancelEditLoad?.(contentId),
+    [cancelEditLoad, contentId],
+  );
   const identity =
     parts
       .map((part) => part.metadata?.source_id)
@@ -776,10 +778,7 @@ export function InputContent({
                     });
                     return;
                   }
-                  const request = new AbortController();
-                  editRequest.current = request;
-                  setEditLoad("loading");
-                  try {
+                  await editor.loadDraft(contentId, async () => {
                     const hydrated = await Promise.all(
                       parts.map(async (part) =>
                         part.textTarget && part.metadata?.display !== false
@@ -791,19 +790,11 @@ export function InputContent({
                           : part,
                       ),
                     );
-                    if (request.signal.aborted) return;
                     const full = editContent(hydrated);
-                    if (full)
-                      editor.setDraft({
-                        ...full,
-                        identity,
-                        inputPosition,
-                        selection,
-                      });
-                    setEditLoad("idle");
-                  } catch {
-                    if (!request.signal.aborted) setEditLoad("error");
-                  }
+                    return full
+                      ? { ...full, identity, inputPosition, selection }
+                      : null;
+                  });
                 }}
               />
             )
