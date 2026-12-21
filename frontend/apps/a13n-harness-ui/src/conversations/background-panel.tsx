@@ -3,7 +3,7 @@ import { ThreadLinksPanel } from "../native/thread-links";
 import { BackgroundStateIcon } from "./background-state-icon";
 import { TerminalWindow, Wrench, CirclesThree } from "@phosphor-icons/react";
 import { ChildInputLabels } from "./input-content";
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "a13n-ui";
 import { useTranslation } from "../i18n";
@@ -25,7 +25,12 @@ import {
   SubagentGlyph,
   ToolCancel,
 } from "./background-card";
-import { ConversationTranscript } from "./transcript";
+import { ConversationTranscript, EarlierHistoryBoundary } from "./transcript";
+import {
+  capturePrependAnchor,
+  restorePrependAnchor,
+  type PrependAnchor,
+} from "./reading-anchor";
 import { sourceText, parsed, describeTool } from "./tool-presentation";
 import styles from "./background.module.css";
 import { ModelIdentity } from "../shell/model-identity";
@@ -184,9 +189,43 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
   );
   const reader = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const prepend = useRef<PrependAnchor | null>(null);
+  const requestEarlier = (retry = false) => {
+    const element = reader.current;
+    if (
+      !element ||
+      !history.hasNextPage ||
+      history.isFetching ||
+      prepend.current
+    )
+      return;
+    if (!retry && (history.isFetchNextPageError || element.scrollTop >= 160))
+      return;
+    follow.current = false;
+    prepend.current = capturePrependAnchor(element);
+    void history.fetchNextPage();
+  };
   useLayoutEffect(() => {
-    if (follow.current && reader.current)
-      reader.current.scrollTop = reader.current.scrollHeight;
+    if (!reader.current) return;
+    if (prepend.current && !history.isFetchingNextPage) {
+      restorePrependAnchor(reader.current, prepend.current);
+      prepend.current = null;
+    } else if (follow.current) {
+      const element = reader.current;
+      element.scrollTop = Math.max(
+        0,
+        element.scrollHeight - element.clientHeight,
+      );
+    }
+  });
+  useEffect(() => {
+    const element = reader.current;
+    if (
+      element &&
+      element.clientHeight > 0 &&
+      element.scrollHeight <= element.clientHeight
+    )
+      requestEarlier();
   });
   return (
     <>
@@ -198,10 +237,14 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
           follow.current =
             element.scrollHeight - element.clientHeight - element.scrollTop <
             32;
+          requestEarlier();
         }}
       >
         <ErrorNotice
-          error={detail.error ?? history.error}
+          error={
+            detail.error ??
+            (history.isFetchNextPageError ? undefined : history.error)
+          }
           retry={() =>
             void (detail.error ? detail.refetch() : history.retryRead())
           }
@@ -213,18 +256,11 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
             <p role="status">{t("Loading subagent conversation…")}</p>
           )}
         {history.hasNextPage && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className={styles.loadEarlier}
+          <EarlierHistoryBoundary
             loading={history.isFetchingNextPage}
-            onClick={() => {
-              follow.current = false;
-              void history.fetchNextPage();
-            }}
-          >
-            {t("Load earlier messages")}
-          </Button>
+            failed={history.isFetchNextPageError}
+            retry={() => requestEarlier(true)}
+          />
         )}
         <ChildInputLabels value={true}>
           <ConversationTranscript
@@ -234,7 +270,6 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
             blocks={item.running ? (live?.blocksAfter(source) ?? []) : []}
             localInputs={[]}
             continuation={source}
-            loadDetails
             running={item.running}
             gap={item.running && live?.gap}
           />

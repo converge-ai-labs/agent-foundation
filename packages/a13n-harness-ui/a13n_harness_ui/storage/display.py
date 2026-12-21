@@ -26,7 +26,6 @@ class DisplayArchive(BaseModel):
     turn_offset: int = Field(default=0, ge=0)
     tail: DisplayHistory
     seals: tuple[DisplaySpan, ...] = Field(default=(), exclude=True)
-    recent_prefix: str | None = Field(default=None, exclude=True)
     sealed_prefixes: dict[str, int] = Field(default_factory=dict, exclude=True)
 
     @property
@@ -54,8 +53,7 @@ class DisplaySegment(BaseModel):
     display: DisplayHistory
 
 
-def _split(archive: DisplayArchive) -> tuple[DisplayHistory, DisplayHistory, int, int, str | None] | None:
-    from a13n_harness_ui.display_projection import optional_conversation_window
+def _split(archive: DisplayArchive) -> tuple[DisplayHistory, DisplayHistory] | None:
 
     items = archive.tail.items
     # Keep every part of the final input group and its response in the revisable
@@ -107,8 +105,7 @@ def _split(archive: DisplayArchive) -> tuple[DisplayHistory, DisplayHistory, int
             "completed": tuple(key for key in archive.tail.completed if key not in prefix_ids),
         }
     )
-    recent, entry_count, turn_count = optional_conversation_window(prefix, archive.entry_offset, archive.recent_prefix)
-    return prefix, tail, entry_count, turn_count, recent.model_dump_json() if recent is not None else None
+    return prefix, tail
 
 
 async def seal_display(objects: ImmutableObjectStore, archive: DisplayArchive) -> DisplayArchive:
@@ -120,7 +117,15 @@ async def seal_display(objects: ImmutableObjectStore, archive: DisplayArchive) -
     split = await to_thread.run_sync(_split, archive)
     if split is None:
         return archive
-    prefix, tail, entries, turns, recent = split
+    from a13n_harness_ui.display_projection import _rows, display_turns
+
+    prefix, tail = split
+
+    def counts() -> tuple[int, int]:
+        rows = _rows(prefix)
+        return len(rows), len(display_turns(prefix, rows=rows))
+
+    entries, turns = await to_thread.run_sync(counts)
     reference = archive.prefix
     completed = set(prefix.completed)
     for start in range(0, len(prefix.items), 256):
@@ -142,7 +147,6 @@ async def seal_display(objects: ImmutableObjectStore, archive: DisplayArchive) -
         entry_offset=archive.entry_offset + entries,
         turn_offset=archive.turn_offset + turns,
         tail=tail,
-        recent_prefix=recent,
         sealed_prefixes=dict(list(prefixes.items())[-4:]),
     )
 
@@ -197,27 +201,23 @@ async def _legacy_seals(objects: ImmutableObjectStore, tip: ObjectRef) -> AsyncI
 async def _write_seal(
     objects: ImmutableObjectStore, archive: DisplayArchive, history: DisplayHistory
 ) -> DisplayArchive:
-    from a13n_harness_ui.display_projection import optional_conversation_window
 
     if not history.items:
         return archive
-    _, entries, turns = await to_thread.run_sync(optional_conversation_window, history, 0, None)
     keys = await to_thread.run_sync(_display_input_boundaries, history)
     span = await write_span(
         objects,
         history,
         first_ordinal=archive.next_ordinal,
         anchor=archive.anchor,
-        entry_count=entries,
-        turn_count=turns,
         input_keys=tuple(keys),
         row_offset=archive.entry_offset,
     )
     result = archive.model_copy(
         update={
             "seals": (*archive.seals, span),
-            "entry_offset": archive.entry_offset + entries,
-            "turn_offset": archive.turn_offset + turns,
+            "entry_offset": archive.entry_offset + span.entry_count,
+            "turn_offset": archive.turn_offset + span.turn_count,
         }
     )
     digest = result.prefix_digest
@@ -241,33 +241,8 @@ async def prepare_display(objects: ImmutableObjectStore, archive: DisplayArchive
     split = await to_thread.run_sync(_split, archive)
     if split is None:
         return archive
-    prefix, tail, _, _, _ = split
+    prefix, tail = split
     return await _write_seal(objects, archive.model_copy(update={"tail": tail}), prefix)
-
-
-async def recent_display_json(objects: ImmutableObjectStore, archive: DisplayArchive) -> str | None:
-    """Rebuild the legacy sparse snapshot from the last compatible cuts, without storing it."""
-    from a13n_harness_ui.display_projection import optional_conversation_window
-
-    spans: list[DisplaySpan] = []
-    turns = 0
-    for span in reversed(archive.seals):
-        spans.append(span)
-        turns += span.turn_count
-        if turns >= 8:
-            break
-    offset = archive.entry_offset - sum(span.entry_count for span in spans)
-    previous = None
-    for span in reversed(spans):
-        history = await read_span(objects, span)
-        page, _, _ = await to_thread.run_sync(optional_conversation_window, history, offset, previous)
-        if page is not None:
-            previous = page.model_dump_json()
-        offset += span.entry_count
-    page, _, _ = await to_thread.run_sync(optional_conversation_window, archive.tail, offset, previous)
-    return (
-        None if page is None else page.model_copy(update={"sealed_prefixes": archive.sealed_prefixes}).model_dump_json()
-    )
 
 
 def _display_input_key(item: Item) -> str:

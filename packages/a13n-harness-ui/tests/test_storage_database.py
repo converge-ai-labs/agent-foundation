@@ -329,13 +329,9 @@ def test_migration_history_clean_upgrade_and_schema_parity(tmp_path: Path) -> No
             "schedule_occurrence",
             "thread",
             "thread_configuration",
-            "thread_inspection",
             "thread_run",
             "thread_work",
             "tool_execution",
-            "transcript_entry",
-            "transcript_turn",
-            "transcript_tool_call",
             "thread_usage",
             "thread_usage_entry",
             "usage_fact",
@@ -549,7 +545,7 @@ def test_subagent_outcome_migration_downgrade(tmp_path: Path, outcome_json: str 
             def reject_ddl(_conn, _cursor, statement, _parameters, _context, _executemany):
                 assert statement.lstrip().split()[0].upper() not in {"ALTER", "CREATE", "DROP"}, statement
 
-        command.downgrade(config, "589f67cc3966")
+        command.downgrade(config, "3641e647c838")
 
     with closing(sqlite3.connect(path)) as connection:
         with connection:
@@ -574,7 +570,7 @@ def test_subagent_outcome_migration_downgrade(tmp_path: Path, outcome_json: str 
         else:
             migrator._run(downgrade, write=True)
             assert connection.execute("SELECT execution_id FROM child_execution").fetchone() == ("exec",)
-            assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("589f67cc3966",)
+            assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("3641e647c838",)
         assert ("outcome_json" in {row[1] for row in connection.execute("PRAGMA table_info(child_execution)")}) == (
             outcome_json is not None
         )

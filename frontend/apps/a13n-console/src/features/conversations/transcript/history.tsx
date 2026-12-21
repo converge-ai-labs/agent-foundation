@@ -12,6 +12,7 @@ import { conversationQueries, runPath, type ViewLevel } from "../api";
 import { runExecution } from "../execution";
 import { isOmitted } from "../display";
 import { useRunHistory } from "../run-history";
+import { useEarlierBoundary } from "./earlier-boundary";
 import { EarlierContent } from "./earlier-content";
 import { presentItems } from "../projection";
 import { StoredContents } from "../stored-content";
@@ -110,60 +111,20 @@ export function HistoryTranscript({
     lineage.hasNextPage,
     preservePosition,
   ]);
-  const sentinel = useRef<HTMLDivElement>(null);
   const more =
     ancestors.length > visible || lineage.hasNextPage || limit !== visible;
-  useEffect(() => {
-    const mark = sentinel.current;
-    const stage = mark?.closest("[data-session-stage]");
-    if (
-      level !== "chat" ||
-      limit !== visible ||
-      !settled ||
-      !loaded ||
-      !more ||
-      !mark ||
-      !(stage instanceof HTMLElement)
-    )
-      return;
-    if (typeof IntersectionObserver === "undefined") return;
-    let nearTop = false;
-    let upward = false;
-    let requested = false;
-    let active = true;
-    let lastTop = stage.scrollTop;
-    const request = () => {
-      if (!active || !nearTop || !upward || requested) return;
-      requested = true;
-      observer.disconnect();
-      setLimit((value) => value + CHAT_HISTORY_BATCH);
-    };
-    const onScroll = () => {
-      if (stage.scrollTop < lastTop) upward = true;
-      lastTop = stage.scrollTop;
-      request();
-    };
-    const onWheel = (event: WheelEvent) => {
-      if (event.deltaY < 0) upward = true;
-      request();
-    };
-    const observer = new IntersectionObserver(
-      (records) => {
-        nearTop = records.some((record) => record.isIntersecting);
-        request();
-      },
-      { root: stage, rootMargin: `${stage.clientHeight}px 0px 0px` },
-    );
-    observer.observe(mark);
-    stage.addEventListener("scroll", onScroll, { passive: true });
-    stage.addEventListener("wheel", onWheel, { passive: true });
-    return () => {
-      active = false;
-      observer.disconnect();
-      stage.removeEventListener("scroll", onScroll);
-      stage.removeEventListener("wheel", onWheel);
-    };
-  }, [level, limit, visible, settled, loaded, more]);
+  const error = loadError ?? lineage.error;
+  const { marker, start } = useEarlierBoundary(
+    level === "chat" && more,
+    limit !== visible && (!settled || !error)
+      ? "busy"
+      : settled && !error
+        ? "ready"
+        : "blocked",
+    limit,
+    () =>
+      setLimit((value) => value + (level === "chat" ? CHAT_HISTORY_BATCH : 1)),
+  );
   return (
     <>
       <ErrorNotice error={lineage.error} retry={() => void lineage.refetch()} />
@@ -175,18 +136,14 @@ export function HistoryTranscript({
         }}
       />
       {more && (
-        <div ref={sentinel} className={styles.earlierRuns} aria-busy={!settled}>
+        <div ref={marker} className={styles.earlierRuns} aria-busy={!settled}>
           <Button
             size="sm"
             variant="ghost"
             className={styles.earlierRunsAction}
             loading={!settled}
-            disabled={!settled || !!loadError || !!lineage.error}
-            onClick={() =>
-              setLimit(
-                (value) => value + (level === "chat" ? CHAT_HISTORY_BATCH : 1),
-              )
-            }
+            disabled={!settled || !!error}
+            onClick={start}
             type="button"
           >
             {t(
@@ -297,21 +254,27 @@ function HistoricalRun({
         retry={reload}
       />
     );
+  const earlier = (
+    <EarlierContent
+      history={history}
+      level={level}
+      first={retained.data.items[0]?.ordinal ?? 1}
+      preservePosition={preservePosition}
+    />
+  );
   return (
     <StoredContents runId={runId} items={retained.data.items}>
-      <EarlierContent
-        history={history}
-        first={retained.data.items[0]?.ordinal ?? 1}
-        preservePosition={preservePosition}
-      />
       {level === "debug" ? (
-        <DebugRunSection
-          run={run}
-          thread={own.thread}
-          timeline={timeline}
-          index={number(run.id)}
-          jumpToDock={jumpToDock}
-        />
+        <>
+          {earlier}
+          <DebugRunSection
+            run={run}
+            thread={own.thread}
+            timeline={timeline}
+            index={number(run.id)}
+            jumpToDock={jumpToDock}
+          />
+        </>
       ) : (
         <div className={debug.runAnchor} data-run={run.id}>
           <RunBlock
@@ -320,6 +283,7 @@ function HistoricalRun({
             timeline={timeline}
             agentName={agent.data?.name}
             agentImageUrl={agent.data?.image_url}
+            earlier={earlier}
             action={
               <Link
                 className={styles.turnLink}

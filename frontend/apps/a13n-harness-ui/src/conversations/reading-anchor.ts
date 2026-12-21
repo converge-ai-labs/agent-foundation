@@ -54,15 +54,24 @@ export function restoreReadingAnchor(
   return exact;
 }
 
-export type PrependAnchor = { top: number; height: number };
+export type PrependAnchor = {
+  top: number;
+  height: number;
+  reading?: ReadingAnchor;
+};
 
 export function capturePrependAnchor(reader: HTMLElement): PrependAnchor {
-  return { top: reader.scrollTop, height: reader.scrollHeight };
+  return {
+    top: reader.scrollTop,
+    height: reader.scrollHeight,
+    reading: captureReadingAnchor(reader),
+  };
 }
 
 export function restorePrependAnchor(
   reader: HTMLElement,
   anchor: PrependAnchor,
 ) {
-  reader.scrollTop = anchor.top + reader.scrollHeight - anchor.height;
+  if (!restoreReadingAnchor(reader, anchor.reading))
+    reader.scrollTop = anchor.top + reader.scrollHeight - anchor.height;
 }

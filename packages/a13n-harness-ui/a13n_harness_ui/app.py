@@ -177,6 +177,7 @@ from a13n_harness_ui.configuration_inspection import (
 from a13n_harness_ui.content_plugins import ContentPluginStore
 from a13n_harness_ui.device_pairing import DevicePairings
 from a13n_harness_ui.devices import DeviceAttachment, DeviceConnections, DeviceInfo, DeviceSummary
+from a13n_harness_ui.display_reader import DisplayAccess, DisplayValue, DisplayWindow, context_header
 from a13n_harness_ui.envd_runtime import EnvdRuntimeManager, EnvdStatus
 from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch, default_local_root
 from a13n_harness_ui.environment_monitoring import (
@@ -450,6 +451,7 @@ from a13n_harness_ui.surfaces import (
     DecisionBatchView,
     DecisionDeadlineView,
     DecisionResponseBatch,
+    DisplayQuery,
     EnvironmentProfileSummary,
     ExternalToolResult,
     HostActivitySnapshot,
@@ -2312,7 +2314,7 @@ class HarnessUiApp:
             elif thread.continuation is not None:
                 origin = "selected_continuation"
                 continuation_id = thread.continuation.logical_digest
-                saved = await self._projections.inspection(thread)
+                saved = await context_header(self._store, thread)
                 assert saved.run_composition is not None
                 value = await self._store.objects.read_model(saved.run_composition, ResolvedRunComposition)
                 if value.thread_id != thread_id:
@@ -2821,6 +2823,35 @@ class HarnessUiApp:
             raise ThreadError("Project is not configured.", code="project_not_found")
         scope = memory_scopes(self._require_configuration_path().parent, project_id)[-1]
         return DirectoryFileStore(scope.root)
+
+    async def get_thread_display(self, scope: DisplayAccess, thread_id: str, query: DisplayQuery) -> DisplayWindow:
+        async with self._operation():
+            return await self._store.display_reader.read_window(
+                scope,
+                thread_id,
+                query.continuation_id,
+                limit=query.limit,
+                cursor=query.cursor,
+                turn_id=query.turn_id,
+                item=(query.item_id, query.ordinal)
+                if query.item_id is not None and query.ordinal is not None
+                else None,
+            )
+
+    async def get_thread_display_content(
+        self,
+        scope: DisplayAccess,
+        thread_id: str,
+        continuation_id: str,
+        item_id: str,
+        ordinal: int,
+        field: str,
+        ref_id: str,
+    ) -> DisplayValue:
+        async with self._operation():
+            return await self._store.display_reader.read_field_content(
+                scope, thread_id, continuation_id, item_id, ordinal, field, ref_id
+            )
 
     async def get_thread_conversation(
         self, *, thread_id: str, expected_continuation_id: str | None = None
@@ -4152,7 +4183,6 @@ class HarnessUiApp:
             ("display_sidecar", self._store.display_index.prune),
             ("metadata_vacuum", self._store.vacuum_metadata),
             ("tool_execution", partial(self._store.tool_executions.prune, limit=500)),
-            ("inspection", self._store.inspections.prune),
             ("object_count", self._store.refresh_object_count),
         ):
             try:

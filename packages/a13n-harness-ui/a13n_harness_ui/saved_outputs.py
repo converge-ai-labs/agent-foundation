@@ -7,7 +7,7 @@ from typing import overload
 
 from a13n_stream_protocol.display import Item
 from anyio import to_thread
-from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic import JsonValue
 
 from a13n_harness_ui.errors import StoreConflictError, ThreadError
 from a13n_harness_ui.public_tool_values import public_tool_value
@@ -24,7 +24,7 @@ from a13n_harness_ui.saved_output_models import (
 )
 from a13n_harness_ui.storage import LocalStore, StoredChildCheckpoint
 from a13n_harness_ui.storage.child_display import child_outcome_answer
-from a13n_harness_ui.storage.display import read_display_windows
+from a13n_harness_ui.storage.display_pages import DisplayPage, read_page, read_value, restore_item
 from a13n_harness_ui.storage.objects import ObjectKind, ObjectRef
 from a13n_harness_ui.thread_projection import _decode_cursor, _encode_cursor
 
@@ -56,6 +56,11 @@ def _tool_output(item: Item) -> str | None:
             return None
     redacted = public_tool_value(result)
     return redacted if isinstance(redacted, str) else json.dumps(redacted, ensure_ascii=False)
+
+
+def _item_metadata(item: Item) -> dict[str, JsonValue]:
+    metadata = item.content.get("metadata")
+    return metadata if isinstance(metadata, dict) else {}
 
 
 class SavedOutputs:
@@ -112,19 +117,7 @@ class SavedOutputs:
         source = thread.continuation if thread is not None and thread.parent_thread_id is None else None
         if source is None or source.logical_digest != source_id:
             return ()
-        continuation = await self._store.read_continuation(thread_id, source, include_display=True)
-        if continuation.display is None:
-            return ()
-        windows = await read_display_windows(self._store.objects, continuation.display)
-        requested = frozenset(display_ids)
-        verified = await to_thread.run_sync(
-            lambda: {
-                item.id
-                for window in windows
-                for item in window.items
-                if item.id in requested and _tool_output(item) is not None
-            }
-        )
+        verified = await self._root_tool_outputs(thread_id, source_id, set(display_ids))
         return tuple(
             SavedToolOutputTarget(
                 producing_thread_id=thread_id,
@@ -265,36 +258,40 @@ class SavedOutputs:
     async def _text(self, target: SavedOutputTarget | SavedToolOutputTarget, source: ObjectRef) -> str:
         location = target.location
         if isinstance(location, RootToolOutputLocation):
-            continuation = await self._store.read_continuation(target.producing_thread_id, source, include_display=True)
-            if continuation.display is not None and continuation.harness_state.thread_id == target.producing_thread_id:
-                windows = await read_display_windows(self._store.objects, continuation.display)
-                for window in windows:
-                    for item in window.items:
-                        if (
-                            item.id == location.display_id
-                            and (output := await to_thread.run_sync(_tool_output, item)) is not None
-                        ):
-                            return output
+            outputs = await self._root_tool_outputs(target.producing_thread_id, target.source_id, {location.display_id})
+            if location.display_id in outputs:
+                return outputs[location.display_id]
             raise ThreadError("Target is not a saved root tool result.", code="saved_output_target_invalid")
         if isinstance(location, RootOutputLocation):
-            continuation = await self._store.read_continuation(target.producing_thread_id, source, include_display=True)
-            from a13n_harness_ui.display_projection import original_window_text
-
-            if continuation.harness_state.thread_id != target.producing_thread_id:
-                raise ThreadError("Root output belongs to another Thread.", code="saved_output_target_invalid")
-            if continuation.display is not None:
-                windows = await read_display_windows(self._store.objects, continuation.display)
-                text = await to_thread.run_sync(original_window_text, windows, location.message, location.part)
-                if text is not None:
-                    return text
-                raise ThreadError("Target is not saved visible assistant text.", code="saved_output_target_invalid")
-            history = continuation.harness_state.message_history
-            if location.message < len(history):
-                message = history[location.message]
-                if isinstance(message, ModelResponse) and location.part < len(message.parts):
-                    part = message.parts[location.part]
-                    if isinstance(part, TextPart):
-                        return part.content
+            async with self._store.display_reader.selected(target.producing_thread_id, target.source_id) as (
+                _,
+                display,
+            ):
+                for pointer in display.pages():
+                    if (
+                        pointer.first_row is None
+                        or pointer.last_row is None
+                        or not pointer.first_row <= location.message <= pointer.last_row
+                    ):
+                        continue
+                    page = await read_page(self._store.objects, pointer)
+                    key = f"{location.message}:{location.part}"
+                    link = next((link for link in page.links if link.kind == "legacy" and link.key == key), None)
+                    if link is None:
+                        continue
+                    item = page.items[link.ordinal - pointer.first_ordinal]
+                    if (
+                        item.kind == "text_message"
+                        and item.content.get("role") == "assistant"
+                        and not item.content.get("subagentRunId")
+                        and not item.content.get("acpSessionId")
+                        and not any(_item_metadata(item).get(key) for key in ("a13n.context", "a13n.acp.scope"))
+                        and _item_metadata(item).get("display") is not False
+                    ):
+                        value = await self._field(page, item, "text")
+                        if isinstance(value, str):
+                            return value
+                    break
         else:
             if source.object_kind == ObjectKind.continuation_display:
                 answer = await child_outcome_answer(self._store.objects, source, location.execution_id)
@@ -313,3 +310,25 @@ class SavedOutputs:
                     if activity.kind == "text" and activity.text is not None:
                         return activity.text
         raise ThreadError("Target is not saved visible assistant text.", code="saved_output_target_invalid")
+
+    async def _field(self, page: DisplayPage, item: Item, field: str) -> JsonValue:
+        edge = next((edge for edge in page.fields.get(item.id, ()) if edge.field == field), None)
+        if edge is not None:
+            return await read_value(self._store.objects, edge, item.content_refs.get(field))
+        return item.content.get(field)
+
+    async def _root_tool_outputs(self, thread_id: str, source_id: str, ids: set[str]) -> dict[str, str]:
+        result: dict[str, str] = {}
+        async with self._store.display_reader.selected(thread_id, source_id) as (_, display):
+            for pointer in reversed(display.pages()):
+                page = await read_page(self._store.objects, pointer)
+                for item in page.items:
+                    if item.id not in ids or item.kind != "tool_call" or item.content.get("a13n.legacy_part"):
+                        continue
+                    restored = await restore_item(self._store.objects, page, item)
+                    output = await to_thread.run_sync(_tool_output, restored)
+                    if output is not None:
+                        result[item.id] = output
+                if ids <= result.keys():
+                    break
+        return result

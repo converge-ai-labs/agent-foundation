@@ -11,11 +11,11 @@ from a13n_harness import HarnessState
 from anyio import to_thread
 from pydantic import Field, RootModel, model_serializer, model_validator
 
-from a13n_harness_ui.display_history import _STATE_KEY, DisplayHistory, detach_display_history
+from a13n_harness_ui.display_history import _STATE_KEY, detach_display_history
 from a13n_harness_ui.errors import ObjectIntegrityError
 
 from .contracts import Continuation, ContinuationMetadata, ReferencedContinuation, StoredContinuation, StoredContract
-from .display import DisplayArchive, migrate_display, recent_display_json
+from .display import DisplayArchive, migrate_display
 from .display_pages import DisplayPageRef, DisplaySpan, DisplayTail, read_page, read_span, read_value, write_tail
 from .objects import ImmutableObjectStore, ObjectKind, ObjectRef
 
@@ -178,9 +178,7 @@ async def read_continuation(
             if isinstance(display, ContinuationDisplayV2):
                 archive = await restore_archive(objects, display)
             elif isinstance(display, ContinuationDisplay):
-                archive = display.archive.model_copy(
-                    update={"recent_prefix": display.recent_prefix, "sealed_prefixes": display.sealed_prefixes}
-                )
+                archive = display.archive.model_copy(update={"sealed_prefixes": display.sealed_prefixes})
     if include_display and sidecar is not None:
         sidecar_display = await read_sidecar(objects, reference, sidecar)
         if verify_sidecar:
@@ -218,32 +216,6 @@ async def read_sidecar(objects: ImmutableObjectStore, source: ObjectRef, sidecar
     payload = await objects.read_model(sidecar, ContinuationDisplayV2)
     _check_owner(source.logical_digest, payload.checkpoint_id)
     return payload
-
-
-async def read_conversation_json(objects: ImmutableObjectStore, reference: ObjectRef) -> str | None:
-    """Resolve the recent view, falling back to the separate display tail for old manifests."""
-    from a13n_harness_ui.display_projection import optional_conversation_window
-
-    def project(history: DisplayHistory, offset: int = 0, prefix: str | None = None) -> str | None:
-        page, _, _ = optional_conversation_window(history, offset, prefix)
-        return page.model_dump_json() if page is not None else None
-
-    stored = (await objects.read_model(reference, ContinuationPayload)).root
-    if isinstance(stored, ReferencedContinuation):
-        if stored.conversation_json is not None or stored.display is None:
-            return stored.conversation_json
-        display = await read_display_payload(objects, stored)
-        if isinstance(display, ContinuationDisplayV2):
-            return await recent_display_json(objects, await restore_archive(objects, display))
-        assert display is not None
-        archive = display.archive
-        return await to_thread.run_sync(project, archive.tail, archive.entry_offset, display.recent_prefix)
-
-    def inline_conversation() -> str | None:
-        display_history = stored.display_history
-        return project(display_history) if display_history is not None else None
-
-    return await to_thread.run_sync(inline_conversation)
 
 
 async def publish_continuation(objects: ImmutableObjectStore, value: Continuation) -> ObjectRef:

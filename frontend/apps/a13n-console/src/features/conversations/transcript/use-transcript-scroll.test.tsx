@@ -266,15 +266,42 @@ it("keeps a visible message in place when earlier content is inserted inside the
   let offset = 300;
   message.getBoundingClientRect = () =>
     new DOMRect(0, offset - view.stage.scrollTop, 700, 100);
-  view.readAt(300);
+  view.readAt(300.5);
   const top = message.getBoundingClientRect().top;
   const restore = view.scroll().preservePosition();
-  offset += 700;
-  view.grow(700);
+  offset += 700.25;
+  view.grow(700.25);
+  view.writes.mockClear();
   act(restore);
   expect(message.getBoundingClientRect().top).toBe(top);
-  expect(view.stage.scrollTop).toBe(1000);
+  expect(view.stage.scrollTop).toBe(1000.75);
+  expect(view.writes.mock.calls).toEqual([
+    [{ top: 1000.75, behavior: "instant" }],
+  ]);
   expect(screen.getByText("Jump to latest")).toBeTruthy();
+});
+
+it("anchors the visible request when history grows before an offscreen reply", () => {
+  const view = setup();
+  const run = view.stage.querySelector<HTMLElement>("[data-run]")!;
+  const request = document.createElement("p");
+  const reply = document.createElement("p");
+  request.dataset.messageId = "request";
+  reply.dataset.messageId = "reply";
+  run.append(request, reply);
+  let replyTop = 800;
+  request.getBoundingClientRect = () =>
+    new DOMRect(0, -view.stage.scrollTop, 700, 700);
+  reply.getBoundingClientRect = () =>
+    new DOMRect(0, replyTop - view.stage.scrollTop, 700, 100);
+  view.readAt(100);
+  const before = request.getBoundingClientRect().top;
+  const restore = view.scroll().preservePosition();
+  replyTop += 200;
+  view.grow(200);
+  act(restore);
+  expect(request.getBoundingClientRect().top).toBe(before);
+  expect(view.stage.scrollTop).toBe(100);
 });
 
 it.each(["wheel", "ArrowUp"])(

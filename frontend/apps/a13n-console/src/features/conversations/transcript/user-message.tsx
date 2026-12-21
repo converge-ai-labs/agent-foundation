@@ -25,7 +25,7 @@ export function UserMessage({
   const { t } = useTranslation();
   if (request.kind === "realtime_session") return null;
   return (
-    <div className={styles.userTurn}>
+    <div className={styles.userTurn} data-message-id="request">
       {request.kind === "message" ? (
         <MessageAuthor entryId={entryId} principalId={principalId} />
       ) : (

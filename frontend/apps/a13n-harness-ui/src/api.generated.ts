@@ -3676,6 +3676,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/threads/{thread_id}/display": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Thread Display */
+        get: operations["thread_display_api_threads__thread_id__display_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/threads/{thread_id}/display/items/{item_id}/content/{field}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Thread Display Content */
+        get: operations["thread_display_content_api_threads__thread_id__display_items__item_id__content__field__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/threads/{thread_id}/conversation": {
         parameters: {
             query?: never;
@@ -3960,6 +3994,40 @@ export interface paths {
         put?: never;
         /** Shared Steer */
         post: operations["shared_steer_api_shared__share_id__operations__receipt_id__steer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shared/{share_id}/threads/{thread_id}/display": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Thread Display */
+        get: operations["thread_display_api_shared__share_id__threads__thread_id__display_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shared/{share_id}/threads/{thread_id}/display/items/{item_id}/content/{field}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Thread Display Content */
+        get: operations["thread_display_content_api_shared__share_id__threads__thread_id__display_items__item_id__content__field__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -6531,6 +6599,28 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * ContentRef
+         * @description An immutable Host-owned value, loaded through that Host's authorized content API.
+         */
+        ContentRef: {
+            /** Id */
+            id: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /**
+             * Media Type
+             * @enum {string}
+             */
+            media_type: "text/plain" | "application/json";
+            /** Preview */
+            preview: string;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated?: boolean;
+        };
         /** ContextBreakdown */
         ContextBreakdown: {
             /**
@@ -7032,6 +7122,70 @@ export interface components {
             width: number;
             /** Height */
             height: number;
+        };
+        /** DisplayTurn */
+        DisplayTurn: {
+            /** Turn Id */
+            turn_id: string;
+            /** Input Ordinal */
+            input_ordinal: number;
+            /** End Ordinal */
+            end_ordinal: number;
+            /** Final Ordinal */
+            final_ordinal?: number | null;
+            /** Output Ordinal */
+            output_ordinal?: number | null;
+            /** Preview */
+            preview: string;
+            /** Output Preview */
+            output_preview?: string | null;
+            /** Duration Ms */
+            duration_ms?: number | null;
+            /** Timestamp */
+            timestamp?: string | null;
+            schedule_origin?: components["schemas"]["ScheduleOrigin"] | null;
+            /**
+             * Schedule Quiet
+             * @default false
+             */
+            schedule_quiet?: boolean;
+            /**
+             * Steering Count
+             * @default 0
+             */
+            steering_count?: number;
+        };
+        /** DisplayValue */
+        DisplayValue: {
+            /** Id */
+            id: string;
+            /**
+             * Media Type
+             * @enum {string}
+             */
+            media_type: "text/plain" | "application/json";
+            value: components["schemas"]["JsonValue"];
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated?: boolean;
+        };
+        /** DisplayWindow */
+        DisplayWindow: {
+            /** Items */
+            items: components["schemas"]["Item"][];
+            /** Turns */
+            turns: components["schemas"]["DisplayTurn"][];
+            /** Earlier Cursor */
+            earlier_cursor?: string | null;
+            /** Later Cursor */
+            later_cursor?: string | null;
+            position: components["schemas"]["StreamPosition"];
+            /** Continuation Id */
+            continuation_id: string;
+            /** Completion Version */
+            completion_version: number;
         };
         /** DocumentCitationSource */
         DocumentCitationSource: {
@@ -8143,6 +8297,41 @@ export interface components {
             /** Interval Seconds */
             interval_seconds: number;
         };
+        /** Item */
+        Item: {
+            /** Id */
+            id: string;
+            /** Ordinal */
+            ordinal: number;
+            kind: components["schemas"]["ItemKind"];
+            state: components["schemas"]["ItemState"];
+            /** First Stream Id */
+            first_stream_id: string;
+            /** Last Stream Id */
+            last_stream_id: string;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Ended At
+             * @default null
+             */
+            ended_at?: string | null;
+            /** Content */
+            content: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /** Content Refs */
+            content_refs?: {
+                [key: string]: components["schemas"]["ContentRef"];
+            };
+        };
+        /** @enum {string} */
+        ItemKind: "text_message" | "reasoning_message" | "tool_call" | "observation";
+        /** @enum {string} */
+        ItemState: "in_progress" | "waiting" | "completed" | "interrupted" | "failed";
         JsonValue: unknown;
         /** LimitedCpuLimit */
         LimitedCpuLimit: {
@@ -10874,6 +11063,13 @@ export interface components {
          * @enum {string}
          */
         StoreKind: "file" | "keyring" | "auto" | "ephemeral" | "process";
+        /** StreamPosition */
+        StreamPosition: {
+            /** Attempt */
+            attempt: number;
+            /** Sequence */
+            sequence: number;
+        };
         /** StructuredQuestionRequestView */
         StructuredQuestionRequestView: {
             /** Request Id */
@@ -12896,28 +13092,6 @@ export interface components {
             kind: "browser_state";
             state: components["schemas"]["BrowserState"];
         };
-        /**
-         * ContentRef
-         * @description An immutable Host-owned value, loaded through that Host's authorized content API.
-         */
-        ContentRef: {
-            /** Id */
-            id: string;
-            /** Size Bytes */
-            size_bytes: number;
-            /**
-             * Media Type
-             * @enum {string}
-             */
-            media_type: "text/plain" | "application/json";
-            /** Preview */
-            preview: string;
-            /**
-             * Truncated
-             * @default false
-             */
-            truncated?: boolean;
-        };
         /** FocusEventFrame */
         FocusEventFrame: {
             /**
@@ -12986,37 +13160,6 @@ export interface components {
             /** Brief */
             brief: string;
         };
-        /** Item */
-        Item: {
-            /** Id */
-            id: string;
-            /** Ordinal */
-            ordinal: number;
-            kind: components["schemas"]["ItemKind"];
-            state: components["schemas"]["ItemState"];
-            /** First Stream Id */
-            first_stream_id: string;
-            /** Last Stream Id */
-            last_stream_id: string;
-            /**
-             * Started At
-             * Format: date-time
-             */
-            started_at: string;
-            /**
-             * Ended At
-             * @default null
-             */
-            ended_at?: string | null;
-            /** Content */
-            content: {
-                [key: string]: components["schemas"]["JsonValue"];
-            };
-            /** Content Refs */
-            content_refs?: {
-                [key: string]: components["schemas"]["ContentRef"];
-            };
-        };
         /** ItemAppend */
         ItemAppend: {
             /** Path */
@@ -13043,8 +13186,6 @@ export interface components {
             /** Ended At */
             ended_at?: string | null;
         };
-        /** @enum {string} */
-        ItemKind: "text_message" | "reasoning_message" | "tool_call" | "observation";
         /**
          * ItemPatch
          * @description The ordered display changes produced by one event.
@@ -13053,8 +13194,6 @@ export interface components {
             /** Changes */
             changes: components["schemas"]["ItemChange"][];
         };
-        /** @enum {string} */
-        ItemState: "in_progress" | "waiting" | "completed" | "interrupted" | "failed";
         /** ItemUpdate */
         ItemUpdate: {
             /**
@@ -13210,13 +13349,6 @@ export interface components {
             turn_id: string;
             /** Text */
             text: string;
-        };
-        /** StreamPosition */
-        StreamPosition: {
-            /** Attempt */
-            attempt: number;
-            /** Sequence */
-            sequence: number;
         };
         /** SummaryCursor */
         SummaryCursor: {
@@ -22186,6 +22318,81 @@ export interface operations {
             };
         };
     };
+    thread_display_api_threads__thread_id__display_get: {
+        parameters: {
+            query?: {
+                continuation_id?: string | null;
+                limit?: number;
+                cursor?: string | null;
+                turn_id?: string | null;
+                item_id?: string | null;
+                ordinal?: number | null;
+            };
+            header?: never;
+            path: {
+                thread_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DisplayWindow"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    thread_display_content_api_threads__thread_id__display_items__item_id__content__field__get: {
+        parameters: {
+            query: {
+                continuation_id: string;
+                ordinal: number;
+                ref_id: string;
+            };
+            header?: never;
+            path: {
+                thread_id: string;
+                item_id: string;
+                field: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DisplayValue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     conversation_api_threads__thread_id__conversation_get: {
         parameters: {
             query?: {
@@ -22789,6 +22996,83 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RootControlResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    thread_display_api_shared__share_id__threads__thread_id__display_get: {
+        parameters: {
+            query?: {
+                continuation_id?: string | null;
+                limit?: number;
+                cursor?: string | null;
+                turn_id?: string | null;
+                item_id?: string | null;
+                ordinal?: number | null;
+            };
+            header?: never;
+            path: {
+                thread_id: string;
+                share_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DisplayWindow"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    thread_display_content_api_shared__share_id__threads__thread_id__display_items__item_id__content__field__get: {
+        parameters: {
+            query: {
+                continuation_id: string;
+                ordinal: number;
+                ref_id: string;
+            };
+            header?: never;
+            path: {
+                thread_id: string;
+                item_id: string;
+                field: string;
+                share_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DisplayValue"];
                 };
             };
             /** @description Validation Error */

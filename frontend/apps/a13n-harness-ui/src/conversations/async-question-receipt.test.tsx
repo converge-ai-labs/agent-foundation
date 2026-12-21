@@ -76,7 +76,6 @@ function renderTranscript(props: {
             turns={next.turns ?? []}
             blocks={next.blocks ?? []}
             localInputs={[]}
-            loadDetails={false}
             running={false}
           />
         </TransportContext.Provider>

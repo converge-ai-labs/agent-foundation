@@ -70,8 +70,10 @@ export function transcriptBlocks(
     const work = workEntry(entry, runState);
     if (!work) continue;
     const last = blocks.at(-1);
-    if (last?.kind === "work") last.entries.push(work);
-    else blocks.push({ kind: "work", id: work.id, entries: [work] });
+    if (last?.kind === "work") {
+      last.entries.push(work);
+      last.id = work.id;
+    } else blocks.push({ kind: "work", id: work.id, entries: [work] });
     const asset = legacyPublication(entry);
     if (asset && !observedAssets.has(asset.assetId))
       blocks.push({
@@ -82,6 +84,23 @@ export function transcriptBlocks(
       });
   }
   return mergeReplyBlocks(blocks);
+}
+
+/** New work uses its trailing entry; an existing disclosure keeps its entry on prepend or append. */
+export function retainWorkBlockKeys(
+  blocks: readonly TranscriptBlock[],
+  previous: readonly TranscriptBlock[],
+) {
+  const keys = new Set(
+    previous.flatMap((block) => (block.kind === "work" ? [block.id] : [])),
+  );
+  return blocks.map((block) => {
+    if (block.kind !== "work") return block;
+    const retained = block.entries.find(({ id }) => keys.has(id));
+    return retained && retained.id !== block.id
+      ? { ...block, id: retained.id }
+      : block;
+  });
 }
 
 function mergeReplyBlocks(blocks: TranscriptBlock[]): TranscriptBlock[] {

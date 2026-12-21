@@ -807,11 +807,7 @@ class BotController:
                     await self._save_interrupted(value, message)
 
     async def _save_interrupted(self, item: BotInput, message: str, *, pause: bool = True) -> None:
-        await self._store.bot.save_input(item.model_copy(update={"state": "interrupted", "error": message}))
-        state = await self._store.bot.state()
-        await self._store.bot.save_state(
-            state.model_copy(update={"paused": state.paused or pause, "last_error": message})
-        )
+        await self._store.bot.interrupt_input(item, message, pause=pause)
 
 
 def _prose_message_id(item_id: str) -> str:

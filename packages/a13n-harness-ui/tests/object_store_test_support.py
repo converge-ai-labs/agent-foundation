@@ -35,7 +35,6 @@ async def publish_v1_display(objects: ImmutableObjectStore, value: Continuation)
                 value=ContinuationDisplay(
                     checkpoint_id=checkpoint_id,
                     archive=value.display,
-                    recent_prefix=value.display.recent_prefix,
                     sealed_prefixes=value.display.sealed_prefixes,
                 ),
             )

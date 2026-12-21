@@ -763,7 +763,7 @@ def fast_to_thread(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
             "test_checkpoint_retention",
             "test_host_files",
             "test_storage_file_protection",
-            "test_storage_inspection",
+            "test_checkpoint_read_models",
             "test_thread_files",
             "test_thread_usage",
         }

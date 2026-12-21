@@ -1,7 +1,7 @@
 """retain subagent outcome receipts.
 
 Revision ID: 3713a42381ef
-Revises: 589f67cc3966
+Revises: 3641e647c838
 Create Date: 2026-12-20 19:20:56.500270+00:00
 """
 
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "3713a42381ef"
-down_revision: str | Sequence[str] | None = "589f67cc3966"
+down_revision: str | Sequence[str] | None = "3641e647c838"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -1,3 +1,4 @@
+import { displayFixture } from "./test-display-fixture";
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -273,8 +274,10 @@ it.each(["acp_catalog_unavailable", "acp_model_unavailable"])(
             outcome: null,
           },
         };
-      if (path === "/api/threads/{thread_id}/conversation")
-        return { data: { entries: [], turns: [], next_cursor: null } };
+      if (path === "/api/threads/{thread_id}/display")
+        return {
+          data: displayFixture({ entries: [], turns: [], next_cursor: null }),
+        };
       if (path === "/api/threads/{thread_id}/work")
         return {
           data: { tasks: { completed: 0, total: 0 }, notes: { total: 0 } },
@@ -406,8 +409,10 @@ it("keeps owner and shared-route scroll positions separate for the same chat", a
           available_actions: [],
         },
       };
-    if (path === "/api/threads/{thread_id}/conversation")
-      return { data: { entries: [], turns: [], next_cursor: null } };
+    if (path === "/api/threads/{thread_id}/display")
+      return {
+        data: displayFixture({ entries: [], turns: [], next_cursor: null }),
+      };
     throw new ApiError("Not part of this fixture", 404);
   });
   vi.stubGlobal("matchMedia", () => ({
@@ -521,8 +526,10 @@ it("never blocks a prompt-permitted guest on an ACP thread", async () => {
           available_actions: ["run"],
         },
       };
-    if (path === "/api/threads/{thread_id}/conversation")
-      return { data: { entries: [], turns: [], next_cursor: null } };
+    if (path === "/api/threads/{thread_id}/display")
+      return {
+        data: displayFixture({ entries: [], turns: [], next_cursor: null }),
+      };
     if (path === "/api/threads/{thread_id}/work")
       return {
         data: { tasks: { completed: 0, total: 0 }, notes: { total: 0 } },
@@ -627,8 +634,10 @@ it.each(["conflict", "unknown", "shared"] as const)(
     let current = detail;
     const GET = vi.fn(async (path: string) => {
       if (path === "/api/threads/{thread_id}") return { data: current };
-      if (path === "/api/threads/{thread_id}/conversation")
-        return { data: { entries: [], turns: [], next_cursor: null } };
+      if (path === "/api/threads/{thread_id}/display")
+        return {
+          data: displayFixture({ entries: [], turns: [], next_cursor: null }),
+        };
       throw new ApiError("Not part of this fixture", 404);
     });
     let reject!: (error: Error) => void;

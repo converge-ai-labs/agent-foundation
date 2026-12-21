@@ -21,7 +21,7 @@ import {
 } from "@phosphor-icons/react";
 import { keepPreviousData, skipToken, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { ApiError } from "../../service-client";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../auth/context";
@@ -41,6 +41,7 @@ import {
   TimeRangePicker,
   type RangeSelection,
 } from "../../shared/time-range";
+import { AnalyzeDialog, type TraceSelection } from "../findings/analyze-dialog";
 import { useTraceBackend } from "./backend";
 import { backendName, type TraceBackendType } from "./source-link";
 import { TraceTable } from "./list-table";
@@ -146,8 +147,10 @@ function TraceBrowser({
   queryableSince: string | null;
 }) {
   const { t, i18n } = useTranslation(),
-    { workspace } = useWorkspace(),
+    { workspace, basePath, can } = useWorkspace(),
+    navigate = useNavigate(),
     [searchParams] = useSearchParams();
+  const [selection, setSelection] = useState<TraceSelection>();
   const earliest = queryableSince ? new Date(queryableSince) : null;
   const [range, setRange] = useState(() => initialRange(searchParams)),
     [now, setNow] = useState(Date.now),
@@ -175,13 +178,25 @@ function TraceBrowser({
   });
   const [duration, setDuration] = useState<NumericRange>({ min: "", max: "" });
   const [cost, setCost] = useState<NumericRange>({ min: "", max: "" });
+  const keyErrors = useMemo(() => {
+    const seen = new Set<string>();
+    return metadataRows.map((row) => {
+      const key = row.key.trim();
+      if (invalidMetadataKey(key))
+        return t("Attribute names cannot contain a colon (:).");
+      if (key && seen.has(key)) return t("Use each attribute name only once.");
+      seen.add(key);
+      return null;
+    });
+  }, [metadataRows, t]);
+  const invalid = keyErrors.some(Boolean);
   const metadata = useMemo(() => {
-    if (metadataRows.some((row) => invalidMetadataKey(row.key))) return null;
+    if (invalid) return null;
     return metadataRows
       .map((row) => [row.key.trim(), row.value.trim()])
       .filter(([key, value]) => key !== "" && value !== "")
       .map(([key, value]) => `${key}:${value}`);
-  }, [metadataRows]);
+  }, [metadataRows, invalid]);
   // Typed filters apply once the reader pauses; a picked range applies at once.
   const [typed, setTyped] = useState({
     id: idQuery,
@@ -256,6 +271,17 @@ function TraceBrowser({
   const hasMetrics = Boolean(
     duration.min || duration.max || cost.min || cost.max,
   );
+  const canAnalyze = can("run") && can("write");
+  const unsupported = !!idQuery.trim() || hasMetrics;
+  const ready =
+    metadataReady &&
+    idQuery === typed.id &&
+    agentId === typed.agentId &&
+    skillAvailable === typed.skillAvailable &&
+    skillAccessed === typed.skillAccessed &&
+    list.isSuccess &&
+    !list.isPlaceholderData &&
+    list.data.items.length > 0;
   function updateMetrics(value: typeof metricFilters) {
     setDuration(value.duration);
     setCost(value.cost);
@@ -274,6 +300,26 @@ function TraceBrowser({
   return (
     <Page
       title={t("Traces")}
+      actions={
+        canAnalyze && (
+          <Button
+            disabled={unsupported || !ready}
+            aria-describedby={unsupported ? "analysis-filter-limit" : undefined}
+            onClick={() =>
+              setSelection({
+                from: filters.from,
+                to: filters.to,
+                agentId: filters.agent_id,
+                attributes: filters.metadata ?? [],
+                skillAvailable: filters.skill_available,
+                skillAccessed: filters.skill_accessed,
+              })
+            }
+          >
+            {t("Analyze traces")}
+          </Button>
+        )
+      }
       titleAction={
         <span
           className={styles.providerChip}
@@ -385,6 +431,7 @@ function TraceBrowser({
                 </Popover>
                 <MetadataFilter
                   rows={metadataRows}
+                  keyErrors={keyErrors}
                   knownKeys={knownKeys}
                   onChange={setMetadataRows}
                 />
@@ -403,6 +450,14 @@ function TraceBrowser({
               />
             }
           />
+          {canAnalyze && unsupported && (
+            <p
+              id="analysis-filter-limit"
+              className="text-muted-foreground text-sm"
+            >
+              {t("Clear ID, duration and cost filters to analyze traces.")}
+            </p>
+          )}
           <MetricFilterSummary
             value={metricFilters}
             onChange={updateMetrics}
@@ -411,6 +466,17 @@ function TraceBrowser({
         </>
       }
     >
+      {canAnalyze && selection && (
+        <AnalyzeDialog
+          selection={selection}
+          onClose={() => setSelection(undefined)}
+          onCreated={(analysis) =>
+            navigate(
+              `${basePath}/findings?tab=history&analysis=${encodeURIComponent(analysis.id)}`,
+            )
+          }
+        />
+      )}
       {metadata === null ? (
         <Empty
           icon={<PulseIcon aria-hidden="true" />}
@@ -442,10 +508,12 @@ function idFilters(value: string) {
 
 function MetadataFilter({
   rows,
+  keyErrors,
   knownKeys,
   onChange,
 }: {
   rows: MetadataRow[];
+  keyErrors: (string | null)[];
   /** Optional scalar root-key suggestions from the current page. */
   knownKeys: readonly string[];
   onChange: (rows: MetadataRow[]) => void;
@@ -453,10 +521,8 @@ function MetadataFilter({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const active = rows.filter(
-    (row) =>
-      !invalidMetadataKey(row.key) &&
-      row.key.trim() !== "" &&
-      row.value.trim() !== "",
+    (row, index) =>
+      !keyErrors[index] && row.key.trim() !== "" && row.value.trim() !== "",
   ).length;
   function update(id: string, patch: Partial<MetadataRow>) {
     onChange(rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
@@ -501,9 +567,9 @@ function MetadataFilter({
                 >
                   <ComboboxInput
                     aria-label={`${t("Metadata key")} ${index + 1}`}
-                    aria-invalid={invalidMetadataKey(row.key) || undefined}
+                    aria-invalid={!!keyErrors[index] || undefined}
                     aria-describedby={
-                      invalidMetadataKey(row.key)
+                      keyErrors[index]
                         ? `metadata-key-error-${row.id}`
                         : undefined
                     }
@@ -543,13 +609,13 @@ function MetadataFilter({
                 >
                   <XIcon size={14} aria-hidden="true" />
                 </Button>
-                {invalidMetadataKey(row.key) && (
+                {keyErrors[index] && (
                   <p
                     className={styles.metadataError}
                     id={`metadata-key-error-${row.id}`}
                     role="alert"
                   >
-                    {t("Attribute names cannot contain a colon (:).")}
+                    {keyErrors[index]}
                   </p>
                 )}
               </div>

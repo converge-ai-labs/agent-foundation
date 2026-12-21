@@ -1,5 +1,7 @@
 """Durable successful results, independent of receipts and browser observation."""
 
+from contextlib import asynccontextmanager
+
 import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.composition import AgentReconstructor
@@ -90,21 +92,23 @@ async def test_selection_conflict_does_not_publish_completion_and_history_uses_i
     async with open_harness_ui_app(settings, configuration_path=configuration) as app:
         thread = await app.create_thread()
         ref = ObjectRef(object_kind=ObjectKind.continuation, object_schema_version="1", logical_digest="a" * 64)
-        original = app._projections._inspection_header
+        reader = app._store.display_reader
+        original = reader.selected
 
-        async def inspection_header(snapshot, *sources):
-            result = await original(snapshot, *sources)
-            # A new completion is published after history chose the initial snapshot.
-            await app._store.threads.select_continuation(
-                thread_id=thread.thread_id,
-                expected=None,
-                replacement=ref,
-                read_model=ThreadReadModel(),
-                completed_run_id="run-test",
-            )
-            return result
+        @asynccontextmanager
+        async def selected(thread_id, source):
+            async with original(thread_id, source) as selection:
+                # A new completion is published after history pinned the initial snapshot.
+                await app._store.threads.select_continuation(
+                    thread_id=thread_id,
+                    expected=None,
+                    replacement=ref,
+                    read_model=ThreadReadModel(),
+                    completed_run_id="run-test",
+                )
+                yield selection
 
-        monkeypatch.setattr(app._projections, "_inspection_header", inspection_header)
+        monkeypatch.setattr(reader, "selected", selected)
         saved = await app.get_thread_transcript(thread_id=thread.thread_id)
         assert saved.completion_version == 0
         assert saved.continuation_id.startswith("initial:")
