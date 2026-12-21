@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, cast
 
-from a13n_logging import get_logger
 from a13n_stream_protocol.citations import project_citations
 from a13n_stream_protocol.display import Item
 
@@ -24,7 +23,7 @@ from a13n_harness_ui.display_history import DisplayHistory, ordinary_input
 from a13n_harness_ui.question_receipts import question_receipts_from_metadata
 from a13n_harness_ui.schedules.models import ScheduleOrigin
 from a13n_harness_ui.storage import Thread
-from a13n_harness_ui.surfaces import TranscriptEntry, TranscriptFailure, TranscriptPage, TranscriptPart, TranscriptTurn
+from a13n_harness_ui.surfaces import TranscriptEntry, TranscriptFailure, TranscriptPart, TranscriptTurn
 
 
 @dataclass
@@ -417,147 +416,3 @@ def display_turns(display: DisplayHistory, *, rows: list[_Row] | None = None) ->
             )
         )
     return tuple(turns)
-
-
-# Reserve room for source, cursor and completion fields added at the read boundary.
-_CONVERSATION_BODY_BUDGET = 240 * 1024
-_CONVERSATION_ENTRY_LIMIT = 36
-_CONVERSATION_TURN_LIMIT = 8
-
-
-_VISIBLE_TOOLS = frozenset({"ask_user_question", "post_to_inbox"})
-
-
-def _conversation_part(part: dict[str, Any]) -> bool:
-    if (
-        part.get("kind") in {"user", "assistant", "media", "app_card"}
-        or part.get("mcp_apps")
-        or part.get("tool_name") in _VISIBLE_TOOLS
-    ):
-        return True
-    metadata = part.get("metadata") or {}
-    return metadata.get("a13n.environment.status") is True or any(
-        "question" in key or "inbox" in key for key in metadata
-    )
-
-
-def _preview_entry(entry: TranscriptEntry) -> TranscriptEntry:
-    parts = []
-    for part in entry.parts:
-        if part.kind in {"tool_call", "tool_result", "thinking", "retry", "system"} and not (
-            part.tool_name in _VISIBLE_TOOLS or part.mcp_apps
-        ):
-            part = part.model_copy(
-                update={
-                    "value": None,
-                    "applied_edit": None,
-                    "tool_images": (),
-                    "value_omitted": part.value_omitted or part.value is not None,
-                }
-            )
-        parts.append(part)
-    result = entry.model_copy(update={"parts": tuple(parts)})
-    if len(result.model_dump_json().encode()) > 30 * 1024:
-        trimmed = []
-        for part in parts:
-            if part.text is not None and len(part.text.encode()) > 12 * 1024:
-                text = part.text.encode()[: 12 * 1024].decode(errors="ignore")
-                part = part.model_copy(
-                    update={
-                        "text": text + TRANSCRIPT_TRUNCATION,
-                        "text_truncated": True,
-                        "citations": project_citations(part.citations, text_length=len(text)),
-                    }
-                )
-            trimmed.append(part)
-        result = entry.model_copy(update={"parts": tuple(trimmed)})
-        if len(result.model_dump_json().encode()) > 30 * 1024:
-            # Keep a readable anchor even if one response group has too many
-            # attachments or cards to fit. Its unmodified entries stay readable
-            # through the inspection API, with the original part coordinates.
-            result = entry.model_copy(update={"parts": ()})
-    return result.model_copy(update={"preview": result.preview or result != entry})
-
-
-def optional_conversation_window(
-    display: DisplayHistory, offset: int, prefix: str | None
-) -> tuple[TranscriptPage | None, int, int]:
-    """An invalid preview must never stop selection of its complete checkpoint."""
-    rows = _rows(display)
-    count = sum(any(ordinary_input(item) for item in row.items) for row in rows)
-    try:
-        page = _conversation_window(display, offset, prefix, rows=rows)
-    except ValueError as error:
-        get_logger(__name__).warning(
-            "Could not project recent conversation", extra={"error_type": type(error).__name__}
-        )
-        return None, len(rows), count
-    return page, len(rows), count
-
-
-def _conversation_window(
-    display: DisplayHistory, offset: int, prefix: str | None, *, rows: list[_Row]
-) -> TranscriptPage:
-    tail_turns = display_turns(display, rows=rows)[-_CONVERSATION_TURN_LIMIT:]
-    prior = TranscriptPage.model_validate_json(prefix) if prefix else None
-    turns = (
-        *(() if prior is None else prior.turns),
-        *(
-            turn.model_copy(
-                update={
-                    "input_position": turn.input_position + offset,
-                    "end_position": turn.end_position + offset,
-                    "final_position": turn.final_position + offset if turn.final_position is not None else None,
-                    "output_position": turn.output_position + offset if turn.output_position is not None else None,
-                    "app_positions": tuple(pos + offset for pos in turn.app_positions[-_CONVERSATION_ENTRY_LIMIT:]),
-                }
-            )
-            for turn in tail_turns
-        ),
-    )[-_CONVERSATION_TURN_LIMIT:]
-    available = {entry.position: entry for entry in prior.entries} if prior else {}
-    selected_turns = []
-    entries = []
-    budget = _CONVERSATION_BODY_BUDGET
-    for turn in reversed(turns):
-        # Include the newest contiguous suffix of whole input boundaries. Older
-        # turns never disappear between the recent window and its earlier cursor.
-        positions = {p for p in (turn.input_position, turn.output_position, turn.final_position) if p is not None}
-        boundary = [
-            available[pos] if pos < offset else _preview_entry(_display_entry(pos, rows[pos - offset]))
-            for pos in sorted(positions)
-        ]
-        cost = (
-            len(turn.model_dump_json().encode())
-            + 1
-            + sum(len(entry.model_dump_json().encode()) + 1 for entry in boundary)
-        )
-        if cost > budget:
-            break
-        selected_turns.append(turn)
-        entries.extend(boundary)
-        budget -= cost
-    kept = {entry.position for entry in entries}
-    start = selected_turns[-1].input_position if selected_turns else offset
-    for position in range(offset + len(rows) - 1, start - 1, -1):
-        if len(entries) >= _CONVERSATION_ENTRY_LIMIT:
-            break
-        if position in kept:
-            continue
-        if position < offset:
-            if (entry := available.get(position)) is None:
-                continue
-        else:
-            row = rows[position - offset]
-            if not (row.failures or any(_conversation_part(part) for part in row.parts)):
-                continue
-            entry = _preview_entry(_display_entry(position, row))
-        cost = len(entry.model_dump_json().encode()) + 1
-        if cost <= budget:
-            entries.append(entry)
-            budget -= cost
-    return TranscriptPage(
-        total=offset + len(rows),
-        turns=tuple(reversed(selected_turns)),
-        entries=tuple(sorted(entries, key=lambda entry: entry.position)),
-    )

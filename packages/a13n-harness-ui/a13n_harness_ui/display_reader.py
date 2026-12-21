@@ -16,9 +16,11 @@ from anyio import Event, move_on_after, sleep, to_thread
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from pydantic_ai.messages import ModelResponse
 
+from a13n_harness_ui.app_cards import APP_CARD_EVENT, parse_app_card
 from a13n_harness_ui.display_history import DisplayHistory, import_display_history
 from a13n_harness_ui.errors import ObjectIntegrityError, StoreConflictError, ThreadError
 from a13n_harness_ui.guest_tool_privacy import guest_item, private_tool_payload
+from a13n_harness_ui.question_receipts import QUESTION_RECEIPTS_KEY, question_receipts_from_metadata
 from a13n_harness_ui.storage.child_display import child_history
 from a13n_harness_ui.storage.continuations import (
     ContinuationDisplay,
@@ -144,20 +146,8 @@ async def context_header(store: LocalStore, thread: Thread) -> DisplayHeader:
     header = await store.display_index.read_header(thread.thread_id, source_id)
     if header is not None and header.context_empty is not None:
         return header
-    cached = await store.inspections.header(thread.thread_id, source_id)
-    if cached is not None:
-        from a13n_harness_ui.thread_projection import ThreadInspection
-
-        inspection = ThreadInspection.model_validate_json(cached.metadata_json)
-        header = _header(thread, inspection.run_composition, None).model_copy(
-            update={
-                "context_empty": inspection.context_empty,
-                "latest_request_tokens": inspection.latest_request_tokens,
-            }
-        )
-    else:
-        native = await store.read_continuation(thread.thread_id, reference)
-        header = await to_thread.run_sync(_header, thread, native.run_composition, native.harness_state)
+    native = await store.read_continuation(thread.thread_id, reference)
+    header = await to_thread.run_sync(_header, thread, native.run_composition, native.harness_state)
     await store.display_index.select(thread.thread_id, source_id, header)
     return header
 
@@ -207,6 +197,25 @@ class DisplayReader:
             )
         )
 
+    async def child_transcript(self, head: ChildExecutionHead) -> DisplayHistory:
+        """Read legacy native-message coordinates; child UI uses retained activities."""
+        checkpoint = await self._store.read_child_checkpoint(head)
+        if checkpoint.child_thread_id != head.child_thread_id or checkpoint.execution_id != head.execution_id:
+            raise ThreadError("Child checkpoint identity is invalid.", code="thread_continuation_incompatible")
+
+        def project() -> DisplayHistory:
+            messages = checkpoint.harness_state.message_history
+            display = import_display_history(messages)
+            if checkpoint.terminal and head.status == "succeeded":
+                final = next(
+                    (i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], ModelResponse)), None
+                )
+                if final is not None:
+                    return display.model_copy(update={"completed": (*display.completed, f"import:{final}")})
+            return display
+
+        return await to_thread.run_sync(project)
+
     async def _require_current(
         self, thread_id: str, source_id: str
     ) -> tuple[Thread, ObjectRef, ChildExecutionHead | None]:
@@ -235,7 +244,7 @@ class DisplayReader:
         return payload
 
     @asynccontextmanager
-    async def _selected(self, thread_id: str, source_id: str) -> AsyncIterator[tuple[int, ContinuationDisplayV2]]:
+    async def selected(self, thread_id: str, source_id: str) -> AsyncIterator[tuple[int, ContinuationDisplayV2]]:
         self._foreground += 1
         sidecar = None
         index = self._store.display_index
@@ -374,7 +383,7 @@ class DisplayReader:
 
     async def materialize(self, thread_id: str, source_id: str) -> None:
         """Warm the same sidecar used by the window reader and legacy adapter."""
-        async with self._selected(thread_id, source_id):
+        async with self.selected(thread_id, source_id):
             pass
 
     def request_materialization(self, thread_id: str) -> None:
@@ -454,10 +463,51 @@ class DisplayReader:
 
     async def _project(self, scope: DisplayAccess, page: DisplayPage, item: Item) -> Item:
         if _hidden(item):
+            metadata = item.content.get("metadata")
+            if (
+                not scope.guest
+                and not item.content.get("subagentRunId")
+                and isinstance(metadata, dict)
+                and metadata.get("source_id") == "tool_execution.completion"
+            ):
+                for edge in page.fields.get(item.id, ()):
+                    if edge.field == "metadata":
+                        metadata = await read_value(self._store.objects, edge)
+                        break
+                if receipts := question_receipts_from_metadata(metadata):
+                    return item.model_copy(
+                        update={
+                            "kind": "observation",
+                            "content": {
+                                "type": "QUESTION_RECEIPT",
+                                "metadata": {
+                                    "display": False,
+                                    "source_id": "tool_execution.completion",
+                                    "harness_ui": {
+                                        QUESTION_RECEIPTS_KEY: [receipt.model_dump(mode="json") for receipt in receipts]
+                                    },
+                                },
+                            },
+                            "content_refs": {},
+                        }
+                    )
             return item.model_copy(update={"content": {"redacted": True}, "content_refs": {}})
         if scope.guest:
             return await self._guest(page, item)
-        return _public(item)
+        public = _public(item)
+        if item.content.get("name") == APP_CARD_EVENT and (ref := item.content_refs.get("value")) is not None:
+            # The bounded card can fit 16 KiB while its event envelope does not.
+            for edge in page.fields.get(item.id, ()):
+                if edge.field == "value" and (card := parse_app_card(await read_value(self._store.objects, edge, ref))):
+                    return public.model_copy(
+                        update={
+                            "content": {**public.content, "value": {"event": {"card": card.model_dump(mode="json")}}},
+                            "content_refs": {
+                                field: value for field, value in public.content_refs.items() if field != "value"
+                            },
+                        }
+                    )
+        return public
 
     async def _range(
         self, display: ContinuationDisplayV2, first: int, last: int
@@ -478,7 +528,7 @@ class DisplayReader:
         self,
         scope: DisplayAccess,
         thread_id: str,
-        source_id: str,
+        source_id: str | None,
         *,
         limit: int = 64,
         cursor: str | None = None,
@@ -488,8 +538,13 @@ class DisplayReader:
         await scope.authorize(thread_id)
         if not 1 <= limit <= _MAX_WINDOW or sum(value is not None for value in (cursor, turn_id, item)) > 1:
             raise ValueError("Invalid display window selection")
+        if source_id is None:
+            thread = await self._store.threads.get(thread_id)
+            if thread is None:
+                raise ThreadError("Thread does not exist.", code="thread_missing")
+            source_id, _, _ = await self.source(thread)
         decoded = _Cursor.parse(cursor, thread_id, source_id) if cursor is not None else None
-        async with self._selected(thread_id, source_id) as (completion_version, display):
+        async with self.selected(thread_id, source_id) as (completion_version, display):
             turns = tuple(turn for span in (*display.seals, display.tail) for turn in span.turns)
             count = display.next_ordinal - 1
             last = count
@@ -544,7 +599,7 @@ class DisplayReader:
         self, scope: DisplayAccess, thread_id: str, source_id: str, item_id: str, ordinal: int, field: str, ref_id: str
     ) -> DisplayValue:
         await scope.authorize(thread_id)
-        async with self._selected(thread_id, source_id) as (_, display):
+        async with self.selected(thread_id, source_id) as (_, display):
             async for page, item in self._range(display, ordinal, ordinal):
                 if item.id != item_id or _hidden(item):
                     break

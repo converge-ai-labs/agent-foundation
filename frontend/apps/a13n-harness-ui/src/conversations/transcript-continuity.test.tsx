@@ -1,3 +1,5 @@
+import { projectDisplay } from "./display-projection";
+import { displayFixture } from "./test-display-fixture";
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -210,21 +212,21 @@ it.each([{ mobile: false, sender: true }])(
     const GET = vi
       .fn()
       .mockResolvedValueOnce({
-        data: {
+        data: displayFixture({
           continuation_id: "C0",
           entries: [],
           turns: [],
           next_cursor: null,
-        },
+        }),
       })
       .mockResolvedValueOnce({
-        data: {
+        data: displayFixture({
           continuation_id: "C1",
           entries: [input, plan, reply],
           turns: [savedTurn],
           next_cursor: "older",
           earlier_turns_cursor: null,
-        },
+        }),
       });
     function Transcript({ continuation }: { continuation: string }) {
       const history = useHistory("one", continuation, true);
@@ -233,7 +235,6 @@ it.each([{ mobile: false, sender: true }])(
         <ConversationTranscript
           threadId="one"
           localInputs={sender ? [local] : []}
-          loadDetails
           entries={page?.entries ?? []}
           turns={page?.turns ?? []}
           blocks={page?.continuation_id === "C1" ? [] : blocks}
@@ -330,10 +331,10 @@ it("keeps the first turn mounted while the replacement history for an edited sec
     turns: [first],
     total: 2,
   };
-  let finish!: (response: { data: typeof replacement }) => void;
+  let finish!: (response: { data: ReturnType<typeof displayFixture> }) => void;
   const GET = vi
     .fn()
-    .mockResolvedValueOnce({ data: oldPage })
+    .mockResolvedValueOnce({ data: displayFixture(oldPage) })
     .mockImplementationOnce(
       () =>
         new Promise((resolve) => {
@@ -370,8 +371,10 @@ it("keeps the first turn mounted while the replacement history for an edited sec
   const firstReply = screen.getByText("Visible reply");
   const seed = rewindHistory(
     "C1",
-    second.input_position,
-    transcriptHistory([oldPage]),
+    second.input_position * 100 + 1,
+    transcriptHistory([
+      projectDisplay(displayFixture(oldPage) as Schema<"DisplayWindow">, "one"),
+    ]),
   );
   queries.removeQueries({ queryKey: ["thread", "one", "history"] });
   view.rerender(<Transcript continuation="C1" rewind={seed} />);
@@ -380,7 +383,7 @@ it("keeps the first turn mounted while the replacement history for an edited sec
   expect(screen.getByText("Visible reply")).toBe(firstReply);
   expect(screen.queryByText("Edit this")).toBeNull();
   expect(screen.queryByText("Discard this reply")).toBeNull();
-  await act(async () => finish({ data: replacement }));
+  await act(async () => finish({ data: displayFixture(replacement) }));
   await waitFor(() =>
     expect(
       queries.getQueryData(["thread", "one", "history", "C1"]),

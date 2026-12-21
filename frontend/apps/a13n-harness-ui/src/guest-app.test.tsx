@@ -1,3 +1,4 @@
+import { displayFixture } from "./conversations/test-display-fixture";
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -249,13 +250,15 @@ beforeEach(() => {
             ],
           },
         });
-      if (equivalent === prefix + "/threads/thread-one/conversation")
-        return json({
-          continuation_id: "saved",
-          entries: [],
-          turns: [],
-          next_cursor: null,
-        });
+      if (equivalent === prefix + "/threads/thread-one/display")
+        return json(
+          displayFixture({
+            continuation_id: "saved",
+            entries: [],
+            turns: [],
+            next_cursor: null,
+          }),
+        );
       if (equivalent === prefix + "/threads/thread-one/work")
         return json({ tasks: { total: 0 }, notes: { total: 0 }, children: {} });
       if (equivalent === prefix + "/threads/thread-one/inputs")

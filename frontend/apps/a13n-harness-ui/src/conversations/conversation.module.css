@@ -1468,30 +1468,16 @@ summary:is(:hover, :focus-visible) > .logCaret {
   border-radius: 50%;
   box-shadow: none;
 }
-.executionLoad {
-  padding-block: 8px;
-  color: var(--harness-log-text);
-  font-size: var(--a13n-text-body);
+.earlierHistoryBoundary {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  flex: none;
 }
-.executionLoad > button {
-  padding: 8px 12px;
-  border: 0;
-  border-radius: 8px;
-  background: var(--a13n-surface);
-  color: var(--harness-log-text);
-  cursor: pointer;
-}
-.executionLoad > button:hover {
-  background: var(--a13n-hover);
-}
-.executionLoad > button:focus-visible {
-  outline: 1px solid var(--ring);
-  outline-offset: 2px;
-}
-.executionLoad > button:disabled {
+.earlierHistoryBoundary > span {
   cursor: default;
-  opacity: 0.6;
 }
+
 .composerHeader {
   margin-bottom: 8px;
 }

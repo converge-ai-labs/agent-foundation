@@ -79,6 +79,8 @@ Execution stretches stay collapsed by default behind their single-line tool over
 
 **Thought** is an unboxed disclosure that stays collapsed for settled and historical entries. Inside an expanded work log or active subagent live output, a trailing **Thinking** block with non-empty text opens automatically, grows to 144px, and tails incoming deltas inside a keyboard-accessible region with soft top and bottom edge fades until the next step arrives or execution settles, respecting viewer scroll and toggle overrides. Inside the expanded work log, Thought and tool rows share a neutral 16px leading icon column with an 8px gap before the label. Align details with the label. Keep the collapsed overview and other conversation disclosures free of category icons. Use a trailing 12px caret on hover/focus, visible without hover on touch. Keep label and hit-area geometry stable.
 
+The main and subagent readers share a single 32px history boundary at the top of the saved timeline. It reserves the same height while reading, reveals a loading label after approximately 150ms, and shows a quiet single-line **Show more** retry after failure. Use the same unboxed geometry as the execution disclosure and omit counts.
+
 Input, output, commands, changes and errors remain inspectable in ordinary mode; Debug is not required for essential details. Preserve formatted/raw views and exact-source copy. Single-call summaries identify the target without repeating the operation heading inside. Output previews use compact headers and quiet surfaces, without nested decorative rails. Expansion preserves reading position and width.
 
 ### Composer and Usage

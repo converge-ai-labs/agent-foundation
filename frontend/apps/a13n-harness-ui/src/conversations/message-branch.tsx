@@ -30,6 +30,8 @@ import {
   skillReferences,
 } from "./skill-references";
 
+type EditLoad = { anchor: string; status: "loading" | "error" };
+
 export type BranchActions = {
   active: boolean;
   pending: boolean;
@@ -41,6 +43,12 @@ export type BranchActions = {
   editor?: {
     draft: InlineEdit | null;
     setDraft: (draft: InlineEdit | null) => void;
+    load: EditLoad | null;
+    loadDraft: (
+      anchor: string,
+      read: () => Promise<InlineEdit | null>,
+    ) => Promise<void>;
+    cancelLoad: (anchor?: string) => void;
     register: (anchor: string) => () => void;
   };
 };
@@ -87,6 +95,41 @@ export function MessageBranchProvider({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>();
   const [editDraft, setEditDraft] = useState<InlineEdit | null>(null);
+  const editRequest = useRef<EditLoad | null>(null);
+  const [editLoad, setEditLoad] = useState<EditLoad | null>(null);
+  const cancelLoad = useCallback((anchor?: string) => {
+    if (
+      !editRequest.current ||
+      (anchor && editRequest.current.anchor !== anchor)
+    )
+      return;
+    editRequest.current = null;
+    setEditLoad(null);
+  }, []);
+  function updateDraft(next: InlineEdit | null) {
+    cancelLoad();
+    setEditDraft(next);
+  }
+  async function loadDraft(
+    anchor: string,
+    read: () => Promise<InlineEdit | null>,
+  ) {
+    const request: EditLoad = { anchor, status: "loading" };
+    editRequest.current = request;
+    setEditLoad(request);
+    try {
+      const next = await read();
+      // The content query is shared with copy and preview. Cancel the edit
+      // intent, not the shared read, when another action takes ownership.
+      if (editRequest.current === request) updateDraft(next);
+    } catch {
+      if (editRequest.current === request) {
+        const failed: EditLoad = { anchor, status: "error" };
+        editRequest.current = failed;
+        setEditLoad(failed);
+      }
+    }
+  }
   const [editAnchor, setEditAnchor] = useState<string | null>(null);
   const register = useCallback((anchor: string) => {
     setEditAnchor(anchor);
@@ -199,7 +242,14 @@ export function MessageBranchProvider({
               editSource: points.data?.edit_source,
               create,
               edit,
-              editor: { draft: editDraft, setDraft: setEditDraft, register },
+              editor: {
+                draft: editDraft,
+                setDraft: updateDraft,
+                load: editLoad,
+                loadDraft,
+                cancelLoad,
+                register,
+              },
             }
           : undefined
       }
@@ -208,7 +258,7 @@ export function MessageBranchProvider({
       {editDraft && !editAnchor && (
         <MessageEditEditor
           draft={editDraft}
-          setDraft={setEditDraft}
+          setDraft={updateDraft}
           active={active}
           blocked
           pending={pending}

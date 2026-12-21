@@ -23,6 +23,7 @@ from a13n_harness_ui.storage.display import (
 )
 from a13n_harness_ui.storage.display_pages import PAGE_BYTES, PAGE_ITEMS, read_page
 from a13n_harness_ui.storage.objects import ObjectKind
+from a13n_stream_protocol.display import Item
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
@@ -173,6 +174,169 @@ async def test_window_walk_and_exact_hydration_do_not_pin_or_expand_unrequested_
         with pytest.raises(PermissionError):
             await reader.read_window(DisplayAccess(denied), thread_id, source)
         assert not seen
+
+
+async def test_http_display_pagination_jumps_and_content_are_scoped(tmp_path, monkeypatch):
+    from .test_sharing_webui import create_link, shared_server
+
+    monkeypatch.setattr(HarnessUiApp, "_migrate_display_sidecars", allowed)
+    original, full, arguments = calls_and_text()
+    async with shared_server(tmp_path) as (_, app, client):
+        _, thread_id, _, _ = await select_history(app, original, legacy=False)
+        owner = {"Authorization": "Bearer " + "owner-test-key"}
+        guest_prefix, guest = await create_link(client, "thread", thread_id)
+        path = f"/threads/{thread_id}/display"
+        assert (await client.get("/api" + path)).status_code == 401
+        latest = await client.get("/api" + path, headers=owner, params={"limit": 2})
+        assert latest.status_code == 200, latest.text
+        window = latest.json()
+        assert window["earlier_cursor"] and window["later_cursor"] is None
+        earlier = await client.get(
+            "/api" + path, headers=owner, params={"cursor": window["earlier_cursor"], "limit": 2}
+        )
+        assert earlier.status_code == 200, earlier.text
+        older = earlier.json()
+        assert older["later_cursor"] and older["items"][-1]["ordinal"] + 1 == window["items"][0]["ordinal"]
+        text = next(item for item in older["items"] if "text" in item.get("content_refs", {}))
+        jump = await client.get(
+            "/api" + path, headers=owner, params={"item_id": text["id"], "ordinal": text["ordinal"]}
+        )
+        assert jump.status_code == 200 and text in jump.json()["items"]
+        invalid = await client.get("/api" + path, headers=owner, params={"item_id": text["id"]})
+        assert invalid.status_code == 422
+
+        visible_call, private_call = window["items"]
+        for item, field, value in ((text, "text", full), (visible_call, "arguments", arguments)):
+            content_path = f"{path}/items/{item['id']}/content/{field}"
+            params = {
+                "continuation_id": window["continuation_id"],
+                "ordinal": item["ordinal"],
+                "ref_id": item["content_refs"][field]["id"],
+            }
+            for prefix, headers in (("/api", owner), (guest_prefix, guest)):
+                hydrated = await client.get(prefix + content_path, headers=headers, params=params)
+                assert hydrated.status_code == 200, hydrated.text
+                assert hydrated.json()["value"] == value
+            for changes in ({"ordinal": 999}, {"ref_id": "invalid"}):
+                mismatch = await client.get("/api" + content_path, headers=owner, params=params | changes)
+                assert mismatch.status_code == 404
+            stale = await client.get("/api" + content_path, headers=owner, params=params | {"continuation_id": "other"})
+            assert stale.status_code == 409
+
+        guest_window = await client.get(guest_prefix + path, headers=guest)
+        assert guest_window.status_code == 200
+        assert guest_window.json()["items"][-1]["content"] == {"redacted": True}
+        hidden = await client.get(
+            f"{guest_prefix}{path}/items/{private_call['id']}/content/arguments",
+            headers=guest,
+            params={
+                "continuation_id": window["continuation_id"],
+                "ordinal": private_call["ordinal"],
+                "ref_id": private_call["content_refs"]["arguments"]["id"],
+            },
+        )
+        assert hidden.status_code == 404
+        other = await app.create_thread()
+        assert (await client.get(f"{guest_prefix}/threads/{other.thread_id}/display", headers=guest)).status_code == 401
+
+
+async def test_display_owner_receipts_do_not_surface_the_hidden_input_or_refs(tmp_path, monkeypatch):
+    from .test_sharing_webui import create_link, shared_server
+
+    original, _, _ = calls_and_text()
+    receipt = {"execution_id": "exec_asked", "response": "Yes", "private_detail": "Not a public receipt field"}
+    hidden = Item(
+        id="hidden-completion",
+        kind="text_message",
+        state="completed",
+        ordinal=len(original.items) + 1,
+        started_at=datetime.now(UTC),
+        first_stream_id="1-5",
+        last_stream_id="1-5",
+        content={
+            "role": "user",
+            "text": "Hidden continuation instructions" * 2000,
+            "metadata": {
+                "display": False,
+                "source_id": "tool_execution.completion",
+                "unrelated": "Externalized private metadata" * 2000,
+                "harness_ui": {"question_receipts": [{"questions": False}, receipt]},
+            },
+        },
+    )
+    monkeypatch.setattr(HarnessUiApp, "_migrate_display_sidecars", allowed)
+    async with shared_server(tmp_path) as (_, app, client):
+        _, thread_id, _, _ = await select_history(
+            app, original.model_copy(update={"items": (*original.items, hidden)}), legacy=False
+        )
+        path = f"/threads/{thread_id}/display"
+        owner = {"Authorization": "Bearer owner-test-key"}
+        prefix, guest = await create_link(client, "thread", thread_id)
+        response = await client.get("/api" + path, headers=owner)
+        assert response.status_code == 200, response.text
+        item = response.json()["items"][-1]
+        assert item["id"] == hidden.id
+        assert item["content"] == {
+            "type": "QUESTION_RECEIPT",
+            "metadata": {
+                "display": False,
+                "source_id": "tool_execution.completion",
+                "harness_ui": {
+                    "question_receipts": [
+                        dict(execution_id="exec_asked", questions=[], response="Yes", truncated=False)
+                    ]
+                },
+            },
+        }
+        assert not item.get("content_refs")
+        response = await client.get(prefix + path, headers=guest)
+        assert response.status_code == 200, response.text
+        item = response.json()["items"][-1]
+        assert item["content"] == {"redacted": True}
+        assert not item.get("content_refs")
+
+
+async def test_bounded_app_card_with_externalized_envelope_is_restored_only_for_owner(tmp_path, monkeypatch):
+    from a13n_harness_ui.app_cards import APP_CARD_EVENT, AppCard, AppCardAnchor
+
+    original, _, _ = calls_and_text()
+    card = AppCard.create(
+        app_id="example-tool",
+        anchor=AppCardAnchor(thread_id="chat", run_id="run"),
+        key="report",
+        kind="status",
+        schema_version=1,
+        payload="",
+    )
+    card = card.model_copy(update={"payload": "a" * (16 * 1024 - len(card.model_dump_json().encode()))})
+    value = {"event": {"card": card.model_dump(mode="json")}}
+    item = Item(
+        id="app-card-item",
+        kind="observation",
+        state="completed",
+        ordinal=len(original.items) + 1,
+        started_at=datetime.now(UTC),
+        first_stream_id="1-5",
+        last_stream_id="1-5",
+        content={"name": APP_CARD_EVENT, "value": value},
+    )
+    async with selected(tmp_path, monkeypatch, original.model_copy(update={"items": (*original.items, item)})) as (
+        _,
+        store,
+        thread_id,
+        ref,
+        _,
+    ):
+        async with store.display_reader.selected(thread_id, ref.logical_digest) as (_, display):
+            page = await read_page(store.objects, display.pages()[-1])
+            assert "value" in page.items[-1].content_refs
+        owner = await store.display_reader.read_window(DisplayAccess(allowed), thread_id, ref.logical_digest)
+        assert owner.items[-1].content["value"] == value
+        assert not owner.items[-1].content_refs
+        guest = await store.display_reader.read_window(
+            DisplayAccess(allowed, guest=True), thread_id, ref.logical_digest
+        )
+        assert "value" not in guest.items[-1].content and not guest.items[-1].content_refs
 
 
 async def test_sidecar_adoption_and_corrupt_graph_is_disposable(tmp_path, monkeypatch):
