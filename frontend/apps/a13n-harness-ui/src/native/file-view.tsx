@@ -1,5 +1,7 @@
 import { useTranslation } from "../i18n";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -58,6 +60,7 @@ import { isFindShortcut } from "../platform/find-shortcut";
 import styles from "./native.module.css";
 
 const MAX_CAPTURE_BYTES = 10 * 1024 * 1024;
+const HtmlPreviewFrame = lazy(() => import("a13n-ui/html-preview-frame"));
 
 type FileViewProps = {
   toolbarHost?: HTMLDivElement | null;
@@ -213,12 +216,14 @@ function FileContent({
   };
   const isText = observed?.presentation === "text";
   const markdown = isText && /\.(?:md|markdown)$/i.test(path);
+  const html =
+    isText && (/\.html?$/i.test(path) || observed?.media_type === "text/html");
   const svg = observed?.media_type === "image/svg+xml";
   const media =
     observed &&
     (svg ? "image" : !isText ? mediaKind(observed.media_type) : null);
   const mode =
-    chosenMode ?? ((markdown || svg) && !lineJump ? "preview" : "text");
+    chosenMode ?? ((markdown || svg || html) && !lineJump ? "preview" : "text");
   const captureSource = observed && {
     file: { ...observed, entry: { ...observed.entry, path } },
   };
@@ -403,7 +408,7 @@ function FileContent({
         />
         {!detailsHost && fileDetails}
       </div>
-      {isText && (markdown || svg) && (
+      {isText && (markdown || svg || html) && (
         <div className={styles.viewControls} aria-label={t("File view")}>
           <Button
             variant={mode === "preview" ? "secondary" : "ghost"}
@@ -523,6 +528,16 @@ function FileContent({
                   onLineJump={jumpToLine}
                 />
               </article>
+            )}
+            {mode === "preview" && html && (
+              <Suspense fallback={null}>
+                <div className={styles.htmlPreview}>
+                  <HtmlPreviewFrame
+                    source={observed.text ?? ""}
+                    title={t("HTML preview")}
+                  />
+                </div>
+              </Suspense>
             )}
             {mode === "preview" && svg && (
               <FileMedia
