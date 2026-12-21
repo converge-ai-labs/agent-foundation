@@ -133,14 +133,11 @@ class LocalStdioTransport:
         owner = NativeProcessTrees(terminate_grace_seconds=0.25)
         async with owner.open_pipes((self.executable, *self.arguments), Path(self.cwd), environment) as process:
             assert process.stdout is not None and process.stdin is not None
-            async with _stream_channel(process.stdout, process.stdin) as channel:
-                yield channel
+            yield _ProcessChannel(process.stdout, process.stdin)
 
 
-@asynccontextmanager
-async def _stream_channel(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> AsyncIterator[StreamChannel]:
-    channel = StreamChannel(reader, writer)
-    try:
-        yield channel
-    finally:
-        await channel.close()
+class _ProcessChannel(StreamChannel):
+    async def close(self) -> None:
+        # NativeProcessTrees.open_pipes owns process settlement. Waiting here under
+        # cancellation would cancel asyncio's shared stdin close waiter.
+        self.writer.close()
