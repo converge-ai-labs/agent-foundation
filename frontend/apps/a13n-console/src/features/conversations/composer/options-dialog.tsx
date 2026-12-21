@@ -39,6 +39,7 @@ import {
 } from "../run-configuration";
 import { ModelOptions, MediaOptions } from "./model-options";
 import { buildRunOptions, hostRulesError } from "./option-values";
+import { readRunPreferences, saveRunPreferences } from "./run-preferences";
 import { MemoryOptions } from "./memory-options";
 import styles from "./composer.module.css";
 
@@ -50,31 +51,44 @@ export function optionFieldId(field: OptionField) {
 }
 
 /** The next run's overrides, held beside the message they will be sent with. */
-export function useRunOptions() {
+export function useRunOptions(preferenceKey?: string) {
   const { t } = useTranslation();
+  const [initial] = useState(() =>
+    preferenceKey ? readRunPreferences(preferenceKey) : undefined,
+  );
   const [agent, setAgent] = useState(""),
-    [revision, setRevision] = useState(""),
-    [model, setModel] = useState("");
+    [revision, setRevision] = useState(initial?.revision ?? ""),
+    [model, setModel] = useState(initial?.model ?? "");
   const [mediaUnderstanding, setMediaUnderstanding] = useState<
     Schema["MediaUnderstandingSelection"]
-  >({});
-  const [instructions, setInstructions] = useState("");
-  const [overrideInstructions, setOverrideInstructions] = useState(false);
+  >(initial?.mediaUnderstanding ?? {});
+  const [instructions, setInstructions] = useState(initial?.instructions ?? "");
+  const [overrideInstructions, setOverrideInstructions] = useState(
+    initial?.overrideInstructions ?? false,
+  );
   const [environment, setEnvironment] = useState("inherit"),
     [workingDirectory, setWorkingDirectory] = useState("");
-  const [runEnvironment, setRunEnvironment] = useState("inherit");
-  const [runWorkingDirectory, setRunWorkingDirectory] = useState("");
+  const [runEnvironment, setRunEnvironment] = useState(
+    initial?.runEnvironment ?? "inherit",
+  );
+  const [runWorkingDirectory, setRunWorkingDirectory] = useState(
+    initial?.runWorkingDirectory ?? "",
+  );
   const [memories, setMemories] = useState<Schema["MemoryMount"][]>([]);
   /** Chips name what was chosen, so the picked labels travel with the values. */
   const [labels, setLabels] = useState<{
     environment?: string;
     runEnvironment?: string;
     agent?: string;
-  }>({});
+  }>(initial?.labels ?? {});
   const [requestLimit, setRequestLimit] = useState("");
-  const [advanced, setAdvanced] = useState("{}");
-  const [execution, setExecution] = useState<Schema["ExecutionOverride"]>({});
-  const [allowedHosts, setAllowedHosts] = useState(unrestrictedHosts);
+  const [advanced, setAdvanced] = useState(initial?.advanced ?? "{}");
+  const [execution, setExecution] = useState<Schema["ExecutionOverride"]>(
+    initial?.execution ?? {},
+  );
+  const [allowedHosts, setAllowedHosts] = useState(
+    initial?.allowedHosts ?? unrestrictedHosts,
+  );
   const values = {
     requestLimit,
     execution,
@@ -114,6 +128,10 @@ export function useRunOptions() {
   }
   return {
     modified,
+    remember: preferenceKey
+      ? (built: ReturnType<typeof buildRunOptions>) =>
+          saveRunPreferences(preferenceKey, built, labels.runEnvironment)
+      : undefined,
     realtimeDisabledReason:
       allowedHosts.mode !== "unrestricted"
         ? t(
@@ -337,9 +355,15 @@ export function RunOptionsDialog({
       onOpenChange={(next) => (next ? onOpenChange(true) : onCancel())}
       size="md"
       title={t("Run options")}
-      description={t(
-        "Changes apply to the next run only. Unchanged settings are inherited.",
-      )}
+      description={
+        options.remember
+          ? t(
+              "This browser remembers applied options for future Composer runs in this workspace. Do not enter secrets.",
+            )
+          : t(
+              "Changes apply to the next run only. Unchanged settings are inherited.",
+            )
+      }
       closeLabel={t("Close")}
       footer={
         <div className={styles.settingsFooter}>
@@ -377,7 +401,8 @@ export function RunOptionsDialog({
                   return;
                 }
                 try {
-                  options.build({ realtime });
+                  const built = options.build({ realtime });
+                  options.remember?.(built);
                   setValidation(undefined);
                   onOpenChange(false);
                 } catch (error) {
@@ -415,7 +440,11 @@ export function RunOptionsDialog({
                 id="run-option-instructions-hint"
                 className={styles.settingsHint}
               >
-                {t("Replace the agent's instructions for this run.")}
+                {options.remember
+                  ? t(
+                      "Replace the agent's instructions for future Composer runs.",
+                    )
+                  : t("Replace the agent's instructions for this run.")}
               </p>
             </div>
             <Switch

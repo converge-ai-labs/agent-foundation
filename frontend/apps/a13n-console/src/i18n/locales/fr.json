@@ -3900,6 +3900,8 @@
   "Install Envd, desktop dependencies and human control on each new sandbox.": "Installer Envd, les dépendances de bureau et le contrôle humain dans chaque nouvelle sandbox.",
   "Earlier runs": "Exécutions précédentes",
   "Later runs": "Exécutions suivantes",
+  "This browser remembers applied options for future Composer runs in this workspace. Do not enter secrets.": "Ce navigateur mémorise les options appliquées pour les prochaines exécutions de Composer dans cet espace de travail. Ne saisissez aucun secret.",
+  "Replace the agent's instructions for future Composer runs.": "Remplacer les instructions de l’agent pour les prochaines exécutions de Composer.",
   "Changes apply to the next run only. Unchanged settings are inherited.": "Les modifications s’appliquent uniquement à la prochaine exécution. Les paramètres inchangés sont hérités.",
   "Replace the agent's instructions for this run.": "Remplacez les instructions de l’agent pour cette exécution.",
   "Advanced overrides": "Réglages avancés",

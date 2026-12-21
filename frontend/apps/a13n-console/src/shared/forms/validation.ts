@@ -42,6 +42,17 @@ function getRunOverrideValidator() {
   }));
 }
 
+let runOptionsValidator:
+  ValidateFunction<Schema["RunOptions-Input"]> | undefined;
+export function validateRunOptions(
+  value: unknown,
+): value is Schema["RunOptions-Input"] {
+  runOptionsValidator ??= getAjv().compile<Schema["RunOptions-Input"]>({
+    $ref: "service#/components/schemas/RunOptions-Input",
+  });
+  return runOptionsValidator(value);
+}
+
 let sessionConfigurationValidator:
   ValidateFunction<Schema["SessionConfiguration"]> | undefined;
 function getSessionConfigurationValidator() {

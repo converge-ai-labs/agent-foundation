@@ -3843,6 +3843,8 @@
   "Install Envd, desktop dependencies and human control on each new sandbox.": "Envd, Desktop-Abhängigkeiten und manuelle Steuerung auf jeder neuen Sandbox installieren.",
   "Earlier runs": "Frühere Runs",
   "Later runs": "Spätere Runs",
+  "This browser remembers applied options for future Composer runs in this workspace. Do not enter secrets.": "Dieser Browser speichert die angewendeten Optionen für künftige Composer-Runs in diesem Workspace. Gib keine vertraulichen Daten ein.",
+  "Replace the agent's instructions for future Composer runs.": "Die Anweisungen des Agenten für künftige Composer-Runs ersetzen.",
   "Changes apply to the next run only. Unchanged settings are inherited.": "Änderungen gelten nur für den nächsten Run. Unveränderte Einstellungen werden übernommen.",
   "Replace the agent's instructions for this run.": "Die Anweisungen des Agenten für diesen Run ersetzen.",
   "Advanced overrides": "Erweiterte Überschreibungen",

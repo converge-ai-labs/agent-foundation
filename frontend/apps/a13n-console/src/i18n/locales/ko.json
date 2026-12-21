@@ -3786,6 +3786,8 @@
   "Install Envd, desktop dependencies and human control on each new sandbox.": "새 샌드박스마다 Envd, 데스크톱 종속성, 사용자 제어 기능을 설치합니다.",
   "Earlier runs": "이전 실행",
   "Later runs": "이후 실행",
+  "This browser remembers applied options for future Composer runs in this workspace. Do not enter secrets.": "이 브라우저는 이 워크스페이스에서 다음에 Composer를 실행할 때 적용한 옵션을 다시 사용합니다. 비밀 정보는 입력하지 마세요.",
+  "Replace the agent's instructions for future Composer runs.": "앞으로 Composer를 실행할 때 에이전트의 지침을 대체합니다.",
   "Changes apply to the next run only. Unchanged settings are inherited.": "변경 사항은 다음 실행에만 적용됩니다. 변경하지 않은 설정은 상속됩니다.",
   "Replace the agent's instructions for this run.": "이번 실행에서 에이전트의 지침을 바꿉니다.",
   "Advanced overrides": "고급 재정의",

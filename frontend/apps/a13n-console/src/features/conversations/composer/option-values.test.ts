@@ -1,5 +1,6 @@
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { TFunction } from "i18next";
+import { readRunPreferences, saveRunPreferences } from "./run-preferences";
 import { unrestrictedHosts } from "../run-configuration";
 import { buildRunOptions, type RunOptionsDraft } from "./option-values";
 
@@ -101,4 +102,52 @@ it("combines model configuration and sparse execution choices only inside option
       t,
     ),
   ).toThrow("Foreground wait must be between 0 and 300 seconds.");
+});
+
+it("round-trips applied Composer options without saving inactive fields or conversation setup", () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key),
+    setItem: (key: string, value: string) => storage.set(key, value),
+  });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const built = buildRunOptions(
+    {
+      ...draft,
+      model: "text",
+      mediaUnderstanding: { image: "vision" },
+      instructions: "Disabled draft",
+      advanced: '{"model_settings":{"thinking":false}}',
+      execution: { tools: { foreground_wait_seconds: 0 } },
+      allowedHosts: { mode: "specific", text: "one.test\ntwo.test" },
+      runEnvironment: "instance:env_0123456789abcdef0123",
+      runWorkingDirectory: "/project",
+      revision: "rev_0123456789abcdef0123",
+      agent: "other-agent",
+    },
+    t,
+  );
+  saveRunPreferences("panel", built, "Development");
+  expect(storage.get("panel")).not.toMatch(/Disabled draft|other-agent/);
+  const saved = readRunPreferences("panel");
+  expect(saved?.labels.runEnvironment).toBe("Development");
+  expect(saved).toMatchObject({
+    revision: built.agent_revision_id,
+    model: "text",
+    overrideInstructions: false,
+    mediaUnderstanding: { image: "vision" },
+    execution: built.options?.execution,
+    allowedHosts: { mode: "specific", text: "one.test\ntwo.test" },
+    runEnvironment: "instance:env_0123456789abcdef0123",
+    runWorkingDirectory: "/project",
+  });
+  expect(JSON.parse(saved!.advanced)).toEqual({
+    model_settings: { thinking: false },
+  });
+  storage.set("panel", '{"options":{"overrides":{"model":2}}}');
+  expect(readRunPreferences("panel")).toBeUndefined();
+  storage.set("panel", "malformed");
+  expect(readRunPreferences("panel")).toBeUndefined();
 });
