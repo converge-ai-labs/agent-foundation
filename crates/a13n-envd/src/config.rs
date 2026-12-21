@@ -64,6 +64,7 @@ const KNOWN_ENVIRONMENT_VARIABLES: &[&str] = &[
     "A13N_ENVD_BROWSER_CHANNEL",
     "A13N_ENVD_BROWSER_EXECUTABLE",
     "A13N_ENVD_BROWSER_PROFILE_DIR",
+    "A13N_ENVD_BROWSER_CDP_URL",
     MACOS_EVENT_USER_DATA_ENV,
 ];
 
@@ -215,6 +216,7 @@ pub(crate) struct BrowserConfig {
     pub(crate) channel: BrowserChannel,
     pub(crate) executable: Option<PathBuf>,
     pub(crate) profile_dir: Option<PathBuf>,
+    pub(crate) cdp_url: Option<String>,
 }
 
 impl Default for BrowserConfig {
@@ -224,6 +226,7 @@ impl Default for BrowserConfig {
             channel: BrowserChannel::Chrome,
             executable: None,
             profile_dir: None,
+            cdp_url: None,
         }
     }
 }
@@ -262,6 +265,18 @@ impl BrowserConfig {
             return Err(ConfigError::new(
                 "browser must be off unless using outbound reverse WebSocket (connect or reverse_websocket); connect-service does not support browser control",
             ));
+        }
+        if let Some(url) = &self.cdp_url {
+            if !matches!(self.mode, BrowserPolicy::Attach | BrowserPolicy::Auto) {
+                return Err(ConfigError::new(
+                    "browser.cdp_url requires browser mode attach or auto",
+                ));
+            }
+            if crate::browser::CdpUrl::parse(url).is_none() {
+                return Err(ConfigError::new(
+                    "browser.cdp_url must be a loopback http discovery or browser-level ws URL with an explicit nonzero port",
+                ));
+            }
         }
         for (path, label) in [
             (&self.executable, "browser.executable"),
@@ -1271,6 +1286,7 @@ struct StartupArguments {
     browser_channel: Option<BrowserChannel>,
     browser_executable: Option<PathBuf>,
     browser_profile_dir: Option<PathBuf>,
+    browser_cdp_url: Option<String>,
 }
 
 impl StartupArguments {
@@ -1298,8 +1314,10 @@ impl StartupArguments {
                     | "--browser-channel"
                     | "--browser-executable"
                     | "--browser-profile-dir"
+                    | "--browser-cdp-url"
             ) {
-                return Err(ConfigError::new(format!("unknown argument: {flag}")));
+                let name = flag.split_once('=').map_or(flag.as_str(), |(name, _)| name);
+                return Err(ConfigError::new(format!("unknown argument: {name}")));
             }
             if !seen.insert(flag.clone()) {
                 return Err(ConfigError::new(format!("duplicate argument: {flag}")));
@@ -1347,6 +1365,7 @@ impl StartupArguments {
                             .map_err(|_| ConfigError::new("invalid --browser-channel"))?,
                     )
                 }
+                "--browser-cdp-url" => result.browser_cdp_url = Some(value),
                 "--egress-mode" => result.egress_mode = Some(parse_egress(&value)?),
                 "--execution-uid" | "--execution-gid" => {
                     let value = value.parse().map_err(|_| {
@@ -1370,6 +1389,7 @@ impl StartupArguments {
         file.browser.channel = self.browser_channel.unwrap_or(file.browser.channel);
         file.browser.executable = self.browser_executable.or(file.browser.executable.take());
         file.browser.profile_dir = self.browser_profile_dir.or(file.browser.profile_dir.take());
+        file.browser.cdp_url = self.browser_cdp_url.or(file.browser.cdp_url.take());
         file.execution.allow_sudo = self.allow_sudo.or(file.execution.allow_sudo);
         file.execution.uid = self.execution_uid.or(file.execution.uid);
         file.execution.gid = self.execution_gid.or(file.execution.gid);
@@ -1489,6 +1509,7 @@ fn apply_environment(value: &mut serde_json::Value) -> Result<(), ConfigError> {
         ("A13N_ENVD_BROWSER_CHANNEL", "channel"),
         ("A13N_ENVD_BROWSER_EXECUTABLE", "executable"),
         ("A13N_ENVD_BROWSER_PROFILE_DIR", "profile_dir"),
+        ("A13N_ENVD_BROWSER_CDP_URL", "cdp_url"),
     ] {
         if let Some(text) = optional_unicode(name)? {
             set_config_field(value, &["browser", field], text.into());
@@ -1798,6 +1819,61 @@ mod tests {
                 .validate(&TransportConfig::Stdio, false)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn browser_cdp_url_requires_loopback_and_attach_policy() {
+        use super::{BrowserConfig, BrowserPolicy, ReverseWebSocketConfig, TransportConfig};
+        let transport = TransportConfig::ReverseWebSocket(ReverseWebSocketConfig {
+            endpoint: "ws://127.0.0.1/connect".to_owned(),
+            credential_file: "credential".into(),
+            tls_ca_file: None,
+        });
+        let validate = |mode, url| {
+            let config: BrowserConfig = serde_json::from_value(serde_json::json!({
+                "mode": mode,
+                "cdp_url": url,
+            }))
+            .unwrap();
+            config.validate(&transport, false)
+        };
+        for url in [
+            "http://127.0.0.1:9222",
+            "http://[::1]:80/",
+            "http://127.0.0.1:9222/json/version",
+            "ws://localhost:9222/devtools/browser",
+            "ws://127.0.0.1:9222/devtools/browser/a1b2c3d4-0000-0000-0000-123456789abc",
+        ] {
+            for mode in [BrowserPolicy::Attach, BrowserPolicy::Auto] {
+                assert!(validate(mode, url).is_ok(), "{url}");
+            }
+            for mode in [BrowserPolicy::Off, BrowserPolicy::Managed] {
+                assert!(validate(mode, url).is_err(), "{mode:?}: {url}");
+            }
+        }
+        for url in [
+            "https://127.0.0.1:9222",
+            "wss://127.0.0.1:9222/devtools/browser",
+            "http://127.0.0.2:9222",
+            "http://192.0.2.1:9222",
+            "http://[::ffff:127.0.0.1]:9222",
+            "http://localhost.example:9222",
+            "http://127.1:9222",
+            "http://127.0.0.1",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:65536",
+            "http://alice:password@127.0.0.1:9222",
+            "http://@127.0.0.1:9222",
+            "http://127.0.0.1:9222?",
+            "http://127.0.0.1:9222/json/version?probe=1",
+            "http://127.0.0.1:9222/#",
+            "http://127.0.0.1:9222/json/list",
+            "ws://127.0.0.1:9222/devtools/page/a1b2c3d4-0000-0000-0000-123456789abc",
+            "ws://127.0.0.1:9222/devtools/browser/incomplete",
+            "ws://127.0.0.1:9222/devtools/browser#",
+        ] {
+            assert!(validate(BrowserPolicy::Auto, url).is_err(), "{url}");
+        }
     }
 
     #[test]

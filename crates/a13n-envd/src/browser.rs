@@ -1,5 +1,6 @@
 //! Device-owned browser slot. Only the carrier that started a slot can open it.
 mod local;
+pub(crate) use local::CdpUrl;
 mod tunnel;
 
 use std::{
@@ -387,9 +388,19 @@ impl Supervisor {
         fallback: bool,
     ) -> Result<local::Socket, Reason> {
         if mode == Mode::Attach {
-            let directory =
-                local::user_data_root(self.config.channel).ok_or(Reason::EndpointUnreadable)?;
-            match local::attach_tcp(&directory).await {
+            let attached = if let Some(url) = &self.config.cdp_url {
+                CdpUrl::parse(url)
+                    .ok_or(Reason::EndpointInvalid)?
+                    .attach_tcp()
+                    .await
+            } else {
+                let directories = local::user_data_roots(self.config.channel);
+                if directories.is_empty() {
+                    return Err(Reason::EndpointUnreadable);
+                }
+                local::attach_tcp(&directories).await
+            };
+            match attached {
                 Ok((endpoint, stream)) => {
                     if !self.transition(slot, |inner| inner.state.phase = Phase::AwaitingApproval) {
                         return Err(Reason::CarrierLost);
@@ -399,7 +410,9 @@ impl Supervisor {
                         .await;
                 }
                 Err(reason)
-                    if fallback && matches!(reason, Reason::NoEndpoint | Reason::NoListener) =>
+                    if fallback
+                        && (reason == Reason::NoListener
+                            || (reason == Reason::NoEndpoint && self.config.cdp_url.is_none())) =>
                 {
                     if !self.transition(slot, |inner| {
                         inner.state.mode = Some(Mode::Managed);
