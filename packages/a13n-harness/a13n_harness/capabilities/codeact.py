@@ -23,6 +23,7 @@ from a13n_harness.errors import DefinitionError
 from a13n_harness.model_context import (
     AbstractModelContextCapability,
     ModelContextBlock,
+    ModelContextInputOrigin,
     ModelContextNext,
     ModelContextPlacement,
     ModelContextProjection,
@@ -33,6 +34,7 @@ from a13n_harness.toolsets.codeact import CodeActToolset, render_codeact_catalog
 from a13n_harness.toolsets.codeact_state import CODEACT_STATE_ID, CodeActStateToolset
 
 CODEACT_CAPABILITY_ID = CODEACT_STATE_ID
+CODEACT_CATALOG_SOURCE = "codeact.catalog"
 _CATALOG_INSTRUCTION_ID = InstructionId(CapabilityInstructionSource(CODEACT_CAPABILITY_ID), name="catalog")
 
 
@@ -42,10 +44,11 @@ class CodeActCapability(AbstractModelContextCapability):
 
     id = CODEACT_CAPABILITY_ID
 
-    def __init__(self, config: CodeActConfig | None = None) -> None:
+    def __init__(self, config: CodeActConfig | None = None, *, allow_owned_handoff: bool = True) -> None:
         if config is not None and not isinstance(config, CodeActConfig):
             raise TypeError("CodeActCapability config must be CodeActConfig or None")
         self.config = config or CodeActConfig()
+        self.allow_owned_handoff = allow_owned_handoff
         self._context: AgentContext | None = None
         self._state: CodeActRunState | None = None
         self._stored_values: CodeActStateToolset | None = None
@@ -63,7 +66,7 @@ class CodeActCapability(AbstractModelContextCapability):
             if existing._context is not ctx.deps:
                 raise DefinitionError("CodeAct state cannot cross logical runs.", code="capability_scope_invalid")
             return existing
-        replacement = CodeActCapability(self.config)
+        replacement = CodeActCapability(self.config, allow_owned_handoff=self.allow_owned_handoff)
         replacement._context = ctx.deps
         replacement._state = CodeActRunState(replacement.config)
         replacement._stored_values = CodeActStateToolset(ctx.deps, replacement.config)
@@ -92,21 +95,48 @@ class CodeActCapability(AbstractModelContextCapability):
             placement=ModelContextPlacement.REQUEST_EPILOGUE,
             content=index,
         )
-        if request.history.matches_latest(block):
-            return projection
-        return ModelContextProjection(
-            blocks=(
-                *projection.blocks,
-                block,
+        blocks = list(projection.blocks)
+        if not request.history.matches_latest(block):
+            blocks.append(block)
+
+        manager = ctx.tool_manager
+        if (
+            request.input_origin == ModelContextInputOrigin.ACP_PROMPT
+            and manager is not None
+            and manager.tools is not None
+        ):
+            catalog = render_codeact_catalog(
+                manager.tools, ctx=ctx, catalog_argument_schemas=self.config.catalog_argument_schemas, acp=True
             )
-        )
+            if self.config.programs:
+                snapshot = ctx.deps.environment.snapshot
+                mounts = ", ".join(
+                    f"`{mount.name}` at `{mount.mount_path or f'/environment/{mount.name}'}`"
+                    for mount in snapshot.mounts
+                )
+                default = f"`{snapshot.default_mount}`" if snapshot.default_mount is not None else "none"
+                catalog += (
+                    f"\n\n`run_program` reads `.codeact.py` files from the Host Environment. "
+                    f"Default mount: {default}. Mount paths: {mounts or 'none'}."
+                )
+            block = ModelContextBlock(
+                source_id=CODEACT_CATALOG_SOURCE,
+                context_group="runtime_state",
+                placement=ModelContextPlacement.REQUEST_EPILOGUE,
+                content=catalog,
+            )
+            if not request.history.matches_latest(block):
+                blocks.append(block)
+        return replace(projection, blocks=tuple(blocks))
 
     def get_wrapper_toolset(self, toolset: AbstractToolset[AgentContext]) -> AbstractToolset[AgentContext]:
         if self._state is None:
             # Construction-time wrapper discovery may occur before for_run. Pydantic
             # rebuilds wrappers from the run replacement before execution.
             return toolset
-        return CodeActToolset(wrapped=toolset, config=self.config, state=self._state)
+        return CodeActToolset(
+            wrapped=toolset, config=self.config, state=self._state, allow_owned_handoff=self.allow_owned_handoff
+        )
 
     def get_instructions(self):
         return self._live_instructions

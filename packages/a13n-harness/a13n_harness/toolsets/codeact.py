@@ -31,6 +31,7 @@ from pydantic_monty import (
 
 from a13n_harness._handoff import HANDOFF_TOOL_METADATA_KEY
 from a13n_harness._review_context import record_approval_denials
+from a13n_harness._tool_execution import _ACP_HOST_TOOL
 from a13n_harness.capabilities._skill_checkpoint import _SkillReviewDelivery, _SkillReviewRequired
 from a13n_harness.capabilities._skill_reads import _SkillPage, page_metadata, visible_pages
 from a13n_harness.codeact.config import CodeActConfig
@@ -46,16 +47,23 @@ from a13n_harness.context import AgentContext
 from a13n_harness.environment import EnvironmentError
 from a13n_harness.errors import DefinitionError
 from a13n_harness.events import (
+    MAX_CODEACT_OUTER_CALL_ID,
     CodeActExecutionCompletedPayload,
     CodeActExecutionStartedPayload,
     CodeActToolCallCompletedPayload,
     CodeActToolCallStartedPayload,
+    codeact_outer_call_key,
     emit_harness_event,
 )
 from a13n_harness.guidance import guidance_hint, retry_guidance_page
 from a13n_harness.tool_execution import _OWNED_TOOL_EXECUTION
 from a13n_harness.tools._deferred_dispatch import FORWARDED_TOOL_KEY, ToolCallForwarder
-from a13n_harness.tools.prefix import BoundedPrefixToolset, PreparedSourceTool
+from a13n_harness.tools.prefix import (
+    MAX_ACP_EXPORT_TOOL_NAME_LENGTH,
+    BoundedPrefixToolset,
+    PreparedSourceTool,
+    compact_tool_name,
+)
 from a13n_harness.tools.tool_search import ProxyLookupUnavailableError, proxy_control, proxy_membership
 
 from ._instructions import tool_instruction
@@ -317,6 +325,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
 
     config: CodeActConfig
     state: CodeActRunState
+    allow_owned_handoff: bool = True
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractToolset[AgentContext]:
         wrapped = await self.wrapped.for_run(ctx)
@@ -340,7 +349,13 @@ class CodeActToolset(WrapperToolset[AgentContext]):
         return await self.wrapped.get_instructions(ctx)
 
     async def get_tools(self, ctx: RunContext[AgentContext]) -> dict[str, ToolsetTool[AgentContext]]:
-        if ctx.deps.tool_execution is not None and ctx.deps._tool_executions.enabled and ctx.deps.codeact_state is None:
+        allow_owned_handoff = self.allow_owned_handoff and not _ACP_HOST_TOOL.get()
+        if (
+            allow_owned_handoff
+            and ctx.deps.tool_execution is not None
+            and ctx.deps._tool_executions.enabled
+            and ctx.deps.codeact_state is None
+        ):
             raise UserError("Owned CodeAct execution requires RunBindings.codeact_state.")
         wrapped_tools = await self.wrapped.get_tools(ctx)
         conflicts = _RESERVED_TOOL_NAMES.intersection(wrapped_tools)
@@ -356,7 +371,9 @@ class CodeActToolset(WrapperToolset[AgentContext]):
         )
 
         # Native output submission and retry settlement must finish in the original tool batch.
-        handoff_mode = None if _output_tools(ctx, enabled=self.config.allow_final_output) else "owned"
+        handoff_mode = (
+            None if not allow_owned_handoff or _output_tools(ctx, enabled=self.config.allow_final_output) else "owned"
+        )
         tools: list[Tool[AgentContext]] = []
         if self.config.inline:
             tools.append(
@@ -483,7 +500,9 @@ class CodeActToolset(WrapperToolset[AgentContext]):
         catalog = _build_catalog(
             active_tools,
             ctx=ctx,
-            allow_final_output=self.config.allow_final_output and not _OWNED_TOOL_EXECUTION.get(),
+            allow_final_output=(
+                self.config.allow_final_output and not (_OWNED_TOOL_EXECUTION.get() or _ACP_HOST_TOOL.get())
+            ),
         )
         execution_id = f"codeact-{uuid4().hex}"
         outer_call_id = ctx.tool_call_id or execution_id
@@ -500,7 +519,8 @@ class CodeActToolset(WrapperToolset[AgentContext]):
             ctx,
             CodeActExecutionStartedPayload(
                 execution_id=execution_id,
-                outer_tool_call_id=outer_call_id,
+                outer_tool_call_id=codeact_outer_call_key(outer_call_id),
+                outer_tool_call_id_hashed=len(outer_call_id) > MAX_CODEACT_OUTER_CALL_ID,
                 kind=kind,
                 source_digest=source_digest,
                 source_path=source_path,
@@ -966,6 +986,7 @@ def render_codeact_catalog(
     ctx: RunContext[AgentContext],
     catalog_argument_schemas: bool,
     allow_final_output: bool = False,
+    acp: bool = False,
 ) -> str:
     catalog = _build_catalog(tools, ctx=ctx, allow_final_output=allow_final_output)
     if not catalog.definitions:
@@ -975,8 +996,11 @@ def render_codeact_catalog(
     for sandbox_name, definition in sorted(catalog.definitions.items()):
         canonical_name = catalog.sandbox_to_canonical[sandbox_name]
         entry = f"`{sandbox_name}`"
-        if canonical_name != sandbox_name:
-            entry += f" (tool `{canonical_name}`)"
+        wire_name = (
+            compact_tool_name(canonical_name, max_length=MAX_ACP_EXPORT_TOOL_NAME_LENGTH) if acp else canonical_name
+        )
+        if wire_name != sandbox_name or wire_name != canonical_name:
+            entry += f" ({'MCP tool' if acp else 'tool'} `{wire_name}`)"
         is_output = sandbox_name in catalog.output_names
         if is_output:
             entry += " (final output)"

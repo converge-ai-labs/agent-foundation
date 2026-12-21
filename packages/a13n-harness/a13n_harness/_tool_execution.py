@@ -31,6 +31,7 @@ from a13n_harness.tool_execution import (
 TOOL_EXECUTION_METADATA_KEY = "a13n.tool-execution"
 RESOLVE_TOOL_HANDOFF_KEY = "a13n.resolve-tool-handoff"
 INSPECT_ON_HANDOFF_KEY = "a13n.inspect-on-handoff"
+_ACP_HOST_TOOL: ContextVar[bool] = ContextVar("a13n_acp_host_tool", default=False)
 _ACP_EXTERNAL_CALL: ContextVar[tuple[str, bool] | None] = ContextVar("a13n_acp_external_call", default=None)
 
 

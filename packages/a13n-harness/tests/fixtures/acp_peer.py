@@ -654,6 +654,23 @@ for line in sys.stdin.buffer:
             if STEER_GATE is not None:
                 Thread(target=settle_when_released, daemon=True).start()
             continue
+        if MODE == "ui" and (
+            request := next((block.strip() for block in blocks if block.strip().startswith("codeact-mcp:")), None)
+        ):
+            params = json.loads(request.removeprefix("codeact-mcp:"))
+            call_id = params.pop("call_id", f"peer-codeact-{ident}")
+            update(
+                "tool_call",
+                toolCallId=call_id,
+                title=params["name"],
+                status="in_progress",
+                _meta={"claudeCode": {"toolName": f"mcp__harness-host__{params['name']}"}},
+            )
+            tool = mcp("tools/call", params)
+            update("tool_call_update", toolCallId=call_id, status="failed" if tool.get("isError") else "completed")
+            text(json.dumps(tool))
+            send(id=ident, result={"stopReason": "end_turn"})
+            continue
         if MODE == "ui" and any(block.strip() == "call-screenshot" for block in blocks):
             tool = mcp("tools/call", {"name": "screenshot", "arguments": {}})
             text(json.dumps(tool))

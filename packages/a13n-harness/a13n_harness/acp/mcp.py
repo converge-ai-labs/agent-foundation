@@ -28,7 +28,7 @@ from pydantic_ai.toolsets import AbstractToolset, CombinedToolset
 from pydantic_ai.toolsets.prepared import PreparedToolset
 from pydantic_core import to_jsonable_python
 
-from a13n_harness._tool_execution import _ACP_EXTERNAL_CALL, TOOL_EXECUTION_METADATA_KEY
+from a13n_harness._tool_execution import _ACP_EXTERNAL_CALL, _ACP_HOST_TOOL, TOOL_EXECUTION_METADATA_KEY
 from a13n_harness.capabilities.memory import FILE_MEMORY_CAPABILITY_ID, FileMemoryCapability
 from a13n_harness.context import AgentContext
 from a13n_harness.model_context import (
@@ -40,6 +40,7 @@ from a13n_harness.model_context import (
     _project_model_context,
 )
 from a13n_harness.tools.prefix import MAX_ACP_EXPORT_TOOL_NAME_LENGTH, compact_tool_name
+from a13n_harness.tools.tool_search import proxy_membership
 
 from .tool_identity import SERVER_NAME, SERVER_PREFIXES, UNANCHORED_CALL_PREFIX
 from .tool_identity import acp_host_tool_name as acp_host_tool_name
@@ -97,7 +98,9 @@ class AcpHostToolScope:
             input_origin=ModelContextInputOrigin.ACP_PROMPT,
             history=history or ModelContextHistory(),
         )
-        projection = await _project_model_context(self.context, request)
+        manager = await self._manager()
+        assert manager.ctx is not None
+        projection = await _project_model_context(manager.ctx, request)
         excluded = frozenset(exclude_sources)
         blocks = (
             tuple(block for block in projection.blocks if block.source_id not in excluded)
@@ -131,13 +134,19 @@ class AcpHostToolScope:
         return frozenset(tool["name"] for tool in await self._describe_tools())
 
     async def _manager(self) -> ToolManager[AgentContext]:
-        return await ToolManager(self.toolset, root_capability=self.capability).for_run_step(self.context)
+        # Preparing a ToolManager mutates its RunContext. MCP requests can overlap.
+        context = replace(self.context, tool_manager=None)
+        token = _ACP_HOST_TOOL.set(True)
+        try:
+            return await ToolManager(self.toolset, root_capability=self.capability).for_run_step(context)
+        finally:
+            _ACP_HOST_TOOL.reset(token)
 
     @staticmethod
     def _wire_tools(manager: ToolManager[AgentContext]) -> dict[str, ToolDefinition]:
         tools: dict[str, ToolDefinition] = {}
         for tool in manager.tool_defs:
-            if tool.kind != "function":
+            if tool.kind != "function" or proxy_membership(tool) is not None:
                 continue
             name = compact_tool_name(tool.name, max_length=MAX_ACP_EXPORT_TOOL_NAME_LENGTH)
             if name in tools:
@@ -185,6 +194,7 @@ class AcpHostToolScope:
             else f"{UNANCHORED_CALL_PREFIX}{self.context.deps.run_id}:{secrets.token_hex(8)}"
         )
         token = _ACP_EXTERNAL_CALL.set((display_id, verified) if external else None)
+        host_tool_token = _ACP_HOST_TOOL.set(True)
         try:
             result = await manager.handle_call(
                 ToolCallPart(tool.name, arguments, tool_call_id=call_id),
@@ -197,6 +207,7 @@ class AcpHostToolScope:
         except UnexpectedModelBehavior:
             return _tool_result("The host could not complete the tool call.", error=True)
         finally:
+            _ACP_HOST_TOOL.reset(host_tool_token)
             _ACP_EXTERNAL_CALL.reset(token)
         if isinstance(result, ToolDenied):
             return _tool_result(result.message, error=True)
@@ -274,6 +285,7 @@ class AcpHostToolBridge:
         toolsets = (*self._toolsets, *toolsets)
         composition = CombinedCapability(sources)
         if isinstance(context.deps, AgentContext):
+            from a13n_harness.capabilities.codeact import CodeActCapability
             from a13n_harness.capabilities.interaction import AsyncUserInteractionCapability
             from a13n_harness.environment.dynamic import DynamicEnvironmentCapability
             from a13n_harness.tools.client import ClientToolsCapability
@@ -282,7 +294,7 @@ class AcpHostToolBridge:
             from a13n_harness.toolsets.async_deferred import AsyncDeferredToolset
 
             selected = tuple(_build_run_capabilities(composition).values())
-            if any(isinstance(item, DynamicEnvironmentCapability) for item in selected) or (
+            if any(isinstance(item, DynamicEnvironmentCapability | CodeActCapability) for item in selected) or (
                 context.deps.tool_execution is not None
                 and (
                     any(isinstance(item, AsyncUserInteractionCapability | ClientToolsCapability) for item in selected)
@@ -364,10 +376,13 @@ class AcpHostToolBridge:
     def _observe(self, update: schema.ToolCallStart | schema.ToolCallProgress) -> None:
         if update.status in {"completed", "failed"}:
             self._active_names.pop(update.tool_call_id, None)
-        elif isinstance(update, schema.ToolCallStart) or (
-            update.name is not None and update.tool_call_id in self._active_names
-        ):
-            self._active_names[update.tool_call_id] = update.name
+            return
+        name = update.name
+        if name is None and isinstance(legacy := (update.field_meta or {}).get("claudeCode"), dict):
+            if isinstance(hint := legacy.get("toolName"), str):
+                name = hint
+        if isinstance(update, schema.ToolCallStart) or (name is not None and update.tool_call_id in self._active_names):
+            self._active_names[update.tool_call_id] = name
 
     async def _dispatch(self, method: str, params: dict[str, Any], call_id: str | None = None) -> dict[str, Any]:
         if method == "initialize":

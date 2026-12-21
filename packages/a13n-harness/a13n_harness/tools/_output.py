@@ -25,6 +25,7 @@ from a13n_harness._json import (
     redact_json,
     require_finite_json,
 )
+from a13n_harness._tool_execution import _ACP_HOST_TOOL
 from a13n_harness.content import content_items
 from a13n_harness.tools.diagnostics import SYSTEM_FAILURE_METADATA_KEY, ReportedToolFailure, system_failure
 
@@ -240,7 +241,13 @@ def _render_tool_return(result: ToolReturn) -> ToolReturn:
     that explicit boundary, while native adapters render the complete tool part.
     CodeAct's nested calls defer lowering until the outer runner settles.
     """
-    if result.content is None or _NESTED_TOOL_EXECUTION.get() or TOOL_CONTENT_METADATA_KEY in (result.metadata or {}):
+    # ACP's MCP bridge renders the original supplemental content itself.
+    if (
+        result.content is None
+        or _NESTED_TOOL_EXECUTION.get()
+        or _ACP_HOST_TOOL.get()
+        or TOOL_CONTENT_METADATA_KEY in (result.metadata or {})
+    ):
         return result
     supplement = [result.content] if isinstance(result.content, str) else result.content
     # CachePoint is native request control, not tool data. Keep those markers
