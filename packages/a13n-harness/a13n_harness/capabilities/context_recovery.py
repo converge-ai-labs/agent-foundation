@@ -1,17 +1,34 @@
-"""Default Run-local recovery from native model context overflow."""
+"""Default Run-local recovery from native context and input item limits."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from hashlib import sha256
 from typing import cast
 
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
 from pydantic_ai.capabilities.model_fallback import ModelFallback
+from pydantic_ai.exceptions import RetryModelRequest
+from pydantic_ai.messages import (
+    CompactionPart,
+    ModelMessage,
+    ModelRequest,
+    ModelRequestPart,
+    ModelResponse,
+    TextContent,
+    UserPromptPart,
+)
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.settings import ModelSettings
 
-from a13n_harness._context_recovery import CONTEXT_RECOVERY_STATE_ID, ContextRecoveryState, prepare_recovery
+from a13n_harness._context_recovery import (
+    CONTEXT_RECOVERY_STATE_ID,
+    INPUT_PROVENANCE,
+    ContextRecoveryState,
+    prepare_recovery,
+)
 from a13n_harness.capabilities.context import (
     CompactionCapability,
     ContextRestoredEvent,
@@ -19,12 +36,16 @@ from a13n_harness.capabilities.context import (
     _requires_exact_boundary,
     _same_request_model,
 )
+from a13n_harness.content import CONTENT_METADATA_KEY, ContentItem, replace_request_parts, request_parts
 from a13n_harness.context import AgentContext
 from a13n_harness.errors import DefinitionError
+from a13n_harness.filters.image import ImageFilterCapability
+from a13n_harness.models.self_healing import is_input_item_limit_error
 from a13n_harness.recovery import ContextRecoveryPolicy
 from a13n_harness.usage import UsageCapability
 
 CONTEXT_RECOVERY_CAPABILITY_ID = "a13n.context-recovery-runtime"
+_PRUNABLE_OVERLAY_SOURCES = frozenset({"a13n.runtime-context", "a13n.handoff"})
 
 
 @dataclass(init=False)
@@ -38,10 +59,14 @@ class ContextRecoveryCapability(AbstractCapability[AgentContext]):
         self._request: ModelRequestContext | None = None
         self._matches_selection = False
         self._compaction_attempted = False
+        self._item_limit_attempted = False
+        self._item_limit_baseline: tuple[ModelMessage, ...] = ()
 
     def get_ordering(self) -> CapabilityOrdering:
         return CapabilityOrdering(
-            position="innermost", wrapped_by=(CompactionCapability, ModelFallback), wraps=(UsageCapability,)
+            position="innermost",
+            wrapped_by=(CompactionCapability, ModelFallback),
+            wraps=(ImageFilterCapability, UsageCapability),
         )
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
@@ -73,6 +98,8 @@ class ContextRecoveryCapability(AbstractCapability[AgentContext]):
         if not ctx.deps._compacting and ctx.run_id == ctx.deps._model_recovery.attempt_id:
             self._request = replace(request_context)
             self._matches_selection = False
+            self._item_limit_attempted = False
+            self._item_limit_baseline = ()
         return request_context
 
     async def prepare_model_request(
@@ -80,7 +107,65 @@ class ContextRecoveryCapability(AbstractCapability[AgentContext]):
     ) -> ModelRequestContext:
         if self._request is not None and ctx.run_id == ctx.deps._model_recovery.attempt_id:
             self._matches_selection = _same_request_model(self._request, request_context)
+            # The before-chain has finished; capture shared objects before the image wire projection.
+            if self._matches_selection and self.policy.enabled:
+                self._item_limit_baseline = tuple(request_context.messages)
         return request_context
+
+    def _prunable_history(
+        self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
+    ) -> list[ModelRequest]:
+        settings = request_context.model_settings or {}
+        if (
+            not self.policy.enabled
+            or ctx.deps._compacting
+            or ctx.run_id != ctx.deps._model_recovery.attempt_id
+            or not self._matches_selection
+            or self._item_limit_attempted
+            or ctx.deps._tool_executions.history_calls
+            # Provider continuations can omit the local prefix from the outgoing input.
+            or settings.get("openai_conversation_id")
+            or settings.get("openai_previous_response_id")
+            or settings.get("xai_previous_response_id")
+            or settings.get("openai_transport") == "websocket"
+            or _requires_exact_boundary(ctx, ctx.messages)
+        ):
+            return []
+        # A provider-native compaction artifact can also hide the earlier prefix from input.
+        history: list[ModelRequest] = []
+        baseline = {id(message) for message in self._item_limit_baseline}
+        for message in reversed(ctx.messages):
+            if isinstance(message, ModelRequest) and id(message) in baseline:
+                history.append(message)
+            elif isinstance(message, ModelResponse) and any(
+                isinstance(part, CompactionPart)
+                and part.encrypted_content
+                and request_context.model.accepts_stateless_artifacts(message, part)
+                for part in message.parts
+            ):
+                break
+        history.reverse()
+        return history
+
+    def _handles_model_request_error(self, ctx: RunContext[AgentContext], request_context: ModelRequestContext) -> bool:
+        # Pydantic AI primes a stream only when an active error hook could retry it.
+        return bool(_plan_superseded_overlay_prune(self._prunable_history(ctx, request_context)))
+
+    async def on_model_request_error(
+        self, ctx: RunContext[AgentContext], *, request_context: ModelRequestContext, error: Exception
+    ) -> ModelResponse:
+        if not is_input_item_limit_error(error):
+            raise error
+        replacements = _plan_superseded_overlay_prune(self._prunable_history(ctx, request_context))
+        if not replacements:
+            raise error
+        self._item_limit_attempted = True
+        # The native retry baseline shallow-copies the message list before wire projection.
+        # Update its shared Run-owned requests, not the projected envelopes or a prior HarnessState.
+        for original, replacement in replacements:
+            original.parts = replacement.parts
+            original.metadata = replacement.metadata
+        raise RetryModelRequest() from error
 
     def record_primary_progress(self) -> None:
         """Allow normal compaction again after an accepted primary response."""
@@ -127,6 +212,100 @@ class ContextRecoveryCapability(AbstractCapability[AgentContext]):
         from a13n_harness.tools.discovery import finish_discovery_replacement
 
         await finish_discovery_replacement(ctx)
+
+
+def _overlay_identity(annotation: object) -> tuple[str, str | None] | None:
+    if not isinstance(annotation, dict) or INPUT_PROVENANCE in annotation or annotation.get("media"):
+        return None
+    source = annotation.get("source_id")
+    marker = annotation.get("model_context")
+    if not isinstance(source, str) or source not in _PRUNABLE_OVERLAY_SOURCES or not isinstance(marker, dict):
+        return None
+    key = marker.get("key")
+    if key is None or isinstance(key, str):
+        return source, key
+    return None
+
+
+def _verified_overlay_identity(item: ContentItem, annotation: object) -> tuple[str, str | None] | None:
+    if not isinstance(annotation, dict) or (identity := _overlay_identity(annotation)) is None:
+        return None
+    extra = item.metadata.model_extra or {}
+    if isinstance(item.value, TextContent) and INPUT_PROVENANCE in (item.value.metadata or {}):
+        return None
+    marker = extra.get("model_context")
+    # request_parts can fall back to native TextContent metadata; require canonical slot annotations.
+    if (
+        INPUT_PROVENANCE in extra
+        or item.metadata.media
+        or item.metadata.source_id != identity[0]
+        or not isinstance(marker, dict)
+        or annotation.get("model_context") != marker
+    ):
+        return None
+    text = item.value.content if isinstance(item.value, TextContent) else item.value
+    if isinstance(text, str) and marker.get("sha256") == sha256(text.encode("utf-8")).hexdigest():
+        return identity
+    return None
+
+
+def _plan_superseded_overlay_prune(messages: Sequence[ModelRequest]) -> list[tuple[ModelRequest, ModelRequest]]:
+    """Build replacements only when the retry can omit a whole user prompt part."""
+    seen: set[tuple[str, str | None]] = set()
+    replacements: list[tuple[ModelRequest, ModelRequest]] = []
+    removed_parts = 0
+    for message in reversed(messages):
+        annotations = (message.metadata or {}).get(CONTENT_METADATA_KEY)
+        if not isinstance(annotations, dict):
+            continue
+        parts = request_parts(message)
+        kept_parts: list[tuple[int, ModelRequestPart]] = []
+        annotations = dict(annotations)
+        changed = False
+        for index in reversed(range(len(parts))):
+            part, items = parts[index]
+            slots = annotations.get(str(index))
+            if (
+                not isinstance(part, UserPromptPart)
+                or not items
+                or not isinstance(slots, list)
+                or len(slots) != len(items)
+            ):
+                kept_parts.append((index, part))
+                continue
+            kept_items: list[tuple[ContentItem, object]] = []
+            for item, slot in zip(reversed(items), reversed(slots), strict=True):
+                identity = _verified_overlay_identity(item, slot)
+                if identity is not None:
+                    if identity in seen:
+                        continue
+                    seen.add(identity)
+                kept_items.append((item, slot))
+            if len(kept_items) == len(items):
+                kept_parts.append((index, part))
+                continue
+            changed = True
+            if kept_items:
+                kept_items.reverse()
+                content = [item.value for item, _ in kept_items]
+                kept_parts.append(
+                    (index, replace(part, content=tuple(content) if isinstance(part.content, tuple) else content))
+                )
+                annotations[str(index)] = [slot for _, slot in kept_items]
+        if changed and kept_parts:
+            kept_parts.reverse()
+            replacement = replace_request_parts(message, [(part, None) for _, part in kept_parts])
+            # Reindex only original canonical slots. Native TextContent annotations are not canonicalized here.
+            retained_annotations = {
+                str(index): annotations[str(original)]
+                for index, (original, _) in enumerate(kept_parts)
+                if str(original) in annotations
+            }
+            if retained_annotations:
+                replacement.metadata = {**(replacement.metadata or {}), CONTENT_METADATA_KEY: retained_annotations}
+            replacements.append((message, replacement))
+            removed_parts += len(parts) - len(kept_parts)
+    return replacements if removed_parts else []
 
 
 def context_recovery_enabled(ctx: RunContext[AgentContext]) -> bool:
