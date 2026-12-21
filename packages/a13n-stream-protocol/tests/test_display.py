@@ -1065,3 +1065,284 @@ async def test_desktop_overlay_is_live_only_across_observer_and_display():
     assert fold.export().items == baseline.items
     assert fold.capture_delta().items == []
     assert "display-one" not in fold.export().model_dump_json()
+
+
+def _codeact_event(execution_id, diagnostic, *, scope=None, **fields):
+    return {
+        "type": "CUSTOM",
+        "name": "a13n.harness.diagnostic",
+        "timestamp": 1700000000001,
+        "value": {"event": {"payload": {"type": f"codeact_{diagnostic}", "execution_id": execution_id, **fields}}},
+        **(scope or {}),
+    }
+
+
+def _codeact_start(execution_id, call_id, scope=None, **fields):
+    return _codeact_event(
+        execution_id,
+        "execution_started",
+        scope=scope,
+        outer_tool_call_id=call_id,
+        kind="inline",
+        source_digest="a" * 64,
+        catalog_fingerprint="b" * 64,
+        **fields,
+    )
+
+
+@pytest.mark.parametrize("acp", [False, True], ids=["native", "acp"])
+@pytest.mark.parametrize("pending", [False, True], ids=["existing-row", "pending-row"])
+def test_codeact_diagnostics_fold_into_existing_or_pending_tool_rows(acp, pending):
+    execution_id = "codeact-" + "a" * 32
+    call_id = "outer-call"
+    scope = {"acpSessionId": "child-session"} if acp else {"subagentRunId": "subagent-run"}
+    start = {
+        "type": "TOOL_CALL_START",
+        "toolCallId": call_id,
+        "toolCallName": "run_code",
+        "timestamp": 1700000000000,
+        **({"acpPeerTool": True} if acp else {}),
+        **scope,
+    }
+    fold = DisplayFold("test-run")
+    other_scope = {"acpSessionId": "another-session"} if acp else {"subagentRunId": "another-run"}
+    fold.fold([{**start, **other_scope}])  # An equal call ID in another scope is independent.
+    if not pending:
+        fold.fold([start])
+    diagnostics = [
+        _codeact_start(execution_id, call_id, scope),
+        _codeact_event(
+            execution_id,
+            "tool_call_started",
+            scope=scope,
+            nested_tool_call_id="two",
+            ordinal=2,
+            canonical_tool_name="browser_screenshot",
+            sandbox_tool_name="browser_screenshot",
+        ),
+        _codeact_event(
+            execution_id,
+            "tool_call_started",
+            scope=scope,
+            nested_tool_call_id="one",
+            ordinal=1,
+            canonical_tool_name="browser_observe",
+            sandbox_tool_name="browser_observe",
+        ),
+        _codeact_event(
+            execution_id,
+            "tool_call_completed",
+            scope=scope,
+            nested_tool_call_id="one",
+            outcome="completed",
+            duration_ms=4,
+            side_effect_uncertain=False,
+        ),
+        _codeact_event(
+            execution_id,
+            "tool_call_completed",
+            scope=scope,
+            nested_tool_call_id="two",
+            outcome="failed",
+            duration_ms=12,
+            error_type="TestError",
+            side_effect_uncertain=True,
+        ),
+        _codeact_event(
+            execution_id,
+            "execution_completed",
+            scope=scope,
+            status="failed",
+            duration_ms=18,
+            call_count=2,
+            error_type="MontyRuntimeError",
+            side_effect_uncertain=True,
+            cumulative_bytes=10,
+        ),
+    ]
+    observed = fold.fold(diagnostics[:3])
+    assert observed[0].event == diagnostics[0]
+    snapshot = DisplaySnapshot.model_validate_json(fold.export().model_dump_json())
+    fold = DisplayFold.restore(snapshot)
+    fold.fold(diagnostics[3:])
+    if pending:
+        assert len([item for item in fold.items.values() if item.kind == "tool_call"]) == 1
+    fold.fold([start, start])  # Late start and reconciliation retain the same metadata.
+    if acp:
+        fold.fold(
+            [
+                {
+                    "type": "CUSTOM",
+                    "name": "a13n.acp.tool",
+                    "timestamp": 1700000000002,
+                    "value": {"toolCallId": call_id, "name": "mcp__harness-host__run_code", "status": "failed"},
+                    **scope,
+                }
+            ]
+        )
+    fold.fold(
+        [{"type": "TOOL_CALL_RESULT", "toolCallId": call_id, "content": "done", "timestamp": 1700000000003, **scope}]
+    )
+    raw = [item for item in fold.items.values() if item.content.get("name") == "a13n.harness.diagnostic"]
+    assert [item.content["value"] for item in raw] == [event["value"] for event in diagnostics]
+    first, second = [item for item in fold.items.values() if item.kind == "tool_call"]
+    assert "codeact" not in first.content
+    assert second.content["codeact"] == {
+        "execution_id": execution_id,
+        "kind": "inline",
+        "status": "failed",
+        "duration_ms": 18,
+        "call_count": 2,
+        "side_effect_uncertain": True,
+        "error_type": "MontyRuntimeError",
+        "calls": [
+            {"ordinal": 1, "tool": "browser_observe", "outcome": "completed", "duration_ms": 4},
+            {
+                "ordinal": 2,
+                "tool": "browser_screenshot",
+                "outcome": "failed",
+                "duration_ms": 12,
+                "error_type": "TestError",
+            },
+        ],
+    }
+    assert not fold.export_continuation().codeact_executions
+
+
+def test_codeact_calls_are_capped_and_byte_bounded_even_with_long_labels():
+    fold = DisplayFold("test-run", retain_content=True)
+    execution_id = "codeact-" + "c" * 32
+    call_id = "long-labels"
+    fold.fold([_codeact_start(execution_id, call_id)])
+    for ordinal in range(67, 0, -1):
+        nested = str(ordinal)
+        fold.fold(
+            [
+                _codeact_event(
+                    execution_id,
+                    "tool_call_started",
+                    nested_tool_call_id=nested,
+                    ordinal=ordinal,
+                    canonical_tool_name="🦋\x01" * 128,
+                    sandbox_tool_name="long",
+                ),
+                _codeact_event(
+                    execution_id,
+                    "tool_call_completed",
+                    nested_tool_call_id=nested,
+                    outcome="failed",
+                    duration_ms=300_000,
+                    error_type="🦋\x01" * 64,
+                    side_effect_uncertain=False,
+                ),
+            ]
+        )
+    fold.fold(
+        [
+            _codeact_event(
+                execution_id,
+                "execution_completed",
+                status="completed",
+                duration_ms=300_000,
+                call_count=67,
+                side_effect_uncertain=False,
+                cumulative_bytes=10,
+            ),
+            {"type": "TOOL_CALL_START", "toolCallId": call_id, "toolCallName": "run_code", "timestamp": 1700000000000},
+        ]
+    )
+    summary = next(item.content["codeact"] for item in fold.items.values() if item.kind == "tool_call")
+    assert isinstance(summary, dict) and summary["omitted_calls"] == 3 and summary["call_count"] == 67
+    assert summary["side_effect_uncertain"] is False
+    calls = summary["calls"]
+    assert isinstance(calls, list) and len(calls) == 64
+    assert [call["ordinal"] for call in calls if isinstance(call, dict)] == list(range(1, 65))
+    assert len(json.dumps(summary).encode()) < 16 * 1024
+
+
+def test_codeact_unanchored_calls_leave_no_pending_display_state():
+    fold = DisplayFold("test-run")
+    execution_id = "codeact-" + "f" * 32
+    fold.fold(
+        [
+            _codeact_start(execution_id, execution_id),
+            _codeact_start(execution_id, "acp-host:run-test:0123456789abcdef"),
+        ]
+    )
+    assert all(item.kind == "observation" for item in fold.items.values())
+    assert not fold.export_continuation().codeact_executions
+
+
+@pytest.mark.parametrize("pending", [True, False], ids=["pending-row", "existing-row"])
+def test_codeact_preserves_long_acp_peer_anchor_without_changing_row_identity(pending):
+    from hashlib import sha256
+
+    fold = DisplayFold("test-run")
+    execution_id = "codeact-" + "9" * 32
+    call_id = "peer-call-" + "x" * 300
+    digest = sha256(call_id.encode()).hexdigest()
+    start = {"type": "TOOL_CALL_START", "toolCallId": call_id, "toolCallName": "run_code", "acpPeerTool": True}
+    # A real call with a short ID equal to the digest must stay independent.
+    fold.fold([{**start, "toolCallId": digest}])
+    if not pending:
+        fold.fold([start])
+    fold.fold([_codeact_start(execution_id, digest, outer_tool_call_id_hashed=True)])
+    if pending:
+        fold.fold([start])
+    short, long = [item for item in fold.items.values() if item.kind == "tool_call"]
+    assert "codeact" not in short.content
+    summary = long.content["codeact"]
+    assert (
+        long.content["toolCallId"] == call_id and isinstance(summary, dict) and summary["execution_id"] == execution_id
+    )
+
+
+def test_codeact_diagnostics_do_not_relabel_unrelated_rows_or_move_tool_end_time():
+    folder = DisplayFold("test-run")
+    execution_id = "codeact-" + "7" * 32
+    start = {"type": "TOOL_CALL_START", "toolCallId": "peer", "toolCallName": "unrelated"}
+    folder.fold([start, {"type": "TOOL_CALL_RESULT", "toolCallId": "peer", "timestamp": 1700000000000}])
+    item = next(item for item in folder.items.values() if item.kind == "tool_call")
+    folder.fold([_codeact_start(execution_id, "peer")])
+    assert folder.items[item.id] == item
+    # Missing programmatic names can be supplied after the peer's terminal update.
+    folder.fold(
+        [
+            {
+                "type": "CUSTOM",
+                "name": "a13n.acp.tool",
+                "value": {"toolCallId": "peer", "name": "harness-host/run_code"},
+                "timestamp": 1700000000002,
+            }
+        ]
+    )
+    end = folder.items[item.id].ended_at
+    folder.fold(
+        [
+            _codeact_event(
+                execution_id,
+                "execution_completed",
+                status="completed",
+                duration_ms=5,
+                call_count=0,
+                cumulative_bytes=0,
+                side_effect_uncertain=False,
+            )
+        ]
+    )
+    summary = folder.items[item.id].content["codeact"]
+    assert isinstance(summary, dict) and summary["status"] == "completed"
+    assert folder.items[item.id].ended_at == end
+
+    # A new native model response that reuses an ID doesn't inherit an old execution.
+    folder.fold(
+        [
+            {
+                "type": "CUSTOM",
+                "name": "a13n.harness.lifecycle",
+                "value": {"event": {"payload": {"type": "model_request_started"}}},
+            },
+            {**start, "toolCallName": "run_code"},
+        ]
+    )
+    assert "codeact" not in folder.items[item.id].content
