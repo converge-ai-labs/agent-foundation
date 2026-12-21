@@ -4257,13 +4257,21 @@ class HarnessUiApp:
             await sleep(30)
 
     async def _migrate_display_sidecars(self) -> None:
-        while True:
-            try:
-                progressed = await self._store.display_reader.migrate_next()
-            except Exception as exc:
-                get_logger(__name__).warning("Display migration failed", extra={"error_type": type(exc).__name__})
-                progressed = False
-            await self._store.display_reader.wait_for_migration(1 if progressed else 30)
+        reader = self._store.display_reader
+
+        async def migrate(slot: int) -> None:
+            while True:
+                try:
+                    if await reader.migrate_next(slot):
+                        continue
+                except Exception as exc:
+                    get_logger(__name__).warning("Display migration failed", extra={"error_type": type(exc).__name__})
+                await reader.wait_for_migration(30)
+
+        # Reserve capacity for interaction and cap simultaneous decoded histories.
+        async with create_task_group() as workers:
+            for slot in range(max(1, min(6, (os.process_cpu_count() or 1) - 2))):
+                workers.start_soon(migrate, slot)
 
     async def _prune_storage(self) -> None:
         """Independent maintenance failures never cancel the App's task group."""

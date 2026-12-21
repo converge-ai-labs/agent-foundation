@@ -182,19 +182,37 @@ async def read_display(objects: ImmutableObjectStore, archive: DisplayArchive) -
     return _join_display(await read_display_windows(objects, archive))
 
 
+class _SegmentLink(BaseModel):
+    previous: ObjectRef | None = None
+
+
+class _SegmentEnvelope(BaseModel):
+    payload: _SegmentLink
+
+
 async def _legacy_seals(objects: ImmutableObjectStore, tip: ObjectRef) -> AsyncIterator[DisplayHistory]:
-    # Previous links point backwards. Keep only references during discovery,
-    # then reconstruct one original projection cut at a time in forward order.
-    directory: list[tuple[ObjectRef, str | None, str]] = []
+    # Discovery needs only the reverse links. Verify every object and its
+    # actual predecessor in forward order before trusting the discovered path.
+    directory: dict[ObjectRef, None] = {}
     reference: ObjectRef | None = tip
     while reference is not None:
-        if reference.object_kind != ObjectKind.display_segment:
+        if reference.object_kind != ObjectKind.display_segment or reference in directory:
             raise ValueError("Invalid legacy display prefix")
-        segment = await objects.read_model(reference, DisplaySegment)
-        directory.append((reference, segment.display.run_id, str(segment.display.position)))
-        reference = segment.previous
-    for _, group in groupby(reversed(directory), key=lambda row: row[1:]):
-        histories = [(await objects.read_model(ref, DisplaySegment)).display for ref, _, _ in group]
+        directory[reference] = None
+        reference = (await objects.read_unverified_projection(reference, _SegmentEnvelope)).payload.previous
+    histories: list[DisplayHistory] = []
+    previous = None
+    for ref in reversed(directory):
+        segment = await objects.read_model(ref, DisplaySegment)
+        if segment.previous != previous:
+            raise ValueError("Inconsistent legacy display prefix")
+        previous = ref
+        display = segment.display
+        if histories and (display.run_id, display.position) != (histories[-1].run_id, histories[-1].position):
+            yield _join_display(histories)
+            histories.clear()
+        histories.append(display)
+    if histories:
         yield _join_display(histories)
 
 

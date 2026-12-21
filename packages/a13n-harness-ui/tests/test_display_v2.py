@@ -1,5 +1,6 @@
 """Display page, exact source, content authorization and disposable migration contracts."""
 
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -350,7 +351,15 @@ async def test_sidecar_adoption_and_corrupt_graph_is_disposable(tmp_path, monkey
         native_before = native_path.read_bytes()
         legacy_path = store.objects._path_for(ref)
         legacy_before = legacy_path.read_bytes()
-        assert (await reader.read_window(DisplayAccess(allowed), thread_id, source, limit=8)).items
+        owner = DisplayAccess(allowed)
+        newest = await reader.read_window(owner, thread_id, source, limit=8)
+        earlier = await reader.read_window(owner, thread_id, source, cursor=newest.earlier_cursor, limit=8)
+        assert [item.ordinal for item in (*earlier.items, *newest.items)] == list(range(365, 381))
+        assert await store.display_index.sidecar(thread_id, source) is None
+        assert not list(store.layout.objects.glob("display-page/**/*.zst"))
+        assert await reader.migrate_next()
+        assert await reader.read_window(owner, thread_id, source, limit=8) == newest
+        assert await reader.read_window(owner, thread_id, source, cursor=newest.earlier_cursor, limit=8) == earlier
         sidecar = await store.display_index.sidecar(thread_id, source)
         assert sidecar is not None
         assert native_path.read_bytes() == native_before and legacy_path.read_bytes() == legacy_before
@@ -376,7 +385,9 @@ async def test_sidecar_adoption_and_corrupt_graph_is_disposable(tmp_path, monkey
         assert await store.display_index.sidecar(thread_id, source) is None
         assert (await store.checkpoints.sweep(dry_run=True)).status == "complete"
         assert (await store.read_continuation(thread_id, ref, include_display=True)).display.prefix is not None
-        assert (await reader.read_window(DisplayAccess(allowed), thread_id, source, limit=8)).items
+        assert await reader.read_window(owner, thread_id, source, limit=8) == newest
+        assert await reader.migrate_next()
+        assert await store.display_index.sidecar(thread_id, source) is not None
 
 
 async def test_fork_and_rewind_share_only_earlier_pages(tmp_path, monkeypatch):
@@ -558,8 +569,8 @@ async def test_externalized_scope_never_turns_child_output_into_guest_prose(
     if not inline_scope:
         externalize = display_pages._externalize
 
-        async def legacy_externalize(objects, item):
-            projected, edges = await externalize(objects, item)
+        def legacy_externalize(objects, item):
+            projected, edges = externalize(objects, item)
             if any(edge.field == scope_field for edge in edges):
                 del projected.content[scope_field]
             return projected, edges
@@ -651,10 +662,12 @@ async def test_stale_projection_sidecar_rebuilds_without_changing_selected_histo
         assert display_index.PROJECTION_VERSION > 1
         with monkeypatch.context() as old:
             old.setattr(display_index, "PROJECTION_VERSION", 1)
+            await store.display_reader.materialize(thread_id, source)
             previous = await store.display_reader.read_window(owner, thread_id, source)
             assert await store.display_index.sidecar(thread_id, source) is not None
         assert await store.display_index.sidecar(thread_id, source) is None
         assert await store.display_reader.read_window(owner, thread_id, source) == previous
+        assert await store.display_reader.migrate_next()
         assert await store.display_index.sidecar(thread_id, source) is not None
 
 
@@ -729,6 +742,9 @@ async def test_legacy_multipart_sidecar_anchors_answer_and_keeps_compatibility(t
             await reader.read_field_content(
                 guest, thread_id, source, result.id, result.ordinal, "value", result.content_refs["value"].id
             )
+        assert await store.display_index.sidecar(thread_id, source) is None
+        await reader.materialize(thread_id, source)
+        assert await reader.read_window(scope, thread_id, source) == window
         sidecar = await store.display_index.sidecar(thread_id, source)
         display = await reader._read_owned_display(sidecar, source)
         links = {
@@ -801,3 +817,41 @@ async def test_context_header_write_does_not_uncheck_concurrent_materialization(
         reader.request_materialization(thread_id)
         assert await reader.migrate_next()
         assert await store.display_index.sidecar(other, other_ref.logical_digest) is not None
+
+
+async def test_open_while_workers_build_rejects_superseded_source(tmp_path, monkeypatch):
+    from a13n_harness_ui import display_reader
+
+    async with selected(tmp_path, monkeypatch, history(5), legacy=True) as (app, store, thread_id, ref, value):
+        _, other, other_ref, _ = await select_history(app, history(3), legacy=True)
+        reader = store.display_reader
+        source = ref.logical_digest
+        owner = DisplayAccess(allowed)
+        started, release = asyncio.Event(), asyncio.Event()
+        run = display_reader.to_process.run_sync
+
+        async def build(fn, settings, selected_ref, selected_thread, **kwargs):
+            if selected_thread == thread_id:
+                started.set()
+                await release.wait()
+            return await run(fn, settings, selected_ref, selected_thread, **kwargs)
+
+        monkeypatch.setattr(display_reader.to_process, "run_sync", build)
+        reader.request_materialization(thread_id)
+        async with asyncio.timeout(30), asyncio.TaskGroup() as tasks:
+            first = tasks.create_task(reader.migrate_next())
+            await started.wait()
+            # Scrolling and another worker both make progress under the first source lock.
+            window = await reader.read_window(owner, thread_id, source, limit=2)
+            assert [item.ordinal for item in window.items] == [9, 10]
+            assert await reader.migrate_next(1)
+            assert await store.display_index.sidecar(other, other_ref.logical_digest) is not None
+            replacement = await publish_continuation(store.objects, value)
+            await store.threads.select_continuation(
+                thread_id=thread_id, expected=ref, replacement=replacement, read_model=ThreadReadModel()
+            )
+            release.set()
+        assert not first.result()
+        assert await store.display_index.sidecar(thread_id, source) is None
+        with pytest.raises(ThreadError, match="changed"):
+            await reader.read_window(owner, thread_id, source, cursor=window.earlier_cursor)

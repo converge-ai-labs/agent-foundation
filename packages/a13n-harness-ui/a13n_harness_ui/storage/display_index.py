@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import case, delete, desc, func, select, tuple_, update
+from sqlalchemy import case, delete, desc, func, or_, select, tuple_, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
@@ -213,13 +213,17 @@ class DisplayIndex:
                 .where(
                     ThreadRecord.parent_thread_id.is_(None),
                     ThreadRecord.continuation_digest.is_not(None),
-                    ~select(DisplayIndexRecord.thread_id)
-                    .where(
-                        DisplayIndexRecord.thread_id == ThreadRecord.thread_id,
-                        DisplayIndexRecord.source_id == source,
-                        func.json_extract(DisplayIndexRecord.metadata_json, "$.materialization_checked") == 1,
-                    )
-                    .exists(),
+                    # An explicit legacy open may have a checked header from an older projection.
+                    or_(
+                        ThreadRecord.thread_id.in_(preferred),
+                        ~select(DisplayIndexRecord.thread_id)
+                        .where(
+                            DisplayIndexRecord.thread_id == ThreadRecord.thread_id,
+                            DisplayIndexRecord.source_id == source,
+                            func.json_extract(DisplayIndexRecord.metadata_json, "$.materialization_checked") == 1,
+                        )
+                        .exists(),
+                    ),
                 )
                 .order_by(
                     desc(ThreadRecord.thread_id.in_(preferred)),

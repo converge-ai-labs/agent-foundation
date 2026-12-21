@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from base64 import b64decode, urlsafe_b64encode
 from bisect import bisect_left
 from collections.abc import Awaitable, Callable
@@ -12,13 +13,14 @@ from typing import TYPE_CHECKING, Literal
 
 from a13n_logging import get_logger
 from a13n_stream_protocol.display import Item, StreamPosition
-from anyio import Event, move_on_after, sleep, to_thread
+from anyio import Event, move_on_after, sleep, to_process, to_thread
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from pydantic_ai.messages import ModelResponse
 
+from a13n_harness_ui import __version__
 from a13n_harness_ui.app_cards import APP_CARD_EVENT, parse_app_card
 from a13n_harness_ui.display_history import DisplayHistory, import_display_history
-from a13n_harness_ui.errors import ObjectIntegrityError, StoreConflictError, ThreadError
+from a13n_harness_ui.errors import HarnessUiError, ObjectIntegrityError, StoreConflictError, ThreadError
 from a13n_harness_ui.guest_tool_privacy import guest_item, private_tool_payload
 from a13n_harness_ui.question_receipts import QUESTION_RECEIPTS_KEY, question_receipts_from_metadata
 from a13n_harness_ui.storage.child_display import child_history, read_child_outcome
@@ -47,7 +49,9 @@ from a13n_harness_ui.storage.display_pages import (
     read_value,
     scope_preview,
 )
-from a13n_harness_ui.storage.objects import ObjectKind, ObjectRef
+from a13n_harness_ui.storage.layout import StorageLayout
+from a13n_harness_ui.storage.legacy_window import LegacyWindow, LegacyWindows
+from a13n_harness_ui.storage.objects import ImmutableObjectStore, ObjectKind, ObjectRef
 from a13n_harness_ui.storage.ownership import OwnershipLocks
 
 if TYPE_CHECKING:
@@ -55,6 +59,7 @@ if TYPE_CHECKING:
 
     from a13n_harness import HarnessState
 
+    from a13n_harness_ui.settings import StorageSettings
     from a13n_harness_ui.storage.runtime import LocalStore
 
 _MAX_WINDOW = 128
@@ -179,12 +184,62 @@ def _public(item: Item) -> Item:
     return item.model_copy(update={"content": content})
 
 
+async def _root_display(
+    objects: ImmutableObjectStore, ref: ObjectRef, thread_id: str
+) -> tuple[ObjectRef, ContinuationDisplayV2 | DisplayArchive, HarnessState | None]:
+    stored = (await objects.read_model(ref, ContinuationPayload)).root
+    if isinstance(stored, ReferencedContinuation):
+        display = await read_display_payload(objects, stored)
+        if isinstance(display, ContinuationDisplayV2):
+            return stored.run_composition, display, None
+        if isinstance(display, ContinuationDisplay):
+            return (
+                stored.run_composition,
+                display.archive.model_copy(update={"sealed_prefixes": display.sealed_prefixes}),
+                None,
+            )
+        from a13n_harness_ui.storage.continuations import read_continuation
+
+        state = (await read_continuation(objects, ref)).harness_state
+        history = None
+    else:
+        state = stored.harness_state
+        history = await to_thread.run_sync(lambda: stored.display_history)
+    if state.thread_id != thread_id:
+        raise ObjectIntegrityError("Display state belongs to another Thread.", code="object_payload_incompatible")
+    if history is None:
+        history = await to_thread.run_sync(lambda: import_display_history(state.message_history))
+    return stored.run_composition, DisplayArchive(tail=history), state
+
+
+def _build_sidecar(
+    settings: StorageSettings, ref: ObjectRef, thread_id: str
+) -> tuple[ObjectRef, ObjectRef | None, int]:
+    """Process entry point. Only immutable objects cross the filesystem boundary."""
+    objects = ImmutableObjectStore(StorageLayout.from_root(settings.data_root), settings, producer_release=__version__)
+
+    async def build() -> tuple[ObjectRef, ObjectRef | None, int]:
+        composition, source, _ = await _root_display(objects, ref, thread_id)
+        sidecar = None
+        if isinstance(source, DisplayArchive):
+            sidecar, _ = await write_display_payload(objects, source, checkpoint_id=ref.logical_digest)
+        return composition, sidecar, objects.take_count_delta()
+
+    try:
+        return asyncio.run(build())
+    except HarnessUiError as exc:
+        # Host exceptions have required keyword-only arguments and cannot be
+        # reconstructed by a process pool. Keep diagnostics free of payloads.
+        raise ValueError(exc.code) from None
+
+
 class DisplayReader:
     def __init__(self, store: LocalStore) -> None:
         self._store = store
         self._locks = OwnershipLocks(store.layout.root / "display-materialization-locks")
-        self._foreground = 0
+        self._legacy = LegacyWindows(store.objects)
         self._requested: dict[str, None] = {}
+        self._active: set[str] = set()
         self._migration_wakeup = Event()
 
     async def source(self, thread: Thread) -> tuple[str, ObjectRef, ChildExecutionHead | None]:
@@ -254,7 +309,14 @@ class DisplayReader:
 
     @asynccontextmanager
     async def selected(self, thread_id: str, source_id: str) -> AsyncIterator[tuple[int, ContinuationDisplayV2]]:
-        self._foreground += 1
+        async with self._selection(thread_id, source_id, window=False) as (version, display):
+            assert isinstance(display, ContinuationDisplayV2)
+            yield version, display
+
+    @asynccontextmanager
+    async def _selection(
+        self, thread_id: str, source_id: str, *, window: bool
+    ) -> AsyncIterator[tuple[int, ContinuationDisplayV2 | LegacyWindow]]:
         sidecar = None
         index = self._store.display_index
         try:
@@ -282,6 +344,16 @@ class DisplayReader:
                     payload = await read_display_payload(self._store.objects, stored)
                     if isinstance(payload, ContinuationDisplayV2):
                         display = payload
+                    elif window and isinstance(payload, ContinuationDisplay):
+                        self.request_materialization(thread_id)
+                        display = await self._legacy.open(payload.archive)
+                elif window and (history := await to_thread.run_sync(lambda: stored.display_history)) is not None:
+                    if stored.harness_state.thread_id != thread_id:
+                        raise ObjectIntegrityError(
+                            "Display state belongs to another Thread.", code="object_payload_incompatible"
+                        )
+                    self.request_materialization(thread_id)
+                    display = await self._legacy.open(DisplayArchive(tail=history))
             if display is None:
                 thread, ref, child = await self._require_current(thread_id, source_id)
                 display = await self._load(thread, source_id, ref, child)
@@ -295,8 +367,6 @@ class DisplayReader:
             if selection is None or selection.source_id != source_id:
                 raise _changed() from None
             raise
-        finally:
-            self._foreground -= 1
 
     async def _load(
         self,
@@ -304,8 +374,6 @@ class DisplayReader:
         source_id: str,
         ref: ObjectRef,
         child: ChildExecutionHead | None,
-        *,
-        background: bool = False,
     ) -> ContinuationDisplayV2:
         if (sidecar := await self._sidecar(thread.thread_id, source_id)) is not None:
             return sidecar
@@ -316,8 +384,6 @@ class DisplayReader:
         if child is not None:
             if child.detail_expired:
                 display = await read_child_outcome(objects, ref, child.execution_id)
-                if background:
-                    await self._index(thread, source_id, _header(thread, child.run_composition, None))
                 return display
             checkpoint = await objects.read_model(ref, StoredChildCheckpoint)
             if checkpoint.child_thread_id != thread.thread_id or checkpoint.execution_id != child.execution_id:
@@ -332,24 +398,10 @@ class DisplayReader:
                 tail=child_history(checkpoint.display, checkpoint.child_run_id, checkpoint.created_at)
             )
         elif thread.continuation is not None:
-            stored = (await objects.read_model(ref, ContinuationPayload)).root
-            composition = stored.run_composition
-            if isinstance(stored, ReferencedContinuation):
-                display = await read_display_payload(objects, stored)
-                if isinstance(display, ContinuationDisplayV2):
-                    if background:
-                        await self._index(thread, source_id, _header(thread, composition, None))
-                    return display
-                if isinstance(display, ContinuationDisplay):
-                    archive = display.archive.model_copy(update={"sealed_prefixes": display.sealed_prefixes})
-                else:
-                    from a13n_harness_ui.storage.continuations import read_continuation
-
-                    state = (await read_continuation(objects, ref)).harness_state
-            else:
-                state = stored.harness_state
-                if (history := stored.display_history) is not None:
-                    archive = DisplayArchive(tail=history)
+            composition, source, state = await _root_display(objects, ref, thread.thread_id)
+            if isinstance(source, ContinuationDisplayV2):
+                return source
+            archive = source
         else:
             initial = await objects.read_model(ref, StoredThreadInitialState)
             state = initial.harness_state
@@ -360,8 +412,6 @@ class DisplayReader:
         # background worker skips a source with foreground work already in flight.
         key = f"{thread.thread_id}:{source_id}"
         while not await self._locks.acquire(key, allow_owned=False):
-            if background:
-                raise _changed()
             await sleep(0.05)
             if (sidecar := await self._sidecar(thread.thread_id, source_id)) is not None:
                 return sidecar
@@ -414,9 +464,10 @@ class DisplayReader:
         if self._migration_wakeup is wakeup:
             self._migration_wakeup = Event()
 
-    async def migrate_next(self) -> bool:
-        """One resumable background unit. Foreground opens can use their own source lock."""
-        if self._foreground or not await self._locks.acquire(_MIGRATION_WORKER, allow_owned=False):
+    async def migrate_next(self, slot: int = 0) -> bool:
+        """Share a bounded number of background slots across Apps on this root."""
+        worker = f"{_MIGRATION_WORKER}:{slot}" if slot else _MIGRATION_WORKER
+        if not await self._locks.acquire(worker, allow_owned=False):
             return False
         try:
             if (await to_thread.run_sync(disk_usage, self._store.layout.root)).free < _MIN_FREE_BYTES:
@@ -427,21 +478,32 @@ class DisplayReader:
                 for thread_id in requested:
                     self._requested.pop(thread_id, None)
             for thread_id, source_id in jobs:
-                if self._foreground:
-                    break
+                key = f"{thread_id}:{source_id}"
+                if key in self._active or not await self._locks.acquire(key, allow_owned=False):
+                    continue
+                self._active.add(key)
                 self._requested.pop(thread_id, None)
                 try:
-                    thread, ref, child = await self._require_current(thread_id, source_id)
-                    await self._load(thread, source_id, ref, child, background=True)
+                    thread, ref, _ = await self._require_current(thread_id, source_id)
+                    if await self._store.display_index.sidecar(thread_id, source_id) is not None:
+                        continue
+                    composition, sidecar, delta = await to_process.run_sync(
+                        _build_sidecar, self._store.settings, ref, thread_id, cancellable=True
+                    )
+                    self._store.objects.record_publications(delta)
+                    await self._index(thread, source_id, _header(thread, composition, None), sidecar)
                     return True
                 except (ThreadError, StoreConflictError, ObjectIntegrityError, ValueError) as exc:
                     _LOGGER.debug(
                         "Display materialization skipped",
                         extra={"thread_id": thread_id, "error_type": type(exc).__name__},
                     )
+                finally:
+                    self._active.discard(key)
+                    await self._locks.release(key)
             return False
         finally:
-            await self._locks.release(_MIGRATION_WORKER)
+            await self._locks.release(worker)
 
     async def _guest(self, page: DisplayPage, item: Item) -> Item:
         fields = page.fields.get(item.id, ())
@@ -534,9 +596,21 @@ class DisplayReader:
         return public
 
     async def _range(
-        self, display: ContinuationDisplayV2, first: int, last: int
+        self,
+        display: ContinuationDisplayV2 | LegacyWindow,
+        first: int,
+        last: int,
+        turns: list[DisplayTurn] | None = None,
     ) -> AsyncIterator[tuple[DisplayPage, Item]]:
         if first > last:
+            return
+        if isinstance(display, LegacyWindow):
+            projected, selected = await to_thread.run_sync(display.read, self._store.objects, first, last)
+            if turns is not None:
+                turns.extend(selected)
+            for page in projected:
+                for item in page.items:
+                    yield page, item
             return
         pages = display.pages()
         start = bisect_left(pages, first, key=lambda page: page.last_ordinal)
@@ -568,8 +642,12 @@ class DisplayReader:
                 raise ThreadError("Thread does not exist.", code="thread_missing")
             source_id, _, _ = await self.source(thread)
         decoded = _Cursor.parse(cursor, thread_id, source_id) if cursor is not None else None
-        async with self.selected(thread_id, source_id) as (completion_version, display):
-            turns = tuple(turn for span in (*display.seals, display.tail) for turn in span.turns)
+        async with self._selection(thread_id, source_id, window=turn_id is None) as (completion_version, display):
+            turns = (
+                [turn for span in (*display.seals, display.tail) for turn in span.turns]
+                if isinstance(display, ContinuationDisplayV2)
+                else []
+            )
             count = display.next_ordinal - 1
             last = count
             if decoded is not None:
@@ -581,8 +659,8 @@ class DisplayReader:
                     last = min(count, first + limit - 1)
             elif turn_id is not None or item is not None:
                 if item is not None:
-                    identifier, ordinal = item
-                    if not any([value.id == identifier async for _, value in self._range(display, ordinal, ordinal)]):
+                    _, ordinal = item
+                    if not 1 <= ordinal <= count:
                         raise _missing()
                 else:
                     turn = next((value for value in turns if value.turn_id == turn_id), None)
@@ -594,8 +672,11 @@ class DisplayReader:
             else:
                 first = max(1, count - limit + 1)
             result = [
-                await self._project(scope, page, value) async for page, value in self._range(display, first, last)
+                await self._project(scope, page, value)
+                async for page, value in self._range(display, first, last, turns)
             ]
+            if item is not None and not any((value.id, value.ordinal) == item for value in result):
+                raise _missing()
             selected_turns = tuple(
                 turn.model_copy(update={"preview": "", "output_preview": None}) if scope.guest else turn
                 for turn in turns
@@ -623,7 +704,7 @@ class DisplayReader:
         self, scope: DisplayAccess, thread_id: str, source_id: str, item_id: str, ordinal: int, field: str, ref_id: str
     ) -> DisplayValue:
         await scope.authorize(thread_id)
-        async with self.selected(thread_id, source_id) as (_, display):
+        async with self._selection(thread_id, source_id, window=True) as (_, display):
             async for page, item in self._range(display, ordinal, ordinal):
                 if item.id != item_id or _hidden(item):
                     break

@@ -167,6 +167,10 @@ class ImmutableObjectStore:
         self._count_lock = Lock()
         self._gc_lock = layout.root / "objects.gc.lock"
 
+    def record_publications(self, count: int) -> None:
+        with self._count_lock:
+            self._count_delta += count
+
     def take_count_delta(self) -> int:
         with self._count_lock:
             delta = self._count_delta
@@ -212,7 +216,7 @@ class ImmutableObjectStore:
 
         return await to_thread.run_sync(
             partial(
-                self._publish_model,
+                self.publish_model_sync,
                 object_kind=object_kind,
                 value=value,
                 object_schema_version=object_schema_version,
@@ -220,14 +224,15 @@ class ImmutableObjectStore:
             )
         )
 
-    def _publish_model(
+    def publish_model_sync(
         self,
         *,
         object_kind: ObjectKind,
         value: BaseModel,
-        object_schema_version: str,
-        payload_codec_version: str | None,
+        object_schema_version: str = "1",
+        payload_codec_version: str | None = None,
     ) -> ObjectEnvelope:
+        """Publish inside an existing storage worker without another thread hop."""
         payload = value.model_dump(mode="json")
         return self._publish(
             object_kind=object_kind,
@@ -499,10 +504,17 @@ class ImmutableObjectStore:
             ) from exc
         header_fields = _encoded_header_fields(envelope)
         sort_payload = envelope.payload_codec_version == "1"
+        # Display pages are byte bounded by the writer. Encode once for both
+        # identity and compression; keep unbounded checkpoint fields streaming.
+        encoded = (
+            _canonical_json(payload, sort_keys=sort_payload)
+            if trusted_payload and object_kind == ObjectKind.display_page
+            else None
+        )
         identity_hasher = hashlib.sha256()
         identity_len = 0
         for chunk in _iter_canonical_envelope(
-            header_fields, envelope.payload, sort_payload=sort_payload, identity=True
+            header_fields, envelope.payload, sort_payload=sort_payload, identity=True, encoded_payload=encoded
         ):
             identity_hasher.update(chunk)
             identity_len += len(chunk)
@@ -535,7 +547,12 @@ class ImmutableObjectStore:
         stage = self._layout.staging / f"{uuid4().hex}.json.zst.tmp"
         try:
             digests = self._write_stage_stream(
-                stage, header_fields, envelope.payload, sort_payload=sort_payload, uncompressed_len=uncompressed_len
+                stage,
+                header_fields,
+                envelope.payload,
+                sort_payload=sort_payload,
+                uncompressed_len=uncompressed_len,
+                encoded_payload=encoded,
             )
             del header_fields
             if not self._verify_stage_stream(stage, expected_size=uncompressed_len, digests=digests):
@@ -556,13 +573,16 @@ class ImmutableObjectStore:
         *,
         sort_payload: bool,
         uncompressed_len: int,
+        encoded_payload: bytes | None = None,
     ) -> tuple[bytes, bytes]:
         full_hasher = hashlib.sha256()
         frame_hasher = hashlib.sha256()
         compressor = zstandard.ZstdCompressor(level=1, write_checksum=True).compressobj(size=uncompressed_len)
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "wb", closefd=True) as stream:
-            for chunk in _iter_canonical_envelope(header_fields, payload, sort_payload=sort_payload):
+            for chunk in _iter_canonical_envelope(
+                header_fields, payload, sort_payload=sort_payload, encoded_payload=encoded_payload
+            ):
                 full_hasher.update(chunk)
                 compressed = compressor.compress(chunk)
                 frame_hasher.update(compressed)
@@ -623,8 +643,7 @@ class ImmutableObjectStore:
                     target.chmod(0o600)
             except FileNotFoundError:
                 continue
-            with self._count_lock:
-                self._count_delta += 1
+            self.record_publications(1)
             return envelope
         raise ObjectIntegrityError("Immutable object disappeared during publication.", code="object_unreadable")
 
@@ -731,7 +750,13 @@ class ImmutableObjectStore:
                     and envelope.payload.get("schema_version") == "2"
                 )
                 or envelope.object_kind
-                in {ObjectKind.continuation_display, ObjectKind.display_page, ObjectKind.display_content}
+                in {
+                    ObjectKind.continuation_display,
+                    ObjectKind.display_page,
+                    ObjectKind.display_content,
+                    ObjectKind.display_segment,
+                    ObjectKind.child_checkpoint,
+                }
             )
             else None
         )
