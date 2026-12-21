@@ -1205,13 +1205,18 @@ class HarnessUiApp:
                     "Automatic chat title unavailable", extra={"thread_id": thread.thread_id, "code": exc.code}
                 )
                 return
-            await self.update_thread_metadata(
-                thread_id=thread.thread_id,
-                mutation=ThreadMetadataMutation(
-                    expected_version=thread.metadata_version,
-                    patch=ThreadMetadataPatch(title=title),
-                ),
-            )
+            try:
+                await self.update_thread_metadata(
+                    thread_id=thread.thread_id,
+                    mutation=ThreadMetadataMutation(
+                        expected_version=thread.metadata_version,
+                        patch=ThreadMetadataPatch(title=title),
+                    ),
+                )
+            except StoreConflictError as exc:
+                # A newer metadata edit wins over the first submission's automatic title.
+                if exc.code != "thread_metadata_conflict":
+                    raise
 
     async def _transcribe_subscription(
         self,

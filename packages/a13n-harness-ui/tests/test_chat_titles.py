@@ -39,7 +39,6 @@ from anyio import (
     fail_after,
     get_cancelled_exc_class,
     move_on_after,
-    sleep,
     sleep_forever,
 )
 from PIL import Image
@@ -119,7 +118,7 @@ async def test_global_guidance_is_escaped_bounded_reference_only(guidance, expec
 @pytest.mark.anyio
 @pytest.mark.usefixtures("migrated_databases")
 @pytest.mark.parametrize("rename", [False, True])
-async def test_async_first_title_and_explicit_regeneration(tmp_path, monkeypatch, rename):
+async def test_async_first_title_and_explicit_regeneration(tmp_path, monkeypatch, rename, caplog):
     root = _write_configuration(tmp_path)
     model_id = "model-title" if rename else "model-primary"
     if rename:
@@ -139,6 +138,16 @@ async def test_async_first_title_and_explicit_regeneration(tmp_path, monkeypatch
             await release.wait()
             return model, recipe
 
+        settled = Event()
+        title_new_chat = app._title_new_chat
+
+        async def track_title(admission):
+            try:
+                await title_new_chat(admission)
+            finally:
+                settled.set()
+
+        monkeypatch.setattr(app, "_title_new_chat", track_title)
         monkeypatch.setattr(app, "_utility_model", resolve)
         app._root_runs._executor._agents = _CompletedReconstructor()
         thread_id = (await app.create_thread()).thread_id
@@ -155,10 +164,9 @@ async def test_async_first_title_and_explicit_regeneration(tmp_path, monkeypatch
                 ),
             )
         release.set()
-        if not rename:
-            with fail_after(5):
-                while (await app.get_thread(thread_id)).thread.title != "Generated title":
-                    await sleep(0.02)
+        with fail_after(5):
+            await settled.wait()
+        assert not any(record.message == "Root operation callback failed" for record in caplog.records)
         receipt = await app.submit_thread(thread_id=thread_id, prompt="Second topic")
         assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
         assert await app.suggest_chat_title(thread_id) == "Generated title"
