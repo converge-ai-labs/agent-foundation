@@ -113,6 +113,7 @@ vi.mock("./diff-stream", () => ({
     onVisibleChange,
     navigationRequest,
     toolbarHost,
+    onCollapseSidebarForSplit,
   }: {
     selection: { path: string };
     openFile: (path: string) => void;
@@ -124,6 +125,7 @@ vi.mock("./diff-stream", () => ({
     }) => void;
     navigationRequest?: number;
     toolbarHost?: HTMLElement | null;
+    onCollapseSidebarForSplit?: () => void;
   }) => (
     <div
       data-testid="mock-diff-view"
@@ -132,6 +134,9 @@ vi.mock("./diff-stream", () => ({
       data-toolbar-host={String(!!toolbarHost)}
     >
       <p>Patch {selection.path}</p>
+      {onCollapseSidebarForSplit && (
+        <button onClick={onCollapseSidebarForSplit}>Split</button>
+      )}
       <button
         onClick={() =>
           onVisibleChange?.({
@@ -2281,9 +2286,9 @@ it("explicit native links reopen only their destination chat's saved closed pane
   );
 });
 
-it("keeps the selected diff across the Changes split breakpoint and retains the split when the pane is hidden", async () => {
+it("keeps the selected diff across the Changes sidebar breakpoint and closes the sidebar for Split", async () => {
   localStorage.setItem("a13n-harness-ui.native-panel.current", "open");
-  let explorerWidth = 800;
+  let explorerWidth = 760;
   const rectSpy = vi
     .spyOn(HTMLElement.prototype, "getBoundingClientRect")
     .mockImplementation(function (this: HTMLElement) {
@@ -2332,6 +2337,24 @@ it("keeps the selected diff across the Changes split breakpoint and retains the 
     ).toBe("false");
 
     const diff = screen.getByTestId("mock-diff-view");
+    fireEvent.click(screen.getByRole("button", { name: "Split" }));
+    expect(
+      screen
+        .getByRole("button", { name: "Show changed files" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(localStorage.getItem("a13n-harness-ui.changes-tree-open")).toBe(
+      "false",
+    );
+    expect(screen.queryByRole("button", { name: "Split" })).toBeNull();
+    expect(diff.getAttribute("data-picker")).toBe("true");
+    expect(screen.getByText("Patch first.txt")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show changed files" }));
+    expect(localStorage.getItem("a13n-harness-ui.changes-tree-open")).toBe(
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "Split" })).toBeTruthy();
+
     const diffAction = screen.getByRole("button", { name: "Open diff file" });
     act(() => diffAction.focus());
     expect(focus).toHaveBeenLastCalledWith({

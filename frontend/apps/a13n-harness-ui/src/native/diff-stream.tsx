@@ -62,7 +62,7 @@ const ESTIMATED_EXPANDED_HEIGHT = 180;
 const ESTIMATED_COLLAPSED_HEIGHT = 40;
 const DIFF_STALE_MS = 60_000;
 const DIFF_GC_MS = 5 * 60_000;
-const SPLIT_MIN_WIDTH = 700;
+const SPLIT_MIN_WIDTH = 560;
 
 type CardReader = {
   read: () => ReadingAnchor | undefined;
@@ -87,6 +87,7 @@ export function DiffView({
   onVisibleChange,
   navigationRequest,
   showFilePicker = true,
+  onCollapseSidebarForSplit,
   visible = true,
   toolbarHost,
 }: {
@@ -98,6 +99,7 @@ export function DiffView({
   onVisibleChange?: (selection: DiffSelection) => void;
   navigationRequest?: number;
   showFilePicker?: boolean;
+  onCollapseSidebarForSplit?: () => void;
   visible?: boolean;
   toolbarHost?: HTMLElement | null;
 }) {
@@ -105,7 +107,11 @@ export function DiffView({
   const scroll = useRef<HTMLDivElement>(null);
   const cardNodes = useRef(new Map<string, HTMLElement>());
   const cardReaders = useRef(new Map<string, CardReader>());
-  const reading = useRef<{ key: string; anchor: ReadingAnchor }>(undefined);
+  const reading = useRef<{
+    key: string;
+    anchor: ReadingAnchor;
+    beforeSidebarCollapse: boolean;
+  }>(undefined);
   const [preferredMode, setPreferredMode] = useState<DiffMode>(() =>
     readPreference("changes-diff-mode", "unified") === "split"
       ? "split"
@@ -113,6 +119,7 @@ export function DiffView({
   );
   const [wideDiff, setWideDiff] = useState(false);
   const effectiveMode = wideDiff ? preferredMode : "unified";
+  const splitDisabled = !wideDiff && !onCollapseSidebarForSplit;
   const { appearance } = useAppearance();
   const lineHeight = Math.ceil(appearance.sizes.code * 1.65);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -181,9 +188,9 @@ export function DiffView({
     if (!canPick || !visible) setPickerOpen(false);
   }, [canPick, visible]);
 
-  const rememberReading = (key: string) => {
+  const rememberReading = (key: string, beforeSidebarCollapse = false) => {
     const anchor = cardReaders.current.get(key)?.read();
-    reading.current = anchor && { key, anchor };
+    reading.current = anchor && { key, anchor, beforeSidebarCollapse };
   };
   const latestSelection = useRef(selectedKey);
   latestSelection.current = selectedKey;
@@ -194,7 +201,13 @@ export function DiffView({
     const measure = (width: number) => {
       if (!width) return;
       if (lastWidth.current >= SPLIT_MIN_WIDTH !== width >= SPLIT_MIN_WIDTH) {
-        rememberReading(latestSelection.current);
+        // The toolbar moves during sidebar collapse. Keep the anchor from
+        // before that layout change until the Split layout can restore it.
+        if (reading.current?.beforeSidebarCollapse) {
+          reading.current.beforeSidebarCollapse = false;
+        } else {
+          rememberReading(latestSelection.current);
+        }
         setWideDiff(width >= SPLIT_MIN_WIDTH);
       }
       lastWidth.current = width;
@@ -481,26 +494,21 @@ export function DiffView({
         className={styles.diffModeToggle}
         onValueChange={(mode) => {
           if (mode !== "unified" && mode !== "split") return;
-          rememberReading(selectedKey);
+          const collapseSidebar = mode === "split" && !wideDiff;
+          rememberReading(selectedKey, collapseSidebar);
           setPreferredMode(mode);
           writePreference("changes-diff-mode", mode);
+          if (collapseSidebar) onCollapseSidebarForSplit?.();
         }}
         options={[
           { value: "unified", label: t("Unified") },
           {
             value: "split",
-            disabled: !wideDiff,
-            label: (
-              <span
-                title={
-                  !wideDiff
-                    ? t("Widen the diff pane to use Split view")
-                    : undefined
-                }
-              >
-                {t("Split")}
-              </span>
-            ),
+            label: t("Split"),
+            disabled: splitDisabled,
+            tooltip: splitDisabled
+              ? t("Widen the diff pane to use Split view")
+              : undefined,
           },
         ]}
       />
