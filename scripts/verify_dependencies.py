@@ -52,6 +52,7 @@ TEST_INPUTS: dict[str, tuple[str, ...]] = {
     ),
     "test_first_pr_welcome.py": (".github/workflows/welcome-contributor.yml",),
     "test_pr_labels.py": (".github/workflows/pr-labels.yml",),
+    "test_ci_ui_windows.py": (".github/workflows/ci-a13n-harness-ui.yml",),
     "test_ci_inputs.py": (
         ".github/scripts/ci-sandbox-image.sh",
         ".github/service-test-durations.json",
