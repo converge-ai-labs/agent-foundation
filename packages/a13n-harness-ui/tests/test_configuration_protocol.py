@@ -100,6 +100,7 @@ async def test_captured_configuration_never_uses_current_source_or_previous_run(
             "environment_profile_id": "builtin",
             "environment_bindings": "builtin",
             "default_environment": "builtin",
+            "browser_bindings": "builtin",
             "harness_plugin_ids": "global",
             "environment_run_extension_ids": "global",
             "mcp_server_ids": "agent",
@@ -112,7 +113,7 @@ async def test_captured_configuration_never_uses_current_source_or_previous_run(
         assert before["next_run"]["provenance"]["default_model_id"] == "agent"
         assert before["next_run"]["provenance"]["model_controls"] == "agent"
         assert set(before["next_run"]["provenance"].values()) == {"thread", "agent", "project"}
-        for field in ("local_roots", "environment_bindings", "default_environment"):
+        for field in ("local_roots", "environment_bindings", "default_environment", "browser_bindings"):
             assert before["next_run"]["provenance"][field] == "project"
         static = await api.get("/api/agents/agent-assistant/tool-search")
         assert static.status_code == 200, static.text

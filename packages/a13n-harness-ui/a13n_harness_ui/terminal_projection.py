@@ -33,7 +33,7 @@ from a13n_harness_ui.media_understanding import environment_media_kinds
 from a13n_harness_ui.model_controls import describe_model_controls
 from a13n_harness_ui.root_run import RootRunCoordinator
 from a13n_harness_ui.storage import LocalStore
-from a13n_harness_ui.storage.contracts import DIRECTORY_FIELDS, Thread, ThreadConfigurationMutation
+from a13n_harness_ui.storage.contracts import Thread, ThreadConfigurationMutation
 from a13n_harness_ui.subagent_operator import HarnessUiSubagentOperator
 from a13n_harness_ui.surfaces import (
     ActivitySummary,
@@ -783,9 +783,7 @@ class TerminalProjectionService:
             continuation = await self._store.read_continuation_metadata(thread.thread_id, thread.continuation)
             if continuation.deferred_requests is not None:
                 captured = await self._store.objects.read_model(continuation.run_composition, ResolvedRunComposition)
-        patched = frozenset() if mutation is None else frozenset(mutation.patch.model_fields_set)
-        if patched & DIRECTORY_FIELDS or "working_directory_mode" in patched:
-            patched |= DIRECTORY_FIELDS
+        patched = frozenset() if mutation is None else mutation.patch.deferred_override_fields()
         selection = selection.with_environment(
             environment,
             captured=captured,

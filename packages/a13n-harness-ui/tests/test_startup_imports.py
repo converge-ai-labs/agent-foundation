@@ -36,7 +36,8 @@ _EXECUTION_ONLY = (
 _MCP_RUNTIME = ("mcp", "mcp_types", "fastmcp", "key_value", "beartype", "a13n_harness.mcp")
 
 
-def test_idle_webui_defers_execution_imports(tmp_path: Path) -> None:
+@pytest.mark.parametrize("legacy_device_client", [False, True], ids=["current-sdk", "legacy-sdk"])
+def test_idle_webui_defers_execution_imports(tmp_path: Path, legacy_device_client: bool) -> None:
     _run_isolated(
         tmp_path,
         """
@@ -46,7 +47,32 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
+
+if "--legacy-device-client" in sys.argv:
+    import a13n_envd_client
+    from a13n_envd_client import EIPDeviceConnection
+    from a13n_envd_client.eip.v1 import models
+
+    # The current SDK eagerly re-exports its own transport. Hide those exports
+    # after its bootstrap to reproduce the older SDK surface before importing UI.
+    sys.modules.pop("a13n_envd_client.browser")
+    for name in ("browser", "CDP_SUBPROTOCOL", "CDP_TUNNEL_TOKEN_HEADER", "CdpTunnelTransport"):
+        delattr(a13n_envd_client, name)
+
+    for name in ("BrowserChannel", "BrowserMode", "BrowserPhase", "BrowserPolicy", "BrowserReason", "BrowserState", "BrowserStopAction"):
+        delattr(models, name)
+    for name in ("browser_describe", "browser_prepare", "browser_open_cdp", "browser_stop"):
+        delattr(EIPDeviceConnection, name)
+
+    class NoBrowserTransport:
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname == "a13n_envd_client.browser":
+                raise ModuleNotFoundError(fullname, name=fullname)
+
+    sys.meta_path.insert(0, NoBrowserTransport())
+
 from a13n_harness_ui.app import open_harness_ui_app
+from a13n_harness_ui.device_browser import DeviceBrowsers
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.webui import create_webui
 
@@ -73,6 +99,8 @@ async def run():
         auth = web.openapi()["paths"]["/api/acp-agents/preset-auth"]["post"]
         assert auth["requestBody"]["content"]["application/json"]["schema"]["title"] == "AcpPresetAuthRequest"
         assert "AcpAuthStatus" in web.openapi()["components"]["schemas"]
+        assert "DeviceBrowserStatus" in web.openapi()["components"]["schemas"]
+        assert not DeviceBrowsers().snapshot("device-offline").browser_supported
         blocked = sys.argv[1:]
         loaded = {name for name in sys.modules if name in blocked or name.startswith(tuple(k + "." for k in blocked))}
         assert not loaded, sorted(loaded)
@@ -90,6 +118,7 @@ asyncio.run(run())
 """,
         blocked=(
             *_EXECUTION_ONLY,
+            *(("--legacy-device-client", "a13n_envd_client.browser") if legacy_device_client else ()),
             "requests",
             "charset_normalizer",
             "opentelemetry.exporter.otlp.proto.http",

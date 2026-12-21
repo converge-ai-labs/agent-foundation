@@ -359,6 +359,7 @@ class RunCompositionService:
             environment_profile=profile,
             environment_bindings=parent.environment_bindings,
             default_environment=parent.default_environment,
+            browser_bindings=parent.browser_bindings,
             environment_run_extensions=parent.environment_run_extensions,
             dependencies=tuple(item for item in parent.dependencies if (item.kind, item.key) in used),
             run_configuration=parent.run_configuration,

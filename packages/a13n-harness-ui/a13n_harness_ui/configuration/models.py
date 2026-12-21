@@ -43,6 +43,7 @@ from pydantic_ai.messages import Authority
 from a13n_harness_ui.app_plugin_types import AppPluginConfiguration
 from a13n_harness_ui.content_plugins import InstalledContentPlugin
 from a13n_harness_ui.environment_bindings import (
+    BrowserBindingKeys,
     EnvironmentBindingSelection,
     validate_environment_bindings,
     validate_environment_selection,
@@ -1603,6 +1604,7 @@ class ProjectDefaults(ConfigurationModel):
     default_environment: str | None = Field(
         default=None, min_length=1, max_length=63, exclude_if=lambda value: value is None
     )
+    browser_bindings: BrowserBindingKeys | None = Field(default=None, exclude_if=lambda value: value is None)
     harness_plugins: tuple[ResourceId, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
     environment_run_extensions: tuple[ResourceId, ...] | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -1644,8 +1646,12 @@ class ProjectResource(ConfigurationModel):
         paths = tuple(item.path for item in self.roots)
         if len(paths) != len(set(paths)):
             raise ValueError("Project roots must be unique and ordered")
-        if not paths and not self.defaults.environment_bindings:
-            raise ValueError("A Project requires local roots or Device Environment bindings")
+        if (
+            not paths
+            and not self.defaults.environment_bindings
+            and not any(key != "host" for key in self.defaults.browser_bindings or ())
+        ):
+            raise ValueError("Project requires a local root, Environment binding, or Device browser binding")
         validate_environment_selection(
             self.defaults.environment_bindings or (), self.defaults.default_environment, local_roots=paths
         )
@@ -1831,6 +1837,9 @@ class LoadedHarnessUiConfiguration(ConfigurationModel):
             selected = project.defaults
             for binding in selected.environment_bindings or ():
                 _require_reference(binding.device_id, self.devices, f"{project.id}.defaults.environment_bindings")
+            for key in selected.browser_bindings or ():
+                if key != "host":
+                    _require_reference(key, self.devices, f"{project.id}.defaults.browser_bindings")
             _require_reference(selected.agent, self.agents | self.acp_agents, f"{project.id}.defaults.agent")
             if (
                 selected.environment_profile is not None

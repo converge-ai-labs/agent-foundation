@@ -1820,6 +1820,186 @@
         }
       }
     },
+    "/api/devices/{device_id}/browser": {
+      "get": {
+        "summary": "Device Browser Status",
+        "operationId": "device_browser_status_api_devices__device_id__browser_get",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceBrowserStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/threads/{thread_id}/device-browsers": {
+      "get": {
+        "summary": "Thread Device Browser Status",
+        "operationId": "thread_device_browser_status_api_threads__thread_id__device_browsers_get",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DeviceBrowserStatus"
+                  },
+                  "title": "Response Thread Device Browser Status Api Threads  Thread Id  Device Browsers Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/devices/{device_id}/browser/prepare": {
+      "post": {
+        "summary": "Prepare Device Browser",
+        "operationId": "prepare_device_browser_api_devices__device_id__browser_prepare_post",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceBrowserStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceBrowserPrepare"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/devices/{device_id}/browser/stop": {
+      "post": {
+        "summary": "Stop Device Browser",
+        "operationId": "stop_device_browser_api_devices__device_id__browser_stop_post",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceBrowserStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceBrowserStop"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/threads/{thread_id}/apps/open": {
       "post": {
         "summary": "Open Mcp App",
@@ -16807,6 +16987,31 @@
         "type": "object",
         "title": "BrowserBackendSummary"
       },
+      "BrowserBindingKey": {
+        "maxLength": 128,
+        "pattern": "^(host|device-[a-z0-9]+(?:-[a-z0-9]+)*)$",
+        "type": "string"
+      },
+      "BrowserBindingKeys": {
+        "items": {
+          "$ref": "#/components/schemas/BrowserBindingKey"
+        },
+        "maxItems": 64,
+        "type": "array"
+      },
+      "BrowserChannel": {
+        "type": "string",
+        "enum": [
+          "chrome",
+          "chrome-beta",
+          "chrome-dev",
+          "chrome-canary",
+          "chromium",
+          "edge",
+          "brave"
+        ],
+        "title": "BrowserChannel"
+      },
       "BrowserConfigurationSummary": {
         "properties": {
           "mode": {
@@ -17010,6 +17215,31 @@
         ],
         "title": "BrowserInstallStep"
       },
+      "BrowserMode": {
+        "enum": [
+          "attach",
+          "managed"
+        ],
+        "title": "BrowserMode",
+        "type": "string"
+      },
+      "BrowserPhase": {
+        "type": "string",
+        "enum": [
+          "idle",
+          "preparing",
+          "awaiting_approval",
+          "launching",
+          "prepared",
+          "opening",
+          "connected",
+          "stopping",
+          "stopped",
+          "disconnected",
+          "failed"
+        ],
+        "title": "BrowserPhase"
+      },
       "BrowserPlatform": {
         "enum": [
           "linux",
@@ -17018,6 +17248,16 @@
           "other"
         ],
         "type": "string"
+      },
+      "BrowserPolicy": {
+        "type": "string",
+        "enum": [
+          "off",
+          "auto",
+          "attach",
+          "managed"
+        ],
+        "title": "BrowserPolicy"
       },
       "BrowserRequirement": {
         "properties": {
@@ -17606,6 +17846,10 @@
             },
             "type": "array",
             "title": "Environment Bindings",
+            "default": []
+          },
+          "browser_bindings": {
+            "$ref": "#/components/schemas/BrowserBindingKeys",
             "default": []
           },
           "default_environment": {
@@ -19245,6 +19489,20 @@
             "title": "Default Environment",
             "default": "builtin"
           },
+          "browser_bindings": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "project",
+              "coordinator",
+              "agent",
+              "global",
+              "builtin",
+              "thread"
+            ],
+            "title": "Browser Bindings",
+            "default": "builtin"
+          },
           "harness_plugin_ids": {
             "type": "string",
             "enum": [
@@ -20799,6 +21057,126 @@
         ],
         "title": "DeferredRequestView",
         "type": "object"
+      },
+      "DeviceBrowserStatus": {
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "title": "Device Id"
+          },
+          "online": {
+            "type": "boolean",
+            "title": "Online"
+          },
+          "browser_supported": {
+            "type": "boolean",
+            "title": "Browser Supported"
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserChannel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phase": {
+            "$ref": "#/components/schemas/BrowserPhase"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "browser_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Browser Name"
+          },
+          "guidance_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guidance Url"
+          },
+          "guidance": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guidance"
+          },
+          "human_control": {
+            "type": "string",
+            "const": "none",
+            "title": "Human Control",
+            "default": "none"
+          },
+          "viewer": {
+            "type": "string",
+            "const": "none",
+            "title": "Viewer",
+            "default": "none"
+          },
+          "host_files": {
+            "type": "boolean",
+            "const": false,
+            "title": "Host Files",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "device_id",
+          "online",
+          "browser_supported",
+          "phase"
+        ],
+        "title": "DeviceBrowserStatus"
       },
       "DeviceInfo": {
         "properties": {
@@ -27659,6 +28037,16 @@
             ],
             "title": "Default Environment"
           },
+          "browser_bindings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserBindingKeys"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "harness_plugin_ids": {
             "anyOf": [
               {
@@ -29146,6 +29534,16 @@
             ],
             "title": "Default Environment"
           },
+          "browser_bindings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserBindingKeys"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "harness_plugins": {
             "anyOf": [
               {
@@ -29306,6 +29704,16 @@
               }
             ],
             "title": "Default Environment"
+          },
+          "browser_bindings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserBindingKeys"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "harness_plugin_ids": {
             "anyOf": [
@@ -29817,6 +30225,12 @@
               }
             ],
             "title": "Default Environment"
+          },
+          "browser_bindings": {
+            "$ref": "#/components/schemas/BrowserBindingKeys",
+            "default": [
+              "host"
+            ]
           },
           "working_directory_mode": {
             "type": "string",
@@ -34314,6 +34728,10 @@
             ],
             "default": null,
             "title": "Default Environment"
+          },
+          "browser_bindings": {
+            "$ref": "#/components/schemas/BrowserBindingKeys",
+            "default": []
           },
           "harness_plugin_ids": {
             "default": [],
@@ -40153,6 +40571,54 @@
         ],
         "title": "PairingRequest"
       },
+      "DeviceBrowserPrepare": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "default": "prepare",
+            "enum": [
+              "prepare",
+              "retry",
+              "switch"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "DeviceBrowserPrepare",
+        "type": "object"
+      },
+      "BrowserStopAction": {
+        "enum": [
+          "disconnect",
+          "stop"
+        ],
+        "title": "BrowserStopAction",
+        "type": "string"
+      },
+      "DeviceBrowserStop": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/BrowserStopAction"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "DeviceBrowserStop",
+        "type": "object"
+      },
       "McpInputResponse": {
         "additionalProperties": false,
         "properties": {
@@ -41926,6 +42392,16 @@
               }
             ],
             "title": "Default Environment"
+          },
+          "browser_bindings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserBindingKeys"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "title": "EnvironmentSelectionPatch",
@@ -42049,6 +42525,16 @@
               }
             ],
             "title": "Default Environment"
+          },
+          "browser_bindings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserBindingKeys"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "harness_plugin_ids": {
             "anyOf": [

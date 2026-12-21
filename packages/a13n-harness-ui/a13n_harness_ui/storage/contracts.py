@@ -23,6 +23,8 @@ from pydantic_ai.tools import DeferredToolResults
 from a13n_harness_ui.conversation import ConversationExcerpt
 from a13n_harness_ui.display_history import DisplayHistory, saved_display_history
 from a13n_harness_ui.environment_bindings import (
+    DEFAULT_BROWSER_BINDINGS,
+    BrowserBindingKeys,
     EnvironmentBindingSelection,
     LocalRoots,
     validate_environment_bindings,
@@ -124,13 +126,14 @@ type AgentSource = (
 
 
 WorkingDirectoryMode = Literal["custom", "project", "coordinator"]
-DIRECTORY_FIELDS = frozenset({"local_roots", "environment_bindings", "default_environment"})
+DIRECTORY_FIELDS = frozenset({"local_roots", "environment_bindings", "default_environment", "browser_bindings"})
 
 
 class WorkingDirectoryValues(TypedDict):
     local_roots: LocalRoots
     environment_bindings: tuple[EnvironmentBindingSelection, ...]
     default_environment: str | None
+    browser_bindings: BrowserBindingKeys
 
 
 class WorkingDirectories(StoredContract):
@@ -138,11 +141,14 @@ class WorkingDirectories(StoredContract):
     environment_bindings: tuple[EnvironmentBindingSelection, ...] = Field(default=(), max_length=64)
     default_environment: str | None = Field(default=None, min_length=1, max_length=63)
 
+    browser_bindings: BrowserBindingKeys = DEFAULT_BROWSER_BINDINGS
+
     def directory_values(self) -> WorkingDirectoryValues:
         return {
             "local_roots": self.local_roots,
             "environment_bindings": self.environment_bindings,
             "default_environment": self.default_environment,
+            "browser_bindings": self.browser_bindings,
         }
 
 
@@ -174,12 +180,19 @@ class ResolvedThreadConfiguration(WorkingDirectories):
 class ThreadConfiguration(ResolvedThreadConfiguration):
     """Persisted configuration head; following modes have no directory payload."""
 
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_follower(cls, value: object) -> object:
+        if isinstance(value, dict) and value.get("working_directory_mode") in ("project", "coordinator"):
+            return {"browser_bindings": (), **value}
+        return value
+
     @model_validator(mode="after")
     def _working_directory_source(self) -> Self:
         if self.working_directory_mode != "custom":
             if self.project_id is None:
                 raise ValueError("Following working directories requires a Project")
-            if self.directory_values() != WorkingDirectories().directory_values():
+            if self.directory_values() != WorkingDirectories(browser_bindings=()).directory_values():
                 raise ValueError("Following working directories cannot store a custom directory selection")
             if self.agent_source.kind not in {"agent", "acp_agent"}:
                 raise ValueError("This Thread's working directories are managed by the Host")
@@ -198,6 +211,7 @@ class ThreadConfigurationPatch(StoredContract):
     environment_profile_id: str | None = None
     environment_bindings: tuple[EnvironmentBindingSelection, ...] | None = Field(default=None, max_length=64)
     default_environment: str | None = Field(default=None, min_length=1, max_length=63)
+    browser_bindings: BrowserBindingKeys | None = None
     harness_plugin_ids: tuple[str, ...] | None = None
     environment_run_extension_ids: tuple[str, ...] | None = None
     mcp_server_ids: tuple[str, ...] | None = None
@@ -215,6 +229,11 @@ class ThreadConfigurationPatch(StoredContract):
     @property
     def is_empty(self) -> bool:
         return not self.model_fields_set
+
+    def deferred_override_fields(self) -> frozenset[str]:
+        """Only an explicit source selection replaces the full captured bundle."""
+        supplied = frozenset(self.model_fields_set)
+        return supplied | DIRECTORY_FIELDS if "working_directory_mode" in supplied else supplied
 
     def apply(self, current: ThreadConfiguration) -> ThreadConfiguration:
         updates: dict[str, object] = {}

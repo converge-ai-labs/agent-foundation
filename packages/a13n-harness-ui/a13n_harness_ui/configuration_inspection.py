@@ -9,7 +9,7 @@ from pydantic import Field
 from a13n_harness_ui.composition import ResolvedRunComposition
 from a13n_harness_ui.configuration.models import AgentToolSearch
 from a13n_harness_ui.configuration.views import AgentToolSearchView
-from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection
+from a13n_harness_ui.environment_bindings import BrowserBindingKeys, EnvironmentBindingSelection
 from a13n_harness_ui.model_fast import FastState, fast_state
 from a13n_harness_ui.model_reasoning_mode import ReasoningModeState, reasoning_mode_state
 from a13n_harness_ui.model_thinking import summarize_thinking
@@ -43,6 +43,7 @@ class CapturedConfiguration(SurfaceModel):
     environment_provider: str | None
     environment_adapter: str | None
     environment_bindings: tuple[EnvironmentBindingSelection, ...] = ()
+    browser_bindings: BrowserBindingKeys = ()
     default_environment: str | None = None
     environment_run_extension_ids: tuple[str, ...]
     tools: tuple[str, ...] | None
@@ -99,6 +100,7 @@ def captured_configuration(composition_id: str, value: ResolvedRunComposition) -
         environment_provider=None if value.memory_organization else value.environment_profile.provider_key,
         environment_adapter=None if value.memory_organization else value.environment_profile.adapter_key,
         environment_bindings=tuple(item.selection for item in value.environment_bindings),
+        browser_bindings=value.browser_bindings,
         default_environment=value.default_environment,
         environment_run_extension_ids=tuple(item.extension_id for item in value.environment_run_extensions),
         tools=root.tools,

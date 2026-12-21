@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -175,6 +176,7 @@ from a13n_harness_ui.configuration_inspection import (
     captured_configuration,
 )
 from a13n_harness_ui.content_plugins import ContentPluginStore
+from a13n_harness_ui.device_browser import DeviceBrowserPrepare, DeviceBrowserStatus, PendingTunnel
 from a13n_harness_ui.device_pairing import DevicePairings
 from a13n_harness_ui.devices import DeviceAttachment, DeviceConnections, DeviceInfo, DeviceSummary
 from a13n_harness_ui.display_reader import DisplayAccess, DisplayValue, DisplayWindow, context_header
@@ -285,6 +287,8 @@ if TYPE_CHECKING:
 
     from a13n_harness_ui.app_plugin_web import AppWebRuntime
     from a13n_harness_ui.composition.reconstruction import AgentReconstructor
+    from a13n_harness_ui.device_browser import BrowserStopAction
+    from a13n_harness_ui.device_transport import DeviceWebSocket
     from a13n_harness_ui.mcp_apps.context import AppContext, AppContextReference, AppContextUpdate
     from a13n_harness_ui.mcp_apps.messages import AppMessageReceipt, AppMessageRequest
     from a13n_harness_ui.mcp_apps.operations import AppOperation, AppOperations, AppToolRequest, AppView
@@ -1372,11 +1376,14 @@ class HarnessUiApp:
 
     async def put_api_key(self, value: ApiKeyInput) -> ApiKeyStatus:
         async with self._operation():
-            return await self._api_keys.put(value)
+            result = await self._api_keys.put(value)
+            await self._devices.browser_credential_changed(value.credential_ref, value.key.get_secret_value())
+            return result
 
     async def delete_api_key(self, reference: str) -> None:
         async with self._operation():
             await self._api_keys.delete(reference)
+            await self._devices.browser_credential_changed(reference, None)
 
     @property
     def data_root(self) -> Path:
@@ -1483,6 +1490,7 @@ class HarnessUiApp:
             await sleep(0.5)
             if self._state is not AppState.ready:
                 return
+            await self._devices.observe_browser_credentials()
             path = self._require_configuration_path()
             if not self._configuration_seen and not path.exists():
                 continue
@@ -2345,6 +2353,7 @@ class HarnessUiApp:
                         environment_profile_id="thread",
                         environment_bindings=directory_origin,
                         default_environment=directory_origin,
+                        browser_bindings=directory_origin,
                         harness_plugin_ids="thread",
                         environment_run_extension_ids="thread",
                         mcp_server_ids="thread",
@@ -3213,6 +3222,7 @@ class HarnessUiApp:
                             draft.close()
                         if self._browsers is not None:
                             self._browsers.handback.suppress(removed)
+                        await self._devices.browsers.retire_thread(removed)
                     await self._cleanup_deleted_thread_files(deleted.thread_ids)
                     await self._retire_mcp_owners()
                     for root_id in (thread_id, *worker_ids):
@@ -5603,7 +5613,48 @@ class HarnessUiApp:
 
     async def attach_device(self, attachment: DeviceAttachment, connection: WebSocketConnection) -> None:
         async with self._operation():
-            await attachment.attach(connection)
+            await self._devices.attach(attachment, connection)
+
+    async def claim_device_browser_tunnel(self, device_id: str, token: str, tunnel_token: str) -> PendingTunnel | None:
+        async with self._operation():
+            resource = await self._device_resource(device_id)
+            digest = await self._devices.authenticate_browser_credential(resource, token)
+            return await self._devices.browsers.claim(device_id, digest, tunnel_token)
+
+    async def serve_device_browser_tunnel(self, pending: PendingTunnel, socket: DeviceWebSocket) -> None:
+        async with self._operation():
+            transport = socket.cdp_transport()
+            browsers = self._devices.browsers
+            if not browsers.activate(pending, transport):
+                await transport.close()
+                return
+            try:
+                await socket.wait_closed()
+            finally:
+                with CancelScope(shield=True):
+                    await browsers.tunnel_closed(pending, transport)
+                    await transport.close()
+
+    async def device_browser_status(self, device_id: str) -> DeviceBrowserStatus:
+        async with self._operation():
+            await self._device_resource(device_id)
+            return await self._devices.browsers.describe(device_id)
+
+    async def thread_device_browser_status(self, thread_id: str) -> tuple[DeviceBrowserStatus, ...]:
+        async with self._operation():
+            inspection = await self.inspect_thread_configuration(thread_id)
+            keys = inspection.next_run.configuration.browser_bindings
+            return tuple(await asyncio.gather(*(self._devices.browsers.describe(key) for key in keys if key != "host")))
+
+    async def prepare_device_browser(self, device_id: str, command: DeviceBrowserPrepare) -> DeviceBrowserStatus:
+        async with self._operation():
+            await self._device_resource(device_id)
+            return await self._devices.browsers.prepare(device_id, command)
+
+    async def stop_device_browser(self, device_id: str, action: BrowserStopAction) -> DeviceBrowserStatus:
+        async with self._operation():
+            await self._device_resource(device_id)
+            return await self._devices.browsers.stop(device_id, action)
 
     async def configure_local_environment(self, profile_id: LocalProfileId) -> EnvironmentReadiness:
         """Explicitly prepare and publish the default for new Threads only."""
@@ -6792,6 +6843,7 @@ async def open_harness_ui_app(
                 if host_mode == "webui"
                 else None,
                 browsers=browsers,
+                device_browsers=devices.browsers,
                 compaction=compaction,
                 tool_executions=tool_executions,
                 mcp_apps=mcp_apps,

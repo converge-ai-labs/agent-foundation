@@ -284,7 +284,12 @@ async def test_legacy_backfill_uses_last_accepted_generation_and_preserves_versi
     engine = create_engine(f"sqlite:///{settings.storage.data_root / 'metadata.sqlite3'}")
     try:
         with engine.begin() as connection:
-            connection.execute(text("UPDATE thread_configuration SET working_directory_mode = 'legacy', version = 8"))
+            connection.execute(
+                text(
+                    "UPDATE thread_configuration SET working_directory_mode = 'legacy', version = 8, browser_bindings_json = :bindings"
+                ),
+                {"bindings": json.dumps(["host"])},
+            )
             connection.execute(
                 text("UPDATE thread_configuration SET local_roots_json = :roots WHERE thread_id IN (:lead, :worker)"),
                 {"roots": json.dumps([original]), "lead": lead.thread_id, "worker": worker.thread_id},

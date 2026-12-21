@@ -1,5 +1,6 @@
 """Current-Run browser availability and explicit process-local handback registration."""
 
+from collections.abc import Callable, Mapping
 from html import escape
 
 from a13n_harness import AgentContext
@@ -29,9 +30,20 @@ TAKEOVER = (
 class BrowserContextCapability(AbstractModelContextCapability):
     id = "a13n-harness-ui.browser-context"
 
-    def __init__(self, backend: HostBrowserBackend | None = None, *, unavailable: str = "") -> None:
+    def __init__(
+        self,
+        backend: HostBrowserBackend | None = None,
+        *,
+        unavailable: str = "",
+        keys: tuple[str, ...] = ("host",),
+        device_status: Callable[[str], str] | None = None,
+        device_names: Mapping[str, str] | None = None,
+    ) -> None:
         self.backend = backend
         self.unavailable = unavailable
+        self.keys = keys
+        self.device_status = device_status
+        self.device_names = {key: " ".join(name.split()) for key, name in (device_names or {}).items()}
 
     async def availability(self) -> bool:
         if self.backend is None:
@@ -77,14 +89,30 @@ class BrowserContextCapability(AbstractModelContextCapability):
         self, ctx: RunContext[AgentContext], request: ModelContextProjectionRequest, handler: ModelContextNext
     ) -> ModelContextProjection:
         projection = await handler(request)
-        try:
-            message = AVAILABLE if await self.availability() else TAKEOVER
-        except (BrowserError, HarnessUiError) as exc:
-            message = f"Browser unavailable: {exc}"
-            if self.backend is None:
-                message += (
-                    " Browser tools are absent for this Run. Continue other work; a later Run can capture recovery."
-                )
+        if self.keys == ("host",):
+            try:
+                message = AVAILABLE if await self.availability() else TAKEOVER
+            except (BrowserError, HarnessUiError) as exc:
+                message = f"Browser unavailable: {exc}"
+                if self.backend is None:
+                    message += (
+                        " Browser tools are absent for this Run. Continue other work; a later Run can capture recovery."
+                    )
+        else:
+            lines = [f"Default browser: {self.keys[0]}. Pass browser explicitly to select another binding."]
+            for key in self.keys:
+                if key == "host":
+                    try:
+                        host = AVAILABLE if await self.availability() else TAKEOVER
+                    except (BrowserError, HarnessUiError) as exc:
+                        host = f"unavailable: {exc}"
+                    lines.append(f"host: {host} Host takeover and handback apply only to host.")
+                else:
+                    status = self.device_status(key) if self.device_status is not None else "unavailable"
+                    name = self.device_names.get(key)
+                    label = f"{key} ({name})" if name else key
+                    lines.append(f"{label}: {status}")
+            message = "\n".join(lines)
         block = ModelContextBlock(
             source_id="a13n-harness-ui.browser-context",
             placement=ModelContextPlacement.REQUEST_EPILOGUE,

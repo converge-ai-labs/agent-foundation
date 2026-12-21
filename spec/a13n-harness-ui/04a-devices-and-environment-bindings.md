@@ -6,6 +6,12 @@ Harness UI stores Device connections and Project/Thread Environment selections. 
 
 [Projects and Threads](04-projects-threads-and-environments.md) owns local roots, sticky configuration and admission. [EIP](../a13n-envd/README.md) owns Device discovery, Sessions and resource cleanup.
 
+### Browser tunnel admission
+
+The Device reverse WebSocket endpoint `/api/devices/{device_id}/connect` accepts exactly one subprotocol: `eip.v1` for the EIP carrier, or `a13n.cdp.v1` for its separately authenticated browser tunnel. Both verify the current Device Bearer credential and revocation state. A browser upgrade additionally requires the single-use `X-A13n-Tunnel-Token`; the Host registers it for 15 seconds before issuing `browser.open_cdp`. Admission consumes the registration against the same credential digest, exact live EIP connection, daemon generation, and browser slot. Failed admission returns HTTP 403. The token stays out of URLs, published state, and logs.
+
+The [Envd Client protocol](../a13n-harness/08b-environment-providers.md) frames CDP messages independently of the WebUI listener's 1 MiB WebSocket limit. The browser tunnel does not occupy another EIP attachment or open an EIP Session. EIP disconnect, credential changes, and Device revocation cancel pending and active tunnels. Tunnel failure retires browser authority without closing the EIP carrier.
+
 ## Devices
 
 `devices/*.yaml` uses the ordinary accepted configuration generation. Each resource contains a stable Host Device ID, expected envd `device_id`, display name, transport configuration and authentication. Manually configured authentication references a Host environment variable or saved API key. Paired authentication stores only the daemon credential digest and its revocation state and requires reverse WebSocket transport. HTTP names an origin; reverse WebSocket names an expected attachment identity. Raw credentials, sockets, Session selectors and observed generations are not resource configuration.
@@ -34,7 +40,7 @@ A Thread retains `environment_profile_id` for local Project roots and Thread fil
 
 `default_environment` names one alias in the complete mount set. Local-only selections default to the first local root or, without one, to `thread-files`. Remote-only and mixed sets record the default explicitly. An explicit empty collection removes added bindings; a Run-only local-profile override preserves them.
 
-Project creation defaults and Thread patches use existing precedence and expected-version rules. Deferred-response admission retains the selected continuation's bindings and default unless explicitly patched. A Project may have no local roots when it selects remote bindings; CLI cwd matching considers only actual local roots. Projectless Threads may also use a remote default while retaining Host-managed Thread files.
+Project creation defaults and Thread patches use existing precedence and expected-version rules. Deferred-response admission retains the selected continuation's bindings and default unless explicitly patched. A Project may have no local roots when it selects Device browsers or remote bindings; CLI cwd matching considers only actual local roots. Projectless Threads may also use a remote default while retaining Host-managed Thread files.
 
 A working directory supplies relative-path and omitted-cwd defaults. File operations may address other paths in the same Session under the action ceiling, native permissions and Session sandbox grants. Selecting a working directory creates no filesystem sandbox.
 

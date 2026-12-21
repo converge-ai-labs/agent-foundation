@@ -29,7 +29,12 @@ from a13n_harness_ui.display_history import (
     ordinary_input,
 )
 from a13n_harness_ui.display_projection import display_turns
-from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, validate_environment_selection
+from a13n_harness_ui.environment_bindings import (
+    DEFAULT_BROWSER_BINDINGS,
+    BrowserBindingKeys,
+    EnvironmentBindingSelection,
+    validate_environment_selection,
+)
 from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID, built_in_environment_profile
 from a13n_harness_ui.errors import CompositionError, ObjectIntegrityError, StoreConflictError, ThreadError
 from a13n_harness_ui.goal import saved_goal, with_goal
@@ -150,6 +155,7 @@ class RootThreadDefaults:
     environment_profile_id: str | None = None
     environment_bindings: tuple[EnvironmentBindingSelection, ...] | None = None
     default_environment: str | _CreationDefault | None = _CreationDefault.global_default
+    browser_bindings: BrowserBindingKeys | None = None
     harness_plugin_ids: tuple[str, ...] | None = None
     environment_run_extension_ids: tuple[str, ...] | None = None
     mcp_server_ids: tuple[str, ...] | None = None
@@ -1376,22 +1382,26 @@ def apply_configuration_mutation(
         )
     clearing_project = replacement.project_id is None and current.working_directory_mode == "project"
     if patch.working_directory_mode == "custom" or patch.model_fields_set & DIRECTORY_FIELDS:
-        directories = (
-            WorkingDirectories()
-            if clearing_project or patch.model_fields_set >= DIRECTORY_FIELDS
-            else resolve_working_directories(current, source, owner=owner)
-        )
+        directories = WorkingDirectories().directory_values()
+        if not clearing_project and not patch.model_fields_set >= DIRECTORY_FIELDS:
+            try:
+                directories = resolve_working_directories(current, source, owner=owner).directory_values()
+            except ThreadError:
+                if not patch.model_fields_set >= DIRECTORY_FIELDS - {"browser_bindings"}:
+                    raise
         replacement = replacement.model_copy(
             update={
-                **directories.directory_values(),
+                **directories,
                 **{name: getattr(patch, name) for name in patch.model_fields_set & DIRECTORY_FIELDS},
                 "working_directory_mode": "custom",
             }
         )
     elif clearing_project and patch.working_directory_mode is None:
-        replacement = replacement.model_copy(update={"working_directory_mode": "custom"})
+        replacement = replacement.model_copy(
+            update={**WorkingDirectories().directory_values(), "working_directory_mode": "custom"}
+        )
     elif replacement.working_directory_mode != "custom":
-        replacement = replacement.model_copy(update=WorkingDirectories().directory_values())
+        replacement = replacement.model_copy(update=WorkingDirectories(browser_bindings=()).directory_values())
     if replacement.working_directory_mode != "custom" and replacement.project_id is None:
         raise ThreadError("Following working directories requires a Project.", code="thread_directory_source_invalid")
     if thread.parent_thread_id is not None and replacement.working_directory_mode != "custom":
@@ -1431,7 +1441,11 @@ def project_defaults_patch(defaults: ProjectDefaults) -> ProjectDefaultsPatch:
     ):
         if value is not None:
             values[name] = value
-    if defaults.environment_bindings is not None or defaults.default_environment is not None:
+    if (
+        defaults.environment_bindings is not None
+        or defaults.default_environment is not None
+        or defaults.browser_bindings is not None
+    ):
         values["working_directory_mode"] = "project"
     return ProjectDefaultsPatch.model_validate(values)
 
@@ -1475,6 +1489,11 @@ def resolve_thread_configuration_details(
     bindings, bindings_origin = _first_selection(
         (requested.environment_bindings, "explicit"), (project.environment_bindings, "project"), ((), "builtin")
     )
+    browser_bindings, browser_origin = _first_selection(
+        (requested.browser_bindings, "explicit"),
+        (project.browser_bindings, "project"),
+        (DEFAULT_BROWSER_BINDINGS, "builtin"),
+    )
     if isinstance(requested.default_environment, _CreationDefault):
         default_environment, default_origin = _first_selection(
             (project.default_environment, "project"), (None, "builtin")
@@ -1507,6 +1526,7 @@ def resolve_thread_configuration_details(
     explicit_directories = (
         requested.local_roots is not None
         or requested.environment_bindings is not None
+        or requested.browser_bindings is not None
         or not isinstance(requested.default_environment, _CreationDefault)
     )
     mode: WorkingDirectoryMode = "custom"
@@ -1518,6 +1538,8 @@ def resolve_thread_configuration_details(
             bindings, bindings_origin = effective_owner.environment_bindings, "coordinator"
         if isinstance(requested.default_environment, _CreationDefault):
             default_environment, default_origin = effective_owner.default_environment, "coordinator"
+        if requested.browser_bindings is None:
+            browser_bindings, browser_origin = effective_owner.browser_bindings, "coordinator"
         if not explicit_directories:
             mode = "coordinator"
     elif project_id is not None and not explicit_directories:
@@ -1533,6 +1555,7 @@ def resolve_thread_configuration_details(
         environment_profile_id=environment,
         environment_bindings=bindings or (),
         default_environment=default_environment,
+        browser_bindings=DEFAULT_BROWSER_BINDINGS if browser_bindings is None else browser_bindings,
         harness_plugin_ids=plugins,
         environment_run_extension_ids=extensions,
         mcp_server_ids=mcp,
@@ -1549,6 +1572,7 @@ def resolve_thread_configuration_details(
             environment_profile_id=environment_origin,
             environment_bindings=bindings_origin,
             default_environment=default_origin,
+            browser_bindings=browser_origin,
             harness_plugin_ids=plugins_origin,
             environment_run_extension_ids=extensions_origin,
             mcp_server_ids=mcp_origin,

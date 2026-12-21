@@ -785,6 +785,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/devices/{device_id}/browser": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Device Browser Status */
+        get: operations["device_browser_status_api_devices__device_id__browser_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/threads/{thread_id}/device-browsers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Thread Device Browser Status */
+        get: operations["thread_device_browser_status_api_threads__thread_id__device_browsers_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/devices/{device_id}/browser/prepare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Prepare Device Browser */
+        post: operations["prepare_device_browser_api_devices__device_id__browser_prepare_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/devices/{device_id}/browser/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop Device Browser */
+        post: operations["stop_device_browser_api_devices__device_id__browser_stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/threads/{thread_id}/apps/open": {
         parameters: {
             query?: never;
@@ -5532,6 +5600,13 @@ export interface components {
             /** Endpoint Display */
             endpoint_display?: string | null;
         };
+        BrowserBindingKey: string;
+        BrowserBindingKeys: components["schemas"]["BrowserBindingKey"][];
+        /**
+         * BrowserChannel
+         * @enum {string}
+         */
+        BrowserChannel: "chrome" | "chrome-beta" | "chrome-dev" | "chrome-canary" | "chromium" | "edge" | "brave";
         /** BrowserConfigurationSummary */
         BrowserConfigurationSummary: {
             /**
@@ -5619,8 +5694,23 @@ export interface components {
             /** Command */
             command: string;
         };
+        /**
+         * BrowserMode
+         * @enum {string}
+         */
+        BrowserMode: "attach" | "managed";
+        /**
+         * BrowserPhase
+         * @enum {string}
+         */
+        BrowserPhase: "idle" | "preparing" | "awaiting_approval" | "launching" | "prepared" | "opening" | "connected" | "stopping" | "stopped" | "disconnected" | "failed";
         /** @enum {string} */
         BrowserPlatform: "linux" | "macos" | "windows" | "other";
+        /**
+         * BrowserPolicy
+         * @enum {string}
+         */
+        BrowserPolicy: "off" | "auto" | "attach" | "managed";
         /** BrowserRequirement */
         BrowserRequirement: {
             /** Name */
@@ -5877,6 +5967,8 @@ export interface components {
              * @default []
              */
             environment_bindings?: components["schemas"]["EnvironmentBindingSelection"][];
+            /** @default [] */
+            browser_bindings?: components["schemas"]["BrowserBindingKeys"];
             /** Default Environment */
             default_environment?: string | null;
             /** Environment Run Extension Ids */
@@ -6471,6 +6563,12 @@ export interface components {
              */
             default_environment?: "explicit" | "project" | "coordinator" | "agent" | "global" | "builtin" | "thread";
             /**
+             * Browser Bindings
+             * @default builtin
+             * @enum {string}
+             */
+            browser_bindings?: "explicit" | "project" | "coordinator" | "agent" | "global" | "builtin" | "thread";
+            /**
              * Harness Plugin Ids
              * @enum {string}
              */
@@ -6981,6 +7079,45 @@ export interface components {
              * @default false
              */
             metadata_omitted?: boolean;
+        };
+        /** DeviceBrowserStatus */
+        DeviceBrowserStatus: {
+            /** Device Id */
+            device_id: string;
+            /** Online */
+            online: boolean;
+            /** Browser Supported */
+            browser_supported: boolean;
+            policy?: components["schemas"]["BrowserPolicy"] | null;
+            channel?: components["schemas"]["BrowserChannel"] | null;
+            mode?: components["schemas"]["BrowserMode"] | null;
+            phase: components["schemas"]["BrowserPhase"];
+            /** Reason */
+            reason?: string | null;
+            /** Browser Name */
+            browser_name?: string | null;
+            /** Guidance Url */
+            guidance_url?: string | null;
+            /** Guidance */
+            guidance?: string | null;
+            /**
+             * Human Control
+             * @default none
+             * @constant
+             */
+            human_control?: "none";
+            /**
+             * Viewer
+             * @default none
+             * @constant
+             */
+            viewer?: "none";
+            /**
+             * Host Files
+             * @default false
+             * @constant
+             */
+            host_files?: false;
         };
         /** DeviceInfo */
         DeviceInfo: {
@@ -9368,6 +9505,7 @@ export interface components {
             environment_bindings?: components["schemas"]["EnvironmentBindingSelection"][] | null;
             /** Default Environment */
             default_environment?: string | null;
+            browser_bindings?: components["schemas"]["BrowserBindingKeys"] | null;
             /** Harness Plugin Ids */
             harness_plugin_ids?: string[] | null;
             /** Environment Run Extension Ids */
@@ -9879,6 +10017,7 @@ export interface components {
             environment_bindings?: components["schemas"]["EnvironmentBindingSelection"][] | null;
             /** Default Environment */
             default_environment?: string | null;
+            browser_bindings?: components["schemas"]["BrowserBindingKeys"] | null;
             /** Harness Plugins */
             harness_plugins?: components["schemas"]["ResourceId"][] | null;
             /** Environment Run Extensions */
@@ -9908,6 +10047,7 @@ export interface components {
             environment_bindings?: components["schemas"]["EnvironmentBindingSelection"][] | null;
             /** Default Environment */
             default_environment?: string | null;
+            browser_bindings?: components["schemas"]["BrowserBindingKeys"] | null;
             /** Harness Plugin Ids */
             harness_plugin_ids?: string[] | null;
             /** Environment Run Extension Ids */
@@ -10079,6 +10219,12 @@ export interface components {
             environment_bindings?: components["schemas"]["EnvironmentBindingSelection"][];
             /** Default Environment */
             default_environment?: string | null;
+            /**
+             * @default [
+             *       "host"
+             *     ]
+             */
+            browser_bindings?: components["schemas"]["BrowserBindingKeys"];
             /**
              * Working Directory Mode
              * @default custom
@@ -11654,6 +11800,8 @@ export interface components {
              * @default null
              */
             default_environment?: string | null;
+            /** @default [] */
+            browser_bindings?: components["schemas"]["BrowserBindingKeys"];
             /**
              * Harness Plugin Ids
              * @default []
@@ -13980,6 +14128,25 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** DeviceBrowserPrepare */
+        DeviceBrowserPrepare: {
+            /**
+             * Action
+             * @default prepare
+             * @enum {string}
+             */
+            action?: "prepare" | "retry" | "switch";
+            mode?: components["schemas"]["BrowserMode"] | null;
+        };
+        /**
+         * BrowserStopAction
+         * @enum {string}
+         */
+        BrowserStopAction: "disconnect" | "stop";
+        /** DeviceBrowserStop */
+        DeviceBrowserStop: {
+            action: components["schemas"]["BrowserStopAction"];
+        };
         /** McpInputResponse */
         McpInputResponse: {
             /**
@@ -14552,6 +14719,7 @@ export interface components {
             environment_bindings?: components["schemas"]["EnvironmentBindingSelection"][] | null;
             /** Default Environment */
             default_environment?: string | null;
+            browser_bindings?: components["schemas"]["BrowserBindingKeys"] | null;
         };
         /** ThreadConfigurationPatch */
         ThreadConfigurationPatch: {
@@ -14571,6 +14739,7 @@ export interface components {
             environment_bindings?: components["schemas"]["EnvironmentBindingSelection"][] | null;
             /** Default Environment */
             default_environment?: string | null;
+            browser_bindings?: components["schemas"]["BrowserBindingKeys"] | null;
             /** Harness Plugin Ids */
             harness_plugin_ids?: string[] | null;
             /** Environment Run Extension Ids */
@@ -16251,6 +16420,138 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DirectoryListResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    device_browser_status_api_devices__device_id__browser_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceBrowserStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    thread_device_browser_status_api_threads__thread_id__device_browsers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                thread_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceBrowserStatus"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    prepare_device_browser_api_devices__device_id__browser_prepare_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceBrowserPrepare"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceBrowserStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_device_browser_api_devices__device_id__browser_stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceBrowserStop"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceBrowserStatus"];
                 };
             };
             /** @description Validation Error */

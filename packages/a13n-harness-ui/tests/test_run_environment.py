@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
 
 import pytest
 import yaml
@@ -225,6 +226,102 @@ async def test_deferred_response_retains_run_environment_unless_explicitly_chang
         assert captures[-1].project_roots == updated.local_roots
 
 
+@pytest.mark.parametrize("changed_axis", ["local_roots", "browser_bindings", "working_directory_mode"])
+async def test_deferred_preview_and_response_only_override_submitted_directory_axes(
+    tmp_path, monkeypatch, changed_axis
+):
+    from .test_device_configuration import binding, device
+
+    config = _write_configuration(tmp_path)
+    agent = config.parent / "agents" / "assistant.yaml"
+    agent.write_text(agent.read_text() + "capabilities:\n  - capability: skills\n")
+    (config.parent / "devices").mkdir()
+    (config.parent / "devices/build.yaml").write_text(device().model_dump_json())
+    project_path = config.parent / "projects/main.yaml"
+    project = yaml.safe_load(project_path.read_text())
+    project.setdefault("defaults", {})["browser_bindings"] = ["device-build", "host"]
+    project_path.write_text(yaml.safe_dump(project))
+    run_root, new_root = tmp_path / "run-only", tmp_path / "patched"
+    run_root.mkdir()
+    new_root.mkdir()
+    remote = binding()
+
+    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=config) as app:
+        executor = app._root_runs._executor
+        executor._agents = _DeferredReconstructor()
+        thread = await app.create_thread()
+        assert thread.configuration.working_directory_mode == "project"
+        assert thread.configuration.browser_bindings == ("device-build", "host")
+        runtime = executor._environments
+        prepare, preview = runtime.prepare, runtime.preview
+        run_captures, previews = [], []
+
+        def without_remote(composition):
+            # Keep real selection, admission, persistence, and resumption. Skip opening the fixture Device.
+            return composition.model_copy(
+                update={"environment_bindings": (), "default_environment": None, "session_versions": {}}
+            )
+
+        async def prepare_local(composition):
+            run_captures.append(composition)
+            return await prepare(without_remote(composition))
+
+        @asynccontextmanager
+        async def preview_local(composition):
+            previews.append(composition)
+            async with preview(without_remote(composition)) as bound:
+                yield bound
+
+        monkeypatch.setattr(runtime, "prepare", prepare_local)
+        monkeypatch.setattr(runtime, "preview", preview_local)
+        receipt = await app.submit_thread(
+            thread_id=thread.thread_id,
+            prompt="Ask with temporary directories and no browser",
+            environment=EnvironmentSelectionPatch(
+                local_roots=(str(run_root),),
+                environment_bindings=(remote,),
+                default_environment=remote.alias,
+                browser_bindings=(),
+            ),
+        )
+        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.suspended
+        detail = await app.get_thread(thread.thread_id)
+        assert detail.continuation_id is not None
+        patch, expected = {
+            "local_roots": (
+                ThreadConfigurationPatch(local_roots=(str(new_root),)),
+                ((str(new_root),), (remote,), remote.alias, ()),
+            ),
+            "browser_bindings": (
+                ThreadConfigurationPatch(browser_bindings=("device-build",)),
+                ((str(run_root),), (remote,), remote.alias, ("device-build",)),
+            ),
+            "working_directory_mode": (
+                ThreadConfigurationPatch(working_directory_mode="custom"),
+                (thread.configuration.local_roots, (), None, ("device-build", "host")),
+            ),
+        }[changed_axis]
+        mutation = ThreadConfigurationMutation(expected_version=thread.configuration.version, patch=patch)
+        await app._terminal_projections.skill_catalog(thread_id=thread.thread_id, mutation=mutation)
+        resumed = await app.respond_thread(
+            thread_id=thread.thread_id,
+            response=ThreadDeferredResponse(
+                expected_continuation_id=detail.continuation_id,
+                responses=(ExternalToolResult(request_id=detail.deferred_requests[0].request_id, result="Answer"),),
+            ),
+            mutation=mutation,
+        )
+        assert (await app.wait_root_operation(resumed.receipt_id)).status is RootOperationStatus.completed
+        assert len(previews) == 1 and len(run_captures) == 2
+        for selected in (previews[0], run_captures[-1]):
+            assert (
+                selected.project_roots,
+                tuple(item.selection for item in selected.environment_bindings),
+                selected.default_environment,
+                selected.browser_bindings,
+            ) == expected
+
+
 async def test_automatic_interaction_timeout_retains_run_environment(tmp_path, monkeypatch):
     root = _write_configuration(tmp_path)
     root.write_text(root.read_text() + "tools:\n  interaction_timeout_seconds: 120\n")
@@ -337,6 +434,8 @@ async def test_captured_full_control_browser_survives_next_run_default_changes(
 
     from a13n_harness.capabilities.browser.cdp import Page
     from a13n_harness.capabilities.browser.scope import CdpBrowserBackend
+    from pydantic_ai.messages import ToolReturnPart
+    from pydantic_ai.models.function import DeltaToolCall
 
     from .test_app import _reconstructed
 
@@ -345,14 +444,17 @@ async def test_captured_full_control_browser_survives_next_run_default_changes(
 
     class Reconstructor:
         def reconstruct(self, composition, *, root_capabilities=(), **kwargs):
-            capability = next(cap for cap in root_capabilities if isinstance(cap, BrowserUseCapability))
-
             async def model(messages, info):
-                used.append(await capability.backend.tabs("list"))
-                entered.set()
-                await proceed.wait()
-                used.append(await capability.backend.tabs("list"))
-                yield "done"
+                for part in messages[-1].parts:
+                    if isinstance(part, ToolReturnPart) and part.tool_name == "browser_tabs":
+                        used.append(part.content)
+                if len(used) == 1:
+                    entered.set()
+                    await proceed.wait()
+                if len(used) < 2:
+                    yield {0: DeltaToolCall(name="browser_tabs", json_args="{}", tool_call_id=f"tabs-{len(used)}")}
+                else:
+                    yield "done"
 
             return _reconstructed(model, root_capabilities)
 
@@ -372,7 +474,9 @@ async def test_captured_full_control_browser_survives_next_run_default_changes(
         runtime = browser_runtime
         page = Page("tab", "session")
         runtime.pages[page.target] = page
-        runtime.send = AsyncMock(return_value={"targetInfos": [{"type": "page", "targetId": "tab"}]})
+        runtime.send = AsyncMock(
+            return_value={"targetInfos": [{"type": "page", "targetId": "tab", "title": "Captured Host tab"}]}
+        )
         host.bindings[thread.thread_id] = Binding(status="ready", scope=CdpBrowserBackend(runtime, page))
         receipt = await app.submit_thread(
             thread_id=thread.thread_id,
@@ -391,7 +495,7 @@ async def test_captured_full_control_browser_survives_next_run_default_changes(
         finally:
             proceed.set()
         assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
-        assert len(used) == 2 and used[0][0].target == used[1][0].target == "tab"
+        assert len(used) == 2 and used[0] == used[1] and "Captured Host tab" in used[0]
 
 
 @pytest.mark.parametrize(

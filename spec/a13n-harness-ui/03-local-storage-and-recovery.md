@@ -184,6 +184,10 @@ Stop older Apps sharing the data root and back up storage before the first start
 
 Before accepting disk YAML, the App classifies legacy rows in one transaction against the last accepted generation. Project-bound ordinary and Coordinator roots become Project followers when their saved bundle exactly matches the Project. Same-Project owned workers become Coordinator followers when their saved bundle exactly matches the owner's effective bundle after classification. Other rows stay Custom, including those without an available source or accepted generation. Classification empties the stored bundle only for followers and keeps Thread versions, Runs, and continuations unchanged.
 
+### Browser Binding Cutover
+
+Stop older Apps sharing the data root before upgrading to browser bindings. The migration adds `thread_configuration.browser_bindings_json` and backfills the Host binding for Custom and legacy rows; Project and Coordinator followers keep empty stored bundles. Older Apps neither write that fourth field nor enforce ordered browser selection, and their readers cannot consume Run compositions containing a non-default browser selection. Existing Run compositions retain legacy Host semantics under the original Host gates.
+
 ### Usage and Transcript Storage Cutover
 
 Stop every Harness UI App sharing the data root and back up its database and immutable objects before the first upgrade to the normalized usage ledger. Allow free space for the migration's SQLite journal and table rewrites. The forward-only migration preserves usage scope progress, attribution, prior observation order and legacy record bytes; it removes old derived transcript rows. The first eligible read rebuilds an exact-source inspection from verified immutable history. Older Apps cannot read or write this database after the cutover. Restore a pre-upgrade backup to return to the older package.

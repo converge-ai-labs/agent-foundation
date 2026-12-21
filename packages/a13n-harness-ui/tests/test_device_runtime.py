@@ -78,7 +78,9 @@ async def app_listener(tmp_path, recipe=None):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-            native = uvicorn.Server(uvicorn.Config(server, log_level="error", ws="websockets-sansio"))
+            native = uvicorn.Server(
+                uvicorn.Config(server, log_level="error", ws="websockets-sansio", ws_max_size=1024 * 1024)
+            )
             task = asyncio.create_task(native.serve(sockets=[sock]))
             try:
                 async with asyncio.timeout(10):

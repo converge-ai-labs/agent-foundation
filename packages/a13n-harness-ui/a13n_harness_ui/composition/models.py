@@ -30,7 +30,12 @@ from a13n_harness_ui.configuration.models import (
     upgrade_web_capabilities,
 )
 from a13n_harness_ui.connectors.models import Capture as ConnectorCapture
-from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, validate_environment_selection
+from a13n_harness_ui.environment_bindings import (
+    DEFAULT_BROWSER_BINDINGS,
+    BrowserBindingKeys,
+    EnvironmentBindingSelection,
+    validate_environment_selection,
+)
 from a13n_harness_ui.errors import CompositionError
 from a13n_harness_ui.mcp_oauth.models import OAuthBinding
 from a13n_harness_ui.model_prompt_cache import ANTHROPIC_BLOCK_CACHE_KEYS
@@ -402,6 +407,10 @@ class ResolvedRunComposition(CompositionModel):
     )
     environment_bindings: tuple[ResolvedEnvironmentBinding, ...] = Field(default=(), max_length=64)
     default_environment: str | None = Field(default=None, min_length=1, max_length=63)
+    # Missing from historical captures. Keep their canonical serialization unchanged.
+    browser_bindings: BrowserBindingKeys = Field(
+        default=DEFAULT_BROWSER_BINDINGS, exclude_if=lambda value: value == DEFAULT_BROWSER_BINDINGS
+    )
     session_versions: dict[str, int] = Field(default_factory=dict)
     # Bot target Session selections are separate from its native workspace.
     environment_scope: str | None = Field(default=None, exclude_if=lambda value: value is None)

@@ -327,7 +327,7 @@ async def test_current_owner_resolves_latest_project_directories(apps) -> None:
     await owners.store.threads.create(
         thread_id="thread-follow",
         configuration=ThreadConfiguration.model_validate(
-            original.configuration.model_dump() | {"working_directory_mode": "project"}
+            original.configuration.model_dump() | {"working_directory_mode": "project", "browser_bindings": ()}
         ),
         initial_state=_initial(),
     )

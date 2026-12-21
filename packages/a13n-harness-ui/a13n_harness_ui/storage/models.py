@@ -713,6 +713,7 @@ class ThreadConfigurationRecord(Base):
     working_directory_mode: Mapped[str] = mapped_column(String(16), nullable=False, server_default="custom")
     local_roots_json: Mapped[str] = mapped_column(Text, nullable=False, server_default="[]")
     environment_bindings_json: Mapped[str] = mapped_column(Text, nullable=False, server_default="[]")
+    browser_bindings_json: Mapped[str] = mapped_column(Text, nullable=False, server_default="[]")
     default_environment: Mapped[str | None] = mapped_column(String(63), nullable=True)
     harness_plugin_ids_json: Mapped[str] = mapped_column(Text, nullable=False)
     environment_run_extension_ids_json: Mapped[str] = mapped_column(Text, nullable=False)

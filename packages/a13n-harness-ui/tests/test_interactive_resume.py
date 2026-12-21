@@ -173,12 +173,17 @@ async def test_resume_creates_cwd_project_and_preserves_history_across_restart(
         project_id = after.thread.configuration.project_id
         assert project_id not in (None, "project-local")
         assert after.thread.configuration.version == before.thread.configuration.version + 1
-        assert after.thread.configuration.model_dump(
-            exclude={"project_id", "version", "local_roots", "default_environment", "working_directories_available"}
-        ) == (
-            before.thread.configuration.model_dump(
-                exclude={"project_id", "version", "local_roots", "default_environment", "working_directories_available"}
-            )
+        assert after.thread.configuration.browser_bindings == ("host",)
+        changed = {
+            "project_id",
+            "version",
+            "local_roots",
+            "default_environment",
+            "working_directories_available",
+            "browser_bindings",
+        }
+        assert after.thread.configuration.model_dump(exclude=changed) == before.thread.configuration.model_dump(
+            exclude=changed
         )
         assert after.continuation_id == before.continuation_id
         assert after.thread.metadata_version == before.thread.metadata_version
