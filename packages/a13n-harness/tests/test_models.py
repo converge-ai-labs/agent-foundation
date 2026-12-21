@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from copy import copy, deepcopy
@@ -552,17 +553,20 @@ async def test_self_healing_preserves_reasoning_for_unrelated_rejections(model_n
     assert history == original
 
 
-async def test_self_healing_retries_reasoning_item_without_its_required_following_item() -> None:
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Item 'rs_old' of type 'reasoning' was provided without its required following item.",
+        "Item with id 'rs_old' of type 'reasoning' was not found.",
+    ],
+)
+async def test_self_healing_retries_explicit_reasoning_item_errors(message: str) -> None:
     attempts: list[bool] = []
 
     async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         attempts.append(any(isinstance(part, ThinkingPart) for message in messages for part in message.parts))
         if attempts[-1]:
-            raise ModelHTTPError(
-                400,
-                "test",
-                {"message": "Item 'rs_old' of type 'reasoning' was provided without its required following item."},
-            )
+            raise ModelHTTPError(400, "test", {"message": message})
         return ModelResponse(parts=[TextPart("recovered")])
 
     model = SelfHealingModel(FunctionModel(respond))
@@ -622,6 +626,42 @@ async def test_self_healing_retries_reasoning_item_without_its_required_followin
                 },
             ),
             False,
+        ),
+        (
+            ModelHTTPError(
+                400,
+                "test",
+                {
+                    "error": [
+                        {"status_code": 400, "param": "tools", "code": "array_above_max_length"},
+                        {"status_code": 422, "param": "input", "message": "Too many items in input"},
+                    ]
+                },
+            ),
+            False,
+        ),
+        (
+            ModelHTTPError(
+                400,
+                "test",
+                {
+                    "message": json.dumps(
+                        [
+                            {"param": "input", "message": "Unsupported item"},
+                            {"param": "tools", "message": "Too many items in input"},
+                        ]
+                    )
+                },
+            ),
+            False,
+        ),
+        (
+            ModelHTTPError(
+                400,
+                "test",
+                {"message": json.dumps({"param": "input", "code": "array_above_max_length"})},
+            ),
+            True,
         ),
         (ModelHTTPError(400, "test", {"code": 5005, "message": "Unsupported input item"}), False),
     ],

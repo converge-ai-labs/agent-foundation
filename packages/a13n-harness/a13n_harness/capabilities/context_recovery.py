@@ -128,7 +128,6 @@ class ContextRecoveryCapability(AbstractCapability[AgentContext]):
             or settings.get("openai_previous_response_id")
             or settings.get("xai_previous_response_id")
             or settings.get("openai_transport") == "websocket"
-            or not _has_overlay_candidates(ctx.messages)
             or _requires_exact_boundary(ctx, ctx.messages)
         ):
             return []
@@ -150,19 +149,22 @@ class ContextRecoveryCapability(AbstractCapability[AgentContext]):
 
     def _handles_model_request_error(self, ctx: RunContext[AgentContext], request_context: ModelRequestContext) -> bool:
         # Pydantic AI primes a stream only when an active error hook could retry it.
-        return _has_overlay_candidates(self._prunable_history(ctx, request_context))
+        return bool(_plan_superseded_overlay_prune(self._prunable_history(ctx, request_context)))
 
     async def on_model_request_error(
         self, ctx: RunContext[AgentContext], *, request_context: ModelRequestContext, error: Exception
     ) -> ModelResponse:
         if not is_input_item_limit_error(error):
             raise error
-        history = self._prunable_history(ctx, request_context)
-        if not history:
+        replacements = _plan_superseded_overlay_prune(self._prunable_history(ctx, request_context))
+        if not replacements:
             raise error
         self._item_limit_attempted = True
-        if not _prune_superseded_overlays(history):
-            raise error
+        # The native retry baseline shallow-copies the message list before wire projection.
+        # Update its shared Run-owned requests, not the projected envelopes or a prior HarnessState.
+        for original, replacement in replacements:
+            original.parts = replacement.parts
+            original.metadata = replacement.metadata
         raise RetryModelRequest() from error
 
     def record_primary_progress(self) -> None:
@@ -225,26 +227,6 @@ def _overlay_identity(annotation: object) -> tuple[str, str | None] | None:
     return None
 
 
-def _has_overlay_candidates(messages: Sequence[ModelMessage]) -> bool:
-    """Keep streams lazy when no duplicate overlay markers could qualify for pruning."""
-    seen: set[tuple[str, str | None]] = set()
-    for message in reversed(messages):
-        if not isinstance(message, ModelRequest):
-            continue
-        annotations = (message.metadata or {}).get(CONTENT_METADATA_KEY)
-        if not isinstance(annotations, dict):
-            continue
-        for slots in reversed(annotations.values()):
-            if not isinstance(slots, list):
-                continue
-            for slot in reversed(slots):
-                if (identity := _overlay_identity(slot)) is not None:
-                    if identity in seen:
-                        return True
-                    seen.add(identity)
-    return False
-
-
 def _verified_overlay_identity(item: ContentItem, annotation: object) -> tuple[str, str | None] | None:
     if not isinstance(annotation, dict) or (identity := _overlay_identity(annotation)) is None:
         return None
@@ -267,7 +249,8 @@ def _verified_overlay_identity(item: ContentItem, annotation: object) -> tuple[s
     return None
 
 
-def _prune_superseded_overlays(messages: list[ModelRequest]) -> bool:
+def _plan_superseded_overlay_prune(messages: Sequence[ModelRequest]) -> list[tuple[ModelRequest, ModelRequest]]:
+    """Build replacements only when the retry can omit a whole user prompt part."""
     seen: set[tuple[str, str | None]] = set()
     replacements: list[tuple[ModelRequest, ModelRequest]] = []
     removed_parts = 0
@@ -322,14 +305,7 @@ def _prune_superseded_overlays(messages: list[ModelRequest]) -> bool:
                 replacement.metadata = {**(replacement.metadata or {}), CONTENT_METADATA_KEY: retained_annotations}
             replacements.append((message, replacement))
             removed_parts += len(parts) - len(kept_parts)
-    if not removed_parts:
-        return False
-    # The native retry baseline shallow-copies the message list before wire projection.
-    # Update its shared Run-owned requests, not the projected envelopes or a prior HarnessState.
-    for original, replacement in replacements:
-        original.parts = replacement.parts
-        original.metadata = replacement.metadata
-    return True
+    return replacements if removed_parts else []
 
 
 def context_recovery_enabled(ctx: RunContext[AgentContext]) -> bool:

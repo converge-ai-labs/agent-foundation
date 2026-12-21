@@ -257,16 +257,19 @@ _ITEM_COUNT_TEXT = re.compile(
 )
 _OTHER_INPUT_SCOPE_TEXT = re.compile(r"\binput[`'\"]?\s*(?:\[|\.\w)|\bcontext (?:window|length)\b|\btools[`'\"]?\s*:")
 _WRAPPED_HTTP_STATUS = re.compile(r"\b(?:http\s+|(?:upstream_status|status_code)['\"]?\s*[:=]\s*['\"]?)([1-5]\d\d)\b")
-_REASONING_ITEM = r"(?:\brs_[a-z0-9_-]+\b|\breasoning[ -]item\b)"
+_REASONING_ID = r"\brs_[a-z0-9_-]+\b"
+_REASONING_TYPE = r"\s+of type\s+[`'\"]?reasoning[`'\"]?"
+_REASONING_ITEM = r"\breasoning[ -]item\b"
 _STALE_REASONING_TEXT = re.compile(
-    rf"(?:{_REASONING_ITEM}[`'\"]?(?:\s+(?:is|was))?\s+(?:not found|invalid)\b"
-    rf"|\binvalid\s+(?:item\s+(?:with\s+)?id\s+)?[`'\"]?{_REASONING_ITEM}"
-    r"|\bitem\s+[`'\"]?rs_[a-z0-9_-]+[`'\"]?\s+of type\s+[`'\"]?reasoning[`'\"]?\s+"
-    r"was provided without its required following item\b)"
+    rf"(?:{_REASONING_ID}[`'\"]?(?:{_REASONING_TYPE})?|{_REASONING_ITEM}[`'\"]?)"
+    r"(?:\s+(?:is|was))?\s+(?:not found|invalid)\b"
+    rf"|\binvalid\s+(?:item\s+(?:with\s+)?id\s+)?[`'\"]?(?:{_REASONING_ID}|{_REASONING_ITEM})"
+    rf"|\bitem\s+[`'\"]?{_REASONING_ID}[`'\"]?{_REASONING_TYPE}\s+"
+    r"was provided without its required following item\b"
 )
 
 
-def _wrapped_status(record: dict[str, Any]) -> int | None:
+def _wrapped_status(record: dict[str, Any], default: int | None = None) -> int | None:
     for field in ("upstream_status", "status_code"):
         value = record.get(field)
         if isinstance(value, int):
@@ -275,9 +278,18 @@ def _wrapped_status(record: dict[str, Any]) -> int | None:
             return int(value)
     text = _record_message(record)
     if text.lstrip().startswith(("{", "[")):
-        return None
+        return default
     match = _WRAPPED_HTTP_STATUS.search(text)
-    return int(match[1]) if match is not None else None
+    return int(match[1]) if match is not None else default
+
+
+def _decode_error_json(text: str) -> object:
+    if text.lstrip().startswith(("{", "[")):
+        try:
+            return json.loads(text)
+        except ValueError:
+            pass
+    return None
 
 
 def _error_records(
@@ -285,26 +297,26 @@ def _error_records(
 ) -> Iterator[tuple[object, int | None, dict[str, Any]]]:
     """Keep a provider's error details together when unwrapping gateway envelopes."""
     if isinstance(value, str):
-        if value.lstrip().startswith(("{", "[")):
-            try:
-                loaded = json.loads(value)
-            except ValueError:
-                pass
-            else:
-                yield from _error_records(loaded, param, status)
-                return
+        if (decoded := _decode_error_json(value)) is not None:
+            yield from _error_records(decoded, param, status)
+            return
         record = {"message": value}
-        yield param, _wrapped_status(record) or status, record
+        yield param, _wrapped_status(record, default=status), record
     elif isinstance(value, dict):
         if param in (None, "input") and value.get("param") is not None:
             param = value["param"]
-        status = _wrapped_status(value) or status
-        yield param, status, value
-        for field in ("error", "body", "upstream_error", "upstream_body", "detail", "message"):
-            nested = value.get(field)
-            if field == "message" and isinstance(nested, str) and not nested.lstrip().startswith(("{", "[")):
-                continue
-            yield from _error_records(nested, param, status)
+        message = value.get("message")
+        record = value
+        if isinstance(message, str):
+            message = _decode_error_json(message)
+            if message is not None:
+                # Match serialized errors in their own records, not as envelope text.
+                record = {key: item for key, item in value.items() if key != "message"}
+        status = _wrapped_status(record, default=status)
+        yield param, status, record
+        for field in ("error", "body", "upstream_error", "upstream_body", "detail"):
+            yield from _error_records(value.get(field), param, status)
+        yield from _error_records(message, param, status)
     elif isinstance(value, list):
         for entry in value:
             yield from _error_records(entry, param, status)
@@ -313,12 +325,12 @@ def _error_records(
 def _provider_error_records(error: ModelAPIError) -> Iterator[tuple[object, int | None, dict[str, Any]]]:
     # ModelHTTPError synthesizes its message from the status, model name, and body.
     if isinstance(error, ModelHTTPError):
-        yield from _error_records(error.body)
+        yield from _error_records(error.body, status=error.status_code)
         return
     status = _wrapped_status({"message": error.message})
     yield from _error_records(error.body, status=status)
     body = error.body if isinstance(error.body, dict) else {}
-    yield from _error_records(error.message, body.get("param"), _wrapped_status(body) or status)
+    yield from _error_records(error.message, body.get("param"), _wrapped_status(body, default=status))
 
 
 def _record_message(record: dict[str, Any]) -> str:
@@ -330,12 +342,11 @@ def is_input_item_limit_error(error: Exception) -> bool:
     """Recognize pre-stream HTTP 400 rejections of the top-level input item count."""
     if not isinstance(error, ModelAPIError) or error.in_stream or isinstance(error, ModelContextWindowExceededError):
         return False
-    http_error = isinstance(error, ModelHTTPError)
-    if http_error and error.status_code != 400:
+    if isinstance(error, ModelHTTPError) and error.status_code != 400:
         return False
 
     for param, status, record in _provider_error_records(error):
-        if (not http_error and status != 400) or (param is not None and param != "input"):
+        if status != 400 or (param is not None and param != "input"):
             continue
         text = _record_message(record)
         if _OTHER_INPUT_SCOPE_TEXT.search(text):

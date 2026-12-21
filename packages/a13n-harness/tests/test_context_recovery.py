@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Sequence
 from copy import deepcopy
@@ -375,6 +376,49 @@ async def test_item_limit_propagates_original_rejection_without_another_safe_ret
     if case in {"empty_request", "partial_part", "disabled", "detached_baseline"}:
         assert _STALE_RUNTIME in calls[0]
         assert _STALE_RUNTIME in _history_text(observer.history[0])
+
+
+@pytest.mark.anyio
+async def test_item_limit_stream_stays_lazy_when_no_whole_prompt_part_can_be_pruned() -> None:
+    source = "a13n.runtime-context"
+    history = [
+        input_request([_overlay(source, _STALE_RUNTIME), ContentItem("keep me")]),
+        ModelResponse(parts=[TextPart("ready")]),
+        input_request([_overlay(source, _CURRENT_RUNTIME)]),
+        ModelResponse(parts=[TextPart("ready again")]),
+    ]
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        started.set()
+        await release.wait()
+        yield "done"
+
+    executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=FunctionModel(stream_function=respond))
+    async with executable.stream(
+        "continue", bindings=RunBindings.embedded(), previous_state=HarnessState.new(message_history=history)
+    ) as stream:
+        user_inputs: list[str] = []
+        context_sources: set[str | None] = set()
+        async with asyncio.timeout(2):
+            async for event in stream:
+                if not isinstance(event, HarnessEvent) or not isinstance(event.event, InputTextEvent):
+                    continue
+                if event.event.source == "user":
+                    user_inputs.append(event.event.content)
+                elif event.event.source == "context":
+                    context_sources.add(event.event.metadata.source_id)
+                if (
+                    not release.is_set()
+                    and user_inputs
+                    and {"a13n.environment-mounts", "a13n.agent-context"} <= context_sources
+                ):
+                    assert not started.is_set()
+                    release.set()
+        assert user_inputs == ["continue"]
+        assert release.is_set()
+        assert stream.result is not None and stream.result.output == "done"
 
 
 @pytest.mark.anyio
