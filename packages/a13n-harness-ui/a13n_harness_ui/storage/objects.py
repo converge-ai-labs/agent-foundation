@@ -38,6 +38,7 @@ _SUPPORTED_PAYLOAD_CODEC_VERSIONS = frozenset({"1", "2"})
 OBJECT_GRACE_SECONDS = 86400
 _REFERENCE_READ_AHEAD = 256  # One entry per possible two-digit digest prefix.
 _SMALL_ENVELOPE_BYTES = 1024 * 1024
+_PUBLICATION_BLOCK_BYTES = 1024 * 1024
 _ObjectModelT = TypeVar("_ObjectModelT", bound=BaseModel)
 _PAYLOAD_ADAPTER = TypeAdapter(JsonValue)
 _LOGGER = get_logger(__name__)
@@ -513,9 +514,10 @@ class ImmutableObjectStore:
         )
         identity_hasher = hashlib.sha256()
         identity_len = 0
-        for chunk in _iter_canonical_envelope(
+        identity = _iter_canonical_envelope(
             header_fields, envelope.payload, sort_payload=sort_payload, identity=True, encoded_payload=encoded
-        ):
+        )
+        for chunk in _publication_blocks(identity):
             identity_hasher.update(chunk)
             identity_len += len(chunk)
         digest = identity_hasher.hexdigest()
@@ -580,9 +582,10 @@ class ImmutableObjectStore:
         compressor = zstandard.ZstdCompressor(level=1, write_checksum=True).compressobj(size=uncompressed_len)
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "wb", closefd=True) as stream:
-            for chunk in _iter_canonical_envelope(
+            parts = _iter_canonical_envelope(
                 header_fields, payload, sort_payload=sort_payload, encoded_payload=encoded_payload
-            ):
+            )
+            for chunk in _publication_blocks(parts):
                 full_hasher.update(chunk)
                 compressed = compressor.compress(chunk)
                 frame_hasher.update(compressed)
@@ -615,8 +618,9 @@ class ImmutableObjectStore:
                 raw.seek(0)
                 hasher = hashlib.sha256()
                 total = 0
-                with zstandard.ZstdDecompressor().stream_reader(raw, read_size=65536, closefd=False) as reader:
-                    while chunk := reader.read(65536):
+                block_size = min(_PUBLICATION_BLOCK_BYTES, expected_size)
+                with zstandard.ZstdDecompressor().stream_reader(raw, read_size=block_size, closefd=False) as reader:
+                    while chunk := reader.read(block_size):
                         total += len(chunk)
                         if total > expected_size:
                             return False
@@ -858,6 +862,20 @@ def _iter_canonical_envelope(
         else:
             yield header_fields[key]
     yield b"}"
+
+
+def _publication_blocks(parts: Iterator[bytes | memoryview]) -> Iterator[bytes]:
+    # JSON yields individual keys and punctuation. Calling the compressor for each
+    # token repeatedly hands off the GIL to competing Run threads. Buffer at most
+    # one block plus the last bounded fragment, regardless of checkpoint size.
+    block = bytearray()
+    for part in parts:
+        block.extend(part)
+        if len(block) >= _PUBLICATION_BLOCK_BYTES:
+            yield bytes(block)
+            block.clear()
+    if block:
+        yield bytes(block)
 
 
 def _matches_canonical_envelope(
