@@ -43,19 +43,20 @@ async def complete(owner, execution_id, *, detached=True, delivered=False):
 
 
 def test_tool_output_preview_only_encodes_a_bounded_prefix(monkeypatch):
+    from a13n_harness_ui import _json_chunks
     from a13n_harness_ui.app import _bounded_json_preview
 
     value = {"stdout": {"text": ('审\x00"\n' * 80_000)}}
-    dumps = json.dumps
-    expected = dumps(value, ensure_ascii=False, separators=(",", ":"))[:65_536]
+    expected = json.dumps(value, ensure_ascii=False, separators=(",", ":"))[:65_536]
+    encode_chunk = _json_chunks._encode
     sizes = []
 
     def encode(item, **kwargs):
         assert isinstance(item, str)
         sizes.append(len(item))
-        return dumps(item, **kwargs)
+        return encode_chunk(item, **kwargs)
 
-    monkeypatch.setattr(json, "dumps", encode)
+    monkeypatch.setattr(_json_chunks, "_encode", encode)
     assert _bounded_json_preview(value, 65_536) == (expected, True)
     assert max(sizes) <= 32_768
     assert sum(sizes) < 100_000

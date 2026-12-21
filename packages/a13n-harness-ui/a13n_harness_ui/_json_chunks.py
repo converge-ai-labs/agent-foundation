@@ -5,9 +5,16 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 
+# Keep the options fixed across calls. JSONEncoder creates traversal state per
+# encode(), so concurrent checkpoints can share these without caching user data.
+_ENCODERS = {
+    sort_keys: json.JSONEncoder(ensure_ascii=False, allow_nan=False, sort_keys=sort_keys, separators=(",", ":"))
+    for sort_keys in (False, True)
+}
+
 
 def _encode(value: object, *, sort_keys: bool) -> bytes:
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=sort_keys, separators=(",", ":")).encode()
+    return _ENCODERS[sort_keys].encode(value).encode()
 
 
 def iter_json_chunks(value: object, *, sort_keys: bool) -> Iterator[bytes | memoryview]:
