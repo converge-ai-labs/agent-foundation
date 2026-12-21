@@ -659,20 +659,25 @@ class ThreadRepository:
             .where(ThreadRecord.app_id == app_id, ThreadRecord.app_key == app_key)
         )
 
-    async def waiting_root_ids(self) -> tuple[str, ...]:
-        async with short_session(self._sessions) as session:
-            return tuple(
-                await session.scalars(
-                    select(ThreadRecord.thread_id).where(
-                        ThreadRecord.parent_thread_id.is_(None),
-                        ThreadRecord.memory_scope.is_(None),
-                        ThreadRecord.archived.is_(False),
-                        ThreadRecord.read_model_digest == ThreadRecord.continuation_digest,
-                        ThreadRecord.read_model_schema_version == ThreadRecord.continuation_schema_version,
-                        func.json_type(ThreadRecord.read_model_json, "$.deferred_requests") == "object",
-                    )
-                )
+    async def waiting_root_ids(self, *, coordinators: Sequence[str] | None = None) -> tuple[str, ...]:
+        statement = select(ThreadRecord.thread_id).where(
+            ThreadRecord.parent_thread_id.is_(None),
+            ThreadRecord.memory_scope.is_(None),
+            ThreadRecord.archived.is_(False),
+            ThreadRecord.read_model_digest == ThreadRecord.continuation_digest,
+            ThreadRecord.read_model_schema_version == ThreadRecord.continuation_schema_version,
+            func.json_type(ThreadRecord.read_model_json, "$.deferred_requests") == "object",
+        )
+        if coordinators is not None:
+            # Drive the lookup from the requested owners. An IN subquery on thread
+            # lets SQLite scan the broad memory_scope IS NULL index instead.
+            worker = CoordinatorWorkerRecord.worker_thread_id
+            statement = select(worker).where(
+                CoordinatorWorkerRecord.coordinator_thread_id.in_(coordinators),
+                statement.where(ThreadRecord.thread_id == worker).exists(),
             )
+        async with short_session(self._sessions) as session:
+            return tuple(await session.scalars(statement))
 
     async def app_thread(self, app_id: str, app_key: str) -> Thread | None:
         async with short_session(self._sessions) as session:

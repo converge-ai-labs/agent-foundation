@@ -335,11 +335,14 @@ class TerminalProjectionService:
         active_child_ids = await self._children.active_execution_ids()
         active_worker_counts: dict[str, int] = {}
         waiting_worker_owners: set[str] = set()
-        if any(thread.role == "coordinator" and (thread.unarchived_worker_count or 0) > 0 for thread in threads):
+        coordinators = [
+            thread.thread_id for thread in threads if thread.role == "coordinator" and thread.unarchived_worker_count
+        ]
+        if coordinators:
             active_ids = set(await self._root_runs.active_thread_ids())
             active_worker_counts = await self._store.threads.unarchived_worker_counts(active_ids)
             if waiting_roots is None:
-                waiting_roots = set(await self._store.threads.waiting_root_ids())
+                waiting_roots = set(await self._store.threads.waiting_root_ids(coordinators=coordinators))
             waiting_ids = waiting_roots.difference(active_ids)
             waiting_worker_owners = await self._store.threads.unarchived_worker_owners(waiting_ids)
 

@@ -4,6 +4,7 @@ import json
 import os
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import BoundedSemaphore
 
 import pytest
 import zstandard
@@ -235,6 +236,51 @@ def test_publication_batches_small_tokens_without_buffering_the_entire_envelope(
     rest = list(blocks)
     assert all(len(block) >= 4096 for block in rest[:-1])
     assert first + b"".join(rest) == objects._canonical_json({"payload": payload}, sort_keys=False)
+
+
+@pytest.mark.parametrize("codec", ["1", "2"])
+async def test_checkpoint_replays_only_complete_payloads_within_budget(tmp_path, monkeypatch, codec):
+    store, _ = _object_store(tmp_path)
+    slots = BoundedSemaphore(1)
+    monkeypatch.setattr(objects, "_CHECKPOINT_REPLAY_SLOTS", slots)
+    monkeypatch.setattr(objects, "_PUBLICATION_BLOCK_BYTES", 256)
+    payload = {"z": [{"i": i, "text": "界" * 30} for i in range(20)], "a": {"created_at": 0}}
+    size = len(objects._canonical_json(payload))
+    stream = objects._iter_canonical_json
+    passes = 0
+
+    def counted(*args, **kwargs):
+        nonlocal passes
+        passes += 1
+        yield from stream(*args, **kwargs)
+
+    monkeypatch.setattr(objects, "_iter_canonical_json", counted)
+
+    async def publish(kind, expected):
+        nonlocal passes
+        passes = 0
+        envelope = await store.publish(
+            object_kind=kind, object_schema_version="1", payload=payload, payload_codec_version=codec
+        )
+        assert passes == expected
+        assert await store.read(envelope.ref) == envelope
+        return envelope
+
+    monkeypatch.setattr(objects, "_CHECKPOINT_REPLAY_BYTES", size)
+    first = await publish(ObjectKind.continuation_state, 1)
+    with slots:
+        await publish(ObjectKind.continuation_display, 2)
+    monkeypatch.setattr(objects, "_CHECKPOINT_REPLAY_BYTES", size - 1)
+    await publish(ObjectKind.display_content, 2)
+    # A second publication still verifies an existing object rather than replacing it.
+    assert (
+        await store.publish(
+            object_kind=first.object_kind, object_schema_version="1", payload=payload, payload_codec_version=codec
+        )
+        == first
+    )
+    assert slots.acquire(blocking=False)
+    slots.release()
 
 
 async def test_object_publish_uses_level_one_and_reuses_existing_level_three_frames(tmp_path: Path) -> None:
@@ -601,6 +647,8 @@ async def test_checkpoint_mapping_order_participates_in_identity_and_integrity(t
 @pytest.mark.parametrize("damage", ["replace", "drop-checksum", "append-frame"])
 async def test_object_publication_detects_corrupted_staging_frame(tmp_path, monkeypatch, damage):
     store, layout = _object_store(tmp_path)
+    slots = BoundedSemaphore(1)
+    monkeypatch.setattr(objects, "_CHECKPOINT_REPLAY_SLOTS", slots)
     original_write = store._write_stage_stream
 
     def corrupt_stage(path, *args, **kwargs):
@@ -619,9 +667,11 @@ async def test_object_publication_detects_corrupted_staging_frame(tmp_path, monk
     monkeypatch.setattr(store, "_write_stage_stream", corrupt_stage)
     with pytest.raises(ObjectIntegrityError) as error:
         await store.publish(
-            object_kind=ObjectKind.continuation,
+            object_kind=ObjectKind.continuation_state,
             object_schema_version="1",
             payload={"k": "expected"},
         )
     assert error.value.code == "object_staging_mismatch"
+    assert slots.acquire(blocking=False)
+    slots.release()
     assert list(layout.staging.iterdir()) == []
