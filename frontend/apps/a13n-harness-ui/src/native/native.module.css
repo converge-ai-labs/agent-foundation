@@ -1101,9 +1101,15 @@
   font-size: var(--a13n-text-body);
   overflow-wrap: anywhere;
 }
+.menuCheckboxLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
 .fileDetailsBody {
   display: grid;
   gap: 8px;
+  padding: 6px 8px;
 }
 .fileDetailsBody p {
   margin: 0;
