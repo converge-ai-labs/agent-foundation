@@ -168,6 +168,25 @@ class CheckpointPruner:
             sidecars = frozenset((await session.execute(live_sidecars())).tuples())
         return initial, selected, completion, children, outcomes, occurrences, restart, sidecars
 
+    async def _roots_changed(self, snapshot: tuple[Any, ...], checked: dict[object, tuple[int, int]]) -> bool:
+        # data_version tracks commits from other connections; total_changes covers
+        # writes through this pooled connection. Neither is comparable across handles.
+        async with short_session(self._sessions) as session:
+            connection = await session.connection()
+            driver = (await connection.get_raw_connection()).driver_connection
+            version, changes = (
+                await session.execute(text("SELECT data_version, total_changes() FROM pragma_data_version"))
+            ).one()
+        stamp = (version, changes)
+        if checked.get(driver) == stamp:
+            return False
+        # Sample before reading the snapshot: a concurrent commit must invalidate
+        # the next check, even if the current read did not yet see it.
+        if await self._roots() != snapshot:
+            return True
+        checked[driver] = stamp
+        return False
+
     def _mark(self, roots: set[ObjectRef]) -> tuple[set[ObjectRef], int, int]:
         reachable = set(roots)
         queue = deque(roots)
@@ -335,10 +354,11 @@ class CheckpointPruner:
         started = monotonic()
         limit = min(limit, 4096)
         reclaimed = 0
+        checked: dict[object, tuple[int, int]] = {}
         for batch in batched(eligible[:limit], 64, strict=False):
             if monotonic() - started >= 2:
                 return replace(report, status="bounded", reclaimed=reclaimed)
-            if await self._roots() != snapshot:
+            if await self._roots_changed(snapshot, checked):
                 await _mutate(self._observe, [], now)
                 return replace(report, status="roots_changed", reclaimed=reclaimed)
             removed = await _mutate(self._objects.remove_gc_batch, batch, cutoff)
