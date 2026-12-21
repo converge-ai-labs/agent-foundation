@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
-from copy import copy
+from copy import copy, deepcopy
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -29,6 +29,7 @@ from a13n_harness.models import (
     SelfHealingModel,
     SelfHealingModelCapability,
 )
+from a13n_harness.models.self_healing import is_input_item_limit_error
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import (
     AbstractCapability,
@@ -37,7 +38,12 @@ from pydantic_ai.capabilities import (
     ResolveModelId,
     WrapModelRequestHandler,
 )
-from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.exceptions import (
+    ModelAPIError,
+    ModelContextWindowExceededError,
+    ModelHTTPError,
+    ModelRequestRejectedError,
+)
 from pydantic_ai.messages import (
     BinaryContent,
     ModelMessage,
@@ -514,6 +520,114 @@ def _stale_reasoning_history() -> list[ModelMessage]:
         ModelRequest(parts=[UserPromptPart(content="hello")]),
         ModelResponse(parts=[ThinkingPart(content="reasoning", id="rs_old"), TextPart(content="answer")]),
     ]
+
+
+@pytest.mark.parametrize(
+    ("model_name", "body"),
+    [
+        ("gateway", {"code": 5005, "message": "input: Maximum of 1000 items allowed in input"}),
+        ("reasoning-provider", {"message": "input: Maximum of 1000 items allowed in input"}),
+        ("reasoning-provider", {"message": "Too many request items"}),
+        ("rs_model-not-found", {"message": "Unsupported request items"}),
+        ("gateway", {"code": 5008, "message": "Image item not found"}),
+    ],
+)
+async def test_self_healing_preserves_reasoning_for_unrelated_rejections(model_name, body) -> None:
+    error = ModelHTTPError(400, model_name, body)
+    history = _stale_reasoning_history()
+    original = deepcopy(history)
+    calls = 0
+
+    async def reject(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        assert messages == original
+        raise error
+
+    model = SelfHealingModel(FunctionModel(reject))
+    with pytest.raises(ModelHTTPError) as failed:
+        await model.request(history, None, ModelRequestParameters())
+    assert failed.value is error
+    assert calls == 1
+    assert history == original
+
+
+async def test_self_healing_retries_reasoning_item_without_its_required_following_item() -> None:
+    attempts: list[bool] = []
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        attempts.append(any(isinstance(part, ThinkingPart) for message in messages for part in message.parts))
+        if attempts[-1]:
+            raise ModelHTTPError(
+                400,
+                "test",
+                {"message": "Item 'rs_old' of type 'reasoning' was provided without its required following item."},
+            )
+        return ModelResponse(parts=[TextPart("recovered")])
+
+    model = SelfHealingModel(FunctionModel(respond))
+    response = await model.request(_stale_reasoning_history(), None, ModelRequestParameters())
+    assert attempts == [True, False]
+    assert [part.content for part in response.parts if isinstance(part, TextPart)] == ["recovered"]
+
+
+@pytest.mark.parametrize(
+    ("error", "matches"),
+    [
+        (ModelHTTPError(400, "test", {"error": {"message": "Too many items in 'input'"}}), True),
+        (ModelHTTPError(400, "test", {"error": {"param": "input", "code": "array_above_max_length"}}), True),
+        (ModelHTTPError(400, "test", {"param": "input", "message": "Array is too long"}), True),
+        (ModelAPIError("test", 'HTTP 400: too many items in "input"'), True),
+        (
+            ModelAPIError(
+                "test",
+                "Bad request",
+                body={"upstream_status": 400, "upstream_error": '{"param": "input", "code": "array_above_max_length"}'},
+            ),
+            True,
+        ),
+        (ModelAPIError("test", "Too many items in 'input'"), False),
+        (ModelHTTPError(422, "test", {"upstream_status": 400, "message": "Too many items in 'input'"}), False),
+        (ModelHTTPError(400, "test", "Too many items in 'input'", in_stream=True), False),
+        (ModelRequestRejectedError("test", "HTTP 400: too many items in input", in_stream=True), False),
+        (ModelHTTPError(400, "test", "Too many items in input.content"), False),
+        (ModelHTTPError(400, "test", "Too many items in 'input'.content"), False),
+        (ModelHTTPError(400, "test", "input[4].content: Maximum of 1000 items allowed in input"), False),
+        (ModelHTTPError(400, "test", {"param": "input[4].content", "code": "array_above_max_length"}), False),
+        (ModelHTTPError(400, "test", {"param": "tools", "message": "Maximum of 128 items allowed"}), False),
+        (ModelHTTPError(400, "test", "Maximum of 128 items allowed in tools"), False),
+        (ModelHTTPError(400, "test", {"param": "input", "message": "Maximum of 1000 tokens allowed in input"}), False),
+        (ModelContextWindowExceededError("test", "HTTP 400: too many items in input"), False),
+        (
+            ModelHTTPError(
+                400, "test", {"param": "input", "error": {"param": "tools", "code": "array_above_max_length"}}
+            ),
+            False,
+        ),
+        (
+            ModelHTTPError(
+                400, "test", {"error": [{"param": "input"}, {"code": "array_above_max_length", "param": "tools"}]}
+            ),
+            False,
+        ),
+        (
+            ModelAPIError(
+                "test",
+                "wrapped error",
+                body={
+                    "error": [
+                        {"status_code": 400, "param": "tools", "code": "array_above_max_length"},
+                        {"status_code": 422, "param": "input", "code": "array_above_max_length"},
+                    ]
+                },
+            ),
+            False,
+        ),
+        (ModelHTTPError(400, "test", {"code": 5005, "message": "Unsupported input item"}), False),
+    ],
+)
+def test_input_item_limit_requires_explicit_top_level_http_400(error: Exception, matches: bool) -> None:
+    assert is_input_item_limit_error(error) is matches
 
 
 def _recovering_function_model() -> tuple[FunctionModel, list[int]]:

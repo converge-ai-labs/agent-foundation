@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, cast
 
-from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
+from pydantic_ai.exceptions import ModelAPIError, ModelContextWindowExceededError, ModelHTTPError
 from pydantic_ai.messages import (
     BaseToolCallPart,
     BinaryContent,
@@ -178,7 +178,7 @@ def _body_contains(value: object, *, key: str, expected: str) -> bool:
 _INVALID_ENCRYPTED_PATTERN = re.compile(r"['\"]upstream_code['\"]\s*:\s*['\"]invalid_encrypted_content['\"]")
 _INVALID_PROVIDER_ITEM_ID_PATTERN = re.compile(
     r"invalid\s+['\"]input\[\d+\]\.id['\"]:\s*['\"][^'\"]+['\"]\.\s*"
-    r"expected an id that begins with\s+['\"`][a-z][a-z0-9_-]*['\"`]"
+    r"expected an id that begins with\s+['\"`](?P<prefix>[a-z][a-z0-9_-]*)['\"`]"
 )
 _INVALID_THINKING_SIGNATURE_PATTERN = re.compile(
     r"\binvalid\s+[`'\"]?signature[`'\"]?\s+in\s+[`'\"]?thinking[`'\"]?\s+block\b"
@@ -192,16 +192,6 @@ _INVALID_THINKING_BLOCK_SIGNATURE_PATTERN = re.compile(
 _ANTHROPIC_INCOMPLETE_THINKING_PATTERN = re.compile(
     r"messages\.\d+\.content\.\d+\.thinking\.thinking:\s*field required\b"
 )
-
-
-def _has_invalid_encrypted_content(error: ModelAPIError) -> bool:
-    if isinstance(error, ModelHTTPError) and _body_contains(
-        error.body,
-        key="upstream_code",
-        expected="invalid_encrypted_content",
-    ):
-        return True
-    return _INVALID_ENCRYPTED_PATTERN.search(_error_text(error)) is not None
 
 
 def _is_invalid_provider_item_id(error: Exception) -> bool:
@@ -254,31 +244,128 @@ def _is_anthropic_modified_thinking(error: Exception) -> bool:
     )
 
 
-def _is_stale_reasoning(error: Exception) -> bool:
-    if not isinstance(error, ModelAPIError):
+_INPUT_ITEM_LIMIT_CODES = frozenset(
+    {"array_above_max_length", "array_max_length", "too_many_items", "max_items_exceeded"}
+)
+_INPUT_ITEM_LIMIT_TEXT = re.compile(
+    r"\b(?:maximum of \d+ items? allowed in|too many items in)\s+(?:the\s+)?(?:'input'|\"input\"|`input`|input)"
+    r"(?![\w\[]|\.\w)"
+)
+_ITEM_COUNT_TEXT = re.compile(
+    r"\b(?:maximum of \d+ items?(?: allowed)?|too many items)[.!]?$"
+    r"|\barray (?:is too long|exceeds (?:the )?maximum length)\b"
+)
+_OTHER_INPUT_SCOPE_TEXT = re.compile(r"\binput[`'\"]?\s*(?:\[|\.\w)|\bcontext (?:window|length)\b|\btools[`'\"]?\s*:")
+_WRAPPED_HTTP_STATUS = re.compile(r"\b(?:http\s+|(?:upstream_status|status_code)['\"]?\s*[:=]\s*['\"]?)([1-5]\d\d)\b")
+_REASONING_ITEM = r"(?:\brs_[a-z0-9_-]+\b|\breasoning[ -]item\b)"
+_STALE_REASONING_TEXT = re.compile(
+    rf"(?:{_REASONING_ITEM}[`'\"]?(?:\s+(?:is|was))?\s+(?:not found|invalid)\b"
+    rf"|\binvalid\s+(?:item\s+(?:with\s+)?id\s+)?[`'\"]?{_REASONING_ITEM}"
+    r"|\bitem\s+[`'\"]?rs_[a-z0-9_-]+[`'\"]?\s+of type\s+[`'\"]?reasoning[`'\"]?\s+"
+    r"was provided without its required following item\b)"
+)
+
+
+def _wrapped_status(record: dict[str, Any]) -> int | None:
+    for field in ("upstream_status", "status_code"):
+        value = record.get(field)
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str) and re.fullmatch(r"[1-5]\d\d", value):
+            return int(value)
+    text = _record_message(record)
+    if text.lstrip().startswith(("{", "[")):
+        return None
+    match = _WRAPPED_HTTP_STATUS.search(text)
+    return int(match[1]) if match is not None else None
+
+
+def _error_records(
+    value: object, param: object = None, status: int | None = None
+) -> Iterator[tuple[object, int | None, dict[str, Any]]]:
+    """Keep a provider's error details together when unwrapping gateway envelopes."""
+    if isinstance(value, str):
+        if value.lstrip().startswith(("{", "[")):
+            try:
+                loaded = json.loads(value)
+            except ValueError:
+                pass
+            else:
+                yield from _error_records(loaded, param, status)
+                return
+        record = {"message": value}
+        yield param, _wrapped_status(record) or status, record
+    elif isinstance(value, dict):
+        if param in (None, "input") and value.get("param") is not None:
+            param = value["param"]
+        status = _wrapped_status(value) or status
+        yield param, status, value
+        for field in ("error", "body", "upstream_error", "upstream_body", "detail", "message"):
+            nested = value.get(field)
+            if field == "message" and isinstance(nested, str) and not nested.lstrip().startswith(("{", "[")):
+                continue
+            yield from _error_records(nested, param, status)
+    elif isinstance(value, list):
+        for entry in value:
+            yield from _error_records(entry, param, status)
+
+
+def _provider_error_records(error: ModelAPIError) -> Iterator[tuple[object, int | None, dict[str, Any]]]:
+    # ModelHTTPError synthesizes its message from the status, model name, and body.
+    if isinstance(error, ModelHTTPError):
+        yield from _error_records(error.body)
+        return
+    status = _wrapped_status({"message": error.message})
+    yield from _error_records(error.body, status=status)
+    body = error.body if isinstance(error.body, dict) else {}
+    yield from _error_records(error.message, body.get("param"), _wrapped_status(body) or status)
+
+
+def _record_message(record: dict[str, Any]) -> str:
+    message = record.get("message")
+    return message.lower() if isinstance(message, str) else ""
+
+
+def is_input_item_limit_error(error: Exception) -> bool:
+    """Recognize pre-stream HTTP 400 rejections of the top-level input item count."""
+    if not isinstance(error, ModelAPIError) or error.in_stream or isinstance(error, ModelContextWindowExceededError):
         return False
-    text = _error_text(error)
-    if _has_invalid_encrypted_content(error):
+    http_error = isinstance(error, ModelHTTPError)
+    if http_error and error.status_code != 400:
+        return False
+
+    for param, status, record in _provider_error_records(error):
+        if (not http_error and status != 400) or (param is not None and param != "input"):
+            continue
+        text = _record_message(record)
+        if _OTHER_INPUT_SCOPE_TEXT.search(text):
+            continue
+        code = record.get("code")
+        if _INPUT_ITEM_LIMIT_TEXT.search(text) or (
+            param == "input"
+            and ((isinstance(code, str) and code in _INPUT_ITEM_LIMIT_CODES) or _ITEM_COUNT_TEXT.search(text))
+        ):
+            return True
+    return False
+
+
+def _is_stale_reasoning(error: Exception) -> bool:
+    if not isinstance(error, ModelAPIError) or is_input_item_limit_error(error):
+        return False
+    if _body_contains(error.body, key="upstream_code", expected="invalid_encrypted_content"):
         return True
-    if "could not be verified" in text or "could not be decrypted" in text:
-        return True
-    expected_reasoning_id = any(
-        marker in text
-        for marker in (
-            "expected an id that begins with 'rs",
-            'expected an id that begins with "rs',
-            "expected an id that begins with `rs",
-        )
-    )
-    invalid_input_id = ("invalid 'input[" in text and "].id'" in text) or (
-        'invalid "input[' in text and '].id"' in text
-    )
-    if invalid_input_id and expected_reasoning_id:
-        return True
-    co_markers = ("rs_", "item", "not found")
-    if any(code in text for code in ("5008", "5005")) and any(marker in text for marker in co_markers):
-        return True
-    return "reasoning" in text and any(marker in text for marker in co_markers)
+    for _, _, record in _provider_error_records(error):
+        text = _record_message(record)
+        if _INVALID_ENCRYPTED_PATTERN.search(text) or record.get("upstream_code") == "invalid_encrypted_content":
+            return True
+        if "could not be verified" in text or "could not be decrypted" in text:
+            return True
+        invalid_id = _INVALID_PROVIDER_ITEM_ID_PATTERN.search(text)
+        if invalid_id is not None and invalid_id.group("prefix").startswith("rs"):
+            return True
+        if _STALE_REASONING_TEXT.search(text):
+            return True
+    return False
 
 
 _OVERSIZED_PAYLOAD_MARKERS = (
