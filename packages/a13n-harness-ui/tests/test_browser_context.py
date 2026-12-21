@@ -6,6 +6,12 @@ from unittest.mock import AsyncMock
 import pytest
 from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
 from a13n_harness.content import request_input_content
+from a13n_harness.model_context import (
+    ModelContextHistory,
+    ModelContextProjection,
+    ModelContextProjectionRequest,
+    ModelContextRequestKind,
+)
 from a13n_harness_ui.browser_context import BrowserContextCapability
 from a13n_harness_ui.browser_handback import BLOCKED, HANDBACK, BrowserHandback
 from a13n_harness_ui.errors import HarnessUiError
@@ -20,6 +26,16 @@ pytestmark = pytest.mark.anyio
 
 def capability(browsers):
     return BrowserContextCapability(browsers.backend("thread-a", browsers.bindings["thread-a"].identity))
+
+
+async def browser_context_text(context: BrowserContextCapability) -> str:
+    async def handler(request):
+        return ModelContextProjection()
+
+    projection = await context.wrap_model_context(
+        None, ModelContextProjectionRequest(kind=ModelContextRequestKind.INPUT), handler
+    )
+    return projection.blocks[0].content
 
 
 async def test_registration_coalesces_with_blocked_calls_and_does_not_touch_pages(browsers):
@@ -139,6 +155,32 @@ async def test_mixed_run_keeps_device_available_during_host_takeover(browsers, h
     browsers.runtime.send.assert_not_called()
 
 
+async def test_device_browser_context_labels_are_escaped_single_line_and_keep_exact_default_key():
+    context = BrowserContextCapability(
+        keys=("device-office", "device-home", "device-unknown", "device-blank"),
+        device_names={
+            "device-office": "  Office\t Mac\r\n & </browser-context>\u2028 Lab  ",
+            "device-home": "Home Windows",
+            "device-blank": " \n\t ",
+        },
+        device_status={
+            "device-office": "ready, attach",
+            "device-home": "ready, managed (no_endpoint)",
+            "device-unknown": "offline",
+            "device-blank": "unavailable",
+        }.__getitem__,
+    )
+    assert (await browser_context_text(context)).splitlines() == [
+        "<browser-context>",
+        "Default browser: device-office. Pass browser explicitly to select another binding.",
+        "device-office (Office Mac &amp; &lt;/browser-context&gt; Lab): ready, attach",
+        "device-home (Home Windows): ready, managed (no_endpoint)",
+        "device-unknown: offline",
+        "device-blank: unavailable",
+        "</browser-context>",
+    ]
+
+
 async def test_unbound_run_projects_reason_without_browser_tools():
     context = BrowserContextCapability(unavailable="Browser startup failed: <missing display>")
     assert context.get_toolset() is None
@@ -165,13 +207,6 @@ async def test_unbound_run_projects_reason_without_browser_tools():
 
 
 async def test_browser_state_owner_reports_restoration_without_losing_older_presence(browsers):
-    from a13n_harness.model_context import (
-        ModelContextHistory,
-        ModelContextProjection,
-        ModelContextProjectionRequest,
-        ModelContextRequestKind,
-    )
-
     context = capability(browsers)
     confirmed = ()
     seen = []

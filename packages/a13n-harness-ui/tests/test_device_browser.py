@@ -13,7 +13,6 @@ import httpx
 import pytest
 from a13n_envd_client.browser import CDP_SUBPROTOCOL, CDP_TUNNEL_TOKEN_HEADER, CdpMessageDecoder, encode_cdp_message
 from a13n_harness.capabilities.browser import BrowserError
-from a13n_harness.model_context import ModelContextProjection, ModelContextProjectionRequest, ModelContextRequestKind
 from a13n_harness_ui.configuration.models import ApiKeyAuthentication, PairedDeviceAuthentication
 from a13n_harness_ui.device_browser import BrowserMode, DeviceBrowserPrepare
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyInput, ApiKeyStore
@@ -21,6 +20,7 @@ from a13n_harness_ui.surfaces import NewThreadDefaults
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+from .test_browser_context import browser_context_text
 from .test_device_runtime import HEADERS, app_listener, resource
 
 if TYPE_CHECKING:
@@ -357,16 +357,6 @@ async def test_disallowed_browser_switch_leaves_attach_only_tunnel_and_retry_int
             assert peer.requested_modes == [None, None]
 
 
-async def browser_context_text(catalog):
-    async def handler(request):
-        return ModelContextProjection()
-
-    projection = await catalog.context.wrap_model_context(
-        None, ModelContextProjectionRequest(kind=ModelContextRequestKind.INPUT), handler
-    )
-    return projection.blocks[0].content
-
-
 @pytest.mark.parametrize("recovery", ["reconnect", "switch", "retry"])
 async def test_browser_context_does_not_rebind_a_run_after_device_recovery(tmp_path, recovery):
     async with attached_browser(tmp_path) as (app, _, path, eip, peer):
@@ -392,16 +382,23 @@ async def test_browser_context_does_not_rebind_a_run_after_device_recovery(tmp_p
             new_catalog = await capture_catalog()
             async with opened_peer_tunnel(path, peer):
                 assert (await new_catalog.bindings[0].backend.tabs("list"))[0].target == "user-tab"
-                assert f"{_DEVICE}: ready" in await browser_context_text(new_catalog)
-                context = await browser_context_text(old_catalog)
-                assert f"{_DEVICE}: ready" not in context
+                assert new_catalog.context is not None and old_catalog.context is not None
+                mode = "managed" if recovery == "switch" else "attach"
+                assert (
+                    f"{_DEVICE} (Build): ready, {mode}"
+                    in (await browser_context_text(new_catalog.context)).splitlines()
+                )
+                context = await browser_context_text(old_catalog.context)
+                assert f"{_DEVICE} (Build): ready" not in context
                 assert "binding is no longer valid" in context and "new Run" in context
                 with pytest.raises(BrowserError, match="Start a new Run"):
                     await old_backend.tabs("list")
 
         async with opened_peer_tunnel(path, peer) as tunnel:
             assert (await old_backend.tabs("list"))[0].target == "user-tab"
-            assert f"{_DEVICE}: ready" in await browser_context_text(old_catalog)
+            assert old_catalog.context is not None
+            mode = "managed" if recovery == "reconnect" else "attach"
+            assert f"{_DEVICE} (Build): ready, {mode}" in (await browser_context_text(old_catalog.context)).splitlines()
             if recovery == "reconnect":
                 assert peer.requested_modes == ["managed"]
                 await eip.close()

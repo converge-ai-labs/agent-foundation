@@ -1,6 +1,6 @@
 """Current-Run browser availability and explicit process-local handback registration."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from html import escape
 
 from a13n_harness import AgentContext
@@ -37,11 +37,13 @@ class BrowserContextCapability(AbstractModelContextCapability):
         unavailable: str = "",
         keys: tuple[str, ...] = ("host",),
         device_status: Callable[[str], str] | None = None,
+        device_names: Mapping[str, str] | None = None,
     ) -> None:
         self.backend = backend
         self.unavailable = unavailable
         self.keys = keys
         self.device_status = device_status
+        self.device_names = {key: " ".join(name.split()) for key, name in (device_names or {}).items()}
 
     async def availability(self) -> bool:
         if self.backend is None:
@@ -107,7 +109,9 @@ class BrowserContextCapability(AbstractModelContextCapability):
                     lines.append(f"host: {host} Host takeover and handback apply only to host.")
                 else:
                     status = self.device_status(key) if self.device_status is not None else "unavailable"
-                    lines.append(f"{key}: {status}")
+                    name = self.device_names.get(key)
+                    label = f"{key} ({name})" if name else key
+                    lines.append(f"{label}: {status}")
             message = "\n".join(lines)
         block = ModelContextBlock(
             source_id="a13n-harness-ui.browser-context",

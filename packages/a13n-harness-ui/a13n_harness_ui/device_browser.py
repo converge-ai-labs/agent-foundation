@@ -623,6 +623,8 @@ class DeviceBrowserBackend(_LazyBrowserBackend):
         status = self._browsers.snapshot(carrier.device_id, carrier)
         phase = status.phase.value
         label = "ready" if phase == "connected" else "lazy" if phase == "idle" else phase
+        if status.mode is not None:
+            label = f"{label}, {status.mode.value}"
         return f"{label} ({status.reason})" if status.reason else label
 
 

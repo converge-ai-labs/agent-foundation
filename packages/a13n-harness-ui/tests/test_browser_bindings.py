@@ -16,6 +16,7 @@ from alembic import command
 from pydantic import ValidationError
 from sqlalchemy import create_engine, text
 
+from .test_browser_context import browser_context_text
 from .test_device_configuration import device
 from .test_sharing_webui import create_link, shared_server
 from .test_working_directory_sources import mutation
@@ -43,16 +44,19 @@ async def test_browser_only_project_worker_schedule_override_and_guest(tmp_path)
 
     config = _write_configuration(tmp_path)
     (tmp_path / "devices").mkdir()
-    (tmp_path / "devices/build.yaml").write_text(device().model_dump_json())
+    office = device().model_copy(update={"name": "Office Mac"})
+    home = device().model_copy(update={"id": "device-home", "name": "Home Windows", "device_id": "native-home"})
+    (tmp_path / "devices/build.yaml").write_text(office.model_dump_json())
+    (tmp_path / "devices/home.yaml").write_text(home.model_dump_json())
     project_path = tmp_path / "projects/main.yaml"
+    original = ("device-build", "device-home", "host")
     project = {
         "schema_version": "1",
         "kind": "project",
         "id": "project-main",
         "name": "Only browsers",
-        "defaults": {"browser_bindings": ["device-build", "host"]},
+        "defaults": {"browser_bindings": original},
     }
-    original = ("device-build", "host")
     project_path.write_text(json.dumps(project))
     async with shared_server(tmp_path, configuration=config, skip_auth=True) as (_, app, client):
         source = await app._configurations.current()
@@ -74,6 +78,11 @@ async def test_browser_only_project_worker_schedule_override_and_guest(tmp_path)
         capture = await executor.capture(thread_id=worker.thread_id, prompt="Use this Thread's configured browsers")
         recipe = capture.published.value
         assert recipe.browser_bindings == original
+        assert capture.browser_catalog.context is not None
+        context = await browser_context_text(capture.browser_catalog.context)
+        assert "Default browser: device-build." in context
+        assert "device-build (Office Mac): offline" in context
+        assert "device-home (Home Windows): offline" in context
         assert not recipe.project_roots and not recipe.environment_bindings and not recipe.session_versions
         async with executor._environments.side_preparation(recipe) as environment:
             assert environment.default_environment == "thread-files"
@@ -90,7 +99,7 @@ async def test_browser_only_project_worker_schedule_override_and_guest(tmp_path)
         prefix, guest = await create_link(client, "thread", worker.thread_id)
         payload = (await client.get(prefix + "/threads", headers=guest)).json()["threads"][0]
         assert payload["configuration"].get("browser_bindings", []) == []
-        assert "device-build" not in json.dumps(payload)
+        assert all(key not in json.dumps(payload) for key in original[:-1])
 
         blocked = await client.delete("/api/configuration/sources/devices/build.yaml")
         assert blocked.status_code == 400

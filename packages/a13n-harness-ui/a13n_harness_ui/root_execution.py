@@ -496,7 +496,9 @@ class RootRunExecutor:
         binding = await self._browsers.admit(composition.thread_id)
         return binding, "" if binding is not None else self._browsers.unavailable_reason()
 
-    async def _capture_browsers(self, composition: ResolvedRunComposition) -> BrowserRunCatalog:
+    async def _capture_browsers(
+        self, composition: ResolvedRunComposition, source: LoadedHarnessUiConfiguration
+    ) -> BrowserRunCatalog:
         keys = composition.browser_bindings
         if not keys:
             return BrowserRunCatalog()
@@ -540,9 +542,12 @@ class RootRunExecutor:
                 return unavailable[key]
             return device_status_readers[key]()
 
+        device_names = {key: device.name for key in keys if (device := source.devices.get(key)) is not None}
         return BrowserRunCatalog(
             tuple(catalog) if eligible else (),
-            BrowserContextCapability(host, unavailable=host_reason, keys=keys, device_status=device_status),
+            BrowserContextCapability(
+                host, unavailable=host_reason, keys=keys, device_status=device_status, device_names=device_names
+            ),
         )
 
     def _conversation_capabilities(
@@ -908,7 +913,7 @@ class RootRunExecutor:
                         include_coordinator_skills=composition.role == "coordinator",
                     )
                 state, _, _, _, positions, _, _ = await self._load_run_state(thread)
-                browser_catalog = await self._capture_browsers(composition)
+                browser_catalog = await self._capture_browsers(composition, source)
                 reconstructed = self._agents.reconstruct(
                     composition,
                     subagent_operator=None,
@@ -1149,7 +1154,7 @@ class RootRunExecutor:
             # conversation's cursor or observed versions to authorize the other's writes.
             positions = {}
             previous_state = clear_file_memory_observations(previous_state)
-        browser_catalog = await self._capture_browsers(published.value)
+        browser_catalog = await self._capture_browsers(published.value, source)
         return RootRunAdmission(
             thread,
             source,
