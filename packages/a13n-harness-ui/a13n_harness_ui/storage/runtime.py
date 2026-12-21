@@ -70,6 +70,9 @@ class LocalStore:
         database: Database,
         objects: ImmutableObjectStore,
     ) -> None:
+        from a13n_harness_ui.display_reader import DisplayReader
+
+        from .display_index import DisplayIndex
         from .restarts import RestartRepository
 
         self.settings = settings
@@ -85,6 +88,8 @@ class LocalStore:
         self.drafts = DraftRepository(database.sessions)
         self.new_drafts = NewDraftRepository(database.sessions)
         self.inspections = InspectionRepository(database.sessions)
+        self.display_index = DisplayIndex(database.sessions)
+        self.display_reader = DisplayReader(self)
         self.work = WorkRepository(database.sessions)
         self.usage = ThreadUsageRepository(database.sessions)
         self.compactions = CompactionRepository(database.sessions)
@@ -146,11 +151,29 @@ class LocalStore:
                 raise
 
     async def read_continuation(
-        self, thread_id: str, reference: ObjectRef, *, include_display: bool = False
+        self,
+        thread_id: str,
+        reference: ObjectRef,
+        *,
+        include_display: bool = False,
+        for_publication: bool = False,
     ) -> Continuation:
         """Load the exact selected head, or report a selection race."""
         async with self._selected_continuation(thread_id, reference):
-            return await read_continuation(self.objects, reference, include_display=include_display)
+            sidecar = await self.display_index.sidecar(thread_id, reference.logical_digest) if include_display else None
+            try:
+                return await read_continuation(
+                    self.objects,
+                    reference,
+                    include_display=include_display,
+                    sidecar=sidecar,
+                    verify_sidecar=for_publication,
+                )
+            except ObjectIntegrityError:
+                if sidecar is None:
+                    raise
+                await self.display_index.revoke_sidecar(thread_id, reference.logical_digest, sidecar.logical_digest)
+                return await read_continuation(self.objects, reference, include_display=include_display)
 
     async def read_conversation_json(self, thread_id: str, reference: ObjectRef) -> str | None:
         from .continuations import read_conversation_json

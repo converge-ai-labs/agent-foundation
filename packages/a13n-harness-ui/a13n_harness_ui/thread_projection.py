@@ -39,7 +39,7 @@ from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedRunCompo
 from a13n_harness_ui.configuration.models import LoadedHarnessUiConfiguration
 from a13n_harness_ui.display_history import DisplayHistory
 from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID
-from a13n_harness_ui.errors import StoreConflictError, ThreadError
+from a13n_harness_ui.errors import ObjectIntegrityError, StoreConflictError, ThreadError
 from a13n_harness_ui.mcp_apps.models import AppReference
 from a13n_harness_ui.storage import (
     Continuation,
@@ -49,6 +49,7 @@ from a13n_harness_ui.storage import (
     StoredThreadInitialState,
     Thread,
 )
+from a13n_harness_ui.storage.continuations import read_continuation
 from a13n_harness_ui.storage.contracts import (
     ChildExecutionHead,
     Coordinator,
@@ -538,6 +539,7 @@ class ThreadProjectionService:
             raise ThreadError("The selected history changed.", code="thread_history_continuation_changed")
         if thread.parent_thread_id is not None or thread.continuation is None:
             return await self.transcript(thread_id=thread_id, expected_continuation_id=source, limit=16)
+        self._store.display_reader.request_materialization(thread_id)
         try:
             raw = await self._store.read_conversation_json(thread_id, thread.continuation)
         except StoreConflictError as exc:
@@ -583,6 +585,8 @@ class ThreadProjectionService:
         continuation_id = header.source_id
         upper_bound = header.message_count
         if turn_id is not None and cursor is None:
+            if thread.continuation is not None:
+                self._store.display_reader.request_materialization(thread_id)
             selected = await self._store.inspections.turns(thread_id, continuation_id, turn_id=turn_id, limit=1)
             selected_turn = TranscriptTurn.model_validate_json(selected[0]) if selected else None
             if selected_turn is None:
@@ -950,7 +954,9 @@ class ThreadProjectionService:
         if active_run_id is not None:
             observed = await self._store.usage.latest_root_request(thread_id=thread_id, run_id=active_run_id)
         if observed is None and thread.continuation is not None:
-            inspection = await self.inspection(thread)
+            from a13n_harness_ui.display_reader import context_header
+
+            inspection = await context_header(self._store, thread)
             if composition is None:
                 assert inspection.run_composition is not None
                 composition = await self._store.objects.read_model(inspection.run_composition, ResolvedRunComposition)
@@ -1016,13 +1022,8 @@ class ThreadProjectionService:
         return await to_thread.run_sync(lambda: tuple(TranscriptEntry.model_validate_json(value) for value in values))
 
     async def _inspection_source(self, thread: Thread) -> tuple[str, ChildExecutionHead | None]:
-        child = (
-            await self._store.child_executions.latest_checkpoint_for_child(thread.thread_id)
-            if thread.parent_thread_id is not None
-            else None
-        )
-        reference = child.selected_checkpoint if child else thread.continuation
-        return reference.logical_digest if reference else f"initial:{thread.initial_state.logical_digest}", child
+        source, _, child = await self._store.display_reader.source(thread)
+        return source, child
 
     async def _inspection_header(
         self, thread: Thread, expected_source: str | None = None, cursor_source: str | None = None
@@ -1096,24 +1097,39 @@ class ThreadProjectionService:
             initial = await self._store.objects.read_model(thread.initial_state, StoredThreadInitialState)
             return await to_thread.run_sync(build_thread_inspection, thread, initial)
 
-        continuation = await self._store.read_continuation(thread.thread_id, thread.continuation, include_display=True)
-        archive = continuation.display
-        if archive is None or archive.prefix is None:
-            return await to_thread.run_sync(build_thread_inspection, thread, continuation)
-        digest = archive.prefix.logical_digest
-        if await self._store.inspections.sealed_prefix(thread.thread_id) == digest:
-            return await to_thread.run_sync(build_thread_inspection, thread, continuation)
-        if previous is not None and previous.entry_offset == 0 and previous.sealed_prefix_digest == digest:
-            tail = await to_thread.run_sync(build_thread_inspection, thread, continuation)
-            return replace(
-                tail,
-                entry_offset=0,
-                turn_offset=0,
-                entries=previous.entries[: tail.entry_offset] + tail.entries,
-                turns=previous.turns[: tail.turn_offset] + tail.turns,
+        reference = thread.continuation
+
+        async def rebuild(sidecar: ObjectRef | None) -> InspectionData:
+            continuation = await read_continuation(
+                self._store.objects, reference, include_display=True, sidecar=sidecar
             )
-        windows = await read_display_windows(self._store.objects, archive)
-        return await to_thread.run_sync(partial(build_thread_inspection, thread, continuation, windows=windows))
+            archive = continuation.display
+            digest = archive.prefix_digest if archive is not None else None
+            if archive is None or digest is None:
+                return await to_thread.run_sync(build_thread_inspection, thread, continuation)
+            if await self._store.inspections.sealed_prefix(thread.thread_id) == digest:
+                return await to_thread.run_sync(build_thread_inspection, thread, continuation)
+            if previous is not None and previous.entry_offset == 0 and previous.sealed_prefix_digest == digest:
+                tail = await to_thread.run_sync(build_thread_inspection, thread, continuation)
+                return replace(
+                    tail,
+                    entry_offset=0,
+                    turn_offset=0,
+                    entries=previous.entries[: tail.entry_offset] + tail.entries,
+                    turns=previous.turns[: tail.turn_offset] + tail.turns,
+                )
+            windows = await read_display_windows(self._store.objects, archive)
+            return await to_thread.run_sync(partial(build_thread_inspection, thread, continuation, windows=windows))
+
+        async with self._store._selected_continuation(thread.thread_id, reference):
+            sidecar = await self._store.display_index.sidecar(thread.thread_id, source)
+            try:
+                return await rebuild(sidecar)
+            except ObjectIntegrityError:
+                if sidecar is None:
+                    raise
+                await self._store.display_index.revoke_sidecar(thread.thread_id, source, sidecar.logical_digest)
+                return await rebuild(None)
 
 
 def project_task(task: Task) -> TaskView:
@@ -1188,7 +1204,7 @@ def build_thread_inspection(
     archive = stored.display if isinstance(stored, Continuation) else None
     entry_offset = archive.entry_offset if archive else 0
     turn_offset = archive.turn_offset if archive else 0
-    prefix_digest = archive.prefix.logical_digest if archive and archive.prefix else None
+    prefix_digest = archive.prefix_digest if archive else None
     if isinstance(stored, StoredChildCheckpoint):
         inputs = transcript_inputs(model_history)
         if inputs and (boundary := inputs[-1][0]) > 0:

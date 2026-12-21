@@ -138,6 +138,8 @@ from a13n_harness_ui.storage import (
     ThreadConfiguration,
 )
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
+from a13n_harness_ui.storage.child_display import child_history
+from a13n_harness_ui.storage.continuations import write_display_payload
 from a13n_harness_ui.storage.contracts import (
     DynamicAgentSource,
     StoredChildAuthority,
@@ -145,6 +147,7 @@ from a13n_harness_ui.storage.contracts import (
     StoredPrincipal,
 )
 from a13n_harness_ui.storage.database import is_sqlite_busy
+from a13n_harness_ui.storage.display import DisplayArchive
 from a13n_harness_ui.storage.repositories import ChildCompletionGuard
 from a13n_harness_ui.storage.tool_executions import execution_composition, state_completion_ids
 from a13n_harness_ui.surfaces import (
@@ -2200,6 +2203,13 @@ class HarnessUiSubagentOperator(SubagentOperator):
             usage_limits=None if prepared.usage_limits is None else asdict(prepared.usage_limits),
             configuration_version=prepared.composition.thread_configuration_version,
         )
+        created_at = datetime.now(UTC)
+        display_checkpoint_id = uuid4().hex
+        display_ref, _ = await write_display_payload(
+            self._store.objects,
+            DisplayArchive(tail=child_history(display, run_id, created_at)),
+            checkpoint_id=display_checkpoint_id,
+        )
         value = StoredChildCheckpoint(
             authority=authority,
             harness_release=harness_version,
@@ -2213,8 +2223,10 @@ class HarnessUiSubagentOperator(SubagentOperator):
             accepted_input=StoredDeferredInput.capture(accepted, state),
             deferred_requests=deferred_requests,
             display=display,
+            display_ref=display_ref,
+            display_checkpoint_id=display_checkpoint_id,
             terminal=terminal,
-            created_at=datetime.now(UTC),
+            created_at=created_at,
         )
         return (
             await self._store.objects.publish_model(

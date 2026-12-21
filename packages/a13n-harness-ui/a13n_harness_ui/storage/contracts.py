@@ -518,6 +518,8 @@ class StoredChildCheckpoint(StoredContract):
     accepted_input: StoredDeferredInput | None = None
     memory_cursors: dict[str, str | None] = Field(default_factory=dict, exclude_if=lambda value: not value)
     display: CompactChildDisplay
+    display_ref: ObjectRef | None = None
+    display_checkpoint_id: str | None = None
     terminal: bool
     created_at: datetime
 
@@ -534,6 +536,10 @@ class StoredChildCheckpoint(StoredContract):
             raise ValueError("checkpoint HarnessState must belong to child_thread_id")
         if self.run_composition.object_kind is not ObjectKind.run_composition:
             raise ValueError("checkpoint must reference a Run composition")
+        if (self.display_ref is None) != (self.display_checkpoint_id is None) or (
+            self.display_ref is not None and self.display_ref.object_kind != ObjectKind.continuation_display
+        ):
+            raise ValueError("Invalid child checkpoint display reference")
         return self
 
     @model_serializer(mode="plain", when_used="json")
@@ -568,6 +574,14 @@ class StoredChildCheckpoint(StoredContract):
             "accepted_input": None if self.accepted_input is None else self.accepted_input.model_dump(mode="json"),
             **({"memory_cursors": dict(self.memory_cursors)} if self.memory_cursors else {}),
             "display": self.display.model_dump(mode="json"),
+            **(
+                {
+                    "display_ref": self.display_ref.model_dump(mode="json"),
+                    "display_checkpoint_id": self.display_checkpoint_id,
+                }
+                if self.display_ref is not None
+                else {}
+            ),
             "terminal": self.terminal,
             "created_at": self.created_at.isoformat().replace("+00:00", "Z")
             if self.created_at.utcoffset() == UTC.utcoffset(None)

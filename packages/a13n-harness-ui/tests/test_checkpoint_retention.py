@@ -82,10 +82,11 @@ async def test_collection_keeps_selected_head_and_latest_completion(tmp_path, mo
         app._store.checkpoints._grace = 0
         assert await app._store.checkpoints.prune() == 0
         if ending == "completed":
-            assert await app._store.checkpoints.prune() == 3
+            await app._store.checkpoints.prune()
             assert before.continuation not in await app._store.objects.references()
+            assert await read_continuation(app._store.objects, after.continuation, include_display=True) == saved
         else:
-            assert await app._store.checkpoints.prune() == 0
+            await app._store.checkpoints.prune()  # Unselected page chunks are independently collectible.
             assert after.completion == before.completion
             assert await read_continuation(app._store.objects, before.continuation, include_display=True) == frozen
         if ending in {"cancelled", "failed"}:

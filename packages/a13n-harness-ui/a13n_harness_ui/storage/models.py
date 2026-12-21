@@ -29,6 +29,27 @@ _DIGEST = 64
 _ID = 128
 
 
+class DisplaySidecarRecord(Base):
+    """Replaceable materialization of an exact legacy display source."""
+
+    __tablename__ = "display_sidecar"
+
+    thread_id: Mapped[str] = mapped_column(ForeignKey("thread.thread_id", ondelete="CASCADE"), primary_key=True)
+    source_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    projection_version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    display_digest: Mapped[str] = mapped_column(String(_DIGEST), nullable=False)
+
+
+class DisplayIndexRecord(Base):
+    """Small exact-source headers; no transcript payloads."""
+
+    __tablename__ = "display_index"
+
+    thread_id: Mapped[str] = mapped_column(ForeignKey("thread.thread_id", ondelete="CASCADE"), primary_key=True)
+    source_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    metadata_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class AcceptedConfigurationRecord(Base):
     __tablename__ = "accepted_configuration"
 

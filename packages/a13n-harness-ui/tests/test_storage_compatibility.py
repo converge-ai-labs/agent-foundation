@@ -140,6 +140,8 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
                 "transcript_tool_call",
                 "schedule",
                 "schedule_occurrence",
+                "display_index",
+                "display_sidecar",
             ):
                 harness_ui_metadata().tables[name].create(connection)
     finally:
