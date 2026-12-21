@@ -20,6 +20,7 @@ from .bot import BotRepository
 from .bot_inbox import BotInboxRepository
 from .bot_notes import BotNoteRepository
 from .checkpoint_lock import checkpoint_lock
+from .child_expiry import ChildDetailExpiry
 from .compaction import CompactionRepository
 from .connectors import ConnectorRepository
 from .continuations import ContinuationPayload, read_continuation
@@ -34,7 +35,6 @@ from .database import Database, incremental_vacuum, open_database, short_session
 from .drafts import DraftRepository, NewDraftRepository
 from .envd_sessions import EnvdSessionRepository
 from .inbox import InboxRepository
-from .inspection import InspectionRepository
 from .layout import StorageLayout
 from .lock_cleanup import LockCleanup
 from .mcp_oauth import McpOAuthRepository
@@ -71,6 +71,9 @@ class LocalStore:
         database: Database,
         objects: ImmutableObjectStore,
     ) -> None:
+        from a13n_harness_ui.display_reader import DisplayReader
+
+        from .display_index import DisplayIndex
         from .restarts import RestartRepository
 
         self.settings = settings
@@ -86,7 +89,8 @@ class LocalStore:
         self.retention = RetentionRepository(database.sessions)
         self.drafts = DraftRepository(database.sessions)
         self.new_drafts = NewDraftRepository(database.sessions)
-        self.inspections = InspectionRepository(database.sessions)
+        self.display_index = DisplayIndex(database.sessions)
+        self.display_reader = DisplayReader(self)
         self.work = WorkRepository(database.sessions)
         self.usage = ThreadUsageRepository(database.sessions)
         self.compactions = CompactionRepository(database.sessions)
@@ -101,6 +105,7 @@ class LocalStore:
         self.mcp_oauth = McpOAuthRepository(database.sessions)
         self.restarts = RestartRepository(database.sessions)
         self.child_executions = ChildExecutionRepository(database.sessions)
+        self.child_detail_expiry = ChildDetailExpiry(database.sessions, objects)
         self.environment_states = EnvironmentStateRepository(database.sessions)
         self.envd_sessions = EnvdSessionRepository(database.sessions)
         self.tool_executions = ToolExecutionRepository(database.sessions, objects, layout.root)
@@ -148,17 +153,29 @@ class LocalStore:
                 raise
 
     async def read_continuation(
-        self, thread_id: str, reference: ObjectRef, *, include_display: bool = False
+        self,
+        thread_id: str,
+        reference: ObjectRef,
+        *,
+        include_display: bool = False,
+        for_publication: bool = False,
     ) -> Continuation:
         """Load the exact selected head, or report a selection race."""
         async with self._selected_continuation(thread_id, reference):
-            return await read_continuation(self.objects, reference, include_display=include_display)
-
-    async def read_conversation_json(self, thread_id: str, reference: ObjectRef) -> str | None:
-        from .continuations import read_conversation_json
-
-        async with self._selected_continuation(thread_id, reference):
-            return await read_conversation_json(self.objects, reference)
+            sidecar = await self.display_index.sidecar(thread_id, reference.logical_digest) if include_display else None
+            try:
+                return await read_continuation(
+                    self.objects,
+                    reference,
+                    include_display=include_display,
+                    sidecar=sidecar,
+                    verify_sidecar=for_publication,
+                )
+            except ObjectIntegrityError:
+                if sidecar is None:
+                    raise
+                await self.display_index.revoke_sidecar(thread_id, reference.logical_digest, sidecar.logical_digest)
+                return await read_continuation(self.objects, reference, include_display=include_display)
 
     async def read_continuation_metadata(self, thread_id: str, reference: ObjectRef) -> ContinuationMetadata:
         """Read metadata from the current manifest without loading its native state."""

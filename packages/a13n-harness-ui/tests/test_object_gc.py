@@ -15,6 +15,7 @@ from a13n_harness_ui.storage.object_gc import CheckpointPruner
 from a13n_harness_ui.storage.objects import OBJECT_GRACE_SECONDS, ObjectKind
 from anyio import to_thread
 
+from .object_store_test_support import publish_v1_display
 from .test_checkpoint_pruning import age_objects, create_owner
 from .test_continuation_objects import checkpoint
 
@@ -27,7 +28,7 @@ async def segment(store, label):
     ).ref
 
 
-async def select(store, value):
+async def select(store, value, *, legacy=False):
     await create_owner(store, value)
     composition = await store.objects.publish(
         object_kind=ObjectKind.run_composition, object_schema_version="1", payload={"fixture": "leaf"}
@@ -35,7 +36,8 @@ async def select(store, value):
     value = value.model_copy(
         update={"display": await seal_display(store.objects, value.display), "run_composition": composition.ref}
     )
-    root = await publish_continuation(store.objects, value)
+    publish = publish_v1_display if legacy else publish_continuation
+    root = await publish(store.objects, value)
     await store.threads.select_continuation(
         thread_id=value.harness_state.thread_id, expected=None, replacement=root, read_model=ThreadReadModel()
     )
@@ -44,7 +46,7 @@ async def select(store, value):
 
 async def test_mark_reads_only_reachable_parents_and_reuses_edges(tmp_path, monkeypatch):
     async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
-        root = await select(store, checkpoint())
+        root = await select(store, checkpoint(), legacy=True)
         dead = await segment(store, "orphan")
         age_objects(store, await store.objects.references())
         path = store.objects._path_for(dead)

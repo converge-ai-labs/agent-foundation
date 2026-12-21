@@ -34,15 +34,26 @@
 /* History loading remains an aside rather than a primary action. */
 .earlierRuns {
   display: flex;
+  align-items: center;
   justify-content: center;
+  min-width: 0;
   padding: 6px 0 2px;
 }
-.earlierRunsAction {
+.earlierContentError {
+  overflow: hidden;
   color: var(--a13n-secondary);
+  font-size: var(--a13n-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.earlierRunsAction {
   font-size: var(--a13n-text-xs);
   font-weight: 400;
 }
-.earlierRunsAction:hover {
+.earlierRunsAction:not([data-loading]) {
+  color: var(--a13n-secondary);
+}
+.earlierRunsAction:not([data-loading]):hover {
   color: var(--a13n-text);
 }
 

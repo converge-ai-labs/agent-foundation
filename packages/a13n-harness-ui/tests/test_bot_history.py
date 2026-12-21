@@ -7,6 +7,7 @@ import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.bot_models import BOT_THREAD_ID, BotInput, BotMessage, BotSubmit
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+from a13n_harness_ui.storage import ObjectKind
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
 from a13n_harness_ui.webui import create_webui
 from anyio import fail_after
@@ -36,21 +37,28 @@ async def test_bot_snapshot_settlement_and_indexed_pages_do_not_open_checkpoint(
             item = await bot.submit(BotSubmit(input_id="checkpoint-free", text="Keep the control plane responsive"))
             assert (await app.wait_root_operation(item.receipt_id)).status.value == "completed"
 
-            async def forbidden(*args, **kwargs):
-                pytest.fail("Bot control and indexed history must not hydrate immutable checkpoints")
+            reads = []
+            original = app._store.objects.read_model
 
-            monkeypatch.setattr(app._store.objects, "read_model", forbidden)
+            async def observe(ref, model):
+                reads.append(ref.object_kind)
+                return await original(ref, model)
+
+            monkeypatch.setattr(app._store.objects, "read_model", observe)
             async with checkpoint_lock(settings.storage.data_root, BOT_THREAD_ID):
                 with fail_after(2):
                     snapshot = await bot.snapshot()
                     assert "prose" not in snapshot.model_dump()
                     assert snapshot.thread is not None
                     await bot._finish(item)
+                    assert (await bot.pause(True)).state.paused
+                    assert not reads
                     page = await app.get_thread_transcript(thread_id=BOT_THREAD_ID, limit=1)
                     assert len(page.entries) == 1 and page.next_cursor
                     earlier = await app.get_thread_transcript(thread_id=BOT_THREAD_ID, cursor=page.next_cursor, limit=1)
                     assert earlier.entries[0].position < page.entries[0].position
-                    assert (await bot.pause(True)).state.paused
+                    assert ObjectKind.display_page in reads
+                    assert ObjectKind.continuation_state not in reads
             messages = await app._store.bot.messages()
             assert [message.text for message in messages if message.role == "assistant"] == [
                 "A visible final response."
@@ -185,7 +193,8 @@ async def test_terminal_multisegment_text_is_published_once_from_producer(
         assert len({message.display_ids[0] for message in messages}) == 2
 
 
-async def test_failed_terminal_publication_interrupts_input_but_saves_native_history(tmp_path, monkeypatch):
+@pytest.mark.parametrize("paused", [False, True])
+async def test_failed_terminal_publication_interrupts_input_but_saves_native_history(tmp_path, monkeypatch, paused):
     from .test_bot import consumed
 
     async def resolve(self, model_id, *, thread_id):
@@ -199,6 +208,8 @@ async def test_failed_terminal_publication_interrupts_input_but_saves_native_his
         _settings(tmp_path / "data"), configuration_path=_write_configuration(tmp_path), host_mode="webui"
     ) as app:
         bot = await ready(app)
+        if paused:
+            await bot.pause(True)
         publish = bot.publish
 
         async def unavailable(**kwargs):
@@ -208,12 +219,75 @@ async def test_failed_terminal_publication_interrupts_input_but_saves_native_his
 
         monkeypatch.setattr(bot, "publish", unavailable)
         item = await bot.submit(BotSubmit(input_id="publication-failure", text="Keep the native result"))
-        assert (await consumed(app, item.input_id)).state == "interrupted"
+        interrupted = await consumed(app, item.input_id)
+        assert interrupted.state == "interrupted" and interrupted.error
         operation = await app.wait_root_operation(item.receipt_id)
         assert operation.status.value == "failed"
-        assert (await bot.snapshot()).state.last_error
+        with fail_after(5):
+            async with bot._settlement_lock:
+                state = (await bot.snapshot()).state
+        assert state.last_error == interrupted.error
+        assert state.paused is paused
         transcript = await app.get_thread_transcript(thread_id=BOT_THREAD_ID, limit=100)
         assert any(part.text == "Saved native response." for entry in transcript.entries for part in entry.parts)
+
+
+async def test_cancelled_bot_settlement_rolls_back_input_if_diagnostic_write_fails(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from a13n_harness_ui.bot import BotController
+    from anyio import Event
+    from sqlalchemy import event
+
+    from .test_app import _SlowReconstructor
+
+    # Drive one settlement attempt explicitly, including the ordinary fallback.
+    monkeypatch.setattr(BotController, "_settlement_loop", AsyncMock())
+    async with open_harness_ui_app(
+        _settings(tmp_path / "data"), configuration_path=_write_configuration(tmp_path), host_mode="webui"
+    ) as app:
+        started = Event()
+        app._root_runs._executor._agents = _SlowReconstructor(started)
+        bot = await ready(app)
+        item = await bot.submit(BotSubmit(input_id="cancelled", text="Long work"))
+        with fail_after(10):
+            await started.wait()
+            await app.cancel_root_operation(item.receipt_id)
+            operation = await app.wait_root_operation(item.receipt_id)
+        assert operation.status.value == "cancelled"
+
+        store = app._store.bot
+        observed = []
+        interrupt = bot._interrupt
+
+        async def observe_before_recovery(item, message):
+            observed.append((await store.get_input(item.input_id), await store.state()))
+            await interrupt(item, message)
+
+        monkeypatch.setattr(bot, "_interrupt", observe_before_recovery)
+        failed = False
+
+        def fail_diagnostic_write(conn, cursor, statement, parameters, context, executemany):
+            nonlocal failed
+            if statement.startswith("UPDATE bot_state ") and not failed:
+                failed = True
+                raise RuntimeError("Injected Bot state write failure")
+
+        engine = app._store.database.writer_engine
+        event.listen(engine, "after_cursor_execute", fail_diagnostic_write)
+        try:
+            with pytest.raises(RuntimeError, match="Injected Bot state write failure"):
+                await bot._settle_one()
+        finally:
+            event.remove(engine, "after_cursor_execute", fail_diagnostic_write)
+
+        saved = await store.get_input(item.input_id)
+        assert saved is not None and saved.state == "interrupted" and saved.error
+        state = await store.state()
+        assert state.paused and state.last_error == saved.error
+        ((before, state_before),) = observed
+        assert before is not None and before.state == "admitted" and before.error is None
+        assert not state_before.paused and state_before.last_error is None
 
 
 def test_publication_index_upgrade_preserves_messages_and_is_repeatable(tmp_path):

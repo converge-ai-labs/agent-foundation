@@ -126,7 +126,7 @@ async def test_upgrade_legacy_archive_has_full_grace_even_with_shorter_policy(tm
     data.mkdir()
     path = data / "metadata.sqlite3"
     migrator = DatabaseMigrator(path)
-    migrator._run(lambda config: command.upgrade(config, "894e1c3b19af"), write=True)
+    migrator._run(lambda config: command.upgrade(config, "3713a42381ef"), write=True)
     with create_engine(f"sqlite:///{path}").begin() as conn:
         conn.execute(
             text("""INSERT INTO thread (thread_id, metadata_version, archived, created_at, updated_at,

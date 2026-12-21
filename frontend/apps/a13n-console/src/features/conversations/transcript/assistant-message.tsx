@@ -1,6 +1,6 @@
 import { LogoAnimation } from "a13n-ui";
 import { formatCitedCopyText, type Citation } from "a13n-ui/citations";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { CopyButton } from "../../../shared/identity";
 import { JsonView } from "../../../shared/forms";
@@ -8,7 +8,7 @@ import { MarkdownContent } from "../../../shared/markdown";
 import { AgentAvatar } from "../../agents/avatar";
 import { formatDuration } from "../format";
 import type { ContentEntry } from "../timeline";
-import type { TranscriptBlock } from "./items";
+import { retainWorkBlockKeys, type TranscriptBlock } from "./items";
 import {
   StoredContent,
   LegacyTruncation,
@@ -52,6 +52,13 @@ export function AgentTurn({
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
+  const [presentation, setPresentation] = useState({ source: blocks, blocks });
+  if (presentation.source !== blocks) {
+    setPresentation({
+      source: blocks,
+      blocks: retainWorkBlockKeys(blocks, presentation.blocks),
+    });
+  }
   if (!blocks.length && !children) return null;
   return (
     <section className={styles.agentTurn} aria-label={t("Agent response")}>
@@ -71,10 +78,11 @@ export function AgentTurn({
         )}
       </div>
       <div className={styles.agentContent}>
-        {blocks.map((block) =>
+        {presentation.blocks.map((block) =>
           block.kind === "work" ? (
             <WorkLine
               key={block.id}
+              anchorId={`work:${block.id}`}
               entries={block.entries}
               childPath={childPath}
             />

@@ -6,23 +6,18 @@ import base64
 import hashlib
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import partial
-from time import monotonic
 from typing import Literal, TypedDict, Unpack
-from weakref import WeakValueDictionary
 
 from a13n_harness import DeferredToolRequests
 from a13n_harness.acp import acp_host_tool_turn_id
-from a13n_harness.capabilities.working_state import WORKING_STATE_CAPABILITY_ID, Task, TaskState, WorkingState
-from a13n_harness.state import encode_messages
-from a13n_logging import get_logger
-from anyio import Lock, to_thread
+from a13n_harness.capabilities.working_state import Task, TaskState, WorkingState
+from a13n_stream_protocol.display import Item
+from anyio import to_thread
 from pydantic import BaseModel, Field, JsonValue, ValidationError
 from pydantic_ai.messages import (
-    ModelMessage,
-    ModelResponse,
     ToolCallPart,
 )
 
@@ -39,24 +34,19 @@ from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedRunCompo
 from a13n_harness_ui.configuration.models import LoadedHarnessUiConfiguration
 from a13n_harness_ui.display_history import DisplayHistory
 from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID
-from a13n_harness_ui.errors import StoreConflictError, ThreadError
+from a13n_harness_ui.errors import ThreadError
 from a13n_harness_ui.mcp_apps.models import AppReference
 from a13n_harness_ui.storage import (
-    Continuation,
     LocalStore,
-    ObjectRef,
-    StoredChildCheckpoint,
-    StoredThreadInitialState,
     Thread,
 )
 from a13n_harness_ui.storage.contracts import (
-    ChildExecutionHead,
     Coordinator,
     ResolvedThreadConfiguration,
     ThreadConfiguration,
 )
-from a13n_harness_ui.storage.display import read_display_windows
-from a13n_harness_ui.storage.inspection import InspectionData, InspectionHeader, InspectionTurn
+from a13n_harness_ui.storage.display_pages import DisplayPage, DisplaySpan, read_page, read_span, read_value
+from a13n_harness_ui.storage.objects import ImmutableObjectStore
 from a13n_harness_ui.surfaces import (
     AgentSourceView,
     ContextUsageView,
@@ -82,7 +72,7 @@ from a13n_harness_ui.surfaces import (
     TranscriptTurn,
 )
 from a13n_harness_ui.thread_files import ThreadFiles
-from a13n_harness_ui.transcript_entries import bounded_json, transcript_inputs
+from a13n_harness_ui.transcript_entries import bounded_json
 from a13n_harness_ui.working_directories import resolve_working_directories
 
 _MAX_CURSOR_BYTES = 3072
@@ -175,14 +165,6 @@ class _InputCursor(SurfaceModel):
     position: int = Field(ge=0)
 
 
-class ThreadInspection(SurfaceModel):
-    context_empty: bool = False
-    run_composition: ObjectRef | None = None
-    latest_request_tokens: int | None = None
-    notes: NotePage = Field(default_factory=NotePage)
-    tasks: TaskPage = Field(default_factory=TaskPage)
-
-
 class ThreadProjectionService:
     """Read durable authority and return detached values for all App surfaces."""
 
@@ -210,7 +192,6 @@ class ThreadProjectionService:
         self._is_waiting_goal = is_waiting_goal
         self._retention_busy = retention_busy
         self._retention_pending_delivery = retention_pending_delivery
-        self._inspection_loads: WeakValueDictionary[str, Lock] = WeakValueDictionary()
 
     async def get_thread(self, thread_id: str) -> ThreadSummary:
         _, summary = await self._thread_with_summary(thread_id)
@@ -438,10 +419,13 @@ class ThreadProjectionService:
         thread, summary = await self._thread_with_summary(thread_id)
         continuation_id = None
         requests: tuple[DeferredRequestView, ...] = ()
+        detail_expired = False
         if thread.parent_thread_id is not None:
             child = await self._store.child_executions.latest_checkpoint_for_child(thread_id)
-            if child is not None and child.selected_checkpoint is not None:
-                continuation_id = child.selected_checkpoint.logical_digest
+            if child is not None:
+                detail_expired = child.detail_expired
+                if child.selected_checkpoint is not None:
+                    continuation_id = child.selected_checkpoint.logical_digest
         elif thread.continuation is not None:
             continuation_id = thread.continuation.logical_digest
             if thread.read_model is not None:
@@ -476,6 +460,7 @@ class ThreadProjectionService:
             else None,
             peer_tier=acp_live_peer[2] if is_acp else None,
             continuation_id=continuation_id,
+            detail_expired=detail_expired,
             deferred_requests=requests,
             available_actions=() if thread.memory_scope is not None else tuple(actions),
             model_display=await self._acp_model_display(thread, summary.configuration)
@@ -525,47 +510,16 @@ class ThreadProjectionService:
         )
 
     async def retains_mcp_app(self, reference: AppReference) -> bool:
-        """Search the selected display history, including entries outside the visible page."""
-        thread = await self._required_thread(reference.thread_id)
-        _, header = await self._inspection_header(thread)
-        for start in range(0, header.message_count, 100):
-            entries = await self._inspection_entries(
-                thread.thread_id, header.source_id, tuple(range(start, min(start + 100, header.message_count)))
-            )
-            if any(reference in part.mcp_apps for entry in entries for part in entry.parts):
-                return True
+        """Use page-local links instead of rebuilding membership from transcript rows."""
+        async with self._history(reference.thread_id) as history:
+            async for page, item in history.linked("app", reference.app_id):
+                if reference in await history.tool_apps(item, page):
+                    return True
         return False
 
     async def conversation(self, thread_id: str, expected_continuation_id: str | None = None) -> TranscriptPage:
-        """Read the selected recent view without building the execution inspection index."""
-        thread = await self._required_thread(thread_id)
-        source, _ = await self._inspection_source(thread)
-        if expected_continuation_id is not None and expected_continuation_id != source:
-            raise ThreadError("The selected history changed.", code="thread_history_continuation_changed")
-        if thread.parent_thread_id is not None or thread.continuation is None:
-            return await self.transcript(thread_id=thread_id, expected_continuation_id=source, limit=16)
-        try:
-            raw = await self._store.read_conversation_json(thread_id, thread.continuation)
-        except StoreConflictError as exc:
-            raise ThreadError("The selected history changed.", code="thread_history_continuation_changed") from exc
-        if raw is None:
-            # Inline or native-only checkpoints predating separate display storage.
-            return await self.transcript(thread_id=thread_id, expected_continuation_id=source, limit=16)
-        page = await to_thread.run_sync(TranscriptPage.model_validate_json, raw)
-        earliest = min((turn.input_position for turn in page.turns), default=page.total)
-        earlier = (
-            _encode_cursor(_TranscriptCursor(thread_id=thread_id, continuation_id=source, position=earliest))
-            if earliest > 0
-            else None
-        )
-        return page.model_copy(
-            update={
-                "continuation_id": source,
-                "earlier_turns_cursor": earlier,
-                "next_cursor": earlier,
-                "completion_version": 0 if thread.completion is None else thread.completion.version,
-            }
-        )
+        """Compatibility page for older callers; no sparse snapshot is read."""
+        return await self.transcript(thread_id=thread_id, expected_continuation_id=expected_continuation_id, limit=16)
 
     async def transcript(
         self,
@@ -579,162 +533,142 @@ class ThreadProjectionService:
     ) -> TranscriptPage:
         if not 1 <= limit <= 100:
             raise ThreadError("Transcript page is outside supported bounds.", code="thread_history_page_invalid")
-        thread = await self._required_thread(thread_id)
         decoded = _decode_cursor(cursor, _TranscriptCursor, code="thread_history_cursor_invalid") if cursor else None
         if decoded and decoded.thread_id != thread_id:
             raise ThreadError("Cursor belongs to another Thread.", code="thread_history_cursor_mismatch")
-        thread, header = await self._inspection_header(
-            thread, expected_continuation_id, decoded.continuation_id if decoded else None
-        )
-        continuation_id = header.source_id
-        upper_bound = header.message_count
-        if turn_id is not None and cursor is None:
-            selected = await self._store.inspections.turns(thread_id, continuation_id, turn_id=turn_id, limit=1)
-            selected_turn = TranscriptTurn.model_validate_json(selected[0]) if selected else None
-            if selected_turn is None:
-                raise ThreadError("Input is not in the selected history.", code="thread_history_input_missing")
-            upper_bound = selected_turn.end_position
-        if before_position is not None:
-            if cursor is not None or not 0 <= before_position <= upper_bound:
+        async with self._history(
+            thread_id, expected_continuation_id, decoded.continuation_id if decoded else None
+        ) as history:
+            continuation_id = history.source_id
+            upper_bound = history.message_count
+            if turn_id is not None and cursor is None:
+                selected_turn = await anext(history.turns(turn_id=turn_id), None)
+                if selected_turn is None:
+                    raise ThreadError("Input is not in the selected history.", code="thread_history_input_missing")
+                upper_bound = selected_turn.end_position
+            if before_position is not None:
+                if cursor is not None or not 0 <= before_position <= upper_bound:
+                    raise ThreadError(
+                        "Transcript position is outside the selected history.", code="thread_history_cursor_invalid"
+                    )
+                upper_bound = before_position
+            position = max(0, upper_bound - limit)
+            if decoded is not None:
+                if decoded.direction == "later":
+                    position = decoded.position
+                    upper_bound = min(history.message_count, position + limit)
+                else:
+                    upper_bound = decoded.position
+                    position = max(0, upper_bound - limit)
+            if (
+                upper_bound > history.message_count
+                or position > history.message_count
+                or min(position, upper_bound) < 0
+            ):
                 raise ThreadError(
-                    "Transcript position is outside the selected history.", code="thread_history_cursor_invalid"
+                    "Transcript cursor is outside the selected history.", code="thread_history_cursor_invalid"
                 )
-            upper_bound = before_position
-        position = max(0, upper_bound - limit)
-        if decoded is not None:
-            if decoded.direction == "later":
-                position = decoded.position
-                upper_bound = min(header.message_count, position + limit)
-            else:
-                upper_bound = decoded.position
-                position = max(0, upper_bound - limit)
-        if upper_bound > header.message_count or position > header.message_count or min(position, upper_bound) < 0:
-            raise ThreadError(
-                "Transcript cursor is outside the selected history.", code="thread_history_cursor_invalid"
-            )
-        entries = await self._inspection_entries(thread_id, continuation_id, tuple(range(position, upper_bound)))
-        next_cursor = None
-        if position > 0:
-            next_cursor = _encode_cursor(
-                _TranscriptCursor(
-                    thread_id=thread_id,
-                    continuation_id=continuation_id,
-                    position=position,
+            entries = await history.entries(tuple(range(position, upper_bound)))
+            next_cursor = None
+            if position > 0:
+                next_cursor = _encode_cursor(
+                    _TranscriptCursor(
+                        thread_id=thread_id,
+                        continuation_id=continuation_id,
+                        position=position,
+                    )
                 )
+            visible_turns = tuple([turn async for turn in history.turns(lower=position, upper=upper_bound)])
+            boundaries = sorted(
+                {
+                    boundary
+                    for turn in visible_turns
+                    for boundary in (turn.input_position, turn.output_position, *turn.app_positions)
+                    if boundary is not None and not position <= boundary < upper_bound
+                }
             )
-        visible_turns = tuple(
-            TranscriptTurn.model_validate_json(value)
-            for value in await self._store.inspections.turns(
-                thread_id, continuation_id, lower=position, upper=upper_bound
-            )
-        )
-        boundaries = sorted(
-            {
-                boundary
-                for turn in visible_turns
-                for boundary in (turn.input_position, turn.output_position, *turn.app_positions)
-                if boundary is not None and not position <= boundary < upper_bound
-            }
-        )
-        # Conversation navigation skips the process pages of turns already visible.
-        # Entry cursors remain available for each independent execution reader.
-        earlier_turn_position = min((turn.input_position for turn in visible_turns), default=position)
-        later_turn_position = max((turn.end_position for turn in visible_turns), default=upper_bound)
-        return TranscriptPage(
-            earlier_turns_cursor=_encode_cursor(
-                _TranscriptCursor(thread_id=thread_id, continuation_id=continuation_id, position=earlier_turn_position)
-            )
-            if earlier_turn_position > 0
-            else None,
-            later_turns_cursor=_encode_cursor(
-                _TranscriptCursor(
-                    thread_id=thread_id,
-                    continuation_id=continuation_id,
-                    position=later_turn_position,
-                    direction="later",
+            # Conversation navigation skips the process pages of turns already visible.
+            # Entry cursors remain available for each independent execution reader.
+            earlier_turn_position = min((turn.input_position for turn in visible_turns), default=position)
+            later_turn_position = max((turn.end_position for turn in visible_turns), default=upper_bound)
+            return TranscriptPage(
+                earlier_turns_cursor=_encode_cursor(
+                    _TranscriptCursor(
+                        thread_id=thread_id, continuation_id=continuation_id, position=earlier_turn_position
+                    )
                 )
-            )
-            if later_turn_position < header.message_count
-            else None,
-            turns=visible_turns,
-            boundary_entries=await self._inspection_entries(thread_id, continuation_id, tuple(boundaries)),
-            newer_cursor=_encode_cursor(
-                _TranscriptCursor(
-                    thread_id=thread_id, continuation_id=continuation_id, position=upper_bound, direction="later"
+                if earlier_turn_position > 0
+                else None,
+                later_turns_cursor=_encode_cursor(
+                    _TranscriptCursor(
+                        thread_id=thread_id,
+                        continuation_id=continuation_id,
+                        position=later_turn_position,
+                        direction="later",
+                    )
                 )
+                if later_turn_position < history.message_count
+                else None,
+                turns=visible_turns,
+                boundary_entries=await history.entries(tuple(boundaries)),
+                newer_cursor=_encode_cursor(
+                    _TranscriptCursor(
+                        thread_id=thread_id, continuation_id=continuation_id, position=upper_bound, direction="later"
+                    )
+                )
+                if upper_bound < history.message_count
+                else None,
+                completion_version=history.completion_version,
+                continuation_id=continuation_id,
+                entries=entries,
+                total=history.message_count,
+                next_cursor=next_cursor,
             )
-            if upper_bound < header.message_count
-            else None,
-            completion_version=0 if thread.completion is None else thread.completion.version,
-            continuation_id=continuation_id,
-            entries=entries,
-            total=header.message_count,
-            next_cursor=next_cursor,
-        )
 
     async def tool_execution_input(self, thread_id: str, tool_call_id: str) -> tuple[str | None, bool]:
         """Read the latest retained call with the execution tool-call identity."""
-        thread = await self._required_thread(thread_id)
-        _, header = await self._inspection_header(thread)
-        candidates = await self._store.inspections.matching_entries(thread_id, header.source_id, tool_call_id)
-        entries = await to_thread.run_sync(
-            lambda: tuple(TranscriptEntry.model_validate_json(value) for value in candidates)
-        )
-        for entry in entries:
-            for part in entry.parts:
-                if part.kind == "tool_call" and part.tool_call_id == tool_call_id:
-                    value = part.value
-                    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False), bool(
-                        part.value_omitted
-                    )
+        async with self._history(thread_id) as history:
+            async for page, item in history.linked("tool", tool_call_id, reverse=True):
+                if edge := next((edge for edge in page.fields.get(item.id, ()) if edge.field == "arguments"), None):
+                    value = await read_value(self._store.objects, edge)
+                else:
+                    value = item.content.get("arguments")
+                omitted = item.content.get("truncated") is True and edge is None
+                return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False), omitted
         return None, False
 
     async def tool_call_turn(self, thread_id: str, tool_call_id: str) -> tuple[str, str | None]:
         """Locate a tool call in the selected history; absent after rewind or another branch."""
-        thread = await self._required_thread(thread_id)
-        _, header = await self._inspection_header(thread)
-        candidates = await self._store.inspections.matching_entries(thread_id, header.source_id, tool_call_id)
-        entries = await to_thread.run_sync(
-            lambda: tuple(TranscriptEntry.model_validate_json(value) for value in candidates)
-        )
-        position = next(
-            (
-                entry.position
-                for entry in entries
-                for part in entry.parts
-                if part.kind == "tool_call" and part.tool_call_id == tool_call_id
-            ),
-            None,
-        )
-        # Older unanchored ACP calls used the Run ID as the call ID itself.
-        fallback_turn_id = acp_host_tool_turn_id(tool_call_id) or tool_call_id
-        turns = await self._store.inspections.turns(
-            thread_id,
-            header.source_id,
-            lower=position,
-            upper=None if position is None else position + 1,
-            turn_id=fallback_turn_id if position is None else None,
-            limit=1,
-        )
-        return header.source_id, TranscriptTurn.model_validate_json(turns[0]).turn_id if turns else None
+        async with self._history(thread_id) as history:
+            async for _, item in history.linked("tool", tool_call_id, reverse=True):
+                turn = next(
+                    (
+                        turn
+                        for span in history.spans
+                        for turn in span.turns
+                        if turn.input_ordinal <= item.ordinal < turn.end_ordinal
+                    ),
+                    None,
+                )
+                return history.source_id, turn.turn_id if turn else None
+            # Older unanchored ACP calls used the Run ID as the call ID itself.
+            fallback = acp_host_tool_turn_id(tool_call_id) or tool_call_id
+            return history.source_id, next(
+                (turn.turn_id for span in history.spans for turn in span.turns if turn.turn_id == fallback), None
+            )
 
     async def title_entries(self, thread_id: str) -> tuple[TranscriptEntry, ...]:
-        thread = await self._required_thread(thread_id)
-        _, header = await self._inspection_header(thread)
-        entries = await self._store.inspections.title_entries(thread_id, header.source_id)
-        return tuple(TranscriptEntry.model_validate_json(entry) for entry in entries)
+        async with self._history(thread_id) as history:
+            first = [position async for position in history.title_positions(limit=2)]
+            last = [position async for position in history.title_positions(limit=24, reverse=True)]
+            return await history.entries(tuple(sorted(set(first + last))))
 
     async def leading_title_entries(self, thread_id: str) -> AsyncIterator[TranscriptEntry]:
-        thread = await self._required_thread(thread_id)
-        _, header = await self._inspection_header(thread)
-        position = -1
-        while entries := await self._store.inspections.title_entries(
-            thread_id, header.source_id, after_position=position
-        ):
-            for raw in entries:
-                entry = TranscriptEntry.model_validate_json(raw)
-                position = entry.position
-                yield entry
+        async with self._history(thread_id) as history:
+            async for position in history.title_positions():
+                entries = await history.entries((position,))
+                if entries:
+                    yield entries[0]
 
     async def transcript_inputs(
         self,
@@ -746,33 +680,25 @@ class ThreadProjectionService:
     ) -> TranscriptInputPage:
         if not 1 <= limit <= 100:
             raise ThreadError("Input page is outside supported bounds.", code="thread_history_page_invalid")
-        thread = await self._required_thread(thread_id)
         decoded = _decode_cursor(cursor, _InputCursor, code="thread_history_cursor_invalid") if cursor else None
         if decoded and decoded.thread_id != thread_id:
             raise ThreadError("Cursor belongs to another Thread.", code="thread_history_cursor_mismatch")
-        _, header = await self._inspection_header(
-            thread, expected_continuation_id, decoded.continuation_id if decoded else None
-        )
-        continuation_id = header.source_id
-        position = 0
-        if decoded is not None:
-            position = decoded.position
-        if position > header.turn_count:
-            raise ThreadError("Input cursor is outside history.", code="thread_history_cursor_invalid")
-        end = min(header.turn_count, position + limit)
-        turns = tuple(
-            TranscriptTurn.model_validate_json(value)
-            for value in await self._store.inspections.turns(thread_id, continuation_id, position=position, limit=limit)
-        )
-        if len(turns) != end - position:
-            raise ThreadError("History changed before input projection.", code="thread_history_continuation_changed")
-        return TranscriptInputPage(
-            continuation_id=continuation_id,
-            turns=turns,
-            next_cursor=_encode_cursor(_InputCursor(thread_id=thread_id, continuation_id=continuation_id, position=end))
-            if end < header.turn_count
-            else None,
-        )
+        async with self._history(
+            thread_id, expected_continuation_id, decoded.continuation_id if decoded else None
+        ) as history:
+            position = decoded.position if decoded is not None else 0
+            if position > history.turn_count:
+                raise ThreadError("Input cursor is outside history.", code="thread_history_cursor_invalid")
+            end = min(history.turn_count, position + limit)
+            return TranscriptInputPage(
+                continuation_id=history.source_id,
+                turns=tuple([turn async for turn in history.turns(start_index=position, end_index=end)]),
+                next_cursor=_encode_cursor(
+                    _InputCursor(thread_id=thread_id, continuation_id=history.source_id, position=end)
+                )
+                if end < history.turn_count
+                else None,
+            )
 
     async def transcript_entry(
         self,
@@ -781,12 +707,10 @@ class ThreadProjectionService:
         expected_continuation_id: str,
         position: int,
     ) -> TranscriptEntry:
-        thread = await self._required_thread(thread_id)
-        _, header = await self._inspection_header(thread, expected_continuation_id)
-        continuation_id = header.source_id
-        if position < 0 or position >= header.message_count:
-            raise ThreadError("Transcript position is invalid.", code="thread_history_position_invalid")
-        return (await self._inspection_entries(thread_id, continuation_id, (position,)))[0]
+        async with self._history(thread_id, expected_continuation_id) as history:
+            if position < 0 or position >= history.message_count:
+                raise ThreadError("Transcript position is invalid.", code="thread_history_position_invalid")
+            return (await history.entries((position,)))[0]
 
     async def projects(self) -> tuple[ProjectSummary, ...]:
         source = await self._configurations.current()
@@ -984,7 +908,9 @@ class ThreadProjectionService:
         if active_run_id is not None:
             observed = await self._store.usage.latest_root_request(thread_id=thread_id, run_id=active_run_id)
         if observed is None and thread.continuation is not None:
-            inspection = await self.inspection(thread)
+            from a13n_harness_ui.display_reader import context_header
+
+            inspection = await context_header(self._store, thread)
             if composition is None:
                 assert inspection.run_composition is not None
                 composition = await self._store.objects.read_model(inspection.run_composition, ResolvedRunComposition)
@@ -1039,115 +965,221 @@ class ThreadProjectionService:
             thinking_summary=summarize_thinking(model.route, model.settings),
         )
 
-    async def inspection(self, thread: Thread) -> ThreadInspection:
-        _, header = await self._inspection_header(thread)
-        return ThreadInspection.model_validate_json(header.metadata_json)
-
-    async def _inspection_entries(
-        self, thread_id: str, source_id: str, positions: tuple[int, ...]
-    ) -> tuple[TranscriptEntry, ...]:
-        values = await self._store.inspections.entries(thread_id, source_id, positions)
-        return await to_thread.run_sync(lambda: tuple(TranscriptEntry.model_validate_json(value) for value in values))
-
-    async def _inspection_source(self, thread: Thread) -> tuple[str, ChildExecutionHead | None]:
-        child = (
-            await self._store.child_executions.latest_checkpoint_for_child(thread.thread_id)
-            if thread.parent_thread_id is not None
-            else None
-        )
-        reference = child.selected_checkpoint if child else thread.continuation
-        return reference.logical_digest if reference else f"initial:{thread.initial_state.logical_digest}", child
-
-    async def _inspection_header(
-        self, thread: Thread, expected_source: str | None = None, cursor_source: str | None = None
-    ) -> tuple[Thread, InspectionHeader]:
-        def check_source(source: str) -> None:
-            if expected_source is not None and expected_source != source:
-                raise ThreadError("The selected history changed.", code="thread_history_continuation_changed")
-            if cursor_source is not None and cursor_source != source:
-                raise ThreadError("Cursor belongs to another history.", code="thread_history_cursor_mismatch")
-
-        thread_id = thread.thread_id
-        source, _ = await self._inspection_source(thread)
-        check_source(source)
-        if (header := await self._store.inspections.header(thread_id, source)) is not None:
-            return thread, header
-
-        lock = self._inspection_loads.setdefault(thread_id, Lock())
-        async with lock:
-            started = monotonic()
-            rebuilt: InspectionData | None = None
-            for attempt in range(3):
-                thread = await self._required_thread(thread_id)
-                source, child = await self._inspection_source(thread)
-                # After doing expensive work, finish repairing the current source
-                # even when the initiating reader must re-anchor.
-                if attempt == 0:
-                    check_source(source)
-                if (header := await self._store.inspections.header(thread_id, source)) is not None:
-                    check_source(source)
-                    return thread, header
-                try:
-                    rebuilt = await self._rebuild_inspection(thread, source, child, rebuilt)
-                except StoreConflictError:
-                    continue
-                if await self._store.inspections.publish(thread_id, source, rebuilt):
-                    get_logger(__name__).info(
-                        "Rebuilt transcript index",
-                        extra={
-                            "thread_id": thread_id,
-                            "duration_ms": round((monotonic() - started) * 1000),
-                        },
-                    )
-                    check_source(source)
-                    return thread, InspectionHeader(
-                        source,
-                        rebuilt.entry_offset + len(rebuilt.entries),
-                        rebuilt.turn_offset + len(rebuilt.turns),
-                        rebuilt.metadata_json,
-                    )
+    @asynccontextmanager
+    async def _history(
+        self, thread_id: str, expected_source: str | None = None, cursor_source: str | None = None
+    ) -> AsyncIterator[_TranscriptView]:
+        reader = self._store.display_reader
+        thread = await self._required_thread(thread_id)
+        source, _, child = await reader.source(thread)
+        if expected_source is not None and expected_source != source:
             raise ThreadError("The selected history changed.", code="thread_history_continuation_changed")
-
-    async def _rebuild_inspection(
-        self, thread: Thread, source: str, child: ChildExecutionHead | None, previous: InspectionData | None
-    ) -> InspectionData:
-        if child is not None:
-            stored = await self._store.read_child_checkpoint(child)
-            if stored.child_thread_id != thread.thread_id or stored.execution_id != child.execution_id:
-                raise ThreadError("Child checkpoint identity is invalid.", code="thread_continuation_incompatible")
-            prefix = await self._store.inspections.sealed_prefix(thread.thread_id)
-            return await to_thread.run_sync(
-                partial(
-                    build_thread_inspection,
-                    thread,
-                    stored,
-                    source_id=source,
-                    child_succeeded=child.status == "succeeded",
-                    indexed_child_prefix=prefix,
+        if cursor_source is not None and cursor_source != source:
+            raise ThreadError("Cursor belongs to another history.", code="thread_history_cursor_mismatch")
+        async with reader.selected(thread_id, source) as (completion_version, display):
+            tail = display.tail
+            old_tail = None
+            if child is None and tail.chunks and not tail.entry_count:
+                # Old v2 tails lacked row counts. Page links omit empty legacy
+                # rows and cannot establish the absolute compatibility bounds.
+                offset = sum(span.entry_count for span in display.seals)
+                entries, turns = await to_thread.run_sync(
+                    _transcript_rows, await read_span(self._store.objects, tail), offset
                 )
-            )
-        if thread.continuation is None:
-            initial = await self._store.objects.read_model(thread.initial_state, StoredThreadInitialState)
-            return await to_thread.run_sync(build_thread_inspection, thread, initial)
+                tail = tail.model_copy(update={"entry_count": len(entries), "turn_count": len(turns)})
+                old_tail = (offset, entries, turns)
+            history = _TranscriptView(self._store.objects, source, completion_version, (*display.seals, tail))
+            history._current = old_tail
+            if child is not None and not child.detail_expired:
+                history.native_child = await reader.child_transcript(child)
+                entries, turns = await to_thread.run_sync(_transcript_rows, history.native_child, 0)
+                history.message_count, history.turn_count = len(entries), len(turns)
+                history._current = (0, entries, turns)
+            yield history
 
-        continuation = await self._store.read_continuation(thread.thread_id, thread.continuation, include_display=True)
-        archive = continuation.display
-        if archive is None or archive.prefix is None:
-            return await to_thread.run_sync(build_thread_inspection, thread, continuation)
-        digest = archive.prefix.logical_digest
-        if await self._store.inspections.sealed_prefix(thread.thread_id) == digest:
-            return await to_thread.run_sync(build_thread_inspection, thread, continuation)
-        if previous is not None and previous.entry_offset == 0 and previous.sealed_prefix_digest == digest:
-            tail = await to_thread.run_sync(build_thread_inspection, thread, continuation)
-            return replace(
-                tail,
-                entry_offset=0,
-                turn_offset=0,
-                entries=previous.entries[: tail.entry_offset] + tail.entries,
-                turns=previous.turns[: tail.turn_offset] + tail.turns,
+
+class _TranscriptView:
+    """Protocol-v1 row coordinates over one selected display directory."""
+
+    def __init__(
+        self, objects: ImmutableObjectStore, source_id: str, completion_version: int, spans: tuple[DisplaySpan, ...]
+    ):
+        self.objects = objects
+        self.source_id = source_id
+        self.completion_version = completion_version
+        self.spans = spans
+        self.message_count = sum(span.entry_count for span in spans)
+        self.turn_count = sum(span.turn_count for span in spans)
+        self.native_child: DisplayHistory | None = None
+        self._current: tuple[int, tuple[TranscriptEntry, ...], tuple[TranscriptTurn, ...]] | None = None
+
+    async def _span(
+        self, span: DisplaySpan, offset: int
+    ) -> tuple[tuple[TranscriptEntry, ...], tuple[TranscriptTurn, ...]]:
+        if self._current is None or self._current[0] != offset:
+            display = await read_span(self.objects, span)
+            self._current = (offset, *await to_thread.run_sync(_transcript_rows, display, offset))
+        return self._current[1:]
+
+    async def entries(self, positions: tuple[int, ...]) -> tuple[TranscriptEntry, ...]:
+        if not positions:
+            return ()
+        if self.native_child is not None and self._current is not None:
+            return tuple(self._current[1][position] for position in positions)
+        rows = []
+        offset = 0
+        for span in self.spans:
+            end = offset + span.entry_count
+            selected = [position - offset for position in positions if offset <= position < end]
+            if selected:
+                entries, _ = await self._span(span, offset)
+                rows.extend(entries[position] for position in selected)
+            offset = end
+            if offset > positions[-1]:
+                break
+        return tuple(rows)
+
+    async def turns(
+        self,
+        *,
+        lower: int = 0,
+        upper: int | None = None,
+        turn_id: str | None = None,
+        start_index: int = 0,
+        end_index: int | None = None,
+    ) -> AsyncIterator[TranscriptTurn]:
+        if self.native_child is not None and self._current is not None:
+            for turn in self._current[2][start_index:end_index]:
+                if (
+                    turn.end_position > lower
+                    and (upper is None or turn.input_position < upper)
+                    and (turn_id is None or turn.turn_id == turn_id)
+                ):
+                    yield turn
+            return
+        offset = index = 0
+        for span in self.spans:
+            end = offset + span.entry_count
+            turn_end = index + span.turn_count
+            if (
+                span.turn_count
+                and end > lower
+                and (upper is None or offset < upper)
+                and turn_end > start_index
+                and (end_index is None or index < end_index)
+                and (turn_id is None or any(turn.turn_id == turn_id for turn in span.turns))
+            ):
+                _, turns = await self._span(span, offset)
+                for i, turn in enumerate(turns, index):
+                    if (
+                        i >= start_index
+                        and (end_index is None or i < end_index)
+                        and turn.end_position > lower
+                        and (upper is None or turn.input_position < upper)
+                        and (turn_id is None or turn.turn_id == turn_id)
+                    ):
+                        yield turn
+            offset, index = end, turn_end
+
+    async def linked(
+        self, kind: Literal["app", "tool"], key: str, *, reverse: bool = False
+    ) -> AsyncIterator[tuple[DisplayPage, Item]]:
+        async for page in self._pages(reverse=reverse):
+            for link in reversed(page.links) if reverse else page.links:
+                if link.kind == kind and link.key == key:
+                    yield page, page.items[link.ordinal - page.items[0].ordinal]
+
+    async def tool_apps(self, item: Item, page: DisplayPage) -> tuple[AppReference, ...]:
+        if edge := next((edge for edge in page.fields.get(item.id, ()) if edge.field == "mcp_apps"), None):
+            apps = await read_value(self.objects, edge)
+        else:
+            apps = item.content.get("mcp_apps")
+        return tuple(AppReference.model_validate(app, strict=False) for app in apps) if isinstance(apps, list) else ()
+
+    async def _pages(self, *, reverse: bool = False) -> AsyncIterator[DisplayPage]:
+        for span in reversed(self.spans) if reverse else self.spans:
+            for pointer in reversed(span.chunks) if reverse else span.chunks:
+                yield await read_page(self.objects, pointer)
+
+    async def title_positions(self, *, limit: int | None = None, reverse: bool = False) -> AsyncIterator[int]:
+        previous = None
+        count = 0
+        async for page in self._pages(reverse=reverse):
+            positions = sorted(
+                {
+                    int(link.key)
+                    for link in page.links
+                    if link.kind == "title" and _title_item(page.items[link.ordinal - page.items[0].ordinal])
+                },
+                reverse=reverse,
             )
-        windows = await read_display_windows(self._store.objects, archive)
-        return await to_thread.run_sync(partial(build_thread_inspection, thread, continuation, windows=windows))
+            for position in positions:
+                if position == previous:
+                    continue
+                yield position
+                previous = position
+                count += 1
+                if count == limit:
+                    return
+
+
+def _title_item(item: Item) -> bool:
+    content = item.content
+    meta = content.get("metadata")
+    metadata = meta if isinstance(meta, dict) else {}
+    ui = metadata.get("harness_ui")
+    ui = ui if isinstance(ui, dict) else {}
+    if (
+        metadata.get("a13n.context") in ("handoff", "compaction")
+        or ui.get("mcp_app_context")
+        or ui.get("long_text_skipped")
+    ):
+        return False
+    text = content.get("text")
+    has_text = bool(isinstance(text, str) and text.strip()) or "text" in item.content_refs
+    if content.get("role") == "assistant":
+        return has_text
+    if metadata.get("a13n.steering-source", "user") != "user":
+        return False
+    attachment = ui.get("attachment")
+    return (
+        has_text
+        or content.get("input_media") is not None
+        or bool(ui.get("selected_skills"))
+        or (isinstance(attachment, dict) and attachment.get("attachment_id") is not None)
+    )
+
+
+def _transcript_rows(
+    display: DisplayHistory, offset: int
+) -> tuple[tuple[TranscriptEntry, ...], tuple[TranscriptTurn, ...]]:
+    from a13n_harness_ui.display_projection import display_entries, display_turns
+
+    entries = tuple(
+        entry.model_copy(update={"position": entry.position + offset}) for entry in display_entries(display)
+    )
+    turns = tuple(
+        turn.model_copy(
+            update={
+                "content_revision": hashlib.sha256(
+                    (
+                        "["
+                        + ",".join(
+                            entry.model_dump_json() for entry in entries[turn.input_position : turn.end_position]
+                        )
+                        + "]"
+                    ).encode()
+                ).hexdigest(),
+                "input_position": turn.input_position + offset,
+                "end_position": turn.end_position + offset,
+                "final_position": None if turn.final_position is None else turn.final_position + offset,
+                "output_position": None if turn.output_position is None else turn.output_position + offset,
+                "app_positions": tuple(position + offset for position in turn.app_positions),
+            }
+        )
+        for turn in display_turns(display)
+    )
+    return entries, turns
 
 
 def project_task(task: Task) -> TaskView:
@@ -1198,122 +1230,6 @@ def project_working_state(working: WorkingState, continuation_id: str | None = N
     return (
         project_task_page(working.tasks if working.task_mode == "embedded" else None, continuation_id),
         project_note_page(working.notes, continuation_id),
-    )
-
-
-def build_thread_inspection(
-    thread: Thread,
-    stored: Continuation | StoredThreadInitialState | StoredChildCheckpoint,
-    *,
-    source_id: str | None = None,
-    child_succeeded: bool = False,
-    indexed_child_prefix: str | None = None,
-    windows: list[DisplayHistory] | None = None,
-    messages: Sequence[ModelMessage] | None = None,
-) -> InspectionData:
-    """Project once off-loop, then read bounded indexed rows across process restarts."""
-    state = stored.harness_state
-    if state.thread_id != thread.thread_id:
-        raise ThreadError("Thread state belongs to another Thread.", code="thread_continuation_incompatible")
-    display = stored.display_history if isinstance(stored, Continuation) else None
-    model_history = tuple(messages) if messages is not None else state.message_history
-    from a13n_harness_ui.display_history import import_display_history
-
-    archive = stored.display if isinstance(stored, Continuation) else None
-    entry_offset = archive.entry_offset if archive else 0
-    turn_offset = archive.turn_offset if archive else 0
-    prefix_digest = archive.prefix.logical_digest if archive and archive.prefix else None
-    if isinstance(stored, StoredChildCheckpoint):
-        inputs = transcript_inputs(model_history)
-        if inputs and (boundary := inputs[-1][0]) > 0:
-            # Child checkpoints store native messages. Verify the content before
-            # the final input across resumes, context replacement and compaction.
-            prefix_digest = hashlib.sha256(encode_messages(model_history[:boundary])).hexdigest()
-            if prefix_digest == indexed_child_prefix:
-                entry_offset, turn_offset = boundary, len(inputs) - 1
-    if display is None:
-        display = import_display_history(model_history[entry_offset:], position_offset=entry_offset)
-    if isinstance(stored, StoredChildCheckpoint) and stored.terminal and child_succeeded:
-        final = next(
-            (
-                index
-                for index in range(len(model_history) - 1, -1, -1)
-                if isinstance(model_history[index], ModelResponse)
-            ),
-            None,
-        )
-        if final is not None:
-            display = display.model_copy(update={"completed": (*display.completed, f"import:{final}")})
-
-    continuation_id = (
-        source_id
-        if isinstance(stored, StoredChildCheckpoint)
-        else thread.continuation.logical_digest
-        if thread.continuation
-        else None
-    )
-    notes = NotePage(continuation_id=continuation_id)
-    tasks = TaskPage(continuation_id=continuation_id)
-    entry = state.agent_context_state.get(WORKING_STATE_CAPABILITY_ID)
-    if entry is not None and continuation_id is not None:
-        working = WorkingState.model_validate(entry.data)
-        tasks, notes = project_working_state(working, continuation_id)
-    metadata = ThreadInspection(
-        context_empty=not model_history,
-        run_composition=stored.run_composition if isinstance(stored, (Continuation, StoredChildCheckpoint)) else None,
-        latest_request_tokens=next(
-            (
-                message.usage.total_tokens
-                for message in reversed(model_history)
-                if isinstance(message, ModelResponse) and message.usage.total_tokens > 0
-            ),
-            None,
-        ),
-        notes=notes,
-        tasks=tasks,
-    )
-    if windows is not None:
-        entry_offset = turn_offset = 0
-    entries: list[str] = []
-    turns: list[InspectionTurn] = []
-    for window in windows or [display]:
-        projected, boundaries = _inspection_rows(window, entry_offset + len(entries))
-        entries.extend(projected)
-        turns.extend(boundaries)
-    return InspectionData(
-        entry_offset=entry_offset,
-        turn_offset=turn_offset,
-        sealed_prefix_digest=prefix_digest,
-        metadata_json=metadata.model_dump_json(),
-        entries=tuple(entries),
-        turns=tuple(turns),
-    )
-
-
-def _inspection_rows(display: DisplayHistory, entry_offset: int) -> tuple[tuple[str, ...], tuple[InspectionTurn, ...]]:
-    from a13n_harness_ui.display_projection import display_entries, display_turns
-
-    entries = tuple(
-        entry.model_copy(update={"position": entry.position + entry_offset}).model_dump_json()
-        for entry in display_entries(display)
-    )
-    turns = tuple(
-        turn.model_copy(
-            update={
-                "content_revision": hashlib.sha256(
-                    ("[" + ",".join(entries[turn.input_position : turn.end_position]) + "]").encode()
-                ).hexdigest(),
-                "input_position": turn.input_position + entry_offset,
-                "end_position": turn.end_position + entry_offset,
-                "final_position": None if turn.final_position is None else turn.final_position + entry_offset,
-                "output_position": None if turn.output_position is None else turn.output_position + entry_offset,
-                "app_positions": tuple(position + entry_offset for position in turn.app_positions),
-            }
-        )
-        for turn in display_turns(display)
-    )
-    return entries, tuple(
-        InspectionTurn(turn.turn_id, turn.input_position, turn.end_position, turn.model_dump_json()) for turn in turns
     )
 
 

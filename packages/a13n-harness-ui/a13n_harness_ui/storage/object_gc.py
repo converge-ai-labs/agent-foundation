@@ -15,15 +15,17 @@ from typing import Any, Literal
 from anyio import to_thread
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, FiniteFloat, TypeAdapter
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 from a13n_harness_ui.errors import ObjectIntegrityError
 from a13n_harness_ui.restart_models import RestartBatch
 
 from ._workers import settle_worker
-from .continuations import ContinuationPayload
+from .continuations import ContinuationDisplayV2, ContinuationPayload, DisplayPayload
 from .contracts import ReferencedContinuation, StoredChildCheckpoint
 from .database import DatabaseSessions, short_session
+from .display_index import DisplayIndex, live_sidecars
+from .display_pages import DisplayContent, DisplayPage
 from .models import ChildExecutionRecord, PlannedRestartRecord, ScheduleOccurrenceRecord, ThreadRecord
 from .objects import OBJECT_GRACE_SECONDS, ImmutableObjectStore, ObjectKind, ObjectRef
 
@@ -35,6 +37,8 @@ _MANAGED = (
     ObjectKind.continuation_display,
     ObjectKind.continuation_state,
     ObjectKind.display_segment,
+    ObjectKind.display_page,
+    ObjectKind.display_content,
 )
 _LEAVES = {ObjectKind.continuation_state, ObjectKind.thread_initial_state, ObjectKind.run_composition}
 _OBSERVATIONS = TypeAdapter(dict[str, tuple[int, FiniteFloat]])
@@ -43,17 +47,6 @@ _OBSERVATIONS = TypeAdapter(dict[str, tuple[int, FiniteFloat]])
 class _SegmentEdges(BaseModel):
     display: dict[str, Any]
     previous: ObjectRef | None = None
-
-
-class _ArchiveEdges(BaseModel):
-    tail: dict[str, Any]
-    prefix: ObjectRef | None = None
-
-
-class _DisplayEdges(BaseModel):
-    schema_version: Literal["1"] = "1"
-    checkpoint_id: str
-    archive: _ArchiveEdges
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,12 +61,15 @@ class SweepResult:
 
 
 def _snapshot_refs(rows: tuple[Any, ...]) -> Iterator[ObjectRef]:
-    initial, selected, completion, children, occurrences, restart = rows
+    initial, selected, completion, children, outcomes, occurrences, restart, sidecars = rows
+    for digest, _, _ in sidecars:
+        yield ObjectRef(object_kind=ObjectKind.continuation_display, object_schema_version="1", logical_digest=digest)
     for kind, pairs in (
         (ObjectKind.thread_initial_state, initial),
         (ObjectKind.continuation, selected),
         (ObjectKind.continuation, completion),
         (ObjectKind.child_checkpoint, children),
+        (ObjectKind.continuation_display, outcomes),
         (ObjectKind.continuation, occurrences),
     ):
         for version, digest in pairs:
@@ -152,6 +148,15 @@ class CheckpointPruner:
             ):
                 if version is not None or digest is not None:
                     children.add((version, digest))
+            outcomes = set(
+                (version, digest)
+                for version, digest in await session.execute(
+                    select(
+                        func.json_extract(ChildExecutionRecord.outcome_json, "$.display.object_schema_version"),
+                        func.json_extract(ChildExecutionRecord.outcome_json, "$.display.logical_digest"),
+                    ).where(ChildExecutionRecord.outcome_json.is_not(None))
+                )
+            )
             for digest in await session.scalars(
                 select(ScheduleOccurrenceRecord.continuation_digest).where(
                     ScheduleOccurrenceRecord.finished_at.is_(None),
@@ -160,7 +165,8 @@ class CheckpointPruner:
             ):
                 occurrences.add(("1", digest))
             restart = await session.scalar(select(PlannedRestartRecord.payload))
-        return initial, selected, completion, children, occurrences, restart
+            sidecars = frozenset((await session.execute(live_sidecars())).tuples())
+        return initial, selected, completion, children, outcomes, occurrences, restart, sidecars
 
     def _mark(self, roots: set[ObjectRef]) -> tuple[set[ObjectRef], int, int]:
         reachable = set(roots)
@@ -208,14 +214,22 @@ class CheckpointPruner:
             case ObjectKind.child_checkpoint:
                 child = read(ref, StoredChildCheckpoint, None)
                 composition = _require(child.run_composition, ObjectKind.run_composition)
-                return (
-                    (composition,)
-                    if child.authority is None
-                    else (composition, _require(child.authority.parent_composition, ObjectKind.run_composition))
-                )
+                edges = (composition,)
+                if child.authority is not None:
+                    edges += (_require(child.authority.parent_composition, ObjectKind.run_composition),)
+                if child.display_ref is not None:
+                    edges += (_require(child.display_ref, ObjectKind.continuation_display),)
+                return edges
             case ObjectKind.continuation_display:
-                payload = self._objects._read_ref(ref).payload
-                previous = _DisplayEdges.model_validate(payload, strict=False).archive.prefix
+                display = read(ref, DisplayPayload, None).root
+                if isinstance(display, ContinuationDisplayV2):
+                    return display.dependencies()
+                previous = display.archive.prefix
+            case ObjectKind.display_content:
+                read(ref, DisplayContent, None)
+                return ()
+            case ObjectKind.display_page:
+                return read(ref, DisplayPage, None).dependencies()
             case ObjectKind.display_segment:
                 payload = self._objects._read_ref(ref).payload
                 previous = _SegmentEdges.model_validate(payload, strict=False).previous
@@ -285,7 +299,25 @@ class CheckpointPruner:
             return SweepResult()
         snapshot = await self._roots()
         roots = set(_snapshot_refs(snapshot))
-        reachable, reads, hits = await to_thread.run_sync(self._mark, roots)
+        try:
+            reachable, reads, hits = await to_thread.run_sync(self._mark, roots)
+        except (OSError, ValueError, ObjectIntegrityError):
+            sidecars = snapshot[-1]
+            if dry_run or not sidecars:
+                raise
+            # The durable graph must verify independently before a broken
+            # disposable sidecar is blamed for a failed mark.
+            await to_thread.run_sync(self._mark, set(_snapshot_refs((*snapshot[:-1], ()))))
+            index = DisplayIndex(self._sessions)
+            for digest, thread_id, source_id in sidecars:
+                ref = ObjectRef(
+                    object_kind=ObjectKind.continuation_display, object_schema_version="1", logical_digest=digest
+                )
+                try:
+                    await to_thread.run_sync(self._mark, {ref})
+                except (OSError, ValueError, ObjectIntegrityError):
+                    await index.revoke_sidecar(thread_id, source_id, digest)
+            return SweepResult(status="roots_changed")
         candidates = [item for item in old if item[0] not in reachable]
         report = SweepResult(
             roots=len(roots),

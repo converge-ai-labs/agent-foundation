@@ -19,7 +19,11 @@ import { UNKNOWN } from "../../shared/unknown";
 import { mockIntersections } from "../../../tests/intersection-observer";
 const intersect = mockIntersections();
 
-const http = vi.hoisted(() => ({ GET: vi.fn() }));
+const http = vi.hoisted(() => ({
+  GET: vi.fn(),
+  POST: vi.fn(),
+  can: vi.fn(() => false),
+}));
 vi.mock("../../auth/context", () => ({
   useClient: () => ({ http, workspace: () => http }),
 }));
@@ -27,7 +31,7 @@ vi.mock("../../layout/workspace", () => ({
   useWorkspace: () => ({
     workspace: { id: "ws_test" },
     basePath: "/workspaces/test",
-    can: () => false,
+    can: http.can,
   }),
 }));
 vi.mock("react-i18next", () => ({
@@ -1518,7 +1522,10 @@ it("retains a rejected metadata draft so the reader can correct it", async () =>
   ).toHaveProperty("value", "workflow");
 });
 
-it("pauses ranked trace queries for an ambiguous metadata key until corrected", async () => {
+it.each([
+  ["run.label.order_id:order", "Attribute names cannot contain a colon (:)."],
+  [" workflow ", "Use each attribute name only once."],
+])("pauses ranked queries until key %s is corrected", async (draft, error) => {
   const user = typingUser();
   const root = trace();
   http.GET.mockImplementation(async (path, options) => {
@@ -1551,14 +1558,14 @@ it("pauses ranked trace queries for an ambiguous metadata key until corrected", 
   await user.click(screen.getByRole("button", { name: /Metadata/ }));
   await user.click(screen.getByRole("button", { name: "Add filter" }));
   const key = screen.getByRole("combobox", { name: "Metadata key 2" });
-  await user.type(key, "run.label.order_id:order");
+  await user.type(key, draft);
   await user.tab();
   const value = screen.getByRole("textbox", { name: "Metadata value 2" });
   await user.type(value, "123");
   expect(key.getAttribute("aria-invalid")).toBe("true");
   const description = key.getAttribute("aria-describedby");
   expect(document.getElementById(description ?? "")).toBe(
-    screen.getByText("Attribute names cannot contain a colon (:)."),
+    screen.getByText(error),
   );
   await pause();
   await user.keyboard("{Escape}");
@@ -1572,7 +1579,7 @@ it("pauses ranked trace queries for an ambiguous metadata key until corrected", 
 
   await user.click(screen.getByRole("button", { name: /Metadata/ }));
   const reopened = screen.getByRole("combobox", { name: "Metadata key 2" });
-  expect(reopened).toHaveProperty("value", "run.label.order_id:order");
+  expect(reopened).toHaveProperty("value", draft);
   const retainedValue = screen.getByRole("textbox", {
     name: "Metadata value 2",
   });
@@ -1612,4 +1619,119 @@ it("pauses an initially linked metadata filter with an ambiguous key", async () 
   expect(http.GET.mock.calls.map(([path]) => path)).toEqual([
     "/api/v1/trace-backend",
   ]);
+});
+
+it("reviews the full trace selection before starting analysis", async () => {
+  const user = userEvent.setup();
+  http.can.mockReturnValue(true);
+  http.GET.mockImplementation(async (path) => {
+    if (isBackend(path)) return response(descriptor);
+    if (path === "/api/v1/agents")
+      return response({
+        items: [{ id: "ap_test", name: "Support" }],
+        next_cursor: null,
+      });
+    const root = trace();
+    return response({
+      items: isSpans(path)
+        ? []
+        : path === "/api/v1/traces/search"
+          ? [{ root, cost_usd: null, duration_seconds: "10" }]
+          : [root],
+      next_cursor: null,
+    });
+  });
+  http.POST.mockResolvedValue(response({ id: "fan_test" }));
+  const from = "2026-09-10T10:00:11.123Z",
+    to = "2026-09-11T10:00:22.456Z";
+  mount(
+    <TracesPage />,
+    `/?from=${from}&to=${to}&agent_id=ap_test&skill_available=plan&skill_accessed=review&metadata=note%3Dfirst%0Asecond`,
+  );
+  const analyze = await screen.findByRole("button", { name: "Analyze traces" });
+  await waitFor(() => expect(analyze).toHaveProperty("disabled", false));
+  const search = screen.getByRole("searchbox", { name: "Search by ID" });
+  await user.type(search, "run_test");
+  expect(analyze).toHaveProperty("disabled", true);
+  await user.clear(search);
+  await waitFor(() => expect(analyze).toHaveProperty("disabled", false));
+  await user.click(
+    screen.getByRole("button", { name: "Filter by duration or cost" }),
+  );
+  await user.type(
+    screen.getByRole("spinbutton", { name: "Duration Minimum" }),
+    "1",
+  );
+  await user.click(screen.getByRole("button", { name: "Apply" }));
+  expect(analyze).toHaveProperty("disabled", true);
+  const guard = "Clear ID, duration and cost filters to analyze traces.";
+  expect(screen.getByText(guard)).toBeTruthy();
+  await user.click(
+    screen.getByRole("button", { name: /^Remove filter Duration:/ }),
+  );
+  expect(screen.queryByText(guard)).toBeNull();
+  await waitFor(() => expect(analyze).toHaveProperty("disabled", false));
+  await user.click(analyze);
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(await dialog.findByText("Support")).toBeTruthy();
+  expect(
+    dialog.getByRole("textbox", { name: "Trace attributes" }),
+  ).toHaveProperty("value", "note:first\nsecond");
+  expect(dialog.getByDisplayValue("review")).toBeTruthy();
+  expect(http.POST).not.toHaveBeenCalled();
+  await user.click(dialog.getByRole("button", { name: "Start analysis" }));
+  await waitFor(() => expect(http.POST).toHaveBeenCalledTimes(1));
+  expect(http.POST.mock.calls[0][1].body).toMatchObject({
+    started_after: from,
+    started_before: to,
+    agent_id: "ap_test",
+    attribute: ["note:first\nsecond"],
+    skill_available: "plan",
+    skill_accessed: "review",
+  });
+});
+
+it("recovers from an unanalyzable trace Agent without changing the trace window", async () => {
+  const user = userEvent.setup();
+  http.can.mockReturnValue(true);
+  http.GET.mockImplementation(async (path) => {
+    if (isBackend(path)) return response(descriptor);
+    if (path === "/api/v1/agents")
+      return response({
+        items: [
+          { id: "ap_finding", name: "Finding Agent", preset_kind: "finding" },
+        ],
+        next_cursor: null,
+      });
+    return response({ items: [trace()], next_cursor: null });
+  });
+  http.POST.mockResolvedValue(response({ id: "fan_test" }));
+  const from = "2026-09-10T10:00:11.123Z",
+    to = "2026-09-11T10:00:22.456Z";
+  mount(<TracesPage />, `/?from=${from}&to=${to}&agent_id=ap_finding`);
+  const analyze = await screen.findByRole("button", { name: "Analyze traces" });
+  await waitFor(() => expect(analyze).toHaveProperty("disabled", false));
+  await user.click(analyze);
+  const dialog = within(await screen.findByRole("dialog"));
+  const alert = await dialog.findByRole("alert");
+  expect(alert.textContent).toBe(
+    "Choose an analyzable Agent, or switch scope.",
+  );
+  expect(
+    dialog
+      .getByRole("combobox", { name: "Agent" })
+      .getAttribute("aria-describedby"),
+  ).toBe(alert.id);
+  const start = dialog.getByRole("button", { name: "Start analysis" });
+  expect(start).toHaveProperty("disabled", true);
+  expect(http.POST).not.toHaveBeenCalled();
+
+  await user.click(dialog.getByRole("button", { name: "Workspace" }));
+  expect(dialog.queryByRole("alert")).toBeNull();
+  expect(start).toHaveProperty("disabled", false);
+  await user.click(start);
+  await waitFor(() => expect(http.POST).toHaveBeenCalledTimes(1));
+  const body = http.POST.mock.calls[0][1].body;
+  expect(body).toMatchObject({ started_after: from, started_before: to });
+  expect(body).not.toHaveProperty("agent_id");
 });

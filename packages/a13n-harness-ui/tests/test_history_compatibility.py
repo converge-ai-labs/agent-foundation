@@ -8,13 +8,16 @@ from a13n_harness.state import AgentContextStateSnapshot, CapabilityState, Harne
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.display_history import _message_digest, import_display_history, with_display_history
 from a13n_harness_ui.storage import ObjectKind, StoredContinuation
-from a13n_harness_ui.storage.continuations import read_continuation
+from a13n_harness_ui.storage.continuations import ContinuationDisplayV2, read_continuation, write_display_payload
+from a13n_harness_ui.storage.display import DisplayArchive
+from a13n_harness_ui.storage.display_index import DisplayHeader
 from a13n_harness_ui.storage.read_models import project_continuation
 from a13n_harness_ui.transcript_entries import transcript_turns
 from a13n_harness_ui.webui import create_webui
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
+    SystemPromptPart,
     TextPart,
     ThinkingPart,
     ToolCallPart,
@@ -114,6 +117,41 @@ async def seed_history(app, format):
     return selected, history
 
 
+async def test_old_v2_tail_counts_legacy_rows_without_part_links(tmp_path):
+    settings = _settings(tmp_path / "state")
+    configuration = _write_configuration(tmp_path)
+    async with open_harness_ui_app(settings, configuration_path=configuration) as app:
+        thread = await app.create_thread()
+        snapshot = await app._store.threads.get(thread.thread_id)
+        source, _, _ = await app._store.display_reader.source(snapshot)
+        objects = app._store.objects
+        _, display = await write_display_payload(
+            objects,
+            DisplayArchive(
+                tail=import_display_history(
+                    [
+                        ModelRequest(parts=[UserPromptPart("Question")]),
+                        ModelResponse(parts=[TextPart("Answer")]),
+                        ModelRequest(parts=[SystemPromptPart("Hidden instruction")]),
+                    ]
+                )
+            ),
+            checkpoint_id=source,
+        )
+        assert display.tail.entry_count == 3
+        assert display.tail.chunks[-1].last_row == 1
+        legacy = display.model_copy(
+            update={"tail": display.tail.model_copy(update={"entry_count": 0, "turn_count": 0})}
+        )
+        old = await objects.publish_model(object_kind=ObjectKind.continuation_display, value=legacy)
+        assert await app._store.display_index.select(thread.thread_id, source, DisplayHeader(), old.ref)
+
+        page = await app.get_thread_transcript(thread_id=thread.thread_id, limit=1)
+        assert page.total == 3 and page.entries[0].position == 2
+        earlier = await app.get_thread_transcript(thread_id=thread.thread_id, cursor=page.next_cursor, limit=1)
+        assert earlier.entries[0].parts[0].text == "Answer"
+
+
 @pytest.mark.parametrize("format", ["v1", "v2"])
 async def test_history_http_pages_and_originals_never_rewrite_selected_storage(tmp_path, monkeypatch, format):
     settings = _settings(tmp_path / "state")
@@ -149,7 +187,18 @@ async def test_history_http_pages_and_originals_never_rewrite_selected_storage(t
                     async def forbidden(*args, **kwargs):
                         pytest.fail("Reading history must not publish or select a new checkpoint")
 
-                    guard.setattr(app._store.objects, "publish_model", forbidden)
+                    publish = app._store.objects.publish_model
+
+                    async def sidecar_only(**kwargs):
+                        kind, value = kwargs["object_kind"], kwargs["value"]
+                        assert kind in {ObjectKind.display_page, ObjectKind.display_content} or (
+                            kind is ObjectKind.continuation_display
+                            and isinstance(value, ContinuationDisplayV2)
+                            and value.checkpoint_id == selected.continuation.logical_digest
+                        )
+                        return await publish(**kwargs)
+
+                    guard.setattr(app._store.objects, "publish_model", sidecar_only)
                     guard.setattr(app._store.threads, "select_continuation", forbidden)
                     yield app
                 current = await app._store.threads.get(selected.thread_id)

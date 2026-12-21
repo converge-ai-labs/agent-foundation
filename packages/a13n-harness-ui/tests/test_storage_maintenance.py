@@ -132,10 +132,11 @@ async def test_cleanup_of_deleted_thread_does_not_touch_in_progress_sql_selectio
         before_garbage = set(await app._store.objects.references())
         deleted = checkpoint()
         await create_owner(app._store, deleted)
-        await publish_continuation(app._store.objects, deleted)
+        deleted_continuation = await publish_continuation(app._store.objects, deleted)
         await delete_owner(app._store, deleted)
         garbage = set(await app._store.objects.references()) - before_garbage
         garbage = {ref for ref in garbage if ref.object_kind is not ObjectKind.thread_initial_state}
+        assert deleted_continuation in garbage
         age_objects(app._store, garbage)
         app._store.checkpoints._grace = 0
         assert await app._store.checkpoints.prune() == 0
@@ -165,7 +166,7 @@ async def test_cleanup_of_deleted_thread_does_not_touch_in_progress_sql_selectio
         await asyncio.wait_for(entered.wait(), 10)
         try:
             before = set(await app._store.objects.references())
-            assert await app._store.checkpoints.prune() == 3
+            assert await app._store.checkpoints.prune() == len(garbage)
             assert set(await app._store.objects.references()) == before - garbage
         finally:
             release.set()

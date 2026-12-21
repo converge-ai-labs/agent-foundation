@@ -29,6 +29,27 @@ _DIGEST = 64
 _ID = 128
 
 
+class DisplaySidecarRecord(Base):
+    """Replaceable materialization of an exact legacy display source."""
+
+    __tablename__ = "display_sidecar"
+
+    thread_id: Mapped[str] = mapped_column(ForeignKey("thread.thread_id", ondelete="CASCADE"), primary_key=True)
+    source_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    projection_version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    display_digest: Mapped[str] = mapped_column(String(_DIGEST), nullable=False)
+
+
+class DisplayIndexRecord(Base):
+    """Small exact-source headers; no transcript payloads."""
+
+    __tablename__ = "display_index"
+
+    thread_id: Mapped[str] = mapped_column(ForeignKey("thread.thread_id", ondelete="CASCADE"), primary_key=True)
+    source_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    metadata_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class AcceptedConfigurationRecord(Base):
     __tablename__ = "accepted_configuration"
 
@@ -618,64 +639,6 @@ class ThreadWorkRecord(Base):
     notes_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
-class ThreadInspectionRecord(Base):
-    """Rebuildable inspection index for one exact selected Thread source."""
-
-    __tablename__ = "thread_inspection"
-
-    thread_id: Mapped[str] = mapped_column(
-        String(80), ForeignKey("thread.thread_id", ondelete="CASCADE"), primary_key=True
-    )
-    source_id: Mapped[str] = mapped_column(String(80), nullable=False)
-    version: Mapped[int] = mapped_column(Integer, nullable=False)
-    sealed_prefix_digest: Mapped[str | None] = mapped_column(String(64))
-    message_count: Mapped[int] = mapped_column(Integer, nullable=False)
-    turn_count: Mapped[int] = mapped_column(Integer, nullable=False)
-    metadata_json: Mapped[str] = mapped_column(Text, nullable=False)
-    payload_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
-    accessed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True, index=True)
-
-
-class TranscriptEntryRecord(Base):
-    __tablename__ = "transcript_entry"
-    __table_args__ = (Index("ix_transcript_entry_title", "thread_id", "has_title_context", "position"),)
-
-    thread_id: Mapped[str] = mapped_column(
-        String(80), ForeignKey("thread_inspection.thread_id", ondelete="CASCADE"), primary_key=True
-    )
-    position: Mapped[int] = mapped_column(Integer, primary_key=True)
-    value_zstd: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    value_digest: Mapped[str] = mapped_column(String(32), nullable=False)
-    has_title_context: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("0"))
-
-
-class TranscriptToolCallRecord(Base):
-    """Narrow index from tool_call_id to transcript entry position within a Thread."""
-
-    __tablename__ = "transcript_tool_call"
-    __table_args__ = (Index("ix_transcript_tool_call_position", "thread_id", "position"),)
-
-    thread_id: Mapped[str] = mapped_column(
-        String(80), ForeignKey("thread_inspection.thread_id", ondelete="CASCADE"), primary_key=True
-    )
-    tool_call_id: Mapped[str] = mapped_column(String(256), primary_key=True)
-    position: Mapped[int] = mapped_column(Integer, primary_key=True)
-
-
-class TranscriptTurnRecord(Base):
-    __tablename__ = "transcript_turn"
-    __table_args__ = (Index("ix_transcript_turn_input", "thread_id", "input_position"),)
-
-    thread_id: Mapped[str] = mapped_column(
-        String(80), ForeignKey("thread_inspection.thread_id", ondelete="CASCADE"), primary_key=True
-    )
-    position: Mapped[int] = mapped_column(Integer, primary_key=True)
-    turn_id: Mapped[str] = mapped_column(Text, nullable=False)
-    input_position: Mapped[int] = mapped_column(Integer, nullable=False)
-    end_position: Mapped[int] = mapped_column(Integer, nullable=False)
-    value_json: Mapped[str] = mapped_column(Text, nullable=False)
-
-
 class WebuiDraftRecord(Base):
     """Current bounded editing state, independent of Thread execution configuration."""
 
@@ -767,6 +730,12 @@ class ChildExecutionRecord(Base):
         ),
         UniqueConstraint("child_thread_id", "segment_index", name="segment"),
         Index("ix_child_execution_parent_status", "parent_thread_id", "status", "execution_id"),
+        Index(
+            "ix_child_execution_detail_expiry",
+            "updated_at",
+            "execution_id",
+            sqlite_where=text("selected_checkpoint_digest IS NOT NULL AND status != 'running'"),
+        ),
     )
 
     execution_id: Mapped[str] = mapped_column(String(80), primary_key=True)
@@ -783,6 +752,7 @@ class ChildExecutionRecord(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
     selected_checkpoint_schema_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     selected_checkpoint_digest: Mapped[str | None] = mapped_column(String(_DIGEST), nullable=True)
+    outcome_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     resumed_from: Mapped[str | None] = mapped_column(
         String(80), ForeignKey("child_execution.execution_id", ondelete="RESTRICT"), nullable=True, unique=True
     )

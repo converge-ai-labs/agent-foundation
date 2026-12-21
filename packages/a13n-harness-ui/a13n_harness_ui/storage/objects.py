@@ -37,6 +37,7 @@ _SUPPORTED_OBJECT_SCHEMA_VERSION = "1"
 _SUPPORTED_PAYLOAD_CODEC_VERSIONS = frozenset({"1", "2"})
 OBJECT_GRACE_SECONDS = 86400
 _REFERENCE_READ_AHEAD = 256  # One entry per possible two-digit digest prefix.
+_SMALL_ENVELOPE_BYTES = 1024 * 1024
 _ObjectModelT = TypeVar("_ObjectModelT", bound=BaseModel)
 _PAYLOAD_ADAPTER = TypeAdapter(JsonValue)
 _LOGGER = get_logger(__name__)
@@ -85,6 +86,8 @@ class ObjectKind(StrEnum):
     continuation_state = "continuation-state"
     continuation_display = "continuation-display"
     display_segment = "display-segment"
+    display_page = "display-page"
+    display_content = "display-content"
     live_transcript = "live-transcript"
     child_checkpoint = "child-checkpoint"
     environment_state = "environment-state"
@@ -243,6 +246,9 @@ class ImmutableObjectStore:
             ObjectKind.thread_initial_state,
             ObjectKind.continuation,
             ObjectKind.continuation_state,
+            ObjectKind.continuation_display,
+            ObjectKind.display_page,
+            ObjectKind.display_content,
             ObjectKind.child_checkpoint,
         }:
             return "2"
@@ -713,7 +719,25 @@ class ImmutableObjectStore:
             ) from exc
         header_fields = _encoded_header_fields(envelope)
         sort_payload = envelope.payload_codec_version == "1"
-        if not _matches_canonical_envelope(header_fields, envelope.payload, uncompressed, sort_payload=sort_payload):
+        # Bounded display reads can encode once with the same canonical encoder.
+        # Native and large payloads retain streaming verification.
+        encoded = (
+            _canonical_json(envelope.payload, sort_keys=sort_payload)
+            if len(uncompressed) <= _SMALL_ENVELOPE_BYTES
+            and (
+                (
+                    envelope.object_kind == ObjectKind.continuation
+                    and isinstance(envelope.payload, dict)
+                    and envelope.payload.get("schema_version") == "2"
+                )
+                or envelope.object_kind
+                in {ObjectKind.continuation_display, ObjectKind.display_page, ObjectKind.display_content}
+            )
+            else None
+        )
+        if not _matches_canonical_envelope(
+            header_fields, envelope.payload, uncompressed, sort_payload=sort_payload, encoded_payload=encoded
+        ):
             raise ObjectIntegrityError(
                 "Immutable object content is not in canonical form.",
                 code="object_not_canonical",
@@ -721,7 +745,7 @@ class ImmutableObjectStore:
         del uncompressed
         identity_hasher = hashlib.sha256()
         for chunk in _iter_canonical_envelope(
-            header_fields, envelope.payload, sort_payload=sort_payload, identity=True
+            header_fields, envelope.payload, sort_payload=sort_payload, identity=True, encoded_payload=encoded
         ):
             identity_hasher.update(chunk)
         expected = identity_hasher.hexdigest()
@@ -784,6 +808,7 @@ def _iter_canonical_envelope(
     *,
     sort_payload: bool,
     identity: bool = False,
+    encoded_payload: bytes | None = None,
 ) -> Iterator[bytes | memoryview]:
     # Codec 2 retains payload mapping order: providers render structured tool
     # results as text, so sorting a checkpoint would change the resumed prompt.
@@ -801,19 +826,29 @@ def _iter_canonical_envelope(
         yield _canonical_json(key)
         yield b":"
         if key == "payload":
-            yield from _iter_canonical_json(payload, sort_keys=sort_payload)
+            if encoded_payload is not None:
+                yield encoded_payload
+            else:
+                yield from _iter_canonical_json(payload, sort_keys=sort_payload)
         else:
             yield header_fields[key]
     yield b"}"
 
 
 def _matches_canonical_envelope(
-    header_fields: Mapping[str, bytes], payload: JsonValue, target: bytes, *, sort_payload: bool
+    header_fields: Mapping[str, bytes],
+    payload: JsonValue,
+    target: bytes,
+    *,
+    sort_payload: bool,
+    encoded_payload: bytes | None = None,
 ) -> bool:
     view = memoryview(target)
     offset = 0
     total = len(view)
-    for chunk in _iter_canonical_envelope(header_fields, payload, sort_payload=sort_payload):
+    for chunk in _iter_canonical_envelope(
+        header_fields, payload, sort_payload=sort_payload, encoded_payload=encoded_payload
+    ):
         end = offset + len(chunk)
         if end > total or view[offset:end] != chunk:
             return False

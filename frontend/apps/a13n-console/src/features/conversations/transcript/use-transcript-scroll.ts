@@ -5,6 +5,7 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { loadEarlierAt } from "./earlier-boundary";
 
 type Mode = "following" | "reading" | "jumping";
 interface ScrollController {
@@ -37,6 +38,7 @@ export function useTranscriptScroll(
     let mode: Mode = inspection.current.startAtTop ? "reading" : "following";
     let readerScrolling = false;
     let movingAway = false;
+    let touchY: number | undefined;
     let lastTop = stage.scrollTop;
     const capture = () => {
       const edge = stage.getBoundingClientRect().top;
@@ -46,7 +48,12 @@ export function useTranscriptScroll(
       const message =
         run &&
         [...run.querySelectorAll<HTMLElement>("[data-message-id]")].find(
-          (item) => item.getBoundingClientRect().bottom > edge,
+          (item) => {
+            const bounds = item.getBoundingClientRect();
+            return (
+              bounds.bottom > edge && bounds.top < edge + stage.clientHeight
+            );
+          },
         );
       return run
         ? {
@@ -90,6 +97,7 @@ export function useTranscriptScroll(
         if (stage.scrollTop !== lastTop) movingAway = stage.scrollTop < lastTop;
         setMode(atEnd() && !movingAway ? "following" : "reading");
         anchor = capture();
+        if (stage.scrollTop < lastTop) loadEarlierAt(stage);
       } else updateJump();
       lastTop = stage.scrollTop;
     };
@@ -104,6 +112,10 @@ export function useTranscriptScroll(
     const onGestureEnd = () => {
       // Scrollbar taps and touches can also finish without moving the stage.
       if (readerScrolling && !movingAway && atEnd()) followLatest();
+    };
+    const onTouchStart = (event: TouchEvent) => {
+      touchY =
+        event.touches.length === 1 ? event.touches[0]?.clientY : undefined;
     };
     const readerScroll = (event: Event) => {
       if (
@@ -134,15 +146,23 @@ export function useTranscriptScroll(
       }
       // Keyup can precede the browser’s first animated scroll frame. Remember
       // upward intent so that ending the gesture cannot immediately undo it.
+      const previousTouchY = touchY;
+      if (event.type === "touchmove") onTouchStart(event as TouchEvent);
       movingAway =
         (event instanceof WheelEvent && event.deltaY < 0) ||
-        (event instanceof KeyboardEvent && !towardEnd);
+        (event instanceof KeyboardEvent && !towardEnd) ||
+        (event.type === "touchmove" &&
+          touchY !== undefined &&
+          previousTouchY !== undefined &&
+          touchY > previousTouchY);
       lastTop = stage.scrollTop;
       // Stop following at the gesture, before a resize can race the scroll event.
       if (mode === "jumping") move(stage.scrollTop);
       readerScrolling = true;
       setMode("reading");
       anchor = capture();
+      // A gesture at the very top cannot move the viewport.
+      if (movingAway && stage.scrollTop <= 1) loadEarlierAt(stage);
     };
     const restore = (saved: typeof anchor, changedLevel = false) => {
       if (mode === "following") align();
@@ -166,7 +186,9 @@ export function useTranscriptScroll(
               stage.getBoundingClientRect().top -
                 Math.max(0, bounds.height - stage.clientHeight),
             )
-          : saved.top;
+          : message
+            ? saved.top
+            : saved.runTop;
         readerScrolling = false;
         move(stage.scrollTop + bounds.top - top);
         updateJump();
@@ -198,6 +220,7 @@ export function useTranscriptScroll(
     observer.observe(stage);
     stage.addEventListener("scroll", onScroll, { passive: true });
     stage.addEventListener("scrollend", onScrollEnd);
+    stage.addEventListener("touchstart", onTouchStart, { passive: true });
     for (const event of ["wheel", "touchmove", "pointerdown", "keydown"])
       stage.addEventListener(event, readerScroll, { passive: true });
     for (const event of ["touchend", "pointerup", "keyup"])
@@ -211,6 +234,7 @@ export function useTranscriptScroll(
       observer.disconnect();
       stage.removeEventListener("scroll", onScroll);
       stage.removeEventListener("scrollend", onScrollEnd);
+      stage.removeEventListener("touchstart", onTouchStart);
       for (const event of ["wheel", "touchmove", "pointerdown", "keydown"])
         stage.removeEventListener(event, readerScroll);
       for (const event of ["touchend", "pointerup", "keyup"])

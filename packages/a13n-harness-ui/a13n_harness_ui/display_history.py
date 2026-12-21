@@ -99,7 +99,7 @@ def import_display_history(messages: Sequence[ModelMessage], *, position_offset:
                 state="completed",
                 first_stream_id="0-0",
                 last_stream_id="0-0",
-                started_at=message.timestamp or datetime.now(UTC),
+                started_at=message.timestamp or datetime(1970, 1, 1, tzinfo=UTC),
                 content=content,
             )
         )

@@ -1254,19 +1254,27 @@ async def test_browser_tools_navigate_chromium_settings_and_host_files(native_br
 
 
 async def test_attach_keeps_runtime_reporting_opt_in_for_page_and_cross_site_frame(isolated_backend, workflow_site):
-    from a13n_harness.capabilities.browser.actions import LoadCondition
+    from a13n_harness.capabilities.browser.actions import ElementCondition, LoadCondition, Locator
     from a13n_harness.capabilities.browser.cdp import Frame
 
     async with isolated_backend() as backend:
         browser = backend.browser
         contexts: set[str] = set()
         browser.client.register.Runtime.executionContextCreated(lambda event, session: contexts.add(session))
-        await backend.navigate(workflow_site)
+        assert json.loads(await backend.navigate(workflow_site))["verification"] == "passed"
+        assert json.loads(await backend.wait(LoadCondition(kind="load")))["verification"] == "passed"
+        # Main-document readiness can precede discovery of the cross-site document.
+        cross_site = ElementCondition(kind="element", target=Locator(kind="locator", name="Cross input"))
+        ready = json.loads(await backend.wait(cross_site))
+        assert ready["verification"] == "passed", ready
         await backend.observe()
         page = backend.page
         assert page.frame_sessions, "fixture must include an attached out-of-process iframe"
-        assert json.loads(await backend.wait(LoadCondition(kind="load")))["verification"] == "passed"
-        assert json.loads(await backend.read("text", frame_index=1))["frame_index"] == 1
+        cross_site_index = next(
+            index for index, frame in enumerate(page.frames.values()) if frame.identity in page.frame_sessions
+        )
+        read = json.loads(await backend.read("text", frame_index=cross_site_index))
+        assert read["frame_index"] == cross_site_index and urlsplit(read["url"]).query == "label=Cross"
         assert await backend.js("Promise.resolve(document.readyState)") in {"interactive", "complete"}
         assert (await backend.cdp("Runtime.evaluate", {"expression": "21 * 2"}))["result"]["value"] == 42
         assert not contexts

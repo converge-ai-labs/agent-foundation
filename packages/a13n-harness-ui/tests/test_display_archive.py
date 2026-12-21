@@ -13,6 +13,7 @@ from a13n_harness_ui.storage.contracts import Continuation
 from a13n_harness_ui.storage.display import (
     DisplayArchive,
     crop_display_archive,
+    prepare_display,
     read_display,
     read_display_windows,
     seal_display,
@@ -71,34 +72,29 @@ async def test_archive_reopens_without_reading_prefix_and_rebuilds_exact_coordin
         monkeypatch.setattr(store.objects, "read_model", record)
         reopened = await read_continuation(store.objects, selected, include_display=True)
         assert reopened.display is not None
-        assert await seal_display(store.objects, reopened.display) == archive
+        assert reopened.display.prefix is None and reopened.display.seals
+        assert reopened.display.entry_offset == archive.entry_offset
+        assert reopened.display.turn_offset == archive.turn_offset
         collector = DisplayHistoryCollector((), reopened.display.tail)
         assert len(collector.capture().items) == 2
-        assert seen == [ObjectKind.continuation, ObjectKind.continuation_state, ObjectKind.continuation_display]
+        assert seen == [
+            ObjectKind.continuation,
+            ObjectKind.continuation_state,
+            ObjectKind.continuation_display,
+            ObjectKind.display_page,
+        ]
         assert len(reopened.model_dump_json()) < 5000
 
-        from a13n_harness_ui.storage.continuations import read_conversation_json
-        from a13n_harness_ui.surfaces import TranscriptPage
-
-        seen.clear()
-        raw = await read_conversation_json(store.objects, selected)
-        page = TranscriptPage.model_validate_json(raw)
-        assert seen == [ObjectKind.continuation]
-        assert page.total == 2 * count
-        assert len(page.turns) == 8
-        assert page.entries[-1] == display_entries(original)[-1]
-        assert page.turns[-1].input_position == 2 * (count - 1)
-        assert len(raw.encode()) < 256 * 1024
+        assert (await read_display(store.objects, reopened.display)).items == original.items
 
 
-async def test_invalid_recent_projection_does_not_block_seal_or_checkpoint(tmp_path):
+async def test_invalid_legacy_row_does_not_block_seal_or_checkpoint(tmp_path):
     original = history(2)
     answer = original.items[1].content["entry"]
     answer["parts"].append({"kind": "tool_call", "tool_name": "tool", "tool_call_id": "x" * 257})
     async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
         archive = await seal_display(store.objects, DisplayArchive(tail=original))
         assert archive.entry_offset == 2
-        assert archive.recent_prefix is None
         # Publication can also encounter the invalid row in the revisable suffix.
         value = Continuation(
             harness_release="test",
@@ -113,26 +109,6 @@ async def test_invalid_recent_projection_does_not_block_seal_or_checkpoint(tmp_p
         saved = await read_continuation(store.objects, ref, include_display=True)
         assert saved.display is not None
         assert saved.display.tail == original
-
-
-def test_oversized_preview_preserves_turn_boundaries_without_unhiding_text():
-    from a13n_harness_ui.display_projection import optional_conversation_window
-
-    original = history(8)
-    for item in original.items:
-        if item.content["entry"]["message_kind"] != "response":
-            continue
-        item.content["entry"]["parts"] = [
-            {"kind": "assistant", "text": "hidden preset", "metadata": {"display": False}},
-            *({"kind": "assistant", "text": "河" * 4000} for _ in range(3)),
-        ]
-    page, _, _ = optional_conversation_window(original, 0, None)
-    assert page is not None
-    assert len(page.model_dump_json().encode()) < 256 * 1024
-    assert [entry.position for entry in page.entries] == list(range(16))
-    for entry in page.entries[1::2]:
-        assert entry.preview
-        assert not entry.parts
 
 
 async def test_crop_display_archive_reuses_sealed_turns_for_tail_edits(tmp_path, monkeypatch):
@@ -169,7 +145,8 @@ async def test_crop_display_archive_reuses_sealed_turns_for_tail_edits(tmp_path,
         assert display_turns(await read_display(store.objects, earlier)) == turns[:1]
 
 
-async def test_tail_alias_is_rejected_when_also_present_in_sealed_turn(tmp_path):
+@pytest.mark.parametrize("write", [seal_display, prepare_display], ids=["v1", "v2"])
+async def test_tail_alias_is_rejected_when_also_present_in_sealed_turn(tmp_path, write):
     original = history(2)
     items = tuple(
         item.model_copy(update={"content": {**item.content, "metadata": {"source_id": "reused-input"}}})
@@ -178,8 +155,8 @@ async def test_tail_alias_is_rejected_when_also_present_in_sealed_turn(tmp_path)
         for item in original.items
     )
     async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
-        archive = await seal_display(store.objects, DisplayArchive(tail=DisplayHistory(items=items)))
-        assert archive.prefix is not None
+        archive = await write(store.objects, DisplayArchive(tail=DisplayHistory(items=items)))
+        assert archive.prefix_digest is not None
         assert await crop_display_archive(store.objects, archive, "reused-input") is None
 
 
@@ -204,123 +181,6 @@ async def test_failed_prefix_publication_does_not_mutate_source(tmp_path, monkey
         monkeypatch.setattr(store.objects, "publish_model", publish)
         archived = await seal_display(store.objects, original)
         assert (await read_display(store.objects, archived)).items == original.tail.items
-
-
-async def test_turn_content_revision_matches_sealed_and_rebuilt_entries(tmp_path):
-    from a13n_harness_ui.storage import Thread
-    from a13n_harness_ui.surfaces import TranscriptTurn
-    from a13n_harness_ui.thread_projection import build_thread_inspection
-
-    state = HarnessState.new()
-    thread = Thread.model_construct(thread_id=state.thread_id, continuation=None)
-    original = history(3)
-    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
-        archive = await seal_display(store.objects, DisplayArchive(tail=original))
-        stored = Continuation(
-            harness_release="test",
-            created_at=datetime.now(UTC),
-            run_composition=ObjectRef(
-                object_kind=ObjectKind.run_composition, object_schema_version="1", logical_digest="a" * 64
-            ),
-            harness_state=state,
-            display=archive,
-        )
-        suffix = build_thread_inspection(thread, stored)
-        full = build_thread_inspection(thread, stored.model_copy(update={"display": DisplayArchive(tail=original)}))
-        assert suffix.turns[-1].value_json == full.turns[-1].value_json
-        before = TranscriptTurn.model_validate_json(suffix.turns[-1].value_json)
-        changed_entry = archive.tail.items[-1].content["entry"]
-        changed_entry = {**changed_entry, "parts": [{**changed_entry["parts"][0], "text": "corrected"}]}
-        changed = archive.tail.model_copy(
-            update={
-                "items": (
-                    *archive.tail.items[:-1],
-                    archive.tail.items[-1].model_copy(
-                        update={"content": {**archive.tail.items[-1].content, "entry": changed_entry}}
-                    ),
-                )
-            }
-        )
-        updated = build_thread_inspection(
-            thread, stored.model_copy(update={"display": archive.model_copy(update={"tail": changed})})
-        )
-        after = TranscriptTurn.model_validate_json(updated.turns[-1].value_json)
-        assert before.content_revision and before.content_revision != after.content_revision
-
-
-async def test_rebuild_reuses_sealed_windows_when_another_checkpoint_wins(tmp_path, monkeypatch):
-    from unittest.mock import Mock
-
-    import a13n_harness_ui.thread_projection as projection
-    from a13n_harness_ui.app import open_harness_ui_app
-    from a13n_harness_ui.display_history import DisplayHistory
-    from a13n_harness_ui.errors import ThreadError
-    from a13n_harness_ui.storage.read_models import project_continuation
-
-    from .test_app import _settings, _write_configuration
-
-    seed = history(2).items
-    async with open_harness_ui_app(
-        _settings(tmp_path / "state"), configuration_path=_write_configuration(tmp_path)
-    ) as app:
-        summary = await app.create_thread()
-        store = app._store
-        thread = await store.threads.get(summary.thread_id)
-        state = HarnessState.new(thread_id=thread.thread_id)
-        archive = await seal_display(store.objects, DisplayArchive(tail=DisplayHistory(items=seed)))
-        value = Continuation(
-            harness_release="test",
-            created_at=datetime.now(UTC),
-            run_composition=ObjectRef(
-                object_kind=ObjectKind.run_composition, object_schema_version="1", logical_digest="a" * 64
-            ),
-            harness_state=state,
-            display=archive,
-        )
-
-        async def advance(previous, current):
-            ref = await publish_continuation(store.objects, current)
-            return await store.threads.select_continuation(
-                thread_id=thread.thread_id, expected=previous, replacement=ref, read_model=project_continuation(current)
-            )
-
-        first = await advance(None, value)
-        second = None
-
-        async def raced(objects, selected):
-            nonlocal second
-            windows = await read_windows(objects, selected)
-            assert second is None
-            second = await advance(first.continuation, value)
-            return windows
-
-        read_windows = projection.read_display_windows
-        monkeypatch.setattr(projection, "read_display_windows", raced)
-        with pytest.raises(ThreadError) as stale:
-            await app.get_thread_transcript(
-                thread_id=thread.thread_id, expected_continuation_id=first.continuation.logical_digest
-            )
-        assert stale.value.code == "thread_history_continuation_changed"
-        assert second is not None
-        monkeypatch.setattr(projection, "read_display_windows", Mock(side_effect=AssertionError("prefix reread")))
-        page = await app.get_thread_transcript(thread_id=thread.thread_id)
-        assert page.total == len(seed) and page.continuation_id == second.continuation.logical_digest
-        # Miss one notification, then let the next tail catch up directly.
-        missed = await advance(second.continuation, value)
-        latest = await advance(missed.continuation, value)
-        tail = projection.build_thread_inspection(latest, value)
-        assert tail.entry_offset > 0
-        assert await store.inspections.publish(
-            thread.thread_id,
-            latest.continuation.logical_digest,
-            tail,
-            expected_source=missed.continuation.logical_digest,
-        )
-        assert (await app.get_thread_transcript(thread_id=thread.thread_id)).entries == page.entries
-
-        # A browser can catch up from the same persisted prefix after a restart.
-        await advance(latest.continuation, value)
-        assert (await app.get_thread_transcript(thread_id=thread.thread_id)).entries == page.entries
 
 
 async def test_separate_seals_preserve_reused_response_groups_and_output_positions(tmp_path):

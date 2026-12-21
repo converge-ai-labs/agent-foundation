@@ -165,3 +165,14 @@ Konfiguriere den optionalen, dauerhaft aktiven Bot unter `webui.bot:` in `a13n-h
 ## Objektspeicher
 
 Harness UI hält automatisch einen lokalen Objektspeicher pro Thread vor (`ObjectStoreSettings` in `HarnessUiSettings` bei der Einbettung). So können Tools Medien und große Ausgaben über `object_ref_tools` in späteren Tool-Aufrufen wiederverwenden, ohne Base64-Nutzdaten im Modellverlauf zu wiederholen.
+
+## Aufbewahrung von Subagenten-Details
+
+Harness UI bewahrt den detaillierten Verlauf und den Checkpoint zum Fortsetzen eines abgeschlossenen Subagenten standardmäßig sieben Tage auf. Danach bleiben Status, Fehlerinformationen und die gespeicherte Abschlussantwort einsehbar. Wenn Sie die Arbeit fortsetzen möchten, beauftragen Sie einen neuen Subagenten und geben Sie ihm die gespeicherte Antwort als Kontext.
+
+Setzen Sie in der YAML-Hauptdatei eine positive Anzahl von Tagen oder `"never"`, um den automatischen Ablauf zu deaktivieren. Starten Sie Harness UI danach neu.
+
+```yaml
+process:
+  subagent_detail_retention_days: "never"
+```

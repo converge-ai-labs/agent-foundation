@@ -59,10 +59,11 @@ from a13n_harness_ui.model_accounts import (
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.storage import ObjectKind
 from a13n_harness_ui.storage.continuations import (
-    ContinuationDisplay,
+    ContinuationDisplayV2,
     ContinuationState,
     publish_continuation,
     read_continuation,
+    restore_archive,
 )
 from a13n_harness_ui.surfaces import (
     DecisionResponseBatch,
@@ -1012,6 +1013,7 @@ async def test_native_run_excludes_display_but_every_saved_checkpoint_retains_it
     tmp_path: Path, monkeypatch, failed_entry: bool
 ) -> None:
     from a13n_harness_ui.display_history import saved_display_history
+    from a13n_harness_ui.storage.display import read_display
 
     root = _write_configuration(tmp_path)
     settings = _settings(tmp_path / "state")
@@ -1048,9 +1050,9 @@ async def test_native_run_excludes_display_but_every_saved_checkpoint_retains_it
             value = kwargs["value"]
             if isinstance(value, ContinuationState):
                 assert saved_display_history(value.harness_state) is None
-            if isinstance(value, ContinuationDisplay):
-                display = value.archive.tail
-                assert display is not None
+            if isinstance(value, ContinuationDisplayV2):
+                archive = await restore_archive(app._store.objects, value)
+                display = await read_display(app._store.objects, archive)
                 assert "display-only old prompt" in str(display.items)
                 publications.append(display)
             return await publish(**kwargs)
@@ -2414,8 +2416,7 @@ async def test_input_directory_and_bidirectional_history_use_saved_turn_boundari
             await app.get_thread_inputs(thread_id=thread.thread_id, cursor=index.next_cursor)
 
 
-async def test_oversized_history_is_indexed_once_and_hot_inspections_never_decode_native_state(tmp_path, monkeypatch):
-    from a13n_harness_ui.storage.inspection import InspectionData
+async def test_oversized_history_keeps_compatibility_coordinates_without_reloading_native_state(tmp_path, monkeypatch):
     from a13n_harness_ui.storage.read_models import project_continuation
     from a13n_harness_ui.thread_projection import ThreadProjectionService
     from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
@@ -2485,16 +2486,15 @@ async def test_oversized_history_is_indexed_once_and_hot_inspections_never_decod
         )
         assert (await fresh.transcript(thread_id=thread.thread_id, limit=1)).entries == page.entries[-1:]
         assert native_reads == 1
-        assert not app._projections._inspection_loads
-        # A delayed rebuild must not replace the index of a newer selected head.
-        assert not await app._store.inspections.publish(
-            thread.thread_id, thread.continuation.logical_digest, InspectionData("{}", (), ())
-        )
-        assert await app._store.inspections.header(thread.thread_id, replacement.logical_digest) is not None
+        with pytest.raises(ThreadError) as error:
+            await fresh.transcript(
+                thread_id=thread.thread_id, expected_continuation_id=thread.continuation.logical_digest
+            )
+        assert error.value.code == "thread_history_continuation_changed"
         assert selected.continuation == replacement
 
 
-async def test_history_rebuilds_share_only_their_thread_and_focus_does_not_load_inspectors(tmp_path, monkeypatch):
+async def test_history_materialization_is_thread_local_and_focus_does_not_load_inspectors(tmp_path, monkeypatch):
     from a13n_harness_ui.storage import StoredThreadInitialState
 
     async with open_harness_ui_app(
@@ -2537,8 +2537,7 @@ async def test_history_rebuilds_share_only_their_thread_and_focus_does_not_load_
                         assert watch.snapshot.thread.thread.thread_id == first.thread_id
             finally:
                 release.set()
-        assert len(results) == 2 and first_reads == 1
-        assert not app._projections._inspection_loads
+        assert len(results) == 2 and all(page.total == 0 for page in results)
 
 
 async def test_preparation_failure_after_handoff_saves_intact_display_and_reopens(tmp_path, monkeypatch):

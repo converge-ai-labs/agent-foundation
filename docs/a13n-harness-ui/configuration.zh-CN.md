@@ -165,3 +165,14 @@ webui:
 ## 对象存储
 
 Harness UI 自动维护会话级本地对象存储（嵌入调用时可通过 `HarnessUiSettings` 的 `ObjectStoreSettings` 配置），支持通过 `object_ref_tools` 在工具调用间直接传递媒体与大型输出引用，避免在模型历史中重复携带 Base64 字节。
+
+## 子代理详情保留期
+
+子代理结束并进入空闲状态后，Harness UI 默认保留七天的详细历史和可恢复的检查点。到期后，仍可查看执行状态、失败信息和已保存的最终回答。如果还要继续这项工作，可以委派新的子代理，并把之前的回答作为上下文。
+
+在根 YAML 文件中设置正整数天数，或设为 `"never"` 禁用过期清理。重启 Harness UI 后生效。
+
+```yaml
+process:
+  subagent_detail_retention_days: "never"
+```

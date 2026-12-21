@@ -142,13 +142,13 @@ from a13n_harness_ui.storage import (
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
 from a13n_harness_ui.storage.continuations import publish_continuation, remove_continuation
 from a13n_harness_ui.storage.contracts import DIRECTORY_FIELDS, StoredDeferredInput, ThreadReadModel
-from a13n_harness_ui.storage.display import DisplayArchive, seal_display
+from a13n_harness_ui.storage.display import DisplayArchive, prepare_display
+from a13n_harness_ui.storage.display_index import DisplayHeader
 from a13n_harness_ui.storage.read_models import project_continuation
 from a13n_harness_ui.storage.tool_executions import completion_ids, execution_composition, state_completion_ids
 from a13n_harness_ui.subagent_operator import HarnessUiSubagentOperator
 from a13n_harness_ui.surfaces import ApprovalDecision, ExternalToolResult, RunModelOverrides, ThreadDeferredResponse
 from a13n_harness_ui.thread_files import ThreadFiles
-from a13n_harness_ui.thread_projection import build_thread_inspection
 from a13n_harness_ui.thread_service import MessageRewind, ThreadService, resolve_working_directories
 from a13n_harness_ui.thread_work import ThreadWorkService
 from a13n_harness_ui.tool_evidence import ToolEvidenceCollector
@@ -342,14 +342,13 @@ class RootRunExecutor:
             Callable[[ResolvedRunComposition], tuple[AbstractCapability[AgentContext], ...]] | None
         ) = None
         self.observe_thread_branch: Callable[[Thread], Awaitable[None]] | None = None
-        self._pending_inspections: dict[
+        self._pending_read_models: dict[
             str,
-            tuple[Thread, ObjectRef, HarnessState, Continuation, str, str, Sequence[ModelMessage] | None],
+            tuple[Thread, ObjectRef, HarnessState, ObjectRef | None, Sequence[ModelMessage] | None],
         ] = {}
-        self._inspection_tasks: dict[str, asyncio.Task[None]] = {}
-        self._inspection_slots = CapacityLimiter(2)
-        self._running_inspections: set[str] = set()
-        self._last_indexed_sources: dict[str, str] = {}
+        self._read_model_tasks: dict[str, asyncio.Task[None]] = {}
+        self._read_model_slots = CapacityLimiter(2)
+        self._running_read_models: set[str] = set()
 
     @cached_property
     def _agents(self) -> AgentReconstructor:
@@ -1186,7 +1185,7 @@ class RootRunExecutor:
             if archive is None and legacy_display is not None:
                 archive = DisplayArchive(tail=legacy_display)
             if archive is not None:
-                archive = await seal_display(self._store.objects, archive)
+                archive = await prepare_display(self._store.objects, archive)
 
             def prepare_history() -> tuple[HarnessState, GoalView | None, DisplayHistoryCollector]:
                 # Deferred/planned continuation restores its checkpoint state. For a prompt,
@@ -1946,10 +1945,9 @@ class RootRunExecutor:
                 if on_checkpoint is not None:
                     on_checkpoint(continuation)
                 try:
-                    await self._drain_inspection(thread.thread_id)
+                    await self._drain_read_models(thread.thread_id)
                 finally:
-                    self._pending_inspections.pop(thread.thread_id, None)
-                    self._last_indexed_sources.pop(thread.thread_id, None)
+                    self._pending_read_models.pop(thread.thread_id, None)
                 if continuation.error is not None:
                     get_logger(__name__).error(
                         "Root continuation save failed: thread_id=%s exception_type=%s",
@@ -2093,7 +2091,7 @@ class RootRunExecutor:
             composition = None
         else:
             stored_continuation = await self._store.read_continuation(
-                thread.thread_id, thread.continuation, include_display=True
+                thread.thread_id, thread.continuation, include_display=True, for_publication=True
             )
             state = stored_continuation.harness_state
             archive = stored_continuation.display
@@ -2189,38 +2187,17 @@ class RootRunExecutor:
                     await self._remove_run_checkpoint(thread.thread_id, superseded)
         except Exception as exc:
             return RootContinuationSelection(status="failed", reference=published_ref, error=exc)
-        step_expected_source = (
-            thread.continuation.logical_digest
-            if thread.continuation is not None
-            else f"initial:{thread.initial_state.logical_digest}"
-        )
-        self._last_indexed_sources.setdefault(thread.thread_id, step_expected_source)
-        # Disposable derived indexes cannot change a successfully selected
-        # execution checkpoint. Offload request-boundary indexing so model calls
-        # start immediately; terminal settlement drains and publishes synchronously.
+        # Checkpoint selection already committed. Coalesce the derived work and
+        # display header publication off the request boundary.
         if not terminal:
-            self._schedule_inspection(
-                thread.thread_id,
-                selected,
-                published_ref,
-                state,
-                continuation,
-                published_ref.logical_digest,
-                step_expected_source,
-                messages,
+            self._schedule_read_models(
+                thread.thread_id, selected, published_ref, state, continuation.run_composition, messages
             )
             return RootContinuationSelection(status="selected", reference=published_ref)
-        await self._drain_inspection(thread.thread_id, discard_pending=True)
-        await self._store.publish_work(thread.thread_id, published_ref, state)
-        await self._publish_inspection(
-            thread.thread_id,
-            selected,
-            continuation,
-            published_ref.logical_digest,
-            self._last_indexed_sources.get(thread.thread_id, step_expected_source),
-            messages,
+        await self._drain_read_models(thread.thread_id, discard_pending=True)
+        await self._publish_read_models(
+            thread.thread_id, selected, published_ref, state, continuation.run_composition, messages
         )
-        self._last_indexed_sources.pop(thread.thread_id, None)
         return RootContinuationSelection(status="selected", reference=published_ref)
 
     async def _remove_run_checkpoint(self, thread_id: str, reference: ObjectRef) -> None:
@@ -2237,67 +2214,48 @@ class RootRunExecutor:
                 extra={"thread_id": thread_id, "error_type": type(exc).__name__},
             )
 
-    def _schedule_inspection(
+    def _schedule_read_models(
         self,
         thread_id: str,
         selected: Thread,
         published_ref: ObjectRef,
         state: HarnessState,
-        continuation: Continuation,
-        source_id: str,
-        expected_source: str,
+        composition: ObjectRef | None,
         messages: Sequence[ModelMessage] | None,
     ) -> None:
-        self._pending_inspections[thread_id] = (
-            selected,
-            published_ref,
-            state,
-            continuation,
-            source_id,
-            expected_source,
-            messages,
-        )
-        existing = self._inspection_tasks.get(thread_id)
+        self._pending_read_models[thread_id] = (selected, published_ref, state, composition, messages)
+        existing = self._read_model_tasks.get(thread_id)
         if existing is None or existing.done():
-            self._inspection_tasks[thread_id] = asyncio.create_task(
-                self._run_pending_inspections(thread_id),
-                name=f"inspection:{thread_id}",
+            self._read_model_tasks[thread_id] = asyncio.create_task(
+                self._run_pending_read_models(thread_id),
+                name=f"read-models:{thread_id}",
             )
 
-    async def _run_pending_inspections(self, thread_id: str) -> None:
+    async def _run_pending_read_models(self, thread_id: str) -> None:
         try:
-            while thread_id in self._pending_inspections:
-                async with self._inspection_slots:
-                    item = self._pending_inspections.pop(thread_id, None)
+            while thread_id in self._pending_read_models:
+                async with self._read_model_slots:
+                    item = self._pending_read_models.pop(thread_id, None)
                     if item is None:
                         break
-                    self._running_inspections.add(thread_id)
+                    self._running_read_models.add(thread_id)
                     try:
-                        selected, published_ref, state, continuation, source_id, fallback_expected, messages = item
-                        await self._store.publish_work(thread_id, published_ref, state)
-                        await self._publish_inspection(
-                            thread_id,
-                            selected,
-                            continuation,
-                            source_id,
-                            self._last_indexed_sources.get(thread_id, fallback_expected),
-                            messages,
-                        )
+                        await self._publish_read_models(thread_id, *item)
                     finally:
-                        self._running_inspections.discard(thread_id)
+                        self._running_read_models.discard(thread_id)
         finally:
-            current = self._inspection_tasks.get(thread_id)
+            current = self._read_model_tasks.get(thread_id)
             if current is asyncio.current_task():
-                self._inspection_tasks.pop(thread_id, None)
+                self._read_model_tasks.pop(thread_id, None)
 
-    async def _drain_inspection(self, thread_id: str, *, discard_pending: bool = False) -> None:
+    async def _drain_read_models(self, thread_id: str, *, discard_pending: bool = False) -> None:
         if discard_pending:
-            self._pending_inspections.pop(thread_id, None)
-        task = self._inspection_tasks.get(thread_id)
+            self._pending_read_models.pop(thread_id, None)
+        task = self._read_model_tasks.get(thread_id)
         if task is not None and not task.done():
-            if discard_pending and thread_id not in self._running_inspections:
+            if discard_pending and thread_id not in self._running_read_models:
                 # A terminal checkpoint must not wait for a disposable projection slot.
-                self._inspection_tasks.pop(thread_id, None)
+                self._read_model_tasks.pop(thread_id, None)
                 task.cancel()
                 return
             try:
@@ -2305,32 +2263,42 @@ class RootRunExecutor:
             except Exception:
                 pass
 
-    async def _publish_inspection(
+    async def _publish_read_models(
         self,
         thread_id: str,
         selected: Thread,
-        continuation: Continuation,
-        source_id: str,
-        expected_source: str,
+        published_ref: ObjectRef,
+        state: HarnessState,
+        composition: ObjectRef | None,
         messages: Sequence[ModelMessage] | None,
     ) -> None:
+        await self._store.publish_work(thread_id, published_ref, state)
         try:
-            inspection = await to_thread.run_sync(
-                partial(build_thread_inspection, selected, continuation, messages=messages)
+
+            def header() -> DisplayHeader:
+                history = messages if messages is not None else state.message_history
+                return DisplayHeader(
+                    run_composition=composition,
+                    latest_request_tokens=next(
+                        (
+                            message.usage.total_tokens
+                            for message in reversed(history)
+                            if isinstance(message, ModelResponse) and message.usage.total_tokens > 0
+                        ),
+                        None,
+                    ),
+                    context_empty=not history,
+                    title_head=selected.excerpt.first_input,
+                    title_tail=selected.excerpt.latest_reply,
+                    materialization_checked=True,
+                )
+
+            await self._store.display_index.select(
+                thread_id, published_ref.logical_digest, await to_thread.run_sync(header)
             )
-            indexed = await self._store.inspections.publish(
-                thread_id,
-                source_id,
-                inspection,
-                expected_source=expected_source,
-            )
-            if indexed:
-                self._last_indexed_sources[thread_id] = source_id
-            else:
-                get_logger(__name__).info("Transcript index update skipped", extra={"thread_id": thread_id})
         except Exception as exc:
             get_logger("a13n_harness_ui.storage").warning(
-                "Could not publish Thread inspection index",
+                "Could not publish Thread display header",
                 extra={"thread_id": thread_id, "error_type": type(exc).__name__},
             )
 

@@ -1,7 +1,7 @@
 """add thread lifecycle retention timestamps.
 
 Revision ID: f0a2d4960b04
-Revises: 894e1c3b19af
+Revises: 3713a42381ef
 Create Date: 2026-12-20 15:05:21.246859+00:00
 """
 
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "f0a2d4960b04"
-down_revision: str | Sequence[str] | None = "894e1c3b19af"
+down_revision: str | Sequence[str] | None = "3713a42381ef"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

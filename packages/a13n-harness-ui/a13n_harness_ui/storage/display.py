@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from functools import partial
+from hashlib import sha256
 from itertools import groupby
 
 from a13n_stream_protocol.display import Item
@@ -11,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from a13n_harness_ui.display_history import DisplayHistory, ordinary_input
 
+from .display_pages import DisplaySpan, read_span, write_span
 from .objects import ImmutableObjectStore, ObjectKind, ObjectRef
 
 
@@ -22,8 +25,26 @@ class DisplayArchive(BaseModel):
     entry_offset: int = Field(default=0, ge=0)
     turn_offset: int = Field(default=0, ge=0)
     tail: DisplayHistory
-    recent_prefix: str | None = Field(default=None, exclude=True)
+    seals: tuple[DisplaySpan, ...] = Field(default=(), exclude=True)
     sealed_prefixes: dict[str, int] = Field(default_factory=dict, exclude=True)
+
+    @property
+    def prefix_digest(self) -> str | None:
+        if self.prefix is not None:
+            return self.prefix.logical_digest
+        if not self.seals:
+            return None
+        return sha256(
+            "".join(page.ref.logical_digest for span in self.seals for page in span.chunks).encode()
+        ).hexdigest()
+
+    @property
+    def next_ordinal(self) -> int:
+        return self.seals[-1].chunks[-1].last_ordinal + 1 if self.seals else 1
+
+    @property
+    def anchor(self) -> str | None:
+        return self.seals[-1].last_anchor if self.seals else None
 
 
 class DisplaySegment(BaseModel):
@@ -32,8 +53,7 @@ class DisplaySegment(BaseModel):
     display: DisplayHistory
 
 
-def _split(archive: DisplayArchive) -> tuple[DisplayHistory, DisplayHistory, int, int, str | None] | None:
-    from a13n_harness_ui.display_projection import optional_conversation_window
+def _split(archive: DisplayArchive) -> tuple[DisplayHistory, DisplayHistory] | None:
 
     items = archive.tail.items
     # Keep every part of the final input group and its response in the revisable
@@ -45,6 +65,31 @@ def _split(archive: DisplayArchive) -> tuple[DisplayHistory, DisplayHistory, int
     if len(groups) < 2:
         return None
     boundary = _input_start(items, next(reversed(groups.values())))
+    if archive.prefix is None:
+        prefix_items = items[:boundary]
+        parser = archive.tail.continuation
+        open_items = (
+            {
+                item
+                for scopes in (parser.open_request_items, parser.open_request_tools)
+                for members in scopes.values()
+                for item in members
+            }
+            if parser
+            else set()
+        )
+        if any(
+            item.state in {"in_progress", "waiting"}
+            or item.id in open_items
+            or item.content.get("response_state") == "suspended"
+            or item.id == archive.tail.pending_response
+            or (
+                archive.tail.pending_response is not None
+                and item.content.get("responseGroup") == archive.tail.pending_response
+            )
+            for item in prefix_items
+        ):
+            return None
     prefix_ids = {item.id for item in items[:boundary]}
     prefix = archive.tail.model_copy(
         update={
@@ -60,8 +105,7 @@ def _split(archive: DisplayArchive) -> tuple[DisplayHistory, DisplayHistory, int
             "completed": tuple(key for key in archive.tail.completed if key not in prefix_ids),
         }
     )
-    recent, entry_count, turn_count = optional_conversation_window(prefix, archive.entry_offset, archive.recent_prefix)
-    return prefix, tail, entry_count, turn_count, recent.model_dump_json() if recent is not None else None
+    return prefix, tail
 
 
 async def seal_display(objects: ImmutableObjectStore, archive: DisplayArchive) -> DisplayArchive:
@@ -73,7 +117,15 @@ async def seal_display(objects: ImmutableObjectStore, archive: DisplayArchive) -
     split = await to_thread.run_sync(_split, archive)
     if split is None:
         return archive
-    prefix, tail, entries, turns, recent = split
+    from a13n_harness_ui.display_projection import _rows, display_turns
+
+    prefix, tail = split
+
+    def counts() -> tuple[int, int]:
+        rows = _rows(prefix)
+        return len(rows), len(display_turns(prefix, rows=rows))
+
+    entries, turns = await to_thread.run_sync(counts)
     reference = archive.prefix
     completed = set(prefix.completed)
     for start in range(0, len(prefix.items), 256):
@@ -95,7 +147,6 @@ async def seal_display(objects: ImmutableObjectStore, archive: DisplayArchive) -
         entry_offset=archive.entry_offset + entries,
         turn_offset=archive.turn_offset + turns,
         tail=tail,
-        recent_prefix=recent,
         sealed_prefixes=dict(list(prefixes.items())[-4:]),
     )
 
@@ -111,6 +162,8 @@ def _join_display(segments: Sequence[DisplayHistory]) -> DisplayHistory:
 
 async def read_display_windows(objects: ImmutableObjectStore, archive: DisplayArchive) -> list[DisplayHistory]:
     """Restore each seal as projected when its absolute offsets were recorded."""
+    if archive.seals:
+        return [*[await read_span(objects, span) for span in archive.seals], archive.tail]
     segments: list[DisplayHistory] = []
     reference = archive.prefix
     while reference is not None:
@@ -129,6 +182,69 @@ async def read_display(objects: ImmutableObjectStore, archive: DisplayArchive) -
     return _join_display(await read_display_windows(objects, archive))
 
 
+async def _legacy_seals(objects: ImmutableObjectStore, tip: ObjectRef) -> AsyncIterator[DisplayHistory]:
+    # Previous links point backwards. Keep only references during discovery,
+    # then reconstruct one original projection cut at a time in forward order.
+    directory: list[tuple[ObjectRef, str | None, str]] = []
+    reference: ObjectRef | None = tip
+    while reference is not None:
+        if reference.object_kind != ObjectKind.display_segment:
+            raise ValueError("Invalid legacy display prefix")
+        segment = await objects.read_model(reference, DisplaySegment)
+        directory.append((reference, segment.display.run_id, str(segment.display.position)))
+        reference = segment.previous
+    for _, group in groupby(reversed(directory), key=lambda row: row[1:]):
+        histories = [(await objects.read_model(ref, DisplaySegment)).display for ref, _, _ in group]
+        yield _join_display(histories)
+
+
+async def _write_seal(
+    objects: ImmutableObjectStore, archive: DisplayArchive, history: DisplayHistory
+) -> DisplayArchive:
+
+    if not history.items:
+        return archive
+    keys = await to_thread.run_sync(_display_input_boundaries, history)
+    span = await write_span(
+        objects,
+        history,
+        first_ordinal=archive.next_ordinal,
+        anchor=archive.anchor,
+        input_keys=tuple(keys),
+        row_offset=archive.entry_offset,
+    )
+    result = archive.model_copy(
+        update={
+            "seals": (*archive.seals, span),
+            "entry_offset": archive.entry_offset + span.entry_count,
+            "turn_offset": archive.turn_offset + span.turn_count,
+        }
+    )
+    digest = result.prefix_digest
+    assert digest is not None
+    candidates = {**archive.sealed_prefixes, digest: result.entry_offset}
+    return result.model_copy(update={"sealed_prefixes": dict(list(candidates.items())[-4:])})
+
+
+async def migrate_display(objects: ImmutableObjectStore, archive: DisplayArchive) -> DisplayArchive:
+    if archive.prefix is None:
+        return archive
+    upgraded = DisplayArchive(tail=archive.tail)
+    async for history in _legacy_seals(objects, archive.prefix):
+        upgraded = await _write_seal(objects, upgraded, history)
+    return upgraded
+
+
+async def prepare_display(objects: ImmutableObjectStore, archive: DisplayArchive) -> DisplayArchive:
+    """Retire a finalized prefix of an already-selected display before starting a producer."""
+    archive = await migrate_display(objects, archive)
+    split = await to_thread.run_sync(_split, archive)
+    if split is None:
+        return archive
+    prefix, tail = split
+    return await _write_seal(objects, archive.model_copy(update={"tail": tail}), prefix)
+
+
 def _display_input_key(item: Item) -> str:
     imported = item.content.get("turn")
     if not isinstance(imported, dict):
@@ -137,6 +253,12 @@ def _display_input_key(item: Item) -> str:
     if key.startswith("entry:") and imported.get("timestamp") is not None:
         return f"{key}@{imported['timestamp']}"
     return key
+
+
+def _display_input_aliases(item: Item) -> tuple[str, str | None]:
+    metadata = item.content.get("metadata")
+    source = metadata.get("source_id") if isinstance(metadata, dict) else None
+    return _display_input_key(item), source if isinstance(source, str) else None
 
 
 def _display_input_boundaries(display: DisplayHistory) -> dict[str, int]:
@@ -149,10 +271,7 @@ def _display_input_boundaries(display: DisplayHistory) -> dict[str, int]:
             continue
         group = str(item.content.get("input_group") or item.id)
         group_start = groups.setdefault(group, index)
-        key = _display_input_key(item)
-        metadata = item.content.get("metadata")
-        source_id = metadata.get("source_id") if isinstance(metadata, dict) else None
-        for alias in (key, source_id):
+        for alias in _display_input_aliases(item):
             if isinstance(alias, str) and keys.setdefault(alias, group_start) != group_start:
                 ambiguous.add(alias)
     return {key: index for key, index in keys.items() if key not in ambiguous}
@@ -208,9 +327,34 @@ async def crop_display_archive(
                 return None
         return _before_display_input(display, start)
 
-    tail = await to_thread.run_sync(lambda: crop(archive.tail, sealed=archive.prefix is not None))
+    tail = await to_thread.run_sync(lambda: crop(archive.tail, sealed=archive.prefix_digest is not None))
     if tail is not None:
         return archive.model_copy(update={"tail": tail})
+    if archive.seals:
+        # A historical edit only rebuilds the affected compatibility cut. Earlier
+        # page references survive unchanged; the selected suffix is discarded.
+        candidates = [(index, span) for index, span in enumerate(archive.seals) if turn_key in span.input_keys]
+        if len(candidates) > 1:
+            return None
+        if candidates and await to_thread.run_sync(
+            lambda: any(
+                ordinary_input(item) and turn_key in _display_input_aliases(item) for item in archive.tail.items
+            )
+        ):
+            # The tail rejected this alias; an older match cannot resolve it.
+            return None
+        for index, span in candidates:
+            history = await read_span(objects, span)
+            prefix = await to_thread.run_sync(partial(crop, history, sealed=False))
+            if prefix is not None:
+                seals = archive.seals[:index]
+                return DisplayArchive(
+                    seals=seals,
+                    tail=prefix,
+                    entry_offset=sum(cut.entry_count for cut in seals),
+                    turn_offset=sum(cut.turn_count for cut in seals),
+                )
+        return None
     if archive.prefix is None:
         return None
     display = await read_display(objects, archive)

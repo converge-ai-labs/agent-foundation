@@ -55,6 +55,26 @@ class SurfaceModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
 
+class DisplayQuery(BaseModel):
+    """Select a bounded continuous display window."""
+
+    model_config = ConfigDict(extra="forbid")
+    continuation_id: str | None = Field(default=None, min_length=1, max_length=80)
+    limit: int = Field(default=64, ge=1, le=128)
+    cursor: str | None = Field(default=None, min_length=1, max_length=1024)
+    turn_id: str | None = Field(default=None, min_length=1, max_length=256)
+    item_id: str | None = Field(default=None, min_length=1, max_length=256)
+    ordinal: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_target(self) -> Self:
+        if (self.item_id is None) != (self.ordinal is None):
+            raise ValueError("Display item jumps require both item_id and ordinal.")
+        if sum(value is not None for value in (self.cursor, self.turn_id, self.item_id)) > 1:
+            raise ValueError("Select only one display cursor or jump target.")
+        return self
+
+
 class RunModelOverrides(ModelControlSelection):
     """Per-operation choices; never rewrite resources or sticky Thread heads."""
 
@@ -318,6 +338,7 @@ class ThreadModelDisplay(SurfaceModel):
 class ThreadDetail(SurfaceModel):
     thread: ThreadSummary
     continuation_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    detail_expired: bool = False
     deferred_requests: tuple[DeferredRequestView, ...] = ()
     available_actions: tuple[Literal["run", "respond", "wait", "steer", "cancel", "archive", "clear_context"], ...] = ()
     model_display: ThreadModelDisplay | None = None
@@ -707,6 +728,7 @@ class ChildExecutionView(SurfaceModel):
     resumed_from: str | None = Field(default=None, min_length=1, max_length=80)
     failure: FailureView | None = None
     resumable: bool
+    detail_expired: bool = False
     # List summaries omit activity; inspect one execution to load its payloads.
     activity: ChildActivityView | None = None
     mcp_apps: tuple[AppReference, ...] = ()

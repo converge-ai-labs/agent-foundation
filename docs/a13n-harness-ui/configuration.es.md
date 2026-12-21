@@ -165,3 +165,14 @@ Configura el Bot opcional de funcionamiento continuo en `webui.bot:` de `a13n-ha
 ## Almacén de objetos
 
 Harness UI mantiene automáticamente un almacén de objetos local por Hilo (`ObjectStoreSettings` en `HarnessUiSettings` si integras la aplicación). `object_ref_tools` permite reutilizar contenido multimedia y resultados grandes entre llamadas sin repetir los datos en base64 en el historial del modelo.
+
+## Retención de detalles de subagentes
+
+Harness UI conserva durante siete días, por defecto, el historial detallado y el punto de control que permite reanudar un subagente que ya ha terminado. Después, puedes seguir consultando su estado, cualquier error y la respuesta final guardada. Para continuar el trabajo, delega en un nuevo subagente y dale la respuesta guardada como contexto.
+
+En el archivo YAML raíz, indica un número entero positivo de días o usa `"never"` para desactivar la caducidad. Reinicia Harness UI para que se aplique el cambio.
+
+```yaml
+process:
+  subagent_detail_retention_days: "never"
+```

@@ -1024,9 +1024,7 @@ async def test_restore_uses_latest_accounting_without_changing_execution_history
 async def test_shipped_usage_payload_survives_upgrade_and_current_snapshot_updates(tmp_path):
     import zstandard
     from a13n_harness_ui.storage.models import (
-        ThreadInspectionRecord,
         ThreadUsageEntryRecord,
-        TranscriptEntryRecord,
         UsageFactRecord,
     )
 
@@ -1115,8 +1113,6 @@ async def test_shipped_usage_payload_survives_upgrade_and_current_snapshot_updat
                     "old-fact",
                     before.records[0].record_id,
                 }
-                assert await session.get(ThreadInspectionRecord, "thr_root") is None
-                assert await session.get(TranscriptEntryRecord, ("thr_root", 0)) is None
 
 
 @pytest.mark.usefixtures("migrated_databases")

@@ -170,7 +170,7 @@ async def test_read_model_migration_keeps_older_writers_and_selected_heads(tmp_p
         engine.dispose()
 
 
-async def test_cached_history_projections_detach_nested_metadata(tmp_path, monkeypatch):
+async def test_display_projections_detach_nested_metadata(tmp_path, monkeypatch):
     from pydantic_ai.messages import TextContent
 
     configuration = _write_configuration(tmp_path)
@@ -197,7 +197,7 @@ async def test_cached_history_projections_detach_nested_metadata(tmp_path, monke
         original = app._store.objects.read_model
 
         async def guarded(ref, model):
-            assert ref.object_kind is not ObjectKind.continuation
+            assert ref.object_kind is not ObjectKind.continuation_state
             return await original(ref, model)
 
         monkeypatch.setattr(app._store.objects, "read_model", guarded)

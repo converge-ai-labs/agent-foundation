@@ -1,0 +1,573 @@
+"""Display page, exact source, content authorization and disposable migration contracts."""
+
+import os
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from time import time
+
+import pytest
+from a13n_harness import HarnessState
+from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
+from a13n_harness_ui.display_history import _COMPLETED_KEY, import_display_history
+from a13n_harness_ui.display_projection import display_entries
+from a13n_harness_ui.display_reader import DisplayAccess, context_header
+from a13n_harness_ui.errors import ThreadError
+from a13n_harness_ui.storage.continuations import ContinuationDisplayV2, publish_continuation, read_display_payload
+from a13n_harness_ui.storage.contracts import Continuation, ReferencedContinuation, ThreadReadModel
+from a13n_harness_ui.storage.display import (
+    DisplayArchive,
+    crop_display_archive,
+    prepare_display,
+    read_display,
+    seal_display,
+)
+from a13n_harness_ui.storage.display_pages import PAGE_BYTES, PAGE_ITEMS, read_page
+from a13n_harness_ui.storage.objects import ObjectKind
+from a13n_stream_protocol.display import Item
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ThinkingPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+
+from .app_test_support import _settings, _write_configuration
+from .object_store_test_support import publish_v1_display
+from .test_display_archive import history
+
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
+
+
+async def allowed(_thread_id):
+    pass
+
+
+@asynccontextmanager
+async def selected(tmp_path, monkeypatch, original, *, legacy=False):
+    monkeypatch.setattr(HarnessUiApp, "_migrate_display_sidecars", allowed)
+    monkeypatch.setattr(HarnessUiApp, "_maintain_read_models", allowed)
+    settings = _settings(tmp_path)
+    configuration = _write_configuration(tmp_path)
+    async with open_harness_ui_app(settings, configuration_path=configuration) as app:
+        yield app, *await select_history(app, original, legacy=legacy)
+
+
+async def select_history(app, original, *, legacy):
+    store = app._store
+    thread = await app.create_thread()
+    capture = await app._root_runs._executor.capture(thread_id=thread.thread_id, prompt="Display fixture")
+    write = seal_display if legacy else prepare_display
+    value = Continuation(
+        harness_release="test",
+        created_at=datetime.now(UTC),
+        run_composition=capture.published.reference,
+        harness_state=HarnessState.new(thread_id=thread.thread_id),
+        display=await write(store.objects, DisplayArchive(tail=original)),
+    )
+    publish = publish_v1_display if legacy else publish_continuation
+    ref = await publish(store.objects, value)
+    await store.threads.select_continuation(
+        thread_id=thread.thread_id, expected=None, replacement=ref, read_model=ThreadReadModel()
+    )
+    return store, thread.thread_id, ref, value
+
+
+def calls_and_text():
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    full = "lossless UTF-8 火\n" * 4000
+    arguments = {"zzz": "ordinary " * 5000, "aaa": 1}
+    suspended = {"arg": "unclassified " * 5000}
+    value = import_display_history(
+        [
+            ModelRequest(parts=[UserPromptPart("input")], timestamp=now),
+            ModelResponse(parts=[TextPart(full)], timestamp=now),
+            ModelResponse(parts=[ToolCallPart("public_tool", arguments, "call1")], timestamp=now),
+            ModelResponse(parts=[ToolCallPart("public_tool", suspended, "call2")], timestamp=now, state="suspended"),
+        ]
+    )
+    return value, full, arguments
+
+
+async def test_window_walk_and_exact_hydration_do_not_pin_or_expand_unrequested_content(tmp_path, monkeypatch):
+    suffix, full, arguments = calls_and_text()
+    older = history(200)
+    # Import keys describe stable legacy message positions across the source.
+    suffix = suffix.model_copy(
+        update={
+            "items": tuple(
+                item.model_copy(update={"id": f"import:{400 + index}"}) for index, item in enumerate(suffix.items)
+            ),
+            "pending_response": "import:403",
+        }
+    )
+    original = older.model_copy(update={"items": older.items + suffix.items, "pending_response": "import:403"})
+    async with selected(tmp_path, monkeypatch, original) as (_, store, thread_id, ref, _):
+        seen = []
+        read_model = store.objects.read_model
+
+        async def record(reference, model):
+            seen.append(reference.object_kind)
+            return await read_model(reference, model)
+
+        monkeypatch.setattr(store.objects, "read_model", record)
+        reader, scope, source = store.display_reader, DisplayAccess(allowed), ref.logical_digest
+        newest = await reader.read_window(scope, thread_id, source, limit=20)
+        assert [item.ordinal for item in newest.items] == list(range(385, 405))
+        assert newest.earlier_cursor and newest.later_cursor is None
+        assert seen.count(ObjectKind.display_page) <= 3
+        assert ObjectKind.display_content not in seen and ObjectKind.continuation_state not in seen
+        older_page = await reader.read_window(scope, thread_id, source, limit=20, cursor=newest.earlier_cursor)
+        assert [item.ordinal for item in older_page.items] == list(range(365, 385))
+        assert older_page.later_cursor
+        assert (
+            await reader.read_window(scope, thread_id, source, limit=20, cursor=older_page.later_cursor)
+        ).items == newest.items
+        turn_id = older_page.turns[0].turn_id
+        assert turn_id in {
+            turn.turn_id for turn in (await reader.read_window(scope, thread_id, source, turn_id=turn_id)).turns
+        }
+        text, call, pending = newest.items[-3:]
+        assert text.content["metadata"]["a13n.work_id"]
+        assert full not in newest.model_dump_json()
+        assert text.content_refs["text"].preview
+        by_id = await reader.read_window(scope, thread_id, source, item=(text.id, text.ordinal))
+        assert text in by_id.items
+        seen.clear()
+        hydrated = await reader.read_field_content(
+            scope, thread_id, source, text.id, text.ordinal, "text", text.content_refs["text"].id
+        )
+        assert hydrated.value == full and not hydrated.truncated
+        assert seen.count(ObjectKind.display_content) == 1
+        data = await reader.read_field_content(
+            scope, thread_id, source, call.id, call.ordinal, "arguments", call.content_refs["arguments"].id
+        )
+        assert data.value == arguments and list(data.value) == ["zzz", "aaa"]
+        guest = await reader.read_window(DisplayAccess(allowed, guest=True), thread_id, source, limit=20)
+        assert guest.items[-2].content_refs.get("arguments") is not None
+        assert guest.items[-1].content == {"redacted": True}
+        for field, value_id in (("entry", text.content_refs["text"].id), ("text", "forged")):
+            with pytest.raises(ThreadError) as error:
+                await reader.read_field_content(scope, thread_id, source, text.id, text.ordinal, field, value_id)
+            assert error.value.code == "display_content_missing"
+        with pytest.raises(ThreadError, match="unavailable"):
+            await reader.read_field_content(
+                DisplayAccess(allowed, guest=True),
+                thread_id,
+                source,
+                pending.id,
+                pending.ordinal,
+                "arguments",
+                pending.content_refs["arguments"].id,
+            )
+        with pytest.raises(ThreadError, match="selected history changed"):
+            await reader.read_window(scope, thread_id, "old")
+        with pytest.raises(ThreadError, match="Cursor belongs"):
+            await reader.read_window(scope, thread_id, "old", cursor=newest.earlier_cursor)
+
+        async def denied(_thread_id):
+            raise PermissionError("denied")
+
+        seen.clear()
+        with pytest.raises(PermissionError):
+            await reader.read_window(DisplayAccess(denied), thread_id, source)
+        assert not seen
+
+
+async def test_http_display_pagination_jumps_and_content_are_scoped(tmp_path, monkeypatch):
+    from .test_sharing_webui import create_link, shared_server
+
+    monkeypatch.setattr(HarnessUiApp, "_migrate_display_sidecars", allowed)
+    original, full, arguments = calls_and_text()
+    async with shared_server(tmp_path) as (_, app, client):
+        _, thread_id, _, _ = await select_history(app, original, legacy=False)
+        owner = {"Authorization": "Bearer " + "owner-test-key"}
+        guest_prefix, guest = await create_link(client, "thread", thread_id)
+        path = f"/threads/{thread_id}/display"
+        assert (await client.get("/api" + path)).status_code == 401
+        latest = await client.get("/api" + path, headers=owner, params={"limit": 2})
+        assert latest.status_code == 200, latest.text
+        window = latest.json()
+        assert window["earlier_cursor"] and window["later_cursor"] is None
+        earlier = await client.get(
+            "/api" + path, headers=owner, params={"cursor": window["earlier_cursor"], "limit": 2}
+        )
+        assert earlier.status_code == 200, earlier.text
+        older = earlier.json()
+        assert older["later_cursor"] and older["items"][-1]["ordinal"] + 1 == window["items"][0]["ordinal"]
+        text = next(item for item in older["items"] if "text" in item.get("content_refs", {}))
+        jump = await client.get(
+            "/api" + path, headers=owner, params={"item_id": text["id"], "ordinal": text["ordinal"]}
+        )
+        assert jump.status_code == 200 and text in jump.json()["items"]
+        invalid = await client.get("/api" + path, headers=owner, params={"item_id": text["id"]})
+        assert invalid.status_code == 422
+
+        visible_call, private_call = window["items"]
+        for item, field, value in ((text, "text", full), (visible_call, "arguments", arguments)):
+            content_path = f"{path}/items/{item['id']}/content/{field}"
+            params = {
+                "continuation_id": window["continuation_id"],
+                "ordinal": item["ordinal"],
+                "ref_id": item["content_refs"][field]["id"],
+            }
+            for prefix, headers in (("/api", owner), (guest_prefix, guest)):
+                hydrated = await client.get(prefix + content_path, headers=headers, params=params)
+                assert hydrated.status_code == 200, hydrated.text
+                assert hydrated.json()["value"] == value
+            for changes in ({"ordinal": 999}, {"ref_id": "invalid"}):
+                mismatch = await client.get("/api" + content_path, headers=owner, params=params | changes)
+                assert mismatch.status_code == 404
+            stale = await client.get("/api" + content_path, headers=owner, params=params | {"continuation_id": "other"})
+            assert stale.status_code == 409
+
+        guest_window = await client.get(guest_prefix + path, headers=guest)
+        assert guest_window.status_code == 200
+        assert guest_window.json()["items"][-1]["content"] == {"redacted": True}
+        hidden = await client.get(
+            f"{guest_prefix}{path}/items/{private_call['id']}/content/arguments",
+            headers=guest,
+            params={
+                "continuation_id": window["continuation_id"],
+                "ordinal": private_call["ordinal"],
+                "ref_id": private_call["content_refs"]["arguments"]["id"],
+            },
+        )
+        assert hidden.status_code == 404
+        other = await app.create_thread()
+        assert (await client.get(f"{guest_prefix}/threads/{other.thread_id}/display", headers=guest)).status_code == 401
+
+
+async def test_display_owner_receipts_do_not_surface_the_hidden_input_or_refs(tmp_path, monkeypatch):
+    from .test_sharing_webui import create_link, shared_server
+
+    original, _, _ = calls_and_text()
+    receipt = {"execution_id": "exec_asked", "response": "Yes", "private_detail": "Not a public receipt field"}
+    hidden = Item(
+        id="hidden-completion",
+        kind="text_message",
+        state="completed",
+        ordinal=len(original.items) + 1,
+        started_at=datetime.now(UTC),
+        first_stream_id="1-5",
+        last_stream_id="1-5",
+        content={
+            "role": "user",
+            "text": "Hidden continuation instructions" * 2000,
+            "metadata": {
+                "display": False,
+                "source_id": "tool_execution.completion",
+                "unrelated": "Externalized private metadata" * 2000,
+                "harness_ui": {"question_receipts": [{"questions": False}, receipt]},
+            },
+        },
+    )
+    monkeypatch.setattr(HarnessUiApp, "_migrate_display_sidecars", allowed)
+    async with shared_server(tmp_path) as (_, app, client):
+        _, thread_id, _, _ = await select_history(
+            app, original.model_copy(update={"items": (*original.items, hidden)}), legacy=False
+        )
+        path = f"/threads/{thread_id}/display"
+        owner = {"Authorization": "Bearer owner-test-key"}
+        prefix, guest = await create_link(client, "thread", thread_id)
+        response = await client.get("/api" + path, headers=owner)
+        assert response.status_code == 200, response.text
+        item = response.json()["items"][-1]
+        assert item["id"] == hidden.id
+        assert item["content"] == {
+            "type": "QUESTION_RECEIPT",
+            "metadata": {
+                "display": False,
+                "source_id": "tool_execution.completion",
+                "harness_ui": {
+                    "question_receipts": [
+                        dict(execution_id="exec_asked", questions=[], response="Yes", truncated=False)
+                    ]
+                },
+            },
+        }
+        assert not item.get("content_refs")
+        response = await client.get(prefix + path, headers=guest)
+        assert response.status_code == 200, response.text
+        item = response.json()["items"][-1]
+        assert item["content"] == {"redacted": True}
+        assert not item.get("content_refs")
+
+
+async def test_bounded_app_card_with_externalized_envelope_is_restored_only_for_owner(tmp_path, monkeypatch):
+    from a13n_harness_ui.app_cards import APP_CARD_EVENT, AppCard, AppCardAnchor
+
+    original, _, _ = calls_and_text()
+    card = AppCard.create(
+        app_id="example-tool",
+        anchor=AppCardAnchor(thread_id="chat", run_id="run"),
+        key="report",
+        kind="status",
+        schema_version=1,
+        payload="",
+    )
+    card = card.model_copy(update={"payload": "a" * (16 * 1024 - len(card.model_dump_json().encode()))})
+    value = {"event": {"card": card.model_dump(mode="json")}}
+    item = Item(
+        id="app-card-item",
+        kind="observation",
+        state="completed",
+        ordinal=len(original.items) + 1,
+        started_at=datetime.now(UTC),
+        first_stream_id="1-5",
+        last_stream_id="1-5",
+        content={"name": APP_CARD_EVENT, "value": value},
+    )
+    async with selected(tmp_path, monkeypatch, original.model_copy(update={"items": (*original.items, item)})) as (
+        _,
+        store,
+        thread_id,
+        ref,
+        _,
+    ):
+        async with store.display_reader.selected(thread_id, ref.logical_digest) as (_, display):
+            page = await read_page(store.objects, display.pages()[-1])
+            assert "value" in page.items[-1].content_refs
+        owner = await store.display_reader.read_window(DisplayAccess(allowed), thread_id, ref.logical_digest)
+        assert owner.items[-1].content["value"] == value
+        assert not owner.items[-1].content_refs
+        guest = await store.display_reader.read_window(
+            DisplayAccess(allowed, guest=True), thread_id, ref.logical_digest
+        )
+        assert "value" not in guest.items[-1].content and not guest.items[-1].content_refs
+
+
+async def test_sidecar_adoption_and_corrupt_graph_is_disposable(tmp_path, monkeypatch):
+    async with selected(tmp_path, monkeypatch, history(190), legacy=True) as (_, store, thread_id, ref, value):
+        reader = store.display_reader
+        source = ref.logical_digest
+        manifest = await store.objects.read_model(ref, ReferencedContinuation)
+        native_path = store.objects._path_for(manifest.native_state)
+        native_before = native_path.read_bytes()
+        legacy_path = store.objects._path_for(ref)
+        legacy_before = legacy_path.read_bytes()
+        assert (await reader.read_window(DisplayAccess(allowed), thread_id, source, limit=8)).items
+        sidecar = await store.display_index.sidecar(thread_id, source)
+        assert sidecar is not None
+        assert native_path.read_bytes() == native_before and legacy_path.read_bytes() == legacy_before
+        display = await reader._read_owned_display(sidecar, source)
+        first_page = display.pages()[0]
+        expired = time() - 2 * 86400
+        os.utime(store.objects._path_for(first_page.ref), (expired, expired))
+        assert not (await store.checkpoints.sweep(dry_run=True)).candidates
+        saved = await store.read_continuation(thread_id, ref, include_display=True, for_publication=True)
+        assert saved.display and saved.display.seals
+        archived = await prepare_display(store.objects, saved.display)
+        replacement = await publish_continuation(store.objects, value.model_copy(update={"display": archived}))
+        wrapper = await store.objects.read_model(replacement, ReferencedContinuation)
+        adopted = await read_display_payload(store.objects, wrapper)
+        assert isinstance(adopted, ContinuationDisplayV2)
+        assert adopted.seals[0].chunks == display.seals[0].chunks
+        # Delete an older sidecar-only page that the newest window never reads.
+        store.objects._path_for(first_page.ref).unlink()
+        expired = time() - 2 * 86400
+        os.utime(store.objects._path_for(replacement), (expired, expired))
+        result = await store.checkpoints.sweep()
+        assert result.status == "roots_changed"
+        assert await store.display_index.sidecar(thread_id, source) is None
+        assert (await store.checkpoints.sweep(dry_run=True)).status == "complete"
+        assert (await store.read_continuation(thread_id, ref, include_display=True)).display.prefix is not None
+        assert (await reader.read_window(DisplayAccess(allowed), thread_id, source, limit=8)).items
+
+
+async def test_fork_and_rewind_share_only_earlier_pages(tmp_path, monkeypatch):
+    async with selected(tmp_path, monkeypatch, history(250)) as (_, store, _, ref, value):
+        wrapper = await store.objects.read_model(ref, ReferencedContinuation)
+        original = await read_display_payload(store.objects, wrapper)
+        assert isinstance(original, ContinuationDisplayV2)
+        assert len(original.pages()) > 3
+        for pointer in original.pages():
+            page = await read_page(store.objects, pointer)
+            assert len(page.items) <= PAGE_ITEMS
+            assert len(page.model_dump_json().encode()) <= PAGE_BYTES
+        fork = await publish_continuation(store.objects, value)
+        fork_wrapper = await store.objects.read_model(fork, ReferencedContinuation)
+        fork_display = await read_display_payload(store.objects, fork_wrapper)
+        assert fork_wrapper.native_state != wrapper.native_state and fork_wrapper.display != wrapper.display
+        assert isinstance(fork_display, ContinuationDisplayV2) and fork_display.pages() == original.pages()
+        boundary = original.seals[0].input_keys[80]
+        cut = await crop_display_archive(store.objects, value.display, boundary)
+        assert cut is not None
+        changed = await publish_continuation(store.objects, value.model_copy(update={"display": cut}))
+        changed_wrapper = await store.objects.read_model(changed, ReferencedContinuation)
+        cropped = await read_display_payload(store.objects, changed_wrapper)
+        assert isinstance(cropped, ContinuationDisplayV2)
+        assert cropped.pages()[0] == original.pages()[0]
+        assert cropped.pages()[-1] != original.pages()[1]
+        assert cropped.next_ordinal == 161
+
+
+async def test_guest_redacts_private_target_beyond_argument_preview(tmp_path, monkeypatch):
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    arguments = {"note": "public " * 5000, "target": "tool_execution_result"}
+    original = import_display_history(
+        [
+            ModelRequest(parts=[UserPromptPart("input")], timestamp=now),
+            ModelResponse(parts=[ToolCallPart("forward", arguments, "forwarded")], timestamp=now),
+        ]
+    )
+    async with selected(tmp_path, monkeypatch, original) as (_, store, thread_id, ref, _):
+        reader = store.display_reader
+        source = ref.logical_digest
+        window = await reader.read_window(DisplayAccess(allowed), thread_id, source)
+        tool = window.items[-1]
+        arguments_ref = tool.content_refs["arguments"]
+        assert "tool_execution_result" not in arguments_ref.preview
+        guest = DisplayAccess(allowed, guest=True)
+        assert (await reader.read_window(guest, thread_id, source)).items[-1].content == {"redacted": True}
+        with pytest.raises(ThreadError, match="unavailable"):
+            await reader.read_field_content(
+                guest, thread_id, source, tool.id, tool.ordinal, "arguments", arguments_ref.id
+            )
+
+
+async def test_child_final_exceeds_old_preview_limit_without_truncation(tmp_path):
+    from a13n_harness_ui.settings import StorageSettings
+    from a13n_harness_ui.storage import open_local_store
+    from a13n_harness_ui.storage.child_display import child_history
+    from a13n_harness_ui.storage.contracts import CompactChildDisplay
+    from a13n_harness_ui.storage.display_pages import read_value, write_tail
+
+    final = "content " * (2 * 1024 * 1024) + "last character"
+    history = child_history(CompactChildDisplay(final_answer=final), "run_child", datetime.now(UTC))
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        tail = await write_tail(store.objects, history, first_ordinal=1, anchor=None, row_offset=0)
+        page = await read_page(store.objects, tail.chunks[0])
+        assert len(page.model_dump_json().encode()) < PAGE_BYTES
+        answer = page.items[0]
+        ref = answer.content_refs["text"]
+        assert not ref.truncated and ref.size_bytes > 16 * 1024 * 1024
+        edge = page.fields[answer.id][0]
+        assert await read_value(store.objects, edge, ref) == final
+
+
+async def test_legacy_multipart_sidecar_anchors_answer_and_keeps_compatibility(tmp_path, monkeypatch):
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    answer = "Complete assistant answer. " * 2400
+    tool_result = "Tool reply. " * 1800
+    original = import_display_history(
+        [
+            ModelRequest(parts=[UserPromptPart("Compare tools")], timestamp=now),
+            ModelResponse(
+                parts=[ToolCallPart("first", {"index": 1}, "call1"), ToolCallPart("second", {"index": 2}, "call2")],
+                timestamp=now,
+            ),
+            ModelRequest(
+                parts=[ToolReturnPart("first", tool_result, "call1"), ToolReturnPart("second", "done", "call2")]
+            ),
+            ModelResponse(
+                parts=[ThinkingPart("Reasoning before answer"), TextPart(answer), ThinkingPart("Another thought")],
+                timestamp=now,
+                metadata={_COMPLETED_KEY: True},
+            ),
+        ]
+    )
+    async with selected(tmp_path, monkeypatch, original, legacy=True) as (_, store, thread_id, ref, _):
+        reader, scope, source = store.display_reader, DisplayAccess(allowed), ref.logical_digest
+        window = await reader.read_window(scope, thread_id, source)
+        assert [item.ordinal for item in window.items] == list(range(1, 9))
+        _, first, second, result, other_result, reasoning, text, more_reasoning = window.items
+        assert [(item.content["toolCallId"], item.content["arguments"]) for item in (first, second)] == [
+            ("call1", {"index": 1}),
+            ("call2", {"index": 2}),
+        ]
+        assert (result.kind, result.content["toolCallId"], other_result.content["value"]) == (
+            "tool_call",
+            "call1",
+            "done",
+        )
+        assert text.kind == "text_message" and reasoning.kind == more_reasoning.kind == "reasoning_message"
+        (turn,) = window.turns
+        assert turn.final_ordinal == turn.output_ordinal == text.ordinal
+        for item, field, value in ((text, "text", answer), (result, "value", tool_result)):
+            assert (
+                await reader.read_field_content(
+                    scope, thread_id, source, item.id, item.ordinal, field, item.content_refs[field].id
+                )
+            ).value == value
+        assert all("entry" not in item.content and "a13n.legacy_content" not in item.content for item in window.items)
+        guest = DisplayAccess(allowed, guest=True)
+        assert (await reader.read_window(guest, thread_id, source)).items[3].content == {"redacted": True}
+        with pytest.raises(ThreadError, match="unavailable"):
+            await reader.read_field_content(
+                guest, thread_id, source, result.id, result.ordinal, "value", result.content_refs["value"].id
+            )
+        sidecar = await store.display_index.sidecar(thread_id, source)
+        display = await reader._read_owned_display(sidecar, source)
+        links = {
+            link.key: (link.item_id, link.field)
+            for pointer in display.pages()
+            for link in (await read_page(store.objects, pointer)).links
+            if link.kind == "legacy"
+        }
+        assert links["1:1"] == (second.id, "arguments")
+        assert links["2:0"] == (result.id, "value")
+        assert links["3:1"] == (text.id, "text")
+        stored = await store.read_continuation(thread_id, ref, include_display=True)
+        assert stored.display is not None
+        restored = await read_display(store.objects, stored.display)
+        assert display_entries(restored) == display_entries(original)
+        assert restored.completed == original.completed
+
+
+@pytest.mark.parametrize("missing", ["page", "content"])
+async def test_clear_context_rebuilds_damaged_sidecar_before_durable_publication(tmp_path, monkeypatch, missing):
+    original = import_display_history(
+        [
+            ModelRequest(parts=[UserPromptPart("old input")]),
+            ModelResponse(parts=[TextPart("Old full value. " * 3000)]),
+            ModelRequest(parts=[UserPromptPart("new input")]),
+            ModelResponse(parts=[TextPart("latest reply")]),
+        ]
+    )
+    async with selected(tmp_path, monkeypatch, original, legacy=True) as (app, store, thread_id, ref, _):
+        source, reader = ref.logical_digest, store.display_reader
+        await reader.materialize(thread_id, source)
+        sidecar = await store.display_index.sidecar(thread_id, source)
+        display = await reader._read_owned_display(sidecar, source)
+        pointer = display.seals[0].chunks[0]
+        if missing == "page":
+            broken = pointer.ref
+        else:
+            page = await read_page(store.objects, pointer)
+            broken = next(edge.ref for edges in page.fields.values() for edge in edges if edge.field == "text")
+        store.objects._path_for(broken).unlink()
+
+        await app.clear_thread_context(thread_id=thread_id, expected_continuation_id=source)
+        assert await store.display_index.sidecar(thread_id, source) is None
+        assert store.objects._path_for(broken).exists()
+        thread = await store.threads.get(thread_id)
+        assert thread is not None and thread.continuation is not None and thread.continuation != ref
+        saved = await store.read_continuation(thread_id, thread.continuation, include_display=True)
+        assert saved.display is not None
+        assert display_entries(await read_display(store.objects, saved.display)) == display_entries(original)
+        assert (await store.checkpoints.sweep(dry_run=True)).status == "complete"
+
+
+async def test_context_header_write_does_not_uncheck_concurrent_materialization(tmp_path, monkeypatch):
+    async with selected(tmp_path, monkeypatch, history(2), legacy=True) as (app, store, thread_id, ref, _):
+        _, other, other_ref, _ = await select_history(app, history(3), legacy=True)
+        reader, source = store.display_reader, ref.logical_digest
+        write = store.display_index.select
+
+        async def write_after_materialization(thread, source_id, header, display=None):
+            if thread == thread_id and not header.materialization_checked:
+                await reader.materialize(thread_id, source)
+            return await write(thread, source_id, header, display)
+
+        monkeypatch.setattr(store.display_index, "select", write_after_materialization)
+        thread = await store.threads.get(thread_id)
+        assert thread is not None
+        assert (await context_header(store, thread)).context_empty is True
+        merged = await store.display_index.read_header(thread_id, source)
+        assert merged is not None and merged.materialization_checked and merged.context_empty is True
+        reader.request_materialization(thread_id)
+        assert await reader.migrate_next()
+        assert await store.display_index.sidecar(other, other_ref.logical_digest) is not None

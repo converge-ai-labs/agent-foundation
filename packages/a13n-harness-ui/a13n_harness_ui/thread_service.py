@@ -65,8 +65,8 @@ from a13n_harness_ui.storage.contracts import (
 from a13n_harness_ui.storage.display import (
     DisplayArchive,
     crop_display_archive,
+    prepare_display,
     read_display,
-    seal_display,
 )
 from a13n_harness_ui.storage.drafts import PromotedDraftHandoff
 from a13n_harness_ui.storage.read_models import project_continuation
@@ -659,7 +659,11 @@ class ThreadService:
                         explicit_options=prior.explicit_options,
                     )
         state, excerpt, _ = await to_thread.run_sync(branch_prefix, target.history, target.cut, stored.harness_state)
-        if target.cut == 0 and target.display is not None and (target.display.prefix or target.display.tail.items):
+        if (
+            target.cut == 0
+            and target.display is not None
+            and (target.display.prefix_digest or target.display.tail.items)
+        ):
             display = await read_display(self._store.objects, target.display)
             turns = await to_thread.run_sync(display_turns, display)
             if turns:
@@ -1033,14 +1037,16 @@ class ThreadService:
                 "The conversation context changed. Review it before clearing context.",
                 code="thread_continuation_conflict",
             )
-        stored = await self._store.read_continuation(thread.thread_id, thread.continuation, include_display=True)
+        stored = await self._store.read_continuation(
+            thread.thread_id, thread.continuation, include_display=True, for_publication=True
+        )
         previous = stored.harness_state
         if previous.thread_id != thread_id:
             raise ThreadError("The selected state belongs to another Thread.", code="thread_continuation_incompatible")
         saved = stored.display_history
         display = DisplayHistoryCollector(previous.message_history, saved).capture()
         archive = stored.display if stored.display is not None else DisplayArchive(tail=display)
-        archive = await seal_display(self._store.objects, archive)
+        archive = await prepare_display(self._store.objects, archive)
         state = HarnessState.new(thread_id=thread_id, environment_states=previous.environment_states)
         replacement = Continuation(
             harness_release=harness_version,
@@ -1078,7 +1084,7 @@ class ThreadService:
             or thread_id not in await self._store.threads.coordinators((thread_id,))
         ):
             raise StoreConflictError("The selected Goal is no longer waiting.", code="goal_cancel_conflict")
-        stored = await self._store.read_continuation(thread_id, reference, include_display=True)
+        stored = await self._store.read_continuation(thread_id, reference, include_display=True, for_publication=True)
         goal = saved_goal(stored.harness_state)
         if goal is None or goal.status != "waiting":
             raise StoreConflictError("The selected Goal is no longer waiting.", code="goal_cancel_conflict")
@@ -1113,7 +1119,9 @@ class ThreadService:
             or reference.logical_digest != occurrence.continuation_digest
         ):
             return
-        stored = await self._store.read_continuation(thread.thread_id, reference, include_display=True)
+        stored = await self._store.read_continuation(
+            thread.thread_id, reference, include_display=True, for_publication=True
+        )
         requests = stored.deferred_requests
         if requests is None and stored.accepted_input is not None:
             requests = stored.accepted_input.requests

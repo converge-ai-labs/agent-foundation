@@ -21,11 +21,7 @@ class BotRepository:
 
     async def save_state(self, state: BotState) -> None:
         def persist(session: Session) -> None:
-            row = session.get(BotStateRecord, 1)
-            if row is None:
-                session.add(BotStateRecord(singleton_id=1, payload=state.model_dump_json()))
-            else:
-                row.payload = state.model_dump_json()
+            _write_state(session, session.get(BotStateRecord, 1), state)
 
         await write_transaction(self._sessions, persist)
 
@@ -66,10 +62,19 @@ class BotRepository:
 
     async def save_input(self, item: BotInput) -> None:
         def persist(session: Session) -> None:
-            row = session.get(BotInputRecord, item.input_id)
-            if row is None:
-                raise ThreadError("Bot input is unavailable.", code="bot_input_missing")
-            row.state, row.payload = item.state, item.model_dump_json()
+            _write_input(session, item)
+
+        await write_transaction(self._sessions, persist)
+
+    async def interrupt_input(self, item: BotInput, message: str, *, pause: bool) -> None:
+        """Settle the input and its diagnostic together so recovery never loses a pending input."""
+
+        def persist(session: Session) -> None:
+            _write_input(session, item.model_copy(update={"state": "interrupted", "error": message}))
+            row = session.get(BotStateRecord, 1)
+            state = BotState() if row is None else BotState.model_validate_json(row.payload)
+            state = state.model_copy(update={"paused": state.paused or pause, "last_error": message})
+            _write_state(session, row, state)
 
         await write_transaction(self._sessions, persist)
 
@@ -145,3 +150,18 @@ class BotRepository:
                 )
             ).all()
             return tuple(reversed([BotMessage.model_validate_json(row.payload) for row in rows]))
+
+
+def _write_state(session: Session, row: BotStateRecord | None, state: BotState) -> None:
+    payload = state.model_dump_json()
+    if row is None:
+        session.add(BotStateRecord(singleton_id=1, payload=payload))
+    else:
+        row.payload = payload
+
+
+def _write_input(session: Session, item: BotInput) -> None:
+    row = session.get(BotInputRecord, item.input_id)
+    if row is None:
+        raise ThreadError("Bot input is unavailable.", code="bot_input_missing")
+    row.state, row.payload = item.state, item.model_dump_json()

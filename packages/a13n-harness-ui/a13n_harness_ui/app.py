@@ -177,6 +177,7 @@ from a13n_harness_ui.configuration_inspection import (
 from a13n_harness_ui.content_plugins import ContentPluginStore
 from a13n_harness_ui.device_pairing import DevicePairings
 from a13n_harness_ui.devices import DeviceAttachment, DeviceConnections, DeviceInfo, DeviceSummary
+from a13n_harness_ui.display_reader import DisplayAccess, DisplayValue, DisplayWindow, context_header
 from a13n_harness_ui.envd_runtime import EnvdRuntimeManager, EnvdStatus
 from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch, default_local_root
 from a13n_harness_ui.environment_monitoring import (
@@ -451,6 +452,7 @@ from a13n_harness_ui.surfaces import (
     DecisionBatchView,
     DecisionDeadlineView,
     DecisionResponseBatch,
+    DisplayQuery,
     EnvironmentProfileSummary,
     ExternalToolResult,
     HostActivitySnapshot,
@@ -2313,7 +2315,7 @@ class HarnessUiApp:
             elif thread.continuation is not None:
                 origin = "selected_continuation"
                 continuation_id = thread.continuation.logical_digest
-                saved = await self._projections.inspection(thread)
+                saved = await context_header(self._store, thread)
                 assert saved.run_composition is not None
                 value = await self._store.objects.read_model(saved.run_composition, ResolvedRunComposition)
                 if value.thread_id != thread_id:
@@ -2823,6 +2825,35 @@ class HarnessUiApp:
             raise ThreadError("Project is not configured.", code="project_not_found")
         scope = memory_scopes(self._require_configuration_path().parent, project_id)[-1]
         return DirectoryFileStore(scope.root)
+
+    async def get_thread_display(self, scope: DisplayAccess, thread_id: str, query: DisplayQuery) -> DisplayWindow:
+        async with self._operation():
+            return await self._store.display_reader.read_window(
+                scope,
+                thread_id,
+                query.continuation_id,
+                limit=query.limit,
+                cursor=query.cursor,
+                turn_id=query.turn_id,
+                item=(query.item_id, query.ordinal)
+                if query.item_id is not None and query.ordinal is not None
+                else None,
+            )
+
+    async def get_thread_display_content(
+        self,
+        scope: DisplayAccess,
+        thread_id: str,
+        continuation_id: str,
+        item_id: str,
+        ordinal: int,
+        field: str,
+        ref_id: str,
+    ) -> DisplayValue:
+        async with self._operation():
+            return await self._store.display_reader.read_field_content(
+                scope, thread_id, continuation_id, item_id, ordinal, field, ref_id
+            )
 
     async def get_thread_conversation(
         self, *, thread_id: str, expected_continuation_id: str | None = None
@@ -4225,21 +4256,31 @@ class HarnessUiApp:
                 get_logger(__name__).warning("Read model maintenance failed", extra={"error_type": type(exc).__name__})
             await sleep(30)
 
+    async def _migrate_display_sidecars(self) -> None:
+        while True:
+            try:
+                progressed = await self._store.display_reader.migrate_next()
+            except Exception as exc:
+                get_logger(__name__).warning("Display migration failed", extra={"error_type": type(exc).__name__})
+                progressed = False
+            await self._store.display_reader.wait_for_migration(1 if progressed else 30)
+
     async def _prune_storage(self) -> None:
         """Independent maintenance failures never cancel the App's task group."""
         for kind, prune in (
             ("locks", self._store.locks.prune),
             ("thread_retention", self._prune_thread_retention),
             ("deleted_thread_files", self._retry_deleted_thread_files),
+            ("subagent_detail", self._prune_subagent_detail),
             ("draft", self._prune_drafts),
             ("scratch", self._prune_scratch),
             ("draft_scratch", self._prune_draft_scratch),
             ("object_library", self._prune_object_library),
             ("compaction", self._prune_compactions),
             ("checkpoint", self._store.checkpoints.prune),
+            ("display_sidecar", self._store.display_index.prune),
             ("metadata_vacuum", self._store.vacuum_metadata),
             ("tool_execution", partial(self._store.tool_executions.prune, limit=500)),
-            ("inspection", self._store.inspections.prune),
             ("object_count", self._store.refresh_object_count),
         ):
             try:
@@ -4248,6 +4289,31 @@ class HarnessUiApp:
                 get_logger(__name__).warning(
                     "Storage pruning failed", extra={"kind": kind, "error_type": type(exc).__name__}
                 )
+
+    async def _prune_subagent_detail(self) -> None:
+        expiry = self._store.child_detail_expiry
+        cutoff, prepared = await expiry.prepare(self._settings.storage.subagent_detail_retention_days)
+        if not prepared:
+            return
+        roots = {item.outcome.root_thread_id for item in prepared}
+        idle = set()
+        # Reuse root admission and child settlement fences only for the short
+        # writer phase. Immutable checkpoint reads and publication are above.
+        async with AsyncExitStack() as stack:
+            for root in sorted(roots):
+                if self._root_runs.busy_thread_ids((root,), include_admission=True):
+                    continue
+                try:
+                    await stack.enter_async_context(self._root_runs.require_inactive(root, clear_interaction=False))
+                except RunCoordinationError as exc:
+                    if exc.code != "thread_run_active":
+                        raise
+                else:
+                    idle.add(root)
+            selected = tuple(item for item in prepared if item.outcome.root_thread_id in idle)
+            if selected:
+                async with self._subagent_operator.guard_execution_admission() as active:
+                    await expiry.commit(cutoff, selected, active=active, busy=self._tool_executions.busy_thread_ids())
 
     async def _prune_object_library(self) -> None:
         from a13n_harness_ui.object_store import prune
@@ -7068,6 +7134,7 @@ async def open_harness_ui_app(
                     background.start_soon(app.subscription_usage.poll)
                     background.start_soon(app._prune_storage_periodically)
                     background.start_soon(app._maintain_read_models)
+                    background.start_soon(app._migrate_display_sidecars)
                     background.start_soon(root_runs.maintain_acp_sessions)
                     if host_mode == "webui":
                         background.start_soon(environment_monitoring.run)
