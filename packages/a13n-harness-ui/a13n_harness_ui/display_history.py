@@ -16,6 +16,7 @@ from a13n_stream_protocol.observer import TOOL_PROGRESS_EVENT
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 
+from a13n_harness_ui.background_input import BACKGROUND_NOTICE_SOURCES
 from a13n_harness_ui.schedules.models import ScheduleOrigin
 
 _STATE_KEY = "a13n.harness-ui.display-history"
@@ -348,12 +349,15 @@ def ordinary_input(item: Item) -> bool:
     if isinstance(item.content.get("turn"), dict):
         return True
     metadata = item.content.get("metadata")
+    if isinstance(metadata, dict) and (
+        metadata.get("display") is False or metadata.get("a13n.steering-source") in BACKGROUND_NOTICE_SOURCES
+    ):
+        return False
     return (
         item.kind == "text_message"
         and item.content.get("role") == "user"
         and item.content.get("input_source", "user") == "user"
         and not item.content.get("subagentRunId")
-        and not (isinstance(metadata, dict) and metadata.get("display") is False)
     )
 
 

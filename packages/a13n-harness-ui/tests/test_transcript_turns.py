@@ -118,6 +118,63 @@ def test_steering_context_and_hidden_input_do_not_start_turns():
     assert transcript_turns(messages)[0].final_position is None
 
 
+@pytest.mark.parametrize("source", ["async_subagent", "tool_execution", "background_process", "envd_session"])
+def test_background_notice_sources_do_not_split_turns(source: str):
+    from datetime import UTC, datetime
+
+    from a13n_harness_ui.display_history import ordinary_input
+    from a13n_stream_protocol.display import Item
+
+    messages = (
+        input_message("Build feature", "turn-1"),
+        ModelResponse(parts=[TextPart("Working on it")]),
+        ModelRequest(
+            parts=[UserPromptPart([TextContent("Background update", metadata={"a13n.steering-source": source})])]
+        ),
+        ModelRequest(
+            parts=[UserPromptPart("Idle wake notice")],
+            metadata={"a13n.steering-source": source},
+        ),
+        ModelResponse(parts=[TextPart("Finished")]),
+    )
+    turns = transcript_turns(messages, (4,))
+    assert len(turns) == 1
+    assert (turns[0].turn_id, turns[0].input_position, turns[0].end_position, turns[0].final_position) == (
+        "turn-1",
+        0,
+        5,
+        4,
+    )
+
+    notice_item = Item(
+        id="notice-1",
+        ordinal=2,
+        kind="text_message",
+        state="completed",
+        first_stream_id="1-1",
+        last_stream_id="1-1",
+        started_at=datetime(2026, 1, 1, tzinfo=UTC),
+        content={
+            "role": "user",
+            "input_source": "user",
+            "text": "Subagent result · Worker · execution_id=exec-1 · succeeded",
+            "metadata": {"display": True, "a13n.steering-source": source},
+        },
+    )
+    assert ordinary_input(notice_item) is False
+
+    parent_item = notice_item.model_copy(
+        update={
+            "id": "parent-1",
+            "content": {
+                **notice_item.content,
+                "metadata": {"display": True, "a13n.steering-source": "parent_agent"},
+            },
+        }
+    )
+    assert ordinary_input(parent_item) is True
+
+
 def test_multiple_parts_and_attachment_only_input_are_single_turns():
     message = ModelRequest(
         parts=[

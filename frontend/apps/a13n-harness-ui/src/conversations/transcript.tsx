@@ -229,7 +229,9 @@ function ActivityRow({ row }: { row: Extract<Row, { kind: "activity" }> }) {
       <details open className={styles.acpPlan}>
         <summary>
           {t("Agent plan")}
-          {row.acp.id && <small> · {row.acp.id}</small>}
+          {row.acp.id && (
+            <small className={styles.acpPlanId}>{row.acp.id}</small>
+          )}
         </summary>
         {row.acp.markdown !== undefined ? (
           <MessageText text={row.acp.markdown} previewHtml={false} />
@@ -1043,12 +1045,7 @@ function groupRows(rows: Row[]) {
     const last = grouped.at(-1);
     const previous =
       last?.subagentRunId === row.subagentRunId ? last : undefined;
-    if (
-      row.kind === "notifications" &&
-      previous?.kind === "notifications" &&
-      executionHeaders(row.notices[0].text)[0]?.kind ===
-        executionHeaders(previous.notices[0].text)[0]?.kind
-    ) {
+    if (row.kind === "notifications" && previous?.kind === "notifications") {
       grouped[grouped.length - 1] = {
         ...previous,
         notices: [...previous.notices, ...row.notices],
@@ -1417,35 +1414,62 @@ function Rows({
           diagnostics={row.diagnostics}
         />
       ) : row.kind === "notifications" ? (
-        <details className={styles.activity}>
-          <summary className={styles.noticeSummary}>
-            {notificationTitle(
-              row.notices[0].text,
-              row.notices[0].source,
-              row.notices.length,
-            )}
-            {row.notices.map((notice) => (
-              <ExecutionNoticeLinks
-                key={notice.id}
-                text={notice.text}
-                executionIds={
-                  notice.source === "async_subagent"
-                    ? notice.executionIds
-                    : undefined
-                }
-              />
-            ))}
-            <CaretRight aria-hidden="true" className={styles.logCaret} />
-          </summary>
-          {row.notices.map((notice) => (
-            <div key={notice.id}>
-              {row.notices.length > 1 && (
-                <small>{notificationTitle(notice.text, notice.source)}</small>
-              )}
-              <pre className={styles.code}>{notice.text}</pre>
-            </div>
-          ))}
-        </details>
+        (() => {
+          const single = row.notices.length === 1;
+          const firstKind = executionHeaders(row.notices[0].text)[0]?.kind;
+          const mixed =
+            !single &&
+            row.notices.some(
+              (notice) =>
+                executionHeaders(notice.text)[0]?.kind !== firstKind ||
+                (!firstKind && notice.source !== row.notices[0].source),
+            );
+          return (
+            <details className={styles.activity}>
+              <summary className={styles.noticeSummary}>
+                {notificationTitle(
+                  row.notices[0].text,
+                  row.notices[0].source,
+                  row.notices.length,
+                  mixed,
+                )}
+                {single && (
+                  <ExecutionNoticeLinks
+                    text={row.notices[0].text}
+                    executionIds={
+                      row.notices[0].source === "async_subagent"
+                        ? row.notices[0].executionIds
+                        : undefined
+                    }
+                  />
+                )}
+                <CaretRight aria-hidden="true" className={styles.logCaret} />
+              </summary>
+              <div className={styles.noticeList}>
+                {row.notices.map((notice) => (
+                  <div key={notice.id} className={styles.noticeItem}>
+                    {!single && (
+                      <div className={styles.noticeItemHeader}>
+                        <span className={styles.noticeItemKind}>
+                          {notificationTitle(notice.text, notice.source)}
+                        </span>
+                        <ExecutionNoticeLinks
+                          text={notice.text}
+                          executionIds={
+                            notice.source === "async_subagent"
+                              ? notice.executionIds
+                              : undefined
+                          }
+                        />
+                      </div>
+                    )}
+                    <pre className={styles.code}>{notice.text}</pre>
+                  </div>
+                ))}
+              </div>
+            </details>
+          );
+        })()
       ) : (
         <ActivityRow row={row} />
       )}
@@ -1723,7 +1747,7 @@ export function ConversationTranscript({
                 <InputContent
                   threadId={threadId}
                   parts={input.parts}
-                  status={t("Previous run · Delivery unconfirmed")}
+                  status={t("Previous run, delivery unconfirmed")}
                   renderText={(text) => <MessageText text={text} />}
                 />
               </aside>
@@ -2531,7 +2555,7 @@ export function EarlierHistoryBoundary({
           className={styles.executionToggle}
           onClick={retry}
         >
-          {t("Show more")}
+          {t("Retry loading earlier messages")}
         </button>
       ) : null}
     </div>

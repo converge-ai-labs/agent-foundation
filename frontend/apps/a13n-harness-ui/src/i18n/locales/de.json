@@ -1450,7 +1450,7 @@
   "Attach files": "Dateien anhängen",
   "Attach files - you can also paste or drop files": "Dateien anhängen – auch per Einfügen oder Ziehen",
   "Accepted, waiting to appear": "Angenommen, Anzeige folgt",
-  "Previous run · Delivery unconfirmed": "Vorheriger Run · Zustellung nicht bestätigt",
+  "Previous run, delivery unconfirmed": "Vorheriger Run, Zustellung nicht bestätigt",
   "Syncing edits…": "Änderungen werden synchronisiert…",
   "Submitting": "Wird übermittelt",
   "Steer": "Steuern",
@@ -4753,5 +4753,6 @@
   "Live Computer disconnected.": "Live Computer wurde getrennt.",
   "Live Computer connection timed out.": "Zeitüberschreitung bei der Verbindung zu Live Computer.",
   "Microphone access is unavailable.": "Mikrofonzugriff nicht verfügbar.",
-  "Speaker playback is unavailable.": "Lautsprecherwiedergabe nicht verfügbar."
+  "Speaker playback is unavailable.": "Lautsprecherwiedergabe nicht verfügbar.",
+  "Retry loading earlier messages": "Frühere Nachrichten erneut laden"
 }

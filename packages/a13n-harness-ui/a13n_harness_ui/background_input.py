@@ -12,6 +12,9 @@ if TYPE_CHECKING:
 
 TOOL_COMPLETION_SOURCE = "tool_execution.completion"
 ACTIVITY_SOURCES = frozenset({"async_subagent", "background_process", "envd_session", "parent_agent", "tool_execution"})
+# Parent-authored tasks start child conversation turns; the remaining activity
+# sources deliver background notices inside the surrounding turn.
+BACKGROUND_NOTICE_SOURCES = ACTIVITY_SOURCES - frozenset({"parent_agent"})
 
 
 def completion_input_ids(items: Iterable["ContentItem"]) -> tuple[str, ...]:

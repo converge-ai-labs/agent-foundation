@@ -2408,7 +2408,7 @@ div:has(+ .execution) > .assistantMessage {
 .executionPreview {
   flex: 1;
   min-width: 0;
-  max-width: 360px;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2760,6 +2760,35 @@ div:has(+ .execution) > .assistantMessage {
 
 .noticeSummary {
   gap: 8px;
+}
+
+.noticeList {
+  display: grid;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.noticeItem {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.noticeItemHeader {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.noticeItemKind {
+  font-size: var(--a13n-text-sm);
+  color: var(--a13n-secondary);
+}
+
+.acpPlanId {
+  margin-inline-start: 8px;
 }
 
 .acpPlan {

@@ -1450,7 +1450,7 @@
   "Attach files": "Attach files",
   "Attach files - you can also paste or drop files": "Attach files - you can also paste or drop files",
   "Accepted, waiting to appear": "Accepted, waiting to appear",
-  "Previous run · Delivery unconfirmed": "Previous run · Delivery unconfirmed",
+  "Previous run, delivery unconfirmed": "Previous run, delivery unconfirmed",
   "Syncing edits…": "Syncing edits…",
   "Submitting": "Submitting",
   "Steer": "Steer",
@@ -4753,5 +4753,6 @@
   "Live Computer disconnected.": "Live Computer disconnected.",
   "Live Computer connection timed out.": "Live Computer connection timed out.",
   "Microphone access is unavailable.": "Microphone access is unavailable.",
-  "Speaker playback is unavailable.": "Speaker playback is unavailable."
+  "Speaker playback is unavailable.": "Speaker playback is unavailable.",
+  "Retry loading earlier messages": "Retry loading earlier messages"
 }

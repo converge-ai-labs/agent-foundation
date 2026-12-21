@@ -389,8 +389,8 @@ it("distinguishes canonical notice kinds, preserves source-marked rows and links
       "Subagent message",
     ),
   );
-  for (const kind of notices)
-    expect(screen.getByText(kind, { exact: true })).toBeTruthy();
+  const summary = screen.getByText("4 background notices");
+  await userEvent.click(summary);
   for (const kind of notices)
     expect(screen.getByText(kind, { exact: true })).toBeTruthy();
   await waitFor(() =>
@@ -973,7 +973,9 @@ it.each([false, true])(
         ),
       );
       if (fail) {
-        const retry = await screen.findByRole("button", { name: "Show more" });
+        const retry = await screen.findByRole("button", {
+          name: "Retry loading earlier messages",
+        });
         expect(earlierReads).toBe(1);
         await act(async () => {});
         expect(earlierReads).toBe(1);
