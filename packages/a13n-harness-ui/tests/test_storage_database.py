@@ -535,6 +535,55 @@ def test_thread_store_downgrade_is_rejected_before_schema_change(tmp_path: Path)
         engine.dispose()
 
 
+@pytest.mark.parametrize("outcome_json", ["{}", None], ids=["retained-receipt", "no-receipt"])
+def test_subagent_outcome_migration_downgrade(tmp_path: Path, outcome_json: str | None) -> None:
+    path = tmp_path / "metadata.sqlite3"
+    migrator = DatabaseMigrator(path)
+    migrator._run(lambda config: command.upgrade(config, "3713a42381ef"), write=True)
+
+    def downgrade(config: Config) -> None:
+        connection = DatabaseMigrator._connection(config)
+        if outcome_json is not None:
+
+            @event.listens_for(connection, "before_cursor_execute")
+            def reject_ddl(_conn, _cursor, statement, _parameters, _context, _executemany):
+                assert statement.lstrip().split()[0].upper() not in {"ALTER", "CREATE", "DROP"}, statement
+
+        command.downgrade(config, "589f67cc3966")
+
+    with closing(sqlite3.connect(path)) as connection:
+        with connection:
+            connection.executemany(
+                "INSERT INTO thread (thread_id, metadata_version, archived, created_at, updated_at, "
+                "initial_state_schema_version, initial_state_digest) VALUES (?, 1, 0, '2026-12-20', '2026-12-20', '1', ?)",
+                [("parent", "a" * 64), ("child", "b" * 64)],
+            )
+            connection.execute(
+                "INSERT INTO child_execution (execution_id, parent_thread_id, child_thread_id, child_run_id, "
+                "segment_index, run_composition_schema_version, run_composition_digest, status, created_at, updated_at, "
+                "outcome_json) VALUES ('exec', 'parent', 'child', 'run', 0, '1', ?, 'succeeded', "
+                "'2026-12-20', '2026-12-20', ?)",
+                ("c" * 64, outcome_json),
+            )
+
+        if outcome_json is not None:
+            with pytest.raises(RuntimeError, match="restore a pre-upgrade backup"):
+                migrator._run(downgrade, write=True)
+            assert connection.execute("SELECT outcome_json FROM child_execution").fetchone() == (outcome_json,)
+            assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("3713a42381ef",)
+        else:
+            migrator._run(downgrade, write=True)
+            assert connection.execute("SELECT execution_id FROM child_execution").fetchone() == ("exec",)
+            assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("589f67cc3966",)
+        assert ("outcome_json" in {row[1] for row in connection.execute("PRAGMA table_info(child_execution)")}) == (
+            outcome_json is not None
+        )
+        assert (
+            "ix_child_execution_detail_expiry"
+            in {row[1] for row in connection.execute("PRAGMA index_list(child_execution)")}
+        ) == (outcome_json is not None)
+
+
 def test_migration_verification_rejects_an_unknown_database_revision(tmp_path: Path) -> None:
     path = tmp_path / "metadata.sqlite3"
     engine = create_engine(f"sqlite:///{path}")
