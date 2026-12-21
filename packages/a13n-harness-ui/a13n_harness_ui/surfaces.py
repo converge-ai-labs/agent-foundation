@@ -73,10 +73,8 @@ class DisplayQuery(BaseModel):
             raise ValueError("Display item jumps require both item_id and ordinal.")
         if sum(value is not None for value in (self.cursor, self.turn_id, self.item_id)) > 1:
             raise ValueError("Select only one display cursor or jump target.")
-        if self.window == "conversation" and any(
-            value is not None for value in (self.limit, self.cursor, self.turn_id, self.item_id)
-        ):
-            raise ValueError("The conversation window selects the latest display without a limit or target.")
+        if self.window == "conversation" and self.limit is not None:
+            raise ValueError("The conversation window does not accept a limit.")
         return self
 
 

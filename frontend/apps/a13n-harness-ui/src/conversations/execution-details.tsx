@@ -28,6 +28,8 @@ export const PauseConversationFollowing = createContext<
   (() => void) | undefined
 >(undefined);
 
+export const ExecutionDetailsOpen = createContext(true);
+
 export function ExecutionDetails({
   complete,
   preview,
@@ -89,7 +91,11 @@ export function ExecutionDetails({
           keepMounted
           inert={!open}
         >
-          {visited && children(open)}
+          {visited && (
+            <ExecutionDetailsOpen.Provider value={open}>
+              {children(open)}
+            </ExecutionDetailsOpen.Provider>
+          )}
         </CollapsiblePanel>
       </Collapsible>
     );
@@ -138,7 +144,9 @@ export function ExecutionDetails({
               </div>
             </div>
           </header>
-          {children(inspecting)}
+          <ExecutionDetailsOpen.Provider value={inspecting}>
+            {children(inspecting)}
+          </ExecutionDetailsOpen.Provider>
         </DialogPopup>
       )}
     </Dialog>

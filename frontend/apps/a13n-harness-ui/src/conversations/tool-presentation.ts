@@ -132,8 +132,15 @@ const executionTools = new Set([
 
 /** These are observations at return, never a live execution subscription. */
 function executionPhase(name: string, output: unknown): string | undefined {
-  if (name === "tool_execution_info" && Array.isArray(output))
-    return `${output.length} execution${output.length === 1 ? "" : "s"} listed`;
+  if (name === "tool_execution_info") {
+    const count = Array.isArray(output)
+      ? output.length
+      : record(output) && typeof output.executions_listed === "number"
+        ? output.executions_listed
+        : undefined;
+    if (count !== undefined)
+      return `${count} execution${count === 1 ? "" : "s"} listed`;
+  }
   if (!record(output)) return;
   if (output.status === "unavailable") return "Unavailable";
   if (
@@ -701,7 +708,7 @@ export function describeTool(tool: ToolView) {
   if (executionTools.has(tool.name)) {
     if (phase === "Awaiting result" && tool.name === "tool_execution_wait")
       phase = "Waiting";
-    else if (phase === "Result received" && !tool.resultOmitted)
+    else if (phase === "Result received")
       phase = executionPhase(tool.name, output) ?? phase;
   }
   if (

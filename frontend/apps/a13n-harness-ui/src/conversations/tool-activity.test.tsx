@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { ToolActivity, ToolCall } from "./tool-call";
 import {
@@ -11,7 +18,10 @@ import {
   type ToolView,
 } from "./tool-presentation";
 import { SavedEntry } from "./transcript";
-import type { Schema } from "../transport/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { TransportContext } from "../transport/context";
+import type { DisplayContentTarget } from "./display-projection";
+import type { Schema, Transport } from "../transport/client";
 
 afterEach(cleanup);
 const completed = (name: string, input = {}): ToolView => ({
@@ -335,6 +345,7 @@ it("keeps execution failures and cancellation requests visible without interpret
   });
   const failed = {
     ...waiting,
+    resultOmitted: true,
     result: {
       execution_id: "exec-one",
       tool_name: "shell_exec",
@@ -571,4 +582,61 @@ it("uses later Shell observations instead of stale launch state (receipt: false)
     status: "",
   });
   expect(describeTool(start).phase).toBe("Running at last check");
+});
+
+it("requests grouped work only on expansion and waits for all omitted result fields", async () => {
+  const refFor = (field: string): DisplayContentTarget => ({
+    threadId: "thread",
+    continuation: "C0",
+    item: "call",
+    ordinal: 1,
+    field,
+    ref: {
+      id: `inline-${field}`,
+      media_type: "application/json",
+      size_bytes: 800,
+      preview: "",
+    },
+  });
+  const fields = [refFor("value"), refFor("result_parts")];
+  const pending = new Map<string, (value: unknown) => void>();
+  const GET = vi.fn(
+    async (_path, { params }) =>
+      new Promise((resolve) => {
+        pending.set(params.path.field, resolve);
+      }),
+  );
+  const queries = new QueryClient();
+  render(
+    <QueryClientProvider client={queries}>
+      <TransportContext value={{ client: { GET } } as unknown as Transport}>
+        <ToolActivity
+          tools={[
+            {
+              ...completed("shell_exec", { command: "printf smoke-test" }),
+              contentTargets: fields,
+              resultOmitted: true,
+            },
+          ]}
+        />
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  expect(GET).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /printf smoke-test/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Input & result" }));
+  await waitFor(() => expect(GET).toHaveBeenCalledTimes(2));
+  await act(async () =>
+    pending.get("value")!({ data: { value: { ok: true } } }),
+  );
+  expect(screen.getByText("Result omitted by the server.")).toBeTruthy();
+  await act(async () =>
+    pending.get("result_parts")!({
+      data: { value: [{ type: "text", text: "Full result" }] },
+    }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByText("Result omitted by the server.")).toBeNull(),
+  );
+  queries.clear();
 });

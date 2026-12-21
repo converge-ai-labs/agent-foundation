@@ -797,6 +797,88 @@ it("reads the terminal child checkpoint when its head settles after a running re
   expect(screen.queryByText("Partial child report")).toBeNull();
 });
 
+it.each(["wheel", "ArrowUp", "PageUp", "Home"])(
+  "loads earlier child messages without detaching on a short reader (%s)",
+  async (gesture) => {
+    const children = [child("one", "running")];
+    const test = setup(children);
+    const original = test.GET.getMockImplementation()!;
+    const earlier = vi.fn();
+    test.GET.mockImplementation(async (path, init) => {
+      const complete = children[0].persisted_status === "succeeded";
+      const continuation_id = complete ? "C1" : "C0";
+      if (path === "/api/threads/{thread_id}")
+        return { data: { thread: { thread_id: "one" }, continuation_id } };
+      if (!path.endsWith("/display")) return original(path, init);
+      const query = init?.params?.query;
+      if (query?.cursor) earlier(query);
+      const [id, ordinal, text] = query?.cursor
+        ? (["older", 1, "Earlier child report"] as const)
+        : complete
+          ? (["final", 3, "New child checkpoint"] as const)
+          : (["current", 2, "Current child report"] as const);
+      return {
+        data: {
+          continuation_id,
+          items: [
+            displayItem(id, ordinal, "text_message", {
+              role: "assistant",
+              text,
+            }),
+          ],
+          turns: [],
+          earlier_cursor: !complete && !query?.cursor ? "older" : null,
+        },
+      };
+    });
+    const page = render(
+      test.view(
+        "root",
+        <BackgroundPanel
+          target={{
+            kind: "child",
+            threadId: "root",
+            id: "one",
+            title: "Agent one",
+          }}
+        />,
+      ),
+    );
+    const reader = await waitFor(() => {
+      const element = page.container.querySelector<HTMLElement>(
+        "[data-execution-reader]",
+      );
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    let height = 1400;
+    Object.defineProperties(reader, {
+      clientHeight: { value: 600 },
+      scrollHeight: { get: () => height },
+    });
+    await screen.findByText("Current child report");
+    await screen.findByRole("button", { name: "Show more" });
+    expect(earlier).not.toHaveBeenCalled();
+    height = 600;
+    reader.scrollTop = 0;
+    if (gesture === "wheel") fireEvent.wheel(reader, { deltaY: -20 });
+    else fireEvent.keyDown(reader, { key: gesture });
+    await screen.findByText("Earlier child report");
+    expect(earlier).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cursor: "older", window: "conversation" }),
+    );
+    children[0] = { ...child("one"), updated_at: "2026-11-12T00:00:02Z" };
+    await act(() =>
+      test.query.invalidateQueries({
+        queryKey: ["thread", "root", "children"],
+      }),
+    );
+    await screen.findByText("New child checkpoint");
+    expect(screen.queryByRole("button", { name: "New output" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Back to latest" })).toBeNull();
+  },
+);
+
 it("keeps the exact child reading position through completion and lets the reader return to latest", async () => {
   vi.stubGlobal("CSS", { escape: (text: string) => text });
   const running = child("one", "running");
@@ -883,6 +965,7 @@ it("keeps the exact child reading position through completion and lets the reade
       continuation_id: "C1",
       item_id: "child-anchor",
       ordinal: 10,
+      window: "conversation",
     });
     expect(screen.getByText("Reading the child report")).toBeTruthy();
     expect(reader.scrollTop).toBe(620);

@@ -19,7 +19,8 @@ from pydantic_ai.messages import ModelResponse
 
 from a13n_harness_ui import __version__
 from a13n_harness_ui.app_cards import APP_CARD_EVENT, parse_app_card
-from a13n_harness_ui.display_history import DisplayHistory, import_display_history
+from a13n_harness_ui.display_history import DisplayHistory, import_display_history, live_telemetry
+from a13n_harness_ui.display_wire import compact_work
 from a13n_harness_ui.errors import HarnessUiError, ObjectIntegrityError, StoreConflictError, ThreadError
 from a13n_harness_ui.guest_tool_privacy import guest_item, private_tool_payload
 from a13n_harness_ui.question_receipts import QUESTION_RECEIPTS_KEY, question_receipts_from_metadata
@@ -42,6 +43,7 @@ from a13n_harness_ui.storage.contracts import (
 from a13n_harness_ui.storage.display import DisplayArchive
 from a13n_harness_ui.storage.display_index import DisplayHeader
 from a13n_harness_ui.storage.display_pages import (
+    PAGE_ITEMS,
     SCOPE_FIELDS,
     DisplayField,
     DisplayPage,
@@ -51,12 +53,12 @@ from a13n_harness_ui.storage.display_pages import (
     scope_preview,
 )
 from a13n_harness_ui.storage.layout import StorageLayout
-from a13n_harness_ui.storage.legacy_window import LegacyWindow, LegacyWindows
+from a13n_harness_ui.storage.legacy_window import LegacyConversationPages, LegacyWindow, LegacyWindows
 from a13n_harness_ui.storage.objects import ImmutableObjectStore, ObjectKind, ObjectRef
 from a13n_harness_ui.storage.ownership import OwnershipLocks
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterator
 
     from a13n_harness import HarnessState
 
@@ -64,8 +66,8 @@ if TYPE_CHECKING:
     from a13n_harness_ui.storage.runtime import LocalStore
 
 _MAX_WINDOW = 128
-_OWNER_CONVERSATION = (512, 8, 512 * 1024)
-_GUEST_CONVERSATION = (256, 4, 256 * 1024)
+_OWNER_CONVERSATION = (512, 24, 512 * 1024)
+_GUEST_CONVERSATION = (256, 8, 256 * 1024)
 _GUEST_CONVERSATION_FIELD_READS = 64
 _MIGRATION_WORKER = "display-sidecar-background"
 _MIN_FREE_BYTES = 512 * 1024 * 1024
@@ -86,6 +88,8 @@ class DisplayWindow(BaseModel):
     turns: tuple[DisplayTurn, ...]
     earlier_cursor: str | None = None
     later_cursor: str | None = None
+    covered_first: int | None = None
+    covered_last: int | None = None
     position: StreamPosition
     continuation_id: str
     completion_version: int
@@ -631,99 +635,164 @@ class DisplayReader:
                 if first <= item.ordinal <= last:
                     yield page, item
 
-    async def _conversation_pages(
-        self, display: ContinuationDisplayV2 | LegacyWindow, max_items: int, max_pages: int
-    ) -> AsyncIterator[tuple[DisplayPage, tuple[DisplayTurn, ...]]]:
-        if isinstance(display, LegacyWindow):
-            async for page in display.tail_pages(
-                self._store.objects, max(1, display.next_ordinal - max_items), max_pages
-            ):
-                yield page
-            return
-        for span in (display.tail, *reversed(display.seals)):
-            for pointer in reversed(span.chunks):
-                if max_pages == 0:
-                    return
-                yield await read_page(self._store.objects, pointer), span.turns
-                max_pages -= 1
-
     async def _conversation_window(
         self,
         scope: DisplayAccess,
         thread_id: str,
         envelope: DisplayWindow,
         display: ContinuationDisplayV2 | LegacyWindow,
+        cursor: _Cursor | None,
+        turn_id: str | None,
+        item: tuple[str, int] | None,
     ) -> DisplayWindow:
+        count = display.next_ordinal - 1
+        target = item[1] if item is not None else None
+        if turn_id is not None:
+            turn = (
+                await display.find_turn(self._store.objects, turn_id)
+                if isinstance(display, LegacyWindow)
+                else next(
+                    (t for span in (*display.seals, display.tail) for t in span.turns if t.turn_id == turn_id), None
+                )
+            )
+            if turn is None:
+                raise _missing()
+            target = turn.input_ordinal
+        if target is not None and not 1 <= target <= count:
+            raise _missing()
+
+        direction = cursor.direction if cursor is not None else "earlier"
+        boundary = cursor.boundary if cursor is not None else count + 1
+        if cursor is not None and not (1 < boundary <= count if direction == "earlier" else 1 <= boundary < count):
+            raise ThreadError("Cursor is outside the display history.", code="thread_history_cursor_mismatch")
+
+        def ordinals() -> Iterator[int]:
+            if target is None:
+                yield from range(boundary - 1, 0, -1) if direction == "earlier" else range(boundary + 1, count + 1)
+                return
+            yield target
+            for offset in range(1, max(target, count - target + 1)):
+                if target + offset <= count:
+                    yield target + offset
+                if target - offset >= 1:
+                    yield target - offset
+
         max_items, max_pages, max_bytes = _GUEST_CONVERSATION if scope.guest else _OWNER_CONVERSATION
+        objects = self._store.objects
+        legacy = LegacyConversationPages(objects, display) if isinstance(display, LegacyWindow) else None
+        directory = (
+            [(pointer, span.turns) for span in (*display.seals, display.tail) for pointer in span.chunks]
+            if isinstance(display, ContinuationDisplayV2)
+            else []
+        )
+        pages: dict[int, tuple[DisplayPage, tuple[DisplayTurn, ...]]] = {}
         field_reads = _GUEST_CONVERSATION_FIELD_READS
         items: list[Item] = []
-        turns: list[DisplayTurn] = []
+        turns: dict[str, DisplayTurn] = {}
         entries_bytes = prose_items = prose_bytes = 0
+        for scan_index, ordinal in enumerate(ordinals()):
+            if scan_index >= max_pages * PAGE_ITEMS:
+                break
+            if isinstance(display, LegacyWindow):
+                page_first, page_last = display.page_bounds(ordinal)
+                if page_first not in pages:
+                    if len(pages) >= max_pages:
+                        break
+                    assert legacy is not None
+                    pages[page_first] = await legacy.read(page_first, page_last)
+            else:
+                pointer, span_turns = directory[bisect_left(directory, ordinal, key=lambda pair: pair[0].last_ordinal)]
+                page_first = pointer.first_ordinal
+                if page_first not in pages:
+                    if len(pages) >= max_pages:
+                        break
+                    pages[page_first] = (await read_page(objects, pointer), span_turns)
+            page, page_turns = pages[page_first]
+            raw = page.items[ordinal - page_first]
+            if item is not None and ordinal == target and (raw.id, raw.ordinal) != item:
+                raise _missing()
+            if scope.guest:
+                field_reads -= len(self._guest_fields(page, raw) or ())
+                if field_reads < 0:
+                    break
+            projected = await self._project(scope, page, raw)
+            value = None
+            if (
+                raw.kind != "observation"
+                or projected.content.get("redacted") is True
+                or projected.content.get("type") == "QUESTION_RECEIPT"
+                or (not live_telemetry(raw) and raw.content.get("type") not in ("RUN_STARTED", "RUN_FINISHED"))
+            ):
+                value = compact_work(projected)
+            elif item is not None and ordinal == target:
+                value = projected.model_copy(update={"content": {}, "content_refs": {}})
 
-        def finish() -> DisplayWindow:
-            return envelope.model_copy(update={"items": tuple(reversed(items)), "turns": tuple(reversed(turns))})
+            index = bisect_right(page_turns, ordinal, key=lambda turn: turn.input_ordinal)
+            turn = page_turns[index - 1] if index else None
+            if turn is not None and (ordinal >= turn.end_ordinal or turn.turn_id in turns):
+                turn = None
+            if turn is not None and scope.guest:
+                turn = turn.model_copy(update={"preview": "", "output_preview": None})
 
-        async for page, page_turns in self._conversation_pages(display, max_items, max_pages):
-            for raw in reversed(page.items):
-                if scope.guest:
-                    field_reads -= len(self._guest_fields(page, raw) or ())
-                    if field_reads < 0:
-                        return finish()
-                value = await self._project(scope, page, raw)
-                ordinal = value.ordinal
-                index = bisect_right(page_turns, ordinal, key=lambda turn: turn.input_ordinal)
-                turn = page_turns[index - 1] if index else None
-                if turn is not None and (ordinal >= turn.end_ordinal or (turns and turn.turn_id == turns[-1].turn_id)):
-                    turn = None
-                if turn is not None and scope.guest:
-                    turn = turn.model_copy(update={"preview": "", "output_preview": None})
-
-                # Account for the actual JSON envelope and only serialize each new
-                # item and intersecting turn once. The two [] slots remain in the envelope.
-                candidate = envelope.model_copy(
-                    update={
-                        "earlier_cursor": _Cursor(
-                            thread_id=thread_id,
-                            source_id=envelope.continuation_id,
-                            direction="earlier",
-                            boundary=ordinal,
-                        ).encode()
-                        if ordinal > 1
-                        else None,
-                    }
-                )
-                added = len(value.model_dump_json().encode()) + bool(items)
-                if turn is not None:
-                    added += len(turn.model_dump_json().encode()) + bool(turns)
-                total = len(candidate.model_dump_json().encode()) + entries_bytes + added
-                if items and total > max_bytes:
-                    return finish()
-                envelope = candidate
-                entries_bytes += added
+            first = min(ordinal, envelope.covered_first or ordinal)
+            last = max(ordinal, envelope.covered_last or ordinal)
+            candidate = envelope.model_copy(
+                update={
+                    "covered_first": first,
+                    "covered_last": last,
+                    "earlier_cursor": _Cursor(
+                        thread_id=thread_id, source_id=envelope.continuation_id, direction="earlier", boundary=first
+                    ).encode()
+                    if first > 1
+                    else None,
+                    "later_cursor": _Cursor(
+                        thread_id=thread_id, source_id=envelope.continuation_id, direction="later", boundary=last
+                    ).encode()
+                    if last < count
+                    else None,
+                }
+            )
+            # Account for the envelope, both cursors, and separators in the two arrays.
+            added = (len(value.model_dump_json().encode()) + bool(items)) if value is not None else 0
+            if turn is not None:
+                added += len(turn.model_dump_json().encode()) + bool(turns)
+            total = len(candidate.model_dump_json().encode()) + entries_bytes + added
+            if items and total > max_bytes:
+                break
+            envelope = candidate
+            entries_bytes += added
+            if value is not None:
                 items.append(value)
-                if turn is not None:
-                    turns.append(turn)
-                if len(items) == max_items or total >= max_bytes or field_reads == 0:
-                    return finish()
+            if turn is not None:
+                turns[turn.turn_id] = turn
+            if len(items) >= max_items or (items and total >= max_bytes):
+                break
 
-                content = value.content
-                if (
-                    value.kind == "text_message"
-                    and not _hidden(value)
-                    and not content.get("redacted")
-                    and not content.get("subagentRunId")
-                    and not content.get("acpSessionId")
-                ):
-                    text = content.get("text")
-                    if (isinstance(text, str) and text.strip()) or content.get("input_media") is not None:
-                        prose_items += 1
-                        if isinstance(text, str):
-                            prose_bytes += len(text.encode())
-                if (
-                    len(turns) >= 3 and ordinal <= turns[2].input_ordinal and (prose_items >= 8 or prose_bytes >= 4096)
-                ) or (len(turns) >= 8 and ordinal <= turns[7].input_ordinal):
-                    return finish()
-        return finish()
+            content = projected.content
+            if (
+                projected.kind == "text_message"
+                and not content.get("redacted")
+                and not content.get("subagentRunId")
+                and not content.get("acpSessionId")
+            ):
+                text = content.get("text")
+                if (isinstance(text, str) and text.strip()) or content.get("input_media") is not None:
+                    prose_items += 1
+                    if isinstance(text, str):
+                        prose_bytes += len(text.encode())
+            enough = len(turns) >= 8 or (len(turns) >= 3 and (prose_items >= 8 or prose_bytes >= 4096))
+            if enough:
+                if target is None and direction == "earlier":
+                    if first <= min(turn.input_ordinal for turn in turns.values()):
+                        break
+                elif last >= max(turn.end_ordinal for turn in turns.values()) - 1:
+                    break
+        return envelope.model_copy(
+            update={
+                "items": tuple(sorted(items, key=lambda value: value.ordinal)),
+                "turns": tuple(sorted(turns.values(), key=lambda turn: turn.input_ordinal)),
+            }
+        )
 
     async def read_window(
         self,
@@ -742,7 +811,7 @@ class DisplayReader:
         if (
             (limit is not None and not 1 <= limit <= _MAX_WINDOW)
             or sum(value is not None for value in targets) > 1
-            or (window == "conversation" and any(value is not None for value in (*targets, limit)))
+            or (window == "conversation" and limit is not None)
         ):
             raise ValueError("Invalid display window selection")
         limit = 64 if limit is None else limit
@@ -752,7 +821,10 @@ class DisplayReader:
                 raise ThreadError("Thread does not exist.", code="thread_missing")
             source_id, _, _ = await self.source(thread)
         decoded = _Cursor.parse(cursor, thread_id, source_id) if cursor is not None else None
-        async with self._selection(thread_id, source_id, window=turn_id is None) as (completion_version, display):
+        async with self._selection(thread_id, source_id, window=window == "conversation" or turn_id is None) as (
+            completion_version,
+            display,
+        ):
             if window == "conversation":
                 return await self._conversation_window(
                     scope,
@@ -765,6 +837,9 @@ class DisplayReader:
                         completion_version=completion_version,
                     ),
                     display,
+                    decoded,
+                    turn_id,
+                    item,
                 )
             turns = (
                 [turn for span in (*display.seals, display.tail) for turn in span.turns]
@@ -808,6 +883,8 @@ class DisplayReader:
             return DisplayWindow(
                 items=tuple(result),
                 turns=selected_turns,
+                covered_first=first if result else None,
+                covered_last=last if result else None,
                 earlier_cursor=_Cursor(
                     thread_id=thread_id, source_id=source_id, direction="earlier", boundary=first
                 ).encode()
@@ -831,14 +908,20 @@ class DisplayReader:
             async for page, item in self._range(display, ordinal, ordinal):
                 if item.id != item_id or _hidden(item):
                     break
-                ref = item.content_refs.get(field)
-                if ref is None or ref.id != ref_id:
-                    break
-                if scope.guest and field not in (await self._guest(page, item)).content_refs:
-                    break
                 edge = next((value for value in page.fields.get(item.id, ()) if value.field == field), None)
-                if edge is None or edge.purpose != "value":
+                if edge is not None:
+                    ref = item.content_refs.get(field)
+                    if edge.purpose != "value" or ref is None or ref.id != ref_id:
+                        break
+                    if scope.guest and field not in (await self._guest(page, item)).content_refs:
+                        break
+                    value = await read_value(self._store.objects, edge, ref)
+                    return DisplayValue(id=ref.id, media_type=ref.media_type, value=value, truncated=ref.truncated)
+                if not ref_id.startswith("inline_"):
                     break
-                value = await read_value(self._store.objects, edge, ref)
-                return DisplayValue(id=ref.id, media_type=ref.media_type, value=value, truncated=ref.truncated)
+                projected = await self._project(scope, page, item)
+                ref = compact_work(projected).content_refs.get(field)
+                if ref is None or ref.id != ref_id or field not in projected.content or field in projected.content_refs:
+                    break
+                return DisplayValue(id=ref.id, media_type=ref.media_type, value=projected.content[field])
             raise _missing()

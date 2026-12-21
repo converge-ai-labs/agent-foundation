@@ -19,7 +19,7 @@ from a13n_harness_ui.conversation import (
     TRANSCRIPT_TRUNCATION,
     excerpt_text,
 )
-from a13n_harness_ui.display_history import DisplayHistory, ordinary_input
+from a13n_harness_ui.display_history import DisplayHistory, display_turn_key, ordinary_input
 from a13n_harness_ui.question_receipts import question_receipts_from_metadata
 from a13n_harness_ui.schedules.models import ScheduleOrigin
 from a13n_harness_ui.storage import Thread
@@ -371,11 +371,7 @@ def display_turns(display: DisplayHistory, *, rows: list[_Row] | None = None) ->
         )
         turns.append(
             TranscriptTurn(
-                turn_id=str(
-                    imported["turn_id"]
-                    if isinstance(imported, dict)
-                    else source.get("input_group") or first.items[0].id
-                ),
+                turn_id=display_turn_key(first.items[0]),
                 schedule_origin=ScheduleOrigin.model_validate(origin)
                 if isinstance(origin := source.get("schedule_origin"), dict)
                 else None,

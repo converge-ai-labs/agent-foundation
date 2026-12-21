@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { TransportContext } from "../transport/context";
 import { ApiError, type Schema, type Transport } from "../transport/client";
 import { seedThreadSnapshot, useHistory, useThread } from "./queries";
+import { projectDisplay } from "./display-projection";
 import type { ReadingAnchor } from "./reading-anchor";
 
 afterEach(cleanup);
@@ -345,11 +346,13 @@ it("pages a continuous checkpoint and opens a replacement at the latest window",
     GET.mock.calls.map(([, { params }]) => [
       params.query.continuation_id,
       params.query.cursor,
+      params.query.window,
+      params.query.limit,
     ]),
   ).toEqual([
-    ["C0", undefined],
-    ["C0", "older"],
-    ["C1", undefined],
+    ["C0", undefined, "conversation", undefined],
+    ["C0", "older", "conversation", undefined],
+    ["C1", undefined, "conversation", undefined],
   ]);
 });
 
@@ -573,7 +576,12 @@ it.each([
   expect(reads).toEqual([
     { continuation_id: "C0", window: "conversation" },
     { continuation_id: "C1", window: "conversation" },
-    { continuation_id: "C1", item_id: "saved-10", ordinal: 10 },
+    {
+      continuation_id: "C1",
+      item_id: "saved-10",
+      ordinal: 10,
+      window: "conversation",
+    },
   ]);
   await act(async () => {
     if (abandoned) anchor.current = undefined;
@@ -594,4 +602,59 @@ it.each([
   await waitFor(() =>
     expect(hook.result.current.data?.pages[0].entries[0].position).toBe(90),
   );
+});
+
+it("uses the covered tail even when the last ordinals emitted no row", () => {
+  const tail = {
+    items: [displayItem(7)],
+    turns: [],
+    continuation_id: "C0",
+    completion_version: 1,
+    position: { attempt: 1, sequence: 20 },
+  };
+  expect(projectDisplay(tail, "one").total).toBe(8);
+  expect(projectDisplay({ ...tail, covered_last: 20 }, "one").total).toBe(21);
+  expect(
+    projectDisplay({ ...tail, items: [], covered_last: 20 }, "one").total,
+  ).toBe(21);
+});
+
+it("aborts only the speculative request and never inserts its late page", async () => {
+  const page = (cursor?: string) => ({
+    data: {
+      continuation_id: "C0",
+      items: [displayItem(cursor ? 1 : 2)],
+      turns: [],
+      earlier_cursor: cursor ? null : "older",
+    },
+  });
+  let resolve!: (data: ReturnType<typeof page>) => void;
+  let openingSignal!: AbortSignal;
+  const GET = vi.fn(async (_path, { params, signal }) => {
+    if (params.query.cursor && !resolve) {
+      openingSignal = signal;
+      return new Promise<ReturnType<typeof page>>((finish) => {
+        resolve = finish;
+      });
+    }
+    return page(params.query.cursor);
+  });
+  const { wrapper, queryClient } = turnHistoryHarness(GET);
+  const hook = renderHook(() => useHistory("one", "C0", true), { wrapper });
+  await waitFor(() => expect(hook.result.current.hasNextPage).toBe(true));
+  const request = hook.result.current.loadOpeningEarlier();
+  expect(openingSignal.aborted).toBe(false);
+  await act(async () => {
+    request.cancel();
+    resolve(page("older")); // A transport may resolve even if it ignored abort.
+    expect(await request.done).toBe(false);
+  });
+  expect(hook.result.current.data?.pages).toHaveLength(1);
+  expect(openingSignal.aborted).toBe(true);
+  await act(async () => {
+    await hook.result.current.fetchNextPage();
+  });
+  await waitFor(() => expect(hook.result.current.data?.pages).toHaveLength(2));
+  hook.unmount();
+  queryClient.clear();
 });

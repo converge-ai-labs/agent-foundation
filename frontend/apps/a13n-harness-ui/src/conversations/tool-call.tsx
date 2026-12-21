@@ -1,3 +1,4 @@
+import { ExecutionDetailsOpen } from "./execution-details";
 import { ActiveLabel } from "./active-label";
 import { useBackground } from "./background-context";
 import { BackgroundLink, useBackgroundHandoff } from "./background-links";
@@ -503,11 +504,19 @@ function HydratedToolDetails({
   const transport = useTransport();
   const queries = useQueryClient();
   const targets = tool.contentTargets!;
+  const logOpen = useContext(ExecutionDetailsOpen);
   const fields = useQueries({
-    queries: targets.map((target) =>
-      displayContentQuery(transport, queries, target),
-    ),
+    queries: targets.map((target) => ({
+      ...displayContentQuery(transport, queries, target),
+      enabled: logOpen,
+    })),
   });
+  const resultFields = new Set([
+    "value",
+    "result",
+    "result_parts",
+    "applied_edit",
+  ]);
   const hydrated = { ...tool };
   fields.forEach(({ data }, index) => {
     if (!data) return;
@@ -522,12 +531,10 @@ function HydratedToolDetails({
       case "value":
       case "result":
         hydrated.result = data.value;
-        hydrated.resultOmitted = data.truncated;
         break;
       case "result_parts":
         if (Array.isArray(data.value))
           hydrated.resultParts = readContentParts(data.value);
-        hydrated.resultOmitted = data.truncated;
         break;
       case "applied_edit":
         if (
@@ -546,6 +553,12 @@ function HydratedToolDetails({
         break;
     }
   });
+  if (targets.some((target) => resultFields.has(target.field)))
+    hydrated.resultOmitted = targets.some(
+      (target, index) =>
+        resultFields.has(target.field) &&
+        (!fields[index].data || fields[index].data.truncated),
+    );
   if (hydrated.acp && !hydrated.edit)
     hydrated.edit = acpEdit(hydrated.acp, hydrated.name, hydrated.input);
   return (

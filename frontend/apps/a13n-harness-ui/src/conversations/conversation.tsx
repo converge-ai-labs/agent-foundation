@@ -463,8 +463,11 @@ function ConversationContent({
     history.isFetchingNextPage || publicationHistory?.isFetchingEarlier;
   const fetchingHistory = history.isFetching || publicationHistory?.isFetching;
   const earlierError =
-    history.isFetchNextPageError || publicationHistory?.isError;
+    history.isFetchNextPageError ||
+    history.openingEarlierFailed ||
+    publicationHistory?.isError;
   const showEarlierError =
+    history.openingEarlierFailed ||
     (history.isFetchNextPageError && !owns(history.error)) ||
     (publicationHistory?.isError && !owns(publicationHistory.error));
   const {
@@ -486,11 +489,12 @@ function ConversationContent({
   const initialFilled = useInitialHistoryFill(reader, {
     enabled: !!detail.data && !!history.data && !publication,
     skip: bypassOpening,
-    hasEarlier: !!hasEarlier && !history.isPreviousHistory && canSubmit,
-    load: () => ({
-      done: history.fetchNextPage({ cancelRefetch: false }),
-      cancel: () => void history.cancelEarlier(),
-    }),
+    hasEarlier: !!hasEarlier,
+    canLoad: !history.isPreviousHistory && canSubmit && !history.isFetching,
+    source: history.openingSource,
+    pageCount: history.data?.pages.length ?? 0,
+    earlierCursor: history.data?.pages.at(-1)?.earlier_turns_cursor,
+    load: history.loadOpeningEarlier,
   });
   // Readiness is independent of focused replay and editor sync.
   const pageReady = useInitialReady(bypassOpening || initialFilled);
@@ -598,7 +602,7 @@ function ConversationContent({
   }, [rememberReadingPosition, stopScrolling]);
   const olderAnchor = useRef<PrependAnchor | null>(null);
   const requestEarlier = useCallback(
-    (trigger: "scroll" | "retry") => {
+    (trigger: "scroll" | "edge" | "retry") => {
       const element = reader.current;
       if (
         !pageReady ||
@@ -608,9 +612,10 @@ function ConversationContent({
         history.isPreviousHistory ||
         fetchingHistory ||
         olderAnchor.current ||
+        (trigger !== "retry" && earlierError) ||
+        (trigger === "edge" && element.scrollTop > 0) ||
         (trigger === "scroll" &&
           (follow.current ||
-            earlierError ||
             element.scrollTop >= earlierPrefetchEdge(element.clientHeight)))
       )
         return;
@@ -1880,8 +1885,14 @@ function ConversationContent({
             className={`${styles.reading} a13n-scrollbar`}
             onWheel={(event) => {
               if (event.deltaY < 0) {
-                scrollIntent.gesture();
-                interruptScroll();
+                const element = event.currentTarget;
+                const scrollable =
+                  element.scrollHeight > element.clientHeight + 1;
+                if (!scrollable) requestEarlier("edge");
+                else {
+                  scrollIntent.gesture();
+                  interruptScroll();
+                }
               }
             }}
             onTouchStart={scrollIntent.gesture}
@@ -1892,8 +1903,14 @@ function ConversationContent({
             }}
             onKeyDown={(event) => {
               if (["ArrowUp", "PageUp", "Home"].includes(event.key)) {
-                scrollIntent.gesture();
-                interruptScroll();
+                const element = event.currentTarget;
+                const scrollable =
+                  element.scrollHeight > element.clientHeight + 1;
+                if (!scrollable) requestEarlier("edge");
+                else {
+                  scrollIntent.gesture();
+                  interruptScroll();
+                }
               }
             }}
             onScroll={() => {

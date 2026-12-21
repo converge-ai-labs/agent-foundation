@@ -615,3 +615,105 @@ def test_compact_display_projection_drops_anchor_into_truncation_suffix():
     assert reply.citations[0].anchor.end == 1
     assert reply.citations[1].anchor is None
     assert reply.citations[1].sources[0].url == "https://example.com/outside"
+
+
+def test_checkpoint_compacts_only_new_completed_telemetry_without_affecting_live_publication():
+    from datetime import UTC, datetime
+
+    from a13n_harness import HarnessEvent
+    from a13n_stream_protocol.display import Item
+    from ag_ui.core import CustomEvent, RunErrorEvent, RunFinishedEvent, RunStartedEvent
+    from pydantic_ai.messages import PartStartEvent
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    existing = Item(
+        id="already-stored",
+        ordinal=80,
+        kind="observation",
+        state="completed",
+        first_stream_id="1-1",
+        last_stream_id="1-1",
+        started_at=now,
+        content={"name": "a13n.shell.status"},
+    )
+    collector = DisplayHistoryCollector((), DisplayHistory(items=(existing,)))
+    skipped = {
+        "a13n.shell.status",
+        "a13n.harness.usage",
+        "a13n.harness.invocation",
+        "a13n.harness.lifecycle",
+        "a13n.harness.tool",
+        "a13n.harness_ui.checkpoint",
+        "a13n.pydantic_ai.enqueued_messages",
+    }
+    retained = {
+        "a13n.input.question_receipt",
+        "a13n.app.card",
+        "a13n.acp.plan",
+        "a13n.acp.notice",
+        "a13n.acp.session_message",
+        "a13n.acp.subagent",
+        "a13n.acp.compaction",
+        "a13n.context.handoff_summary",
+        "a13n.context.compaction_summary",
+        "a13n.harness.recovery",
+    }
+
+    def start(current, run, text):
+        current.observe(
+            HarnessEvent(
+                thread_id="thread",
+                run_id=run,
+                sequence=1,
+                occurred_at=now,
+                event=PartStartEvent(index=0, part=TextPart(text)),
+            )
+        )
+
+    context = [
+        {"event": {"payload": payload}}
+        for payload in (
+            {"type": "memory_context"},
+            {"type": "skills_catalog_resolved"},
+            {"type": "environment_changed", "kind": "replaced"},
+            {"type": "environment_changed", "kind": "availability_changed"},
+        )
+    ] + [{"omitted": True}]
+    start(collector, "run-first", "First answer")
+    collector.supplement(
+        [
+            RunStartedEvent(thread_id="thread", run_id="run-first"),
+            *(CustomEvent(name=name, value="live metadata") for name in sorted(skipped)),
+            *(CustomEvent(name=name, value="presentation") for name in sorted(retained)),
+            *(CustomEvent(name="a13n.harness.context", value=value) for value in context),
+            RunFinishedEvent(thread_id="thread", run_id="run-first"),
+        ]
+    )
+    early = collector.capture()
+    live = collector.drain()
+    assert live is not None
+    assert skipped <= {event.event.get("name") for event in live.observations}
+    assert skipped <= {item.content.get("name") for item in live.items}
+    assert [
+        item.content["value"] for item in live.items if item.content.get("name") == "a13n.harness.context"
+    ] == context
+    assert [
+        item.content["value"] for item in early.items if item.content.get("name") == "a13n.harness.context"
+    ] == context[-2:]
+    assert early.position == live.position
+    assert early.items[0] == existing
+    assert retained <= {item.content.get("name") for item in early.items[1:]}
+    assert not (skipped & {item.content.get("name") for item in early.items[1:]})
+    assert {"RUN_STARTED", "RUN_FINISHED"} <= {item.content.get("type") for item in early.items}
+    collector.supplement([CustomEvent(name="a13n.harness.usage", value={"tokens": 1}), RunErrorEvent(message="Failed")])
+    final = collector.capture()
+    assert final.items[-1].content["type"] == "RUN_ERROR"
+    assert final.items[-1].ordinal == early.items[-1].ordinal + 1
+    assert [item.ordinal for item in final.items] == list(range(80, 80 + len(final.items)))
+
+    reopened = DisplayHistoryCollector((), final)
+    start(reopened, "run-second", "Another answer")
+    resumed = reopened.capture()
+    assert resumed.items[: len(final.items)] == final.items
+    assert resumed.items[-1].ordinal == final.items[-1].ordinal + 1
+    assert len({item.id for item in resumed.items}) == len(resumed.items)

@@ -23,6 +23,35 @@ _STATE_KEY = "a13n.harness-ui.display-history"
 _COMPLETED_KEY = "a13n.harness-ui.completed"
 _OBSERVATION_JSON = TypeAdapter(dict[str, Any])
 _SIMPLE_DELTA_TYPES = frozenset({"TEXT_MESSAGE_CONTENT", "REASONING_MESSAGE_CONTENT", "TOOL_CALL_ARGS"})
+_LIVE_TELEMETRY = frozenset(
+    {
+        "a13n.shell.status",
+        "a13n.harness.usage",
+        "a13n.harness.invocation",
+        "a13n.harness.lifecycle",
+        "a13n.harness.tool",
+        "a13n.harness_ui.checkpoint",
+    }
+)
+
+
+def live_telemetry(item: Item) -> bool:
+    """Observations used by the live transport, with no saved conversation body."""
+    if item.kind != "observation" or "entry" in item.content or "turn" in item.content:
+        return False
+    name = item.content.get("name")
+    if name == "a13n.harness.context":
+        value = item.content.get("value")
+        if value is None or "value" in item.content_refs or (isinstance(value, dict) and value.get("omitted") is True):
+            return False
+        event = value.get("event") if isinstance(value, dict) else None
+        payload = event.get("payload") if isinstance(event, dict) else None
+        return not (
+            isinstance(payload, dict)
+            and payload.get("type") == "environment_changed"
+            and payload.get("kind") == "availability_changed"
+        )
+    return isinstance(name, str) and (name in _LIVE_TELEMETRY or name.startswith("a13n.pydantic_ai."))
 
 
 def _observation_size(observation: Observed) -> int:
@@ -204,6 +233,7 @@ class DisplayHistoryCollector:
                 items.append(item)
             self.saved = self.saved.model_copy(update={"items": tuple(items)})
         self._captured = {item.id: item.model_copy(deep=True) for item in self.saved.items}
+        self._saved_ids = frozenset(self._captured)
         self.fold: DisplayFold | None = None
         self._observations: list[Observed] = []
         self._progress: dict[str, Observed] = {}
@@ -304,7 +334,11 @@ class DisplayHistoryCollector:
         if self.fold is None:
             return self.saved.model_copy(deep=True)
         frozen = self.fold.capture_delta()
-        self._captured.update((item.id, item) for item in frozen.items)
+        for item in frozen.items:
+            if item.id not in self._saved_ids and item.state == "completed" and live_telemetry(item):
+                self._captured.pop(item.id, None)
+            else:
+                self._captured[item.id] = item
         if self._schedule_origin is not None:
             origin = self._schedule_origin.model_dump(mode="json")
             input_item = next(
@@ -321,7 +355,12 @@ class DisplayHistoryCollector:
                 if schedule_quiet:
                     content["schedule_quiet"] = True
                 self._captured[input_item.id] = input_item.model_copy(update={"content": content})
-        items = tuple(self._captured.values())
+        # Persistence assigns dense coordinates without changing live patches or IDs.
+        first = self.saved.items[0].ordinal if self.saved.items else 1
+        items = tuple(
+            item if item.ordinal == ordinal else item.model_copy(update={"ordinal": ordinal})
+            for ordinal, item in enumerate(self._captured.values(), first)
+        )
         marks = set(self.saved.completed)
         last_input = next((item.ordinal for item in reversed(items) if ordinary_input(item)), 0)
         # Resuming a turn makes its former answer provisional again.
@@ -359,6 +398,11 @@ def ordinary_input(item: Item) -> bool:
         and item.content.get("input_source", "user") == "user"
         and not item.content.get("subagentRunId")
     )
+
+
+def display_turn_key(item: Item) -> str:
+    imported = item.content.get("turn")
+    return str(imported["turn_id"] if isinstance(imported, dict) else item.content.get("input_group") or item.id)
 
 
 def assistant_text(item: Item) -> bool:

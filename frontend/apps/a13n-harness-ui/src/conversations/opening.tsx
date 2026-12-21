@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -8,81 +9,118 @@ import {
   type RefObject,
 } from "react";
 
-const INITIAL_FILL_MS = 250;
+const INITIAL_FILL_MS = 450;
+const INITIAL_FILL_PAGES = 3;
 
-/** Give an underfilled first window one earlier read before revealing it. */
+type OpeningRead = { done: Promise<boolean>; cancel: () => void };
+
+/** Fill an underfilled opening only within one deadline, measuring committed pages. */
 export function useInitialHistoryFill(
   reader: RefObject<HTMLElement | null>,
   {
     enabled,
+    canLoad,
     skip,
     hasEarlier,
+    source,
+    pageCount,
+    earlierCursor,
     load,
   }: {
     enabled: boolean;
+    canLoad: boolean;
     skip: boolean;
     hasEarlier: boolean;
-    load: () => { done: Promise<unknown>; cancel: () => void };
+    source: string;
+    pageCount: number;
+    earlierCursor?: string | null;
+    load: () => OpeningRead;
   },
 ) {
   const [settled, setSettled] = useState(false);
-  const attempted = useRef(false);
-  const start = useEffectEvent(load);
-  useLayoutEffect(() => {
-    if (settled) return;
-    if (skip) {
-      setSettled(true);
-      return;
-    }
-    if (!enabled || !reader.current) return;
+  const finished = useRef(false);
+  const attempts = useRef(0);
+  const timeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pending = useRef<{
+    read: OpeningRead;
+    pageCount: number;
+    earlierCursor?: string | null;
+  }>(undefined);
+  const cancelRead = useCallback(() => {
+    const request = pending.current;
+    pending.current = undefined;
+    request?.read.cancel();
+  }, []);
+  const clearDeadline = useCallback(() => {
+    clearTimeout(timeout.current);
+    timeout.current = undefined;
+  }, []);
+  const finish = useCallback(() => {
+    finished.current = true;
+    cancelRead();
+    clearDeadline();
+    setSettled(true);
+  }, [cancelRead, clearDeadline]);
+  const measure = useEffectEvent(() => {
+    if (finished.current) return;
+    if (skip) return finish();
+    if (!enabled) return;
+    timeout.current ??= setTimeout(finish, INITIAL_FILL_MS);
+    if (!canLoad) return;
+    const request = pending.current;
+    const committed =
+      request &&
+      (request.pageCount !== pageCount ||
+        request.earlierCursor !== earlierCursor);
+    if (committed) pending.current = undefined;
     const element = reader.current;
-    let active = true;
-    let cancel: (() => void) | undefined;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    let observer: ResizeObserver | undefined;
-    const finish = () => {
-      if (!active) return;
-      if (timeout !== undefined) clearTimeout(timeout);
-      cancel = undefined;
-      setSettled(true);
+    if (
+      !hasEarlier ||
+      (element &&
+        element.scrollHeight > element.clientHeight + 1 &&
+        element.clientHeight > 0)
+    )
+      return finish();
+    if (!element?.clientHeight || pending.current) return;
+    if (attempts.current >= INITIAL_FILL_PAGES) return finish();
+    attempts.current += 1;
+    const read = load();
+    const started = { read, pageCount, earlierCursor };
+    pending.current = started;
+    const noProgress = () => {
+      if (pending.current === started) finish();
     };
-    const measure = () => {
-      if (!active) return;
-      if (
-        !hasEarlier ||
-        attempted.current ||
-        (element.clientHeight > 0 &&
-          element.scrollHeight > element.clientHeight + 1)
-      ) {
-        finish();
-        return;
-      }
-      if (!element.clientHeight) {
-        if (typeof ResizeObserver === "undefined") finish();
-        else if (!observer) {
-          observer = new ResizeObserver(measure);
-          observer.observe(element);
-        }
-        return;
-      }
-      observer?.disconnect();
-      attempted.current = true;
-      const request = start();
-      cancel = request.cancel;
-      timeout = setTimeout(() => {
-        cancel?.();
-        finish();
-      }, INITIAL_FILL_MS);
-      void request.done.then(finish, finish);
-    };
+    // A successful insertion is measured by the next layout effect, not here.
+    void read.done.then((inserted) => {
+      if (!inserted) noProgress();
+    }, noProgress);
+  });
+  useLayoutEffect(() => clearDeadline, [clearDeadline]);
+  useLayoutEffect(() => cancelRead, [cancelRead, source]);
+  useLayoutEffect(() => {
     measure();
-    return () => {
-      active = false;
-      observer?.disconnect();
-      if (timeout !== undefined) clearTimeout(timeout);
-      cancel?.();
-    };
-  }, [enabled, hasEarlier, reader, settled, skip]);
+    const element = reader.current;
+    if (
+      settled ||
+      !enabled ||
+      !element ||
+      typeof ResizeObserver === "undefined"
+    )
+      return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [
+    reader,
+    enabled,
+    canLoad,
+    skip,
+    hasEarlier,
+    source,
+    pageCount,
+    earlierCursor,
+    settled,
+  ]);
   return settled;
 }
 import { Button, LogoAnimation } from "a13n-ui";

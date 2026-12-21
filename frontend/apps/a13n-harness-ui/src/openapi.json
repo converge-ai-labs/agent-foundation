@@ -21455,6 +21455,28 @@
             ],
             "title": "Later Cursor"
           },
+          "covered_first": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covered First"
+          },
+          "covered_last": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covered Last"
+          },
           "position": {
             "$ref": "#/components/schemas/StreamPosition"
           },
