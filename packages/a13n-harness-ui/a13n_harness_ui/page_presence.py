@@ -110,6 +110,10 @@ class PresenceFrame(SurfaceModel):
     closed: bool = False
 
 
+class PresencePing(SurfaceModel):
+    kind: Literal["ping"] = "ping"
+
+
 class PointerPosition(SurfaceModel):
     anchor: str = Field(min_length=1, max_length=256)
     x: float = Field(ge=0, le=1, allow_inf_nan=False)

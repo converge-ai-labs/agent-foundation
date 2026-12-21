@@ -2833,6 +2833,7 @@ class HarnessUiApp:
                 thread_id,
                 query.continuation_id,
                 limit=query.limit,
+                window=query.window,
                 cursor=query.cursor,
                 turn_id=query.turn_id,
                 item=(query.item_id, query.ordinal)

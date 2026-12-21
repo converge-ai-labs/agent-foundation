@@ -13706,6 +13706,15 @@ export interface components {
              */
             pointer_enabled?: boolean;
         };
+        /** PresencePing */
+        PresencePing: {
+            /**
+             * Kind
+             * @default ping
+             * @constant
+             */
+            kind?: "ping";
+        };
         /** PointerPosition */
         PointerPosition: {
             /** Anchor */
@@ -22332,7 +22341,8 @@ export interface operations {
         parameters: {
             query?: {
                 continuation_id?: string | null;
-                limit?: number;
+                window?: "raw" | "conversation";
+                limit?: number | null;
                 cursor?: string | null;
                 turn_id?: string | null;
                 item_id?: string | null;
@@ -23023,7 +23033,8 @@ export interface operations {
         parameters: {
             query?: {
                 continuation_id?: string | null;
-                limit?: number;
+                window?: "raw" | "conversation";
+                limit?: number | null;
                 cursor?: string | null;
                 turn_id?: string | null;
                 item_id?: string | null;

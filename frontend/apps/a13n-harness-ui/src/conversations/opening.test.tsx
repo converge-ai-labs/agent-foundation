@@ -5,10 +5,15 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
 } from "@testing-library/react";
 import { useState } from "react";
-import { ConversationOpening, useInitialReady } from "./opening";
+import {
+  ConversationOpening,
+  useInitialHistoryFill,
+  useInitialReady,
+} from "./opening";
 
 afterEach(() => {
   cleanup();
@@ -40,3 +45,56 @@ it("offers an explicit way to inspect a stalled initial connection without resub
     "Retained input",
   );
 });
+
+it.each([0, 1, 159, 160])(
+  "does not fill a complete viewport at scroll offset %s",
+  (scrollTop) => {
+    const element = {
+      scrollHeight: 762,
+      clientHeight: 600,
+      scrollTop,
+    } as HTMLElement;
+    const load = vi.fn();
+    const hook = renderHook(() =>
+      useInitialHistoryFill(
+        { current: element },
+        { enabled: true, skip: false, hasEarlier: true, load },
+      ),
+    );
+    expect(hook.result.current).toBe(true);
+    expect(load).not.toHaveBeenCalled();
+  },
+);
+
+it.each([true, false])(
+  "reveals a genuinely short window after one bounded fetch (early response: %s)",
+  async (early) => {
+    vi.useFakeTimers();
+    let complete!: () => void;
+    const element = { scrollHeight: 596, clientHeight: 600 } as HTMLElement;
+    const reader = { current: element };
+    const cancel = vi.fn();
+    const load = vi.fn(() => ({
+      done: new Promise<void>((done) => {
+        complete = done;
+      }),
+      cancel,
+    }));
+    const hook = renderHook(() =>
+      useInitialHistoryFill(reader, {
+        enabled: true,
+        skip: false,
+        hasEarlier: true,
+        load,
+      }),
+    );
+    expect(hook.result.current).toBe(false);
+    if (early) await act(async () => complete());
+    else act(() => vi.advanceTimersByTime(250));
+    expect(hook.result.current).toBe(true);
+    expect(cancel).toHaveBeenCalledTimes(early ? 0 : 1);
+    await act(async () => complete());
+    hook.rerender();
+    expect(load).toHaveBeenCalledOnce();
+  },
+);

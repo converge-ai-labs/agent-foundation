@@ -47,10 +47,14 @@ const turn = {
   final_ordinal: 2,
   preview: "Question",
 };
-function project(items: Schema<"Item">[], turns: Schema<"DisplayTurn">[] = []) {
+function project(
+  items: Schema<"Item">[],
+  turns: Schema<"DisplayTurn">[] = [],
+  continuation = "checkpoint-one",
+) {
   return projectDisplay(
     {
-      continuation_id: "checkpoint-one",
+      continuation_id: continuation,
       completion_version: 1,
       position: { attempt: 1, sequence: 5 },
       items,
@@ -81,8 +85,8 @@ it("reads and copies complete long user and assistant messages only on demand fr
     { id: "input", role: "user", full: input, preview: "Question preview" },
     { id: "reply", role: "assistant", full: reply, preview: "Answer preview" },
   ];
-  const page = project(
-    raw.map(({ id, role, full, preview }, index) => ({
+  const items: Schema<"Item">[] = raw.map(
+    ({ id, role, full, preview }, index) => ({
       ...displayItem(id, index + 1, "text_message", { text: preview, role }),
       content_refs: {
         text: {
@@ -92,8 +96,7 @@ it("reads and copies complete long user and assistant messages only on demand fr
           preview,
         },
       },
-    })),
-    [turn],
+    }),
   );
   const reads: URL[] = [];
   vi.stubGlobal(
@@ -106,7 +109,11 @@ it("reads and copies complete long user and assistant messages only on demand fr
       );
       return Promise.resolve(
         item
-          ? Response.json({ value: item.full, truncated: false })
+          ? Response.json({
+              id: `ref-${item.id}`,
+              value: item.full,
+              truncated: false,
+            })
           : Response.json({}, { status: 404 }),
       );
     }),
@@ -114,13 +121,15 @@ it("reads and copies complete long user and assistant messages only on demand fr
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", { clipboard: { writeText } });
   const queries = new QueryClient();
-  render(
+  const transport = createTransport("owner-key", () => {});
+  const renderAt = (source: string) => (
     <QueryClientProvider client={queries}>
-      <TransportContext value={createTransport("owner-key", () => {})}>
-        {transcript(page)}
+      <TransportContext value={transport}>
+        {transcript(project(items, [turn], source))}
       </TransportContext>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(renderAt("checkpoint-one"));
   const inputRow = within(
     screen
       .getByText("Question preview")
@@ -152,6 +161,12 @@ it("reads and copies complete long user and assistant messages only on demand fr
       { continuation_id: "checkpoint-one", ordinal: "1", ref_id: "ref-input" },
     ],
   ]);
+  const disclosure = replyRow.getByRole("button", { name: "Show less" });
+  view.rerender(renderAt("checkpoint-two"));
+  expect(replyRow.getByRole("button", { name: "Show less" })).toBe(disclosure);
+  expect(replyRow.getByText(/end of assistant reply/)).toBeTruthy();
+  expect(screen.queryByText("Loading message…")).toBeNull();
+  expect(reads).toHaveLength(2);
 });
 
 it("renders a saved question receipt for an owner, but never renders it in a guest transcript", () => {

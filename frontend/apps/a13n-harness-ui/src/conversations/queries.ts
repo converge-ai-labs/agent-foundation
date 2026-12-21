@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import {
   useInfiniteQuery,
   useQuery,
@@ -26,6 +33,7 @@ import {
 } from "./sidebar-read-feedback";
 import { matchingThreadSnapshot } from "./stream";
 import { projectDisplay } from "./display-projection";
+import type { ReadingAnchor } from "./reading-anchor";
 
 const pendingRefreshes = new WeakSet<Query>();
 
@@ -321,32 +329,30 @@ export function seedThreadSnapshot(
   if (detail.thread.thread_id !== threadId) return;
   const key = ["thread", threadId, "detail"];
   const cached = client.getQueryData<Schema<"ThreadDetail">>(key);
-  const current = cached?.thread;
-  const next = detail.thread;
-  const merged = mergeThreadSelections(next, current);
-  const nextThread =
-    current &&
-    (current.completion?.version ?? 0) > (merged.completion?.version ?? 0)
-      ? { ...merged, completion: current.completion }
-      : (next.completion?.version ?? 0) > (merged.completion?.version ?? 0)
-        ? { ...merged, completion: next.completion }
-        : merged;
-  const mergedDetail = current ? { ...detail, thread: nextThread } : detail;
-  const detailState = client.getQueryState(key);
-  if ((detailState?.dataUpdatedAt ?? 0) <= requestedAt) {
-    const continuationChanged =
-      cached === undefined || cached.continuation_id !== detail.continuation_id;
-    // Fence a slower initial detail read or one that would revert a newer
-    // continuation from the snapshot.
-    if (continuationChanged && detailState?.fetchStatus === "fetching")
+  const mergedDetail = {
+    ...detail,
+    thread: mergeThreadSelections(detail.thread, cached?.thread),
+  };
+  const state = client.getQueryState(key);
+  const changedSource =
+    !cached || cached.continuation_id !== detail.continuation_id;
+  // A detail observation made after this subscription started can already have
+  // selected a newer source. On an admitted cutover, fence any older request.
+  if (
+    (state?.dataUpdatedAt ?? 0) <= requestedAt &&
+    (changedSource || state?.fetchStatus !== "fetching")
+  ) {
+    if (changedSource && state?.fetchStatus === "fetching")
       void client.cancelQueries({ queryKey: key, exact: true });
     client.setQueryData(key, mergedDetail);
   }
   const write = <T>(queryKey: readonly unknown[], value: T) => {
-    const state = client.getQueryState(queryKey);
+    const previous = client.getQueryState(queryKey);
+    // An auxiliary request (for example, a pending approval) can arrive while
+    // the focus snapshot is replaying. Preserve later and in-flight reads.
     if (
-      (state?.dataUpdatedAt ?? 0) > requestedAt ||
-      (state?.fetchStatus === "fetching" && state.data !== undefined)
+      (previous?.dataUpdatedAt ?? 0) > requestedAt ||
+      (previous?.fetchStatus === "fetching" && previous.data !== undefined)
     )
       return;
     client.setQueryData(queryKey, value);
@@ -541,32 +547,71 @@ export function useRecentHistory(
   });
 }
 
+type HistoryTarget = { turn_id: string } | { item_id: string; ordinal: number };
+
+function anchorTarget(
+  anchor: ReadingAnchor | undefined,
+  pages: Schema<"TranscriptPage">[],
+): HistoryTarget | undefined {
+  if (anchor?.item) {
+    const { id, ordinal } = anchor.item;
+    if (
+      !pages.some((page) =>
+        page.entries.some(
+          (entry) =>
+            entry.position === ordinal &&
+            (entry.parts.some((part) => part.display_id === id) ||
+              entry.failures?.some((failure) => failure.id === id)),
+        ),
+      )
+    )
+      return { item_id: id, ordinal };
+  } else if (
+    anchor?.turn &&
+    !pages.some((page) =>
+      page.turns?.some(
+        (turn) =>
+          turn.turn_id === anchor.turn &&
+          page.entries.some((entry) => entry.position === turn.input_position),
+      ),
+    )
+  ) {
+    return { turn_id: anchor.turn };
+  }
+}
+
 export function useHistory(
   threadId: string,
   continuation: string | null | undefined,
   enabled: boolean,
   turnId?: string,
   rewind?: HistorySeed,
+  readingAnchor?: RefObject<ReadingAnchor | undefined>,
 ) {
   const { client } = useTransport();
   const queries = useQueryClient();
   const resetKey = rewind?.continuation;
-  const query = useInfiniteQuery({
+  const options = (target?: HistoryTarget) => ({
     queryKey: [
       "thread",
       threadId,
       "history",
       continuation,
-      ...(turnId ? [turnId] : []),
+      ...(target ? ["turn_id" in target ? target.turn_id : target] : []),
     ],
     enabled,
     // A selected continuation is immutable. New checkpoints use a new key;
     // returning to a cached page must not refetch every loaded history page.
     staleTime: Infinity,
     initialPageParam: undefined as string | undefined,
-    // An automatic boundary read gets one attempt; the boundary exposes retry.
     retry: false,
-    queryFn: async ({ pageParam, signal }) =>
+    queryFn: async ({
+      pageParam,
+      signal,
+    }: {
+      pageParam: string | undefined;
+      signal: AbortSignal;
+    }) =>
       projectDisplay(
         await result(
           client.GET("/api/threads/{thread_id}/display", {
@@ -574,8 +619,9 @@ export function useHistory(
               path: { thread_id: threadId },
               query: {
                 continuation_id: continuation ?? undefined,
-                cursor: pageParam,
-                turn_id: pageParam ? undefined : turnId,
+                ...(pageParam !== undefined
+                  ? { cursor: pageParam, limit: 128 }
+                  : (target ?? { window: "conversation" as const })),
               },
             },
             signal: historySignal(signal),
@@ -583,23 +629,76 @@ export function useHistory(
         ),
         threadId,
       ),
-    getNextPageParam: (last) => last.earlier_turns_cursor ?? undefined,
-    getPreviousPageParam: (first) => first.later_turns_cursor ?? undefined,
+    getNextPageParam: (last: Schema<"TranscriptPage">) =>
+      last.earlier_turns_cursor ?? undefined,
+    getPreviousPageParam: (first: Schema<"TranscriptPage">) =>
+      first.later_turns_cursor ?? undefined,
   });
-  // Keep the last successful history, with its real continuation identity, while
-  // a replacement loads or fails. Query placeholder data disappears on errors.
+  const latestOptions = options(turnId ? { turn_id: turnId } : undefined);
+  const latest = useInfiniteQuery(latestOptions);
+  type AnchorPin = {
+    threadId: string;
+    continuation: string;
+    target: HistoryTarget;
+  };
   const previous = useRef<{
     threadId: string;
     resetKey?: string;
-    data: typeof query.data;
+    data: typeof latest.data;
+    pin?: AnchorPin;
   }>(undefined);
+  const [pin, setPin] = useState<AnchorPin>();
+  const latestSource = latest.data?.pages[0]?.continuation_id;
+  const matchingPin =
+    !turnId && pin?.threadId === threadId && pin.continuation === continuation
+      ? pin
+      : undefined;
+  // A pending pin still depends on the reader being away. A response can be
+  // cached before this render, so distinguish a committed window from data alone.
+  const droppedPin =
+    matchingPin &&
+    matchingPin !== previous.current?.pin &&
+    readingAnchor?.current === undefined;
+  if (droppedPin) setPin(undefined);
+  const selectedPin = droppedPin ? undefined : matchingPin;
+  const pinnedTarget = selectedPin?.target;
+  // Select the re-anchor before committing a tail that would displace the reader.
+  if (
+    !turnId &&
+    !pinnedTarget &&
+    latestSource &&
+    latestSource === continuation &&
+    previous.current?.threadId === threadId &&
+    previous.current.resetKey === resetKey &&
+    previous.current.data?.pages[0]?.continuation_id !== latestSource &&
+    latest.data
+  ) {
+    const target = anchorTarget(readingAnchor?.current, latest.data.pages);
+    if (target) setPin({ threadId, continuation: latestSource, target });
+  }
+  const anchorOptions = options(pinnedTarget);
+  const anchored = useInfiniteQuery({
+    ...anchorOptions,
+    enabled: enabled && !!pinnedTarget,
+  });
+  const anchorUnavailable =
+    !!pinnedTarget &&
+    !anchored.data &&
+    anchored.error instanceof ApiError &&
+    anchored.error.code === "display_content_missing";
+  const useAnchor = !!pinnedTarget && !anchorUnavailable;
+  const query = useAnchor ? anchored : latest;
+  const queryKey = useAnchor ? anchorOptions.queryKey : latestOptions.queryKey;
   useEffect(() => {
     if (query.isSuccess)
-      previous.current = { threadId, resetKey, data: query.data };
-  }, [threadId, resetKey, query.data, query.isSuccess]);
-  // A newly opened page can reuse the latest (non-jump) history warmed by the
-  // workbench even while a newer continuation is loading. Keep its original
-  // identity, never relabel it, and never fall back to an old jump window.
+      previous.current = {
+        threadId,
+        resetKey,
+        data: query.data,
+        pin: useAnchor ? selectedPin : undefined,
+      };
+  }, [threadId, resetKey, query.data, query.isSuccess, useAnchor, selectedPin]);
+  // Warm observers share the exact latest query; jump windows are never a tail fallback.
   const cached =
     !query.data &&
     !resetKey &&
@@ -631,12 +730,18 @@ export function useHistory(
     query.refetch,
     query.isSuccess,
   );
+  const clearAnchor = useCallback(() => setPin(undefined), []);
   return {
     ...query,
     retryRead,
     data: query.data ?? retained,
-    hasNextPage: !!query.data && query.hasNextPage,
+    hasNextPage: query.data
+      ? query.hasNextPage
+      : !!retained?.pages.at(-1)?.earlier_turns_cursor,
     isPreviousHistory: !query.data && !!retained,
+    anchorUnavailable,
+    clearAnchor,
+    cancelEarlier: () => queries.cancelQueries({ queryKey, exact: true }),
   };
 }
 

@@ -77,7 +77,12 @@ import { conversationTitle } from "./conversations/local-input";
 import { workspaceDocumentTitle } from "./native/workspace-title";
 import { isUnavailableChat } from "./conversations/conversation-unavailable";
 import { ChildControlsProvider } from "./conversations/child-controls";
-import { useLiveWorkbench, type Profile } from "./shell/presence";
+import {
+  useLiveWorkbench,
+  usePresence,
+  type PresenceStore,
+  type Profile,
+} from "./shell/presence";
 import { ParticipantAvatars } from "./shell/participant-avatars";
 import {
   ConnectionNotice,
@@ -88,6 +93,20 @@ import { ErrorNotice, TextField } from "./shell/ui";
 import { readPreference, writePreference } from "./shell/preferences";
 import styles from "./sharing.module.css";
 import layout from "./shell/workbench.module.css";
+
+function GuestParticipants({ store }: { store: PresenceStore }) {
+  const { t } = useTranslation();
+  const { presence } = usePresence(store);
+  return (
+    <ParticipantAvatars
+      participants={(presence?.participants ?? []).filter(
+        (p) => p.participant_id !== presence?.participant_id,
+      )}
+      ownId={presence?.participant_id}
+      threadTitle={t("this thread")}
+    />
+  );
+}
 
 export function guestKey(shareId: string) {
   const fragment = new URLSearchParams(window.location.hash.slice(1));
@@ -734,13 +753,7 @@ function GuestShell({
             scopeName={scopeName}
             permission={permissionLabel}
           />
-          <ParticipantAvatars
-            participants={(live.presence?.participants ?? []).filter(
-              (p) => p.participant_id !== live.presence?.participant_id,
-            )}
-            ownId={live.presence?.participant_id}
-            threadTitle={t("this thread")}
-          />
+          <GuestParticipants store={live.presenceStore} />
           <Button
             variant="ghost"
             size="icon-sm"

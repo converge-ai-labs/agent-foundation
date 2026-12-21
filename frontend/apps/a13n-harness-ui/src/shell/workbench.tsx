@@ -35,6 +35,7 @@ import { VoicePage, VoiceIndicator } from "../voice";
 import {
   useEffect,
   useLayoutEffect,
+  type ComponentProps,
   useRef,
   useState,
   useSyncExternalStore,
@@ -100,7 +101,12 @@ import {
 import noticeStyles from "../configuration/update-notices.module.css";
 import { ProjectsPage, ProjectPage } from "../configuration/projects";
 import { ErrorNotice } from "./ui";
-import { useLiveWorkbench, type Profile } from "./presence";
+import {
+  useLiveWorkbench,
+  usePresence,
+  type PresenceStore,
+  type Profile,
+} from "./presence";
 import { SharedPointers } from "./shared-pointers";
 import { WorkspacePeopleMenu } from "./participant-avatars";
 import styles from "./workbench.module.css";
@@ -135,6 +141,41 @@ import { readPreference, writePreference } from "./preferences";
 import { WorkbenchSidebar } from "./sidebar";
 import { useSwipeDismiss } from "./swipe-dismiss";
 import { ConnectionNotice, useConnectivity } from "./connection";
+
+function LivePeopleMenu({
+  store,
+  ...props
+}: { store: PresenceStore } & Pick<
+  ComponentProps<typeof WorkspacePeopleMenu>,
+  "sources"
+>) {
+  return <WorkspacePeopleMenu {...props} {...usePresence(store)} />;
+}
+
+function LivePreferences({
+  store,
+  ...props
+}: { store: PresenceStore } & Omit<
+  ComponentProps<typeof PreferencesPage>,
+  "presenceState"
+>) {
+  return (
+    <PreferencesPage
+      {...props}
+      presenceState={usePresence(store).presenceState}
+    />
+  );
+}
+
+function LivePointers({
+  store,
+  ...props
+}: { store: PresenceStore } & Omit<
+  ComponentProps<typeof SharedPointers>,
+  "presence"
+>) {
+  return <SharedPointers {...props} presence={usePresence(store).presence} />;
+}
 
 export function Workbench(props: {
   status: Schema<"ListenerStatus">;
@@ -494,9 +535,9 @@ function WorkbenchContent({
           data-inline-navigation={inlineNavigation || undefined}
           data-titlebar-layout={titlebar}
         >
-          <SharedPointers
+          <LivePointers
+            store={live.presenceStore}
             socket={live.socket}
-            presence={live.presence}
             focus={live.focus}
           />
           <a className={styles.skipLink} href="#main-content">
@@ -624,9 +665,8 @@ function WorkbenchContent({
                       <AppHeaderActions />
                       <AppAttentionLink />
                       {status.features?.page_presence && (
-                        <WorkspacePeopleMenu
-                          presence={live.presence}
-                          presenceState={live.presenceState}
+                        <LivePeopleMenu
+                          store={live.presenceStore}
                           sources={sources.data?.sources}
                         />
                       )}
@@ -743,10 +783,10 @@ function WorkbenchContent({
                           ) : location.hash === "#notifications" ? (
                             <Navigate to="/settings/notifications" replace />
                           ) : (
-                            <PreferencesPage
+                            <LivePreferences
+                              store={live.presenceStore}
                               profile={profile}
                               onUpdateProfile={updateProfile}
-                              presenceState={live.presenceState}
                             />
                           )
                         }
@@ -754,20 +794,20 @@ function WorkbenchContent({
                       <Route
                         path="/settings/appearance"
                         element={
-                          <PreferencesPage
+                          <LivePreferences
+                            store={live.presenceStore}
                             profile={profile}
                             onUpdateProfile={updateProfile}
-                            presenceState={live.presenceState}
                           />
                         }
                       />
                       <Route
                         path="/settings/notifications"
                         element={
-                          <PreferencesPage
+                          <LivePreferences
+                            store={live.presenceStore}
                             profile={profile}
                             onUpdateProfile={updateProfile}
-                            presenceState={live.presenceState}
                           />
                         }
                       />

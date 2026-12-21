@@ -1,4 +1,9 @@
-export type ReadingAnchor = { id: string; turn?: string; offset: number };
+export type ReadingAnchor = {
+  id: string;
+  item?: { id: string; ordinal: number };
+  turn?: string;
+  offset: number;
+};
 
 export function captureReadingAnchor(
   reader: HTMLElement,
@@ -20,6 +25,13 @@ export function captureReadingAnchor(
   return row
     ? {
         id: row.dataset.readingAnchor!,
+        item:
+          row.dataset.readingItem && row.dataset.readingOrdinal
+            ? {
+                id: row.dataset.readingItem,
+                ordinal: Number(row.dataset.readingOrdinal),
+              }
+            : undefined,
         turn: row.closest<HTMLElement>("[data-turn-id]")?.dataset.turnId,
         offset: row.getBoundingClientRect().top - top,
       }

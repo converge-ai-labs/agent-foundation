@@ -136,7 +136,12 @@ import { useResultTracker, useThreadReadState } from "./results";
 import { observeSavedResult } from "./result-visibility";
 import { useThreadInbox } from "./thread-inbox";
 import { ReplyAnnotations } from "./reply-annotations";
-import { ConversationOpening, useInitialReady } from "./opening";
+import {
+  ConversationOpening,
+  useInitialHistoryFill,
+  useInitialReady,
+} from "./opening";
+import { earlierPrefetchEdge, useReaderScrollIntent } from "./reader-scroll";
 import { canDeleteThread, DeleteThread } from "./delete-thread";
 
 export function ConversationPage(props: {
@@ -208,6 +213,27 @@ function findInboxPost(container: HTMLElement, callId: string) {
   );
 }
 
+const EMPTY_BLOCKS: DisplayBlock[] = [];
+const EMPTY_INPUTS: LocalInput[] = [];
+function savedOutputs(entries: Schema<"TranscriptEntry">[]) {
+  return entries.flatMap(({ position, parts, failures }) => {
+    const output = parts.findLast(
+      (part) =>
+        part.metadata?.display !== false &&
+        [
+          "assistant",
+          "thinking",
+          "tool_call",
+          "tool_result",
+          "app_card",
+        ].includes(part.kind),
+    );
+    return output || failures?.length
+      ? [{ position, id: output?.display_id, size: output?.text?.length ?? 0 }]
+      : [];
+  });
+}
+
 function atReaderBottom(element: HTMLDivElement) {
   return element.scrollHeight - element.scrollTop - element.clientHeight <= 1;
 }
@@ -221,7 +247,6 @@ function FocusedTranscript({
   hasLater,
   runId,
   replacingHistory,
-  visibleSaved,
   onLayout,
   children,
 }: {
@@ -230,8 +255,7 @@ function FocusedTranscript({
   hasLater: boolean;
   runId?: string | null;
   replacingHistory: boolean;
-  visibleSaved: string;
-  onLayout: (content: string) => void;
+  onLayout: (blocks: DisplayBlock[]) => void;
   children: (
     display: FocusDisplay,
     presentation: FocusDisplay,
@@ -244,15 +268,11 @@ function FocusedTranscript({
   const live =
     !hasLater &&
     showFocusedOutput(presentation, continuation, runId, replacingHistory);
-  const blocks = live ? presentation.blocksAfter(continuation) : [];
-  const content = `${visibleSaved}:${blocks
-    .filter((block) => !block.diagnostic && block.metadata?.display !== false)
-    .map(
-      (block) =>
-        `${block.id}:${block.text.length}:${block.result?.length ?? 0}`,
-    )
-    .join("|")}`;
-  useLayoutEffect(() => onLayout(content), [onLayout, content, revision]);
+  const blocks = useMemo(
+    () => (live ? presentation.blocksAfter(continuation) : EMPTY_BLOCKS),
+    [live, presentation, continuation, revision],
+  );
+  useLayoutEffect(() => onLayout(blocks), [onLayout, blocks]);
   return children(display, presentation, live, blocks);
 }
 
@@ -426,12 +446,16 @@ function ConversationContent({
   const [composerPreparing, setComposerPreparing] = useState(false);
   const pendingJump = useRef<string | undefined>(undefined);
   const pendingLivePost = useRef<{ runId: string; callId: string }>(undefined);
+  const reader = useRef<HTMLDivElement>(null);
+  const readingAnchor = useRef<ReadingAnchor | undefined>(undefined);
+  const scrollIntent = useReaderScrollIntent();
   const history = useHistory(
     threadId,
     detail.data?.continuation_id,
     !!detail.data,
     selectedTurn,
     historyReset,
+    readingAnchor,
   );
   const publicationHistory = publication?.history;
   const hasEarlier = history.hasNextPage || publicationHistory?.hasEarlier;
@@ -450,18 +474,26 @@ function ConversationContent({
     reset: resetFocus,
   } = useLiveThreadControl(publication?.liveBlocks ? "" : threadId);
   const [showAvailable, setShowAvailable] = useState(false);
-  const pageReady = useInitialReady(
+  const bypassOpening = !!(
     publication?.ready ||
-      showAvailable ||
-      // A Send that is already preparing has readable input. Keep it and the next
-      // prompt visible while the destination observes detail and saved history.
-      draft.localInputs.length > 0 ||
-      detail.isError ||
-      !!detail.data?.thread.parent_thread_id ||
-      (!!detail.data && (!!history.data || history.isError)),
-    // Saved body readiness is independent of live replay and editor sync.
-    // The composer retains its own connection/control guards before sending.
+    showAvailable ||
+    draft.localInputs.length > 0 ||
+    detail.isError ||
+    history.isError ||
+    detail.data?.thread.parent_thread_id ||
+    (selectedTurn && history.data)
   );
+  const initialFilled = useInitialHistoryFill(reader, {
+    enabled: !!detail.data && !!history.data && !publication,
+    skip: bypassOpening,
+    hasEarlier: !!hasEarlier && !history.isPreviousHistory && canSubmit,
+    load: () => ({
+      done: history.fetchNextPage({ cancelRefetch: false }),
+      cancel: () => void history.cancelEarlier(),
+    }),
+  });
+  // Readiness is independent of focused replay and editor sync.
+  const pageReady = useInitialReady(bypassOpening || initialFilled);
   const rename = !isBot && !guest && !readOnly && dialog === "rename";
   const renameInput = useRef<HTMLInputElement>(null);
   const setRename = (open: boolean) => {
@@ -474,7 +506,6 @@ function ConversationContent({
   const setInspection = (open: boolean) => {
     if (!open) closeDialog();
   };
-  const reader = useRef<HTMLDivElement>(null);
   const scrollScope = guest ? "session" : "local";
   const scrollKey = guest
     ? `share.${guest.grant.share_id}.scroll.${threadId}`
@@ -484,13 +515,10 @@ function ConversationContent({
   );
   const restoreScroll = useRef(initialScroll);
   const follow = useRef(true);
-  const lastScrollTop = useRef(0);
-  const readingAnchor = useRef<ReadingAnchor | undefined>(undefined);
   const [scrolledAway, setScrolledAway] = useState(false);
   const scrollFrame = useRef<number | null>(null);
   const rememberReadingPosition = useCallback(
     (element: HTMLDivElement, anchorRestored = false) => {
-      lastScrollTop.current = element.scrollTop;
       if (!anchorRestored)
         readingAnchor.current = follow.current
           ? undefined
@@ -512,8 +540,11 @@ function ConversationContent({
         window.matchMedia("(prefers-reduced-motion: reduce)").matches
       ) {
         stopScrolling();
-        element.scrollTop = element.scrollHeight;
-        lastScrollTop.current = element.scrollTop;
+        element.scrollTop = Math.max(
+          0,
+          element.scrollHeight - element.clientHeight,
+        );
+        scrollIntent.sync(element);
         return;
       }
       if (scrollFrame.current !== null) return;
@@ -527,7 +558,7 @@ function ConversationContent({
         const distance = target - element.scrollTop;
         if (Math.abs(distance) < 1) {
           element.scrollTop = target;
-          lastScrollTop.current = element.scrollTop;
+          scrollIntent.sync(element);
           scrollFrame.current = null;
           return;
         }
@@ -540,13 +571,13 @@ function ConversationContent({
             Math.abs(distance) *
               (1 - Math.exp(-Math.min(now - previous, 64) / 65)),
           );
-        lastScrollTop.current = element.scrollTop;
+        scrollIntent.sync(element);
         previous = now;
         scrollFrame.current = requestAnimationFrame(step);
       };
       scrollFrame.current = requestAnimationFrame(step);
     },
-    [stopScrolling],
+    [stopScrolling, scrollIntent],
   );
   useEffect(() => {
     const unsubscribe = pageLifecycle.subscribe((next, previous) => {
@@ -559,30 +590,31 @@ function ConversationContent({
       stopScrolling();
     };
   }, [scrollToLatest, stopScrolling]);
-  const interruptScroll = () => {
+  const interruptScroll = useCallback(() => {
     pendingLivePost.current = undefined;
     stopScrolling();
     follow.current = false;
     if (reader.current) rememberReadingPosition(reader.current);
-  };
+  }, [rememberReadingPosition, stopScrolling]);
   const olderAnchor = useRef<PrependAnchor | null>(null);
   const requestEarlier = useCallback(
-    (trigger: "fill" | "scroll" | "retry") => {
+    (trigger: "scroll" | "retry") => {
       const element = reader.current;
       if (
         !pageReady ||
         !element ||
         !canSubmitNow() ||
         !hasEarlier ||
-        (trigger !== "retry" &&
-          (fetchingHistory ||
-            olderAnchor.current ||
+        history.isPreviousHistory ||
+        fetchingHistory ||
+        olderAnchor.current ||
+        (trigger === "scroll" &&
+          (follow.current ||
             earlierError ||
-            element.scrollTop >= 160)) ||
-        (trigger === "fill" && element.clientHeight <= 0)
+            element.scrollTop >= earlierPrefetchEdge(element.clientHeight)))
       )
         return;
-      olderAnchor.current = capturePrependAnchor(element);
+      if (!follow.current) olderAnchor.current = capturePrependAnchor(element);
       if (history.hasNextPage) void history.fetchNextPage();
       if (publicationHistory?.hasEarlier)
         void publicationHistory.fetchEarlier();
@@ -594,22 +626,25 @@ function ConversationContent({
       fetchingHistory,
       earlierError,
       history.hasNextPage,
+      history.isPreviousHistory,
       history.fetchNextPage,
       publicationHistory,
     ],
   );
   const [newOutput, setNewOutput] = useState(false);
-  const backToLatest = () => {
+  const { clearAnchor } = history;
+  const backToLatest = useCallback(() => {
     pendingJump.current = undefined;
     pendingLivePost.current = undefined;
     olderAnchor.current = null;
     readingAnchor.current = undefined;
+    clearAnchor();
     setSelectedTurn(undefined);
     follow.current = true;
     setScrolledAway(false);
     setNewOutput(false);
     scrollToLatest();
-  };
+  }, [clearAnchor, scrollToLatest]);
   const reconcile = useCallback(() => {
     refreshThread(queries, threadId, "reconcile");
     refreshActivity(queries, transport, threadId);
@@ -654,13 +689,14 @@ function ConversationContent({
         anchor.getBoundingClientRect().top -
         element.getBoundingClientRect().top -
         16;
+      scrollIntent.sync(element);
       anchor.focus({ preventScroll: true });
       if (highlight) flashInboxPost(anchor);
       rememberReadingPosition(element);
       pendingJump.current = undefined;
       pendingPost.current = undefined;
     },
-    [rememberReadingPosition],
+    [rememberReadingPosition, scrollIntent],
   );
   const landSavedJump = useCallback(
     (target: HTMLElement) => {
@@ -780,13 +816,16 @@ function ConversationContent({
     if (latestLocalInput && latestLocalInput !== previousLocalInput.current) {
       setSelectedTurn(undefined);
       pendingJump.current = undefined;
+      olderAnchor.current = null;
+      readingAnchor.current = undefined;
+      clearAnchor();
       follow.current = true;
       setScrolledAway(false);
       setNewOutput(false);
       scrollToLatest(true);
     }
     previousLocalInput.current = latestLocalInput;
-  }, [latestLocalInput, scrollToLatest]);
+  }, [clearAnchor, latestLocalInput, scrollToLatest]);
   const continuation = history.data?.pages[0]?.continuation_id;
   const publishedBlocks = useMemo(() => {
     if (!publication?.liveBlocks) return undefined;
@@ -929,70 +968,86 @@ function ConversationContent({
     (draft.submission.kind === "accepted"
       ? draft.submission.receipt
       : undefined);
-  const rewindConversation = (
-    replacement: Schema<"MessageEditReceipt">,
-    input: LocalInput,
-    target: InlineEdit,
-  ) => {
-    const receiptId = replacement.receipt.receipt_id;
-    const detailKey = ["thread", threadId, "detail"];
-    void queries.cancelQueries({ queryKey: detailKey, exact: true });
-    for (const section of [
-      "history",
-      "turn-history",
-      "inputs",
-      "branch-points",
-    ]) {
-      queries.removeQueries({ queryKey: ["thread", threadId, section] });
-    }
-    // A live input may have just been included in a saved checkpoint. Match its
-    // turn or authored source before treating the whole saved window as prefix.
-    const key = target.selection.turn_key;
-    const inputPosition =
-      target.inputPosition ??
-      turns.find((turn) => turn.turn_id === key)?.input_position ??
-      entries.find((entry) =>
-        entry.parts.some((part) => part.metadata?.source_id === key),
-      )?.position ??
-      Infinity;
-    setHistoryReset(
-      rewindHistory(replacement.continuation_id, inputPosition, {
-        entries,
-        turns,
-      }),
-    );
-    queries.setQueryData<Schema<"ThreadDetail">>(detailKey, (current) => {
-      if (
-        !current ||
-        current.thread.root_activity.receipt_id === receiptId ||
-        current.thread.last_execution?.execution_id === receiptId
-      )
-        return current;
-      return {
-        ...current,
-        continuation_id: replacement.continuation_id,
-        deferred_requests: [],
-        thread: {
-          ...current.thread,
-          last_execution: null,
-          completion: null,
-          root_activity: { state: "preparing", receipt_id: receiptId },
-        },
+  const rewindConversation = useCallback(
+    (
+      replacement: Schema<"MessageEditReceipt">,
+      input: LocalInput,
+      target: InlineEdit,
+    ) => {
+      const receiptId = replacement.receipt.receipt_id;
+      const detailKey = ["thread", threadId, "detail"];
+      void queries.cancelQueries({ queryKey: detailKey, exact: true });
+      for (const section of [
+        "history",
+        "turn-history",
+        "inputs",
+        "branch-points",
+      ]) {
+        queries.removeQueries({ queryKey: ["thread", threadId, section] });
+      }
+      // A live input may have just been included in a saved checkpoint. Match its
+      // turn or authored source before treating the whole saved window as prefix.
+      const key = target.selection.turn_key;
+      const inputPosition =
+        target.inputPosition ??
+        turns.find((turn) => turn.turn_id === key)?.input_position ??
+        entries.find((entry) =>
+          entry.parts.some((part) => part.metadata?.source_id === key),
+        )?.position ??
+        Infinity;
+      setHistoryReset(
+        rewindHistory(replacement.continuation_id, inputPosition, {
+          entries,
+          turns,
+        }),
+      );
+      queries.setQueryData<Schema<"ThreadDetail">>(detailKey, (current) => {
+        if (
+          !current ||
+          current.thread.root_activity.receipt_id === receiptId ||
+          current.thread.last_execution?.execution_id === receiptId
+        )
+          return current;
+        return {
+          ...current,
+          continuation_id: replacement.continuation_id,
+          deferred_requests: [],
+          thread: {
+            ...current.thread,
+            last_execution: null,
+            completion: null,
+            root_activity: { state: "preparing", receipt_id: receiptId },
+          },
+        };
+      });
+      resetFocus();
+      setLastReceipt(receiptId);
+      pendingPost.current = undefined;
+      restoreScroll.current = "";
+      draft.localInputs = [
+        ...draft.localInputs.filter((item) => item.steerReceipt),
+        input,
+      ];
+      draft.submission = {
+        kind: "accepted",
+        action: "send",
+        receipt: receiptId,
       };
-    });
-    resetFocus();
-    setLastReceipt(receiptId);
-    pendingPost.current = undefined;
-    restoreScroll.current = "";
-    draft.localInputs = [
-      ...draft.localInputs.filter((item) => item.steerReceipt),
-      input,
-    ];
-    draft.submission = { kind: "accepted", action: "send", receipt: receiptId };
-    draft.notify();
-    backToLatest();
-    reconcile();
-  };
+      draft.notify();
+      backToLatest();
+      reconcile();
+    },
+    [
+      backToLatest,
+      draft,
+      entries,
+      queries,
+      reconcile,
+      resetFocus,
+      threadId,
+      turns,
+    ],
+  );
   const observedOperation = useOperation(
     threadId,
     operation?.receipt_id ??
@@ -1011,14 +1066,19 @@ function ConversationContent({
       operation?.run_id,
       history.isPreviousHistory,
     );
-  const visibleSaved = `${publication?.revision ?? ""}:${continuation}:${entries.length}:${draft.localInputs.map((input) => input.id).join(",")}`;
-  const lastContent = useRef("");
-  const lastRenderedWindow = useRef(selectedTurn ?? "");
-  const layoutTranscript = (visibleContent?: string) => {
+  const saved = useMemo(() => savedOutputs(entries), [entries]);
+  const savedTail = saved.at(-1);
+  const lastSaved = useRef<{
+    tail: typeof savedTail;
+    end: number;
+    ready: boolean;
+  }>({ tail: undefined, end: 0, ready: false });
+  const observedLiveSizes = useRef(new Map<string, number>());
+  const lastRenderedWindow = useRef(selectedTurn);
+  const layoutTranscript = (liveBlocks?: DisplayBlock[]) => {
     const element = reader.current;
     if (!pageReady || !element || (!history.data && !publication)) return;
-    const windowKey = selectedTurn ?? "";
-    const switchedWindow = lastRenderedWindow.current !== windowKey;
+    const switchedWindow = lastRenderedWindow.current !== selectedTurn;
     const restored = !!restoreScroll.current;
     if (restoreScroll.current) {
       try {
@@ -1032,33 +1092,66 @@ function ConversationContent({
       }
       restoreScroll.current = "";
     }
-    const anchorRestored =
-      !follow.current &&
-      !olderAnchor.current &&
-      !restored &&
-      !pendingJump.current &&
-      restoreReadingAnchor(element, readingAnchor.current);
-    // The recovery sweep re-enters the same directional fetch without a click.
-    if (fetchingEarlier && !follow.current && !olderAnchor.current)
-      olderAnchor.current = capturePrependAnchor(element);
-    if (olderAnchor.current && !fetchingEarlier) {
+    if (history.anchorUnavailable) {
+      follow.current = true;
+      readingAnchor.current = undefined;
+      clearAnchor();
+      setNewOutput(false);
+    }
+    let anchorRestored = false;
+    if (follow.current) {
+      olderAnchor.current = null;
+      if (scrollFrame.current === null) scrollToLatest(true);
+    } else if (olderAnchor.current && !fetchingEarlier) {
       restorePrependAnchor(element, olderAnchor.current);
       olderAnchor.current = null;
-    } else if (follow.current) {
-      // Streaming commits and late layout use one bottom-follow policy. Only
-      // an explicit New output action animates; resize must not fight that RAF.
-      if (scrollFrame.current === null) scrollToLatest(true);
-    } else if (
+    } else if (!olderAnchor.current && !restored && !pendingJump.current) {
+      anchorRestored = restoreReadingAnchor(element, readingAnchor.current);
+    }
+    const previousTail = lastSaved.current.tail;
+    const seen = observedLiveSizes.current;
+    const unseenSaved = ({ id, size }: NonNullable<typeof savedTail>) =>
+      id == null || size > (seen.get(id) ?? -1);
+    const savedAdvanced =
+      !!savedTail &&
+      (savedTail.position >= lastSaved.current.end
+        ? saved.some(
+            (output) =>
+              output.position >= lastSaved.current.end && unseenSaved(output),
+          )
+        : previousTail &&
+          savedTail.position === previousTail.position &&
+          savedTail.id === previousTail.id &&
+          savedTail.size > previousTail.size &&
+          unseenSaved(savedTail));
+    let liveAdvanced = false;
+    for (const block of liveBlocks ?? EMPTY_BLOCKS) {
+      if (block.diagnostic || block.metadata?.display === false) continue;
+      const size = block.text.length + (block.result?.length ?? 0);
+      if (size > (seen.get(block.id) ?? -1)) {
+        seen.set(block.id, size);
+        liveAdvanced = true;
+      }
+    }
+    if (
+      !follow.current &&
       !restored &&
       !switchedWindow &&
-      !olderAnchor.current &&
-      visibleContent !== undefined &&
-      lastContent.current !== visibleContent
+      !pendingJump.current &&
+      !hasLater &&
+      !history.isPreviousHistory &&
+      lastSaved.current.ready &&
+      (savedAdvanced || liveAdvanced)
     )
       setNewOutput(true);
+    lastSaved.current = {
+      tail: savedTail,
+      end: latestPage?.total ?? 0,
+      ready: !hasLater,
+    };
+    scrollIntent.sync(element);
     rememberReadingPosition(element, anchorRestored);
-    if (visibleContent !== undefined) lastContent.current = visibleContent;
-    if (!history.isPreviousHistory) lastRenderedWindow.current = windowKey;
+    if (!history.isPreviousHistory) lastRenderedWindow.current = selectedTurn;
   };
   // Replay or the terminal checkpoint can supply the card after we return to Latest.
   const landPendingLivePost = () => {
@@ -1086,14 +1179,14 @@ function ConversationContent({
     }
   };
   const readerLayout = useRef<number | undefined>(undefined);
-  const nextLayoutContent = useRef<string | undefined>(undefined);
+  const nextLayoutContent = useRef<DisplayBlock[] | undefined>(undefined);
   const applyReaderLayout = useEffectEvent(() => {
     const content = nextLayoutContent.current;
     nextLayoutContent.current = undefined;
     layoutTranscript(content);
     landPendingLivePost();
   });
-  const scheduleReaderLayout = useCallback((content?: string) => {
+  const scheduleReaderLayout = useCallback((content?: DisplayBlock[]) => {
     if (content !== undefined) nextLayoutContent.current = content;
     readerLayout.current ??= requestAnimationFrame(() => {
       readerLayout.current = undefined;
@@ -1111,10 +1204,11 @@ function ConversationContent({
   }, [
     pageReady,
     history.data,
+    history.anchorUnavailable,
     publicationHistory?.revision,
     fetchingEarlier,
     responseNeeded,
-    visibleSaved,
+    saved,
   ]);
   useLayoutEffect(
     () => () => {
@@ -1139,10 +1233,6 @@ function ConversationContent({
     observer.observe(content);
     return () => observer.disconnect();
   }, [pageReady, scheduleReaderLayout]);
-  useEffect(() => {
-    // Short/context-only pages can fill the viewport without a scroll gesture.
-    requestEarlier("fill");
-  }, [requestEarlier, history.data, publicationHistory?.revision]);
   useLayoutEffect(() => {
     const element = reader.current;
     if (!pageReady) return;
@@ -1418,34 +1508,6 @@ function ConversationContent({
         reconnections={reconnections}
       />
     ) : null;
-  if (unavailable)
-    return (
-      <ConversationUnavailable
-        guest={!!guest}
-        error={detail.error}
-        reconnecting={owns(detail.error)}
-        retry={() => void detail.refetch()}
-        retrying={detail.isFetching}
-        back={
-          (guest && {
-            to:
-              guest.grant.scope === "thread"
-                ? `/threads/${encodeURIComponent(guest.grant.target_id)}`
-                : "/",
-            label:
-              guest.grant.scope === "thread"
-                ? t("Back to shared thread")
-                : t("Back to shared project"),
-          }) ||
-          undefined
-        }
-        hasDraft={
-          !!draft.doc.getText("text").length ||
-          !!draft.doc.getMap("attachments").size
-        }
-      />
-    );
-
   const goal = currentGoal(thread, observedOperation.data);
   const showGoal =
     !!goal && !guest && !readOnly && !transport.shareId && !thread?.archived;
@@ -1482,20 +1544,6 @@ function ConversationContent({
           }
         }
       : undefined;
-  if (thread?.parent_thread_id)
-    return (
-      <div>
-        <h1>{t("Child chat")}</h1>
-        <p>
-          {t(
-            "View this subagent from its parent chat. You can't send messages here.",
-          )}
-        </p>
-        <Link to={`/threads/${encodeURIComponent(thread.parent_thread_id)}`}>
-          {t("Open parent chat")}
-        </Link>
-      </div>
-    );
   const retrySetupInput =
     draft.submission.kind === "accepted" &&
     draft.submission.receipt === acpFailureReceipt
@@ -1586,58 +1634,136 @@ function ConversationContent({
                           },
                     }
                 : null;
-  const failureNotice = (
-    <RootFailureNotice
-      lastExecution={thread?.last_execution}
-      acpAuthPath={acpAuthPath}
-      threadId={threadId}
-      receipt={acpFailureReceipt ?? receipt}
-      display={display}
-      continuationId={detail.data?.continuation_id}
-      completedContinuationId={thread?.completion?.continuation_id}
-      retry={
-        isBot ||
-        guest ||
-        readOnly ||
-        thread?.archived ||
-        (acpAuthFailure && !retryParts.length)
-          ? undefined
-          : () => {
-              if (!canSubmitNow()) return;
-              void submitContinuation(draft, transport, threadId, {
-                captureAppContext: () => appContexts?.capture(threadId) ?? [],
-                retryParts: acpAuthFailure ? retryParts : undefined,
-              }).finally(reconcile);
-            }
-      }
-      retryDisabled={
-        disconnected ||
-        cancellingGoal ||
-        (waitingGoal && draft.mode !== "normal") ||
-        !!runBlock ||
-        thread?.root_activity.state !== "inactive" ||
-        draft.submission.kind === "pending" ||
-        draft.submission.kind === "unknown" ||
-        (draft.submission.kind === "accepted" &&
-          draft.submission.receipt !== (acpFailureReceipt ?? receipt))
-      }
-    />
+  const retryFailure = useCallback(() => {
+    if (!canSubmitNow()) return;
+    void submitContinuation(draft, transport, threadId, {
+      captureAppContext: () => appContexts?.capture(threadId) ?? [],
+      retryParts: acpAuthFailure ? retryParts : undefined,
+    }).finally(reconcile);
+  }, [
+    acpAuthFailure,
+    appContexts,
+    canSubmitNow,
+    draft,
+    reconcile,
+    retryParts,
+    threadId,
+    transport,
+  ]);
+  const failureRetry =
+    isBot ||
+    guest ||
+    readOnly ||
+    thread?.archived ||
+    (acpAuthFailure && !retryParts.length)
+      ? undefined
+      : retryFailure;
+  const failureRetryDisabled =
+    disconnected ||
+    cancellingGoal ||
+    (waitingGoal && draft.mode !== "normal") ||
+    !!runBlock ||
+    thread?.root_activity.state !== "inactive" ||
+    draft.submission.kind === "pending" ||
+    draft.submission.kind === "unknown" ||
+    (draft.submission.kind === "accepted" &&
+      draft.submission.receipt !== (acpFailureReceipt ?? receipt));
+  const failureNotice = useMemo(
+    () => (
+      <RootFailureNotice
+        lastExecution={thread?.last_execution}
+        acpAuthPath={acpAuthPath}
+        threadId={threadId}
+        receipt={acpFailureReceipt ?? receipt}
+        display={display}
+        continuationId={detail.data?.continuation_id}
+        completedContinuationId={thread?.completion?.continuation_id}
+        retry={failureRetry}
+        retryDisabled={failureRetryDisabled}
+      />
+    ),
+    [
+      thread?.last_execution,
+      acpAuthPath,
+      threadId,
+      acpFailureReceipt,
+      receipt,
+      display,
+      detail.data?.continuation_id,
+      thread?.completion?.continuation_id,
+      failureRetry,
+      failureRetryDisabled,
+    ],
   );
-  const terminalTurn =
-    thread?.root_activity.state === "inactive" &&
-    (thread.last_execution?.status === "cancelled" ||
-      thread.last_execution?.status === "failed") &&
-    thread.last_execution.completed_at &&
-    continuation === detail.data?.continuation_id &&
-    lastTurn &&
-    lastTurn.end_position === latestPage?.total &&
-    lastTurn.final_position == null
-      ? {
-          id: lastTurn.turn_id,
-          time: thread.last_execution.completed_at,
-          notice: failureNotice,
+  const terminalTurn = useMemo(
+    () =>
+      thread?.root_activity.state === "inactive" &&
+      (thread.last_execution?.status === "cancelled" ||
+        thread.last_execution?.status === "failed") &&
+      thread.last_execution.completed_at &&
+      continuation === detail.data?.continuation_id &&
+      lastTurn &&
+      lastTurn.end_position === latestPage?.total &&
+      lastTurn.final_position == null
+        ? {
+            id: lastTurn.turn_id,
+            time: thread.last_execution.completed_at,
+            notice: failureNotice,
+          }
+        : undefined,
+    [
+      thread?.root_activity.state,
+      thread?.last_execution?.status,
+      thread?.last_execution?.completed_at,
+      continuation,
+      detail.data?.continuation_id,
+      lastTurn,
+      latestPage?.total,
+      failureNotice,
+    ],
+  );
+  if (unavailable)
+    return (
+      <ConversationUnavailable
+        guest={!!guest}
+        error={detail.error}
+        reconnecting={owns(detail.error)}
+        retry={() => void detail.refetch()}
+        retrying={detail.isFetching}
+        back={
+          (guest && {
+            to:
+              guest.grant.scope === "thread"
+                ? `/threads/${encodeURIComponent(guest.grant.target_id)}`
+                : "/",
+            label:
+              guest.grant.scope === "thread"
+                ? t("Back to shared thread")
+                : t("Back to shared project"),
+          }) ||
+          undefined
         }
-      : undefined;
+        hasDraft={
+          !!draft.doc.getText("text").length ||
+          !!draft.doc.getMap("attachments").size
+        }
+      />
+    );
+
+  if (thread?.parent_thread_id)
+    return (
+      <div>
+        <h1>{t("Child chat")}</h1>
+        <p>
+          {t(
+            "View this subagent from its parent chat. You can't send messages here.",
+          )}
+        </p>
+        <Link to={`/threads/${encodeURIComponent(thread.parent_thread_id)}`}>
+          {t("Open parent chat")}
+        </Link>
+      </div>
+    );
   const dictation =
     !guest && selectors.data?.dictation
       ? {
@@ -1745,7 +1871,7 @@ function ConversationContent({
               hasEarlier={!!hasEarlier}
               hasLater={!!hasLater}
               reader={reader}
-              revision={visibleSaved}
+              revision={entries}
               onSelect={jumpToInput}
             />
           )}
@@ -1753,26 +1879,39 @@ function ConversationContent({
             ref={reader}
             className={`${styles.reading} a13n-scrollbar`}
             onWheel={(event) => {
-              if (event.deltaY < 0) interruptScroll();
+              if (event.deltaY < 0) {
+                scrollIntent.gesture();
+                interruptScroll();
+              }
+            }}
+            onTouchStart={scrollIntent.gesture}
+            onTouchMove={scrollIntent.gesture}
+            onPointerDown={scrollIntent.gesture}
+            onPointerMove={(event) => {
+              if (event.buttons) scrollIntent.gesture();
             }}
             onKeyDown={(event) => {
-              if (["ArrowUp", "PageUp", "Home"].includes(event.key))
+              if (["ArrowUp", "PageUp", "Home"].includes(event.key)) {
+                scrollIntent.gesture();
                 interruptScroll();
+              }
             }}
             onScroll={() => {
               if (!pageReady) return;
               const element = reader.current!;
+              const upward = scrollIntent.upward(element);
               const atBottom = !hasLater && atReaderBottom(element);
-              const scrolledUp = element.scrollTop < lastScrollTop.current - 1;
               // Layout-driven scroll events must not detach an active follower.
-              // Detach only when scrolling upward away from bottom, and resume
-              // at the actual bottom.
-              if (follow.current && scrolledUp && !atBottom) interruptScroll();
-              else if (scrollFrame.current === null && !follow.current)
-                follow.current = atBottom;
+              if (upward && !atBottom) interruptScroll();
+              if (atBottom && scrollFrame.current === null && !follow.current) {
+                follow.current = true;
+                olderAnchor.current = null;
+                readingAnchor.current = undefined;
+                clearAnchor();
+              }
               if (follow.current) setNewOutput(false);
               rememberReadingPosition(element);
-              requestEarlier("scroll");
+              if (upward && !atBottom) requestEarlier("scroll");
             }}
           >
             <div className={styles.transcript} data-harness-region="transcript">
@@ -1780,6 +1919,7 @@ function ConversationContent({
                 <EarlierHistoryBoundary
                   loading={!!fetchingEarlier}
                   failed={!!showEarlierError}
+                  disabled={history.isPreviousHistory || !canSubmit}
                   retry={() => requestEarlier("retry")}
                 />
               )}
@@ -1828,7 +1968,6 @@ function ConversationContent({
                       hasLater={hasLater}
                       runId={operation?.run_id}
                       replacingHistory={history.isPreviousHistory}
-                      visibleSaved={visibleSaved}
                       onLayout={scheduleReaderLayout}
                     >
                       {(display, presentation, showLive, liveBlocks) => (
@@ -1853,11 +1992,13 @@ function ConversationContent({
                           }
                           blocks={
                             hasLater
-                              ? []
+                              ? EMPTY_BLOCKS
                               : (publishedBlocks ??
-                                (showLive ? liveBlocks : []))
+                                (showLive ? liveBlocks : EMPTY_BLOCKS))
                           }
-                          localInputs={hasLater ? [] : draft.localInputs}
+                          localInputs={
+                            hasLater ? EMPTY_INPUTS : draft.localInputs
+                          }
                           turns={turns}
                           continuation={continuation}
                           gap={showLive && display.gap}
@@ -1910,7 +2051,11 @@ function ConversationContent({
                     <Button
                       variant="ghost"
                       loading={history.isFetchingPreviousPage}
-                      disabled={!canSubmit || owns(history.error)}
+                      disabled={
+                        !canSubmit ||
+                        history.isPreviousHistory ||
+                        owns(history.error)
+                      }
                       onClick={() => {
                         if (canSubmitNow()) void history.fetchPreviousPage();
                       }}

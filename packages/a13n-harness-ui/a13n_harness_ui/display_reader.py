@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from base64 import b64decode, urlsafe_b64encode
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -43,6 +43,7 @@ from a13n_harness_ui.storage.display import DisplayArchive
 from a13n_harness_ui.storage.display_index import DisplayHeader
 from a13n_harness_ui.storage.display_pages import (
     SCOPE_FIELDS,
+    DisplayField,
     DisplayPage,
     DisplayTurn,
     read_page,
@@ -63,6 +64,9 @@ if TYPE_CHECKING:
     from a13n_harness_ui.storage.runtime import LocalStore
 
 _MAX_WINDOW = 128
+_OWNER_CONVERSATION = (512, 8, 512 * 1024)
+_GUEST_CONVERSATION = (256, 4, 256 * 1024)
+_GUEST_CONVERSATION_FIELD_READS = 64
 _MIGRATION_WORKER = "display-sidecar-background"
 _MIN_FREE_BYTES = 512 * 1024 * 1024
 _LOGGER = get_logger(__name__)
@@ -505,7 +509,8 @@ class DisplayReader:
         finally:
             await self._locks.release(worker)
 
-    async def _guest(self, page: DisplayPage, item: Item) -> Item:
+    @staticmethod
+    def _guest_fields(page: DisplayPage, item: Item) -> tuple[DisplayField, ...] | None:
         fields = page.fields.get(item.id, ())
         if (
             _hidden(item)
@@ -513,11 +518,7 @@ class DisplayReader:
             or any(edge.field in SCOPE_FIELDS for edge in fields)
             or item.content.get("a13n.legacy_tool_result")
         ):
-            return item.model_copy(update={"content": {"redacted": True}, "content_refs": {}})
-        content = _public(item).content
-        # Reuse the live privacy policy against full decision inputs. In
-        # particular a short preview cannot identify forwarded private tools.
-        decision = content.copy()
+            return None
         policy_fields = {"metadata"}
         if item.kind == "tool_call":
             policy_fields.update(
@@ -525,9 +526,17 @@ class DisplayReader:
             )
         elif item.kind == "observation":
             policy_fields.add("value")
+        return tuple(edge for edge in fields if edge.field in policy_fields)
+
+    async def _guest(self, page: DisplayPage, item: Item) -> Item:
+        fields = self._guest_fields(page, item)
+        if fields is None:
+            return item.model_copy(update={"content": {"redacted": True}, "content_refs": {}})
+        content = _public(item).content
+        # A short preview cannot identify forwarded private tools.
+        decision = content.copy()
         for edge in fields:
-            if edge.field in policy_fields:
-                decision[edge.field] = await read_value(self._store.objects, edge, item.content_refs.get(edge.field))
+            decision[edge.field] = await read_value(self._store.objects, edge, item.content_refs.get(edge.field))
         full = item.model_copy(update={"content": decision})
         visible = guest_item(full)
         if visible is None or visible is not full or private_tool_payload(decision.get("applied_edit")):
@@ -622,20 +631,121 @@ class DisplayReader:
                 if first <= item.ordinal <= last:
                     yield page, item
 
+    async def _conversation_pages(
+        self, display: ContinuationDisplayV2 | LegacyWindow, max_items: int, max_pages: int
+    ) -> AsyncIterator[tuple[DisplayPage, tuple[DisplayTurn, ...]]]:
+        if isinstance(display, LegacyWindow):
+            async for page in display.tail_pages(
+                self._store.objects, max(1, display.next_ordinal - max_items), max_pages
+            ):
+                yield page
+            return
+        for span in (display.tail, *reversed(display.seals)):
+            for pointer in reversed(span.chunks):
+                if max_pages == 0:
+                    return
+                yield await read_page(self._store.objects, pointer), span.turns
+                max_pages -= 1
+
+    async def _conversation_window(
+        self,
+        scope: DisplayAccess,
+        thread_id: str,
+        envelope: DisplayWindow,
+        display: ContinuationDisplayV2 | LegacyWindow,
+    ) -> DisplayWindow:
+        max_items, max_pages, max_bytes = _GUEST_CONVERSATION if scope.guest else _OWNER_CONVERSATION
+        field_reads = _GUEST_CONVERSATION_FIELD_READS
+        items: list[Item] = []
+        turns: list[DisplayTurn] = []
+        entries_bytes = prose_items = prose_bytes = 0
+
+        def finish() -> DisplayWindow:
+            return envelope.model_copy(update={"items": tuple(reversed(items)), "turns": tuple(reversed(turns))})
+
+        async for page, page_turns in self._conversation_pages(display, max_items, max_pages):
+            for raw in reversed(page.items):
+                if scope.guest:
+                    field_reads -= len(self._guest_fields(page, raw) or ())
+                    if field_reads < 0:
+                        return finish()
+                value = await self._project(scope, page, raw)
+                ordinal = value.ordinal
+                index = bisect_right(page_turns, ordinal, key=lambda turn: turn.input_ordinal)
+                turn = page_turns[index - 1] if index else None
+                if turn is not None and (ordinal >= turn.end_ordinal or (turns and turn.turn_id == turns[-1].turn_id)):
+                    turn = None
+                if turn is not None and scope.guest:
+                    turn = turn.model_copy(update={"preview": "", "output_preview": None})
+
+                # Account for the actual JSON envelope and only serialize each new
+                # item and intersecting turn once. The two [] slots remain in the envelope.
+                candidate = envelope.model_copy(
+                    update={
+                        "earlier_cursor": _Cursor(
+                            thread_id=thread_id,
+                            source_id=envelope.continuation_id,
+                            direction="earlier",
+                            boundary=ordinal,
+                        ).encode()
+                        if ordinal > 1
+                        else None,
+                    }
+                )
+                added = len(value.model_dump_json().encode()) + bool(items)
+                if turn is not None:
+                    added += len(turn.model_dump_json().encode()) + bool(turns)
+                total = len(candidate.model_dump_json().encode()) + entries_bytes + added
+                if items and total > max_bytes:
+                    return finish()
+                envelope = candidate
+                entries_bytes += added
+                items.append(value)
+                if turn is not None:
+                    turns.append(turn)
+                if len(items) == max_items or total >= max_bytes or field_reads == 0:
+                    return finish()
+
+                content = value.content
+                if (
+                    value.kind == "text_message"
+                    and not _hidden(value)
+                    and not content.get("redacted")
+                    and not content.get("subagentRunId")
+                    and not content.get("acpSessionId")
+                ):
+                    text = content.get("text")
+                    if (isinstance(text, str) and text.strip()) or content.get("input_media") is not None:
+                        prose_items += 1
+                        if isinstance(text, str):
+                            prose_bytes += len(text.encode())
+                if (
+                    len(turns) >= 3 and ordinal <= turns[2].input_ordinal and (prose_items >= 8 or prose_bytes >= 4096)
+                ) or (len(turns) >= 8 and ordinal <= turns[7].input_ordinal):
+                    return finish()
+        return finish()
+
     async def read_window(
         self,
         scope: DisplayAccess,
         thread_id: str,
         source_id: str | None,
         *,
-        limit: int = 64,
+        limit: int | None = None,
+        window: Literal["raw", "conversation"] = "raw",
         cursor: str | None = None,
         turn_id: str | None = None,
         item: tuple[str, int] | None = None,
     ) -> DisplayWindow:
         await scope.authorize(thread_id)
-        if not 1 <= limit <= _MAX_WINDOW or sum(value is not None for value in (cursor, turn_id, item)) > 1:
+        targets = (cursor, turn_id, item)
+        if (
+            (limit is not None and not 1 <= limit <= _MAX_WINDOW)
+            or sum(value is not None for value in targets) > 1
+            or (window == "conversation" and any(value is not None for value in (*targets, limit)))
+        ):
             raise ValueError("Invalid display window selection")
+        limit = 64 if limit is None else limit
         if source_id is None:
             thread = await self._store.threads.get(thread_id)
             if thread is None:
@@ -643,6 +753,19 @@ class DisplayReader:
             source_id, _, _ = await self.source(thread)
         decoded = _Cursor.parse(cursor, thread_id, source_id) if cursor is not None else None
         async with self._selection(thread_id, source_id, window=turn_id is None) as (completion_version, display):
+            if window == "conversation":
+                return await self._conversation_window(
+                    scope,
+                    thread_id,
+                    DisplayWindow(
+                        items=(),
+                        turns=(),
+                        position=display.tail.position,
+                        continuation_id=source_id,
+                        completion_version=completion_version,
+                    ),
+                    display,
+                )
             turns = (
                 [turn for span in (*display.seals, display.tail) for turn in span.turns]
                 if isinstance(display, ContinuationDisplayV2)

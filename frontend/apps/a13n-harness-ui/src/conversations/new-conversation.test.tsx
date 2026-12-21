@@ -1513,9 +1513,14 @@ function mockConversationWindows() {
   });
 }
 
-it("returns to the latest window when New output is clicked from a historical input", async () => {
+it("returns from a historical input without treating changes to that window as new tail output", async () => {
   mockConversationWindows();
-  mount(`/threads/${id}`);
+  const { container } = mount(`/threads/${id}`);
+  const reader = container.querySelector<HTMLElement>('[class*="reading"]')!;
+  Object.defineProperties(reader, {
+    clientHeight: { value: 600 },
+    scrollHeight: { value: 650 },
+  });
   await screen.findByText("Latest answer");
   fireEvent.click(
     await screen.findByRole("button", { name: "Input 1: Earlier task" }),
@@ -1555,7 +1560,10 @@ it("returns to the latest window when New output is clicked from a historical in
         },
     );
   });
-  fireEvent.click(await screen.findByRole("button", { name: "New output" }));
+  expect(screen.queryByRole("button", { name: "New output" })).toBeNull();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Back to latest" }),
+  );
   await screen.findByText("Latest answer");
   expect(screen.queryByText("Earlier answer")).toBeNull();
   expect(screen.queryByRole("button", { name: "Back to latest" })).toBeNull();
@@ -1626,7 +1634,7 @@ it("keeps Back to latest when a ResizeObserver pass runs before a deferred histo
       }
       return baseFetch(request);
     });
-    mount(`/threads/${id}`);
+    mountCheckpointReader();
     await screen.findByText("Latest answer");
     fireEvent.click(
       await screen.findByRole("button", { name: "Input 1: Earlier task" }),
@@ -1650,20 +1658,9 @@ it("keeps Back to latest when a ResizeObserver pass runs before a deferred histo
 
 it("keeps following bottom after clicks or taps without scrolling, and pauses only when scrolling upward", async () => {
   mockConversationWindows();
-  const view = mount(`/threads/${id}`);
+  const view = mountCheckpointReader();
   const answer = await screen.findByText("Latest answer");
-  const reader = answer.closest(".a13n-scrollbar") as HTMLDivElement;
-  let scrollHeight = 1000;
-  Object.defineProperty(reader, "clientHeight", {
-    configurable: true,
-    get: () => 400,
-  });
-  Object.defineProperty(reader, "scrollHeight", {
-    configurable: true,
-    get: () => scrollHeight,
-  });
-  reader.scrollTop = 600;
-  fireEvent.scroll(reader);
+  await waitFor(() => expect(view.reader.scrollTop).toBe(800));
 
   // Clicking or tapping text inside the transcript without scrolling must not
   // detach bottom-following or persist follow: false.
@@ -1674,26 +1671,26 @@ it("keeps following bottom after clicks or taps without scrolling, and pauses on
     JSON.parse(localStorage.getItem(`a13n-harness-ui.scroll.${id}`) ?? "{}"),
   ).toMatchObject({ follow: true });
 
-  // Re-open, genuinely scroll upward away from bottom, and confirm follow pauses.
-  const reopened = mount(`/threads/${id}`);
-  const answerAgain = await screen.findByText("Latest answer");
-  const readerAgain = answerAgain.closest(".a13n-scrollbar") as HTMLDivElement;
-  Object.defineProperty(readerAgain, "clientHeight", {
-    configurable: true,
-    get: () => 400,
-  });
-  Object.defineProperty(readerAgain, "scrollHeight", {
-    configurable: true,
-    get: () => scrollHeight,
-  });
-  readerAgain.scrollTop = 600;
-  fireEvent.scroll(readerAgain);
-  readerAgain.scrollTop = 200;
-  fireEvent.scroll(readerAgain);
+  // A warm reopen can measure synchronously during mount, before a test can
+  // define geometry on the new reader element.
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(
+    function (this: Element) {
+      return this.matches('[class*="reading"]') ? 600 : 0;
+    },
+  );
+  vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(
+    function (this: Element) {
+      return this.matches('[class*="reading"]') ? 1400 : 0;
+    },
+  );
+  const reopened = mountCheckpointReader();
+  await screen.findByText("Latest answer");
+  await waitFor(() => expect(reopened.reader.scrollTop).toBe(800));
+  scrollUpFromLatest(reopened.reader);
   reopened.unmount();
   expect(
     JSON.parse(localStorage.getItem(`a13n-harness-ui.scroll.${id}`) ?? "{}"),
-  ).toMatchObject({ top: 200, follow: false });
+  ).toMatchObject({ top: 500, follow: false });
 });
 
 const acpQuestionText = "Which output format?";
@@ -1832,6 +1829,195 @@ function scrollUpFromLatest(reader: HTMLElement) {
   reader.scrollTop -= 300;
   fireEvent.scroll(reader);
 }
+
+function mountCheckpointReader() {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  vi.stubGlobal("CSS", { escape: (text: string) => text });
+  const { container, unmount } = mount(`/threads/${id}`);
+  const reader = container.querySelector<HTMLElement>('[class*="reading"]')!;
+  Object.defineProperties(reader, {
+    clientHeight: { value: 600 },
+    scrollHeight: { value: 1400 },
+  });
+  return { reader, unmount };
+}
+
+function replaceCheckpoint(continuation_id: string) {
+  return act(async () => {
+    queries.setQueryData(["thread", id, "detail"], {
+      ...threadDetail,
+      continuation_id,
+    });
+  });
+}
+
+function assistantItem(item: string, ordinal: number, text: string) {
+  return displayItem(item, ordinal, "text_message", {
+    role: "assistant",
+    text,
+  });
+}
+
+async function openPendingReadingWindow() {
+  let complete!: () => void;
+  const pending = new Promise<void>((resolve) => (complete = resolve));
+  const exact = vi.fn();
+  const historyItem = assistantItem("reading-item", 10, "Earlier output");
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (request) => {
+    const url = new URL((request as Request).url);
+    if (!url.pathname.endsWith("/display")) return original(request);
+    const replacement = url.searchParams.get("continuation_id") === "C1";
+    const item = url.searchParams.get("item_id");
+    if (item) {
+      exact(item, url.searchParams.get("ordinal"));
+      await pending;
+    }
+    return json({
+      continuation_id: replacement ? "C1" : "initial:one",
+      items: [
+        replacement && !item
+          ? assistantItem("latest-item", 20, "Latest checkpoint output")
+          : historyItem,
+      ],
+      turns: [],
+      later_cursor: item ? "newer" : null,
+    });
+  });
+  const { reader } = mountCheckpointReader();
+  const rect = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      return this.dataset.readingItem === "reading-item"
+        ? new DOMRect(0, 520 - reader.scrollTop, 500, 100)
+        : rect.call(this);
+    },
+  );
+  await screen.findByText("Earlier output");
+  expect(reader.scrollTop).toBe(800);
+  scrollUpFromLatest(reader);
+  await replaceCheckpoint("C1");
+  await waitFor(() => expect(exact).toHaveBeenCalledWith("reading-item", "10"));
+  expect(screen.getByText("Earlier output")).toBeTruthy();
+  return { reader, complete: () => act(async () => complete()) };
+}
+
+it("returns to the latest checkpoint on Send from an auto-reanchored window", async () => {
+  const { complete } = await openPendingReadingWindow();
+  await complete();
+  await screen.findByRole("button", { name: "Back to latest" });
+  act(() =>
+    drafts.get(id)!.doc.getText("text").insert(0, "Continue from the latest"),
+  );
+  await send();
+  await screen.findByText("Latest checkpoint output");
+  expect(screen.getByText("Continue from the latest")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Back to latest" })).toBeNull();
+  expect(submittedWrites()).toHaveLength(1);
+});
+
+it("follows the new checkpoint when the reader returns to bottom before an exact re-anchor resolves", async () => {
+  const { reader, complete } = await openPendingReadingWindow();
+  reader.scrollTop = 800;
+  fireEvent.scroll(reader);
+  await screen.findByText("Latest checkpoint output");
+  await complete();
+  expect(screen.getByText("Latest checkpoint output")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Back to latest" })).toBeNull();
+  expect(reader.scrollTop).toBe(800);
+});
+
+it("does not announce a previously displayed live block when the checkpoint saves it", async () => {
+  const saved = assistantItem("saved", 0, "Saved context");
+  const accepted = assistantItem("run-one:A", 1, "Already displayed");
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (request) => {
+    const url = new URL((request as Request).url);
+    if (!url.pathname.endsWith("/display")) return original(request);
+    const replacement = url.searchParams.get("continuation_id") === "C1";
+    return json({
+      continuation_id: replacement ? "C1" : "initial:one",
+      items: replacement ? [saved, accepted] : [saved],
+      turns: [],
+    });
+  });
+  focused = {
+    epoch: "epoch-one",
+    cutover_sequence: 0,
+    thread: threadDetail,
+    root_stream: {
+      thread_id: id,
+      run_id: "run-one",
+      base_continuation_id: null,
+      event_count: 0,
+    },
+  };
+  const { reader } = mountCheckpointReader();
+  await screen.findByText("Saved context");
+  const [subscription] = vi
+    .mocked(Realtime.prototype.subscribe)
+    .mock.calls.find(([subscription]) => subscription.root === id)!;
+  let sequence = 0;
+  const receive = (type: string, payload: Record<string, unknown>) =>
+    subscription.receive({
+      kind: "event",
+      resume_cursor: `cursor-${++sequence}`,
+      event: {
+        epoch: "epoch-one",
+        sequence,
+        thread_id: id,
+        root_thread_id: id,
+        run_id: "run-one",
+        run_kind: "root",
+        event_type: type,
+        payload: { type, ...payload },
+      },
+    });
+  act(() => {
+    receive("TEXT_MESSAGE_CONTENT", {
+      messageId: "A",
+      delta: "Already displayed",
+    });
+    receive("CUSTOM", {
+      name: "a13n.harness_ui.checkpoint",
+      value: { event: { continuation_id: "C1" } },
+    });
+    receive("TEXT_MESSAGE_CONTENT", {
+      messageId: "B",
+      delta: "Still streaming",
+    });
+  });
+  await screen.findByText("Already displayed");
+  await screen.findByText("Still streaming");
+  await act(async () => new Promise(requestAnimationFrame));
+  scrollUpFromLatest(reader);
+  focused = { ...focused, thread: { ...threadDetail, continuation_id: "C1" } };
+  await replaceCheckpoint("C1");
+  await waitFor(() =>
+    expect(
+      screen
+        .getByText("Already displayed")
+        .closest('[data-reading-item="run-one:A"]'),
+    ).toBeTruthy(),
+  );
+  expect(screen.getByText("Still streaming")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "New output" })).toBeNull();
+
+  act(() =>
+    receive("TEXT_MESSAGE_CONTENT", {
+      messageId: "B",
+      delta: " with new content",
+    }),
+  );
+  await screen.findByText("Still streaming with new content");
+  expect(
+    await screen.findByRole("button", { name: "New output" }),
+  ).toBeTruthy();
+});
 
 it.each(["expired"] as const)(
   "clears an %s ACP question without sending a response",

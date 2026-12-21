@@ -211,6 +211,7 @@ from a13n_harness_ui.page_presence import (
     PointerFrame,
     PointerReport,
     PresenceFrame,
+    PresencePing,
     PresenceReport,
 )
 from a13n_harness_ui.push_models import PushConfiguration, PushSubscriptionInput, PushSubscriptionView, PushTestResult
@@ -1195,6 +1196,8 @@ def create_webui(
             async with create_task_group() as group:
 
                 async def output() -> None:
+                    previous: PresenceFrame | None = None
+                    heartbeat = current_time()
                     while True:
                         changed = directory.changed
                         if directory.closed:
@@ -1208,12 +1211,18 @@ def create_webui(
                                     "participants": tuple(p for p in frame.participants if p.participant_id in allowed)
                                 }
                             )
-                        await delivery.send(frame)
+                        if frame != previous or frame.closed:
+                            await delivery.send(frame)
+                            previous = frame
+                            heartbeat = current_time() + PRESENCE_REFRESH_SECONDS
+                        elif current_time() >= heartbeat:
+                            await delivery.send(PresencePing())
+                            heartbeat = current_time() + PRESENCE_REFRESH_SECONDS
                         if frame.closed:
                             await delivery.close()
                             group.cancel_scope.cancel()
                             return
-                        with move_on_after(PRESENCE_REFRESH_SECONDS):
+                        with move_on_after(max(0, heartbeat - current_time())):
                             await changed.wait()
 
                 async def pointer_output() -> None:
@@ -3724,6 +3733,7 @@ def openapi_document(server: FastAPI) -> dict[str, Any]:
         DraftFrame,
         PresenceReport,
         PresenceFrame,
+        PresencePing,
         PointerReport,
         PointerFrame,
         ErrorEnvelope,
@@ -3750,6 +3760,7 @@ def openapi_document(server: FastAPI) -> dict[str, Any]:
             "path": "/api/presence/connect",
             "input": {"$ref": "#/components/schemas/PresenceReport"},
             "output": {"$ref": "#/components/schemas/PresenceFrame"},
+            "heartbeat": {"$ref": "#/components/schemas/PresencePing"},
             "pointer_input": {"$ref": "#/components/schemas/PointerReport"},
             "pointer_output": {"$ref": "#/components/schemas/PointerFrame"},
             "error": {"$ref": "#/components/schemas/ErrorEnvelope"},

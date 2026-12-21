@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from itertools import groupby
 
@@ -61,13 +62,33 @@ class LegacyWindow:
         for cut in self.cuts:
             if cut.first > last or cut.end <= first or cut.first == cut.end:
                 continue
-            history = self.tail
-            if cut.refs:
-                history = _join_display([objects._read_model(ref, DisplaySegment, None).display for ref in cut.refs])
-            page, cut_turns = project_range(objects, history, cut.first, cut.anchor, first, last)
-            pages.append(page)
+            cut_pages, cut_turns = self._read_cut(objects, cut, first, last)
+            pages.extend(cut_pages)
             turns.extend(cut_turns)
         return pages, turns
+
+    async def tail_pages(
+        self, objects: ImmutableObjectStore, first: int, limit: int
+    ) -> AsyncIterator[tuple[DisplayPage, tuple[DisplayTurn, ...]]]:
+        """Read at most `limit` intersecting legacy cuts, one at a time, newest first."""
+        for cut in reversed(self.cuts):
+            if cut.end <= first or not limit:
+                break
+            if cut.first < cut.end:
+                pages, turns = await to_thread.run_sync(self._read_cut, objects, cut, first, cut.end - 1)
+                for page in reversed(pages):
+                    if not limit:
+                        return
+                    yield page, turns
+                    limit -= 1
+
+    def _read_cut(
+        self, objects: ImmutableObjectStore, cut: _Cut, first: int, last: int
+    ) -> tuple[list[DisplayPage], tuple[DisplayTurn, ...]]:
+        history = self.tail
+        if cut.refs:
+            history = _join_display([objects._read_model(ref, DisplaySegment, None).display for ref in cut.refs])
+        return project_range(objects, history, cut.first, cut.anchor, first, last)
 
 
 class LegacyWindows:

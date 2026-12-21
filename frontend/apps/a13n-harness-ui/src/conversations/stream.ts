@@ -1686,6 +1686,7 @@ export function watchThread(
   let cursorUsed = false;
   let replacement: FocusDisplay | undefined;
   let reconcileAfterReset = false;
+  let snapshotReconciled = false;
   let snapshotRequestedAt = Date.now();
   const subscription = transport.realtime.subscribe({
     stream: "focus",
@@ -1731,13 +1732,17 @@ export function watchThread(
             undefined,
             !transport.shareId,
           );
-          // Seed authoritative saved state as soon as the snapshot arrives so
-          // history starts loading while a long root_stream replays. Keep live
-          // output buffered in replacement until ready.
-          if (snapshotReceived?.(frame.snapshot, snapshotRequestedAt))
-            invalidate("reconcile");
         }
         (replacement ?? display).accept(frame);
+        if (frame.kind === "snapshot") {
+          // Start reading the saved source during replay; keep its live suffix
+          // buffered in replacement until ready.
+          snapshotReconciled = !!snapshotReceived?.(
+            frame.snapshot,
+            snapshotRequestedAt,
+          );
+          if (snapshotReconciled) invalidate("reconcile");
+        }
         if (replacement) {
           if (!replacement.ready) {
             connection("Loading current output");
@@ -1759,7 +1764,7 @@ export function watchThread(
           display.retainedPresentation = retained;
           replacement = undefined;
           reconcileAfterReset = false;
-          if (reconcile) invalidate("reconcile");
+          if (reconcile && !snapshotReconciled) invalidate("reconcile");
         }
         const reason = focusRefresh(frame);
         if (reason) invalidate(reason);

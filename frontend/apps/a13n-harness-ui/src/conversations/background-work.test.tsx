@@ -1,4 +1,4 @@
-import { displayFixture } from "./test-display-fixture";
+import { displayFixture, displayItem } from "./test-display-fixture";
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -795,6 +795,106 @@ it("reads the terminal child checkpoint when its head settles after a running re
   });
   await screen.findByText("Final child report");
   expect(screen.queryByText("Partial child report")).toBeNull();
+});
+
+it("keeps the exact child reading position through completion and lets the reader return to latest", async () => {
+  vi.stubGlobal("CSS", { escape: (text: string) => text });
+  const running = child("one", "running");
+  const children = [running];
+  const test = setup(children);
+  const read = test.GET.getMockImplementation()!;
+  const requested = vi.fn();
+  const item = (id: string, ordinal: number, text: string) =>
+    displayItem(id, ordinal, "text_message", { role: "assistant", text });
+  const anchor = item("child-anchor", 10, "Reading the child report");
+  test.GET.mockImplementation(async (path, init) => {
+    const completion = children[0].persisted_status === "succeeded";
+    const continuation_id = completion ? "C1" : "C0";
+    if (path === "/api/threads/{thread_id}")
+      return {
+        data: {
+          thread: {
+            thread_id: "one",
+            configuration: { agent_source: { kind: "live" } },
+          },
+          continuation_id,
+        },
+      };
+    if (!path.endsWith("/display")) return read(path, init);
+    const query = init?.params?.query;
+    requested(query);
+    return {
+      data: {
+        continuation_id,
+        turns: [],
+        items: query?.cursor
+          ? [item("child-progress", 15, "Later child progress")]
+          : !completion || query?.item_id
+            ? [anchor]
+            : [item("child-final", 20, "Final child report")],
+        later_cursor: query?.item_id ? "newer" : query?.cursor ? "final" : null,
+      },
+    };
+  });
+  render(
+    test.view(
+      "root",
+      <BackgroundPanel
+        target={{
+          kind: "child",
+          threadId: "root",
+          id: "one",
+          title: "Agent one",
+        }}
+      />,
+    ),
+  );
+  const reader = (
+    await screen.findByText("Reading the child report")
+  ).closest<HTMLElement>(".a13n-scrollbar")!;
+  Object.defineProperties(reader, {
+    clientHeight: { value: 600 },
+    scrollHeight: { value: 1400 },
+  });
+  reader.scrollTop = 800;
+  fireEvent.scroll(reader);
+  const getRect = HTMLElement.prototype.getBoundingClientRect;
+  const rect = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.readingItem === "child-anchor") {
+        const rowTop = children[0].persisted_status === "succeeded" ? 640 : 520;
+        return new DOMRect(0, rowTop - reader.scrollTop, 500, 100);
+      }
+      return getRect.call(this);
+    });
+  try {
+    fireEvent.wheel(reader, { deltaY: -300 });
+    reader.scrollTop = 500;
+    fireEvent.scroll(reader);
+    children[0] = { ...child("one"), updated_at: "2026-11-12T00:00:02Z" };
+    await act(async () => {
+      await test.query.invalidateQueries({
+        queryKey: ["thread", "root", "children"],
+      });
+    });
+    const loadNewer = await screen.findByRole("button", { name: "Load newer" });
+    expect(requested).toHaveBeenCalledWith({
+      continuation_id: "C1",
+      item_id: "child-anchor",
+      ordinal: 10,
+    });
+    expect(screen.getByText("Reading the child report")).toBeTruthy();
+    expect(reader.scrollTop).toBe(620);
+    fireEvent.click(loadNewer);
+    await screen.findByText("Later child progress");
+    expect(reader.scrollTop).toBe(620);
+    fireEvent.click(screen.getByRole("button", { name: "Back to latest" }));
+    await screen.findByText("Final child report");
+    expect(reader.scrollTop).toBe(800);
+  } finally {
+    rect.mockRestore();
+  }
 });
 
 it("shares server tool cancellation progress across the card, history and item header", async () => {

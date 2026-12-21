@@ -10794,14 +10794,34 @@
             }
           },
           {
+            "name": "window",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "raw",
+                "conversation"
+              ],
+              "type": "string",
+              "default": "raw",
+              "title": "Window"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer",
-              "maximum": 128,
-              "minimum": 1,
-              "default": 64,
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 128,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Limit"
             }
           },
@@ -12110,14 +12130,34 @@
             }
           },
           {
+            "name": "window",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "raw",
+                "conversation"
+              ],
+              "type": "string",
+              "default": "raw",
+              "title": "Window"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer",
-              "maximum": 128,
-              "minimum": 1,
-              "default": 64,
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 128,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Limit"
             }
           },
@@ -39357,6 +39397,19 @@
         "title": "PresenceReport",
         "type": "object"
       },
+      "PresencePing": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "ping",
+            "default": "ping",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "title": "PresencePing",
+        "type": "object"
+      },
       "PointerPosition": {
         "additionalProperties": false,
         "properties": {
@@ -42859,6 +42912,9 @@
       },
       "output": {
         "$ref": "#/components/schemas/PresenceFrame"
+      },
+      "heartbeat": {
+        "$ref": "#/components/schemas/PresencePing"
       },
       "pointer_input": {
         "$ref": "#/components/schemas/PointerReport"
