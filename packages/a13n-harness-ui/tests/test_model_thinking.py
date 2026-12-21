@@ -51,6 +51,34 @@ def test_invalid_selections_never_fall_back(route, selection):
     assert error.value.code == "thinking_selection_invalid"
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-6-20261221", "claude-sonnet-5-6-20261221"],
+)
+def test_claude_5_6_thinking_is_always_on_with_all_efforts(name):
+    route = f"anthropic:{name}"
+    options = describe_thinking(route, {}).options
+    assert tuple(option.value for option in options) == (None, "low", "medium", "high", "xhigh", "max")
+    assert all(option.disabled_reason is None for option in options)
+    with pytest.raises(CompositionError, match="not supported"):
+        apply_thinking(route, {}, False)
+    settings = apply_thinking(route, {}, "max")
+    assert settings["anthropic_effort"] == "max"
+    assert settings["anthropic_thinking"] == {"type": "adaptive"}
+
+
+@pytest.mark.parametrize(
+    "name,efforts",
+    [
+        ("claude-sonnet-4-6", (False, "low", "medium", "high", "max")),
+        ("claude-sonnet-5-5", (False, "low", "medium", "high", "xhigh", "max")),
+        ("claude-opus-5-5", ("low", "medium", "high", "xhigh", "max")),
+    ],
+)
+def test_older_adaptive_claude_efforts_follow_the_profile(name, efforts):
+    assert tuple(option.value for option in describe_thinking(f"anthropic:{name}", {}).options) == (None, *efforts)
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "name, expected_type",

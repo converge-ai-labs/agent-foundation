@@ -252,6 +252,20 @@ def test_translated_configuration_references_preserve_fields_and_constraints(fol
     assert translated == canonical
 
 
+@pytest.mark.parametrize("locale", TRANSLATION_LOCALES)
+def test_translated_service_composer_default_matches_canonical_reference(locale: str) -> None:
+    def composer_default(path: Path) -> str:
+        row = next(
+            line for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("| `composer.models`")
+        )
+        return row.rsplit("|", 2)[1].strip()
+
+    section = DOCS / "a13n-service"
+    assert composer_default(section / f"configuration-reference.{locale}.md") == composer_default(
+        section / "configuration-reference.md"
+    )
+
+
 def test_service_configuration_examples_match_settings() -> None:
     import tomllib
 

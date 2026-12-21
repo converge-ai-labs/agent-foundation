@@ -3,6 +3,42 @@
 # PDF support remains opt-in on authoring surfaces.
 schema_version: 2
 models:
+  anthropic:claude-opus-5-6:
+    characteristics:
+      capabilities:
+      - image_understanding
+      context_window_tokens: 1000000
+    source_url: https://platform.claude.com/docs/en/models/opus-5-6/overview
+    pricing:
+      source: harness_overlay
+      source_revision: official-2026-12-21
+      source_url: https://platform.claude.com/docs/en/models/opus-5-6/overview
+      rules:
+      - rule_id: standard
+        prices:
+        - {price_key: input_mtok, price: 4}
+        - {price_key: output_mtok, price: 20}
+        - {price_key: cache_read_mtok, price: 0.2}
+        - {price_key: cache_write_mtok, price: 5}
+        - {price_key: cache_write_1h_mtok, price: 8}
+  anthropic:claude-sonnet-5-6:
+    characteristics:
+      capabilities:
+      - image_understanding
+      context_window_tokens: 1000000
+    source_url: https://platform.claude.com/docs/en/models/sonnet-5-6/overview
+    pricing:
+      source: harness_overlay
+      source_revision: official-2026-12-21
+      source_url: https://platform.claude.com/docs/en/models/sonnet-5-6/overview
+      rules:
+      - rule_id: standard
+        prices:
+        - {price_key: input_mtok, price: 2}
+        - {price_key: output_mtok, price: 10}
+        - {price_key: cache_read_mtok, price: 0.1}
+        - {price_key: cache_write_mtok, price: 2.5}
+        - {price_key: cache_write_1h_mtok, price: 4}
   anthropic:claude-sonnet-5-5:
     characteristics:
       capabilities:

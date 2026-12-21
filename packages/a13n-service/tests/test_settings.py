@@ -30,6 +30,18 @@ def test_environment_overrides_the_file_and_unknown_keys_fail(
         load_settings(config)
 
 
+def test_composer_prefers_claude_5_6_with_existing_fallbacks(clean_environment: None) -> None:
+    assert load_settings().composer.models == (
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "gpt-5.6-luna",
+        "claude-sonnet-5-5",
+        "claude-sonnet-5",
+        "deepseek-v4.1-flash",
+        "gemini-3.8-flash",
+    )
+
+
 def test_model_recovery_defaults_and_environment_overrides(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clean_environment: None
 ) -> None:

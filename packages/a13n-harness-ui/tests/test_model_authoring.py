@@ -8,6 +8,7 @@ from a13n_harness_ui.model_authoring import (
     ModelOptionsRequest,
     ModelRecipe,
     ModelRecipeRequest,
+    model_connection,
     model_options,
     prepare_model,
     recipe_document,
@@ -163,8 +164,25 @@ def test_shell_review_suggestions_keep_gateway_family_and_custom_ids_separate() 
 
 
 @pytest.mark.parametrize(
+    "provider,first_choices",
+    [
+        ("anthropic", ("claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-5-5")),
+        ("openrouter", ("anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6", "openai/gpt-6.1-sol")),
+        ("vercel", ("anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6", "openai/gpt-6.1-sol")),
+        ("cloudflare", ("openai/gpt-5.4", "anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6")),
+    ],
+)
+def test_claude_5_6_authoring_suggestion_priority(provider, first_choices) -> None:
+    connection = model_connection(provider)
+    assert connection.default_model == first_choices[0]
+    assert tuple(choice.value for choice in connection.models[: len(first_choices)]) == first_choices
+
+
+@pytest.mark.parametrize(
     "model_id,preset_key,thinking_type",
     [
+        ("claude-opus-5-6", "adaptive", "adaptive"),
+        ("claude-sonnet-5-6", "adaptive", "adaptive"),
         ("claude-sonnet-5-5", "adaptive", "adaptive"),
         ("claude-sonnet-4-5", "interleaved", "enabled"),
         ("claude-haiku-4-5", "extended", "enabled"),

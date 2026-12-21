@@ -746,7 +746,15 @@ class Plugins(Section):
 class Composer(Section):
     # Upstream model names, most preferred first, that Agent Composer runs on when the workspace has
     # them; otherwise it runs on the workspace's first usable model by key. A `vendor/` prefix is ignored.
-    models: tuple[str, ...] = ("gpt-5.6-luna", "claude-sonnet-5", "deepseek-v4.1-flash", "gemini-3.8-flash")
+    models: tuple[str, ...] = (
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "gpt-5.6-luna",
+        "claude-sonnet-5-5",
+        "claude-sonnet-5",
+        "deepseek-v4.1-flash",
+        "gemini-3.8-flash",
+    )
 
 
 class ConnectorEvents(Section):
