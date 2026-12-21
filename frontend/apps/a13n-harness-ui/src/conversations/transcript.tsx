@@ -1664,62 +1664,73 @@ export function ConversationTranscript({
       ),
     [entries, continuation, currentFailureRunId, threadId],
   );
-  const live = liveRows(blocks, running, threadId);
-  const savedIds = new Set(
-    saved
-      .filter(
-        (row) =>
-          row.kind === "input" ||
-          row.kind === "question_receipt" ||
-          row.kind === "app_card",
-      )
-      .map((row) => row.id),
+  const live = useMemo(
+    () => liveRows(blocks, running, threadId),
+    [blocks, running, threadId],
   );
-  const local = new Map(
-    localInputs.map((input) => [`input:${input.id}`, input]),
+  const savedIds = useMemo(
+    () =>
+      new Set(
+        saved
+          .filter(
+            (row) =>
+              row.kind === "input" ||
+              row.kind === "question_receipt" ||
+              row.kind === "app_card",
+          )
+          .map((row) => row.id),
+      ),
+    [saved],
   );
-  const observed = new Set([...savedIds]);
-  const rows = [
-    ...refreshAppCards(saved, live),
-    ...live
-      .filter(
-        (row) =>
-          (row.kind !== "input" &&
-            row.kind !== "question_receipt" &&
-            row.kind !== "app_card") ||
-          !savedIds.has(row.id),
+  const local = useMemo(
+    () => new Map(localInputs.map((input) => [`input:${input.id}`, input])),
+    [localInputs],
+  );
+  const { rows, observed } = useMemo(() => {
+    const seen = new Set(savedIds);
+    const merged: Row[] = [
+      ...refreshAppCards(saved, live),
+      ...live
+        .filter(
+          (row) =>
+            (row.kind !== "input" &&
+              row.kind !== "question_receipt" &&
+              row.kind !== "app_card") ||
+            !savedIds.has(row.id),
+        )
+        .map((row): Row => {
+          if (row.kind !== "input") return row;
+          seen.add(row.id);
+          const input = local.get(row.id);
+          // A streamed input can arrive in several frames. Keep the complete authored
+          // preview until saved history supplies the authoritative expanded parts.
+          return input ? { ...row, parts: input.parts } : row;
+        }),
+    ];
+    for (const [id, input] of local) {
+      // An authored input is readable as soon as Send starts preparing it, so the
+      // transcript echoes it immediately instead of holding the message back until
+      // the server acknowledges admission. Server-observed input above remains
+      // authoritative even if its HTTP acknowledgement is delayed or lost. A
+      // rejected or unconfirmed input stays in the composer with its recovery
+      // controls, because its delivery is still the open question.
+      if (
+        input.state !== "rejected" &&
+        input.state !== "unknown" &&
+        input.state !== "unconfirmed" &&
+        !seen.has(id)
       )
-      .map((row): Row => {
-        if (row.kind !== "input") return row;
-        observed.add(row.id);
-        const input = local.get(row.id);
-        // A streamed input can arrive in several frames. Keep the complete authored
-        // preview until saved history supplies the authoritative expanded parts.
-        return input ? { ...row, parts: input.parts } : row;
-      }),
-  ];
-  for (const [id, input] of local) {
-    // An authored input is readable as soon as Send starts preparing it, so the
-    // transcript echoes it immediately instead of holding the message back until
-    // the server acknowledges admission. Server-observed input above remains
-    // authoritative even if its HTTP acknowledgement is delayed or lost. A
-    // rejected or unconfirmed input stays in the composer with its recovery
-    // controls, because its delivery is still the open question.
-    if (
-      input.state !== "rejected" &&
-      input.state !== "unknown" &&
-      input.state !== "unconfirmed" &&
-      !observed.has(id)
-    )
-      rows.push({
-        id,
-        kind: "input",
-        parts: input.parts,
-        status: input.steerReceipt
-          ? t("Accepted, waiting to appear")
-          : undefined,
-      });
-  }
+        merged.push({
+          id,
+          kind: "input",
+          parts: input.parts,
+          status: input.steerReceipt
+            ? t("Accepted, waiting to appear")
+            : undefined,
+        });
+    }
+    return { rows: merged, observed: seen };
+  }, [saved, live, savedIds, local, t]);
   return (
     <TerminalTurn value={terminalTurn}>
       <CurrentFailureRun value={currentFailureRunId}>
@@ -2016,20 +2027,24 @@ function usePresentedRows(rows: Row[], complete: boolean) {
     ordinals.set(group, ordinal + 1);
     const slot = `${group}:${ordinal}`;
     const old = previous.current.get(slot);
-    const text = (value: Row) =>
+    const signature = (value: Row) =>
       value.kind === "assistant"
         ? value.text
         : value.kind === "thinking"
           ? value.segments.map((segment) => segment.text).join("\n")
-          : undefined;
+          : value.kind === "tools"
+            ? value.tools.map((tool) => tool.toolCallId ?? tool.name).join("\0")
+            : value.kind === "notifications"
+              ? value.notices.map((notice) => notice.text).join("\0")
+              : undefined;
     const cutover =
       complete &&
       old &&
       !sourceIds.has(old.source.id) &&
       old.source.position === undefined &&
       row.position !== undefined &&
-      text(row) !== undefined &&
-      text(row) === text(old.source);
+      signature(row) !== undefined &&
+      signature(row) === signature(old.source);
     const retained = old && (old.source.id === row.id || cutover);
     const result = retained
       ? {

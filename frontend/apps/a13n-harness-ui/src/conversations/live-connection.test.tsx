@@ -19,7 +19,7 @@ it("discloses retries on click and removes status and details after recovery", a
   const view = render(
     <LiveConnectionStatus connection="Reconnecting" reconnections={1} />,
   );
-  act(() => vi.advanceTimersByTime(1500));
+  act(() => vi.advanceTimersByTime(400));
   expect(screen.getByRole("status").textContent).toBe(
     "Reconnecting live updates…",
   );

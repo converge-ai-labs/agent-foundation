@@ -4702,5 +4702,8 @@
   "Live Computer connection timed out.": "连接电脑协作超时。",
   "Microphone access is unavailable.": "无法访问麦克风。",
   "Speaker playback is unavailable.": "无法通过扬声器播放音频。",
-  "Retry loading earlier messages": "重试加载更早消息"
+  "Retry loading earlier messages": "重试加载更早消息",
+  "Refreshing…": "正在刷新…",
+  "Still refreshing…": "仍在刷新…",
+  "Still reconnecting…": "仍在重新连接…"
 }

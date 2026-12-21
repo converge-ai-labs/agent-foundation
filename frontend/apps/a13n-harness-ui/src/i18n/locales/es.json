@@ -4806,5 +4806,8 @@
   "Live Computer connection timed out.": "Se agotó el tiempo de espera de la asistencia en vivo del equipo.",
   "Microphone access is unavailable.": "No se puede acceder al micrófono.",
   "Speaker playback is unavailable.": "No se puede reproducir audio por el altavoz.",
-  "Retry loading earlier messages": "Reintentar cargar mensajes anteriores"
+  "Retry loading earlier messages": "Reintentar cargar mensajes anteriores",
+  "Refreshing…": "Actualizando…",
+  "Still refreshing…": "Sigue actualizando…",
+  "Still reconnecting…": "Sigue reconectando…"
 }
