@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import UTC, datetime
+from functools import partial
 from hashlib import sha256
 from itertools import islice
 from typing import Literal
@@ -375,9 +376,22 @@ def _import_items(item: Item, entry: dict[str, JsonValue]) -> tuple[list[Item], 
     return items, coordinates
 
 
+def _is_anchor(item: Item) -> bool:
+    content = item.content
+    raw = content.get("metadata")
+    metadata = raw if isinstance(raw, dict) else {}
+    return (
+        item.kind == "text_message"
+        and content.get("role") in ("user", "assistant")
+        and metadata.get("display") is not False
+        and not content.get("subagentRunId")
+        and not content.get("acpSessionId")
+        and bool(content.get("text") or content.get("input_media"))
+    )
+
+
 def _prepare(item: Item, ordinal: int, anchor: str | None, run_id: str | None) -> tuple[Item, str | None, str | None]:
     content = item.content.copy()
-    kind = item.kind
     if ordinal != item.ordinal and not content.get("a13n.legacy_part"):
         content["a13n.original_ordinal"] = item.ordinal
     raw_metadata = content.get("metadata")
@@ -393,14 +407,7 @@ def _prepare(item: Item, ordinal: int, anchor: str | None, run_id: str | None) -
     if anchor is not None:
         metadata["a13n.work_id"] = anchor
     content["metadata"] = metadata
-    if (
-        kind == "text_message"
-        and content.get("role") in ("user", "assistant")
-        and metadata.get("display") is not False
-        and not content.get("subagentRunId")
-        and not content.get("acpSessionId")
-        and (content.get("text") or content.get("input_media"))
-    ):
+    if _is_anchor(item):
         anchor = item.id
     if content.get("type") in ("RUN_FINISHED", "RUN_ERROR"):
         run_id = None
@@ -422,7 +429,7 @@ def _fields(item: Item) -> Iterable[tuple[str, JsonValue, bytes, Literal["text/p
             yield field, value, encoded, media
 
 
-async def _externalize(objects: ImmutableObjectStore, item: Item) -> tuple[Item, tuple[DisplayField, ...]]:
+def _externalize(objects: ImmutableObjectStore, item: Item) -> tuple[Item, tuple[DisplayField, ...]]:
     fields = list(_fields(item))
     if not fields:
         return item, ()
@@ -430,7 +437,7 @@ async def _externalize(objects: ImmutableObjectStore, item: Item) -> tuple[Item,
     for field, value, encoded, media in fields:
         purpose: Literal["value", "private"] = "value" if field in _PUBLIC_FIELDS else "private"
         ref = (
-            await objects.publish_model(
+            objects.publish_model_sync(
                 object_kind=ObjectKind.display_content, value=DisplayContent(purpose=purpose, value=value)
             )
         ).ref
@@ -451,6 +458,44 @@ async def _externalize(objects: ImmutableObjectStore, item: Item) -> tuple[Item,
             preview = inline if isinstance(inline, str) else _preview_text(_JSON.dump_json(inline))
             refs[field] = ContentRef(id=_public_id(ref), size_bytes=len(encoded), media_type=media, preview=preview)
     return item.model_copy(update={"content": content, "content_refs": refs}), tuple(edges)
+
+
+def projected_extent(history: DisplayHistory) -> tuple[int, str | None]:
+    """Count expanded items and find the work anchor inherited by the next cut."""
+    count = 0
+    anchor = None
+    for item in history.items:
+        if item.id.startswith("import:") and isinstance(entry := item.content.get("entry"), dict):
+            parts, _ = _import_items(item, entry)
+            count += len(parts)
+            for part in parts:
+                if _is_anchor(part):
+                    anchor = part.id
+        else:
+            count += 1
+            if _is_anchor(item):
+                anchor = item.id
+    return count, anchor
+
+
+def project_range(
+    objects: ImmutableObjectStore, history: DisplayHistory, start: int, anchor: str | None, first: int, last: int
+) -> tuple[DisplayPage, tuple[DisplayTurn, ...]]:
+    """Project one intersecting legacy cut. Only requested fields need objects."""
+    projected, turns, _, _ = _project_span(history, start, 0)
+    items = []
+    fields = {}
+    run_id = None
+    for ordinal, original in enumerate(projected, start):
+        if ordinal > last:
+            break
+        prepared, anchor, run_id = _prepare(original, ordinal, anchor, run_id)
+        if ordinal >= first:
+            item, edges = _externalize(objects, prepared)
+            items.append(item)
+            if edges:
+                fields[item.id] = edges
+    return DisplayPage(items=tuple(items), fields=fields), turns
 
 
 def _project_span(
@@ -553,6 +598,28 @@ async def write_span(
     input_keys: tuple[str, ...] = (),
     row_offset: int = 0,
 ) -> DisplaySpan:
+    return await to_thread.run_sync(
+        partial(
+            _write_span,
+            objects,
+            history,
+            first_ordinal=first_ordinal,
+            anchor=anchor,
+            input_keys=input_keys,
+            row_offset=row_offset,
+        )
+    )
+
+
+def _write_span(
+    objects: ImmutableObjectStore,
+    history: DisplayHistory,
+    *,
+    first_ordinal: int,
+    anchor: str | None,
+    input_keys: tuple[str, ...] = (),
+    row_offset: int = 0,
+) -> DisplaySpan:
     chunks: list[DisplayPageRef] = []
     items: list[Item] = []
     fields: dict[str, tuple[DisplayField, ...]] = {}
@@ -560,7 +627,7 @@ async def write_span(
     completed = set(history.completed)
     run_id = None
 
-    async def flush() -> None:
+    def flush() -> None:
         if not items:
             return
         page = DisplayPage(
@@ -569,7 +636,7 @@ async def write_span(
             completed=tuple(item.id for item in items if item.id in completed),
             links=tuple(link for item in items for link in row_links.get(item.ordinal, ())),
         )
-        ref = (await objects.publish_model(object_kind=ObjectKind.display_page, value=page)).ref
+        ref = (objects.publish_model_sync(object_kind=ObjectKind.display_page, value=page)).ref
         coordinates = [int(link.key.split(":", 1)[0]) for link in page.links if link.kind == "legacy"]
         chunks.append(
             DisplayPageRef(
@@ -583,12 +650,10 @@ async def write_span(
         items.clear()
         fields.clear()
 
-    projected, turns, row_links, entry_count = await to_thread.run_sync(
-        _project_span, history, first_ordinal, row_offset
-    )
+    projected, turns, row_links, entry_count = _project_span(history, first_ordinal, row_offset)
     for ordinal, original in enumerate(projected, first_ordinal):
         prepared, anchor, run_id = _prepare(original, ordinal, anchor, run_id)
-        item, edges = await _externalize(objects, prepared)
+        item, edges = _externalize(objects, prepared)
         cost = (
             len(item.model_dump_json().encode())
             + 2 * len(item.id.encode())
@@ -599,13 +664,13 @@ async def write_span(
         if cost + 64 > PAGE_BYTES:
             raise ValueError("Display item exceeds the bounded page limit after externalization")
         if len(items) == PAGE_ITEMS or size + cost > PAGE_BYTES:
-            await flush()
+            flush()
             size = 64
         items.append(item)
         if edges:
             fields[item.id] = edges
         size += cost
-    await flush()
+    flush()
     return DisplaySpan(
         chunks=tuple(chunks),
         run_id=history.run_id,

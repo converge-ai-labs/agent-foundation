@@ -315,6 +315,7 @@ def _input_preview(part: dict[str, Any]) -> str:
 
 
 def display_turns(display: DisplayHistory, *, rows: list[_Row] | None = None) -> tuple[TranscriptTurn, ...]:
+    completed = set(display.completed)
     timings = _run_timings(display)
     if rows is None:
         rows = _rows(display)
@@ -339,7 +340,7 @@ def display_turns(display: DisplayHistory, *, rows: list[_Row] | None = None) ->
         closing = rows[closing_position]
         # A completion belongs to the closing row, not an earlier answer that
         # was subsequently resumed or followed by steering.
-        final = closing_position if any(item.id in display.completed for item in closing.items) else None
+        final = closing_position if any(item.id in completed for item in closing.items) else None
         output = (
             closing_position
             if (
