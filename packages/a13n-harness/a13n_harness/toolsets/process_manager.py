@@ -135,6 +135,7 @@ class _ProcessEntry:
     discovered: bool = False
     completion_observed: bool = False
     notification_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    last_emitted_status: tuple[int, str, int | None] | None = None
 
 
 def _observation_failed_after_start(error: EnvironmentError) -> EnvironmentInvocationError:
@@ -231,6 +232,7 @@ class _ProcessController:
         self._admission_lock = asyncio.Lock()
         self._context: AgentContext | None = None
         self._native_context: RunContext[AgentContext] | None = None
+        self._active_attempt = 0
         self._closed = False
         self._close_task: asyncio.Task[None] | None = None
 
@@ -241,23 +243,27 @@ class _ProcessController:
             self._context = ctx.deps
         elif self._context is not ctx.deps:
             raise RuntimeError("Run process controller cannot cross logical Runs")
+        self._active_attempt += 1
         self._native_context = ctx
         try:
             yield
         finally:
             self._native_context = None
 
-    async def _emit_status(self, entry: _ProcessEntry, *, callback: bool = False) -> None:
-        if self._native_context is not None:
-            await emit_capability_event(
-                self._native_context,
-                ShellStatusEvent(
-                    process_id=entry.process_id,
-                    phase=entry.latest.status.phase,
-                    exit_code=entry.latest.status.exit_code,
-                    callback=callback,
-                ),
-            )
+    async def _emit_status(self, entry: _ProcessEntry, *, callback: bool = False, deduplicate: bool = False) -> None:
+        ctx = self._native_context
+        if ctx is None:
+            return
+        phase, exit_code = entry.latest.status.phase, entry.latest.status.exit_code
+        status = (self._active_attempt, phase, exit_code)
+        if deduplicate and not callback and entry.last_emitted_status == status:
+            return
+        await emit_capability_event(
+            ctx,
+            ShellStatusEvent(process_id=entry.process_id, phase=phase, exit_code=exit_code, callback=callback),
+        )
+        if not callback:
+            entry.last_emitted_status = status
 
     def resource_id(self, process_id: str) -> str:
         """Resolve a model selector to a private provider process identity."""
@@ -583,6 +589,7 @@ class _ProcessController:
                     wait_seconds=wait_seconds,
                     max_inline_bytes=max_inline_bytes,
                     final_capture=final_capture,
+                    deduplicate_status=True,
                 )
             except EnvironmentError as exc:
                 if exc.code not in {"environment_unavailable", "environment_timeout"} or retries == 3:
@@ -821,6 +828,7 @@ class _ProcessController:
         max_inline_bytes: int = _DEFAULT_INLINE_BYTES,
         processes: BoundProcessOperations | None = None,
         final_capture: bool = False,
+        deduplicate_status: bool = False,
     ) -> tuple[ProcessInfo, ProcessReadOutputResult]:
         processes = processes or self._environment.processes
         deadline = monotonic() + wait_seconds
@@ -867,7 +875,7 @@ class _ProcessController:
             }
         )
         self._adopt_info(entry, observed)
-        await self._emit_status(entry)
+        await self._emit_status(entry, deduplicate=deduplicate_status)
         return observed, output
 
     async def _watch(self, entry: _ProcessEntry) -> None:

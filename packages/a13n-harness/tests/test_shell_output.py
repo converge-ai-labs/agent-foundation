@@ -16,6 +16,7 @@ from a13n_harness.environment.retention import (
 )
 from a13n_harness.tool_execution import ToolExecutionRuntime
 from a13n_harness.toolsets import shell_output
+from a13n_harness.toolsets.events import ShellStatusEvent
 from a13n_harness.toolsets.process_manager import _ProcessController
 from a13n_harness.toolsets.shell_output import _RedactedText, offload_stream
 
@@ -326,7 +327,12 @@ def test_shell_output_directory_requires_canonical_path():
 async def test_large_shell_saves_both_tails_before_release_and_run_cleanup(tmp_path, monkeypatch, owned, sink):
     original = _ProcessController._retire
     observed = []
+    status_events = []
     size = 2 * 1024 * 1024
+
+    def observe(event):
+        if isinstance(event.event, ShellStatusEvent):
+            status_events.append(event.event)
 
     async def retire(controller, entry):
         files = sorted(tmp_path.rglob("tool-result-*.txt"))
@@ -352,7 +358,7 @@ async def test_large_shell_saves_both_tails_before_release_and_run_cleanup(tmp_p
     )
     try:
         run = await executable([("shell_exec", {"command": command})], results, mode="inline", wait_seconds=15).run(
-            "capture", environment=source(tmp_path), bindings=bindings(runtime, **options)
+            "capture", environment=source(tmp_path), bindings=bindings(runtime, producer_observer=observe, **options)
         )
         result = results[0]
         assert result["status"]["exit_code"] == 0, result
@@ -373,6 +379,9 @@ async def test_large_shell_saves_both_tails_before_release_and_run_cleanup(tmp_p
                 )
         assert not list(tmp_path.rglob("tool-result-*.txt"))
         if runtime is not None:
+            assert [(event.phase, event.exit_code) for event in status_events if event.phase == "exited"] == [
+                ("exited", 0)
+            ]
             records = await runtime.summarize(run.thread_id)
             stored = await runtime.wait(run.thread_id, records[0].execution_id)
             assert stored.artifacts == ()
