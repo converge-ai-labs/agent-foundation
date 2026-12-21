@@ -41,8 +41,9 @@ async def test_browser_dynamic_guidance_uses_flat_xml_sections():
                 )
                 assert "Upload paths use Host asset IDs." in parts[0].content
                 assert (sections.find("browser-resize") is not None) is resizable
-                assert ("Blocked calls return immediately" in parts[0].content) is host_handback
-                assert ("Pending tool calls wait" in parts[0].content) is not host_handback
+                assert "observe afresh after page changes or external interaction" in parts[0].content
+                assert ("handback" in parts[0].content) is host_handback
+                assert "Pending tool calls wait" not in parts[0].content
 
 
 async def test_native_tools_keep_compact_refs_local_and_invalidate_after_navigation():

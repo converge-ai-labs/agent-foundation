@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 from urllib.parse import urlsplit
 
 import anyio
@@ -29,6 +29,8 @@ from a13n_harness.capabilities.browser import (
 from .geometry import BrowserResizeResult, BrowserSize
 
 if TYPE_CHECKING:
+    from cdp_use import CDPClient
+
     from .scope import CdpBrowserBackend
     from .visual import View
 
@@ -40,6 +42,34 @@ async def websocket_url(cdp_url: str) -> str:
     from .discovery import discover_cdp
 
     return (await discover_cdp(cdp_url)).url
+
+
+class BrowserCdpTransport(Protocol):
+    """An open, message-oriented browser CDP connection owned by Chromium after injection.
+
+    ``recv`` returns one JSON message; EOF or transport failure raises rather than
+    returning a sentinel. ``close`` releases the transport and wakes blocked I/O.
+    """
+
+    @property
+    def connected(self) -> bool:
+        """Whether the transport can accept messages."""
+        ...
+
+    @property
+    def close_code(self) -> int | None:
+        """The terminal close code, if the transport has one."""
+        ...
+
+    async def send(self, message: str, /) -> None: ...
+
+    async def recv(self) -> str | bytes: ...
+
+    async def close(self) -> None: ...
+
+
+class _CdpCommandRejected(RuntimeError):
+    """A reply from Chromium, distinct from a write failure on the transport."""
 
 
 class DirectBrowserWebSocket(connect):
@@ -131,8 +161,8 @@ class Chromium:
     ) -> Chromium:
         from cdp_use import CDPClient
 
-        # cdp-use owns protocol dispatch and events. Its start() logs the full secret URL
-        # and follows redirects, so the Host supplies only the bounded handshake adapter.
+        # cdp-use start() logs the full endpoint and follows redirects. Keep the
+        # bounded handshake here and use the same message loop as injected transports.
         if discover:
             from .discovery import discover_cdp
 
@@ -149,7 +179,7 @@ class Chromium:
         transport_logger.disabled = True
         try:
             async with asyncio.timeout(timeout):
-                client.ws = await DirectBrowserWebSocket(
+                transport = await DirectBrowserWebSocket(
                     url,
                     additional_headers=headers,
                     proxy=True if use_proxy else None,
@@ -158,39 +188,82 @@ class Chromium:
                     max_size=client.max_ws_frame_size,
                     logger=transport_logger,
                 )
-                client._message_handler_task = asyncio.create_task(client._handle_messages())
-                browser = cls(client)
-                if verify_browser:
-                    result = await browser.send("Target.getBrowserContexts")
-                    if not isinstance(result.get("browserContextIds"), list):
-                        raise BrowserError("CDP endpoint does not expose browser-level authority.")
-                if discover_targets:
-                    await browser.send("Target.setDiscoverTargets", {"discover": True})
-                return browser
-        except BaseException as error:
-            with anyio.CancelScope(shield=True), anyio.move_on_after(5):
-                await client.stop()
-            if isinstance(error, asyncio.CancelledError):
-                raise
+                return await cls._attach_transport(client, transport, verify_browser, discover_targets)
+        except Exception:
             raise BrowserError("Cannot connect to the browser CDP endpoint.") from None
 
+    @classmethod
+    async def from_transport(
+        cls,
+        transport: BrowserCdpTransport,
+        *,
+        timeout: float = 10,
+        verify_browser: bool = False,
+        discover_targets: bool = True,
+    ) -> Chromium:
+        """Take ownership of a pre-established browser CDP connection."""
+        from cdp_use import CDPClient
+
+        try:
+            async with asyncio.timeout(timeout):
+                return await cls._attach_transport(
+                    CDPClient("[injected CDP transport]"), transport, verify_browser, discover_targets
+                )
+        except Exception:
+            raise BrowserError("Cannot initialize the browser CDP transport.") from None
+
+    @classmethod
+    async def _attach_transport(
+        cls,
+        client: CDPClient,
+        transport: BrowserCdpTransport | ClientConnection,
+        verify_browser: bool,
+        discover_targets: bool,
+    ) -> Chromium:
+        browser = cls(client)
+        browser._transport = transport
+        # cdp-use types ws as ClientConnection; send_raw only uses its send method.
+        client.ws = cast(ClientConnection, transport)
+        try:
+            if not browser.connected:
+                raise BrowserError("Browser connection closed.")
+            client._message_handler_task = asyncio.create_task(browser._receive_messages(transport))
+            if verify_browser:
+                result = await browser.send("Target.getBrowserContexts")
+                if not isinstance(result.get("browserContextIds"), list):
+                    raise BrowserError("CDP endpoint does not expose browser-level authority.")
+            if discover_targets:
+                await browser.send("Target.setDiscoverTargets", {"discover": True})
+            if not browser.connected:
+                raise BrowserError("Browser connection closed.")
+            return browser
+        except BaseException:
+            with anyio.CancelScope(shield=True):
+                await browser.close()
+            raise
+
     async def wait_disconnected(self) -> None:
-        """Wait for this connection to close without polling or sending a command."""
-        await self.client.ws.wait_closed()
+        """Wait for the transport to finish closing without polling or sending a command."""
+        await self._transport_closed.wait()
 
     @property
     def transport_close_code(self) -> int | None:
-        socket = self.client.ws
-        return socket.close_code if isinstance(socket, ClientConnection) else None
+        return self._transport.close_code if self._transport is not None else None
 
     @property
     def connected(self) -> bool:
-        socket = self.client.ws
-        return not self.disconnected and (not isinstance(socket, ClientConnection) or socket.state is State.OPEN)
+        if self.disconnected:
+            return False
+        if isinstance(self._transport, ClientConnection):
+            return self._transport.state is State.OPEN
+        return self._transport is None or self._transport.connected
 
     def __init__(self, client: Any) -> None:
         self.client = client
         self.disconnected = False
+        self._transport: BrowserCdpTransport | ClientConnection | None = None
+        self._transport_closed = asyncio.Event()
+        self._stop_task: asyncio.Task[None] | None = None
         self.owners: dict[str, CdpBrowserBackend] = {}
         self.scopes: set[CdpBrowserBackend] = set()
         self.pages: dict[str, Page] = {}
@@ -227,28 +300,96 @@ class Chromium:
 
         task.add_done_callback(completed)
 
-    async def send(self, method: str, params: dict | None = None, page: Page | Frame | None = None) -> dict:
+    async def _receive_messages(self, transport: BrowserCdpTransport | ClientConnection) -> None:
+        # Keep cdp-use's send and event registry, but own receive termination:
+        # its reader logs raw errors and swallows failures without closing the socket.
         try:
-            async with asyncio.timeout(15):
-                return await self.client.send_raw(method, params or {}, page.session if page else None)
-        except ConnectionClosed as exc:
+            while not self.disconnected:
+                message = json.loads(await transport.recv())
+                if "id" in message:
+                    future = self.client.pending_requests.get(message["id"])
+                    if future is None or future.done():
+                        continue
+                    if "error" in message:
+                        future.set_exception(_CdpCommandRejected(message["error"]))
+                    elif "result" in message:
+                        future.set_result(message["result"])
+                    else:
+                        future.set_exception(_CdpCommandRejected("Missing CDP result."))
+                elif "method" in message:
+                    await self.client.emit_event(message["method"], message.get("params", {}), message.get("sessionId"))
+        except (ConnectionClosed, EOFError, OSError):
+            pass
+        except Exception:
+            _LOGGER.warning("Browser CDP message loop failed.")
+        finally:
+            self._disconnect()
+
+    def _disconnect(self) -> asyncio.Task[None]:
+        if self._stop_task is None:
+            self.disconnected = True
             for future in self.client.pending_requests.values():
                 if not future.done():
-                    future.set_exception(ConnectionError("Browser connection closed"))
-                    # send_raw may fail before it starts awaiting this future.
+                    future.set_exception(ConnectionError("Browser connection closed."))
+                if not future.cancelled():
+                    # A sender can still be inside transport.send rather than awaiting the future.
                     future.exception()
             self.client.pending_requests.clear()
-            raise BrowserError(
-                "Browser connection closed; observe before retrying an uncertain action.", dispatch="unknown"
-            ) from exc
-        except (TimeoutError, RuntimeError, ConnectionError) as exc:
+            self._stop_task = asyncio.create_task(self._stop_client())
+        return self._stop_task
+
+    async def _stop_client(self) -> None:
+        try:
+            # Native websockets enforce their own deadline and abort the TCP connection.
+            with anyio.move_on_after(None if isinstance(self._transport, ClientConnection) else 5):
+                if self._transport is None:
+                    await self.client.stop()
+                else:
+                    try:
+                        # Close first: an injected reader may need close to wake its I/O.
+                        await self._transport.close()
+                    finally:
+                        if reader := self.client._message_handler_task:
+                            reader.cancel()
+                            with suppress(asyncio.CancelledError):
+                                await reader
+                        self.client._message_handler_task = None
+                        self.client.ws = None
+        except Exception:
+            _LOGGER.warning("Browser CDP transport cleanup failed.")
+        finally:
+            self._transport_closed.set()
+
+    async def send(self, method: str, params: dict | None = None, page: Page | Frame | None = None) -> dict:
+        if not self.connected:
+            self._disconnect()
+            raise BrowserError("Browser connection closed.")
+        # send_raw registers this request before its first await. Keep the ID so
+        # cancellation during transport.send also removes its pending response.
+        request_id = self.client.msg_id + 1 if isinstance(self.client.msg_id, int) else None
+        try:
+            async with asyncio.timeout(15):
+                try:
+                    return await self.client.send_raw(method, params or {}, page.session if page else None)
+                except _CdpCommandRejected:
+                    raise
+                except Exception as exc:
+                    if self._transport is None and not isinstance(exc, ConnectionClosed):
+                        raise
+                    self._disconnect()
+                    raise BrowserError(
+                        "Browser connection closed; observe before retrying an uncertain action.", dispatch="unknown"
+                    ) from None
+        except (OSError, RuntimeError) as exc:
             raise BrowserError(
                 "Browser operation failed; its outcome may be uncertain. Observe before retrying.", dispatch="unknown"
             ) from exc
         finally:
-            for identity, future in tuple(self.client.pending_requests.items()):
-                if future.cancelled():
-                    self.client.pending_requests.pop(identity, None)
+            if request_id is not None and (future := self.client.pending_requests.pop(request_id, None)) is not None:
+                if not future.done():
+                    future.cancel()
+                elif not future.cancelled():
+                    future.exception()
 
     def _page(self, session: str | None) -> Page | None:
         return next(
@@ -806,9 +947,7 @@ class Chromium:
     @staticmethod
     def require_document(page: Page) -> None:
         if page.dialog is not None:
-            raise BrowserError(
-                "A JavaScript dialog is pending. Use browser_dialog or human takeover before continuing."
-            )
+            raise BrowserError("A JavaScript dialog is pending. Use browser_dialog before continuing.")
 
     async def semantic(self, page: Page, query: BrowserQuery):
         from .snapshot import Document, documents, rows
@@ -1245,7 +1384,7 @@ class Chromium:
     async def scroll(self, page: Page, *, x: int, y: int, target: str = "", revision: str = "") -> str:
         self.require_document(page)
         if page.requires_observation:
-            raise BrowserError("Observe after handback before continuing.")
+            raise BrowserError("Observe afresh before acting.")
         if abs(x) > 10000 or abs(y) > 10000:
             raise BrowserError("Scroll distance exceeds 10000 CSS pixels.")
         if target:
@@ -1276,7 +1415,7 @@ class Chromium:
 
     async def dialog(self, page: Page, action: Literal["inspect", "accept", "dismiss"], *, text: str = "") -> str:
         if action != "inspect" and page.requires_observation:
-            raise BrowserError("Observe after handback before answering a dialog.")
+            raise BrowserError("Observe afresh before answering a dialog.")
         current = page.dialog
         if current is None:
             return "No JavaScript dialog is pending."
@@ -1292,7 +1431,7 @@ class Chromium:
 
     async def upload(self, page: Page, target: str, paths: tuple[str, ...], *, revision: str) -> str:
         if page.requires_observation:
-            raise BrowserError("Observe after handback before continuing.")
+            raise BrowserError("Observe afresh before acting.")
         if not 1 <= len(paths) <= 16 or any(
             "\x00" in path
             or len(path) > 4096
@@ -1313,7 +1452,7 @@ class Chromium:
             field = checked.get("result", {}).get("value")
             if field is None or (len(paths) > 1 and not field["multiple"]):
                 raise BrowserError(
-                    "Select an enabled file input supporting this number of files. Directory uploads require takeover."
+                    "Select an enabled file input supporting this number of files. Select directories directly in the browser."
                 )
             self.reference(page, target, revision)
             await self.send("DOM.setFileInputFiles", {"backendNodeId": node.backend, "files": list(paths)}, frame)
@@ -1392,7 +1531,7 @@ class Chromium:
 
     async def close(self) -> None:
         """Disconnect this client; tabs and the browser process remain Host-owned."""
-        self.disconnected = True
+        stopped = self._disconnect()
         for scope in self.scopes:
             scope.retire()
         self.scopes.clear()
@@ -1406,4 +1545,4 @@ class Chromium:
         self.pages.clear()
         self.orphaned_sessions.clear()
         self.attach_locks.clear()
-        await self.client.stop()
+        await asyncio.shield(stopped)

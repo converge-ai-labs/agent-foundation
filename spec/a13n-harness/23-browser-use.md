@@ -4,12 +4,14 @@
 
 Harness provides Chromium browser tools over a Host-authorized CDP connection. The implementation has three responsibilities: protocol and page operations, a reusable tab-access backend, and `BrowserUseCapability` with native tool composition and compact references. Embedded applications and interactive Hosts use the same core.
 
-| Owner              | Responsibility                                                                                                                                      |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Host               | Browser provisioning, process/profile lifetime, CDP endpoint trust, current-Run authorization, scope assignment, viewer access, and recovery policy |
-| Chromium runtime   | CDP connection, explicit target/frame sessions, page operations, observations, and protocol events                                                  |
-| Browser backend    | Global or owned-tab access, exclusive cleanup ownership, logical selection, popup reconciliation, and operation admission                           |
-| Browser Capability | Run binding, model-facing tool schemas and guidance, compact element/tab references, and safe result projection                                     |
+| Owner              | Responsibility                                                                                                                                       |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Host               | Browser provisioning, process/profile lifetime, CDP transport trust, current-Run authorization, scope assignment, viewer access, and recovery policy |
+| Chromium runtime   | CDP connection, explicit target/frame sessions, page operations, observations, and protocol events                                                   |
+| Browser backend    | Global or owned-tab access, exclusive cleanup ownership, logical selection, popup reconciliation, and operation admission                            |
+| Browser Capability | Run binding, model-facing tool schemas and guidance, compact element/tab references, and safe result projection                                      |
+
+`Chromium.connect()` opens a browser CDP connection from a Host-provided URL. The Host can also pass an established, message-oriented `BrowserCdpTransport` to `Chromium.from_transport()`, which takes ownership of the transport. Both paths support optional browser-level verification and target discovery. A failed initialization closes the connection. A transport failure settles outstanding CDP calls with unknown dispatch; the runtime does not replay them.
 
 A scope can outlive several Runs. Hosts that share a browser use one runtime to coordinate target ownership. Owned-tab access limits browser-tool targets; neither access mode isolates cookies, login state, storage, browser settings, or account identity. Shared profile state is intentional. Host shell authority remains separate from browser tools.
 
@@ -103,9 +105,9 @@ Page code runs with the selected document's authority, not in a security sandbox
 
 ## Human Control and Lifecycle
 
-The Host gates new automation calls for every scope sharing a controlled browser and revokes viewer input before reopening the gate. The Host decides whether admitted operations drain before granting human input. The capability invalidates only the affected binding’s references. This covers reads and screenshots as well as mutations. Unrelated Agent work can continue. A Host may detach native page sessions while keeping the browser connection, live targets, and scope ownership. Reattachment creates fresh page sessions and requires a fresh observation.
+When the Host offers human control, it gates new automation calls for every scope sharing a controlled browser and revokes viewer input before reopening the gate. The Host decides whether admitted operations drain before granting human input. The capability invalidates only the affected binding’s references. This covers reads and screenshots as well as mutations. Unrelated Agent work can continue. A Host may detach native page sessions while keeping the browser connection, live targets, and scope ownership. Reattachment creates fresh page sessions and requires a fresh observation.
 
-By default, a tool rejected before dispatch waits for handback and returns a fresh-observation instruction. A trusted Host can supply an explicit per-binding `on_human_control` callback (or the equivalent legacy single-backend callback): the capability invalidates its references and returns the callback's guidance immediately instead of waiting. The Host owns notification registration and subsequent input delivery. Neither policy replays the original action. Already-admitted operations may finish. Read-only wait loops check admission between polls so Host-side draining does not wait for the whole condition deadline. If takeover or retirement interrupts tab creation, the late-created target remains owned for cleanup, and the tool reports interruption rather than navigating or silently retrying it.
+A tool rejected by the human-control gate before dispatch waits for handback and returns a fresh-observation instruction by default. General browser guidance asks for fresh observation after page changes or external interaction; shared-page reference invalidation requires fresh observation regardless of the Host’s control policy. A trusted Host can supply an explicit per-binding `on_human_control` callback (or the equivalent legacy single-backend callback): the capability invalidates its references and returns the callback's guidance immediately instead of waiting. The Host owns notification registration and subsequent input delivery. Neither policy replays the original action. Already-admitted operations may finish. Read-only wait loops check admission between polls so Host-side draining does not wait for the whole condition deadline. If takeover or retirement interrupts tab creation, the late-created target remains owned for cleanup, and the tool reports interruption rather than navigating or silently retrying it.
 
 The lifecycle boundaries are independent:
 
