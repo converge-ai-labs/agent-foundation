@@ -1,13 +1,18 @@
 //! Locally selected Chromium endpoint and ownership of a managed browser child.
 use std::{
     env, fs, io,
+    net::{Ipv4Addr, Ipv6Addr},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
 
+use bytes::Bytes;
 use fs2::FileExt;
 use futures_util::SinkExt;
+use http_body_util::{BodyExt, Empty, Limited};
+use hyper::{Request, StatusCode, client::conn::http1, header};
+use hyper_util::rt::TokioIo;
 use tokio::{
     io::AsyncReadExt,
     net::TcpStream,
@@ -24,6 +29,7 @@ use crate::eip::{BrowserChannel as Channel, BrowserReason as Reason};
 
 const ENDPOINT_FILE: &str = "DevToolsActivePort";
 const ENDPOINT_FILE_LIMIT: u64 = 256;
+const VERSION_BODY_LIMIT: usize = 64 * 1024;
 const TCP_TIMEOUT: Duration = Duration::from_secs(3);
 pub(super) const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 pub(super) const LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -48,12 +54,7 @@ impl Endpoint {
         }
         let port = digits.parse().ok().filter(|port| *port != 0)?;
         let path = lines.next()?;
-        if lines.next().is_some()
-            || !(path == "/devtools/browser"
-                || path
-                    .strip_prefix("/devtools/browser/")
-                    .is_some_and(valid_uuid))
-        {
+        if lines.next().is_some() || !browser_path(path) {
             return None;
         }
         Some(Self {
@@ -105,42 +106,12 @@ impl Endpoint {
     }
 
     pub(super) async fn tcp(&self, allow_ipv6: bool) -> Result<TcpStream, Reason> {
-        match timeout(
-            TCP_TIMEOUT,
-            TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, self.port)),
-        )
-        .await
-        {
-            Ok(Ok(tcp)) => Ok(tcp),
-            Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => {
-                if !allow_ipv6 {
-                    return Err(Reason::NoListener);
-                }
-                match timeout(
-                    TCP_TIMEOUT,
-                    TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, self.port)),
-                )
-                .await
-                {
-                    Ok(Ok(tcp)) => Ok(tcp),
-                    Ok(Err(error))
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::ConnectionRefused
-                                | io::ErrorKind::Unsupported
-                                | io::ErrorKind::AddrNotAvailable
-                        ) =>
-                    {
-                        Err(Reason::NoListener)
-                    }
-                    Ok(Err(error)) if ipv6_unavailable(&error) => Err(Reason::NoListener),
-                    Ok(Err(_)) => Err(Reason::LocalConnectionFailed),
-                    Err(_) => Err(Reason::Timeout),
-                }
-            }
-            Ok(Err(_)) => Err(Reason::LocalConnectionFailed),
-            Err(_) => Err(Reason::Timeout),
-        }
+        let host = if allow_ipv6 {
+            Loopback::Either
+        } else {
+            Loopback::V4
+        };
+        host.connect(self.port).await
     }
 
     pub(super) async fn upgrade(
@@ -176,7 +147,176 @@ impl Endpoint {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Loopback {
+    V4,
+    V6,
+    Either,
+}
+
+impl Loopback {
+    async fn connect(self, port: u16) -> Result<TcpStream, Reason> {
+        if !matches!(self, Self::V6) {
+            match timeout(TCP_TIMEOUT, TcpStream::connect((Ipv4Addr::LOCALHOST, port))).await {
+                Ok(Ok(tcp)) => return Ok(tcp),
+                Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                    if matches!(self, Self::V4) {
+                        return Err(Reason::NoListener);
+                    }
+                }
+                Ok(Err(_)) => return Err(Reason::LocalConnectionFailed),
+                Err(_) => return Err(Reason::Timeout),
+            }
+        }
+        match timeout(TCP_TIMEOUT, TcpStream::connect((Ipv6Addr::LOCALHOST, port))).await {
+            Ok(Ok(tcp)) => Ok(tcp),
+            Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                Err(Reason::NoListener)
+            }
+            Ok(Err(error)) if matches!(self, Self::Either) && ipv6_unavailable(&error) => {
+                Err(Reason::NoListener)
+            }
+            Ok(Err(_)) => Err(Reason::LocalConnectionFailed),
+            Err(_) => Err(Reason::Timeout),
+        }
+    }
+}
+
+/// Parsed operator endpoint. Its host cannot refer to DNS or a non-loopback address.
+pub(crate) struct CdpUrl {
+    host: Loopback,
+    port: u16,
+    // An HTTP origin has no browser path until /json/version returns one.
+    path: Option<String>,
+}
+
+impl CdpUrl {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        let (scheme, rest) = value.split_once("://")?;
+        let end = rest.find('/').unwrap_or(rest.len());
+        let (authority, path) = rest.split_at(end);
+        let (host, port) = authority.rsplit_once(':')?;
+        let host = match host {
+            "127.0.0.1" => Loopback::V4,
+            "[::1]" => Loopback::V6,
+            "localhost" => Loopback::Either,
+            _ => return None,
+        };
+        if !port.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let port = port.parse().ok().filter(|port| *port != 0)?;
+        let path = match scheme {
+            "http" if matches!(path, "" | "/" | "/json/version") => None,
+            "ws" if browser_path(path) => Some(path.to_owned()),
+            _ => return None,
+        };
+        Some(Self { host, port, path })
+    }
+
+    pub(super) async fn attach_tcp(self) -> Result<(Endpoint, TcpStream), Reason> {
+        let stream = match self.host.connect(self.port).await {
+            Err(Reason::NoListener) => {
+                tokio::time::sleep(RECHECK_DELAY).await;
+                self.host.connect(self.port).await?
+            }
+            result => result?,
+        };
+        if let Some(path) = self.path {
+            return Ok((
+                Endpoint {
+                    port: self.port,
+                    path,
+                },
+                stream,
+            ));
+        }
+
+        let websocket = timeout(TCP_TIMEOUT, discover_websocket(stream))
+            .await
+            .map_err(|_| Reason::Timeout)??;
+        let websocket = Self::parse(&websocket).ok_or(Reason::EndpointInvalid)?;
+        let path = websocket
+            .path
+            .filter(|_| websocket.port == self.port)
+            .ok_or(Reason::EndpointInvalid)?;
+        // A listener already answered discovery. Refusal on a subsequent dial is a
+        // connection failure, not permission to launch a managed browser.
+        let stream = websocket
+            .host
+            .connect(websocket.port)
+            .await
+            .map_err(|reason| {
+                if reason == Reason::NoListener {
+                    Reason::LocalConnectionFailed
+                } else {
+                    reason
+                }
+            })?;
+        Ok((
+            Endpoint {
+                port: self.port,
+                path,
+            },
+            stream,
+        ))
+    }
+}
+
+async fn discover_websocket(stream: TcpStream) -> Result<String, Reason> {
+    #[derive(serde::Deserialize)]
+    struct Version {
+        #[serde(rename = "webSocketDebuggerUrl")]
+        websocket: String,
+    }
+
+    let address = stream
+        .peer_addr()
+        .map_err(|_| Reason::LocalConnectionFailed)?;
+    let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(|_| Reason::LocalConnectionFailed)?;
+    let request = async move {
+        let request = Request::get("/json/version")
+            .header(header::HOST, address.to_string())
+            .header(header::ACCEPT_ENCODING, "identity")
+            .header(header::CONNECTION, "close")
+            .body(Empty::<Bytes>::new())
+            .expect("valid discovery request");
+        let response = sender
+            .send_request(request)
+            .await
+            .map_err(|_| Reason::LocalConnectionFailed)?;
+        match response.status() {
+            StatusCode::OK => (),
+            StatusCode::FORBIDDEN => return Err(Reason::ApprovalRejected),
+            _ => return Err(Reason::EndpointInvalid),
+        }
+        let body = Limited::new(response.into_body(), VERSION_BODY_LIMIT)
+            .collect()
+            .await
+            .map_err(|_| Reason::EndpointInvalid)?;
+        serde_json::from_slice::<Version>(&body.to_bytes())
+            .map(|version| version.websocket)
+            .map_err(|_| Reason::EndpointInvalid)
+    };
+    // Drive HTTP on this future so cancellation or timeout also closes the socket.
+    // If the connection completes first, the request observes its final result.
+    tokio::pin!(request);
+    tokio::select! {
+        biased;
+        result = &mut request => result,
+        _ = connection => request.await,
+    }
+}
+
 fn ipv6_unavailable(error: &io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::AddrNotAvailable
+    ) {
+        return true;
+    }
     #[cfg(unix)]
     let unsupported = Some(libc::EAFNOSUPPORT);
     #[cfg(windows)]
@@ -184,6 +324,13 @@ fn ipv6_unavailable(error: &io::Error) -> bool {
     #[cfg(not(any(unix, windows)))]
     let unsupported = None;
     error.raw_os_error().is_some() && error.raw_os_error() == unsupported
+}
+
+fn browser_path(path: &str) -> bool {
+    path == "/devtools/browser"
+        || path
+            .strip_prefix("/devtools/browser/")
+            .is_some_and(valid_uuid)
 }
 
 fn valid_uuid(value: &str) -> bool {
@@ -197,14 +344,32 @@ fn valid_uuid(value: &str) -> bool {
         })
 }
 
-pub(super) async fn attach_tcp(directory: &Path) -> Result<(Endpoint, TcpStream), Reason> {
+pub(super) async fn attach_tcp(directories: &[PathBuf]) -> Result<(Endpoint, TcpStream), Reason> {
+    let mut absent = Reason::NoEndpoint;
+    for directory in directories {
+        match attach_root(directory).await {
+            Err(Reason::NoEndpoint) => (),
+            Err(Reason::NoListener) => absent = Reason::NoListener,
+            result => return result,
+        }
+    }
+    Err(absent)
+}
+
+async fn attach_root(directory: &Path) -> Result<(Endpoint, TcpStream), Reason> {
     let first = Endpoint::read(directory).await?;
     match first.tcp(true).await {
         Ok(stream) => Ok((first, stream)),
         Err(Reason::NoListener) => {
             tokio::time::sleep(RECHECK_DELAY).await;
             // A stale record may be replaced during browser startup.
-            let second = Endpoint::read(directory).await?;
+            let second = Endpoint::read(directory).await.map_err(|reason| {
+                if reason == Reason::NoEndpoint {
+                    Reason::NoListener
+                } else {
+                    reason
+                }
+            })?;
             second.tcp(true).await.map(|stream| (second, stream))
         }
         Err(reason) => Err(reason),
@@ -239,37 +404,100 @@ fn absolute_env(name: &str) -> Option<PathBuf> {
         .filter(|path| path.is_absolute())
 }
 
-pub(super) fn user_data_root(channel: Channel) -> Option<PathBuf> {
+#[cfg(target_os = "linux")]
+fn chrome_channel(channel: Channel) -> bool {
+    matches!(
+        channel,
+        Channel::Chrome
+            | Channel::ChromeBeta
+            | Channel::ChromeDev
+            | Channel::ChromeCanary
+            | Channel::Chromium
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn user_data_override(channel: Channel) -> Option<PathBuf> {
+    chrome_channel(channel)
+        .then(|| env::var_os("CHROME_USER_DATA_DIR").map(PathBuf::from))
+        .flatten()
+}
+
+#[cfg(target_os = "linux")]
+fn explicit_root(path: PathBuf) -> Option<PathBuf> {
+    std::path::absolute(path).ok()
+}
+
+pub(super) fn user_data_roots(channel: Channel) -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
-    {
-        let base = if matches!(
-            channel,
-            Channel::Chrome
-                | Channel::ChromeBeta
-                | Channel::ChromeDev
-                | Channel::ChromeCanary
-                | Channel::Chromium
-        ) {
-            if let Some(profile) = absolute_env("CHROME_USER_DATA_DIR") {
-                return Some(profile);
-            }
-            absolute_env("CHROME_CONFIG_HOME")
-        } else {
-            None
-        };
-        let base = base
-            .or_else(|| absolute_env("XDG_CONFIG_HOME"))
-            .or_else(|| home().map(|home| home.join(".config")))?;
-        Some(base.join(match channel {
-            Channel::Chrome => "google-chrome",
-            Channel::ChromeBeta => "google-chrome-beta",
-            Channel::ChromeDev => "google-chrome-unstable",
-            Channel::ChromeCanary => "google-chrome-canary",
-            Channel::Chromium => "chromium",
-            Channel::Edge => "microsoft-edge",
-            Channel::Brave => "BraveSoftware/Brave-Browser",
-        }))
+    if let Some(path) = user_data_override(channel) {
+        return explicit_root(path).into_iter().collect();
     }
+    standard_user_data_roots(channel)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_user_data_roots(
+    channel: Channel,
+    config: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let (directory, packages): (&str, &[&str]) = match channel {
+        Channel::Chrome => (
+            "google-chrome",
+            &[".var/app/com.google.Chrome/config/google-chrome"],
+        ),
+        Channel::ChromeBeta => ("google-chrome-beta", &[]),
+        Channel::ChromeDev => ("google-chrome-unstable", &[]),
+        Channel::ChromeCanary => ("google-chrome-canary", &[]),
+        Channel::Chromium => (
+            "chromium",
+            &[
+                "snap/chromium/common/chromium",
+                ".var/app/org.chromium.Chromium/config/chromium",
+            ],
+        ),
+        Channel::Edge => (
+            "microsoft-edge",
+            &[".var/app/com.microsoft.Edge/config/microsoft-edge"],
+        ),
+        Channel::Brave => (
+            "BraveSoftware/Brave-Browser",
+            &[
+                "snap/brave/current/.config/BraveSoftware/Brave-Browser",
+                ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser",
+            ],
+        ),
+    };
+    let base = config.or_else(|| home.as_ref().map(|home| home.join(".config")));
+    let mut roots: Vec<_> = base.into_iter().map(|base| base.join(directory)).collect();
+    if let Some(home) = home {
+        for relative in packages {
+            let path = home.join(relative);
+            if !roots.contains(&path) {
+                roots.push(path);
+            }
+        }
+    }
+    roots
+}
+
+#[cfg(target_os = "linux")]
+fn standard_user_data_roots(channel: Channel) -> Vec<PathBuf> {
+    let config = chrome_channel(channel)
+        .then(|| absolute_env("CHROME_CONFIG_HOME"))
+        .flatten()
+        .or_else(|| absolute_env("XDG_CONFIG_HOME"));
+    linux_user_data_roots(channel, config, home())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn standard_user_data_roots(channel: Channel) -> Vec<PathBuf> {
+    native_user_data_root(channel).into_iter().collect()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn native_user_data_root(channel: Channel) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         let base = home()?.join("Library/Application Support");
@@ -457,8 +685,11 @@ fn lock_profile(path: &Path) -> io::Result<(PathBuf, ProfileLock)> {
         return Err(invalid());
     }
     let path = crate::config::canonical_prospective_path(path).map_err(io::Error::other)?;
-    if CHANNELS.into_iter().filter_map(user_data_root).any(|root| {
-        let root = root.canonicalize().unwrap_or(root);
+    let roots = CHANNELS.into_iter().flat_map(standard_user_data_roots);
+    #[cfg(target_os = "linux")]
+    let roots = roots.chain(user_data_override(Channel::Chrome).and_then(explicit_root));
+    if roots.into_iter().any(|root| {
+        let root = crate::config::canonical_prospective_path(&root).unwrap_or(root);
         path.starts_with(&root) || root.starts_with(&path)
     }) {
         return Err(invalid());
@@ -708,6 +939,28 @@ mod tests {
         ] {
             assert!(Endpoint::parse(input).is_none(), "{input}");
         }
+    }
+
+    #[tokio::test]
+    async fn refused_candidate_takes_precedence_over_missing_candidates() {
+        let root = tempfile::tempdir().unwrap();
+        let stale = root.path().join("stale");
+        let absent = root.path().join("absent");
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        fs::create_dir(&stale).unwrap();
+        fs::write(
+            stale.join(ENDPOINT_FILE),
+            format!(
+                "{}\n/devtools/browser\n",
+                socket.local_addr().unwrap().port()
+            ),
+        )
+        .unwrap();
+        assert!(matches!(
+            attach_tcp(&[absent.clone(), stale, absent]).await,
+            Err(Reason::NoListener)
+        ));
     }
 
     #[tokio::test]

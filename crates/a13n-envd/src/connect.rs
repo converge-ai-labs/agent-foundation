@@ -53,6 +53,7 @@ Options:
   --browser-channel CHANNEL     chrome (default), chrome-beta, chrome-dev, chrome-canary, chromium, edge, or brave
   --browser-executable PATH     Absolute executable override for managed launch
   --browser-profile-dir PATH    Absolute managed profile directory override
+  --browser-cdp-url URL         Loopback HTTP discovery or browser WebSocket URL for attach or auto
   --computer-use BOOL           Enable shared macOS/X11/Windows desktop observation and input (default: false)
 
 Computer use checks desktop readiness before connecting (macOS permissions, X11 access or Windows interactive session).
@@ -123,7 +124,8 @@ impl Arguments {
                 | "--browser"
                 | "--browser-channel"
                 | "--browser-executable"
-                | "--browser-profile-dir" => {
+                | "--browser-profile-dir"
+                | "--browser-cdp-url" => {
                     result.daemon.push(argument);
                     result.daemon.push(value);
                 }
@@ -744,6 +746,25 @@ mod tests {
         );
         let oversized = serde_json::json!({"error": {"code": "bad", "message": "x".repeat(513)}});
         assert!(pairing_error_detail(&serde_json::to_vec(&oversized).unwrap(), "secret").is_none());
+    }
+
+    #[test]
+    fn connect_forwards_operator_cdp_url_to_daemon_startup() {
+        let options = [
+            "--browser",
+            "attach",
+            "--browser-cdp-url",
+            "http://127.0.0.1:9222",
+        ];
+        let arguments = Arguments::parse(
+            ["saved-host"]
+                .into_iter()
+                .chain(options)
+                .map(OsString::from)
+                .collect(),
+        )
+        .unwrap();
+        assert_eq!(arguments.daemon, options.map(OsString::from));
     }
 
     #[test]

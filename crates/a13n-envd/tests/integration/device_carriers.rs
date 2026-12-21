@@ -10,6 +10,9 @@ use tokio::{
 };
 use tokio_tungstenite::{WebSocketStream, accept_hdr_async, tungstenite::Message};
 
+#[path = "browser.rs"]
+mod browser;
+
 struct DeviceProcess {
     root: PathBuf,
     child: Child,
@@ -21,6 +24,16 @@ impl DeviceProcess {
     }
 
     fn start_mode(mode: &str, transport: &str, address: SocketAddr, extra: Value) -> Self {
+        Self::start_with(mode, transport, address, extra, |_, _| ())
+    }
+
+    fn start_with(
+        mode: &str,
+        transport: &str,
+        address: SocketAddr,
+        extra: Value,
+        configure: impl FnOnce(&mut tokio::process::Command, &std::path::Path),
+    ) -> Self {
         let mut random = [0_u8; 8];
         getrandom::fill(&mut random).unwrap();
         let root =
@@ -71,6 +84,7 @@ impl DeviceProcess {
         if let Some(system_root) = std::env::var_os("SystemRoot") {
             command.env("SystemRoot", system_root);
         }
+        configure(&mut command, &root);
         let child = command.spawn().unwrap();
         Self { root, child }
     }

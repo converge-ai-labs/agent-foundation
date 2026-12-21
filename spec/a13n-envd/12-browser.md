@@ -12,6 +12,7 @@ The trusted `browser` configuration object accepts these fields. Ordinary startu
 | `channel`     | `A13N_ENVD_BROWSER_CHANNEL`     | `--browser-channel`     | `chrome` (default), `chrome-beta`, `chrome-dev`, `chrome-canary`, `chromium`, `edge`, or `brave` |
 | `executable`  | `A13N_ENVD_BROWSER_EXECUTABLE`  | `--browser-executable`  | Optional absolute native path; managed launch only                                               |
 | `profile_dir` | `A13N_ENVD_BROWSER_PROFILE_DIR` | `--browser-profile-dir` | Optional absolute native path; managed launch only                                               |
+| `cdp_url`     | `A13N_ENVD_BROWSER_CDP_URL`     | `--browser-cdp-url`     | Optional local loopback endpoint; valid with `attach` or `auto`                                  |
 
 `connect` and standalone `reverse_websocket` support this capability. HTTP, stdio, and `connect-service` reject non-`off` configuration at startup. On Linux, startup also rejects non-`off` with the managed broker: `egress=controlled`, or `egress=deny` without a restricted sandbox. The broker's private root cannot host a local desktop browser. A disabled daemon does not advertise browser methods and rejects direct calls. No browser setting changes Session admission.
 
@@ -36,19 +37,30 @@ The main phases are `idle` → `preparing` → `awaiting_approval` (attach) or `
 
 ### Attach
 
-Envd reads `DevToolsActivePort` from the selected channel's standard user data directory. Linux honors the Chrome/Chromium `CHROME_USER_DATA_DIR` override, then `CHROME_CONFIG_HOME` for Chrome/Chromium, then `XDG_CONFIG_HOME` or `~/.config`. macOS uses the channel directory under `~/Library/Application Support`; Windows uses the channel's `User Data` under `%LOCALAPPDATA%`.
+By default, Envd reads `DevToolsActivePort` from the selected channel's user data directories. On Linux, a set `CHROME_USER_DATA_DIR` selects the sole directory for Chrome and Chromium channels; an empty or unresolvable override reports `endpoint_unreadable`. Otherwise the primary directory is under `CHROME_CONFIG_HOME` for those channels, then `XDG_CONFIG_HOME` or `~/.config`. Envd checks the primary directory first, followed by these package directories under the user's home, in order:
 
-The file contains a nonzero TCP port and `/devtools/browser` or `/devtools/browser/<uuid>` on two lines. Envd dials only literal loopback at that port and directly upgrades that browser path. The Host supplies no local URL or file. The upgrade uses the browser's approval flow without a `/json/version` probe. Envd reports `awaiting_approval` for up to 120 seconds, classifies HTTP 403 as `approval_rejected`, and retains the exact approved socket to hand to the tunnel. Envd does not terminate attached Chrome or issue `Browser.close` as part of attach-mode cleanup.
+| Channel  | Additional directories                                                                                                    |
+| -------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Chrome   | `.var/app/com.google.Chrome/config/google-chrome`                                                                         |
+| Chromium | `snap/chromium/common/chromium`, `.var/app/org.chromium.Chromium/config/chromium`                                         |
+| Edge     | `.var/app/com.microsoft.Edge/config/microsoft-edge`                                                                       |
+| Brave    | `snap/brave/current/.config/BraveSoftware/Brave-Browser`, `.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser` |
+
+macOS uses the channel directory under `~/Library/Application Support`; Windows uses the channel's `User Data` under `%LOCALAPPDATA%`. The file contains a nonzero port and `/devtools/browser` or `/devtools/browser/<uuid>` on two lines. Envd dials loopback directly and tries another directory only for a missing file or a refused listener. When all candidates are exhausted, the result is `no_listener` if any valid file named a refused listener, or `no_endpoint` otherwise.
+
+An operator-configured `cdp_url` replaces file discovery. It accepts `http` or `ws` with an explicit nonzero port and host `127.0.0.1`, `[::1]`, or `localhost` (literal IPv4 loopback, then IPv6 loopback on refusal). Credentials, query strings, fragments, and redirects are rejected. A `ws` URL must name `/devtools/browser` or `/devtools/browser/<uuid>`. An `http` URL accepts no path, `/`, or `/json/version`; Envd sends an HTTP/1.1 `GET /json/version` with the literal loopback Host header and `Accept-Encoding: identity`. The request has a 3-second timeout and a 64 KiB body limit. The JSON `webSocketDebuggerUrl` must be a valid loopback `ws` URL on the same port with a browser-level path. Only local operator configuration supplies the endpoint; EIP requests and browser state carry no endpoint URL.
+
+Envd reports `awaiting_approval` for up to 120 seconds during WebSocket upgrade. A 403 during discovery or upgrade reports `approval_rejected`. Envd retains the exact approved socket for the tunnel and does not terminate the attached browser or issue `Browser.close` during attach cleanup.
 
 ### Managed
 
-Envd discovers the configured channel or uses the trusted executable override. The managed profile is created or adopted only when empty or already marked as an Envd profile, outside personal browser directories, and exclusively locked for the lifetime of the owned process. Envd does not copy or commandeer a personal profile.
+Envd discovers the configured channel or uses the trusted executable override. The managed profile is created or adopted only when empty or already marked as an Envd profile, outside personal browser directories (including package directories and any explicit user data override), and exclusively locked for the lifetime of the owned process. Envd does not copy or commandeer a personal profile.
 
 Envd launches the browser with `--user-data-dir=<managed_profile_dir>`, `--remote-debugging-address=127.0.0.1`, `--remote-debugging-port=0`, `--no-first-run`, `--no-default-browser-check`, and `about:blank`. Envd waits up to 20 seconds for the managed endpoint and upgrades its browser-level socket. Preparation can reuse a still-running browser that Envd launched. Explicit stop and graceful shutdown request browser exit, with bounded forced cleanup if the owned process does not leave.
 
 ### Auto
 
-Auto falls back from an initial attach attempt to managed launch only for `no_endpoint` (absent file) or `no_listener` (explicit TCP refusal after a brief re-read and retry). The snapshot records the fallback reason while preparing or connected. Unreadable or corrupt endpoint files, other TCP errors, timeouts, denial, cancelled approval, and subsequent socket closure do not trigger fallback. Explicit `attach` under `auto` has no managed fallback.
+Auto falls back from file discovery only for `no_endpoint` or `no_listener` after a brief re-read and retry of each refused candidate. With `cdp_url`, only an explicit TCP refusal on the initial endpoint after a brief retry triggers fallback. The snapshot records the fallback reason while preparing or connected. Invalid or unreadable endpoints, malformed HTTP responses, other connection errors, timeouts, approval rejection, and subsequent socket closure do not trigger fallback. Explicit `attach` under `auto` has no managed fallback.
 
 ## Reverse WebSocket CDP Profile
 
