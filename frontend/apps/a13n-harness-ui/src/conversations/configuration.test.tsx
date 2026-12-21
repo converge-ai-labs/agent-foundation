@@ -33,10 +33,17 @@ vi.mock("../configuration/project-folders", () => ({
 vi.mock("../configuration/environment-bindings", () => ({
   EnvironmentBindings: ({
     onChange,
+    onBrowsersChange,
   }: {
     onChange: (bindings: [], selected: null) => void;
+    onBrowsersChange: (keys: string[]) => void;
   }) => (
-    <button onClick={() => onChange([], null)}>Edit Device bindings</button>
+    <>
+      <button onClick={() => onChange([], null)}>Edit Device bindings</button>
+      <button onClick={() => onBrowsersChange(["device-browser"])}>
+        Edit Device browser
+      </button>
+    </>
   ),
   BindingSummary: () => null,
   DefaultWorkingDirectory: () => null,
@@ -543,6 +550,71 @@ it("keeps following the Coordinator when only the local mode changes", async () 
         body: {
           expected_version: 3,
           patch: { environment_profile_id: "environment-native" },
+        },
+      }),
+    ),
+  );
+});
+
+it("a browser-only edit stages the full bundle and drops it when following the Project again", async () => {
+  const configuration = {
+    ...nativeConfiguration,
+    project_id: "project-a",
+    working_directory_mode: "project",
+    local_roots: [],
+    environment_bindings: [],
+    default_environment: null,
+    browser_bindings: [],
+  } satisfies Schema<"ResolvedThreadConfiguration">;
+  const patch = vi.fn(async () => ({
+    data: {
+      thread_id: "thread-one",
+      configuration: {
+        ...configuration,
+        version: 4,
+        browser_bindings: ["device-browser"],
+      },
+    },
+  }));
+  renderWithTransport(
+    <ThreadSelections threadId="thread-one" configuration={configuration} />,
+    {
+      GET: async (route: string) => ({
+        data:
+          route === "/api/projects" || route === "/api/devices"
+            ? []
+            : selectors,
+      }),
+      PATCH: patch,
+    },
+  );
+  const user = userEvent.setup();
+  const save = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Save for next run",
+  });
+  expect(save.disabled).toBe(true);
+  await user.click(screen.getByRole("button", { name: "Edit Device browser" }));
+  expect(
+    screen.getByRole("button", { name: "Custom", pressed: true }),
+  ).toBeTruthy();
+  expect(save.disabled).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Follow Project" }));
+  expect(save.disabled).toBe(true);
+  await user.click(screen.getByRole("button", { name: "Edit Device browser" }));
+  await user.click(save);
+  await waitFor(() =>
+    expect(patch).toHaveBeenCalledWith(
+      "/api/threads/{thread_id}/configuration",
+      expect.objectContaining({
+        body: {
+          expected_version: 3,
+          patch: {
+            working_directory_mode: "custom",
+            local_roots: [],
+            environment_bindings: [],
+            default_environment: null,
+            browser_bindings: ["device-browser"],
+          },
         },
       }),
     ),

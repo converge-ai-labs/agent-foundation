@@ -19,6 +19,7 @@ import {
 } from "../configuration/environments";
 import {
   environmentSummary,
+  hasDeviceBrowser,
   incompatibleAcpEnvironment,
   type EnvironmentSelection,
 } from "../configuration/environment-selection";
@@ -51,6 +52,7 @@ export type CreationEnvironment = Pick<
   | "local_roots"
   | "environment_bindings"
   | "default_environment"
+  | "browser_bindings"
   | "environment_profile_id"
 >;
 
@@ -95,9 +97,11 @@ export function RunEnvironments({
   const hasCustomDirectories =
     value?.local_roots != null ||
     value?.environment_bindings != null ||
-    value?.default_environment !== undefined;
+    value?.default_environment !== undefined ||
+    value?.browser_bindings != null;
   const directories = {
     local_roots: value?.local_roots ?? effective?.local_roots ?? [],
+    browser_bindings: value?.browser_bindings ?? effective?.browser_bindings,
     environment_bindings:
       value?.environment_bindings ?? effective?.environment_bindings ?? [],
     default_environment:
@@ -149,7 +153,9 @@ export function RunEnvironments({
               ? t("{{count}} remote", {
                   count: directories.environment_bindings.length,
                 })
-              : t("Local")}
+              : hasDeviceBrowser(directories)
+                ? t("Device Browser")
+                : t("Local")}
           </small>
         </span>
         <CaretRight aria-hidden="true" size={14} />
@@ -269,7 +275,9 @@ export function SavedEnvironments({
               ? t("{{count}} remote", {
                   count: configuration.environment_bindings.length,
                 })
-              : t("Local")}
+              : hasDeviceBrowser(configuration)
+                ? t("Device Browser")
+                : t("Local")}
           </small>
         </span>
       </Button>

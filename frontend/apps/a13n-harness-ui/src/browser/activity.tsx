@@ -8,12 +8,14 @@ import { readPreference, writePreference } from "../shell/preferences";
 // Mounted only for the foreground Thread. Existing activity is a baseline, not a notification.
 export function BrowserActivity({
   threadId,
+  hostIsDefault = true,
   occupied,
   visible,
   reveal,
   open,
 }: {
   threadId: string;
+  hostIsDefault?: boolean;
   occupied: boolean;
   visible: boolean;
   reveal: () => void;
@@ -21,7 +23,9 @@ export function BrowserActivity({
 }) {
   const { t } = useTranslation();
   const { display } = useLiveThread(threadId);
-  const activity = display.browserActivityRunId;
+  const activity = hostIsDefault
+    ? display.browserActivityRunId
+    : display.explicitHostBrowserActivityRunId;
   const observed = useRef(activity);
   const preferenceKey = `browser-revealed.${threadId}`;
   const revealed = useRef(readPreference(preferenceKey, "false") === "true");

@@ -9,7 +9,7 @@ import { ErrorNotice } from "../shell/ui";
 import { DebugId } from "../shell/debug";
 import { EnvironmentMonitor } from "../native/environment-monitor";
 import { DraftLinks } from "./sources";
-import { useDeviceInfo } from "./device-directory";
+import { useDeviceInfo, useDevices } from "./device-directory";
 import { ConnectDevice, PendingDevice } from "./connect-device";
 import { ForgetEnvironment } from "./forget-environment";
 import styles from "../shell/workbench.module.css";
@@ -20,11 +20,7 @@ export function DevicesSection() {
   const { t } = useTranslation();
   const { client } = useTransport();
   const sources = useSources();
-  const devices = useQuery({
-    queryKey: ["devices"],
-    queryFn: ({ signal }) => result(client.GET("/api/devices", { signal })),
-    refetchInterval: 5000,
-  });
+  const devices = useDevices(true, 5000);
   const pairings = useQuery({
     queryKey: ["device-pairings"],
     queryFn: ({ signal }) =>

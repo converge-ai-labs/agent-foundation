@@ -109,6 +109,11 @@ import { TerminalPanel, type TerminalRequest } from "./terminal";
 import { terminalShortcut } from "./terminal-shortcuts";
 import { BrowserPanel } from "../browser/panel";
 import { BrowserActivity } from "../browser/activity";
+import { DeviceBrowserChip } from "../browser/device-browser-chip";
+import {
+  HOST_BROWSER,
+  selectedBrowsers,
+} from "../configuration/environment-selection";
 import { usePanelSize } from "./panel-size";
 import { panelResize } from "./panel-resize";
 import { workspaceDocumentTitle } from "./workspace-title";
@@ -225,6 +230,10 @@ export function NativeWorkspace({
   const thread = useThread(
     botMode && !bot.data?.thread ? "" : (threadId ?? ""),
   );
+  const browsers = selectedBrowsers(thread.data?.thread.configuration ?? {});
+  const hostBrowserBound = browsers.includes(HOST_BROWSER);
+  const hostBrowserAvailable =
+    hostBrowserBound && status.data?.features?.browser;
   const scheduleTarget =
     !!thread.data?.thread &&
     !scheduled &&
@@ -325,7 +334,7 @@ export function NativeWorkspace({
     !!(
       status.data?.features?.host_files ||
       status.data?.features?.host_git ||
-      status.data?.features?.browser ||
+      hostBrowserAvailable ||
       status.data?.features?.host_terminal
     );
   const [tabLayout, setTabLayout] = useState(
@@ -536,7 +545,7 @@ export function NativeWorkspace({
     sidebarCollapsed,
     status.data?.features?.host_files,
     status.data?.features?.host_git,
-    status.data?.features?.browser,
+    hostBrowserAvailable,
     status.data?.features?.host_terminal,
     tabs.items,
   ]);
@@ -1515,7 +1524,7 @@ export function NativeWorkspace({
       label: t("Browser"),
       description: t("View the host browser"),
       icon: Globe,
-      available: status.data?.features?.browser,
+      available: hostBrowserAvailable,
     },
   ].filter((choice) => choice.available);
   const workspaceViews = [
@@ -1861,13 +1870,18 @@ export function NativeWorkspace({
                   </ToolbarTitle>
                 )}
               </div>
+              {isWorkspace && threadId && (
+                <DeviceBrowserChip threadId={threadId} bindings={browsers} />
+              )}
               {isWorkspace &&
                 threadId &&
-                status.data?.features?.browser &&
+                hostBrowserAvailable &&
+                status.data?.features &&
                 status.data.features.browser_viewer !== "none" && (
                   <BrowserActivity
                     key={threadId}
                     threadId={threadId}
+                    hostIsDefault={browsers[0] === HOST_BROWSER}
                     occupied={
                       tabLayout ||
                       (!sidebarCollapsed && (pane !== null || view !== "page"))
@@ -2377,7 +2391,12 @@ export function NativeWorkspace({
                     {t("Opening…")}
                   </span>
                 )}
-                {supportingExpanded && (
+                {supportingExpanded && !hostBrowserBound && (
+                  <p className="p-4 text-sm text-muted-foreground">
+                    {t("Host Browser is not selected for this chat")}
+                  </p>
+                )}
+                {supportingExpanded && hostBrowserBound && (
                   <BrowserPanel
                     key={threadId ?? "new"}
                     threadId={threadId}

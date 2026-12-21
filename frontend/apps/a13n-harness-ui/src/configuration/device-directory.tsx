@@ -7,6 +7,16 @@ import { useTransport } from "../transport/context";
 import { result } from "../transport/client";
 import { ErrorNotice, TextField } from "../shell/ui";
 
+export function useDevices(enabled = true, refetchInterval?: number) {
+  const { client, shareId } = useTransport();
+  return useQuery({
+    queryKey: ["devices"],
+    queryFn: ({ signal }) => result(client.GET("/api/devices", { signal })),
+    enabled: enabled && !shareId,
+    refetchInterval,
+  });
+}
+
 export function useDeviceInfo(deviceId: string, enabled = true, poll = false) {
   const { client } = useTransport();
   return useQuery({

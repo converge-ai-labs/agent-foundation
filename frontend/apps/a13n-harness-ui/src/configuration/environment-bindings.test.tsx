@@ -97,6 +97,12 @@ beforeEach(() => {
             roots: ["/local"],
             defaults: { environment_bindings: [binding] },
           },
+          {
+            project_id: "project-browser",
+            name: "Browser project",
+            roots: [],
+            defaults: { browser_bindings: ["device-build"] },
+          },
         ]);
       if (url.pathname === "/api/configuration/sources")
         return json({
@@ -138,6 +144,7 @@ function Fields({
   initialDefault?: string | null;
 }) {
   const [bindings, setBindings] = useState(initial);
+  const [browsers, setBrowsers] = useState(["host"]);
   const [defaultEnvironment, setDefault] = useState<string | null | undefined>(
     localRoots.length ? "workspace" : initialDefault,
   );
@@ -145,6 +152,8 @@ function Fields({
     <>
       <EnvironmentBindings
         bindings={bindings}
+        browserBindings={browsers}
+        onBrowsersChange={setBrowsers}
         defaultEnvironment={defaultEnvironment}
         localRoots={localRoots}
         onChange={(next, value) => {
@@ -346,6 +355,7 @@ it("forgets local configuration through the existing API without any Device conn
   );
   const link = await screen.findByRole("link", { name: "Build project" });
   expect(link.getAttribute("href")).toContain("projects%2Fbuild.yaml");
+  expect(await screen.findByText("Browser project")).toBeTruthy();
   blocked = true;
   await user.click(screen.getByRole("button", { name: "Forget" }));
   await screen.findByText("Configuration references are invalid.");

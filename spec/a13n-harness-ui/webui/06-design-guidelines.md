@@ -115,6 +115,8 @@ Chat headers use the same compact height without a bottom divider in single-colu
 
 The chat header's **Activity** button keeps its quiet running count and adds compact worktree and link icons with counts when the open owner chat has references, keeping the default sidebar free of worktree or link indicators. Inside the **Activity** floating card, **Worktrees** and **Links** follow **Tasks** and **Notes** and show every linked item. In the card and supporting tabs, rows lead with the resource name, keep branch or artifact status secondary, group worktree actions in a row menu, and keep link removal quiet.
 
+The **Device Browser** chip is a quiet chat-header control. Its compact popover leads with Device names and connection state. Approval and fallback guidance stay adjacent to the affected Device, above the lifecycle actions. Do not reserve supporting-panel space for Device browser controls.
+
 ## Background Work
 
 The floating card sits 8px below the chat header and clears the chat page padding and transcript scrollbar gutter (48px from the chat area's right edge; 36px on narrow layouts). It is about 320px wide on desktop, using the elevated surface, overlay shadow and 16px radius. It fits short content and stays within the chat area, capped at 600px. The Activity heading and close control remain visible above one internal scrolling region with edge fades; scrolling at its edges stays within the card.

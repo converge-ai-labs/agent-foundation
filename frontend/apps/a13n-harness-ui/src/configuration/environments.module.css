@@ -17,7 +17,9 @@
 }
 .remoteHeading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  gap: 8px;
 }
 .remoteHeading button {
   font-weight: 400;
@@ -222,4 +224,20 @@
 .readiness p {
   color: var(--a13n-secondary);
   margin-block: 3px;
+}
+
+.browserSettings,
+.deviceRow {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px var(--harness-group-inset);
+  border-radius: var(--harness-radius-panel);
+  background: var(--a13n-surface);
+}
+
+.remote .deviceRow .environment {
+  padding: 8px 0 0;
+  border-top: 1px solid var(--a13n-border-soft);
+  border-radius: 0;
 }

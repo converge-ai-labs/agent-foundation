@@ -60,6 +60,12 @@ export function NewProject({
         ["defaults", "default_environment"],
         environments.default_environment || undefined,
       );
+      if (environments.browser_bindings !== undefined)
+        content = updateDocument(
+          content,
+          ["defaults", "browser_bindings"],
+          environments.browser_bindings,
+        );
       // The existing source publication validates the whole configuration before saving.
       return result(
         client.PUT("/api/configuration/sources/{relative_path}", {

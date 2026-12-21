@@ -141,7 +141,7 @@ function mountEditor(
           ? { sources: [] }
           : requestPath === "/api/selectors"
             ? { agents: [], models: [], environments: [] }
-            : requestPath === "/api/catalog"
+            : requestPath === "/api/catalog" || requestPath === "/api/devices"
               ? []
               : requestPath === "/api/configuration/sources/{relative_path}"
                 ? await getSource()

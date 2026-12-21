@@ -101,6 +101,7 @@ function ConfigurationSummary({
         "environment_profile_id",
         "environment_bindings",
         "default_environment",
+        "browser_bindings",
       ) && (
         <div className={styles.detailLongRow}>
           <dt>{t("Environments")}</dt>

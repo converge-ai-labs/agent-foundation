@@ -1,3 +1,4 @@
+import { useDevices } from "./device-directory";
 import { useMutation } from "@tanstack/react-query";
 import { Button } from "a13n-ui";
 import { useEffect, type ReactNode } from "react";
@@ -19,6 +20,9 @@ import { ProjectFolders } from "./project-folders";
 
 import {
   changeLocalRoots,
+  hasDeviceBrowser,
+  HOST_BROWSER,
+  selectedBrowsers,
   directoryCount,
   FULL_CONTROL_PROFILE_ID,
   selectedWorkingDirectory,
@@ -86,6 +90,8 @@ export function EnvironmentsEditor({
   );
   const selected = selectedWorkingDirectory(value);
   const bindings = value.environment_bindings ?? [];
+  const browserBindings = selectedBrowsers(value);
+  const browserOnlyAllowed = hasDeviceBrowser(value);
   const isFullControl = profileId === FULL_CONTROL_PROFILE_ID;
   const readiness: LocalReadinessTarget | null =
     checkLocalReadiness &&
@@ -106,7 +112,9 @@ export function EnvironmentsEditor({
       >
         <LocalFolders
           roots={roots}
-          allowEmpty={!requireWorkspace || !!bindings.length}
+          allowEmpty={
+            !requireWorkspace || !!bindings.length || browserOnlyAllowed
+          }
           defaultIndex={localAliases(
             roots,
             bindings.map((item) => item.alias),
@@ -196,7 +204,9 @@ export function EnvironmentsEditor({
         bindings={bindings}
         localRoots={roots}
         defaultEnvironment={value.default_environment}
-        allowEmpty={!requireWorkspace || roots.length > 0}
+        allowEmpty={!requireWorkspace || roots.length > 0 || browserOnlyAllowed}
+        browserBindings={browserBindings}
+        onBrowsersChange={(browser_bindings) => onChange({ browser_bindings })}
         onChange={(environment_bindings, default_environment) =>
           onChange({ environment_bindings, default_environment })
         }
@@ -330,6 +340,8 @@ export function EnvironmentsSummary({
     (item) => item.profile_id === value.environment_profile_id,
   );
   const selected = selectedWorkingDirectory(value);
+  const browsers = selectedBrowsers(value);
+  const devices = useDevices(hasDeviceBrowser(value));
   const aliases = localAliases(
     value.local_roots ?? [],
     value.environment_bindings?.map((item) => item.alias),
@@ -358,6 +370,30 @@ export function EnvironmentsSummary({
         bindings={value.environment_bindings ?? []}
         defaultEnvironment={selected}
       />
+      {value.browser_bindings !== undefined && (
+        <section
+          className={styles.summaryEnvironment}
+          aria-label={t("Browser control")}
+        >
+          {browsers.length ? (
+            browsers.map((key, index) => (
+              <p key={key}>
+                {key === HOST_BROWSER
+                  ? t("Host Browser")
+                  : (devices.data?.find((device) => device.id === key)?.name ??
+                    key)}
+                {index === 0 && (
+                  <span className="ml-2 text-muted-foreground">
+                    {t("Default browser")}
+                  </span>
+                )}
+              </p>
+            ))
+          ) : (
+            <p>{t("Browser control is off")}</p>
+          )}
+        </section>
+      )}
     </div>
   );
 }

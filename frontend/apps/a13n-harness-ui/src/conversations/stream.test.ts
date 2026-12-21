@@ -1890,6 +1890,8 @@ it("signals successful live native browser use without replaying it after reconn
 it.each([
   ["browser_tabs", { action: "close" }, "success", false],
   ["browser_tabs", { action: "select", tab: "t1" }, "success", true],
+  ["browser_navigate", { browser: "device-workshop" }, "success", false],
+  ["browser_navigate", { browser: "host" }, "success", true],
 ] as const)(
   "browser activity for %s %j (%s)",
   (name, args, outcome, active) => {
@@ -1940,6 +1942,9 @@ it.each([
       ),
     );
     expect(display.browserActivityRunId).toBe(active ? "run-one" : undefined);
+    expect(display.explicitHostBrowserActivityRunId).toBe(
+      "browser" in args && args.browser === "host" ? "run-one" : undefined,
+    );
   },
 );
 

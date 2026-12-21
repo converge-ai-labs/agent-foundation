@@ -27,6 +27,7 @@ export function ForgetEnvironment({
     projects.data?.filter(
       (project) =>
         project.defaults?.environment_profile === resourceId ||
+        project.defaults?.browser_bindings?.includes(resourceId) ||
         project.defaults?.environment_bindings?.some(
           (binding) => binding.device_id === resourceId,
         ),

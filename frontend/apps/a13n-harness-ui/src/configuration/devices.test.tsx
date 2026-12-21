@@ -17,6 +17,8 @@ import { DevicesSection } from "./devices";
 import { NewProject } from "../conversations/new-project";
 import { parse } from "yaml";
 import { DeviceFields } from "./device-fields";
+import { ConnectDevice } from "./connect-device";
+import { connectCommand } from "./device-command";
 
 let queries: QueryClient;
 let requests: string[];
@@ -102,6 +104,14 @@ beforeEach(() => {
         registration = "revoked";
         return json({ ...device, registration });
       }
+      if (path === "/api/devices/device-one/browser")
+        return json({
+          device_id: device.id,
+          online,
+          browser_supported: online,
+          phase: "idle",
+          policy: "auto",
+        });
       if (path === "/api/devices/device-one")
         return json({
           ...device,
@@ -292,4 +302,91 @@ it("closing a pending wizard does not reject, and closing an approved wizard doe
   await user.click(within(wizard).getByRole("button", { name: "Close" }));
   expect(registration).toBe("paired");
   expect(requests).not.toContain("POST /api/devices/device-one/revoke");
+});
+
+it.each(["posix", "powershell"] as const)(
+  "opts into Chrome auto independently in %s commands",
+  (shell) => {
+    const off = connectCommand("https://workbench.example", shell, false, true);
+    const on = connectCommand(
+      "https://workbench.example",
+      shell,
+      false,
+      true,
+      true,
+    );
+    expect(off).not.toContain("--browser");
+    expect(on.replace(" --browser auto", "")).toBe(off);
+    expect(on).toContain("--computer-use true --browser auto");
+    expect(on).not.toContain("--browser-only");
+  },
+);
+
+it("offers Browser control during pairing and shows the connected Device capability", async () => {
+  const user = userEvent.setup();
+  mount(<ConnectDevice />);
+  await user.click(screen.getByRole("button", { name: "Connect device" }));
+  const wizard = within(
+    await screen.findByRole("dialog", { name: "Connect device" }),
+  );
+  const browser = wizard.getByRole("switch", { name: "Browser control" });
+  expect(browser.getAttribute("aria-checked")).toBe("false");
+  await user.click(browser);
+  expect(
+    wizard.getByText(
+      /A13N_ENVD_FULL_CONTROL=0 .* --computer-use false --browser auto/,
+    ),
+  ).toBeTruthy();
+  await user.click(
+    await wizard.findByRole("button", { name: "Approve Device" }),
+  );
+  expect(
+    await wizard.findByText(
+      /Directory browsing is off · Browser control available/,
+    ),
+  ).toBeTruthy();
+});
+
+it("saves a Project with a default Device browser and no mounted directories", async () => {
+  registration = "paired";
+  pending = false;
+  const user = userEvent.setup();
+  mount(<NewProject close={() => {}} created={() => {}} />);
+  await user.type(
+    screen.getByRole("textbox", { name: "Project name" }),
+    "Browser work",
+  );
+  const save = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Add project",
+  });
+  expect(save.disabled).toBe(true);
+  const browser = await screen.findByRole("switch", {
+    name: "Browser control for My workstation",
+  });
+  await user.click(browser);
+  expect(
+    screen.getByText("No directories mounted from this Device"),
+  ).toBeTruthy();
+  const selection = screen.getByRole("combobox", { name: "Default browser" });
+  await user.click(selection);
+  await user.click(
+    await screen.findByRole("option", { name: "My workstation" }),
+  );
+  expect(selection.textContent).toContain("My workstation");
+  await user.click(browser);
+  expect(selection.textContent).toContain("Host Browser");
+  expect(save.disabled).toBe(true);
+  await user.click(browser);
+  await user.click(selection);
+  await user.click(
+    await screen.findByRole("option", { name: "My workstation" }),
+  );
+  await user.click(save);
+  await waitFor(() =>
+    expect(parse(savedContent!)).toMatchObject({
+      roots: [],
+      defaults: { browser_bindings: ["device-one", "host"] },
+    }),
+  );
+  expect(parse(savedContent!).defaults.environment_bindings).toEqual([]);
 });
