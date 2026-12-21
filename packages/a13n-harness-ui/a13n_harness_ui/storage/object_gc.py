@@ -3,6 +3,7 @@
 import asyncio
 from collections import deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from functools import partial
@@ -12,6 +13,7 @@ from stat import S_ISREG
 from time import monotonic, time
 from typing import Any, Literal
 
+from a13n_logging import get_logger
 from anyio import to_thread
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, FiniteFloat, TypeAdapter
@@ -28,6 +30,9 @@ from .display_index import DisplayIndex, live_sidecars
 from .display_pages import DisplayContent, DisplayPage
 from .models import ChildExecutionRecord, PlannedRestartRecord, ScheduleOccurrenceRecord, ThreadRecord
 from .objects import OBJECT_GRACE_SECONDS, ImmutableObjectStore, ObjectKind, ObjectRef
+
+_MAX_RECLAIM = 65_536
+_SWEEP_SECONDS = 30
 
 # Unlink outer manifests before their payload families. Within the display
 # chain, visit newer files first without opening any unreachable object.
@@ -295,10 +300,20 @@ class CheckpointPruner:
                 stage.unlink(missing_ok=True)
         return eligible
 
-    async def prune(self, *, limit: int = 4096) -> int:
-        return (await self.sweep(limit=limit)).reclaimed
+    async def prune(self, *, limit: int = _MAX_RECLAIM) -> int:
+        result = await self.sweep(limit=limit)
+        if result.status == "incomplete":
+            get_logger(__name__).warning("Checkpoint collection incomplete; totals unavailable")
+        else:
+            get_logger(__name__).info(
+                "Checkpoint collection: %s, %d candidates, %d reclaimed",
+                result.status,
+                result.candidates,
+                result.reclaimed,
+            )
+        return result.reclaimed
 
-    async def sweep(self, *, limit: int = 4096, dry_run: bool = False) -> SweepResult:
+    async def sweep(self, *, limit: int = _MAX_RECLAIM, dry_run: bool = False) -> SweepResult:
         if limit <= 0 and not dry_run:
             return SweepResult(status="bounded")
         try:
@@ -352,17 +367,18 @@ class CheckpointPruner:
             return replace(report, status="roots_changed")
         eligible = await _mutate(self._observe, candidates, now)
         started = monotonic()
-        limit = min(limit, 4096)
+        limit = min(limit, _MAX_RECLAIM)
         reclaimed = 0
         checked: dict[object, tuple[int, int]] = {}
-        for batch in batched(eligible[:limit], 64, strict=False):
-            if monotonic() - started >= 2:
-                return replace(report, status="bounded", reclaimed=reclaimed)
-            if await self._roots_changed(snapshot, checked):
-                await _mutate(self._observe, [], now)
-                return replace(report, status="roots_changed", reclaimed=reclaimed)
-            removed = await _mutate(self._objects.remove_gc_batch, batch, cutoff)
-            if removed is None:
-                return replace(report, status="busy", reclaimed=reclaimed)
-            reclaimed += removed
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="checkpoint-unlink") as helper:
+            for batch in batched(eligible[:limit], 64, strict=False):
+                if monotonic() - started >= _SWEEP_SECONDS:
+                    return replace(report, status="bounded", reclaimed=reclaimed)
+                if await self._roots_changed(snapshot, checked):
+                    await _mutate(self._observe, [], now)
+                    return replace(report, status="roots_changed", reclaimed=reclaimed)
+                removed = await _mutate(self._objects.remove_gc_batch, batch, cutoff, helper)
+                if removed is None:
+                    return replace(report, status="busy", reclaimed=reclaimed)
+                reclaimed += removed
         return replace(report, status="bounded" if len(eligible) > limit else "complete", reclaimed=reclaimed)

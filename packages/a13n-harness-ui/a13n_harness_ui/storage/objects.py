@@ -29,6 +29,8 @@ from a13n_harness_ui.errors import ObjectIntegrityError, StoreIntegrityError
 from .layout import StorageLayout
 
 if TYPE_CHECKING:
+    from concurrent.futures import ThreadPoolExecutor
+
     from a13n_harness_ui.settings import StorageSettings
 
 _SCHEMA_VERSION = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")]
@@ -352,27 +354,42 @@ class ImmutableObjectStore:
 
         return await to_thread.run_sync(remove)
 
-    def remove_gc_batch(self, references: tuple[tuple[ObjectRef, int], ...], cutoff: float) -> int | None:
-        """Recheck age and unlink under the same OS lock as old-object reuse."""
-        removed = 0
+    def remove_gc_batch(
+        self, references: tuple[tuple[ObjectRef, int], ...], cutoff: float, helper: ThreadPoolExecutor
+    ) -> int | None:
+        """Join both unlink lanes before releasing the old-object reuse lock."""
         try:
             with FileLock(self._gc_lock, timeout=0):
-                for ref, stamp in references:
-                    path = self._path_for(ref)
-                    try:
-                        stat = path.stat(follow_symlinks=False)
-                        if not S_ISREG(stat.st_mode) or stat.st_mtime_ns != stamp or stat.st_mtime >= cutoff:
-                            continue
-                        path.unlink()
-                    except FileNotFoundError:
-                        continue
-                    except PermissionError as exc:
-                        if getattr(exc, "winerror", None) in (5, 32):
-                            continue
-                        raise
-                    removed += 1
+                kind = references[0][0].object_kind
+                # Keep family transitions and newest-first display chains ordered.
+                if len(references) < 2 or kind != references[-1][0].object_kind or kind is ObjectKind.display_segment:
+                    return self._unlink_gc_files(references, cutoff)
+                partner = helper.submit(self._unlink_gc_files, references[::2], cutoff)
+                try:
+                    removed = self._unlink_gc_files(references[1::2], cutoff)
+                finally:
+                    other = partner.result()
+                return removed + other
         except Timeout:
             return None
+
+    def _unlink_gc_files(self, references: tuple[tuple[ObjectRef, int], ...], cutoff: float) -> int:
+        removed = 0
+        try:
+            for ref, stamp in references:
+                path = self._path_for(ref)
+                try:
+                    stat = path.stat(follow_symlinks=False)
+                    if not S_ISREG(stat.st_mode) or stat.st_mtime_ns != stamp or stat.st_mtime >= cutoff:
+                        continue
+                    path.unlink()
+                except FileNotFoundError:
+                    continue
+                except PermissionError as exc:
+                    if getattr(exc, "winerror", None) in (5, 32):
+                        continue
+                    raise
+                removed += 1
         finally:
             with self._count_lock:
                 self._count_delta -= removed

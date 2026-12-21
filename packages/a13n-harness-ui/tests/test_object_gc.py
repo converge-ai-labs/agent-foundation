@@ -254,6 +254,48 @@ async def test_cancelled_ledger_update_keeps_collector_lock(tmp_path, monkeypatc
                 await task
 
 
+async def test_parallel_unlinks_hold_reuse_lock_until_both_lanes_settle(tmp_path, monkeypatch):
+    from filelock import FileLock, Timeout
+
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        objects = store.objects
+        dead = [
+            (await objects.publish(object_kind=ObjectKind.continuation_state, object_schema_version="1", payload=i)).ref
+            for i in range(2)
+        ]
+        age_objects(store, dead)
+        gc = CheckpointPruner(store.database.sessions, objects, tmp_path, unreferenced_grace_seconds=0)
+        assert await gc.prune() == 0
+        objects.take_count_delta()
+        entered, release, finished = Event(), Event(), Event()
+        unlink = objects._unlink_gc_files
+
+        def pause(items, cutoff):
+            if items[0][0] == dead[0]:
+                entered.set()
+                assert release.wait(10)
+            removed = unlink(items, cutoff)
+            finished.set()
+            return removed
+
+        monkeypatch.setattr(objects, "_unlink_gc_files", pause)
+        task = asyncio.create_task(gc.sweep())
+        try:
+            assert await to_thread.run_sync(entered.wait, 5)
+            assert await to_thread.run_sync(finished.wait, 5)
+            task.cancel()
+            await asyncio.sleep(0)
+            with pytest.raises(Timeout), FileLock(objects._gc_lock, timeout=0):
+                pytest.fail("old-object reuse raced a pending unlink")
+            assert (await gc.sweep()).status == "busy"
+        finally:
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert objects.take_count_delta() == -2
+        assert not any(objects._path_for(ref).exists() for ref in dead)
+
+
 async def test_fresh_store_prune_does_not_read_checkpoint_objects(tmp_path, monkeypatch):
     async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
         await select(store, checkpoint())
