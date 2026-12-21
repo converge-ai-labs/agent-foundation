@@ -20,7 +20,11 @@ import {
 import { SavedEntry } from "./transcript";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TransportContext } from "../transport/context";
-import type { DisplayContentTarget } from "./display-projection";
+import {
+  projectDisplay,
+  type DisplayContentTarget,
+} from "./display-projection";
+import { displayItem } from "./test-display-fixture";
 import type { Schema, Transport } from "../transport/client";
 
 afterEach(cleanup);
@@ -32,6 +36,46 @@ const completed = (name: string, input = {}): ToolView => ({
   inputComplete: true,
   stopped: true,
 });
+
+const storedRef = {
+  id: "stored-preview",
+  media_type: "application/json",
+  size_bytes: 20_000,
+  preview: "",
+} satisfies Schema<"ContentRef">;
+
+function savedTool(
+  content: Schema<"Item">["content"],
+  content_refs?: Schema<"Item">["content_refs"],
+) {
+  const page = projectDisplay(
+    {
+      continuation_id: "C0",
+      completion_version: 0,
+      position: { attempt: 0, sequence: 0 },
+      items: [
+        { ...displayItem("call", 1, "tool_call", content), content_refs },
+      ],
+      turns: [],
+    },
+    "thread",
+  );
+  return savedToolGroups(page.entries).get(page.entries[0].parts[0])![0];
+}
+
+function renderHydratedTool(tool: ToolView, GET: ReturnType<typeof vi.fn>) {
+  const queries = new QueryClient();
+  render(
+    <QueryClientProvider client={queries}>
+      <TransportContext value={{ client: { GET } } as unknown as Transport}>
+        <ToolCall tool={tool} />
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  expect(GET).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button"));
+  return queries;
+}
 
 it("groups saved exploration across request/response entries without hiding an orphan or crossing prose", () => {
   const entries = [
@@ -380,6 +424,36 @@ it("keeps execution failures and cancellation requests visible without interpret
   ).toMatchObject({ issue: true, status: "Unavailable" });
 });
 
+it.each([
+  { value: [], externalized: true, phase: "Result received" },
+  {
+    value: { executions_listed: 27 },
+    externalized: true,
+    phase: "27 executions listed",
+  },
+  {
+    value: [{ execution_id: "exec-one" }],
+    externalized: false,
+    phase: "1 execution listed",
+  },
+  { value: [], externalized: false, phase: "0 executions listed" },
+])(
+  "reports $phase for a saved execution list",
+  ({ value, phase, externalized }) => {
+    const tool = savedTool(
+      { toolCallName: "tool_execution_info", value },
+      externalized ? { value: storedRef } : undefined,
+    );
+    expect(describeTool(tool).phase).toBe(phase);
+    render(<ToolActivity tools={[tool]} />);
+    if (phase === "Result received")
+      expect(screen.getByRole("button").textContent).not.toMatch(
+        /executions? listed/,
+      );
+    else expect(screen.getByRole("button").textContent).toContain(phase);
+  },
+);
+
 it("previews the same first command line for native and ACP calls without flattening scripts", () => {
   const command = "python3 - <<'PY'\nprint('body')\nPY";
   const native = completed("shell_exec", { command });
@@ -640,3 +714,108 @@ it("requests grouped work only on expansion and waits for all omitted result fie
   );
   queries.clear();
 });
+
+const retryPreview = "Invalid argument. " + "x".repeat(494);
+const retryFull = `${retryPreview} Full validation reason: expected a list.`;
+
+it.each([
+  { field: "value", independentText: false },
+  { field: "result", independentText: false },
+  { field: "value", independentText: true },
+])(
+  "hydrates retry $field without replacing independent failure text ($independentText)",
+  async ({ field, independentText }) => {
+    let finish!: (response: { data: { value: string } }) => void;
+    const GET = vi.fn(() => new Promise((resolve) => (finish = resolve)));
+    const tool = savedTool(
+      {
+        toolCallName: "verify_input",
+        toolCallId: "validate-one",
+        retry: true,
+        [field]: retryPreview,
+        // Even identical previews can come from an independent text field.
+        ...(independentText ? { text: retryPreview } : {}),
+      },
+      {
+        [field]: {
+          ...storedRef,
+          size_bytes: retryFull.length,
+          preview: retryPreview,
+        },
+      },
+    );
+    const queries = renderHydratedTool(tool, GET);
+    await screen.findByText("Loading…");
+    expect(GET).toHaveBeenCalledTimes(1);
+    await act(async () => finish({ data: { value: retryFull } }));
+    await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
+    expect(
+      await screen.findByText(independentText ? retryPreview : retryFull, {
+        selector: '[role="status"]',
+      }),
+    ).toBeTruthy();
+    if (independentText) expect(screen.queryByText(retryFull)).toBeNull();
+    queries.clear();
+  },
+);
+
+const exactEdit = {
+  file_path: "/work/file",
+  before: "observed before\n",
+  after: "observed after\n",
+};
+
+it.each([
+  { data: { value: exactEdit }, hasDiff: true },
+  { data: { value: { file_path: exactEdit.file_path } }, hasDiff: false },
+  { data: { value: exactEdit, truncated: true }, hasDiff: false },
+])(
+  "only reports a missing saved diff after a successful but unusable response ($data)",
+  async ({ data, hasDiff }) => {
+    let fail!: (reason: Error) => void;
+    const GET = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            fail = reject;
+          }),
+      )
+      .mockResolvedValue({ data });
+    const tool = savedTool(
+      {
+        toolCallName: "edit",
+        arguments: {
+          file_path: exactEdit.file_path,
+          old_string: "requested",
+          new_string: "replacement",
+        },
+        value: { ok: true },
+        applied_edit: { file_path: exactEdit.file_path, omitted: true },
+      },
+      { applied_edit: storedRef },
+    );
+    const queries = renderHydratedTool(tool, GET);
+    await waitFor(() => expect(GET).toHaveBeenCalledTimes(1));
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(screen.queryByText(/This older edit has no saved diff/)).toBeNull();
+    expect(screen.queryByText("Requested replacement")).toBeNull();
+    await act(async () => fail(new Error("Read failed")));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(screen.queryByText(/This older edit has no saved diff/)).toBeNull();
+    expect(screen.queryByText("Requested replacement")).toBeNull();
+    fireEvent.click(retry);
+    if (hasDiff) {
+      expect(await screen.findByText("+observed after")).toBeTruthy();
+      expect(
+        screen.queryByText(/This older edit has no saved diff/),
+      ).toBeNull();
+    } else {
+      expect(
+        await screen.findByText(/This older edit has no saved diff/),
+      ).toBeTruthy();
+      expect(screen.queryByText("+observed after")).toBeNull();
+    }
+    queries.clear();
+  },
+);

@@ -531,6 +531,15 @@ function HydratedToolDetails({
       case "value":
       case "result":
         hydrated.result = data.value;
+        if (
+          hydrated.retry &&
+          hydrated.failureFromResult &&
+          typeof data.value === "string" &&
+          data.value
+        ) {
+          hydrated.failure = data.value;
+          hydrated.generatedFailure = false;
+        }
         break;
       case "result_parts":
         if (Array.isArray(data.value))
@@ -538,6 +547,7 @@ function HydratedToolDetails({
         break;
       case "applied_edit":
         if (
+          !data.truncated &&
           record(data.value) &&
           typeof data.value.file_path === "string" &&
           typeof data.value.before === "string" &&
@@ -548,7 +558,9 @@ function HydratedToolDetails({
             before: data.value.before,
             after: data.value.after,
           };
-          hydrated.editOmitted = data.truncated;
+          hydrated.editOmitted = false;
+        } else {
+          hydrated.editOmitted = true;
         }
         break;
     }
@@ -561,9 +573,15 @@ function HydratedToolDetails({
     );
   if (hydrated.acp && !hydrated.edit)
     hydrated.edit = acpEdit(hydrated.acp, hydrated.name, hydrated.input);
+  const editAwaitingContent = targets.some(
+    (target, index) => target.field === "applied_edit" && !fields[index].data,
+  );
   return (
     <>
-      <ToolDetailsBody tool={hydrated} />
+      <ToolDetailsBody
+        tool={hydrated}
+        editAwaitingContent={editAwaitingContent}
+      />
       {actions && <ToolActions tool={hydrated} />}
       {fields.some((field) => field.isPending) && (
         <small role="status">{t("Loading…")}</small>
@@ -583,7 +601,13 @@ function HydratedToolDetails({
   );
 }
 
-function ToolDetailsBody({ tool }: { tool: ToolView }) {
+function ToolDetailsBody({
+  tool,
+  editAwaitingContent = false,
+}: {
+  tool: ToolView;
+  editAwaitingContent?: boolean;
+}) {
   const { t } = useTranslation();
   const info = describeTool(tool);
   const textResult = parsed(tool.result);
@@ -645,7 +669,7 @@ function ToolDetailsBody({ tool }: { tool: ToolView }) {
       {((tool.images?.length ?? 0) > 0 || tool.imageUnavailable) && (
         <ToolImages tool={tool} />
       )}
-      {tool.editOmitted && (
+      {tool.editOmitted && !editAwaitingContent && (
         <p role="status">
           {t(
             "This older edit has no saved diff. The current file may have changed since then.",

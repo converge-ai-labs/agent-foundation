@@ -137,7 +137,7 @@ function parts(
               ? "success"
               : undefined),
         value: content[resultField] ?? content.failure,
-        text: retry ? (text(content.text) ?? text(content.value)) : undefined,
+        text: retry ? text(content.text) : undefined,
         content_parts: array(content.result_parts),
         tool_images: array(content.tool_images),
         tool_image_unavailable: content.tool_image_unavailable === true,

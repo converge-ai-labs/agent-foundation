@@ -56,12 +56,22 @@ _NESTED = {
 }
 
 
-def _json(value: JsonValue) -> bytes:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+def _utf8(value: str) -> bytes | None:
+    try:
+        return value.encode()
+    except UnicodeEncodeError:
+        return None
+
+
+def _json(value: JsonValue) -> bytes | None:
+    try:
+        return _utf8(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+    except RecursionError:
+        return None
 
 
 def _prefix(value: str, limit: int = _PREVIEW_BYTES) -> str:
-    return value.encode()[:limit].decode(errors="ignore")
+    return value.encode(errors="backslashreplace")[:limit].decode(errors="ignore")
 
 
 def _parsed(value: JsonValue) -> JsonValue:
@@ -108,6 +118,9 @@ def _preview(field: str, value: JsonValue, stored: ContentRef | None, tool: Json
     if field == "text":
         return _prefix(value) if isinstance(value, str) else None
     parsed = _parsed(value)
+    if isinstance(value, str) and "\\u" in value and isinstance(parsed, (dict, list)) and _json(parsed) is None:
+        # JSON decoding can introduce lone surrogates into valid wire text.
+        return _prefix(value)
     if field == "applied_edit":
         if isinstance(parsed, dict) and isinstance(path := parsed.get("file_path"), str):
             return {"file_path": path, "omitted": True}
@@ -116,7 +129,7 @@ def _preview(field: str, value: JsonValue, stored: ContentRef | None, tool: Json
     if isinstance(parsed, dict):
         for limit in (128, 64, 24):
             preview = _tool_preview(parsed, limit)
-            if len(_json(preview)) <= _PREVIEW_BYTES:
+            if (encoded := _json(preview)) is not None and len(encoded) <= _PREVIEW_BYTES:
                 return preview
         # Keep original identity values when the exact header itself is large.
     elif isinstance(parsed, list):
@@ -124,7 +137,7 @@ def _preview(field: str, value: JsonValue, stored: ContentRef | None, tool: Json
             return {"executions_listed": len(parsed)}
         if all(isinstance(entry, dict) for entry in parsed):
             rows: list[JsonValue] = [_tool_preview(entry, 64) for entry in parsed if isinstance(entry, dict)]
-            if len(_json(rows)) <= _PREVIEW_BYTES:
+            if (encoded := _json(rows)) is not None and len(encoded) <= _PREVIEW_BYTES:
                 return rows
         # Apart from the execution count above, array results are detail-only.
         # Do not send a fragment that looks like a complete set of results.
@@ -155,20 +168,27 @@ def compact_work(item: Item) -> Item:
             continue
         value = content[field]
         stored = refs.get(field)
-        if stored is None and isinstance(value, str) and len(value) <= _PREVIEW_BYTES // 4:
-            continue
         media = "text/plain" if isinstance(value, str) else "application/json"
-        encoded = value.encode() if isinstance(value, str) else _json(value)
-        if len(encoded) <= _PREVIEW_BYTES and (stored is None or len(stored.preview.encode()) <= _PREVIEW_BYTES):
-            continue
-        summary = _preview(field, value, stored, name)
-        if summary is None:
+        encoded = _utf8(value) if isinstance(value, str) else _json(value)
+        stored_preview = _utf8(stored.preview) if stored else b""
+        if encoded is None:
+            # An in-memory value without a UTF-8 representation cannot be
+            # served as inline hydration. Keep an existing storage ref intact.
+            content[field] = _prefix(value) if isinstance(value, str) else [] if isinstance(value, list) else {}
             if stored is not None:
                 refs[field] = stored.model_copy(update={"preview": _prefix(stored.preview)})
             continue
-        text = summary if isinstance(summary, str) else _json(summary).decode()
+        if len(encoded) <= _PREVIEW_BYTES and stored_preview is not None and len(stored_preview) <= _PREVIEW_BYTES:
+            continue
+        summary = _preview(field, value, stored, name)
+        preview = _utf8(summary) if isinstance(summary, str) else _json(summary)
+        if summary is None or preview is None:
+            if stored is not None:
+                refs[field] = stored.model_copy(update={"preview": _prefix(stored.preview)})
+            continue
+        text = preview.decode()
         if stored is None:
-            if len(text.encode()) >= len(encoded):
+            if len(preview) >= len(encoded):
                 continue
             digest = sha256(b"\0".join((media.encode(), field.encode(), encoded))).hexdigest()[:32]
             refs[field] = ContentRef(

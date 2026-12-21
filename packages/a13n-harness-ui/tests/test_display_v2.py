@@ -13,6 +13,7 @@ from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
 from a13n_harness_ui.display_history import _COMPLETED_KEY, DisplayHistory, import_display_history
 from a13n_harness_ui.display_projection import display_entries
 from a13n_harness_ui.display_reader import DisplayAccess, context_header
+from a13n_harness_ui.display_wire import compact_work
 from a13n_harness_ui.errors import ThreadError
 from a13n_harness_ui.storage import display_index, display_pages, open_local_store
 from a13n_harness_ui.storage.continuations import ContinuationDisplayV2, publish_continuation, read_display_payload
@@ -1074,6 +1075,37 @@ async def test_conversation_skips_nonrenderable_inline_harness_context(tmp_path,
         window = await reader.read_window(access, thread_id, ref.logical_digest, window="conversation")
         assert (window.covered_first, window.covered_last) == (1, 6)
         assert window.items == raw.items[3:]
+
+
+async def test_conversation_hydrates_original_json_with_escaped_lone_surrogates(tmp_path, monkeypatch):
+    # The persisted string encodes as UTF-8. Decoding its inner JSON is what
+    # introduces the lone surrogate into a prospective structured preview.
+    payload = dumps({"text": "\ud800", "path": "\udc00", "extra": "x" * 600})
+    original = work_history([("tool_call", {"toolCallName": "view", "value": payload})])
+    async with selected(tmp_path, monkeypatch, original) as (_, store, thread_id, ref, _):
+        reader = store.display_reader
+        for guest in (False, True):
+            access = DisplayAccess(allowed, guest=guest)
+            window = await reader.read_window(access, thread_id, ref.logical_digest, window="conversation")
+            (item,) = window.items
+            preview = item.content["value"]
+            assert isinstance(preview, str) and payload.startswith(preview) and len(preview.encode()) == 512
+            value_ref = item.content_refs["value"]
+            assert value_ref.id.startswith("inline_") and value_ref.size_bytes == len(payload.encode())
+            assert r"\ud800" in window.model_dump_json()
+            full = await reader.read_field_content(
+                access, thread_id, ref.logical_digest, item.id, item.ordinal, "value", value_ref.id
+            )
+            assert full.value == payload and not full.truncated
+
+
+@pytest.mark.parametrize("value", [{"path": "\ud800"}, ["\udfff"]])
+async def test_wire_preview_of_unencodable_structured_value_can_be_serialized(value):
+    (item,) = work_history([("tool_call", {"toolCallName": "view", "value": value})]).items
+    preview = compact_work(item)
+    assert preview.content["value"] == ({} if isinstance(value, dict) else [])
+    assert not preview.content_refs
+    assert preview.model_dump_json()
 
 
 async def test_wire_work_previews_hydrate_only_authorized_exact_fields(tmp_path, monkeypatch):
