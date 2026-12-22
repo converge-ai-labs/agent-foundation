@@ -1,11 +1,13 @@
 """Test servers signal successful or failed startup and preserve application lifespan ownership."""
 
+import asyncio
 from contextlib import asynccontextmanager
 
 import httpx2
 import pytest
 from fastapi import FastAPI
 
+from . import http_support
 from .http_support import serve_http
 
 pytestmark = pytest.mark.anyio
@@ -45,3 +47,23 @@ async def test_failed_http_startup_wakes_the_caller():
     with pytest.raises(RuntimeError, match="exited before startup completed"):
         async with serve_http(FastAPI(lifespan=lifetime), lifespan="on"):
             pytest.fail("A server whose startup failed must not be yielded")
+
+
+async def test_stalled_http_shutdown_is_cancelled_and_reported(monkeypatch):
+    finished = asyncio.Event()
+    shutdown = http_support._Server.shutdown
+
+    async def stall(server, sockets=None):
+        await shutdown(server, sockets)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(http_support._Server, "shutdown", stall)
+    monkeypatch.setattr(http_support, "_SERVER_SHUTDOWN_SECONDS", 0.1)
+    async with asyncio.timeout(2):
+        with pytest.raises(TimeoutError, match="Test HTTP server did not finish shutting down"):
+            async with serve_http(FastAPI(), lifespan="off"):
+                pass
+    assert finished.is_set()

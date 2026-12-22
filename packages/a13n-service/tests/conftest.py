@@ -1151,7 +1151,8 @@ def settings(request: pytest.FixtureRequest, database: Database, redis_url: str,
         encryption={"active_key_id": "test", "keys": {"test": base64.b64encode(b"k" * 32).decode()}},
         providers={"require_https": False},
         control={"stream_refresh_seconds": 0.1, "update_notices_enabled": False},
-        worker={"scan_seconds": 0.05, "authority_seconds": 0.05},
+        worker={"scan_seconds": 0.05, "authority_seconds": 0.25, "drain_seconds": 1.0},
+        tool_executions={"shutdown_grace_seconds": 1.0, "finalization_seconds": 1.0},
         monitoring={"enabled": monitoring_enabled},
         # On a loaded machine an application's first connection can take longer than the default 2 s startup check.
         server={"readiness_timeout": 30},
@@ -1843,7 +1844,7 @@ def serve(
 @pytest.fixture
 async def executing(settings: Settings, service_app: Callable[..., FastAPI]) -> AsyncIterator[SimpleNamespace]:
     """The all-role application: `service` plus a worker executing runs, polling at test speed."""
-    worker = settings.worker.model_copy(update={"scan_seconds": 0.04, "authority_seconds": 0.05})
+    worker = settings.worker.model_copy(update={"scan_seconds": 0.04})
     control = settings.control.model_copy(update={"scan_seconds": 0.25, "stream_refresh_seconds": 0.1})
     fast = settings.model_copy(update={"worker": worker, "control": control})
     async with _serve(fast, "all", service_app, _sweep_profile="executing") as served:
@@ -1861,7 +1862,7 @@ async def _skill_service(settings: Settings, service_app: Callable[..., FastAPI]
                     root=settings.objects.root.parent / "skill-environments",
                 )
             ),
-            "worker": settings.worker.model_copy(update={"scan_seconds": 0.04, "authority_seconds": 0.05}),
+            "worker": settings.worker.model_copy(update={"scan_seconds": 0.04}),
             "control": settings.control.model_copy(update={"scan_seconds": 0.25, "stream_refresh_seconds": 0.1}),
         }
     )

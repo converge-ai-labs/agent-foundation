@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 import uvicorn
 
+_SERVER_SHUTDOWN_SECONDS = 5
+
 
 class _Server(uvicorn.Server):
     def __init__(self, config: uvicorn.Config) -> None:
@@ -82,8 +84,14 @@ async def serve_http(app: Any, *, lifespan: Literal["auto", "on", "off"] = "auto
     finally:
         server.should_exit = True
         server._exit.set()
-        if not server.started:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        else:
-            await task
+        try:
+            if server.started:
+                # Uvicorn's graceful timeout covers connections and requests, not its entire shutdown.
+                done, _ = await asyncio.wait((task,), timeout=_SERVER_SHUTDOWN_SECONDS)
+                if not done:
+                    raise TimeoutError("Test HTTP server did not finish shutting down")
+                await task
+        finally:
+            if not server.started or not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)

@@ -36,12 +36,12 @@ from a13n_service.resources.assets.schemas import Asset
 from a13n_service.resources.assets.service import get_asset
 from a13n_service.resources.memories.schemas import MemoryMounts, SessionMemorySettings
 from a13n_service.resources.models.service import resolve_model
+from a13n_service.runs import realtime_transport
 from a13n_service.runs.admission import requires_model_reservation
 from a13n_service.runs.attempts import Lease, prove
 from a13n_service.runs.budgets.admission import require_within_budget
 from a13n_service.runs.realtime_transport import (
     CONTROL_OVERFLOWS,
-    HEARTBEAT_SECONDS,
     PCM_DISCONTINUITIES,
     AttachTimeout,
     Offer,
@@ -1228,7 +1228,7 @@ async def relay(
     async def pulse() -> None:
         await attached.wait()
         while True:
-            await asyncio.sleep(HEARTBEAT_SECONDS)
+            await asyncio.sleep(realtime_transport.HEARTBEAT_SECONDS)
             await pipe.send(b"ping")
 
     async def receive() -> CallEnd | None:
@@ -1516,7 +1516,7 @@ async def _worker_io(pipe: Pipe, channel: Channel) -> AsyncIterator[None]:
         try:
             while True:
                 await pipe.send(b"ping")
-                await asyncio.sleep(HEARTBEAT_SECONDS)
+                await asyncio.sleep(realtime_transport.HEARTBEAT_SECONDS)
         except ServiceError:
             channel.failed = True
             channel.closed.set()
@@ -1527,7 +1527,7 @@ async def _worker_io(pipe: Pipe, channel: Channel) -> AsyncIterator[None]:
     try:
         yield
         if channel.finished.is_set():
-            await asyncio.wait((writer,), timeout=2 * HEARTBEAT_SECONDS)
+            await asyncio.wait((writer,), timeout=2 * realtime_transport.HEARTBEAT_SECONDS)
     finally:
         for task in workers:
             task.cancel()

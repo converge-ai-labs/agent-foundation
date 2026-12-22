@@ -378,19 +378,20 @@ async def test_a_draining_worker_hands_the_run_off(serve, settings, scripted_mod
         submitted = await runs_kit.start_thread(service, agent, "hand me off")
         run_id = submitted["run"]["id"]
         gate = asyncio.Event()
-        scripted_model.say("aborted", gate=gate)
+        scripted_model.say("unexpected request", gate=gate)
         draining = await runs_kit.attempt(service, handoff=True)
         try:
             await asyncio.wait_for(asyncio.shield(draining), timeout=10)
+            # The drain was requested before the model boundary. Only the next attempt may call the model.
+            assert scripted_model.requests.empty()
         finally:
             gate.set()
             if not draining.done():
                 draining.cancel()
                 await asyncio.gather(draining, return_exceptions=True)
+            scripted_model.turns.clear()
         handed = await runs_kit.get_run(service, run_id)
         assert handed["status"] == "accepted"
-        # The request was cancelled as it started; whether it reached the model does not matter.
-        scripted_model.turns.clear()
 
         scripted_model.say("Continued")
         resumed = await runs_kit.attempt(service)
