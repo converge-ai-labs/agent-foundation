@@ -118,11 +118,11 @@ class ModalCloud:
                 result=result, metadata=api.SandboxHandleMetadata(app_id="ap-fixture", result=result)
             )
         elif name == "SandboxTagsGet":
+            target = self.sandboxes.get(request.sandbox_id)
+            if target is None:
+                raise GRPCError(Status.NOT_FOUND)
             response = api.SandboxTagsGetResponse(
-                tags=[
-                    api.SandboxTag(tag_name=k, tag_value=v)
-                    for k, v in self.sandboxes[request.sandbox_id]["tags"].items()
-                ]
+                tags=[api.SandboxTag(tag_name=k, tag_value=v) for k, v in target["tags"].items()]
             )
         elif name == "SandboxTagsSet":
             self.sandboxes[request.sandbox_id]["tags"].update({t.tag_name: t.tag_value for t in request.tags})
@@ -169,6 +169,41 @@ class ModalCloud:
         else:
             raise GRPCError(Status.UNIMPLEMENTED, name)
         await stream.send_message(response)
+
+
+@pytest.mark.anyio
+async def test_modal_real_sdk_stop_of_missing_sandbox_is_idempotent(tmp_path, monkeypatch):
+    cloud = ModalCloud(tmp_path)
+    server = Server([cloud])
+    await server.start("127.0.0.1", 0)
+    try:
+        port = server._server.sockets[0].getsockname()[1]
+        monkeypatch.setenv("MODAL_SERVER_URL", f"http://127.0.0.1:{port}")
+        monkeypatch.setenv("MODAL_SANDBOX_V2", "false")
+        definition = ProviderCatalog(BUILT_IN_ENVIRONMENT_PROVIDERS)["modal"]
+        config = definition.validate_environment({"image": "im-envd", "envd_management": "managed"})
+        state = EnvironmentState(
+            provider_key="modal",
+            state_version="1",
+            state={
+                "target_id": "sb-nGEijt9WbBMlGrsPH9FOa1",
+                "environment_id": "env-fixture",
+                "configuration_fingerprint": config.fingerprint,
+            },
+        )
+        provider = await definition.open_provider(
+            configuration={"workspace": "fixture", "app_name": "fixture"},
+            credential={"token_id": "fixture", "token_secret": "fixture"},
+        )
+        try:
+            result = await provider.stop(config, environment_id="env-fixture", state=state, operation_id="op-stop")
+            assert result == state
+            assert "SandboxTerminate" not in cloud.calls
+        finally:
+            await provider.close()
+    finally:
+        server.close()
+        await server.wait_closed()
 
 
 @pytest.mark.parametrize("desktop", [False, True])
