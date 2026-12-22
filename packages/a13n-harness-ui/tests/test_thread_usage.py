@@ -153,14 +153,14 @@ def test_legacy_acp_cache_coverage_is_independent_for_reads_and_writes() -> None
 
     aggregate = _Aggregation()
     record = _model(1).model_copy(update={"source": "acp"})
-    aggregate.add(1, False, _summarize_record(record), _NOW, _NOW, 1)
+    aggregate.add(False, _summarize_record(record), 1)
     root = aggregate.view("thread-root", {}).root
     assert dict(root.tokens)["cache_read_tokens"] == 60
     assert (root.unknown_cache_reads, root.unknown_cache_writes) == (0, 1)
 
     usage = BoundedRequestUsage(input_tokens=100, output_tokens=20, cache_write_tokens=8)
     child = _model(2, child=True).model_copy(update={"source": "acp", "request_usage": usage})
-    aggregate.add(2, True, _summarize_record(child), _NOW, _NOW, 2)
+    aggregate.add(True, _summarize_record(child), 2)
     view = aggregate.view("thread-root", {})
     assert dict(view.combined.tokens)["cache_write_tokens"] == 8
     assert (view.descendants.unknown_cache_reads, view.descendants.unknown_cache_writes) == (1, 0)
@@ -613,19 +613,18 @@ async def test_delta_reporter_retries_refines_and_restores_a_scope(tmp_path, mon
         assert "named-model" in dict((await repository.snapshot(thread_id="thr_root")).models)
 
 
-def _projected_rows(sequence, descendant, records, observed, through):
+def _projected_rows(sequence, descendant, records, observed, through, scopes):
     from a13n_harness_ui.storage.usage import encode_usage_entry
     from a13n_harness_ui.storage.usage_index import StoredScopeHeader
 
     scope = _snapshot(_model(0)).scope
     header = StoredScopeHeader(scope=scope, observed_through=through, record_count=len(records)).model_dump_json()
+    scopes[sequence] = (descendant, observed, header)
     return [
         (
             sequence,
-            descendant,
+            record.run_id,
             encode_usage_entry(record, ordinal, descendant=descendant)["summary_json"],
-            observed,
-            header,
         )
         for ordinal, record in enumerate(records)
     ]
@@ -647,17 +646,18 @@ def test_usage_snapshot_captures_pricing_only_for_missing_model_names(monkeypatc
     models = [
         _model(index).model_copy(update={"model_id": recipe}) for index, recipe in enumerate(("recipe-a", "recipe-b"))
     ]
-    rows = _projected_rows(1, False, models, _NOW, _NOW)
+    scopes = {}
+    rows = _projected_rows(1, False, models, _NOW, _NOW, scopes)
     recipes = [("recipe-a", "a", "provider:first"), ("recipe-b", "b", "provider:second")]
 
-    assert usage._build_usage_snapshot("root", (), (), None).combined.model_requests == 0
+    assert usage._build_usage_snapshot("root", (), {}, (), None).combined.model_requests == 0
     configured = usage._build_usage_snapshot(
-        "root", rows, recipes, {"a": ("First", "provider:first"), "b": ("Second", "provider:second")}
+        "root", rows, scopes, recipes, {"a": ("First", "provider:first"), "b": ("Second", "provider:second")}
     )
     assert {model.display_name for model in configured.model_scopes} == {"First", "Second"}
     assert captures == 0
 
-    removed = usage._build_usage_snapshot("root", rows, recipes, None)
+    removed = usage._build_usage_snapshot("root", rows, scopes, recipes, None)
     assert {model.display_name for model in removed.model_scopes} == {"provider/first", "provider/second"}
     assert captures == 1
 
@@ -706,20 +706,23 @@ def test_packed_views_match_ordered_ledger_winners(seed) -> None:
         raw_rows.append((sequence, sequence % 3 == 1, records, observed, through))
 
     family = {}
+    scopes = {}
     winner_rows = []
     for sequence, child, records, observed, through in raw_rows:
         for record in records:
             if record.record_id not in family:
                 family[record.record_id] = (child, record, observed, through)
-                winner_rows.extend(_projected_rows(sequence, child, [record], observed, through))
+                winner_rows.extend(_projected_rows(sequence, child, [record], observed, through, scopes))
 
     recipes = [("recipe-a", "display-key", "provider:route"), ("recipe-b", None, None)]
     identities = {"display-key": ("Current display name", "provider:route")}
-    reference = _build_usage_snapshot("root", winner_rows, recipes, identities)
+    # A scope with no winning contributions must not extend coverage or require decoding.
+    scopes[99] = (False, _NOW - timedelta(days=1), "unreadable")
+    reference = _build_usage_snapshot("root", winner_rows, scopes, recipes, identities)
     assert reference.first_observed_at == min(observed for _, _, observed, _ in family.values())
     assert reference.observed_through == max(through for _, _, _, through in family.values())
     assert any(model.display_name == "Current display name" for model in reference.model_scopes)
-    changed = _build_usage_snapshot("root", winner_rows, recipes, {"display-key": ("Renamed", "new:route")})
+    changed = _build_usage_snapshot("root", winner_rows, scopes, recipes, {"display-key": ("Renamed", "new:route")})
     assert any(model.display_name == "Renamed" for model in changed.model_scopes)
     assert changed.combined == reference.combined
 
