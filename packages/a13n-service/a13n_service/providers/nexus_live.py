@@ -97,7 +97,10 @@ class NexusLiveModel(RealtimeModel):
         model_request_parameters: ModelRequestParameters,
     ) -> AsyncIterator[RealtimeConnection]:
         instructions = session_instructions(messages, model_request_parameters)
-        voice = "Delegate requests for actions and tool use to the client. Wait for its result before claiming success."
+        delegation = (
+            "Delegate requests for actions and tool use to the client. Wait for its result before claiming success."
+        )
+        voice = f"{instructions}\n\n{delegation}" if instructions else delegation
         async with open_peer(
             self.client, self.policy, self.base, self.headers, self.ability, self.duration, voice
         ) as peer:

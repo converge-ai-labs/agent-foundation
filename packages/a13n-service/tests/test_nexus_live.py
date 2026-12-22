@@ -62,6 +62,7 @@ async def test_unclaimed_task_is_cancelled_before_ticket_disclosure():
 
 
 async def test_duplex_screen_and_delegated_tool(monkeypatch):
+    instructions = "Always respond in French."
     remote = RTCPeerConnection(RTCConfiguration(iceServers=[]))
     speaker = Microphone()
     remote.addTrack(speaker)
@@ -80,12 +81,16 @@ async def test_duplex_screen_and_delegated_tool(monkeypatch):
 
     socket.__aiter__.side_effect = watch
 
+    voice = ""
+
     async def signal(raw):
+        nonlocal voice
         frame = json.loads(raw)
         if frame["type"] == "authenticate":
             assert frame == {"type": "authenticate", "connection_ticket": "single-use"}
             await messages.put('{"type":"offer_required"}')
         elif frame["type"] == "offer":
+            voice = frame["session"]["instructions"]
             await remote.setRemoteDescription(RTCSessionDescription(sdp=frame["sdp"], type="offer"))
             await remote.setLocalDescription(await remote.createAnswer())
             await messages.put(json.dumps({"type": "answer", "sdp": remote.localDescription.sdp}))
@@ -116,6 +121,7 @@ async def test_duplex_screen_and_delegated_tool(monkeypatch):
             return httpx2.Response(200, json=task())
         assert request.url.path == "/v1/chat/completions"
         assert payload["model"] == "planner" and payload["tools"][0]["function"]["name"] == "inspect_button"
+        assert instructions in payload["messages"][0]["content"]
         text, image = payload["messages"][-1]["content"]
         assert "read the label" in text["text"] and image["image_url"]["url"].startswith("data:image/jpeg;base64,")
         plans.append(payload)
@@ -125,7 +131,7 @@ async def test_duplex_screen_and_delegated_tool(monkeypatch):
         fn = {"name": "inspect_button", "arguments": '{"number":7}'}
         return httpx2.Response(200, json={"choices": [{"message": {"tool_calls": [{"function": fn}]}}]})
 
-    agent = Agent()
+    agent = Agent(instructions=instructions)
 
     @agent.tool_plain
     def inspect_button(number: int) -> str:
@@ -159,6 +165,9 @@ async def test_duplex_screen_and_delegated_tool(monkeypatch):
         async with asyncio.timeout(12), httpx2.AsyncClient(transport=httpx2.MockTransport(gateway)) as client:
             model = NexusLiveModel("live+planner", client=client, policy=EndpointPolicy(), base=BASE, token="local")
             async with agent.realtime(model).session() as session:
+                assert instructions in voice
+                assert "Delegate requests for actions and tool use to the client." in voice
+                assert "Wait for its result before claiming success." in voice
                 reader = asyncio.create_task(receive(session))
                 audio = asyncio.create_task(hear_audio(session.stream_audio()))
                 try:
