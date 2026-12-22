@@ -8,6 +8,7 @@ import httpx
 import pytest
 from a13n_harness import HarnessBuilder, HarnessEvent, HarnessExtensionEvent, RunBindings
 from a13n_stream_protocol import DESKTOP_OVERLAY_EVENT, AguiObservationError, HarnessAguiObserver
+from a13n_stream_protocol.acp import AcpRunStream
 from a13n_stream_protocol.display import (
     MAX_FIELD_CHARS,
     MAX_OBSERVATION_BYTES,
@@ -19,6 +20,7 @@ from a13n_stream_protocol.display import (
     bounded_live_item,
 )
 from a13n_stream_protocol.observer import ObserverContinuation
+from acp import schema
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability, ModelFallback
 from pydantic_ai.messages import (
@@ -1088,6 +1090,53 @@ def _codeact_start(execution_id, call_id, scope=None, **fields):
         catalog_fingerprint="b" * 64,
         **fields,
     )
+
+
+@pytest.mark.parametrize("delayed", [False, True], ids=["start", "progress"])
+def test_acp_wrapped_runner_attaches_codeact_to_the_peer_row(delayed):
+    events = []
+    stream = AcpRunStream("thread", "run", events.append)
+    call_id = "call_1234"
+    execution_id = "codeact-" + "a" * 32
+    args = {"code": "await browser_observe()"}
+    envelope = {"ServerName": "harness-host", "ToolName": "run_code", "Arguments": args}
+    stream.update(
+        schema.ToolCallStart(
+            tool_call_id=call_id,
+            title="MCP Tool run_code",
+            name="call_mcp_tool",
+            kind="execute",
+            status="in_progress",
+            raw_input=None if delayed else envelope,
+        )
+    )
+    events.append(_codeact_start(execution_id, call_id))
+    events.append(
+        _codeact_event(
+            execution_id,
+            "tool_call_started",
+            nested_tool_call_id="one",
+            ordinal=1,
+            canonical_tool_name="browser_observe",
+            sandbox_tool_name="browser_observe",
+        )
+    )
+    if delayed:
+        stream.update(schema.ToolCallProgress(tool_call_id=call_id, raw_input=envelope))
+    stream.update(schema.ToolCallProgress(tool_call_id=call_id, name="call_mcp_tool", status="completed"))
+    stream.finish()
+    (start,) = [event for event in events if event["type"] == "TOOL_CALL_START"]
+    assert start["toolCallName"] == ("call_mcp_tool" if delayed else "run_code")
+    assert [json.loads(event["delta"]) for event in events if event["type"] == "TOOL_CALL_ARGS"] == [args]
+    fold = DisplayFold("run")
+    fold.fold(events)
+    (item,) = [item for item in fold.items.values() if item.kind == "tool_call"]
+    content = item.model_dump(mode="json")["content"]
+    assert content["toolCallId"] == call_id
+    assert content["toolCallName"] == content["acp"]["name"] == "run_code"
+    assert content["acp"]["hostTool"] is True
+    assert json.loads(content["arguments"]) == args
+    assert content["codeact"]["calls"][0]["tool"] == "browser_observe"
 
 
 @pytest.mark.parametrize("acp", [False, True], ids=["native", "acp"])

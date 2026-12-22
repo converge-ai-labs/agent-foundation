@@ -612,6 +612,22 @@ for line in sys.stdin.buffer:
                     text("Duplicate completion boilerplate.")
                 send(id=ident, result={"stopReason": "end_turn"})
                 continue
+        if MODE == "ui" and message == "quiet-wrapped":
+            # MCP can run before the peer announces its tool call ID.
+            result = mcp("tools/call", {"name": "finish_silently", "arguments": {}})
+            assert json.loads(result["content"][0]["text"])["silent"] is True
+            for server in ("harness-host", "other"):
+                update(
+                    "tool_call",
+                    toolCallId=server,
+                    title="MCP Tool finish_silently",
+                    name="call_mcp_tool",
+                    rawInput={"ServerName": server, "ToolName": "finish_silently", "Arguments": {}},
+                )
+                update("tool_call_update", toolCallId=server, status="completed")
+                text(f"Reply after {server}.")
+            send(id=ident, result={"stopReason": "end_turn"})
+            continue
         if MODE == "ui" and message in {"quiet-wait-steer", "quiet-then-peer-tool", "quiet-goal"}:
             completion = finish_silently()
             if message == "quiet-goal":
@@ -659,13 +675,27 @@ for line in sys.stdin.buffer:
         ):
             params = json.loads(request.removeprefix("codeact-mcp:"))
             call_id = params.pop("call_id", f"peer-codeact-{ident}")
-            update(
-                "tool_call",
-                toolCallId=call_id,
-                title=params["name"],
-                status="in_progress",
-                _meta={"claudeCode": {"toolName": f"mcp__harness-host__{params['name']}"}},
-            )
+            if wrapper := params.pop("wrapper", None):
+                envelope = {"ServerName": "harness-host", "ToolName": params["name"], "Arguments": params["arguments"]}
+                update(
+                    "tool_call",
+                    toolCallId=call_id,
+                    title=f"MCP Tool {params['name']}",
+                    name="call_mcp_tool",
+                    status="in_progress",
+                    rawInput=envelope if wrapper == "start" else None,
+                )
+                if wrapper == "progress":
+                    update("tool_call_update", toolCallId=call_id, rawInput=envelope)
+                update("tool_call_update", toolCallId=call_id, name="call_mcp_tool", status="in_progress")
+            else:
+                update(
+                    "tool_call",
+                    toolCallId=call_id,
+                    title=params["name"],
+                    status="in_progress",
+                    _meta={"claudeCode": {"toolName": f"mcp__harness-host__{params['name']}"}},
+                )
             tool = mcp("tools/call", params)
             update("tool_call_update", toolCallId=call_id, status="failed" if tool.get("isError") else "completed")
             text(json.dumps(tool))
