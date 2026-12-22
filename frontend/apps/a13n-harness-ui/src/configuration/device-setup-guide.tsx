@@ -56,10 +56,12 @@ export function DeviceBrowserHelp({ issue }: { issue: DeviceBrowserIssue }) {
         ) : (
           <ol>
             <li>
-              {t("Restart Envd on the device with your usual options:")}
+              {t(
+                "Add this option to your existing Envd command and restart Envd:",
+              )}
               <CopyableValue
-                label={t("Copy command")}
-                value={`a13n-envd connect --browser auto '${window.location.origin}'`}
+                label={t("Copy browser option")}
+                value="--browser auto"
               />
             </li>
             <li>
