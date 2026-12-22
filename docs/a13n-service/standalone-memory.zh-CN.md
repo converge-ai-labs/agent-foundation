@@ -1,9 +1,9 @@
 ---
 title: 独立记忆参考
-description: 创建独立的版本化文件记忆与 Mem0 语义记录记忆，直接挂载到 Service 线程并管理历史修订版本。
+description: 创建独立的版本化文件记忆与 Mem0 或 Supermemory 语义记录记忆，直接挂载到 Service 线程并管理历史修订版本。
 ---
 
-当不需要跨团队共享的[记忆空间（Memory Spaces）](memory.md)时，可创建独立的**文件记忆**（基于 PostgreSQL 的版本化 Markdown 文件树）或**记录记忆**（基于 Mem0 的语义向量记录），并直接挂载到线程上。
+当不需要跨团队共享的[记忆空间（Memory Spaces）](memory.md)时，可创建独立的**文件记忆**（基于 PostgreSQL 的版本化 Markdown 文件树）或**记录记忆**（基于 Mem0 或 Supermemory 的语义记录），并直接挂载到线程上。
 
 ## 创建文件记忆
 
@@ -43,6 +43,8 @@ curl -X POST "${A13N_SERVICE_URL%/}/api/v1/memories" \
   -d '{"name": "User facts", "type": "mem0_platform", "provider_id": "memprov_...",
        "guide": "Record one stable fact about the user per record."}'
 ```
+
+使用 Supermemory 时，创建提供方和记录记忆时都将 `type` 设为 `supermemory`。提供方的 `config` 填 `{}` 时默认使用 `https://api.supermemory.ai`，也可以将 `config.base_url` 设为 Service 端点策略允许的可信地址。在 `credential.api_key` 中填写 [Supermemory API 密钥](https://console.supermemory.ai/keys)。建议省略 `namespace`，让 Service 自动生成专用命名空间。自定义名称限 1 至 100 个英文字母、数字、下划线、冒号或连字符。**删除记忆后，Service 会清空整个命名空间，包括原有数据。**
 
 ### 读取与编辑记录
 

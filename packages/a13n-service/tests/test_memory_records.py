@@ -77,6 +77,21 @@ async def test_memory_providers_describe_and_probe_their_backend(service) -> Non
     assert (failed["status"], failed["message"]) == ("failed", "unavailable")
 
 
+async def test_supermemory_validates_namespace_before_claiming_it(service: SimpleNamespace) -> None:
+    created = await service.client.post(
+        f"{service.api}/memory-providers",
+        json={"name": "Supermemory", "type": "supermemory", "config": {}, "credential": {"api_key": "test"}},
+    )
+    assert created.status_code == 201, created.text
+    body = {"name": "Facts", "type": "supermemory", "provider_id": created.json()["id"]}
+    url = f"{service.api}/memories"
+    refused = await service.client.post(url, json={**body, "namespace": "team/alice"})
+    assert refused.status_code == 400 and refused_field(refused) == "namespace"
+    accepted = await service.client.post(url, json=body)
+    assert accepted.status_code == 201, accepted.text
+    assert accepted.json()["namespace"] == memories.default_namespace(accepted.json()["id"])
+
+
 async def test_record_memories_own_a_provider_namespace(service) -> None:  # type: ignore[no-untyped-def]
     base = f"{service.api}/memories"
     provider = await with_fake_records(service)

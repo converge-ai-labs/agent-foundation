@@ -1,14 +1,14 @@
 ---
 title: 记忆
-description: 为 Harness 智能体挂载带版本校验的文件记忆或语义化 Mem0 记录存储，使知识与用户偏好跨线程持久保留。
+description: 为 Harness 智能体挂载带版本校验的文件记忆，或使用 Mem0 或 Supermemory 存储语义记录，使知识与用户偏好跨线程持久保留。
 ---
 
 当一个线程沉淀的经验需要供后续其他线程复用时，使用**记忆**；仅限单个线程内的任务列表与笔记请使用[工作状态](context.md#working-state)。
 
-| 记忆类型 | 能力                     | 模型读写方式                                                  |
-| -------- | ------------------------ | ------------------------------------------------------------- |
-| 文件记忆 | `FileMemoryCapability`   | UTF-8 Markdown 目录树（`DirectoryFileStore`），支持乐观锁校验 |
-| 记录记忆 | `RecordMemoryCapability` | 按语义相似度自动召回的短事实（`MEM0_OSS` / `MEM0_PLATFORM`）  |
+| 记忆类型 | 能力                     | 模型读写方式                                                                 |
+| -------- | ------------------------ | ---------------------------------------------------------------------------- |
+| 文件记忆 | `FileMemoryCapability`   | UTF-8 Markdown 目录树（`DirectoryFileStore`），支持乐观锁校验                |
+| 记录记忆 | `RecordMemoryCapability` | 按语义相似度自动召回的短事实（`MEM0_OSS` / `MEM0_PLATFORM` / `SUPERMEMORY`） |
 
 ## 文件记忆
 
@@ -82,3 +82,21 @@ async with (
 ```
 
 每次 Run 启动时，`<memory-recall>` 会自动注入最相关的记录（设置 `recall=False` 可关闭自动召回）。模型通过 `memory_record_search`、`memory_record_list`、`memory_record_add`、`memory_record_update` 与 `memory_record_delete` 检索和更新记录（`read` 挂载仅开放检索与列表）。自定义向量后端可实现 `RecordStore`。
+
+使用托管的 Supermemory 时，请设置 `SUPERMEMORY_API_KEY`，并为每份记忆分配独立的命名空间。
+
+```python
+import os
+from a13n_harness.providers.memory import SUPERMEMORY
+
+async with SUPERMEMORY.open(
+    {}, {"api_key": os.environ["SUPERMEMORY_API_KEY"]}, namespace="alice_facts"
+) as store:
+    await store.add("We chose monthly billing.")
+    for match in await store.search("billing", limit=5):
+        print(match.text)
+```
+
+空配置默认使用 `https://api.supermemory.ai`。如需使用其他可信端点，请将第一个参数设为 `{"base_url": "https://memory.example.com"}`。默认 HTTP 客户端只允许访问公网 HTTPS 端点。
+
+命名空间长度为 1 至 100 个字符，可使用英文字母、数字、下划线、冒号和连字符。混合搜索会把匹配的文本片段和提取出的记忆对应到原始记录，同一条记录只返回一次。写入时会等待索引完成并核对原文，记忆提取可在后台继续。如果收到 `write_unconfirmed`，请先查看已有记录，再决定是否重新写入。

@@ -6,13 +6,13 @@ Record memory lets an Agent keep short records that later conversations recall b
 
 A memory's guide is authored guidance and belongs to the run's instructions. Records are data written by conversations: the records closest to a run's input enter history as untrusted context, only at the run's first input.
 
-The Harness owns the store contract, the Memory Provider definition type, the mem0 definitions over REST, and `RecordMemoryCapability`. It keeps nothing across runs: the Host opens one store per mount.
+The Harness owns the store contract, the Memory Provider definition type, the Mem0 and Supermemory REST definitions, and `RecordMemoryCapability`. It keeps nothing across runs: the Host opens one store per mount.
 
 ## Ownership
 
 | Concern                                                                      | Owner                                                 |
 | ---------------------------------------------------------------------------- | ----------------------------------------------------- |
-| Store contract, Memory Provider definitions, mem0 stores                     | `a13n_harness.providers.memory`                       |
+| Store contract, Memory Provider definitions, built-in stores                 | `a13n_harness.providers.memory`                       |
 | Mount instructions, record tools, and recall                                 | `RecordMemoryCapability`                              |
 | Memory resources, namespaces, mounts, access decisions, guide and recall     | Host                                                  |
 | One opened store per mount, bound to its namespace                           | Host                                                  |
@@ -42,7 +42,7 @@ A store raises `MemoryStoreError` with `record_not_found`, `invalid_text`, `inva
 
 `MemoryProviderDefinition` is the Memory domain of the [Provider Subsystem](22-provider-subsystem.md). It adds `open_store`, and `open(configuration, credential=None, *, namespace, http=None)` validates the configuration and credential at the call and opens a `RecordStore` bound to `namespace` when its context is entered. With `http`, the store uses that client, which stays the caller's. Without it, the store owns a client that reaches public HTTPS endpoints only and closes it on exit.
 
-Memory Providers back record memories only; a definition declares no kind. File memories use a store the Host supplies, and the types `postgres` and `directory` are reserved for Host stores. `BUILT_IN_MEMORY_PROVIDERS` holds `MEM0_PLATFORM` and `MEM0_OSS`.
+Memory Providers back record memories only; a definition declares no kind. File memories use a store the Host supplies, and the types `postgres` and `directory` are reserved for Host stores. `BUILT_IN_MEMORY_PROVIDERS` holds `MEM0_PLATFORM`, `MEM0_OSS`, and `SUPERMEMORY`. A definition can supply a pure `validate_namespace` function that raises `ValueError` before a Host claims the namespace or opens the store.
 
 ### mem0
 
@@ -62,6 +62,16 @@ Both talk to mem0 over REST with the same rules:
 - The `list` cursor is a record offset. The Platform reads pages of at most 200 records, and a changed `limit` between pages neither skips nor repeats records. The self-hosted server does not page and lists at most 1000 records, so `list` ends there.
 - `purge` deletes all records of the `user_id`. The Platform completes it asynchronously; the self-hosted server requires an admin key.
 - Answers are read up to 8 MiB. A read that fails in transport or answers an unreadable body or an error status other than a missing record raises `unavailable`. A write answered with a 4xx status raises `unavailable`; a write that fails in transport or answers a 5xx status or an unreadable body raises `write_unconfirmed`.
+
+### Supermemory
+
+`SUPERMEMORY` (type `supermemory`) uses [Supermemory v5](https://supermemory.ai/docs/v5/api-reference/overview) with `SupermemoryConfiguration.base_url` (default `https://api.supermemory.ai`) and a required `SupermemoryCredential(api_key)` sent as a Bearer token. All paths below are relative to `/ns/{namespace}`. A namespace has 1 to 100 ASCII letters, digits, underscores, colons or hyphens.
+
+- Each `add` uses a fresh source ID with `POST /document`. A source can yield several learned memories. The record keeps the source's public ID and full text. `update` replaces the text with `PATCH /document/{id}`. Both submit 1 to 8000 characters with `taskType: "memory"`.
+- Within the HTTP client's read timeout (30 seconds if unset), both writes poll `GET /document/{id}` for `system.status: "done"` and verify the exact text. A lost or mismatched confirmation raises `write_unconfirmed`. Memory formation (`system.dreamingStatus`) can finish later.
+- `POST /search` requests hybrid hits with source documents included. Resolve each distinct source in first-hit order with its first similarity score. Skip hits without a source, deleted sources and unpublished content. `POST /list/documents` includes published content, skips null content and uses a record offset for paging. An absent namespace lists as empty.
+- Before update or delete, a scoped read must find the requested ID. Missing IDs raise `record_not_found` and processing sources raise `unavailable`. `DELETE /document` sends one ID and requires one deletion with no per-ID errors. A refused change raises `unavailable`. An ambiguous mutation raises `write_unconfirmed`.
+- `purge` deletes the whole namespace with `DELETE /ns/{namespace}` and accepts confirmed deletion or absence. A busy namespace raises `unavailable` for later delivery.
 
 ## Capability
 
