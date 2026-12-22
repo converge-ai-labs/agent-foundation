@@ -34,9 +34,13 @@ proxy = ToolSearchCapability(
 | Outil de contrôle                 | Utilité                                                                                       |
 | --------------------------------- | --------------------------------------------------------------------------------------------- |
 | `discover_tools`                  | Recherche par mot-clé (`detail="auto"`, `"summary"` ou `"full"` ; `group` facultatif)         |
-| `describe_tool`                   | Charge le schéma JSON complet d’un candidat et les consignes de son jeu d’outils source       |
+| `describe_tool`                   | Examiner les paramètres ou le schéma JSON d’un champ                                          |
 | `call_tool`                       | Invoque `(group, tool, arguments)` en appliquant la validation et les permissions habituelles |
 | `list_tool_groups` / `list_tools` | Parcourt les domaines disponibles et leurs outils par pages (`next_offset`)                   |
+
+Appelez `describe_tool(group="crm", tool="lookup")` avec le nom exact. Par défaut, `detail="auto"` renvoie les petites définitions en entier. Pour les entrées volumineuses, consultez `required` et `fields`, puis passez un chemin de `expand` ou `variants` à `path`. Vous pouvez indiquer directement un chemin connu comme `options.max_usage`. Utilisez `detail="summary"` pour un aperçu ou `detail="full"` pour le schéma complet dans la limite d’octets.
+
+Sur un champ objet Pydantic, `json_schema_extra={"x-a13n-discovery": "expand"}` donne la priorité aux sous-champs et `"collapse"` affiche un chemin. Sans réglage, la sélection est automatique. Seul l’aperçu est concerné.
 
 Le regroupement agit sur la découverte du schéma. Les appels restent soumis à la validation, aux [permissions des outils gérés](managed-tools.md#select-tool-permissions), aux approbations et aux [réponses des outils clients](client-tools.md). Pour appeler les outils regroupés dans `CodeAct`, encapsulez la source dans `CodeActPolicyToolset` (voir [CodeAct](delegation-and-codeact.md#codeact)).
 

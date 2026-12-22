@@ -325,6 +325,47 @@ async def test_new_grants_do_not_widen_accepted_run(service, scripted_model, run
         assert result["error"]["code"] == "forbidden"
 
 
+async def test_large_platform_inputs_can_be_inspected_before_a_write(service, scripted_model, runs_kit):
+    await runs_kit.pause_sweeps(service)
+    groups = {
+        "agents": ["create_agent", "validate_agent_configuration", "update_agent_configuration"],
+        "schedules": ["create_schedule", "update_schedule"],
+        "environment_templates": ["create_environment_template", "update_environment_template"],
+    }
+    agent = await runs_kit.create_agent(
+        service, scripted_model, toolsets={group: {} for group in groups}, tool_search={"automatic": {}}
+    )
+    for group, names in groups.items():
+        for name in names:
+            scripted_model.call("describe_tool", {"group": group, "tool": name}, call_id=name)
+    scripted_model.call(
+        "describe_tool",
+        {"group": "schedules", "tool": "update_schedule", "path": "options.max_usage"},
+        call_id="limit",
+    )
+    scripted_model.say("Done")
+    async with runs_kit.platform_runtime(service) as runtime:
+        submitted = await runs_kit.start_thread(service, agent, "Inspect configuration options")
+        await (await runs_kit.attempt(service, runtime=runtime))
+        assert (await runs_kit.get_run(service, submitted["run"]["id"]))["status"] == "completed"
+    requests = [scripted_model.requests.get_nowait() for _ in range(sum(map(len, groups.values())) + 2)]
+    replies = {m["tool_call_id"]: json.loads(m["content"]) for m in requests[-1]["messages"] if m["role"] == "tool"}
+    for names in groups.values():
+        for name in names:
+            assert replies[name]["detail"] == "summary"
+            assert replies[name]["tool"]["required"]
+    for name in groups["schedules"]:
+        options = replies[name]["tool"]["fields"]["options"]["fields"]
+        assert options["max_usage"]["required"] == ["requests"]
+        assert options["overrides"]["expand"] == "options.overrides"
+    for name in groups["environment_templates"]:
+        assert "recipe[type=docker]" in replies[name]["tool"]["fields"]["recipe"]["variants"]
+    assert "toolsets" in replies["validate_agent_configuration"]["tool"]["fields"]["config"]["fields"]
+    fragment = replies["limit"]["tool"]["parameters_json_schema"]
+    assert set(fragment["$defs"]) == {"UsageLimit"}
+    assert fragment["$defs"]["UsageLimit"]["properties"]["requests"]["maximum"] == 10000
+
+
 async def test_platform_catalog_is_cached_across_steps_and_handoff_but_not_runs(
     service, scripted_model, runs_kit, monkeypatch
 ):

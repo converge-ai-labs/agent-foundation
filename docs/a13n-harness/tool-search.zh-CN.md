@@ -34,9 +34,13 @@ proxy = ToolSearchCapability(
 | 控制工具                          | 用途                                                                 |
 | --------------------------------- | -------------------------------------------------------------------- |
 | `discover_tools`                  | 关键词搜索（`detail="auto"`、`"summary"` 或 `"full"`；可选 `group`） |
-| `describe_tool`                   | 读取候选工具的完整 JSON Schema 与源工具集指令                        |
+| `describe_tool`                   | 查看工具参数概览或读取单个字段的 JSON Schema                         |
 | `call_tool`                       | 按 `(group, tool, arguments)` 调用目标工具并执行正常校验与权限检查   |
 | `list_tool_groups` / `list_tools` | 浏览可用领域并按 `next_offset` 分页枚举成员工具                      |
+
+确定工具名后，可以直接调用 `describe_tool(group="crm", tool="lookup")`。默认的 `detail="auto"` 会完整返回较小的定义。参数较多时，先看 `required` 和 `fields`，再把 `expand` 或 `variants` 中的路径传给 `path` 查看细节。已知路径时可以直接传 `options.max_usage`。用 `detail="summary"` 只看概览，用 `detail="full"` 获取字节上限内的完整定义。
+
+默认由系统决定展开哪些字段。如果希望优先展示某个对象的子字段，可以在 Pydantic 字段上设置 `json_schema_extra={"x-a13n-discovery": "expand"}`。设为 `"collapse"` 时会显示查询路径。这些设置仅影响概览。
 
 分组仅改变 Schema 发现方式——调用仍完整经过参数校验、[受管工具权限](managed-tools.md#select-tool-permissions)、人工审批与[客户端工具反馈](client-tools.md)。如需在 `CodeAct` 中调用分组工具，请用 `CodeActPolicyToolset` 包装底层工具源（见 [CodeAct](delegation-and-codeact.md#codeact)）。
 

@@ -392,7 +392,11 @@ def test_normal_operation_rules_remain_inline_without_duplicate_reference_text()
         ),
         (
             "tool_search",
-            "Unless a complete current definition is already known, call `{describe_name}(group=..., tool=...)` with the returned exact identity.",
+            "Unless the current inputs are already known, call `{describe_name}(group=..., tool=...)` with the returned exact identity.",
+        ),
+        (
+            "tool_search",
+            "For large tools, repeat `{describe_name}` with `path` copied from `expand` or `variants` for the fields you need.",
         ),
         ("tool_search", "On unavailable tools or schema errors, refresh the definition."),
         ("tool_search", "When CodeAct is present, await these same functions with keyword arguments."),

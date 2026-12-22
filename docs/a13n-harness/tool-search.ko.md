@@ -34,9 +34,13 @@ proxy = ToolSearchCapability(
 | 제어 도구                         | 용도                                                                                      |
 | --------------------------------- | ----------------------------------------------------------------------------------------- |
 | `discover_tools`                  | 키워드로 검색합니다(`detail="auto"`, `"summary"`, `"full"` 중 하나, `group`은 선택 사항). |
-| `describe_tool`                   | 후보 도구의 전체 JSON 스키마와 원본 도구 세트 지시를 불러옵니다.                          |
+| `describe_tool`                   | 도구 입력 또는 개별 필드의 JSON 스키마 확인                                               |
 | `call_tool`                       | 일반 검증과 권한 확인을 거쳐 `(group, tool, arguments)`를 호출합니다.                     |
 | `list_tool_groups` / `list_tools` | 사용 가능한 도메인을 둘러보고 도구 목록을 페이지 단위로 조회합니다(`next_offset`).        |
+
+정확한 이름으로 `describe_tool(group="crm", tool="lookup")`을 호출합니다. 기본값인 `detail="auto"`는 작은 정의를 전체로 반환합니다. 입력이 크면 `required`와 `fields`를 확인한 후 `expand` 또는 `variants`의 경로를 `path`로 전달합니다. `options.max_usage`처럼 이미 아는 경로는 바로 지정할 수 있습니다. 요약은 `detail="summary"`, 바이트 제한 내의 전체 스키마는 `detail="full"`을 사용합니다.
+
+Pydantic 객체 필드에 `json_schema_extra={"x-a13n-discovery": "expand"}`를 지정하면 하위 필드를 우선 표시하고, `"collapse"`를 지정하면 경로를 표시합니다. 생략하면 자동으로 선택합니다. 이 설정은 요약에만 적용됩니다.
 
 그룹화는 스키마를 찾는 방법만 바꿉니다. 실제 호출에는 기존 검증, [관리형 도구 권한](managed-tools.md#select-tool-permissions), 승인, [클라이언트 도구 피드백](client-tools.md)이 그대로 적용됩니다. `CodeAct` 안에서 그룹 도구를 호출할 수 있게 하려면 원본 소스를 `CodeActPolicyToolset`으로 감싸세요([CodeAct](delegation-and-codeact.md#codeact) 참고).
 
