@@ -116,7 +116,9 @@ async def test_requests_are_logged_and_measured_by_route_template_never_by_url(
 ) -> None:
     route = "/api/v1/agents"
     listed = {"http.route": route, "http.response.status_code": 200}
+    probe = {"http.route": "/healthz"}
     before = measured(reader, "http.server.request.duration", listed)
+    before_probe = measured(reader, "http.server.request.duration", probe)
 
     response = await service.client.get(f"{service.api}/agents")
     missing = await service.client.get("/api/v1/nowhere/secret-path?code=secret-code")
@@ -130,7 +132,7 @@ async def test_requests_are_logged_and_measured_by_route_template_never_by_url(
     assert "secret" not in str(refused)
     # Probes are measured, never logged.
     assert "/healthz" not in {event["route"] for event in finished}
-    assert measured(reader, "http.server.request.duration", {"http.route": "/healthz"}) >= 1
+    assert measured(reader, "http.server.request.duration", probe) == before_probe + 1
     assert measured(reader, "http.server.request.duration", listed) == before + 1
 
 

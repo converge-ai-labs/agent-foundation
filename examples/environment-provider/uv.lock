@@ -144,7 +144,7 @@ requires-dist = [
     { name = "genai-prices", specifier = "==0.3.*" },
     { name = "google-auth", specifier = ">=2.40,<3" },
     { name = "google-genai", specifier = ">=1.0,<3" },
-    { name = "httpx2", specifier = ">=2.5,<2.19" },
+    { name = "httpx2", specifier = ">=2.18,<2.19" },
     { name = "jsonschema", specifier = ">=4.25,<5" },
     { name = "kubernetes-asyncio", marker = "extra == 'kubernetes'", specifier = ">=34.3,<34.4" },
     { name = "mcp", specifier = ">=2,<2.4" },

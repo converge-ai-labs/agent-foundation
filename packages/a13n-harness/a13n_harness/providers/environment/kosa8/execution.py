@@ -88,6 +88,8 @@ class Kosa8Execution(Kosa8Reference, NativeExecution[Kosa8EnvironmentConfigurati
         output = bytearray()
         # The shell helper returns two independently bounded Base64 streams in one JSON result.
         max_helper_output_bytes = max(24 * 1024 * 1024, 2 * 4 * ((self.config.max_output_bytes + 2) // 3) + 1024 * 1024)
+        # A vendor frame can carry that entire helper result, encoded again as Base64 inside JSON.
+        max_frame_chars = 4 * ((max_helper_output_bytes + 2) // 3) + 1024
         try:
             async with asyncio.timeout(timeout + EXEC_DEADLINE_MARGIN_SECONDS):
                 async with self.transport().stream(
@@ -95,7 +97,7 @@ class Kosa8Execution(Kosa8Reference, NativeExecution[Kosa8EnvironmentConfigurati
                     f"/v1/sandboxes/{self.target.target_id}/exec",
                     body={"cmd": bounded_argv(argv, python=self.config.python), "stream": True},
                 ) as response:
-                    async for line in response.aiter_lines():
+                    async for line in response.aiter_lines(max_line_length=max_frame_chars):
                         if not line:
                             continue
                         frame = json.loads(line)

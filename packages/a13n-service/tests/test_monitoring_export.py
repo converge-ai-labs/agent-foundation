@@ -133,7 +133,8 @@ async def test_export_queue_is_bounded_and_checks_current_owner():
         return False
 
     async with receiver() as (endpoint, calls):
-        destination = Destination(endpoint)
+        # Stored metric destinations share a client for the same workspace and source.
+        destination = Destination(endpoint, source=("ws_test", "source_test"))
         for _ in range(130):
             exporter.submit(data, destination, expired)
         assert exporter.health().queued == 128
