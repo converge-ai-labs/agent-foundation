@@ -209,7 +209,7 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
                 "Discover tools without executing them. Any keyword can match names, descriptions, groups, or input parameters; use short keywords, "
                 f"or an exact tool name. Omit group to search all groups; use {self.config.list_name} to browse. "
                 "Exact names rank first without hiding other matches. Auto expands only a sole exact candidate with a small definition. "
-                f"For summaries, use {self.config.describe_name} before {self.config.call_name} unless the schema "
+                f"For summary results, use {self.config.describe_name} before {self.config.call_name} unless the schema "
                 "is already known. Pagination applies to the current directory."
             ),
             metadata={PROXY_CONTROL_KEY: "search", PROXY_GROUPS_KEY: self.groups},
@@ -248,7 +248,7 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
             description=(
                 "List all available Tool Search tools, optionally within a group, without keyword filtering. "
                 "Follow next_offset until null to retrieve the complete current directory. "
-                f"Use {self.config.describe_name} to inspect inputs or request detail='full'."
+                f"Use {self.config.describe_name} for a tool's definition, or pass detail='full' to {self.config.list_name}."
             ),
             metadata={PROXY_CONTROL_KEY: "list", PROXY_GROUPS_KEY: self.groups},
         )
