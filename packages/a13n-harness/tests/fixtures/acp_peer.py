@@ -651,6 +651,8 @@ for line in sys.stdin.buffer:
             send(id=ident, result={"stopReason": "end_turn"})
             continue
         if MODE == "ui" and any(block.strip() == "fail-steering-prompt" for block in blocks):
+            if "partial-failure" in FLAGS:
+                text("Unfinished response before failure.")
             send(id=ident, error={"code": -32603, "message": "Follow-up failed"})
             continue
         if MODE == "ui" and any(block.strip().startswith("echo-prompt") for block in blocks):

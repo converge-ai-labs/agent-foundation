@@ -144,6 +144,8 @@ def _user_message(parts: Iterable[_TitlePart], *, include_text_attachment_names:
                 image = binary if binary is not None and binary.is_image else None
                 if image is not None or attachment_id not in attachments:
                     attachments[attachment_id] = TitleAttachment(name, media_type, attachment_id, image)
+            if ui.get("long_text") and metadata.display and isinstance(content, str):
+                texts.append(content)
         elif metadata.display and isinstance(content, dict):
             media_type = content.get("media_type")
             attachments[len(attachments)] = TitleAttachment(
@@ -166,7 +168,9 @@ def title_message_from_prompt(prompt: RunInputValue) -> TitleMessage:
     return _user_message(parts)
 
 
-async def title_message_from_entry(entry: TranscriptEntry, read_attachment: AttachmentReader | None) -> TitleMessage:
+async def title_message_from_entry(
+    entry: TranscriptEntry, read_attachment: AttachmentReader | None, *, use_long_text_preview: bool = False
+) -> TitleMessage:
     if entry.message_kind == "response":
         return TitleMessage(
             "assistant",
@@ -182,7 +186,8 @@ async def title_message_from_entry(entry: TranscriptEntry, read_attachment: Atta
             continue
         content: str | dict[str, JsonValue] | None = part.text
         if ui.get("long_text"):
-            content = None
+            # Root input retains a short UTF-8 preview alongside the attachment reference.
+            content = part.metadata.preview if use_long_text_preview else None
             attachment = ui.get("attachment")
             if (
                 read_attachment is not None

@@ -453,6 +453,19 @@ class DisplayReader:
         ):
             raise _changed()
 
+    async def completed_display(self, thread: Thread) -> ContinuationDisplayV2 | DisplayArchive | None:
+        """Read the last visible completion, independently of the currently selected execution."""
+        if thread.completion is None:
+            return None
+        # The durable completion marker is a GC root, including after a quiet Run selects a new continuation.
+        ref = ObjectRef(
+            object_kind=ObjectKind.continuation,
+            object_schema_version="1",
+            logical_digest=thread.completion.continuation_id,
+        )
+        _, display, _ = await _root_display(self._store.objects, ref, thread.thread_id)
+        return display
+
     async def materialize(self, thread_id: str, source_id: str) -> None:
         """Warm the same sidecar used by the window reader and legacy adapter."""
         async with self.selected(thread_id, source_id):
