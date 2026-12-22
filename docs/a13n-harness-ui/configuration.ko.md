@@ -100,7 +100,7 @@ security:
 
 **Settings → Chats → Context & follow-ups**를 열고 **Suggest follow-ups**를 켭니다. 답변이 끝나면 빈 입력창에 후속 메시지 제안이 표시될 수 있습니다. Tab으로 삽입하거나 Escape로 닫습니다. 전송 여부는 사용자가 결정합니다.
 
-네이티브 대화는 마지막 답변의 모델과 컨텍스트를 사용합니다. ACP 대화에서는 **ACP follow-up model**을 선택합니다. Harness UI는 짧은 대화 발췌본, 사용 가능한 지침, 분량을 제한한 메모리 파일 발췌본과 파일 이름을 해당 모델에 보냅니다. 워커 대화에서도 제안을 받으려면 **Suggest follow-ups in Coordinator workers**를 켭니다. 이 설정은 `a13n-harness-ui.yaml`의 `input_prediction.enabled`, `input_prediction.model`, `input_prediction.include_workers`에 해당합니다.
+네이티브 대화는 마지막 답변의 모델과 컨텍스트를 사용합니다. ACP 대화에서는 **ACP follow-up model**을 선택합니다. Harness UI는 대화의 짧은 발췌문, 스레드와 작업 요약, 활성화된 메모리에서 고른 발췌문을 모델에 보냅니다. 사용자가 입력한 텍스트가 없으면 언어 선택에 참고할 수 있도록 전역 지침의 짧은 발췌문도 보냅니다. 워커 대화에서도 제안을 받으려면 **Suggest follow-ups in Coordinator workers**를 켭니다. 이 설정은 `a13n-harness-ui.yaml`의 `input_prediction.enabled`, `input_prediction.model`, `input_prediction.include_workers`에 해당합니다.
 
 ## 대화 제목
 
