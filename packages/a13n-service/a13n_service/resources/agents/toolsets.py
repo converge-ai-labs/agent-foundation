@@ -25,7 +25,7 @@ from a13n_harness.environment import DynamicEnvironmentConfiguration
 from a13n_harness.environment.configuration import ComputerConfiguration
 from a13n_harness.providers.web.domains import DomainRestrictions
 from a13n_harness.providers.web.options import MAX_SCRAPE_CONTENT_BYTES
-from a13n_harness.tools import ToolIdentity, ToolPermissionMode, ToolPermissionSetting, source_tool_id
+from a13n_harness.tools import ToolIdentity, ToolPermissionMode, ToolPermissions, ToolPermissionSetting, source_tool_id
 from a13n_harness.tools.prefix import RESERVED_TOOL_PREFIXES, normalize_prefix_key
 from a13n_harness.toolsets.web_contracts import validate_web_backends
 from pydantic import (
@@ -859,7 +859,10 @@ def _normalize(toolset: _Toolset, selected: ToolsetSelection | None) -> ToolsetS
 def _validate_toolsets(
     value: dict[ToolsetKey, ToolsetSelection], info: ValidationInfo
 ) -> dict[ToolsetKey, ToolsetSelection]:
-    return normalize_toolsets(value, info)
+    normalized = normalize_toolsets(value, info)
+    if info.context and info.context.get("platform_input"):
+        check_web_routes(normalized)
+    return normalized
 
 
 def _validate_overrides(
@@ -1016,6 +1019,32 @@ def web_tools(toolsets: dict[ToolsetKey, ToolsetSelection]) -> WebTools | None:
         download=configured("download", DownloadConfiguration),
     )
     return None if tools == WebTools(None, None, None, None) else tools
+
+
+def provider_tools(
+    selections: dict[ToolsetKey, ToolsetSelection],
+) -> dict[WebOperation, SearchConfiguration | ScrapeConfiguration]:
+    """The enabled web tools that run through a web provider, by operation."""
+    web = web_tools(selections)
+    if web is None:
+        return {}
+    tools: tuple[tuple[WebOperation, SearchConfiguration | ScrapeConfiguration | None], ...] = (
+        ("search", web.search),
+        ("scrape", web.scrape),
+    )
+    return {operation: tool for operation, tool in tools if tool is not None}
+
+
+def check_web_routes(selections: dict[ToolsetKey, ToolsetSelection]) -> None:
+    permissions = ToolPermissions(rules=permission_rules(selections))
+    for operation, tool in provider_tools(selections).items():
+        path = ("web", "tools", operation, "config", "backends")
+        if not tool.backends:
+            raise PublicInputError("at least one backend is required while the tool is enabled", *path)
+        if tool.backends == ("native",) and (
+            tool.restricted or permissions.resolve(ToolIdentity(f"web.{operation}", "allow")) != "allow"
+        ):
+            raise PublicInputError("domain restrictions and non-allow permissions require a Host backend", *path)
 
 
 def web_configuration(tools: WebTools) -> WebConfiguration:

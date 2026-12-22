@@ -47,7 +47,7 @@ class Definition:
 
     def parse_arguments(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """Parse public inputs without invoking the operation or resolving resources."""
-        parsed = self.inputs.model_validate(arguments)
+        parsed = self.inputs.model_validate(arguments, context={"platform_input": True})
         kwargs = {name: getattr(parsed, name) for name in parsed.model_fields_set}
         if isinstance(version := kwargs.get("expected_version"), str):
             kwargs["expected_version"] = version if version.startswith('"') else f'"{version}"'

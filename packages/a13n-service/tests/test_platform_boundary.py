@@ -87,6 +87,61 @@ async def test_invalid_tool_calls_fail_before_business_effects(service, scripted
         assert unchanged["description"] != "Unversioned write"
 
 
+@pytest.mark.parametrize("proxy", [False, True])
+async def test_invalid_writes_are_corrected_before_approval(service, scripted_model, runs_kit, proxy):
+    await runs_kit.pause_sweeps(service)
+    agent = await runs_kit.create_agent(
+        service,
+        scripted_model,
+        toolsets={"agents": {}, "schedules": {}},
+        tool_search={"automatic": {}} if proxy else None,
+    )
+
+    def submit(group, name, arguments, call_id):
+        if proxy:
+            scripted_model.call("call_tool", {"group": group, "tool": name, "arguments": arguments}, call_id=call_id)
+        else:
+            scripted_model.call(name, arguments, call_id=call_id)
+
+    schedule_id = new_object_id("sch")
+    submit(
+        "schedules",
+        "update_schedule",
+        {
+            "schedule_id": schedule_id,
+            "expected_version": f"{schedule_id}:1",
+            "options": {"max_usage": {"cost_limit": 100}},
+        },
+        "budget",
+    )
+
+    def edit(backends):
+        return {
+            "agent_id": agent["id"],
+            "expected_version": f"{agent['id']}:{agent['version']}",
+            "toolsets": {"web": {"tools": {"search": {"config": {"backends": backends}}}}},
+        }
+
+    submit("agents", "update_agent_configuration", edit([new_object_id("wprov"), "native"]), "order")
+    submit("agents", "update_agent_configuration", edit([]), "missing")
+    corrected = edit(["native"])
+    submit("agents", "update_agent_configuration", corrected, "corrected")
+    async with runs_kit.platform_runtime(service) as runtime:
+        submitted = await runs_kit.start_thread(service, agent, "configure web search")
+        await (await runs_kit.attempt(service, runtime=runtime))
+        waiting = await runs_kit.get_run(service, submitted["run"]["id"])
+        assert waiting["status"] == "waiting", waiting
+        [approval] = waiting["pending"]["approvals"]
+        assert approval["tool_name"] == "update_agent_configuration"
+        assert approval["arguments"] == corrected
+        requests = [scripted_model.requests.get_nowait() for _ in range(4)]
+        replies = {m["tool_call_id"]: m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"}
+        assert "extra_forbidden" in replies["budget"] and "requests" in replies["budget"]
+        assert "The native Web backend must be first" in replies["order"]
+        assert "at least one backend is required" in replies["missing"]
+        assert "missing-sentinel" not in replies["order"] and "function-after" not in replies["order"]
+
+
 @pytest.mark.parametrize("boundary", ["stale_version", "old_source"])
 async def test_reviewed_write_never_rebinds_target_delta_version_or_source(
     service, scripted_model, runs_kit, monkeypatch, boundary
