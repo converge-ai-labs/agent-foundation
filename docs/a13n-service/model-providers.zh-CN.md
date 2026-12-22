@@ -15,22 +15,22 @@ description: Service 支持的所有模型提供方完整接入参考：涵盖 O
 
 Provider 类型决定模型可用的调用 API。每行第一项是默认值：
 
-| Provider 类型                                                      | 模型 API                                                                          |
-| ------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| `openai`                                                           | `openai.responses`, `openai.chat_completions`, `openai.realtime`, `openai.live`   |
-| `azure_openai`                                                     | `openai.responses`, `openai.chat_completions`, `azure.realtime`                   |
-| `anthropic`                                                        | `anthropic.messages`                                                              |
-| `google_gemini`                                                    | `google.generate_content`, `google.realtime`                                      |
-| `google_vertex`                                                    | `google.generate_content`                                                         |
-| `aws_bedrock`                                                      | `bedrock.converse`, `bedrock_mantle.responses`, `bedrock_mantle.chat_completions` |
-| `openrouter`                                                       | `openrouter.chat_completions`                                                     |
-| `fireworks`, `together`, `cerebras`, `sambanova`, `vercel`         | `openai.chat_completions`                                                         |
-| `xai`                                                              | `openai.chat_completions`, `xai.realtime`                                         |
-| `ollama`                                                           | `ollama.chat_completions`                                                         |
-| `alibaba_model_studio`, `deepseek`, `moonshot`, `minimax`, `zhipu` | `openai.chat_completions`                                                         |
-| `cloudflare_ai_gateway`                                            | `openai.chat_completions`                                                         |
-| `typesafe`                                                         | `typesafe.system_one`                                                             |
-| `openai_chatgpt`                                                   | `openai.responses`；按下文完成授权                                                |
+| Provider 类型                                                      | 模型 API                                                                                                                      |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `openai`                                                           | `openai.responses`, `openai.chat_completions`, `openai.realtime`, `openai.live`, [`nexushub.live`](realtime.md#nexushub-live) |
+| `azure_openai`                                                     | `openai.responses`, `openai.chat_completions`, `azure.realtime`                                                               |
+| `anthropic`                                                        | `anthropic.messages`                                                                                                          |
+| `google_gemini`                                                    | `google.generate_content`, `google.realtime`                                                                                  |
+| `google_vertex`                                                    | `google.generate_content`                                                                                                     |
+| `aws_bedrock`                                                      | `bedrock.converse`, `bedrock_mantle.responses`, `bedrock_mantle.chat_completions`                                             |
+| `openrouter`                                                       | `openrouter.chat_completions`                                                                                                 |
+| `fireworks`, `together`, `cerebras`, `sambanova`, `vercel`         | `openai.chat_completions`                                                                                                     |
+| `xai`                                                              | `openai.chat_completions`, `xai.realtime`                                                                                     |
+| `ollama`                                                           | `ollama.chat_completions`                                                                                                     |
+| `alibaba_model_studio`, `deepseek`, `moonshot`, `minimax`, `zhipu` | `openai.chat_completions`                                                                                                     |
+| `cloudflare_ai_gateway`                                            | `openai.chat_completions`                                                                                                     |
+| `typesafe`                                                         | `typesafe.system_one`                                                                                                         |
+| `openai_chatgpt`                                                   | `openai.responses`；按下文完成授权                                                                                            |
 
 实时模型使用官方端点，Azure OpenAI 的 `resource_endpoint` 须位于 `*.openai.azure.com`。请求头和端点限制详见[实时会话 API（Alpha）](realtime.md#choose-a-provider-and-transport)。
 

@@ -15,22 +15,22 @@ Wähle zuerst den passenden [Ablauf zur Modelleinrichtung](models.md). Diese Ref
 
 Der Anbietertyp legt fest, über welche APIs ein Modell aufgerufen werden kann. Die erste API in jeder Zeile ist der Standard:
 
-| Anbietertyp                                                        | Modell-APIs                                                                       |
-| ------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| `openai`                                                           | `openai.responses`, `openai.chat_completions`, `openai.realtime`, `openai.live`   |
-| `azure_openai`                                                     | `openai.responses`, `openai.chat_completions`, `azure.realtime`                   |
-| `anthropic`                                                        | `anthropic.messages`                                                              |
-| `google_gemini`                                                    | `google.generate_content`, `google.realtime`                                      |
-| `google_vertex`                                                    | `google.generate_content`                                                         |
-| `aws_bedrock`                                                      | `bedrock.converse`, `bedrock_mantle.responses`, `bedrock_mantle.chat_completions` |
-| `openrouter`                                                       | `openrouter.chat_completions`                                                     |
-| `fireworks`, `together`, `cerebras`, `sambanova`, `vercel`         | `openai.chat_completions`                                                         |
-| `xai`                                                              | `openai.chat_completions`, `xai.realtime`                                         |
-| `ollama`                                                           | `ollama.chat_completions`                                                         |
-| `alibaba_model_studio`, `deepseek`, `moonshot`, `minimax`, `zhipu` | `openai.chat_completions`                                                         |
-| `cloudflare_ai_gateway`                                            | `openai.chat_completions`                                                         |
-| `typesafe`                                                         | `typesafe.system_one`                                                             |
-| `openai_chatgpt`                                                   | `openai.responses`; die Autorisierung ist weiter unten beschrieben                |
+| Anbietertyp                                                        | Modell-APIs                                                                                                                   |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `openai`                                                           | `openai.responses`, `openai.chat_completions`, `openai.realtime`, `openai.live`, [`nexushub.live`](realtime.md#nexushub-live) |
+| `azure_openai`                                                     | `openai.responses`, `openai.chat_completions`, `azure.realtime`                                                               |
+| `anthropic`                                                        | `anthropic.messages`                                                                                                          |
+| `google_gemini`                                                    | `google.generate_content`, `google.realtime`                                                                                  |
+| `google_vertex`                                                    | `google.generate_content`                                                                                                     |
+| `aws_bedrock`                                                      | `bedrock.converse`, `bedrock_mantle.responses`, `bedrock_mantle.chat_completions`                                             |
+| `openrouter`                                                       | `openrouter.chat_completions`                                                                                                 |
+| `fireworks`, `together`, `cerebras`, `sambanova`, `vercel`         | `openai.chat_completions`                                                                                                     |
+| `xai`                                                              | `openai.chat_completions`, `xai.realtime`                                                                                     |
+| `ollama`                                                           | `ollama.chat_completions`                                                                                                     |
+| `alibaba_model_studio`, `deepseek`, `moonshot`, `minimax`, `zhipu` | `openai.chat_completions`                                                                                                     |
+| `cloudflare_ai_gateway`                                            | `openai.chat_completions`                                                                                                     |
+| `typesafe`                                                         | `typesafe.system_one`                                                                                                         |
+| `openai_chatgpt`                                                   | `openai.responses`; die Autorisierung ist weiter unten beschrieben                                                            |
 
 Echtzeitmodelle verwenden die offiziellen Endpunkte. Setze für Azure OpenAI in `resource_endpoint` einen Endpunkt unter `*.openai.azure.com`. Einschränkungen bei Endpunkten und Headern findest du in der [Realtime API (Alpha)](realtime.md#choose-a-provider-and-transport).
 

@@ -56,7 +56,8 @@ Joignez des images avant ou pendant l’appel, avec ou sans texte. Console propo
 
 - OpenAI Realtime et Azure OpenAI Realtime : jusqu’à quatre images JPEG ou PNG par message.
 - Gemini Live : un JPEG par message, car un message textuel ne peut prendre en compte que l’image la plus récente.
-- GPT-Live et Grok Voice : aucune pièce jointe. L’adaptateur GPT-Live ne transmet pas ensemble la question saisie et l’image au backend de vision.
+- NexusHub Live — une image JPEG par message.
+- OpenAI GPT-Live et Grok Voice : aucune pièce jointe. L’adaptateur GPT-Live ne transmet pas ensemble la question saisie et l’image au backend de vision.
 
 Chaque image peut faire jusqu’à 4 MiB. Les limites de téléversement du déploiement s’appliquent également.
 
@@ -64,20 +65,31 @@ Les clients API lisent `accepts_images`, `supported_image_types` et `max_images_
 
 ## Choisir un fournisseur et un transport
 
-| API du modèle     | Fournisseur           | Transports audio      | PCM en entrée / sortie | Vérification dans Service               |
-| ----------------- | --------------------- | --------------------- | ---------------------- | --------------------------------------- |
-| `openai.realtime` | OpenAI Realtime       | WebRTC, WebSocket PCM | 24 / 24 kHz            | Adaptateur amont et tests déterministes |
-| `openai.live`     | OpenAI GPT-Live       | WebRTC, WebSocket PCM | 24 / 24 kHz            | Adaptateur amont et tests déterministes |
-| `azure.realtime`  | Azure OpenAI Realtime | WebRTC, WebSocket PCM | 24 / 24 kHz            | Adaptateur amont et tests déterministes |
-| `google.realtime` | Google Gemini Live    | WebSocket PCM         | 16 / 24 kHz            | Adaptateur amont et tests déterministes |
-| `xai.realtime`    | xAI Grok Voice        | WebSocket PCM         | 24 / 24 kHz            | Adaptateur amont et tests déterministes |
+| API du modèle     | Fournisseur           | Transports audio      | PCM en entrée / sortie | Vérification dans Service                    |
+| ----------------- | --------------------- | --------------------- | ---------------------- | -------------------------------------------- |
+| `openai.realtime` | OpenAI Realtime       | WebRTC, WebSocket PCM | 24 / 24 kHz            | Adaptateur amont et tests déterministes      |
+| `openai.live`     | OpenAI GPT-Live       | WebRTC, WebSocket PCM | 24 / 24 kHz            | Adaptateur amont et tests déterministes      |
+| `nexushub.live`   | NexusHub GPT-Live 1.2 | WebSocket PCM         | 24 / 24 kHz            | Boucle WebRTC locale avec passerelle simulée |
+| `azure.realtime`  | Azure OpenAI Realtime | WebRTC, WebSocket PCM | 24 / 24 kHz            | Adaptateur amont et tests déterministes      |
+| `google.realtime` | Google Gemini Live    | WebSocket PCM         | 16 / 24 kHz            | Adaptateur amont et tests déterministes      |
+| `xai.realtime`    | xAI Grok Voice        | WebSocket PCM         | 24 / 24 kHz            | Adaptateur amont et tests déterministes      |
 
 Le tableau présente les vérifications réalisées avec des transports et des adaptateurs simulés. Testez le modèle et les transports prévus pour votre déploiement en appelant les fournisseurs avec vos propres identifiants.
 
 - **WebSocket PCM :** envoyez et recevez des trames binaires en PCM mono signé sur 16 bits, dans l’ordre little-endian. Chaque trame d’entrée doit contenir des échantillons entiers et faire au plus 16 KiB. Rééchantillonnez la capture à la fréquence `ready.audio_input_hz` et lisez la sortie à la fréquence `ready.audio_output_hz`. L’ancien alias `ready.audio_hz` désigne toujours la sortie. Consultez `ready.supports_interruption` pour déterminer s’il faut proposer une interruption manuelle.
 - **WebRTC :** créez une `RTCPeerConnection` audio uniquement. Le champ `ice_servers` du ticket peut fournir la configuration STUN ou TURN. Dans la configuration du navigateur, omettez les champs facultatifs de nom d’utilisateur et de secret lorsqu’ils sont vides. Envoyez le SDP local sous la forme `{"type":"offer","sdp":"…"}` dans les 10 secondes suivant l’acceptation du WebSocket (jusqu’à 32 768 caractères), puis appliquez `answer.sdp`. Attendez `ready` et l’établissement de la connexion entre pairs avant de démarrer l’audio. Le navigateur négocie son format média indépendamment des fréquences PCM indiquées par Service.
 
-Les identifiants du fournisseur restent dans Service. Utilisez les endpoints officiels : `api.openai.com`, `api.x.ai`, `generativelanguage.googleapis.com` ou le `resource_endpoint` Azure OpenAI sur `*.openai.azure.com`. Utilisez la clé API du fournisseur, avec l’authentification Bearer par défaut pour OpenAI. Les appels temps réel ne prennent pas en charge les passerelles personnalisées, les en-têtes supplémentaires ni les en-têtes d’affinité de session. Laissez `base_url` non renseigné pour Azure (utilisez `resource_endpoint`) et Gemini (utilisez l’endpoint par défaut).
+Les restrictions suivantes concernent les connexions directes. NexusHub Live se configure séparément. Les identifiants du fournisseur restent dans Service. Utilisez les endpoints officiels : `api.openai.com`, `api.x.ai`, `generativelanguage.googleapis.com` ou le `resource_endpoint` Azure OpenAI sur `*.openai.azure.com`. Utilisez la clé API du fournisseur, avec l’authentification Bearer par défaut pour OpenAI. Les appels temps réel ne prennent pas en charge les passerelles personnalisées, les en-têtes supplémentaires ni les en-têtes d’affinité de session. Laissez `base_url` non renseigné pour Azure (utilisez `resource_endpoint`) et Gemini (utilisez l’endpoint par défaut).
+
+### NexusHub Live
+
+NexusHub doit proposer `POST /v1/live/tasks` avec `gpt-live.v1` et `POST /v1/chat/completions`. Le même jeton doit autoriser les deux appels. Sur Control et Worker, définissez `providers.nexushub_live_base_url = "https://gateway.example.com/v1"` en remplaçant le domaine par celui de votre passerelle. Sans ce paramètre, l’intégration reste désactivée. Autorisez Worker à joindre la passerelle HTTPS, le service de signalisation WSS indiqué sur le ticket et le pair WebRTC distant en UDP.
+
+Dans **Modèles → Ajouter un modèle**, sélectionnez un fournisseur compatible de type `openai` avec exactement la même URL de base. Choisissez l’authentification Bearer et saisissez le jeton NexusHub dans le champ de clé API, sans en-têtes supplémentaires ni affinité de session. Choisissez **NexusHub GPT-Live 1.2** (`nexushub.live`). Saisissez la clé de capacité Live suivie de `+` et du nom d’un modèle Chat Completions capable d’analyser des images et d’appeler des fonctions, par exemple `live-ability+vision-planner`. Affectez le modèle enregistré à l’agent. Vérifiez `can_start` et la durée maximale avant d’émettre le ticket. La limite est de 270 secondes ou celle du déploiement si elle est inférieure.
+
+Utilisez WebSocket PCM pour capter et lire le son simultanément. Pour partager l’écran, envoyez une série de messages `{"type":"input","asset_ids":["ast_…"],"respond":false}` en référençant une ressource JPEG existante par message. Worker transmet la dernière image sur une piste vidéo WebRTC en émission seule. Chaque transfert augmente le stockage et la latence. Avec un bureau Computer connecté, Worker peut transmettre les images directement sans déclencher de réponse. Le client et Service ne négocient aucune piste vidéo brute.
+
+GPT-Live attribue un ID à chaque tâche déléguée. Worker transmet la transcription récente, la dernière image JPEG disponible, les instructions de l’agent et les définitions des outils à un second modèle sur la même passerelle. Ce modèle peut proposer un appel d’outil par tâche. L’agent valide les arguments, gère les approbations et exécute l’outil. La session vocale reçoit le résultat sous forme de texte. Les deux modèles peuvent entraîner des frais. Vérifiez que votre politique de données autorise le partage de l’écran et de la conversation avec les deux modèles.
 
 ## Gérer les sous-titres, les approbations et les interruptions vocales
 

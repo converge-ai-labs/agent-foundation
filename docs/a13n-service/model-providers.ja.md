@@ -15,22 +15,22 @@ description: Service で OpenAI、Anthropic、Gemini、Bedrock、Vertex AI、Azu
 
 モデルを呼び出すときに使える API は、プロバイダーの種類によって決まります。各行の先頭にある API がデフォルトです。
 
-| プロバイダーの種類                                                 | モデル API                                                                        |
-| ------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| `openai`                                                           | `openai.responses`, `openai.chat_completions`, `openai.realtime`, `openai.live`   |
-| `azure_openai`                                                     | `openai.responses`, `openai.chat_completions`, `azure.realtime`                   |
-| `anthropic`                                                        | `anthropic.messages`                                                              |
-| `google_gemini`                                                    | `google.generate_content`, `google.realtime`                                      |
-| `google_vertex`                                                    | `google.generate_content`                                                         |
-| `aws_bedrock`                                                      | `bedrock.converse`, `bedrock_mantle.responses`, `bedrock_mantle.chat_completions` |
-| `openrouter`                                                       | `openrouter.chat_completions`                                                     |
-| `fireworks`, `together`, `cerebras`, `sambanova`, `vercel`         | `openai.chat_completions`                                                         |
-| `xai`                                                              | `openai.chat_completions`, `xai.realtime`                                         |
-| `ollama`                                                           | `ollama.chat_completions`                                                         |
-| `alibaba_model_studio`, `deepseek`, `moonshot`, `minimax`, `zhipu` | `openai.chat_completions`                                                         |
-| `cloudflare_ai_gateway`                                            | `openai.chat_completions`                                                         |
-| `typesafe`                                                         | `typesafe.system_one`                                                             |
-| `openai_chatgpt`                                                   | `openai.responses`。認可手順は後述します。                                        |
+| プロバイダーの種類                                                 | モデル API                                                                                                                    |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `openai`                                                           | `openai.responses`, `openai.chat_completions`, `openai.realtime`, `openai.live`, [`nexushub.live`](realtime.md#nexushub-live) |
+| `azure_openai`                                                     | `openai.responses`, `openai.chat_completions`, `azure.realtime`                                                               |
+| `anthropic`                                                        | `anthropic.messages`                                                                                                          |
+| `google_gemini`                                                    | `google.generate_content`, `google.realtime`                                                                                  |
+| `google_vertex`                                                    | `google.generate_content`                                                                                                     |
+| `aws_bedrock`                                                      | `bedrock.converse`, `bedrock_mantle.responses`, `bedrock_mantle.chat_completions`                                             |
+| `openrouter`                                                       | `openrouter.chat_completions`                                                                                                 |
+| `fireworks`, `together`, `cerebras`, `sambanova`, `vercel`         | `openai.chat_completions`                                                                                                     |
+| `xai`                                                              | `openai.chat_completions`, `xai.realtime`                                                                                     |
+| `ollama`                                                           | `ollama.chat_completions`                                                                                                     |
+| `alibaba_model_studio`, `deepseek`, `moonshot`, `minimax`, `zhipu` | `openai.chat_completions`                                                                                                     |
+| `cloudflare_ai_gateway`                                            | `openai.chat_completions`                                                                                                     |
+| `typesafe`                                                         | `typesafe.system_one`                                                                                                         |
+| `openai_chatgpt`                                                   | `openai.responses`。認可手順は後述します。                                                                                    |
 
 Realtime モデルは公式エンドポイントを使います。Azure OpenAI では、`resource_endpoint` に `*.openai.azure.com` のエンドポイントを指定します。エンドポイントとヘッダーの制約については、[Realtime API（Alpha）](realtime.md#choose-a-provider-and-transport)を参照してください。
 

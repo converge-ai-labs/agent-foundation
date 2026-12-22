@@ -15,22 +15,22 @@ description: Service에 OpenAI, Anthropic, Gemini, Bedrock, Vertex AI, Azure, Co
 
 모델 호출에 사용할 수 있는 API는 공급자 유형에 따라 다릅니다. 각 행의 첫 번째 API가 기본값입니다.
 
-| 공급자 유형                                                        | 모델 API                                                                          |
-| ------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| `openai`                                                           | `openai.responses`, `openai.chat_completions`, `openai.realtime`, `openai.live`   |
-| `azure_openai`                                                     | `openai.responses`, `openai.chat_completions`, `azure.realtime`                   |
-| `anthropic`                                                        | `anthropic.messages`                                                              |
-| `google_gemini`                                                    | `google.generate_content`, `google.realtime`                                      |
-| `google_vertex`                                                    | `google.generate_content`                                                         |
-| `aws_bedrock`                                                      | `bedrock.converse`, `bedrock_mantle.responses`, `bedrock_mantle.chat_completions` |
-| `openrouter`                                                       | `openrouter.chat_completions`                                                     |
-| `fireworks`, `together`, `cerebras`, `sambanova`, `vercel`         | `openai.chat_completions`                                                         |
-| `xai`                                                              | `openai.chat_completions`, `xai.realtime`                                         |
-| `ollama`                                                           | `ollama.chat_completions`                                                         |
-| `alibaba_model_studio`, `deepseek`, `moonshot`, `minimax`, `zhipu` | `openai.chat_completions`                                                         |
-| `cloudflare_ai_gateway`                                            | `openai.chat_completions`                                                         |
-| `typesafe`                                                         | `typesafe.system_one`                                                             |
-| `openai_chatgpt`                                                   | `openai.responses`. 아래 절차에 따라 권한을 부여합니다.                           |
+| 공급자 유형                                                        | 모델 API                                                                                                                      |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `openai`                                                           | `openai.responses`, `openai.chat_completions`, `openai.realtime`, `openai.live`, [`nexushub.live`](realtime.md#nexushub-live) |
+| `azure_openai`                                                     | `openai.responses`, `openai.chat_completions`, `azure.realtime`                                                               |
+| `anthropic`                                                        | `anthropic.messages`                                                                                                          |
+| `google_gemini`                                                    | `google.generate_content`, `google.realtime`                                                                                  |
+| `google_vertex`                                                    | `google.generate_content`                                                                                                     |
+| `aws_bedrock`                                                      | `bedrock.converse`, `bedrock_mantle.responses`, `bedrock_mantle.chat_completions`                                             |
+| `openrouter`                                                       | `openrouter.chat_completions`                                                                                                 |
+| `fireworks`, `together`, `cerebras`, `sambanova`, `vercel`         | `openai.chat_completions`                                                                                                     |
+| `xai`                                                              | `openai.chat_completions`, `xai.realtime`                                                                                     |
+| `ollama`                                                           | `ollama.chat_completions`                                                                                                     |
+| `alibaba_model_studio`, `deepseek`, `moonshot`, `minimax`, `zhipu` | `openai.chat_completions`                                                                                                     |
+| `cloudflare_ai_gateway`                                            | `openai.chat_completions`                                                                                                     |
+| `typesafe`                                                         | `typesafe.system_one`                                                                                                         |
+| `openai_chatgpt`                                                   | `openai.responses`. 아래 절차에 따라 권한을 부여합니다.                                                                       |
 
 실시간 모델은 공식 엔드포인트를 사용합니다. Azure OpenAI의 경우 `resource_endpoint`에 `*.openai.azure.com` 도메인의 주소를 지정합니다. 엔드포인트와 헤더 제한 사항은 [실시간 API(알파)](realtime.md#choose-a-provider-and-transport)를 참고합니다.
 

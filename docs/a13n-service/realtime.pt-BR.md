@@ -56,7 +56,8 @@ Anexe imagens antes ou durante a chamada, com ou sem texto. O Console oferece a 
 
 - OpenAI Realtime e Azure OpenAI Realtime: até quatro imagens JPEG ou PNG por mensagem.
 - Gemini Live: uma imagem JPEG por mensagem, pois um turno de texto só pode usar o quadro mais recente.
-- GPT-Live e Grok Voice: não aceitam anexos. O adaptador do GPT-Live não envia a pergunta digitada junto com a imagem ao backend visual.
+- NexusHub Live — uma imagem JPEG por mensagem.
+- OpenAI GPT-Live e Grok Voice: não aceitam anexos. O adaptador do GPT-Live não envia a pergunta digitada junto com a imagem ao backend visual.
 
 Cada imagem pode ter até 4 MiB. Os limites de upload da implantação também se aplicam.
 
@@ -68,6 +69,7 @@ Clientes da API consultam `accepts_images`, `supported_image_types` e `max_image
 | ----------------- | --------------------- | --------------------- | ----------------- | ---------------------------------------------- |
 | `openai.realtime` | OpenAI Realtime       | WebRTC, WebSocket PCM | 24 / 24 kHz       | Adaptador do provedor e testes determinísticos |
 | `openai.live`     | OpenAI GPT-Live       | WebRTC, WebSocket PCM | 24 / 24 kHz       | Adaptador do provedor e testes determinísticos |
+| `nexushub.live`   | NexusHub GPT-Live 1.2 | WebSocket PCM         | 24 / 24 kHz       | Teste WebRTC local com gateway simulado        |
 | `azure.realtime`  | Azure OpenAI Realtime | WebRTC, WebSocket PCM | 24 / 24 kHz       | Adaptador do provedor e testes determinísticos |
 | `google.realtime` | Google Gemini Live    | WebSocket PCM         | 16 / 24 kHz       | Adaptador do provedor e testes determinísticos |
 | `xai.realtime`    | xAI Grok Voice        | WebSocket PCM         | 24 / 24 kHz       | Adaptador do provedor e testes determinísticos |
@@ -77,7 +79,17 @@ A tabela reflete testes com transportes e adaptadores simulados. Antes de implan
 - **WebSocket PCM:** envie e receba PCM mono de 16 bits com sinal, em formato little-endian, usando quadros binários. Cada quadro de entrada deve conter amostras inteiras e ter no máximo 16 KiB. Reamostre o áudio capturado para a taxa `ready.audio_input_hz` e reproduza a saída na taxa `ready.audio_output_hz`. O alias legado `ready.audio_hz` sempre indica a taxa de saída. Use `ready.supports_interruption` para decidir se oferece a opção de interrupção manual.
 - **WebRTC:** crie um `RTCPeerConnection` apenas para áudio. O campo `ice_servers` do tíquete pode fornecer a configuração STUN ou TURN. Ao montar a configuração do navegador, omita os campos opcionais de nome de usuário e credencial quando estiverem vazios. Envie o SDP local como `{"type":"offer","sdp":"…"}` em até 10 segundos após o WebSocket aceitar a conexão (até 32.768 caracteres) e aplique `answer.sdp`. Aguarde `ready` e a conexão WebRTC antes de iniciar o áudio. O navegador negocia o formato de mídia independentemente das taxas PCM informadas pelo Service.
 
-As credenciais do provedor ficam no Service. Use os endpoints oficiais: `api.openai.com`, `api.x.ai`, `generativelanguage.googleapis.com` ou o `resource_endpoint` do Azure OpenAI em `*.openai.azure.com`. Use a chave de API do provedor (com a autenticação Bearer padrão para a OpenAI). Chamadas em tempo real não aceitam gateways personalizados, cabeçalhos adicionais ou cabeçalhos de afinidade de sessão. Deixe `base_url` sem valor para o Azure (use `resource_endpoint`) e para o Gemini (use o endpoint padrão).
+As restrições a seguir se aplicam a conexões diretas. O NexusHub Live tem uma configuração própria. As credenciais do provedor ficam no Service. Use os endpoints oficiais: `api.openai.com`, `api.x.ai`, `generativelanguage.googleapis.com` ou o `resource_endpoint` do Azure OpenAI em `*.openai.azure.com`. Use a chave de API do provedor (com a autenticação Bearer padrão para a OpenAI). Chamadas em tempo real não aceitam gateways personalizados, cabeçalhos adicionais ou cabeçalhos de afinidade de sessão. Deixe `base_url` sem valor para o Azure (use `resource_endpoint`) e para o Gemini (use o endpoint padrão).
+
+### NexusHub Live
+
+O NexusHub deve oferecer `POST /v1/live/tasks` com `gpt-live.v1` e `POST /v1/chat/completions`. O mesmo token precisa das duas permissões. Defina `providers.nexushub_live_base_url = "https://gateway.example.com/v1"` no Control e no Worker com o domínio real do gateway. Sem esse parâmetro, a integração fica desativada. Permita que o Worker acesse o gateway HTTPS, o serviço de sinalização WSS indicado no ticket e o par WebRTC remoto via UDP.
+
+Em **Modelos → Adicionar modelo**, selecione um provedor compatível do tipo `openai` com a mesma URL base. Use autenticação Bearer e insira o token do NexusHub no campo da chave de API, sem cabeçalhos extras nem afinidade de sessão. Selecione **NexusHub GPT-Live 1.2** (`nexushub.live`). Digite a chave de capacidade Live, seguida de `+` e do nome de um modelo de Chat Completions com visão e chamadas de função, como `live-ability+vision-planner`. Atribua o modelo salvo ao agente. Antes de emitir o ticket, confira `can_start` e a duração máxima. O limite é de 270 segundos ou o da implantação, se for menor.
+
+Use WebSocket PCM para gravar e reproduzir áudio ao mesmo tempo. Para compartilhar a tela, envie mensagens `{"type":"input","asset_ids":["ast_…"],"respond":false}` com um recurso JPEG existente por mensagem. O Worker transmite a imagem mais recente em uma faixa de vídeo WebRTC apenas de envio. Cada upload aumenta o armazenamento e a latência. Com uma área de trabalho do Computer conectada, o Worker pode enviar imagens diretamente sem solicitar resposta. O cliente e o Service não negociam uma faixa de vídeo bruto.
+
+O GPT-Live identifica cada tarefa delegada por um ID. O Worker envia a transcrição recente, o último JPEG disponível, as instruções do agente e as definições das ferramentas a um segundo modelo no mesmo gateway. Ele pode propor uma chamada de ferramenta por tarefa. O agente valida os argumentos, gerencia as aprovações e executa a ferramenta. A sessão de voz recebe o resultado em texto. Ambos os modelos podem gerar custos. Confirme se a política de dados permite compartilhar a tela e a conversa com ambos.
 
 ## Trate legendas, aprovações e interrupções de fala
 

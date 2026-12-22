@@ -57,6 +57,7 @@ dependencies = [
     "croniter>=6,<6.3",
     "aiortc>=1.14,<2",
     "av>=16,<19",
+    "pillow>=13,<14",
 ]
 
 [project.urls]

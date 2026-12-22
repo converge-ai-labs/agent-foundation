@@ -56,7 +56,8 @@ socket.onmessage = ({ data }) => {
 
 - OpenAI Realtime と Azure OpenAI Realtime：1 メッセージあたり JPEG または PNG を最大 4 枚添付できます。
 - Gemini Live：1 メッセージあたり JPEG を 1 枚添付できます。テキスト入力のターンが参照できるのは、最新のフレームだけです。
-- GPT-Live と Grok Voice：添付には対応していません。GPT-Live アダプターは、入力された質問と画像を画像処理用のバックエンドにまとめて送信しません。
+- NexusHub Live — メッセージごとに JPEG 画像を 1 枚送信できます。
+- OpenAI GPT-Live と Grok Voice：添付には対応していません。GPT-Live アダプターは、入力された質問と画像を画像処理用のバックエンドにまとめて送信しません。
 
 画像は 1 枚につき最大 4 MiB です。デプロイ先のアップロード制限も適用されます。
 
@@ -64,20 +65,31 @@ API クライアントは、`GET /api/v1/realtime` から `accepts_images`、`su
 
 ## プロバイダーとトランスポートを選ぶ
 
-| モデル API        | プロバイダー          | 音声トランスポート    | PCM 入力／出力 | Service での検証方法           |
-| ----------------- | --------------------- | --------------------- | -------------- | ------------------------------ |
-| `openai.realtime` | OpenAI Realtime       | WebRTC、WebSocket PCM | 24 / 24 kHz    | 上流アダプターと決定的なテスト |
-| `openai.live`     | OpenAI GPT-Live       | WebRTC、WebSocket PCM | 24 / 24 kHz    | 上流アダプターと決定的なテスト |
-| `azure.realtime`  | Azure OpenAI Realtime | WebRTC、WebSocket PCM | 24 / 24 kHz    | 上流アダプターと決定的なテスト |
-| `google.realtime` | Google Gemini Live    | WebSocket PCM         | 16 / 24 kHz    | 上流アダプターと決定的なテスト |
-| `xai.realtime`    | xAI Grok Voice        | WebSocket PCM         | 24 / 24 kHz    | 上流アダプターと決定的なテスト |
+| モデル API        | プロバイダー          | 音声トランスポート    | PCM 入力／出力 | Service での検証方法                           |
+| ----------------- | --------------------- | --------------------- | -------------- | ---------------------------------------------- |
+| `openai.realtime` | OpenAI Realtime       | WebRTC、WebSocket PCM | 24 / 24 kHz    | 上流アダプターと決定的なテスト                 |
+| `openai.live`     | OpenAI GPT-Live       | WebRTC、WebSocket PCM | 24 / 24 kHz    | 上流アダプターと決定的なテスト                 |
+| `nexushub.live`   | NexusHub GPT-Live 1.2 | WebSocket PCM         | 24 / 24 kHz    | ローカル WebRTC ループバックと模擬ゲートウェイ |
+| `azure.realtime`  | Azure OpenAI Realtime | WebRTC、WebSocket PCM | 24 / 24 kHz    | 上流アダプターと決定的なテスト                 |
+| `google.realtime` | Google Gemini Live    | WebSocket PCM         | 16 / 24 kHz    | 上流アダプターと決定的なテスト                 |
+| `xai.realtime`    | xAI Grok Voice        | WebSocket PCM         | 24 / 24 kHz    | 上流アダプターと決定的なテスト                 |
 
 表は、模擬トランスポートと模擬アダプターを使った検証を示しています。プロバイダーへの実際の接続結果は含まれません。デプロイ予定のモデルとトランスポートは、お使いのプロバイダーの認証情報で検証してください。
 
 - **WebSocket PCM：** モノラル、符号付き 16 ビット、リトルエンディアンの PCM をバイナリフレームで送受信します。入力フレームには途中で分割されていないサンプルを格納し、1 フレームあたり最大 16 KiB に収めます。収録音声は `ready.audio_input_hz` にリサンプリングし、出力は `ready.audio_output_hz` で再生します。旧エイリアスの `ready.audio_hz` は常に出力を指します。手動で割り込む操作を提供するかどうかは `ready.supports_interruption` で判断します。
 - **WebRTC：** 音声専用の `RTCPeerConnection` を作成します。チケットの `ice_servers` で STUN または TURN の設定を受け取れます。ブラウザー用の設定を組み立てるときは、任意のユーザー名や認証情報が指定されていない項目を省略します。WebSocket 接続が受理されてから 10 秒以内に、ローカル SDP を `{"type":"offer","sdp":"…"}` として送信し（最大 32,768 文字）、`answer.sdp` を適用します。`ready` を受信し、ピア接続が確立してから音声を開始します。ブラウザーは、Service が報告する PCM のサンプルレートとは別にメディア形式をネゴシエートします。
 
-プロバイダーの認証情報は Service 内に保持されます。公式エンドポイントの `api.openai.com`、`api.x.ai`、`generativelanguage.googleapis.com`、または `*.openai.azure.com` 上の Azure OpenAI の `resource_endpoint` を使います。認証にはプロバイダーの API キーを使います。OpenAI ではデフォルトの Bearer 認証を使います。リアルタイム通話では、カスタムゲートウェイ、追加ヘッダー、セッションアフィニティ用のヘッダーには対応していません。Azure と Gemini では `base_url` を設定せず、Azure は `resource_endpoint`、Gemini はデフォルトのエンドポイントを使います。
+以下の制限は直接接続に適用されます。NexusHub Live は別途設定します。 プロバイダーの認証情報は Service 内に保持されます。公式エンドポイントの `api.openai.com`、`api.x.ai`、`generativelanguage.googleapis.com`、または `*.openai.azure.com` 上の Azure OpenAI の `resource_endpoint` を使います。認証にはプロバイダーの API キーを使います。OpenAI ではデフォルトの Bearer 認証を使います。リアルタイム通話では、カスタムゲートウェイ、追加ヘッダー、セッションアフィニティ用のヘッダーには対応していません。Azure と Gemini では `base_url` を設定せず、Azure は `resource_endpoint`、Gemini はデフォルトのエンドポイントを使います。
+
+### NexusHub Live
+
+NexusHub で `gpt-live.v1` の `POST /v1/live/tasks` と `POST /v1/chat/completions` を利用できるようにし、同じトークンに両方の権限を付与します。Control と Worker で `providers.nexushub_live_base_url = "https://gateway.example.com/v1"` のホスト名を実際の値に置き換えて設定します。未設定の場合、連携は無効です。Worker から HTTPS ゲートウェイとチケットに記載された WSS シグナリングサービスへの接続、および WebRTC の接続先への UDP 通信を許可してください。
+
+**モデル → モデルを追加** で、ベース URL が設定値と完全に一致する `openai` タイプの互換プロバイダーを選びます。Bearer 認証を選択し、API キー欄に NexusHub トークンを入力します。追加ヘッダーやセッションアフィニティは設定しません。**NexusHub GPT-Live 1.2**（`nexushub.live`）を選び、`live-ability+vision-planner` のように、Live の能力キー、`+`、画像認識と関数呼び出しに対応する Chat Completions モデル名の順に入力します。保存したモデルをエージェントに指定します。チケット発行前に `can_start` と通話時間の上限を確認します。上限は 270 秒とデプロイ先の設定値のうち短い方です。
+
+WebSocket PCM を使うと録音と再生を同時に行えます。画面共有では `{"type":"input","asset_ids":["ast_…"],"respond":false}` メッセージごとに既存の JPEG アセットを 1 枚指定して連続送信します。Worker は最新の画面を送信専用の WebRTC 映像トラックで転送します。フレームごとのアップロードでストレージ使用量と遅延が増えます。Computer のデスクトップを接続すると、Worker は応答を求めずに画面を直接送信できます。クライアントと Service の間では生の映像トラックをネゴシエートしません。
+
+GPT-Live は委任した処理を ID で識別します。Worker は直近の文字起こし、最新の JPEG 画像（ある場合）、エージェントの指示、利用可能なツールの定義を同じゲートウェイの別のモデルに送ります。このモデルは委任ごとに 1 件のツール呼び出しを提案できます。エージェントは引数を検証して必要な承認を得た後、ツールを実行し、テキスト結果を音声セッションに返します。両モデルで料金が発生する場合があります。両方への画面と会話の共有がデータポリシーで許可されていることを確認してください。
 
 ## 字幕、ツール実行の承認、割り込みを処理する
 

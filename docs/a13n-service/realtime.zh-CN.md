@@ -56,7 +56,8 @@ socket.onmessage = ({ data }) => {
 
 - OpenAI Realtime 和 Azure OpenAI Realtime：每条消息最多四张 JPEG 或 PNG 图片。
 - Gemini Live：每条消息可添加一张 JPEG 图片，因为文字回合只能带上最近的一帧。
-- GPT-Live 和 Grok Voice：不支持附件。GPT-Live 适配器无法把文字问题和图片一起发送给视觉后端。
+- NexusHub Live — 每条消息可发送一帧 JPEG 画面。
+- OpenAI GPT-Live 和 Grok Voice：不支持附件。GPT-Live 适配器无法把文字问题和图片一起发送给视觉后端。
 
 单张图片最大 4 MiB，同时受当前部署的上传限制约束。
 
@@ -64,20 +65,31 @@ API 客户端可从 `GET /api/v1/realtime` 读取 `accepts_images`、`supported_
 
 ## 选择提供方和传输方式
 
-| 模型 API          | 提供方                | 语音传输方式          | PCM 输入 / 输出 | Service 验证方式       |
-| ----------------- | --------------------- | --------------------- | --------------- | ---------------------- |
-| `openai.realtime` | OpenAI Realtime       | WebRTC、WebSocket PCM | 24 / 24 kHz     | 上游适配器与确定性测试 |
-| `openai.live`     | OpenAI GPT-Live       | WebRTC、WebSocket PCM | 24 / 24 kHz     | 上游适配器与确定性测试 |
-| `azure.realtime`  | Azure OpenAI Realtime | WebRTC、WebSocket PCM | 24 / 24 kHz     | 上游适配器与确定性测试 |
-| `google.realtime` | Google Gemini Live    | WebSocket PCM         | 16 / 24 kHz     | 上游适配器与确定性测试 |
-| `xai.realtime`    | xAI Grok Voice        | WebSocket PCM         | 24 / 24 kHz     | 上游适配器与确定性测试 |
+| 模型 API          | 提供方                | 语音传输方式          | PCM 输入 / 输出 | Service 验证方式               |
+| ----------------- | --------------------- | --------------------- | --------------- | ------------------------------ |
+| `openai.realtime` | OpenAI Realtime       | WebRTC、WebSocket PCM | 24 / 24 kHz     | 上游适配器与确定性测试         |
+| `openai.live`     | OpenAI GPT-Live       | WebRTC、WebSocket PCM | 24 / 24 kHz     | 上游适配器与确定性测试         |
+| `nexushub.live`   | NexusHub GPT-Live 1.2 | WebSocket PCM         | 24 / 24 kHz     | 本地 WebRTC 回环测试和模拟网关 |
+| `azure.realtime`  | Azure OpenAI Realtime | WebRTC、WebSocket PCM | 24 / 24 kHz     | 上游适配器与确定性测试         |
+| `google.realtime` | Google Gemini Live    | WebSocket PCM         | 16 / 24 kHz     | 上游适配器与确定性测试         |
+| `xai.realtime`    | xAI Grok Voice        | WebSocket PCM         | 24 / 24 kHz     | 上游适配器与确定性测试         |
 
 表中的验证使用模拟传输和适配器，未发起真实的提供方调用。部署前请用自己的凭据验证计划使用的模型和传输方式。
 
 - **WebSocket PCM：** 使用二进制帧收发单声道、16 位有符号小端 PCM。每个输入帧须包含完整采样，大小不超过 16 KiB。按 `ready.audio_input_hz` 对采集音频重采样，按 `ready.audio_output_hz` 播放。兼容旧客户端的 `ready.audio_hz` 始终表示输出采样率。根据 `ready.supports_interruption` 决定是否提供手动打断。
 - **WebRTC：** 创建仅含音频的 `RTCPeerConnection`。票据中的 `ice_servers` 可提供 STUN 或 TURN 配置，构造浏览器配置时省略空的用户名和凭据。以 `{"type":"offer","sdp":"…"}` 发送本地 SDP（WebSocket 接受连接后 10 秒内，最多 32,768 个字符），再应用 `answer.sdp`。收到 `ready` 且媒体连接就绪后再开始音频收发。WebRTC 的媒体格式由浏览器协商，无需按 Service 返回的 PCM 采样率重采样。
 
-提供方凭据保留在 Service。请使用官方端点：`api.openai.com`、`api.x.ai`、`generativelanguage.googleapis.com`，或 `*.openai.azure.com` 下的 Azure OpenAI `resource_endpoint`。实时连接使用提供方 API 密钥（OpenAI 使用默认的 Bearer 认证），不支持自定义网关、附加请求头或会话亲和请求头。Azure 通过 `resource_endpoint` 配置资源地址，Gemini 使用默认端点；两者均须留空 `base_url`。
+以下端点限制适用于直连模式。NexusHub Live 需由运维人员单独配置。 提供方凭据保留在 Service。请使用官方端点：`api.openai.com`、`api.x.ai`、`generativelanguage.googleapis.com`，或 `*.openai.azure.com` 下的 Azure OpenAI `resource_endpoint`。实时连接使用提供方 API 密钥（OpenAI 使用默认的 Bearer 认证），不支持自定义网关、附加请求头或会话亲和请求头。Azure 通过 `resource_endpoint` 配置资源地址，Gemini 使用默认端点；两者均须留空 `base_url`。
+
+### NexusHub Live
+
+NexusHub 必须支持 `POST /v1/live/tasks`（`gpt-live.v1`）和 `POST /v1/chat/completions`，同一枚令牌须有权调用这两个接口。在 Control 和 Worker 上设置 `providers.nexushub_live_base_url = "https://gateway.example.com/v1"`，把示例域名替换成实际网关域名。留空即禁用。允许 Worker 访问 HTTPS 网关和票据指定的 WSS 信令服务，并通过 UDP 连接上游 WebRTC 对端。
+
+在 **模型 → 添加模型** 中选择类型为 `openai` 的兼容提供方，基础 URL 必须与上述配置完全一致。选择 Bearer 认证，在 API Key 字段填写 NexusHub 令牌，不要设置额外请求头或会话亲和性。选择 **NexusHub GPT-Live 1.2**（`nexushub.live`）。模型名依次填写 Live 能力键、`+` 和支持视觉及函数调用的 Chat Completions 模型，例如 `live-ability+vision-planner`。为 agent 选择保存的模型。申请票据前检查 `can_start` 和通话时限。单次通话上限为 270 秒，部署配置的上限更短时以该配置为准。
+
+使用 WebSocket PCM 同时录音和播放。共享屏幕时，连续发送 `{"type":"input","asset_ids":["ast_…"],"respond":false}` 消息，每条引用一个已有的 JPEG 资源。Worker 通过只发送的 WebRTC 视频轨传输最新画面。逐帧上传会增加存储用量和延迟。连接 Computer 桌面后，Worker 可以直接发送画面，无需触发回复。客户端与 Service 之间不协商原始视频轨。
+
+GPT-Live 用 ID 标识委派任务。Worker 将最近的转写、最新的 JPEG（如有）、agent 指令和可用工具定义发送给同一网关的第二个模型。该模型每次可提议调用一个工具。agent 校验参数、处理审批并执行工具，将文本结果送回语音会话。两个模型都可能计费。请确认数据策略允许与二者共享屏幕和对话。
 
 ## 处理字幕、审批与打断
 
