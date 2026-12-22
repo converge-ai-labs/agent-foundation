@@ -33,6 +33,27 @@ a13n-envd connect https://host.example.com --host work
 
 HTTPS is required except for loopback (`http://127.0.0.1:8765`). Use `--ca-file` for a private CA, `--name` for the display label, and `--default-working-directory` for the default path.
 
+**Browser control** is off by default. Enable it on an outbound `connect` or `reverse_websocket` Device with `a13n-envd connect work --browser auto` or `A13N_ENVD_BROWSER_MODE=auto`. To reuse the settings, pass a JSON file with `--config`:
+
+```json
+{
+  "browser": {
+    "mode": "auto",
+    "channel": "chrome"
+  }
+}
+```
+
+| JSON field            | CLI                     | Environment variable            | Values                                                                                                          |
+| --------------------- | ----------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `browser.mode`        | `--browser`             | `A13N_ENVD_BROWSER_MODE`        | `off` (default), `attach` for existing tabs, `managed` for a separate profile, or `auto` to try attaching first |
+| `browser.channel`     | `--browser-channel`     | `A13N_ENVD_BROWSER_CHANNEL`     | `chrome` (default), `chrome-beta`, `chrome-dev`, `chrome-canary`, `chromium`, `edge`, `brave`                   |
+| `browser.executable`  | `--browser-executable`  | `A13N_ENVD_BROWSER_EXECUTABLE`  | Absolute path to the managed browser executable                                                                 |
+| `browser.profile_dir` | `--browser-profile-dir` | `A13N_ENVD_BROWSER_PROFILE_DIR` | Absolute path to a dedicated managed profile, separate from personal profiles and Envd's runtime directory      |
+| `browser.cdp_url`     | `--browser-cdp-url`     | `A13N_ENVD_BROWSER_CDP_URL`     | For `attach` or `auto`: loopback `http://` discovery or browser-level `ws://` URL with an explicit nonzero port |
+
+Use `off` with HTTP, stdio, `connect-service`, or the Linux managed broker. For discovery, approval and managed fallback, see [Device browser](../a13n-harness-ui/host-browser.md#device-browser).
+
 ### Saved instances and Hosts
 
 Envd stores its device identity and per-Host credentials under `--state-dir` (`A13N_ENVD_STATE_DIR`, default `~/.a13n-envd` on Unix or `%LOCALAPPDATA%/.a13n-envd` on Windows).

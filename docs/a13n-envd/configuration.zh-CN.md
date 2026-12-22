@@ -34,6 +34,27 @@ a13n-envd connect https://host.example.com --host work
 
 除回环地址（如 `http://127.0.0.1:8765`）外均要求 HTTPS。私有 CA 使用 `--ca-file`，显示名称使用 `--name`，默认工作目录使用 `--default-working-directory`。
 
+**浏览器控制**默认关闭。使用 `connect` 或 `reverse_websocket` 主动连接主机时，可运行 `a13n-envd connect work --browser auto`，或设置 `A13N_ENVD_BROWSER_MODE=auto`。要复用这些设置，用 `--config` 指定 JSON 文件：
+
+```json
+{
+  "browser": {
+    "mode": "auto",
+    "channel": "chrome"
+  }
+}
+```
+
+| JSON 字段             | 命令行参数              | 环境变量                        | 取值                                                                                                   |
+| --------------------- | ----------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `browser.mode`        | `--browser`             | `A13N_ENVD_BROWSER_MODE`        | `off`（默认关闭）、`attach`（连接已有浏览器）、`managed`（使用独立配置）、`auto`（优先连接已有浏览器） |
+| `browser.channel`     | `--browser-channel`     | `A13N_ENVD_BROWSER_CHANNEL`     | `chrome`（默认）、`chrome-beta`、`chrome-dev`、`chrome-canary`、`chromium`、`edge`、`brave`            |
+| `browser.executable`  | `--browser-executable`  | `A13N_ENVD_BROWSER_EXECUTABLE`  | 托管浏览器可执行文件的绝对路径                                                                         |
+| `browser.profile_dir` | `--browser-profile-dir` | `A13N_ENVD_BROWSER_PROFILE_DIR` | 托管浏览器专用配置目录的绝对路径，需与个人浏览器配置和 Envd 运行时目录分开                             |
+| `browser.cdp_url`     | `--browser-cdp-url`     | `A13N_ENVD_BROWSER_CDP_URL`     | 供 `attach` 或 `auto` 使用：回环地址上的 `http://` 发现地址或浏览器级 `ws://` 地址，必须指定非零端口   |
+
+使用 HTTP、stdio、`connect-service` 或 Linux 托管代理时，浏览器模式需设为 `off`。如何发现已有浏览器、确认授权和切换到托管浏览器，见[设备浏览器](../a13n-harness-ui/host-browser.md#device-browser)。
+
 ### 已保存的实例与宿主
 
 Envd 将设备 ID 与各宿主凭据保存在 `--state-dir`（`A13N_ENVD_STATE_DIR`，Unix 默认 `~/.a13n-envd`，Windows 默认 `%LOCALAPPDATA%/.a13n-envd`）。

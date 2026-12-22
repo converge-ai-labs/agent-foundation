@@ -77,9 +77,7 @@ export function DeviceDirectory({
         label={label ?? t("Working directory")}
         value={value}
         onChange={onChange}
-        description={t(
-          "Enter a full path on the device. Choosing a directory does not restrict access to other files.",
-        )}
+        description={t("Full path on the device. Access can extend beyond it.")}
       />
       <div className="flex flex-wrap gap-2">
         <Button
@@ -106,11 +104,7 @@ export function DeviceDirectory({
       {info.isFetching && <p role="status">{t("Checking Device…")}</p>}
       {info.data && !info.data.available && (
         <div>
-          <p role="status">
-            {t(
-              "Device offline. Keep or enter a directory path, or remove the directory.",
-            )}
-          </p>
+          <p role="status">{t("Device offline. Enter a path or retry.")}</p>
           <Button
             type="button"
             size="sm"

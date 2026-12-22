@@ -33,11 +33,6 @@ export function DevicesSection() {
         <h2>{t("Devices")}</h2>
         <ConnectDevice />
       </div>
-      <p>
-        {t(
-          "Use folders and tools on another computer, with that computer’s permissions.",
-        )}
-      </p>
       <ErrorNotice errors={[devices.error, pairings.error]} />
       {!!pairings.data?.length && (
         <div className={styles.stack}>
@@ -133,9 +128,7 @@ function RevokeDevice({ device }: { device: Schema<"DeviceSummary"> }) {
         }
       }}
       title={t("Revoke {{name}}?", { name: device.name })}
-      description={t(
-        "Disconnect this device and revoke its credential? Active runs will lose access. Remote files and chat history are kept.",
-      )}
+      description={t("Active runs will lose access to this device.")}
       closeLabel={t("Close")}
       trigger={
         <Button size="sm" variant="ghost">

@@ -19,6 +19,7 @@ from a13n_harness_ui.model_accounts.api_keys import ApiKeyInput, ApiKeyStore
 from a13n_harness_ui.surfaces import NewThreadDefaults
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.typing import Subprotocol
 
 from .test_browser_context import browser_context_text
 from .test_device_runtime import HEADERS, app_listener, resource
@@ -40,14 +41,16 @@ async def eventually(predicate):
         return result
 
 
-def _descriptor():
+def _descriptor(policy):
     return {
         "device_id": _NATIVE,
         "generation": 1,
         "path_style": "posix",
         "default_working_directory": "/work",
         "directory_discovery": False,
-        "available_methods": ["browser.describe", "browser.prepare", "browser.open_cdp", "browser.stop"],
+        "available_methods": []
+        if policy == "off"
+        else ["browser.describe", "browser.prepare", "browser.open_cdp", "browser.stop"],
         "boundary": {
             "sandbox": {"mode": "disabled"},
             "egress": "inherit",
@@ -90,7 +93,7 @@ class BrowserPeer:
             method = call["method"]
             self.commands.append(method)
             if method == "initialize":
-                result = {"server": {"name": "a13n-envd", "version": "0"}, "descriptor": _descriptor()}
+                result = {"server": {"name": "a13n-envd", "version": "0"}, "descriptor": _descriptor(self.policy)}
             else:
                 assert call["params"]["expected_generation"] == 1
                 assert call["params"]["expected_device_id"] == _NATIVE
@@ -168,7 +171,10 @@ class BrowserPeer:
 @asynccontextmanager
 async def attached_peer(app, path, peer):
     async with connect(
-        path, subprotocols=["eip.v1"], additional_headers={"Authorization": f"Bearer {_CREDENTIAL}"}, proxy=None
+        path,
+        subprotocols=[Subprotocol("eip.v1")],
+        additional_headers={"Authorization": f"Bearer {_CREDENTIAL}"},
+        proxy=None,
     ) as socket:
         listener = asyncio.create_task(peer.eip(socket))
         try:
@@ -199,7 +205,7 @@ async def attached_browser(tmp_path, *, credential_ref=False, policy="auto"):
 def cdp_connect(path, token, *, credential=_CREDENTIAL, protocols=(CDP_SUBPROTOCOL,)):
     return connect(
         path,
-        subprotocols=protocols,
+        subprotocols=[Subprotocol(protocol) for protocol in protocols],
         proxy=None,
         additional_headers={"Authorization": f"Bearer {credential}", CDP_TUNNEL_TOKEN_HEADER: token},
     )
@@ -424,6 +430,23 @@ async def test_browser_context_does_not_rebind_a_run_after_device_recovery(tmp_p
                 peer.token = asyncio.get_running_loop().create_future()
                 await app.prepare_device_browser(_DEVICE, DeviceBrowserPrepare(action="retry"))
             await verify_new_run()
+
+
+async def test_browser_disabled_keeps_device_online(tmp_path):
+    async with attached_browser(tmp_path, policy="off") as (_, http, _, _, peer):
+        async with httpx.AsyncClient(base_url=http, headers=HEADERS, trust_env=False) as api:
+            status = (await api.get(f"/api/devices/{_DEVICE}/browser")).json()
+            assert status["online"] and not status["browser_supported"]
+            assert status["reason"] == "browser_disabled"
+            assert peer.commands == ["initialize"]
+
+
+async def test_http_device_browser_reports_unsupported_transport(tmp_path):
+    async with app_listener(tmp_path, resource("http", "https://example.invalid")) as (_, http, _):
+        async with httpx.AsyncClient(base_url=http, headers=HEADERS, trust_env=False) as api:
+            status = (await api.get(f"/api/devices/{_DEVICE}/browser")).json()
+            assert not status["browser_supported"]
+            assert status["reason"] == "transport_unsupported"
 
 
 async def test_legacy_client_keeps_eip_online_without_device_browser_support(tmp_path, monkeypatch):

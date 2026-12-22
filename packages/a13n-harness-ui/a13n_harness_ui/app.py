@@ -5651,13 +5651,13 @@ class HarnessUiApp:
     async def device_browser_status(self, device_id: str) -> DeviceBrowserStatus:
         async with self._operation():
             await self._device_resource(device_id)
-            return await self._devices.browsers.describe(device_id)
+            return await self._devices.browser_status(device_id)
 
     async def thread_device_browser_status(self, thread_id: str) -> tuple[DeviceBrowserStatus, ...]:
         async with self._operation():
             inspection = await self.inspect_thread_configuration(thread_id)
             keys = inspection.next_run.configuration.browser_bindings
-            return tuple(await asyncio.gather(*(self._devices.browsers.describe(key) for key in keys if key != "host")))
+            return tuple(await asyncio.gather(*(self._devices.browser_status(key) for key in keys if key != "host")))
 
     async def prepare_device_browser(self, device_id: str, command: DeviceBrowserPrepare) -> DeviceBrowserStatus:
         async with self._operation():

@@ -12,12 +12,12 @@ Usa el navegador del anfitrión cuando el Agente necesite operar un sitio web o 
 ### Configuración inicial
 
 1. [Instala los componentes del anfitrión](#install-host-components) en el equipo que ejecuta la WebUI. Los dispositivos clientes solo necesitan un navegador normal. Al iniciar la WebUI, mantén habilitado el acceso compartido al equipo.
-2. Inicia la WebUI con el valor predeterminado `browser.mode: auto`. Harness UI detecta los componentes instalados y prepara el navegador compartido. Consulta **Settings → Environments → Browser** para ver el estado y los componentes. Si falla el inicio, corrige el problema y usa **Retry browser startup**.
+2. Inicia la WebUI con el valor predeterminado `browser.mode: auto`. Harness UI detecta los componentes instalados y prepara el navegador compartido. Consulta **Settings → Environments → Host browser** para ver el estado y los componentes. Si falla el inicio, corrige el problema y usa **Retry browser startup**.
 3. Inicia una conversación en **Full Control** y pide al Agente que navegue. La Ejecución recibe herramientas de navegador si está listo al admitirla. La primera navegación o creación de pestaña abre la ventana de la conversación. También puedes elegir **Browser → Open browser**, incluso durante una Ejecución.
 4. El primer uso en vivo muestra el visor sin cambiar el foco del teclado. Si está abierto Files/Changes o la pantalla es estrecha, elige **View browser**. Si cierras el visor, el navegador sigue funcionando y no vuelve a mostrarse automáticamente durante esa Ejecución.
 5. Para iniciar sesión o corregir algo manualmente en Linux, pulsa **Take control**, realiza la acción y elige **Hand back to Agent**. En macOS, pulsa **Pause automation**, usa el navegador localmente en el Mac y luego elige **Resume automation**.
 
-La navegación no requiere un interruptor por conversación ni agregar una capacidad a mano. Usa **Settings → Environments → Browser** para el modo global Auto/Disabled y las rutas de ejecutables. Guarda y reinicia después de cambiar estos ajustes. El chat ordinario, Files y Shell no abren páginas del navegador para la conversación. La puesta en marcha del navegador no retrasa una Ejecución: si el navegador no está disponible, se comunica el motivo al Agente y este continúa sin esas herramientas. Cuando se recupere, inicia otra Ejecución para usarlo. Las herramientas se asignan al comenzar, no sobre la marcha.
+Activa **Navegador del servidor** en **Entornos** en la conversación. Usa **Settings → Environments → Host browser** para el modo global Auto/Disabled y las rutas de ejecutables. Guarda y reinicia después de cambiar estos ajustes. El chat ordinario, Files y Shell no abren páginas del navegador para la conversación. La puesta en marcha del navegador no retrasa una Ejecución: si el navegador no está disponible, se comunica el motivo al Agente y este continúa sin esas herramientas. Cuando se recupere, inicia otra Ejecución para usarlo. Las herramientas se asignan al comenzar, no sobre la marcha.
 
 ### Instalar componentes del anfitrión
 
@@ -61,7 +61,7 @@ La selección automática usa navegadores instalados y prefiere Chrome, luego Ch
 
 La detección automática prefiere el primer adaptador completo en ese orden. WayVNC necesita sockets Unix privados y que el visor pueda funcionar sin admitir entrada. Cada escritorio Linux asigna directorios privados dedicados de visualización y ejecución, aislados del escritorio de los usuarios conectados. Un gestor X11 como Openbox, Fluxbox, IceWM o twm permite arrastrar y cerrar ventanas. La navegación básica funciona sin gestor.
 
-Para especificar una ruta, abre **Settings → Environments → Browser**, elige un ejecutable detectado u **Other** con una ruta absoluta, guarda y reinicia. **Automatic** borra la selección explícita. Las rutas explícitas no válidas fallan de inmediato y muestran el error de configuración. **Scan** comprueba el borrador actual y actualiza el estado de los componentes obligatorios y opcionales sin guardar ni iniciar nada. Aunque la detección funcione, el inicio aún puede fallar, por ejemplo, si faltan bibliotecas compartidas o permisos de pantalla.
+Para especificar una ruta, abre **Settings → Environments → Host browser**, elige un ejecutable detectado u **Other** con una ruta absoluta, guarda y reinicia. **Automatic** borra la selección explícita. Las rutas explícitas no válidas fallan de inmediato y muestran el error de configuración. **Scan** comprueba el borrador actual y actualiza el estado de los componentes obligatorios y opcionales sin guardar ni iniciar nada. Aunque la detección funcione, el inicio aún puede fallar, por ejemplo, si faltan bibliotecas compartidas o permisos de pantalla.
 
 **Active configuration** muestra los ajustes con los que se está ejecutando la aplicación. Los cambios guardados del navegador se aplican al reiniciar Harness UI. **Retry** usa la configuración activa sin abrir páginas de conversaciones.
 
@@ -115,3 +115,11 @@ Quienes toman el control en Linux pueden ver y operar otras ventanas del escrito
 Para capturar no hace falta tomar el control y el Agente sigue trabajando. El editor solo suspende la entrada remota y la sincronización de texto de este visor. La copia espera a que terminen las escrituras de texto pendientes al portapapeles. Pega la imagen en el cuadro de redacción cuando quieras enviarla.
 
 Las dimensiones del PNG corresponden al recorte en píxeles de origen, con independencia del zoom de la vista previa o de la densidad de la pantalla. El teclado permite editar marcas existentes; para crear marcas o recortes, usa un puntero. Si falla la copia o exportación, se conservan los cambios. Reintenta o usa **Download PNG**, que deja el editor abierto. Al cerrar, se pide confirmación si se perdería texto o el historial de deshacer y rehacer. Las imágenes pegadas en el chat siguen los límites habituales de adjuntos.
+
+## Navegador del dispositivo
+
+Activa **Control del navegador** al [conectar un dispositivo](environments-and-projects.md#connect-and-approve-envd). Si ya está vinculado, reinicia Envd con el comando anterior y `--browser auto` o define `A13N_ENVD_BROWSER_MODE=auto`.
+
+Para usar las pestañas abiertas, activa la depuración remota en `chrome://inspect/#remote-debugging` en el dispositivo y acepta la solicitud de conexión. Si no encuentra un punto de conexión, `auto` abre un navegador con un perfil independiente.
+
+En **Entornos** de la conversación, activa **Navegador** junto al dispositivo, elige **Navegador predeterminado** y aplica los cambios.

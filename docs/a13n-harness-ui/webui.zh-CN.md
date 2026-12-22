@@ -122,7 +122,7 @@ flowchart TB
 - **Files：** 浏览目录、预览 Markdown、搜索（`Cmd/Ctrl+F`）、重命名/上传/删除文件，或选中代码行点击 **Add to chat** 附加快照。
 - **Changes：** 查看 Git Diff，并将选中的变更块直接添加到输入框。
 - **Terminal：** 打开以服务器账号运行的共享终端。
-- **宿主机浏览器：** 让智能体操作网页或共同标注截图，详见[宿主机浏览器](host-browser.md#browse-on-the-host)。
+- **浏览器：** 打开「对话选项 → 环境」，为当前对话选择[主机浏览器](host-browser.md#first-time-setup)或[设备浏览器](host-browser.md#device-browser)。启用多个浏览器时，可指定「默认浏览器」。选择从下一轮运行开始生效。
 - **交互式 MCP 应用：** 启用的 [MCP Apps](mcp-apps.md) 会直接呈现在工具结果旁，点击 **Open App** 与 **Activate interactions** 即可交互。
 
 ### 在独立的 Git 工作树中工作

@@ -160,6 +160,11 @@ it("scans on opening, selects discovered executables and exposes Other paths", a
   ).toBe(true);
   complete({ data: discovered });
   await screen.findByRole("button", { name: "Scan" });
+  expect(
+    screen
+      .getByRole("link", { name: "Browser setup guide" })
+      .getAttribute("href"),
+  ).toBe("https://a13n.dev/docs/a13n-harness-ui/host-browser#first-time-setup");
   expect(post).toHaveBeenCalledWith("/api/browser/scan");
   expect(
     within(

@@ -1,5 +1,5 @@
 import { useTranslation } from "../i18n";
-import { Trans } from "react-i18next";
+import { DeviceSetupGuide } from "./device-setup-guide";
 import {
   SettingsChoice as ChoiceField,
   SettingsSection,
@@ -11,12 +11,10 @@ import { Button, ModalFrame } from "a13n-ui";
 import { useTransport } from "../transport/context";
 import { result, type Schema } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
-import { HelpTip } from "../shell/help-tip";
 import { NewResourceButton } from "./sources";
 import { useDeviceInfo } from "./device-directory";
 import {
-  deviceBrowserHostUpdate,
-  remoteDebuggingUrl,
+  deviceBrowserIssue,
   useDeviceBrowserStatus,
 } from "../browser/device-status";
 
@@ -119,13 +117,9 @@ function ConnectDeviceSteps({
     poll: true,
   });
   const status = browserStatus.data;
-  const hostUpdate = deviceBrowserHostUpdate(status, t);
-  const browserCapability = status?.online
-    ? (hostUpdate?.label ??
-      (status.browser_supported
-        ? t("Browser control available")
-        : t("Browser control is off")))
-    : null;
+  const issue = deviceBrowserIssue(status, t);
+  const browserCapability =
+    issue?.label ?? (status?.online ? t("Browser control available") : null);
   const command = connectCommand(
     globalThis.location?.origin ?? "",
     shell,
@@ -143,19 +137,7 @@ function ConnectDeviceSteps({
       {!approved ? (
         <>
           <section className={styles.step}>
-            <h3>
-              {t("1. Run on the device")}{" "}
-              <HelpTip label={t("Installation help")}>
-                {t(
-                  "Install a13n-envd and add it to PATH on the other computer.",
-                )}
-              </HelpTip>
-            </h3>
-            <p>
-              {t(
-                "Run this command on the other computer and keep its terminal open.",
-              )}
-            </p>
+            <h3>{t("1. Run on the device")}</h3>
             <SettingsSection>
               <ChoiceField
                 label={t("Device terminal")}
@@ -167,18 +149,13 @@ function ConnectDeviceSteps({
                 ]}
               />
               <SettingsToggle
-                label={t("Enable shell execution")}
-                description={t(
-                  "Run commands as the device user, without a sandbox. Server permissions don't apply.",
-                )}
+                label={t("Shell execution")}
+                description={t("Runs as the device user without a sandbox.")}
                 checked={execution}
                 onCheckedChange={setExecution}
               />
               <SettingsToggle
                 label={t("Browser control")}
-                description={t(
-                  "Use an existing browser or a separate managed profile.",
-                )}
                 checked={browser}
                 onCheckedChange={(checked) =>
                   updateBrowserPreference({ browser: checked, channel })
@@ -196,12 +173,12 @@ function ConnectDeviceSteps({
                 />
               )}
               <details className={settingsLayout.groupDisclosure}>
-                <summary>{t("Desktop access")}</summary>
+                <summary>{t("Advanced")}</summary>
                 <div>
                   <SettingsToggle
-                    label={t("Enable desktop observation and control")}
+                    label={t("Desktop access")}
                     description={t(
-                      "Requires desktop permission on the device, separately from shell access. Screenshots may be sent to the model and saved in chat history.",
+                      "Screenshots may go to the model and chat history.",
                     )}
                     checked={desktop}
                     onCheckedChange={setDesktop}
@@ -209,23 +186,6 @@ function ConnectDeviceSteps({
                 </div>
               </details>
             </SettingsSection>
-            {browser && (
-              <div className={styles.browserHints}>
-                <p>
-                  <Trans
-                    i18nKey="Enable remote debugging at <address>{{url}}</address>. a13n-envd reads <file>DevToolsActivePort</file> automatically."
-                    values={{ url: remoteDebuggingUrl(channel) }}
-                    components={{ address: <code />, file: <code /> }}
-                  />
-                </p>
-                <p>
-                  <Trans
-                    i18nKey="Set <mode>A13N_ENVD_BROWSER_MODE=auto</mode> or use local envd config to keep browser control enabled across reconnects."
-                    components={{ mode: <code /> }}
-                  />
-                </p>
-              </div>
-            )}
             <div className={styles.commandBlock}>
               <div className={styles.commandHeader}>
                 <span>{t("Run command")}</span>
@@ -240,47 +200,40 @@ function ConnectDeviceSteps({
                 </Button>
               </div>
               <pre className={styles.command}>
-                <code>{command}</code>
+                <code>
+                  {command
+                    .split(/(--[a-z-]+)/g)
+                    .map((part, index) =>
+                      index % 2 ? <span key={index}>{part}</span> : part,
+                    )}
+                </code>
               </pre>
             </div>
             <ErrorNotice error={copy.error} />
-            <details className={layout.details}>
-              <summary>{t("Connection help")}</summary>
-              <p>
-                {t(
-                  "Use an address the device can reach and HTTPS for remote connections. Localhost means the device itself.",
-                )}
-              </p>
-              <p>
-                {t(
-                  "After a restart, run the same command with the same environment variables and access options. Saved credentials are reused unless revoked.",
-                )}
-              </p>
-              <p>
-                <Trans
-                  i18nKey="For another Host, run a separate envd process with a different <instance>--instance</instance>. Use <host>--host</host> to name the saved connection."
-                  components={{ instance: <code />, host: <code /> }}
+            <div className={styles.links}>
+              <DeviceSetupGuide />
+              <details className={layout.details}>
+                <summary>{t("Connect manually")}</summary>
+                <NewResourceButton
+                  kind="device"
+                  label={t("Configure manually")}
                 />
-              </p>
-            </details>
+              </details>
+            </div>
           </section>
           <section className={styles.step}>
             <h3>{t("2. Verify and approve")}</h3>
-            <p>
-              {t(
-                "Match the code in the device's terminal before approving. Closing this dialog leaves the request pending.",
-              )}
-            </p>
             <ErrorNotice error={pairings.error} />
-            {!pairings.data?.length && (
-              <div className={styles.waiting}>
+            {pairings.data?.length ? (
+              <p>
+                {t(
+                  "Approve only when the verification code matches your envd terminal.",
+                )}
+              </p>
+            ) : (
+              !pairings.error && (
                 <p role="status">{t("Waiting for a connection request…")}</p>
-                <HelpTip label={t("About connection requests")}>
-                  {t(
-                    "Requests disappear if they expire or are handled elsewhere. Check the device's status to confirm approval.",
-                  )}
-                </HelpTip>
-              </div>
+              )
             )}
             {pairings.data?.map((pairing) => (
               <PendingDevice
@@ -290,15 +243,6 @@ function ConnectDeviceSteps({
               />
             ))}
           </section>
-          <details className={layout.details}>
-            <summary>{t("Connect manually")}</summary>
-            <p>
-              {t(
-                "Use an existing envd connection or your own credentials. Return to the device picker after saving.",
-              )}
-            </p>
-            <NewResourceButton kind="device" label={t("Configure manually")} />
-          </details>
         </>
       ) : (
         <section className={styles.step}>
@@ -316,24 +260,8 @@ function ConnectDeviceSteps({
               {browserCapability && ` · ${browserCapability}`}
             </p>
           )}
-          {info.data?.available && hostUpdate && <p>{hostUpdate.guidance}</p>}
+          {info.data?.available && issue?.guidance && <p>{issue.guidance}</p>}
           <ErrorNotice error={info.error ?? browserStatus.error} />
-          {info.data && !info.data.available && (
-            <p>
-              {t(
-                "Keep envd running and check its terminal. Approval saves the device; it still needs to connect.",
-              )}
-            </p>
-          )}
-          <p>
-            {inline
-              ? t(
-                  "This device is saved for this server. Closing this dialog keeps it but does not save an environment binding.",
-                )
-              : t(
-                  "This device is saved for this server. Closing this dialog keeps it.",
-                )}
-          </p>
           <Button
             type="button"
             disabled={!info.data?.available}

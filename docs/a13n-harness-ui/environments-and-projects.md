@@ -17,7 +17,7 @@ a13n-harness-ui --environment-mode full-control
 a13n-harness-ui --environment-mode sandbox
 ```
 
-- Use `/environment` in the TUI or **Environments** in the WebUI composer to change the mode for upcoming turns.
+- Use `/environment` in the TUI or **Chat options → Environments** in the WebUI composer to change the mode for upcoming turns.
 - Use `--environment-profile <id>` for a custom profile (`a13n-harness-ui environment list --format json`).
 
 ## Execution permissions
@@ -82,24 +82,31 @@ Connect another computer via Envd so Agents can work on remote files and command
 
 ### Connect and approve Envd
 
-1. On the remote computer, run:
+1. [Install Envd](../a13n-envd/installation.md) on the computer you want to connect. Put `a13n-envd` on its `PATH`. Open WebUI at an HTTPS address that computer can reach. The wizard uses the current address; `localhost` points to the computer running the command.
+2. In **Settings → Environments → Devices**, choose **Connect device**. You can also start from **Chat options → Environments**. Select the Device terminal and the access you need, then choose **Copy command**.
+3. Run the command on the Device and keep the terminal open. Compare the code in WebUI with the terminal. Choose **Approve Device** only if they match.
+4. Wait for **Device online**. Choose **Done** in Settings or **Choose a directory** in the environment editor. To grant file access, select a working directory and **Allowed actions**, then save the environment. For browser access alone, turn on **Browser** beside the Device.
+
+| Wizard option             | What the command enables                                                                                                                                                                               |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Shell execution           | `A13N_ENVD_FULL_CONTROL=1` permits unsandboxed commands as the Device user. Leave it off for file access alone.                                                                                        |
+| Browser control           | `--browser auto` tries an existing browser, then a separate profile if no listener is available. Select **Browser channel** for another browser. See [Device browser](host-browser.md#device-browser). |
+| Advanced → Desktop access | `--computer-use true` allows desktop observation and input. Grant desktop permissions on the Device. Screenshots can reach the model and conversation history.                                         |
+
+**Reconnect:** Run the same command after a restart, including the environment variables and access options. Envd reuses saved credentials. After a Device restart, check the outcome of earlier commands before retrying them. The next Run can open a fresh Session.
+
+**Multiple Hosts:** Run a separate process for each Host. Use `--instance` for a distinct Device identity and `--host` to name the saved connection. For example, reconnect to the first Host with `a13n-envd connect work --instance office`.
 
 ```console
-a13n-envd connect https://your-webui-host.example.com --host work
+a13n-envd connect https://work.example.com --instance office --host work
+a13n-envd connect https://home.example.com --instance personal --host home
 ```
 
-2. Open the printed approval URL in WebUI and approve the verification code.
-3. In **Project settings → Environments** (or **Conversation details → Configuration**), attach the approved Device, select a working directory, and set its allowed operations.
-
-For manual HTTP or reverse-WebSocket device definitions, save a `devices/*.yaml` file using credential references (never raw tokens).
-
-If a Device goes offline, the chat can continue without its optional Skills or context. Requests that need its files or commands still target that Device. To use it again, reconnect it and send another message.
-
-If the same Device restarted with unchanged settings, the next turn that needs it opens a new Session and shows a notice in the chat. Earlier commands are not replayed. Check what the original command did before retrying it.
+For existing HTTP or reverse WebSocket connections, choose **Connect manually** or configure `devices/*.yaml` with credential references. See [Envd connection settings](../a13n-envd/configuration.md#connect-to-harness-ui).
 
 ### Revoke a Device
 
-Open **Settings → Environments → Devices** and click **Revoke** to invalidate a Device's credential immediately. Revoking stops new connections; forgetting local configuration removes the saved entry without touching remote files.
+In **Settings → Environments → Devices**, choose **Revoke** to invalidate the credential and disconnect the Device. **Forget** removes the saved configuration after you remove its references from defaults and Projects. Files stay on the Device.
 
 ## Custom Environment profiles
 

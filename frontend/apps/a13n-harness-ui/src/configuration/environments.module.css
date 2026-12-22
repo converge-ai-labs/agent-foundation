@@ -247,8 +247,58 @@
 .deviceActions > button {
   padding-inline: 4px;
 }
-.deviceActions > div > span {
-  justify-content: flex-end;
+.browserHelp {
+  margin-inline-end: -6px;
+  color: var(--a13n-secondary);
+}
+.browserHelp svg {
+  width: 18px;
+  height: 18px;
+}
+.browserPopup {
+  width: min(364px, calc(100vw - 32px));
+  overflow-wrap: anywhere;
+}
+.browserPopup [data-current] {
+  display: grid;
+  gap: 10px;
+}
+.browserPopup ol {
+  display: grid;
+  gap: 12px;
+  list-style: decimal;
+  padding-inline-start: 18px;
+}
+.browserPopup li > span {
+  margin-top: 6px;
+  padding: 4px 2px 4px 8px;
+  flex-wrap: nowrap;
+  justify-content: space-between;
+  gap: 2px;
+  border-radius: var(--harness-radius-control);
+  background: var(--a13n-surface);
+}
+.browserPopup code {
+  font-size: var(--harness-type-code, 12px);
+  user-select: text;
+}
+.setupGuide {
+  display: inline-flex;
+  width: fit-content;
+  gap: 4px;
+  align-items: center;
+  font-size: var(--a13n-text-body);
+  color: var(--a13n-secondary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (pointer: coarse) {
+  .browserHelp,
+  .browserPopup button,
+  .setupGuide {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 .directoryActions {
   display: flex;

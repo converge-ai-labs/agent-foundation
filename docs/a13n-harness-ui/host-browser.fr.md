@@ -12,12 +12,12 @@ Utilisez le navigateur de l’hôte lorsque l’Agent doit agir sur un site ou q
 ### Première configuration
 
 1. [Installez les composants de l’hôte](#install-host-components) sur le serveur qui exécute la WebUI. Les appareils clients n’ont besoin que d’un navigateur ordinaire. Laissez le partage de l’ordinateur activé au démarrage de la WebUI.
-2. Démarrez la WebUI avec `browser.mode: auto`, la valeur par défaut. Harness UI détecte les composants installés et prépare le navigateur partagé. Vérifiez l’état du runtime et ses composants dans **Settings → Environments → Browser**. Si le démarrage échoue, corrigez l’erreur et utilisez **Retry browser startup**.
+2. Démarrez la WebUI avec `browser.mode: auto`, la valeur par défaut. Harness UI détecte les composants installés et prépare le navigateur partagé. Vérifiez l’état du runtime et ses composants dans **Settings → Environments → Host browser**. Si le démarrage échoue, corrigez l’erreur et utilisez **Retry browser startup**.
 3. Démarrez une conversation en **Full Control** et demandez à l’Agent de naviguer. Un Run reçoit les outils du navigateur si celui-ci est prêt à son admission. La première navigation ou création d’onglet ouvre la fenêtre de la conversation. Vous pouvez aussi choisir **Browser → Open browser**, même pendant un Run.
 4. La première utilisation du navigateur en direct ouvre le panneau sans déplacer le focus clavier. Si Files ou Changes est ouvert, ou sur un écran étroit, choisissez **View browser**. Fermer le panneau laisse le navigateur actif et empêche sa réouverture automatique pendant ce Run.
 5. Pour une connexion ou une intervention manuelle sous Linux, sélectionnez **Take control**, terminez l’action, puis choisissez **Hand back to Agent**. Sous macOS, choisissez **Pause automation**, utilisez le navigateur en local sur le Mac, puis sélectionnez **Resume automation**.
 
-La navigation ne demande ni activation par conversation ni ajout manuel de capacité. Utilisez **Settings → Environments → Browser** pour choisir le mode global Auto ou Disabled et remplacer le chemin de l’exécutable. Enregistrez, puis redémarrez. Les conversations ordinaires, les fichiers et le shell n’allouent pas de page de navigateur. Le démarrage du navigateur ne retarde pas un Run. Si le navigateur est indisponible, l’Agent reçoit le motif et continue sans les outils associés. Après rétablissement, lancez un nouveau Run pour utiliser le navigateur ; les outils d’un Run actif restent inchangés.
+Activez **Navigateur de l’hôte** dans **Environnements** pour la conversation. Utilisez **Settings → Environments → Host browser** pour choisir le mode global Auto ou Disabled et remplacer le chemin de l’exécutable. Enregistrez, puis redémarrez. Les conversations ordinaires, les fichiers et le shell n’allouent pas de page de navigateur. Le démarrage du navigateur ne retarde pas un Run. Si le navigateur est indisponible, l’Agent reçoit le motif et continue sans les outils associés. Après rétablissement, lancez un nouveau Run pour utiliser le navigateur ; les outils d’un Run actif restent inchangés.
 
 ### Installer les composants sur l’hôte
 
@@ -61,7 +61,7 @@ La sélection automatique privilégie Chrome, puis Chromium et Edge parmi les na
 
 La détection automatique choisit le premier adaptateur complet dans cet ordre. WayVNC nécessite des sockets Unix privés et un mode d’affichage sans saisie. Les bureaux Linux disposent de répertoires privés et dédiés pour l’affichage et le runtime, isolés du bureau des utilisateurs connectés. Un gestionnaire de fenêtres X11 comme Openbox, Fluxbox, IceWM ou twm permet de déplacer et de fermer les fenêtres. La navigation de base fonctionne sans lui.
 
-Pour remplacer le chemin, ouvrez **Settings → Environments → Browser**, choisissez un exécutable détecté ou **Other** et saisissez un chemin absolu. Enregistrez, puis redémarrez. **Automatic** efface la sélection personnalisée. Un chemin explicite invalide échoue immédiatement et fait ressortir l’erreur de configuration. **Scan** analyse le brouillon et actualise l’état des composants requis et facultatifs, sans enregistrer ni démarrer le navigateur. Même après une détection réussie, une bibliothèque partagée manquante ou des permissions d’affichage insuffisantes peuvent empêcher le démarrage.
+Pour remplacer le chemin, ouvrez **Settings → Environments → Host browser**, choisissez un exécutable détecté ou **Other** et saisissez un chemin absolu. Enregistrez, puis redémarrez. **Automatic** efface la sélection personnalisée. Un chemin explicite invalide échoue immédiatement et fait ressortir l’erreur de configuration. **Scan** analyse le brouillon et actualise l’état des composants requis et facultatifs, sans enregistrer ni démarrer le navigateur. Même après une détection réussie, une bibliothèque partagée manquante ou des permissions d’affichage insuffisantes peuvent empêcher le démarrage.
 
 **Active configuration** indique les réglages utilisés par l’application. Les modifications enregistrées prennent effet au redémarrage de Harness UI. **Retry** utilise la configuration active sans ouvrir de pages de conversation.
 
@@ -117,3 +117,11 @@ Sous Linux, la personne aux commandes peut voir et manipuler d’autres fenêtre
 Vous pouvez capturer l’écran sans prendre la main, pendant que l’Agent travaille. L’éditeur suspend uniquement la saisie distante et la synchronisation du texte de ce panneau. La copie attend la fin des écritures de texte déjà demandées au presse-papiers. Collez explicitement l’image dans la zone de saisie lorsque vous voulez l’envoyer.
 
 Les dimensions du PNG suivent le recadrage en pixels source, indépendamment du zoom de l’aperçu ou de la densité de l’écran. Le clavier permet de modifier les marques existantes ; leur création et le recadrage nécessitent un dispositif de pointage. Un échec de copie ou d’export conserve les modifications. Réessayez ou utilisez **Download PNG**, qui laisse l’éditeur ouvert. La fermeture demande confirmation si elle efface du texte ou l’historique d’annulation et de rétablissement. Le collage dans la conversation suit les limites habituelles des pièces jointes.
+
+## Navigateur de l’appareil
+
+Activez **Contrôle du navigateur** lors de la [connexion d’un appareil](environments-and-projects.md#connect-and-approve-envd). Si l’appareil est déjà associé, redémarrez Envd avec la commande habituelle en ajoutant `--browser auto` ou définissez `A13N_ENVD_BROWSER_MODE=auto`.
+
+Pour utiliser les onglets ouverts, activez le débogage à distance dans `chrome://inspect/#remote-debugging` sur l’appareil et acceptez la demande de connexion. Si aucun point de connexion n’est détecté, le mode `auto` ouvre le navigateur avec un profil distinct.
+
+Dans **Environnements** de la conversation, activez **Navigateur** à côté de l’appareil, choisissez **Navigateur par défaut** et appliquez les modifications.
