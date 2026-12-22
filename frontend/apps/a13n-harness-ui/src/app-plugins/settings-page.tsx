@@ -28,12 +28,7 @@ export function AppPluginsSettings() {
     })[state] ?? t("Unavailable");
   return (
     <>
-      <PageHeader
-        title={t("App Plugins")}
-        description={t(
-          "Review installed Apps and choose who presents exclusive surfaces.",
-        )}
-      />
+      <PageHeader title={t("App Plugins")} />
       <SettingsSection title={t("Installed Apps")} variant="grouped">
         {inventoryError && (
           <p role="status">{t("App inventory unavailable")}</p>

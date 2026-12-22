@@ -1,3 +1,4 @@
+import { ConnectionFields } from "./connection-fields";
 import { useTranslation } from "../i18n";
 import { ModelIcon, ModelIdentity } from "../shell/model-identity";
 import { reasoningModeLabel } from "./reasoning-mode-picker";
@@ -12,7 +13,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { applyThreadMutation } from "./thread-updates";
 import { refreshThread } from "./refresh";
 import { refreshActivity } from "./activity-updates";
-import { Button, Checkbox, ModalFrame, SegmentedControl } from "a13n-ui";
+import { Button, ModalFrame, SegmentedControl } from "a13n-ui";
 import {
   SettingsChoice as ChoiceField,
   SettingsRow,
@@ -195,11 +196,7 @@ export function ConversationConfiguration({
           {data.next_run.configuration.agent_source.kind === "live" ? (
             <section>
               <h3>{t("Live executor")}</h3>
-              <p>
-                {t(
-                  "Live voice has its own workspace and tools. Choose its model, voice and file access in General settings.",
-                )}
-              </p>
+              <Link to="/settings/voice">{t("Chats → Voice")}</Link>
               <p>
                 {t("Next model: {{model}}", {
                   model: data.next_model_id || t("Not configured"),
@@ -239,11 +236,6 @@ export function ConversationConfiguration({
             </section>
           ) : (
             <section>
-              <p className={styles.settingsHint}>
-                {t(
-                  "Changes apply to the next run, using the latest shared settings.",
-                )}
-              </p>
               <DebugData
                 label={t("Where these settings come from")}
                 value={{
@@ -842,102 +834,18 @@ export function ThreadSelections({
           </>
         )}
       </SettingsSection>
+      <SettingsSection title={t("Connections")}>
+        <ConnectionFields
+          value={{ ...configuration, ...patch }}
+          agentId={agentId}
+          acp={acp}
+          disabled={mutation.isPending}
+          onChange={(changes) => setPatch({ ...patch, ...changes })}
+        />
+      </SettingsSection>
       <SettingsSection variant="plain" title={t("Environments")}>
         {environment.fields}
       </SettingsSection>
-      <section className={styles.connectionSelections}>
-        <SettingsSection title={t("Connections")}>
-          {(
-            [
-              {
-                key: "harness_plugin_ids",
-                label: t("Plugins"),
-                options: selectors.data?.harness_plugins,
-              },
-              {
-                key: "environment_run_extension_ids",
-                label: t("Run extensions"),
-                options: selectors.data?.environment_run_extensions,
-              },
-              {
-                key: "mcp_server_ids",
-                label: t("MCP servers"),
-                options: selectors.data?.mcp_servers,
-              },
-            ] as const
-          ).map(({ key, label, options }) =>
-            acp && key === "harness_plugin_ids" ? (
-              <UnavailableSettingsRow
-                key={key}
-                label={label}
-                description={t(
-                  "Only native Harness agents use Harness plugins. Saved selections are kept.",
-                )}
-              />
-            ) : (
-              <div key={key}>
-                <SettingsRow label={label}>
-                  <span className={layout.hint}>
-                    {options?.length
-                      ? t("{{count}} selected", {
-                          count: (patch[key] ?? configuration[key] ?? [])
-                            .length,
-                        })
-                      : t("None configured")}
-                  </span>
-                </SettingsRow>
-                {options?.map((option) => {
-                  const selected = patch[key] ?? configuration[key] ?? [];
-                  return (
-                    <SettingsRow
-                      key={option.resource_id}
-                      label={option.name}
-                      description={
-                        key === "mcp_server_ids" ? (
-                          <>
-                            <Link
-                              to={`/settings/source?path=${encodeURIComponent(option.source_path)}`}
-                            >
-                              {option.selected_tool_count == null
-                                ? t("All tools")
-                                : t("{{count}} selected tools", {
-                                    count: option.selected_tool_count,
-                                  })}
-                            </Link>
-                            {agent?.tool_search_mcp_servers?.includes(
-                              option.resource_id,
-                            ) && t(" - On demand")}
-                          </>
-                        ) : undefined
-                      }
-                      controlId={`thread-${threadId}-${key}-${option.resource_id}`}
-                    >
-                      <Checkbox
-                        id={`thread-${threadId}-${key}-${option.resource_id}`}
-                        checked={selected.includes(option.resource_id)}
-                        disabled={mutation.isPending}
-                        onCheckedChange={(checked) =>
-                          setPatch({
-                            ...patch,
-                            [key]: checked
-                              ? [...selected, option.resource_id]
-                              : selected.filter(
-                                  (id) => id !== option.resource_id,
-                                ),
-                          })
-                        }
-                      />
-                    </SettingsRow>
-                  );
-                })}
-              </div>
-            ),
-          )}
-        </SettingsSection>
-        <Link className={layout.hint} to="/settings/connections">
-          {t("Manage connections")}
-        </Link>
-      </section>
       <ErrorNotice
         error={mutation.error || selectors.error || projects.error}
       />

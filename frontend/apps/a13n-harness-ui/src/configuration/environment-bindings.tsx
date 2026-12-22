@@ -1,15 +1,19 @@
+import { SettingsDisclosure } from "../shell/settings";
 import { useTranslation } from "../i18n";
 import {
   SettingsTextField as TextField,
   SettingsChoice as ChoiceField,
   SettingsSection,
+  SettingsRow,
 } from "../shell/settings";
 import { type ReactNode, useId, useState } from "react";
 import { Button, ModalFrame, Switch } from "a13n-ui";
 import {
   DesktopIcon,
   FolderIcon,
-  Globe,
+  ArrowsClockwise,
+  CheckCircle,
+  WarningCircle,
   PlusIcon,
 } from "@phosphor-icons/react";
 import styles from "./environments.module.css";
@@ -207,15 +211,16 @@ export function EnvironmentBindings({
         ? [...browserBindings, key]
         : browserBindings.filter((item) => item !== key),
     );
+  const active = (id: string) =>
+    groupsByDevice.has(id) || browserBindings.includes(id);
+  const ordered = [...deviceIds].sort(
+    (a, b) => Number(active(b)) - Number(active(a)),
+  );
   return (
     <section className={styles.remote} aria-label={t("Remote environments")}>
       <ErrorNotice error={devices.error} />
-      <div className={styles.browserSettings}>
-        <div className={styles.remoteCardHeader}>
-          <span className={styles.heading}>
-            <Globe aria-hidden />
-            {t("Host Browser")}
-          </span>
+      <SettingsSection title={t("Browser")}>
+        <SettingsRow label={t("Host Browser")}>
           <Switch
             aria-label={t("Host Browser")}
             checked={browserBindings.includes(HOST_BROWSER)}
@@ -225,8 +230,8 @@ export function EnvironmentBindings({
             }
             onCheckedChange={(checked) => toggleBrowser(HOST_BROWSER, checked)}
           />
-        </div>
-        {browserBindings.length > 0 ? (
+        </SettingsRow>
+        {browserBindings.length >= 2 && (
           <ChoiceField
             label={t("Default browser")}
             value={browserBindings[0]}
@@ -241,176 +246,173 @@ export function EnvironmentBindings({
               label: key === HOST_BROWSER ? t("Host Browser") : deviceName(key),
             }))}
           />
-        ) : (
-          <p className="text-sm text-muted-foreground">
-            {t("Browser control is off")}
-          </p>
         )}
-      </div>
-      {[...deviceIds].map((deviceId) => {
-        const name = deviceName(deviceId);
-        const configured = devices.data?.some(
-          (device) => device.id === deviceId,
-        );
-        const groups = groupsByDevice.get(deviceId) ?? [];
-        const browserOn = browserBindings.includes(deviceId);
-        return (
-          <section
-            key={deviceId}
-            aria-label={name}
-            className={styles.deviceRow}
-          >
-            <div className={styles.remoteCardHeader}>
-              <div className={styles.heading}>
-                <DesktopIcon aria-hidden />
-                <div>
-                  <h3 title={name}>{name}</h3>
-                  {configured === false && <p>{t("Device not configured")}</p>}
-                </div>
-              </div>
-              <div className={styles.deviceActions}>
-                <DeviceActions
-                  deviceId={deviceId}
-                  name={name}
-                  checked={browserOn}
-                  configured={configured === true}
-                  canAdd={browserBindings.length < 64}
-                  onChange={(checked) => toggleBrowser(deviceId, checked)}
-                />
-              </div>
-            </div>
-            {!groups.length && (
-              <div className={styles.directoryActions}>
-                {browserOn && (
-                  <p className="text-sm text-muted-foreground">
-                    {t("No directories mounted from this Device")}
-                  </p>
-                )}
-                {configured && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={bindings.length >= 64}
-                    className={styles.edgeAction}
-                    aria-label={t("Add directory to {{name}}", { name })}
-                    onClick={() => setEditing({ deviceId })}
-                  >
-                    <PlusIcon />
-                    {t("Add directory")}
-                  </Button>
-                )}
-              </div>
-            )}
-            {groups.map((group) => {
-              const policy = group.directories[0];
-              const customPermissions =
-                !!policy.permission_ceiling &&
-                !permissionPreset(policy.permission_ceiling);
-              const customRules = hasCustomDeviceRules(policy);
-              return (
-                <section
-                  key={group.key}
-                  className={styles.environment}
-                  aria-label={t("{{name}} environment", { name })}
-                >
-                  <div className={styles.remoteCardHeader}>
-                    <p className="text-sm text-muted-foreground">
-                      {!customPermissions &&
-                        `${permissionLabel(policy.permission_ceiling)} · `}
-                      {directoryCount(group.directories.length)}
-                    </p>
-                    <Button
-                      className={styles.edgeAction}
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setEditing({ group })}
-                      aria-label={t("Edit {{name}} environment", { name })}
-                    >
-                      {t("Edit")}
-                    </Button>
+      </SettingsSection>
+      <SettingsSection title={t("Devices")}>
+        {ordered.map((deviceId) => {
+          const name = deviceName(deviceId);
+          const configured = devices.data?.some(
+            (device) => device.id === deviceId,
+          );
+          const groups = groupsByDevice.get(deviceId) ?? [];
+          const browserOn = browserBindings.includes(deviceId);
+          return (
+            <section
+              key={deviceId}
+              aria-label={name}
+              className={styles.deviceRow}
+            >
+              <div className={styles.remoteCardHeader}>
+                <div className={styles.heading}>
+                  <DesktopIcon aria-hidden />
+                  <div>
+                    <h3 title={name}>{name}</h3>
+                    {configured === false && (
+                      <p>{t("Device not configured")}</p>
+                    )}
                   </div>
-                  {(customPermissions || customRules) && (
-                    <p className={styles.policySummary}>
-                      {customPermissions &&
-                        t("Custom permissions: {{summary}}", {
-                          summary: permissionLabel(policy.permission_ceiling),
-                        })}
-                      {customPermissions && customRules && " · "}
-                      {customRules &&
-                        t("Custom network and access rules are kept.")}
-                    </p>
-                  )}
-                  <ul className={styles.directoryList}>
-                    {group.directories.map((binding) => (
-                      <li key={binding.alias} className={styles.directory}>
-                        <div className={styles.heading}>
-                          <FolderIcon aria-hidden />
-                          <div className="min-w-0 text-sm">
-                            <p className="break-all">
-                              {binding.working_directory}
-                            </p>
-                            {binding.alias === selectedDefault && (
-                              <span className="text-xs text-muted-foreground">
-                                {t("Default directory")}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          className={styles.edgeAction}
-                          aria-label={t("Remove directory {{path}}", {
-                            path: binding.working_directory,
-                          })}
-                          disabled={!allowEmpty && bindings.length === 1}
-                          onClick={() => {
-                            setRemoving(binding);
-                            setReplacement("");
-                          }}
-                        >
-                          {t("Remove")}
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                  <div className={styles.directoryActions}>
+                </div>
+                <div className={styles.deviceActions}>
+                  <DeviceActions
+                    deviceId={deviceId}
+                    name={name}
+                    checked={browserOn}
+                    configured={configured === true}
+                    canAdd={browserBindings.length < 64}
+                    onChange={(checked) => toggleBrowser(deviceId, checked)}
+                  />
+                  {!groups.length && configured && (
                     <Button
                       type="button"
-                      size="sm"
+                      size="icon-sm"
                       variant="ghost"
                       disabled={bindings.length >= 64}
-                      className={styles.edgeAction}
                       aria-label={t("Add directory to {{name}}", { name })}
-                      onClick={() => setEditing({ group, addDirectory: true })}
+                      title={t("Add directory")}
+                      onClick={() => setEditing({ deviceId })}
                     >
                       <PlusIcon />
-                      {t("Add directory")}
                     </Button>
-                  </div>
-                </section>
-              );
-            })}
-          </section>
-        );
-      })}
+                  )}
+                </div>
+              </div>
+              {!groups.length && browserOn && (
+                <p className={styles.policySummary}>
+                  {t("No directories mounted from this Device")}
+                </p>
+              )}
+              {groups.map((group) => {
+                const policy = group.directories[0];
+                const customPermissions =
+                  !!policy.permission_ceiling &&
+                  !permissionPreset(policy.permission_ceiling);
+                const customRules = hasCustomDeviceRules(policy);
+                return (
+                  <section
+                    key={group.key}
+                    className={styles.environment}
+                    aria-label={t("{{name}} environment", { name })}
+                  >
+                    <div className={styles.remoteCardHeader}>
+                      <p className="text-sm text-muted-foreground">
+                        {!customPermissions &&
+                          `${permissionLabel(policy.permission_ceiling)} · `}
+                        {directoryCount(group.directories.length)}
+                      </p>
+                      <Button
+                        className={styles.edgeAction}
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setEditing({ group })}
+                        aria-label={t("Edit {{name}} environment", { name })}
+                      >
+                        {t("Edit")}
+                      </Button>
+                    </div>
+                    {(customPermissions || customRules) && (
+                      <p className={styles.policySummary}>
+                        {customPermissions &&
+                          t("Custom permissions: {{summary}}", {
+                            summary: permissionLabel(policy.permission_ceiling),
+                          })}
+                        {customPermissions && customRules && " · "}
+                        {customRules &&
+                          t("Custom network and access rules are kept.")}
+                      </p>
+                    )}
+                    <ul className={styles.directoryList}>
+                      {group.directories.map((binding) => (
+                        <li key={binding.alias} className={styles.directory}>
+                          <div className={styles.heading}>
+                            <FolderIcon aria-hidden />
+                            <div className="min-w-0 text-sm">
+                              <p className="break-all">
+                                {binding.working_directory}
+                              </p>
+                              {binding.alias === selectedDefault && (
+                                <span className="text-xs text-muted-foreground">
+                                  {t("Default directory")}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className={styles.edgeAction}
+                            aria-label={t("Remove directory {{path}}", {
+                              path: binding.working_directory,
+                            })}
+                            disabled={!allowEmpty && bindings.length === 1}
+                            onClick={() => {
+                              setRemoving(binding);
+                              setReplacement("");
+                            }}
+                          >
+                            {t("Remove")}
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                    <div className={styles.directoryActions}>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={bindings.length >= 64}
+                        className={styles.edgeAction}
+                        aria-label={t("Add directory to {{name}}", { name })}
+                        onClick={() =>
+                          setEditing({ group, addDirectory: true })
+                        }
+                      >
+                        <PlusIcon />
+                        {t("Add directory")}
+                      </Button>
+                    </div>
+                  </section>
+                );
+              })}
+            </section>
+          );
+        })}
 
-      <div className={styles.remoteHeading}>
-        <ConnectDevice compact />
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={bindings.length >= 64}
-          onClick={() => setEditing({})}
-        >
-          <PlusIcon />
-          {t("Add remote environment")}
-        </Button>
-      </div>
+        <div className={styles.remoteHeading}>
+          <ConnectDevice compact />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={bindings.length >= 64}
+            onClick={() => setEditing({})}
+          >
+            <PlusIcon />
+            {t("Add remote environment")}
+          </Button>
+        </div>
+      </SettingsSection>
       <ModalFrame
         open={editing !== undefined}
         onOpenChange={(open) => {
@@ -653,8 +655,10 @@ function DeviceEnvironmentEditor({
                   : t("Working directory {{number}}", { number: index + 1 })
               }
             />
-            <details className={styles.advanced}>
-              <summary>{t("Advanced routing")}</summary>
+            <SettingsDisclosure
+              label={t("Advanced routing")}
+              customized={!!directory.alias}
+            >
               <TextField
                 label={
                   index === 0
@@ -667,7 +671,7 @@ function DeviceEnvironmentEditor({
                   "The alias the agent uses for this directory. Leave blank to use the directory name.",
                 )}
               />
-            </details>
+            </SettingsDisclosure>
             {index >= initial.length &&
               directories.length > Math.max(initial.length, 1) && (
                 <Button
@@ -815,24 +819,35 @@ function DeviceActions({
   const issue = browser.isError
     ? { label: t("Status unavailable"), guidance: t("Retry connection") }
     : deviceBrowserIssue(browser.data, t);
+  const status = info.data
+    ? info.data.available
+      ? t("Online · Recheck")
+      : t("Offline · Retry")
+    : t("Check connection");
   return (
     <>
       {configured && (
         <Button
           type="button"
-          size="sm"
+          size="icon-sm"
           variant="ghost"
+          title={status}
+          aria-label={status}
           loading={info.isFetching}
           onClick={() => {
             void info.refetch();
             void browser.refetch();
           }}
         >
-          {info.data
-            ? info.data.available
-              ? t("Online · Recheck")
-              : t("Offline · Retry")
-            : t("Check connection")}
+          {info.data ? (
+            info.data.available ? (
+              <CheckCircle />
+            ) : (
+              <WarningCircle />
+            )
+          ) : (
+            <ArrowsClockwise />
+          )}
         </Button>
       )}
       <div className="flex items-center gap-2 text-sm">
@@ -844,7 +859,7 @@ function DeviceActions({
             <DeviceBrowserHelp issue={issue} />
           </>
         )}
-        {t("Browser")}
+        <span className={styles.browserLabel}>{t("Browser")}</span>
         <Switch
           aria-label={t("Browser control for {{name}}", { name })}
           aria-describedby={issue ? hintId : undefined}

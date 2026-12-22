@@ -5,9 +5,6 @@
   gap: var(--harness-field-gap);
   min-width: 0;
 }
-.localEnvironment,
-.browserSettings,
-.deviceRow,
 .defaultDirectory {
   min-width: 0;
   border: var(--harness-group-border, 0);
@@ -15,12 +12,9 @@
   background: var(--a13n-surface);
   padding: 0 var(--harness-group-inset);
 }
-.localEnvironment > [data-slot="settings-row"],
-.browserSettings > [data-slot="settings-row"] {
-  border-top: 1px solid var(--a13n-border-soft);
-  padding-inline-start: var(--harness-identity-inset);
-}
 .remoteHeading {
+  padding-block: 8px;
+  justify-content: space-between;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -72,8 +66,7 @@
   text-overflow: ellipsis;
 }
 .heading h3,
-.heading h4,
-.browserSettings .heading {
+.heading h4 {
   margin: 0;
   font-size: var(--a13n-text-body);
   font-weight: 500;
@@ -82,8 +75,8 @@
 .heading p {
   margin: 0;
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
-  line-height: 20px;
+  font-size: var(--a13n-text-xs);
+  line-height: 17px;
 }
 .directoryList {
   display: flex;
@@ -107,12 +100,6 @@
 .directory small {
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-body);
-}
-.advanced {
-  composes: details from "../shell/workbench.module.css";
-  color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
-  line-height: 20px;
 }
 .defaultDirectory {
   padding-block: 4px;
@@ -194,7 +181,7 @@
 
 .remoteCardHeader {
   display: flex;
-  flex-wrap: wrap;
+  min-height: 40px;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -216,36 +203,35 @@
   margin-block: 3px;
 }
 
-.browserSettings {
-  padding-block: 12px 4px;
-}
-.browserSettings > .remoteCardHeader {
-  min-height: var(--harness-control-height);
-  margin-bottom: 8px;
-}
-.browserSettings > p {
-  padding-inline-start: var(--harness-identity-inset);
-  padding-bottom: 8px;
-}
 .deviceRow {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 8px;
-  padding-block: 12px;
+  padding-block: 4px;
 }
 .deviceRow > .remoteCardHeader > .heading {
-  flex: 1 1 120px;
+  flex: 1;
 }
 .deviceActions {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
-  margin-inline-start: auto;
-  gap: 4px 8px;
+  gap: 4px;
+  color: var(--a13n-secondary);
+  margin-inline-end: -6px;
 }
-.deviceActions > button {
-  padding-inline: 4px;
+.browserLabel {
+  font-size: var(--a13n-text-xs);
+}
+@container (max-width: 460px) {
+  .browserLabel {
+    display: none;
+  }
+}
+@media (pointer: coarse) {
+  .deviceActions > button {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 .browserHelp {
   margin-inline-end: -6px;

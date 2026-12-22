@@ -133,8 +133,11 @@ Child identity is a small generated SVG glyph: a candy-colored rounded polygon w
 
 ## Settings, Dialogs and Popovers
 
-- Sidebar tabs keep the shared navigation row geometry and align their labels with the parent text beside a quiet section line on the parent icon axis. An expanded parent keeps its active icon and medium-weight label; the selected fill marks the current tab.
+- Show section tabs in the sidebar. Keep horizontal page tabs only at drawer widths. Sidebar tabs keep the shared navigation row geometry and align their labels with the parent text beside a quiet section line on the parent icon axis. An expanded parent keeps its active icon and medium-weight label; the selected fill marks the current tab.
 - Give inset groups a visible boundary against their immediate host. In dialogs and popovers, a 1px `--a13n-border-soft` hairline separates grouped surfaces where theme fills can coincide. Peer groups share one vertical gap and the same top dividers between rows.
+- Use the same inset groups in Settings, chat configuration and environment dialogs. Keep the neutral theme surfaces, `--harness-radius-panel` corners and hairline row dividers. Align labels at the leading edge and values, switches and disclosure carets at the trailing edge.
+- Set row labels in regular or medium 14px primary text. Use 12px secondary text for descriptions and medium 12–13px secondary text for section headings.
+- Keep common choices visible. Use one named disclosure row with one trailing caret for expert options. A quiet **Customized** summary or count reveals non-default choices while closed. Expanding and collapsing keeps edits intact.
 - Settings groups use 16px horizontal insets. Headings sit 8px above their content. Desktop rows have 8px vertical insets and a 48px minimum; controls center against the complete label/description block. Nested disclosures reuse the group's surface and inset.
 - Form dialogs use the geometry above. Text entry uses available width; short selectors may sit beside labels. Wider complex editors and readers need actual content to justify the width. Advanced sections and folder browsers scroll within a bounded body; actions stay reachable and own the footer inset once.
 - Narrow forms stack where needed, fit the visible viewport and accommodate the software keyboard. Long values stay inspectable.
@@ -155,6 +158,8 @@ Setup has one primary action with a visible label. Known `edit` and `test` submi
 Keep names, field labels, permissions, saved-versus-tested distinctions, destructive consequences, conflicts and recovery visible. Remove repeated instructions before shrinking text or replacing meaningful status with color alone. Icon-only targets retain focus and touch geometry under the shared accessibility rules. Presentation changes never dispatch actions or alter setup ordering and confirmation.
 
 ## Copy and States
+
+Omit explanations that repeat the control. Keep useful context to one short line where possible and link longer guidance. Automatic saves show quiet **Saving…** and transient **Saved** feedback without a persistent action bar. Keep errors and recovery actions visible until resolved.
 
 Use concise action labels, including **New**, **Search** and **Goal**. Remove repeated context and optional technical explanations from the resting view; keep consequential permission, deletion, conflict and retry information beside its action. Thinking and Speed reflect actual Model capabilities and distinguish inherited defaults from explicit values.
 

@@ -47,8 +47,10 @@ function list(value: unknown): string[] | null {
 export function AgentPolicyFields({
   source,
   onChange,
+  onEdit = onChange,
 }: {
   source: string;
+  onEdit?: (source: string) => void;
   onChange: (source: string) => void;
 }) {
   const { t } = useTranslation();
@@ -406,7 +408,6 @@ export function AgentPolicyFields({
         <SettingsRow
           label={t("Maximum running subagents")}
           controlId="subagents-max-concurrent"
-          description={t("Shared by all subagents of one chat.")}
         >
           <Input
             id="subagents-max-concurrent"
@@ -419,9 +420,12 @@ export function AgentPolicyFields({
             onChange={(event) => {
               const value = Number(event.target.value);
               if (Number.isInteger(value) && value > 0)
-                set(
-                  ["subagents", "max_concurrent"],
-                  value === 8 ? undefined : value,
+                onEdit(
+                  updateDocument(
+                    source,
+                    ["subagents", "max_concurrent"],
+                    value === 8 ? undefined : value,
+                  ),
                 );
             }}
           />

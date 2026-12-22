@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from "../shell/settings";
 import { Link } from "react-router";
 import {
   Article,
@@ -16,7 +17,6 @@ import {
   SettingsTextField,
   SettingsToggle,
 } from "../shell/settings";
-import styles from "../shell/workbench.module.css";
 import { readDocument } from "./documents";
 import { WebProviderIdentity } from "./web-providers";
 import webStyles from "./web-providers.module.css";
@@ -65,8 +65,10 @@ export function WebOptions({
         ? t("Local default")
         : (accounts.find((item) => item.id === id)?.name ?? id);
   return (
-    <details className={styles.details}>
-      <summary>{t("Web options")}</summary>
+    <SettingsDisclosure
+      label={t("Web options")}
+      customized={!!Object.keys(config).length}
+    >
       <div className={webStyles.webOptions}>
         {operations.map((operation) => {
           const current: OperationConfig = config[operation] ?? {};
@@ -178,8 +180,7 @@ export function WebOptions({
                     }
                   />
                   {useNative && (
-                    <details className={webStyles.nativeOptions}>
-                      <summary>{t("Native options")}</summary>
+                    <SettingsDisclosure label={t("Native options")}>
                       <div className={webStyles.nativeOptionsBody}>
                         {operation === "search" ? (
                           <>
@@ -228,7 +229,7 @@ export function WebOptions({
                           />
                         )}
                       </div>
-                    </details>
+                    </SettingsDisclosure>
                   )}
                   <div className={webStyles.hostSection}>
                     <h4 className={webStyles.subLabel}>
@@ -322,6 +323,6 @@ export function WebOptions({
         </div>
         <ErrorNotice error={catalog.error} />
       </div>
-    </details>
+    </SettingsDisclosure>
   );
 }

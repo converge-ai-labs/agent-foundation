@@ -1,4 +1,12 @@
 {
+  "Customized": "अनुकूलित",
+  "Typography & terminal": "फ़ॉन्ट और टर्मिनल",
+  "Local folders": "स्थानीय फ़ोल्डर",
+  "Uses an extra model request after each reply.": "हर जवाब के बाद मॉडल को एक अतिरिक्त अनुरोध भेजता है।",
+  "Uses one extra model request per chat.": "हर चैट के लिए मॉडल को एक अतिरिक्त अनुरोध भेजता है।",
+  "Use a reference from Accounts & keys, not the key itself.": "खाते और कुंजियाँ में दिया संदर्भ डालें, कुंजी नहीं।",
+  "Reuse saved keys in Accounts & keys.": "खाते और कुंजियाँ में सहेजी गई कुंजियाँ फिर से इस्तेमाल करें।",
+  "Chats → Voice": "चैट → आवाज़",
   "Chat retention": "चैट प्रतिधारण",
   "Pinned or starred chats, open Needs you items, active shares, unsent drafts, and active work are protected.": "पिन या स्टार की गई चैट, आपका ध्यान चाहने वाले खुले आइटम, सक्रिय शेयर, न भेजे गए ड्राफ़्ट और जारी काम सुरक्षित हैं।",
   "Archive inactive chats after": "निष्क्रिय चैट इतने दिनों बाद आर्काइव करें",

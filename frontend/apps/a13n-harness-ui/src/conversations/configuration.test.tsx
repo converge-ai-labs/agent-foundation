@@ -160,9 +160,13 @@ it("repairs incompatible environments and drops the model override on a native-t
     await user.click(screen.getByRole("combobox", { name: label }));
     await user.click(await screen.findByRole("option", { name: option }));
   }
-  await screen.findByRole("checkbox", { name: "Metrics plugin" });
+
   await choose("Default model", "Follow Agent model");
-  await user.click(screen.getByRole("checkbox", { name: "Metrics plugin" }));
+  await user.click(await screen.findByRole("button", { name: /^Plugins:/ }));
+  await user.click(
+    await screen.findByRole("checkbox", { name: "Metrics plugin" }),
+  );
+  await user.keyboard("{Escape}");
   await choose("Agent", "External assistant claude-sonnet");
   expect(screen.queryByRole("combobox", { name: "Default model" })).toBeNull();
   expect(
@@ -183,8 +187,20 @@ it("repairs incompatible environments and drops the model override on a native-t
   );
   expect(save.disabled).toBe(false);
   await user.click(screen.getByRole("button", { name: "Edit local folders" }));
-  await user.click(screen.getByRole("checkbox", { name: "Tool server" }));
-  await user.click(screen.getByRole("checkbox", { name: "Run monitor" }));
+  await user.click(
+    await screen.findByRole("button", { name: /^MCP servers:/ }),
+  );
+  await user.click(
+    await screen.findByRole("checkbox", { name: "Tool server" }),
+  );
+  await user.keyboard("{Escape}");
+  await user.click(
+    await screen.findByRole("button", { name: /^Run extensions:/ }),
+  );
+  await user.click(
+    await screen.findByRole("checkbox", { name: "Run monitor" }),
+  );
+  await user.keyboard("{Escape}");
   await user.click(save);
   await waitFor(() =>
     expect(patch).toHaveBeenCalledWith(
@@ -207,11 +223,13 @@ it("repairs incompatible environments and drops the model override on a native-t
   await choose("Agent", "Native assistant");
   expect(screen.getByRole("combobox", { name: "Default model" })).toBeTruthy();
   expect(screen.getByRole("combobox", { name: "Local mode" })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: /^Plugins:/ }));
   expect(
     screen
       .getByRole("checkbox", { name: "Metrics plugin" })
       .getAttribute("aria-checked"),
   ).toBe("true");
+  await user.keyboard("{Escape}");
   await user.click(save);
   await waitFor(() =>
     expect(patch).toHaveBeenLastCalledWith(

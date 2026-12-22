@@ -401,6 +401,7 @@ beforeEach(() => {
         if (pathname === "/api/devices") return json([]);
         if (pathname === "/api/selectors")
           return json({
+            mcp_servers: [{ resource_id: "mcp-one", name: "Project search" }],
             agents: [
               { agent_id: "agent-one", name: "Writer", model_id: "model-one" },
               {
@@ -2109,6 +2110,32 @@ it("neither fetches nor reveals owner-only ACP input in a guest chat", async () 
   expect(responseButton()).toBeNull();
   expect(reads).not.toContain(mcpPath);
   expect(writes).toHaveLength(0);
+});
+
+it("selects MCP servers from Chat options before the first message", async () => {
+  mount();
+  await fill();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  await user.click(screen.getByRole("button", { name: "Chat options" }));
+  await user.click(await screen.findByRole("button", { name: "Connections" }));
+  await user.click(
+    await screen.findByRole("button", { name: /^MCP servers: Default/ }),
+  );
+  await user.click(
+    await screen.findByRole("checkbox", { name: "Project search" }),
+  );
+  await user.keyboard("{Escape}");
+  await materialize();
+  await send();
+  await waitFor(() =>
+    expect(writes.some((request) => request.url.endsWith("/submit"))).toBe(
+      true,
+    ),
+  );
+  expect(await draftWrites.at(-1)!.json()).toHaveProperty(
+    "defaults.mcp_server_ids",
+    ["mcp-one"],
+  );
 });
 
 it("offers Worktree after switching a new Git chat to Full Control and submits the selected mode", async () => {

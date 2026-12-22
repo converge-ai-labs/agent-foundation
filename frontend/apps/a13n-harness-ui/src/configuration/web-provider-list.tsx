@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from "../shell/settings";
 import { useState } from "react";
 import { Link } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -418,16 +419,16 @@ function ConnectFields({
         {configurable && configurationRequired && configuration}
         {mode !== "forbidden" && (
           <p className={webStyles.hint}>
-            {t(
-              "Keys are saved separately and can be reused in Accounts & API keys. Nothing is sent to the provider until an agent uses this account.",
-            )}
+            {t("Reuse saved keys in Accounts & keys.")}
           </p>
         )}
         {(advancedKeys || (configurable && !configurationRequired)) && (
-          <details className={layout.groupDisclosure}>
-            <summary>
-              <span>{t("More options")}</span>
-            </summary>
+          <SettingsDisclosure
+            label={t("More options")}
+            customized={fields.some(
+              (field) => draft.keys[field.name]?.source === "saved",
+            )}
+          >
             <div className={webStyles.connect}>
               {advancedKeys && (
                 <SettingsSection
@@ -481,7 +482,7 @@ function ConnectFields({
                 </SettingsSection>
               )}
             </div>
-          </details>
+          </SettingsDisclosure>
         )}
       </fieldset>
       {children}

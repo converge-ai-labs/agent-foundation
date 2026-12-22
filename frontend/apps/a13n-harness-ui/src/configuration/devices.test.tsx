@@ -482,10 +482,12 @@ it("saves a Project with a default Device browser and no mounted directories", a
   );
   expect(selection.textContent).toContain("My workstation");
   await user.click(browser);
-  expect(selection.textContent).toContain("Host Browser");
+  expect(
+    screen.queryByRole("combobox", { name: "Default browser" }),
+  ).toBeNull();
   expect(save.disabled).toBe(true);
   await user.click(browser);
-  await user.click(selection);
+  await user.click(screen.getByRole("combobox", { name: "Default browser" }));
   await user.click(
     await screen.findByRole("option", { name: "My workstation" }),
   );

@@ -95,12 +95,6 @@ async function setCaching(
   await waitFor(() => expect(choice.textContent).toBe(label));
 }
 
-async function saveDraft(user: ReturnType<typeof userEvent.setup>) {
-  const before = mocks.put.mock.calls.length;
-  await user.click(await screen.findByRole("button", { name: "Save" }));
-  await waitFor(() => expect(mocks.put.mock.calls.length).toBe(before + 1));
-}
-
 it("saves independent retention and compacts off and default policies through the shared root draft", async () => {
   const user = userEvent.setup();
   mount(
@@ -117,30 +111,25 @@ it("saves independent retention and compacts off and default policies through th
 
   await setCaching(user, anthropic, "5 min");
   await setCaching(user, openai, "12 hours");
-  expect(mocks.put).not.toHaveBeenCalled();
-  await saveDraft(user);
+  expect(mocks.put).toHaveBeenCalledTimes(2);
   expect(parse(mocks.content)).toEqual({
     auto_prompt_cache: { default: false, anthropic: "5m", openai: "12h" },
     auto_chat_title: false,
   });
   await setCaching(user, defaults, "Provider default");
-  await saveDraft(user);
   expect(parse(mocks.content)).toEqual({
     auto_prompt_cache: { anthropic: "5m", openai: "12h" },
     auto_chat_title: false,
   });
   await setCaching(user, anthropic, "Follow default (5 min)");
-  await saveDraft(user);
   expect(parse(mocks.content).auto_prompt_cache).toEqual({ openai: "12h" });
   await setCaching(user, defaults, "Off");
   await setCaching(user, openai, "Follow default (Off)");
-  await saveDraft(user);
   expect(parse(mocks.content)).toEqual({
     auto_prompt_cache: false,
     auto_chat_title: false,
   });
   await setCaching(user, defaults, "Provider default");
-  await saveDraft(user);
   expect(parse(mocks.content)).toEqual({ auto_chat_title: false });
   expect(mocks.content).toContain("# Keep root comment");
   expect(mocks.content).toContain("# Keep cache comment");
@@ -158,7 +147,6 @@ it("preserves an authored global retention and comments while editing another sl
   await waitFor(() => expect(defaults.textContent).toBe("1 hour"));
   expect(openai.textContent).toBe("Follow default (30 min)");
   await setCaching(user, openai, "30 min");
-  await saveDraft(user);
   expect(parse(mocks.content).auto_prompt_cache).toEqual({
     default: "1h",
     anthropic: "5m",
@@ -181,7 +169,6 @@ it("preserves the YAML-authored off default no while editing a provider", async 
   await waitFor(() => expect(defaults.textContent).toBe("Off"));
   expect(openai.textContent).toBe("Follow default (Off)");
   await setCaching(user, openai, "12 hours");
-  await saveDraft(user);
   expect(parse(mocks.content).auto_prompt_cache).toEqual({
     default: false,
     anthropic: "5m",

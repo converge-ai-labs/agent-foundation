@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from "../shell/settings";
 import { SchemaForm } from "../forms/schema-form";
 import type { FormSchema, Json } from "../forms/schema";
 import { CredentialSourceField } from "./credential-source";
@@ -42,7 +43,6 @@ import {
   promptCacheKeys,
   withModelPromptCache,
 } from "./prompt-cache";
-import styles from "../shell/workbench.module.css";
 
 type Recipe = Schema<"ModelRecipe">;
 type Connection = Schema<"ModelConnection">;
@@ -70,7 +70,7 @@ export function ThresholdField({
   onChange,
 }: {
   label: string;
-  description: string;
+  description?: string;
   defaultPercent: number;
   placeholder?: string;
   min: number;
@@ -124,7 +124,7 @@ export function ThresholdField({
           step="any"
           autoComplete="off"
           placeholder={placeholder}
-          aria-describedby={`${id}-description`}
+          aria-describedby={description ? `${id}-description` : undefined}
           value={text}
           disabled={disabled}
           onChange={(event) => {
@@ -1227,17 +1227,18 @@ function LoadedModelEditor({
           (["openai-chat", "cloudflare"].includes(selected.provider) ? (
             baseUrlField
           ) : (
-            <details className={styles.details}>
-              <summary>{t("Base URL")}</summary>
+            <SettingsDisclosure
+              label={t("Base URL")}
+              customized={!!baseUrl && baseUrl !== selected.base_url}
+            >
               {baseUrlField}
-            </details>
+            </SettingsDisclosure>
           ))}
         {providerConfiguration}
         {modelDefaults && (
-          <details className={styles.details}>
-            <summary>{t("Model defaults")}</summary>
+          <SettingsDisclosure label={t("Model defaults")}>
             {modelDefaults}
-          </details>
+          </SettingsDisclosure>
         )}
         {!matches && prepare.isPending && (
           <small role="status">{t("Preparing model…")}</small>

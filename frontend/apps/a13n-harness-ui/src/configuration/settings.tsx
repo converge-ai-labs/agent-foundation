@@ -2,12 +2,12 @@ import { AppAttentionLink } from "../app-plugins/slots";
 import { AppearanceSettings } from "./appearance";
 import type { RootSettingsGroup } from "./fields";
 import { ConnectorsSection } from "../connectors/connections";
-import { LanguageChoice } from "../i18n/language";
 import { WebProvidersSection } from "./web-provider-list";
 import { useTranslation } from "../i18n";
 import { Trans } from "react-i18next";
 import {
   SettingsChoice as ChoiceField,
+  SettingsDisclosure,
   SettingsRow,
   SettingsSection,
 } from "../shell/settings";
@@ -123,32 +123,22 @@ function DebugModeSetting() {
   const { t } = useTranslation();
   const debug = useDebug();
   return (
-    <details className={layout.disclosure}>
-      <summary>{t("Developer")}</summary>
-      <div className={styles.stack}>
-        <SettingsSection variant="grouped">
-          <SettingsRow
-            label={t("Debug mode")}
-            stackOnNarrow={false}
-            controlId="debug-mode"
-            description={
-              <>
-                {t(
-                  "Show identifiers, raw payloads, events and token details across the app. Applies in this browser. Toggle anywhere with",
-                )}{" "}
-                <kbd className={styles.kbd}>{debugShortcutLabel()}</kbd>.
-              </>
-            }
-          >
-            <Switch
-              id="debug-mode"
-              checked={debug.enabled}
-              onCheckedChange={(checked) => debug.setEnabled(checked)}
-            />
-          </SettingsRow>
-        </SettingsSection>
-      </div>
-    </details>
+    <SettingsSection>
+      <SettingsDisclosure label={t("Developer")} customized={debug.enabled}>
+        <SettingsRow
+          label={t("Debug mode")}
+          stackOnNarrow={false}
+          controlId="debug-mode"
+          description={<kbd className={styles.kbd}>{debugShortcutLabel()}</kbd>}
+        >
+          <Switch
+            id="debug-mode"
+            checked={debug.enabled}
+            onCheckedChange={(checked) => debug.setEnabled(checked)}
+          />
+        </SettingsRow>
+      </SettingsDisclosure>
+    </SettingsSection>
   );
 }
 
@@ -161,9 +151,6 @@ function AppWindowSettings() {
         label={t("Confirm before closing or reloading")}
         controlId="confirm-close-app-window"
         stackOnNarrow={false}
-        description={t(
-          "Ask for browser confirmation before closing or reloading this app window. The browser controls the dialog and may require prior interaction.",
-        )}
       >
         <Switch
           id="confirm-close-app-window"
@@ -232,21 +219,13 @@ export function PreferencesPage({
       />
       {selectedTab === "appearance" && (
         <>
-          <SettingsSection title={t("Language")}>
-            <LanguageChoice settingsRow />
-          </SettingsSection>
           <section id="appearance">
             <AppearanceSettings />
           </section>
           {standalone && <AppWindowSettings />}
           {profile && onUpdateProfile && (
             <section id="profile" ref={profileSection}>
-              <SettingsSection
-                title={t("Your display identity")}
-                description={t(
-                  "Shown to other people connected to this workspace from this browser.",
-                )}
-              >
+              <SettingsSection title={t("Your display identity")}>
                 <form
                   className={styles.profileForm}
                   onSubmit={(event) => {
@@ -288,6 +267,7 @@ export function PreferencesPage({
               </SettingsSection>
             </section>
           )}
+          <DebugModeSetting />
         </>
       )}
       {selectedTab === "notifications" && (
@@ -361,10 +341,7 @@ export function ChatsPage() {
         : "chats";
   return (
     <div className={layout.collectionPage}>
-      <PageHeader
-        title={t("Chats")}
-        description={t("Shared chat behavior, voice, and workbench shortcuts.")}
-      />
+      <PageHeader title={t("Chats")} />
       <SettingsTabBar
         section={settingsTabSections.chats}
         activeTab={selectedTab}
@@ -460,15 +437,9 @@ export function DiagnosticsPage({
   const candidateError = status.data?.app.candidate_error_message;
   return (
     <div className={layout.collectionPage}>
-      <PageHeader
-        title={t("Health & updates")}
-        description={t("Setup readiness, server diagnostics, and updates.")}
-      />
+      <PageHeader title={t("Health & updates")} />
       <SettingsSection title={t("Setup and configuration health")}>
-        <SettingsRow
-          label={t("Guided setup")}
-          description={t("Run setup and environment readiness checks.")}
-        >
+        <SettingsRow label={t("Guided setup")}>
           <Link to="/setup">{t("Guided setup and environment checks")}</Link>
         </SettingsRow>
         {candidateError && (
@@ -499,7 +470,6 @@ export function DiagnosticsPage({
         installedVersion={installedVersion}
         disconnected={disconnected}
       />
-      <DebugModeSetting />
     </div>
   );
 }
@@ -511,9 +481,6 @@ export function AgentsPage() {
     <div className={layout.collectionPage}>
       <PageHeader
         title={t("Agents")}
-        description={t(
-          "Configure Harness agents, external ACP agents, and creation policies.",
-        )}
         actions={
           selectedTab === "agents" ? (
             <Button
@@ -536,13 +503,11 @@ export function AgentsPage() {
             headingLevel={2}
             title={t("Configured agents")}
           />
-          <details className={layout.disclosure}>
-            <summary>
-              <span>{t("Installed capabilities")}</span>
-              <small>{t("Read-only catalog available to native agents")}</small>
-            </summary>
-            <InstalledCatalog kind="capability" />
-          </details>
+          <SettingsSection>
+            <SettingsDisclosure label={t("Installed capabilities")}>
+              <InstalledCatalog kind="capability" />
+            </SettingsDisclosure>
+          </SettingsSection>
         </>
       ) : (
         <WorkspaceOptions group="agents" />
@@ -556,10 +521,7 @@ export function ConnectionsPage() {
   const selectedTab = useSettingsTab(settingsTabSections.connections);
   return (
     <div className={layout.collectionPage}>
-      <PageHeader
-        title={t("Connections")}
-        description={t("Tools and services your agents can use.")}
-      />
+      <PageHeader title={t("Connections")} />
       <SettingsTabBar
         section={settingsTabSections.connections}
         activeTab={selectedTab}
@@ -570,7 +532,6 @@ export function ConnectionsPage() {
           kinds={["mcp_server"]}
           headingLevel={2}
           title={t("MCP servers")}
-          description={t("Defined in configuration files, selected per Agent.")}
         />
       )}
       {selectedTab === "web-providers" && <WebProvidersSection />}
@@ -580,19 +541,12 @@ export function ConnectionsPage() {
             kinds={["harness_plugin"]}
             headingLevel={2}
             title={t("Plugins")}
-            description={t(
-              "Configured plugin instances. Select them in Defaults or per Agent.",
-            )}
           />
-          <details className={layout.disclosure}>
-            <summary>
-              <span>{t("Installed plugins")}</span>
-              <small>
-                {t("Create a configuration from an installed plugin")}
-              </small>
-            </summary>
-            <InstalledCatalog kind="harness_plugin" />
-          </details>
+          <SettingsSection>
+            <SettingsDisclosure label={t("Installed plugins")}>
+              <InstalledCatalog kind="harness_plugin" />
+            </SettingsDisclosure>
+          </SettingsSection>
         </>
       )}
       <p className={layout.hint}>
@@ -623,12 +577,7 @@ export function EnvironmentsPage() {
   }
   return (
     <div className={environmentStyles.page}>
-      <PageHeader
-        title={t("Environments")}
-        description={t(
-          "Manage local runtime, remote devices, profiles, and Host browser.",
-        )}
-      />
+      <PageHeader title={t("Environments")} />
       <SettingsTabBar
         section={settingsTabSections.environments}
         activeTab={selectedTab}
@@ -705,13 +654,11 @@ export function EnvironmentsPage() {
               })}
             </div>
           </section>
-          <details className={layout.disclosure}>
-            <summary>
-              <span>{t("Environment providers")}</span>
-              <small>{t("Create a profile from an installed provider")}</small>
-            </summary>
-            <InstalledCatalog kind="environment_provider" />
-          </details>
+          <SettingsSection>
+            <SettingsDisclosure label={t("Environment providers")}>
+              <InstalledCatalog kind="environment_provider" />
+            </SettingsDisclosure>
+          </SettingsSection>
           <SourcesPage
             kinds={["environment_run_extension"]}
             headingLevel={2}

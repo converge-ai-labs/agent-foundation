@@ -1,4 +1,12 @@
 {
+  "Customized": "Personalizado",
+  "Typography & terminal": "Tipografia e terminal",
+  "Local folders": "Pastas locais",
+  "Uses an extra model request after each reply.": "Faz uma solicitação extra ao modelo após cada resposta.",
+  "Uses one extra model request per chat.": "Faz uma solicitação extra ao modelo por conversa.",
+  "Use a reference from Accounts & keys, not the key itself.": "Use uma referência de Contas e chaves, não a chave em si.",
+  "Reuse saved keys in Accounts & keys.": "Reutilize as chaves salvas em Contas e chaves.",
+  "Chats → Voice": "Conversas → Voz",
   "Chat retention": "Retenção de conversas",
   "Pinned or starred chats, open Needs you items, active shares, unsent drafts, and active work are protected.": "Conversas fixadas ou marcadas com estrela, itens abertos que precisam da sua atenção, compartilhamentos ativos, rascunhos não enviados e trabalhos em andamento são protegidos.",
   "Archive inactive chats after": "Arquivar conversas inativas após",

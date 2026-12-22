@@ -132,8 +132,7 @@ export function ProjectFolders({
         <div className={environmentStyles.heading}>
           <DesktopIcon aria-hidden />
           <div>
-            <h4>{t("Local environment")}</h4>
-            <p>{t("The computer running Harness.")}</p>
+            <h4>{t("Local folders")}</h4>
           </div>
         </div>
         <div className={styles.folderActions}>

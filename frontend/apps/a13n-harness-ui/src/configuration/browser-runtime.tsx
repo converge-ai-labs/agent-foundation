@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from "../shell/settings";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowClockwise } from "@phosphor-icons/react";
 import {
@@ -101,8 +102,7 @@ export function BrowserConfigurationFields({
         )}
         <ErrorNotice errors={[runtime.error, prepare.error]} />
         {effective && (
-          <details className={layout.groupDisclosure}>
-            <summary>{t("Active configuration")}</summary>
+          <SettingsDisclosure label={t("Active configuration")}>
             <div>
               <SettingsRow label={t("Browser mode")}>
                 {t(effective.mode === "auto" ? "Auto" : "Disabled")}
@@ -136,7 +136,7 @@ export function BrowserConfigurationFields({
                   </SettingsRow>
                 )}
             </div>
-          </details>
+          </SettingsDisclosure>
         )}
       </SettingsSection>
       <BrowserFields

@@ -23,6 +23,10 @@
   width: min(320px, calc(100vw - 24px));
 }
 .picker {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
   display: grid;
   gap: 12px;
 }
@@ -45,6 +49,18 @@
   margin-inline: -8px;
   border-radius: 6px;
   cursor: pointer;
+}
+.option > label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  min-height: inherit;
+  cursor: pointer;
+}
+.option > small {
+  font-size: var(--a13n-text-xs);
 }
 .option:hover {
   background: var(--a13n-hover);

@@ -97,9 +97,12 @@
 }
 .hint {
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-xs);
 }
 @media (max-width: 600px) {
+  .collectionPage {
+    --harness-section-gap: 16px;
+  }
   .configurationFiles > header {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -111,8 +114,8 @@
   }
   .tabs {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 4px 16px;
+    grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+    gap: 4px 12px;
     overflow: visible;
   }
   .tabs a {
@@ -128,37 +131,39 @@
   display: none;
 }
 
-.groupDisclosure {
-  composes: details from "../shell/workbench.module.css";
+@media (min-width: 761px) {
+  nav.pageTabs {
+    display: none;
+  }
 }
-.groupDisclosure > summary {
-  grid-template-columns: minmax(0, 1fr) 16px;
-  min-height: var(--harness-control-height, 32px);
-  padding-block: 4px;
-  font-size: var(--a13n-text-body);
-  font-weight: 400;
-}
-.groupDisclosure[open] > summary {
-  margin-bottom: 0;
-}
-.groupDisclosure > div {
-  padding: 4px 0 8px;
-}
-.groupDisclosure > div:has(> p) {
-  gap: 8px;
-}
-.groupDisclosure > div > p,
-.groupDisclosure > div > [role="status"] {
-  margin: 0;
-  padding-block: 0;
+.feedback {
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
-  line-height: 20px;
+  font-size: var(--a13n-text-xs);
 }
-
-@media (pointer: coarse) {
-  .groupDisclosure > summary {
-    min-height: 44px;
+@media (max-width: 600px) {
+  .feedback {
+    position: fixed;
+    bottom: max(16px, env(safe-area-inset-bottom));
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 6px 12px;
+    border-radius: var(--harness-radius-panel);
+    background: var(--a13n-elevated);
+    box-shadow: var(--a13n-shadow-subtle);
+    pointer-events: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .feedback[data-saved] {
+    animation: fadeSaved 2s ease-out forwards;
+  }
+  @keyframes fadeSaved {
+    80% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+    }
   }
 }
 

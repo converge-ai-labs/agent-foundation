@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from "../shell/settings";
 import { AppModelProfiles } from "../app-plugins/model-profile-fields";
 import { AppSurfaceFields } from "../app-plugins/surface-fields";
 import { useTranslation } from "../i18n";
@@ -92,7 +93,6 @@ function DefaultProjectField({
     <ResourceChoice
       row
       label={t("Default project")}
-      description={t("Selected when opening a new chat.")}
       value={value}
       loading={projects.isPending}
       onValueChange={(next) => onChange(next || undefined)}
@@ -113,11 +113,13 @@ function RetentionField({
   value,
   defaultDays,
   onChange,
+  onCommit,
 }: {
   id: string;
   label: string;
   value: unknown;
   defaultDays: number;
+  onCommit: (value: "never" | undefined) => void;
   onChange: (value: number | "never" | undefined) => void;
 }) {
   const { t } = useTranslation();
@@ -147,7 +149,7 @@ function RetentionField({
           variant={never ? "secondary" : "outline"}
           aria-pressed={never}
           aria-label={t("Never: {{label}}", { label })}
-          onClick={() => onChange(never ? undefined : "never")}
+          onClick={() => onCommit(never ? undefined : "never")}
         >
           {t("Never")}
         </Button>
@@ -159,6 +161,7 @@ function RetentionField({
 export function ResourceFields({
   source,
   onChange,
+  onCommit = onChange,
   connectionsOnly = false,
   group,
   isRoot,
@@ -168,6 +171,7 @@ export function ResourceFields({
   onModelDefaultsAvailable,
   acpOptionsSource,
 }: {
+  onCommit?: (value: string) => void;
   onReady?: (ready: boolean) => void;
   onModelDefaultsAvailable?: (available: boolean) => void;
   acpOptionsSource?: AcpOptionsSource;
@@ -199,8 +203,10 @@ export function ResourceFields({
   const get = (path: string[]) => document.getIn(path);
   const text = (path: string[]) =>
     typeof get(path) === "string" ? String(get(path)) : "";
-  const set = (path: string[], value: unknown) =>
+  const edit = (path: string[], value: unknown) =>
     onChange(updateDocument(source, path, value));
+  const set = (path: string[], value: unknown) =>
+    (group ? onCommit : onChange)(updateDocument(source, path, value));
   const kind = text(["kind"]);
   const raw = document.toJS();
   const newRunReminderPath = ["webui", "new_run_summary_reminder"];
@@ -558,10 +564,12 @@ export function ResourceFields({
                 {presetValue === "custom" ? (
                   commandFields
                 ) : (
-                  <details className={layout.groupDisclosure}>
-                    <summary>{t("Customize command")}</summary>
+                  <SettingsDisclosure
+                    label={t("Customize command")}
+                    customized={!!raw.command || !!raw.args?.length}
+                  >
                     <div>{commandFields}</div>
-                  </details>
+                  </SettingsDisclosure>
                 )}
                 {list(
                   t("MCP servers"),
@@ -620,11 +628,7 @@ export function ResourceFields({
               }
             />
           </SettingsSection>
-          <SettingsSection
-            variant="plain"
-            title={t("Instructions")}
-            description={t("Extra instructions for this agent.")}
-          >
+          <SettingsSection variant="plain" title={t("Instructions")}>
             <Textarea
               aria-label={t("Additional instructions")}
               variant="soft"
@@ -675,9 +679,6 @@ export function ResourceFields({
                   stackOnNarrow={false}
                   description={
                     <>
-                      {t(
-                        "Preselect Coordinate agents for new project chats. You can turn it off before sending the first message.",
-                      )}{" "}
                       <Link
                         className="text-foreground underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                         to={agentPoliciesPath}
@@ -700,23 +701,13 @@ export function ResourceFields({
                 <>
                   <ExecutionDefaultsFields
                     title={t("Execution defaults")}
-                    description={t(
-                      "Used by new chats unless the project sets its own defaults.",
-                    )}
                     source={source}
-                    onChange={onChange}
+                    onChange={onCommit}
                   />
-                  <p className={layout.hint}>
-                    {t(
-                      "Choose directories and project-specific overrides in each project's settings.",
-                    )}
-                  </p>
+
                   <SettingsSection
                     variant="grouped"
                     title={t("Default connections & extensions")}
-                    description={t(
-                      "Connections and extensions inherited by new chats.",
-                    )}
                   >
                     {referenceLists(["defaults"])}
                   </SettingsSection>
@@ -726,44 +717,9 @@ export function ResourceFields({
           )}
           {(!group || group === "chats") && (
             <>
-              <SettingsSection
-                variant="grouped"
-                title={t("Chat retention")}
-                description={t(
-                  "Pinned or starred chats, open Needs you items, active shares, unsent drafts, and active work are protected.",
-                )}
-              >
-                <RetentionField
-                  id="archive-after-days"
-                  label={t("Archive inactive chats after")}
-                  value={get(["thread_retention", "archive_after_days"])}
-                  defaultDays={30}
-                  onChange={(value) =>
-                    set(["thread_retention", "archive_after_days"], value)
-                  }
-                />
-                <RetentionField
-                  id="delete-after-archive-days"
-                  label={t("Permanently delete archived chats after")}
-                  value={get(["thread_retention", "delete_after_archive_days"])}
-                  defaultDays={7}
-                  onChange={(value) =>
-                    set(
-                      ["thread_retention", "delete_after_archive_days"],
-                      value,
-                    )
-                  }
-                />
-              </SettingsSection>
-              <p className={layout.hint}>
-                <Link to="/archived">{t("View archived chats")}</Link>
-              </p>
               <SettingsSection variant="grouped" title={t("Chat input")}>
                 <ChoiceField
                   label={t("Send messages with")}
-                  description={t(
-                    "Applies to all browsers and shared views using this instance.",
-                  )}
                   value={text(["webui", "send_shortcut"]) || "enter"}
                   onValueChange={(value) =>
                     set(["webui", "send_shortcut"], value)
@@ -778,6 +734,20 @@ export function ResourceFields({
                     },
                   ]}
                 />
+                <SettingsRow
+                  label={t("Automatically generate chat titles")}
+                  controlId="auto-chat-title"
+                  stackOnNarrow={false}
+                  description={t("Uses one extra model request per chat.")}
+                >
+                  <Switch
+                    id="auto-chat-title"
+                    checked={get(["auto_chat_title"]) !== false}
+                    onCheckedChange={(enabled) =>
+                      set(["auto_chat_title"], enabled)
+                    }
+                  />
+                </SettingsRow>
               </SettingsSection>
               <SettingsSection title={t("Structured questions")}>
                 <SettingsToggle
@@ -807,106 +777,156 @@ export function ResourceFields({
               </SettingsSection>
               <SettingsSection
                 variant="grouped"
-                title={t("Context & follow-ups")}
+                title={t("Chat retention")}
+                description={t(
+                  "Pinned or starred chats, open Needs you items, active shares, unsent drafts, and active work are protected.",
+                )}
               >
-                <SettingsRow
-                  label={t("Suggest summarizing before a new task")}
-                  controlId="new-run-summary-reminder"
-                  stackOnNarrow={false}
-                  description={t(
-                    "When a new run starts with a long history, let the agent decide whether to summarize it before working on the message.",
-                  )}
-                >
-                  <Switch
-                    id="new-run-summary-reminder"
-                    checked={newRunReminderEnabled}
-                    onCheckedChange={(enabled) =>
-                      newRunReminderIsMap
-                        ? set([...newRunReminderPath, "enabled"], enabled)
-                        : set(newRunReminderPath, { enabled })
-                    }
-                  />
-                </SettingsRow>
-                <ThresholdField
-                  label={t("New-task summary threshold (%)")}
-                  description={t(
-                    "Suggest a summary when the last observed token count reaches this share of the model's context window. Default: 50%.",
-                  )}
-                  min={0.01}
-                  defaultPercent={50}
-                  value={
-                    typeof newRunReminderThreshold === "number"
-                      ? newRunReminderThreshold
-                      : undefined
+                <RetentionField
+                  id="archive-after-days"
+                  label={t("Archive inactive chats after")}
+                  value={get(["thread_retention", "archive_after_days"])}
+                  defaultDays={30}
+                  onChange={(value) =>
+                    edit(["thread_retention", "archive_after_days"], value)
                   }
-                  disabled={!newRunReminderEnabled}
-                  onChange={(threshold) =>
-                    newRunReminderIsMap
-                      ? set([...newRunReminderPath, "threshold"], threshold)
-                      : set(newRunReminderPath, {
-                          enabled: newRunReminderEnabled,
-                          threshold,
-                        })
+                  onCommit={(value) =>
+                    set(["thread_retention", "archive_after_days"], value)
                   }
                 />
-                <SettingsRow
-                  label={t("Suggest follow-ups")}
-                  controlId="input-prediction-enabled"
-                  stackOnNarrow={false}
-                  description={t(
-                    "After a reply, one extra model request can suggest a follow-up for an empty composer. Accept the suggestion to fill the composer; nothing is sent automatically.",
-                  )}
-                >
-                  <Switch
-                    id="input-prediction-enabled"
-                    checked={get(["input_prediction", "enabled"]) === true}
-                    onCheckedChange={(enabled) =>
-                      set(["input_prediction", "enabled"], enabled)
-                    }
-                  />
-                </SettingsRow>
-                <ResourceChoice
-                  label={t("ACP follow-up model")}
-                  description={t(
-                    "Choose a model to enable suggestions in ACP chats. Native chats keep using the model and request context from their last reply.",
-                  )}
-                  value={text(["input_prediction", "model"])}
-                  disabled={get(["input_prediction", "enabled"]) !== true}
-                  options={[
-                    { value: "", label: t("No ACP suggestions") },
-                    ...models,
-                  ]}
-                  onValueChange={(value) =>
-                    set(["input_prediction", "model"], value || undefined)
+                <RetentionField
+                  id="delete-after-archive-days"
+                  label={t("Permanently delete archived chats after")}
+                  value={get(["thread_retention", "delete_after_archive_days"])}
+                  defaultDays={7}
+                  onChange={(value) =>
+                    edit(
+                      ["thread_retention", "delete_after_archive_days"],
+                      value,
+                    )
+                  }
+                  onCommit={(value) =>
+                    set(
+                      ["thread_retention", "delete_after_archive_days"],
+                      value,
+                    )
                   }
                 />
-                <SettingsRow
-                  label={t("Suggest follow-ups in Coordinator workers")}
-                  controlId="input-prediction-workers"
-                  stackOnNarrow={false}
+              </SettingsSection>
+              <p className={layout.hint}>
+                <Link to="/archived">{t("View archived chats")}</Link>
+              </p>
+              <SettingsSection>
+                <SettingsDisclosure
+                  label={t("Advanced")}
+                  customized={
+                    newRunReminderEnabled ||
+                    (newRunReminderThreshold != null &&
+                      newRunReminderThreshold !== 0.5) ||
+                    raw.input_prediction?.enabled === true ||
+                    !!raw.input_prediction?.model ||
+                    raw.input_prediction?.include_workers === true ||
+                    !!raw.chat_title_model ||
+                    !!raw.chat_title_instructions ||
+                    raw.inbox?.enabled === false ||
+                    raw.inbox?.auto_mark_read === false ||
+                    (raw.webui?.schedules?.retention_limit ?? 20) !== 20 ||
+                    raw.input?.steering_mode === "queued" ||
+                    raw.background_compaction === false ||
+                    raw.background_compaction?.enabled === false
+                  }
                 >
-                  <Switch
-                    id="input-prediction-workers"
-                    disabled={get(["input_prediction", "enabled"]) !== true}
-                    checked={
-                      get(["input_prediction", "include_workers"]) === true
-                    }
-                    onCheckedChange={(enabled) =>
-                      set(
-                        ["input_prediction", "include_workers"],
-                        enabled || undefined,
-                      )
-                    }
-                  />
-                </SettingsRow>
-                <details className={layout.groupDisclosure}>
-                  <summary>{t("Advanced")}</summary>
-                  <div>
+                  <SettingsSection
+                    variant="grouped"
+                    title={t("Context & follow-ups")}
+                  >
+                    <SettingsRow
+                      label={t("Suggest summarizing before a new task")}
+                      controlId="new-run-summary-reminder"
+                      stackOnNarrow={false}
+                    >
+                      <Switch
+                        id="new-run-summary-reminder"
+                        checked={newRunReminderEnabled}
+                        onCheckedChange={(enabled) =>
+                          newRunReminderIsMap
+                            ? set([...newRunReminderPath, "enabled"], enabled)
+                            : set(newRunReminderPath, { enabled })
+                        }
+                      />
+                    </SettingsRow>
+                    <ThresholdField
+                      label={t("New-task summary threshold (%)")}
+                      min={0.01}
+                      defaultPercent={50}
+                      value={
+                        typeof newRunReminderThreshold === "number"
+                          ? newRunReminderThreshold
+                          : undefined
+                      }
+                      disabled={!newRunReminderEnabled}
+                      onChange={(threshold) =>
+                        newRunReminderIsMap
+                          ? edit(
+                              [...newRunReminderPath, "threshold"],
+                              threshold,
+                            )
+                          : edit(newRunReminderPath, {
+                              enabled: newRunReminderEnabled,
+                              threshold,
+                            })
+                      }
+                    />
+                    <SettingsRow
+                      label={t("Suggest follow-ups")}
+                      controlId="input-prediction-enabled"
+                      stackOnNarrow={false}
+                      description={t(
+                        "Uses an extra model request after each reply.",
+                      )}
+                    >
+                      <Switch
+                        id="input-prediction-enabled"
+                        checked={get(["input_prediction", "enabled"]) === true}
+                        onCheckedChange={(enabled) =>
+                          set(["input_prediction", "enabled"], enabled)
+                        }
+                      />
+                    </SettingsRow>
+                    <ResourceChoice
+                      label={t("ACP follow-up model")}
+                      value={text(["input_prediction", "model"])}
+                      disabled={get(["input_prediction", "enabled"]) !== true}
+                      options={[
+                        { value: "", label: t("No ACP suggestions") },
+                        ...models,
+                      ]}
+                      onValueChange={(value) =>
+                        set(["input_prediction", "model"], value || undefined)
+                      }
+                    />
+                    <SettingsRow
+                      label={t("Suggest follow-ups in Coordinator workers")}
+                      controlId="input-prediction-workers"
+                      stackOnNarrow={false}
+                    >
+                      <Switch
+                        id="input-prediction-workers"
+                        disabled={get(["input_prediction", "enabled"]) !== true}
+                        checked={
+                          get(["input_prediction", "include_workers"]) === true
+                        }
+                        onCheckedChange={(enabled) =>
+                          set(
+                            ["input_prediction", "include_workers"],
+                            enabled || undefined,
+                          )
+                        }
+                      />
+                    </SettingsRow>
+
                     <ChoiceField
                       label={t("Message steering")}
-                      description={t(
-                        "Controls how messages sent during an active run are delivered. Applies to future steers immediately after saving.",
-                      )}
                       value={text(["input", "steering_mode"]) || "immediate"}
                       onValueChange={(value) =>
                         set(
@@ -926,9 +946,6 @@ export function ResourceFields({
                       label={t("Background compaction")}
                       controlId="background-compaction-enabled"
                       stackOnNarrow={false}
-                      description={t(
-                        "Run context compaction in the background for native agents. Turning this off keeps synchronous compaction available.",
-                      )}
                     >
                       <Switch
                         id="background-compaction-enabled"
@@ -953,115 +970,93 @@ export function ResourceFields({
                         }}
                       />
                     </SettingsRow>
-                  </div>
-                </details>
-              </SettingsSection>
-              <SettingsSection variant="grouped" title={t("Chat titles")}>
-                <SettingsRow
-                  label={t("Automatically generate chat titles")}
-                  controlId="auto-chat-title"
-                  stackOnNarrow={false}
-                  description={t(
-                    "Use an extra model request to name new chats. You can still generate a title manually when this is off.",
-                  )}
-                >
-                  <Switch
-                    id="auto-chat-title"
-                    checked={get(["auto_chat_title"]) !== false}
-                    onCheckedChange={(enabled) =>
-                      set(["auto_chat_title"], enabled)
-                    }
-                  />
-                </SettingsRow>
-                <ResourceChoice
-                  label={t("Title generation model")}
-                  value={text(["chat_title_model"])}
-                  options={[
-                    { value: "", label: t("Current chat model") },
-                    ...models,
-                  ]}
-                  onValueChange={(value) =>
-                    set(["chat_title_model"], value || undefined)
-                  }
-                />
-                <div className={styles.fieldGroup}>
-                  <FormField
-                    label={t("Title instructions")}
-                    description={t(
-                      "Set the language, style, or format for automatic and manual titles.",
-                    )}
-                  >
-                    <Textarea
-                      variant="soft"
-                      rows={3}
-                      value={text(["chat_title_instructions"])}
-                      onChange={(event) => {
-                        const value = event.currentTarget.value;
-                        set(["chat_title_instructions"], value || undefined);
-                      }}
+                  </SettingsSection>
+                  <SettingsSection variant="grouped" title={t("Chat titles")}>
+                    <ResourceChoice
+                      label={t("Title generation model")}
+                      value={text(["chat_title_model"])}
+                      options={[
+                        { value: "", label: t("Current chat model") },
+                        ...models,
+                      ]}
+                      onValueChange={(value) =>
+                        set(["chat_title_model"], value || undefined)
+                      }
                     />
-                  </FormField>
-                </div>
-              </SettingsSection>
-              <SettingsSection variant="grouped" title={t("Inbox")}>
-                <SettingsRow
-                  label={t("Let agents post to Inbox")}
-                  controlId="inbox-enabled"
-                  stackOnNarrow={false}
-                  description={t(
-                    "Agents post results, questions and milestones to your Inbox and are reminded to do so. When this is off, new runs get no Inbox tool or reminders; existing items stay.",
-                  )}
-                >
-                  <Switch
-                    id="inbox-enabled"
-                    checked={get(["inbox", "enabled"]) !== false}
-                    onCheckedChange={(enabled) =>
-                      set(["inbox", "enabled"], enabled)
-                    }
-                  />
-                </SettingsRow>
-                <SettingsRow
-                  label={t("Automatically mark Inbox items as read in chats")}
-                  controlId="inbox-auto-mark-read"
-                  stackOnNarrow={false}
-                  description={t(
-                    "Mark Inbox items as read when you view the latest messages in a focused chat, send a message, or respond to a decision. You can always open or mark an item yourself.",
-                  )}
-                >
-                  <Switch
-                    id="inbox-auto-mark-read"
-                    checked={get(["inbox", "auto_mark_read"]) !== false}
-                    onCheckedChange={(enabled) =>
-                      set(["inbox", "auto_mark_read"], enabled)
-                    }
-                  />
-                </SettingsRow>
-              </SettingsSection>
-              <SettingsSection variant="grouped" title={t("Schedules")}>
-                <SettingsRow
-                  label={t("Keep generated chats")}
-                  controlId="schedule-retention"
-                  description={t(
-                    "Per schedule. Older completed chats and their files are permanently removed; active or waiting chats are kept.",
-                  )}
-                >
-                  <Input
-                    id="schedule-retention"
-                    type="number"
-                    min={1}
-                    max={500}
-                    step={1}
-                    value={String(
-                      get(["webui", "schedules", "retention_limit"]) ?? 20,
-                    )}
-                    onChange={(event) =>
-                      set(
-                        ["webui", "schedules", "retention_limit"],
-                        event.target.valueAsNumber || undefined,
-                      )
-                    }
-                  />
-                </SettingsRow>
+                    <div className={styles.fieldGroup}>
+                      <FormField label={t("Title instructions")}>
+                        <Textarea
+                          variant="soft"
+                          rows={3}
+                          value={text(["chat_title_instructions"])}
+                          onChange={(event) => {
+                            const value = event.currentTarget.value;
+                            edit(
+                              ["chat_title_instructions"],
+                              value || undefined,
+                            );
+                          }}
+                        />
+                      </FormField>
+                    </div>
+                  </SettingsSection>
+                  <SettingsSection variant="grouped" title={t("Inbox")}>
+                    <SettingsRow
+                      label={t("Let agents post to Inbox")}
+                      controlId="inbox-enabled"
+                      stackOnNarrow={false}
+                    >
+                      <Switch
+                        id="inbox-enabled"
+                        checked={get(["inbox", "enabled"]) !== false}
+                        onCheckedChange={(enabled) =>
+                          set(["inbox", "enabled"], enabled)
+                        }
+                      />
+                    </SettingsRow>
+                    <SettingsRow
+                      label={t(
+                        "Automatically mark Inbox items as read in chats",
+                      )}
+                      controlId="inbox-auto-mark-read"
+                      stackOnNarrow={false}
+                    >
+                      <Switch
+                        id="inbox-auto-mark-read"
+                        checked={get(["inbox", "auto_mark_read"]) !== false}
+                        onCheckedChange={(enabled) =>
+                          set(["inbox", "auto_mark_read"], enabled)
+                        }
+                      />
+                    </SettingsRow>
+                  </SettingsSection>
+                  <SettingsSection variant="grouped" title={t("Schedules")}>
+                    <SettingsRow
+                      label={t("Keep generated chats")}
+                      controlId="schedule-retention"
+                      description={t(
+                        "Per schedule. Older completed chats and their files are permanently removed; active or waiting chats are kept.",
+                      )}
+                    >
+                      <Input
+                        id="schedule-retention"
+                        type="number"
+                        min={1}
+                        max={500}
+                        step={1}
+                        value={String(
+                          get(["webui", "schedules", "retention_limit"]) ?? 20,
+                        )}
+                        onChange={(event) =>
+                          edit(
+                            ["webui", "schedules", "retention_limit"],
+                            event.target.valueAsNumber || undefined,
+                          )
+                        }
+                      />
+                    </SettingsRow>
+                  </SettingsSection>
+                </SettingsDisclosure>
               </SettingsSection>
             </>
           )}
@@ -1148,7 +1143,11 @@ export function ResourceFields({
           )}
           {(!group || group === "voice") && (
             <>
-              <DictationFields source={source} onChange={onChange} />
+              <DictationFields
+                source={source}
+                onChange={onChange}
+                onCommit={onCommit}
+              />
               <section id="live">
                 <SettingsSection variant="grouped" title={t("Live voice")}>
                   <SettingsRow
@@ -1272,21 +1271,25 @@ export function ResourceFields({
                               }
                             />
                           </SettingsRow>
-                          <div className={styles.fieldGroup}>
-                            <FormField label={t("Live instructions")}>
+                          <SettingsDisclosure
+                            label={t("Live instructions")}
+                            customized={!!text(["live", "instructions"])}
+                          >
+                            <div className={styles.fieldGroup}>
                               <Textarea
+                                aria-label={t("Live instructions")}
                                 variant="soft"
                                 value={text(["live", "instructions"])}
                                 onChange={(event) =>
-                                  set(
+                                  edit(
                                     ["live", "instructions"],
                                     event.target.value,
                                   )
                                 }
                                 rows={3}
                               />
-                            </FormField>
-                          </div>
+                            </div>
+                          </SettingsDisclosure>
                         </div>
                       </div>
                     </>
@@ -1297,7 +1300,11 @@ export function ResourceFields({
           )}
           {(!group || group === "agents") && (
             <>
-              <AgentPolicyFields source={source} onChange={onChange} />
+              <AgentPolicyFields
+                source={source}
+                onChange={onCommit}
+                onEdit={onChange}
+              />
               <section id="tool-execution">
                 <SettingsSection variant="grouped" title={t("Tool execution")}>
                   <ChoiceField
@@ -1337,15 +1344,20 @@ export function ResourceFields({
                       )}
                       onValueChange={(seconds) => {
                         if (seconds !== undefined)
-                          set(
+                          edit(
                             ["tools", "execution", "foreground_wait_seconds"],
                             seconds,
                           );
                       }}
                     />
                   </SettingsRow>
-                  <details className={layout.groupDisclosure}>
-                    <summary>{t("Advanced")}</summary>
+                  <SettingsDisclosure
+                    label={t("Advanced")}
+                    customized={
+                      raw.tools?.enable_codeact === false ||
+                      raw.security?.shell_review?.enable === true
+                    }
+                  >
                     <div>
                       <SettingsRow
                         label={t("CodeAct execution")}
@@ -1413,33 +1425,43 @@ export function ResourceFields({
                         )}
                       </SettingsRow>
                     </div>
-                  </details>
+                  </SettingsDisclosure>
                 </SettingsSection>
               </section>
             </>
           )}
           {group === "model-defaults" && (
             <>
-              <PromptCachingFields source={source} onChange={onChange} />
+              <PromptCachingFields source={source} onChange={onCommit} />
               <MediaUnderstandingFields
                 title={t("Media understanding")}
                 description={t(
                   "Used when your main model can't read this media.",
                 )}
                 source={source}
-                onChange={onChange}
+                onChange={onCommit}
               />
             </>
           )}
           {(!group || group === "bot") && (
             <BotFields
               source={source}
-              onChange={onChange}
+              onChange={(value, key) =>
+                (key === "instructions" ? onChange : onCommit)(value)
+              }
+              onEdit={onChange}
               showHeading={!group}
             />
           )}
           {group === "computer" && (
-            <ComputerFields source={source} onChange={onChange} />
+            <ComputerFields
+              source={source}
+              onChange={(value, key) =>
+                (key === "instructions" || key === "voice"
+                  ? onChange
+                  : onCommit)(value)
+              }
+            />
           )}
           {group === "apps" && (
             <>
@@ -1454,9 +1476,6 @@ export function ResourceFields({
                   label={t("File memory")}
                   controlId="memory-enabled"
                   stackOnNarrow={false}
-                  description={t(
-                    "Remember preferences and keep knowledge for each project.",
-                  )}
                 >
                   <Switch
                     id="memory-enabled"
@@ -1496,12 +1515,7 @@ export function ResourceFields({
                             t("Use default agent model"),
                           )}
                           <div className={styles.fieldGroup}>
-                            <FormField
-                              label={t("Update instructions")}
-                              description={t(
-                                "How to update and organize memory files.",
-                              )}
-                            >
+                            <FormField label={t("Update instructions")}>
                               <Textarea
                                 variant="soft"
                                 value={text([
@@ -1511,7 +1525,7 @@ export function ResourceFields({
                                 ])}
                                 rows={4}
                                 onChange={(event) =>
-                                  set(
+                                  edit(
                                     ["memory", "auto_organize", "instructions"],
                                     event.target.value,
                                   )

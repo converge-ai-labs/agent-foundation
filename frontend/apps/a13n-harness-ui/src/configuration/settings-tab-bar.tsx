@@ -19,7 +19,7 @@ export function SettingsTabBar({
   const { t } = useTranslation();
   return (
     <nav
-      className={`${className} a13n-scrollbar`}
+      className={`${layout.pageTabs} ${className} a13n-scrollbar`}
       aria-label={t(section.label)}
     >
       {section.tabs.map(({ key, label, to }) => (

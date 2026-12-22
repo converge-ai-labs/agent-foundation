@@ -5,6 +5,8 @@ export type SourceDraft = {
   base: string | null;
   digest: string | null;
   replacement: boolean;
+  // Only discrete edits made on a clean embedded root draft may publish themselves.
+  autoSave?: boolean;
 };
 
 export type SourcePublishState = {

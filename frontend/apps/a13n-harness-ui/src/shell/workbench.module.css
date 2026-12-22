@@ -1286,7 +1286,7 @@ body:has(.settingsContent) [data-slot="select-list"] {
 
 .configurationFields {
   display: grid;
-  gap: 24px;
+  gap: min(24px, var(--harness-section-gap));
   min-width: 0;
 }
 

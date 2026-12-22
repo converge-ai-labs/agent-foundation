@@ -1,3 +1,4 @@
+import { ConnectionFields } from "./connection-fields";
 import { pageLifecycle, pageVisible } from "../page-lifecycle";
 import { useThreadLinks } from "../native/thread-links";
 
@@ -2242,6 +2243,40 @@ function ConversationContent({
               !detail.isError &&
               (detail.data?.available_actions?.includes("clear_context") ??
                 false)
+            }
+            connections={
+              !guest &&
+              !readOnly &&
+              !thread?.archived &&
+              !thread?.app_id &&
+              selectedConfiguration &&
+              (sourceKind === "agent" || sourceKind === "acp_agent") && (
+                <>
+                  <ConnectionFields
+                    value={selectedConfiguration}
+                    acp={sourceKind === "acp_agent"}
+                    agentId={selectedConfiguration.agent_source.id}
+                    disabled={
+                      configurationChange.isPending ||
+                      modelSettingsUncertain ||
+                      draft.submission.kind === "pending" ||
+                      draft.submission.kind === "unknown"
+                    }
+                    onChange={chooseSettings}
+                  />
+                  <ErrorNotice
+                    error={modelSettingsError}
+                    retry={
+                      modelSettingsUncertain
+                        ? () =>
+                            void refreshConfiguration().then((next) => {
+                              if (next) setModelSettingsError(undefined);
+                            })
+                        : undefined
+                    }
+                  />
+                </>
+              )
             }
             leadingControls={
               guest ? undefined : thread?.configuration.agent_source.kind ===

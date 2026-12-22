@@ -1,4 +1,5 @@
-import { useId, type ComponentProps, type ReactNode } from "react";
+import { CaretRight } from "@phosphor-icons/react";
+import { useId, useState, type ComponentProps, type ReactNode } from "react";
 import {
   ChoiceField,
   Input,
@@ -44,6 +45,31 @@ export function SettingsSection(
       {...props}
       className={[styles.section, props.className].filter(Boolean).join(" ")}
     />
+  );
+}
+
+export function SettingsDisclosure({
+  label,
+  children,
+  customized = false,
+  defaultOpen = false,
+}: {
+  label: string;
+  children: ReactNode;
+  customized?: boolean;
+  defaultOpen?: boolean;
+}) {
+  const { t } = useTranslation();
+  const [initialOpen] = useState(defaultOpen);
+  return (
+    <details className={styles.disclosure} open={initialOpen}>
+      <summary>
+        <span>{label}</span>
+        {customized && <small>{t("Customized")}</small>}
+        <CaretRight size={13} aria-hidden />
+      </summary>
+      <div className={styles.disclosureBody}>{children}</div>
+    </details>
   );
 }
 

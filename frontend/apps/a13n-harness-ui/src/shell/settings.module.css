@@ -3,7 +3,8 @@
 }
 .section > :first-child > h3 {
   margin: 0;
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-sm);
+  letter-spacing: normal;
   line-height: 20px;
   font-weight: 500;
   color: var(--a13n-secondary);
@@ -11,8 +12,8 @@
 .section > :first-child:has(> h3) > p {
   margin: 4px 0 0;
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
-  line-height: 20px;
+  font-size: var(--a13n-text-xs);
+  line-height: 17px;
 }
 .section > [data-slot="settings-section-content"]:not([data-variant="plain"]) {
   border-radius: var(--harness-radius-panel);
@@ -43,7 +44,10 @@
   > .row
   > :last-child
   > button:where(
-    [data-variant="ghost"]:is([data-size="sm"], [data-size="default"])
+    [data-variant="ghost"]:not([aria-haspopup]):is(
+        [data-size="sm"],
+        [data-size="default"]
+      )
   ):last-child {
   margin-inline-end: -8px;
   padding-inline: 8px;
@@ -65,13 +69,14 @@
 }
 .row [data-slot="settings-row-label"] {
   display: block;
+  color: var(--a13n-text);
   font-weight: 400;
 }
 .row > :first-child > p {
   margin: 4px 0 0;
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
-  line-height: 20px;
+  font-size: var(--a13n-text-xs);
+  line-height: 17px;
 }
 .row > :last-child {
   grid-column: 2;
@@ -222,7 +227,10 @@
 }
 
 /* A disclosure inside a settings group reuses its parent's surface. */
-.section .section > [data-slot="settings-section-content"] {
+.section
+  > [data-variant="grouped"]
+  .section
+  > [data-slot="settings-section-content"] {
   padding-inline: 0;
   background: transparent;
   border: 0;
@@ -321,5 +329,65 @@
     > span:first-child,
   :global([data-a13n-modal]) .row button[role="combobox"] > span:first-child {
     justify-content: flex-start;
+  }
+}
+
+.section > [data-variant="grouped"] > * + *,
+.disclosureBody > * + *,
+.disclosure[open] > .disclosureBody {
+  border-top: 1px solid var(--a13n-border-soft);
+}
+.disclosure {
+  min-width: 0;
+  font-size: var(--a13n-text-body);
+  color: var(--a13n-text);
+}
+.disclosure > summary {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  gap: 8px;
+  list-style: none;
+  cursor: pointer;
+  border-radius: var(--harness-radius-control);
+}
+.disclosure > summary::before {
+  content: none;
+}
+.disclosure > summary > span {
+  flex: 1;
+}
+.disclosure > summary > small {
+  font-size: var(--a13n-text-xs);
+  color: var(--a13n-secondary);
+}
+.disclosure > summary > svg {
+  color: var(--a13n-secondary);
+}
+.disclosure > summary:hover > svg {
+  color: var(--a13n-text);
+}
+.disclosure[open] > summary > svg {
+  transform: rotate(90deg);
+}
+.disclosure[open] > summary > small {
+  display: none;
+}
+.disclosure > summary:focus-visible {
+  outline: 2px solid var(--a13n-signal);
+}
+.disclosureBody {
+  min-width: 0;
+  padding-bottom: 4px;
+}
+.disclosureBody > .section {
+  padding-block: 12px 4px;
+}
+.disclosureBody > div:not(.row) {
+  padding-block: 8px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .disclosure > summary > svg {
+    transition: transform 140ms ease;
   }
 }

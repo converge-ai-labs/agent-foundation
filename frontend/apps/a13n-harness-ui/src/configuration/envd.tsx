@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from "../shell/settings";
 import { useTranslation } from "../i18n";
 import { SettingsRow, SettingsSection } from "../shell/settings";
 import { useEffect, useRef, useState } from "react";
@@ -415,8 +416,7 @@ function RuntimeDetails() {
   const { t } = useTranslation();
   const { data: state } = useEnvdStatus();
   return (
-    <details className={styles.details}>
-      <summary>{t("Installation details")}</summary>
+    <SettingsDisclosure label={t("Installation details")}>
       <dl className={layout.metadata}>
         <dt>{t("Verified managed release")}</dt>
         <dd>{state?.verified_version ?? t("Not verified")}</dd>
@@ -449,6 +449,6 @@ function RuntimeDetails() {
           </div>
         </div>
       ))}
-    </details>
+    </SettingsDisclosure>
   );
 }
