@@ -148,14 +148,16 @@ La boîte **Inbox** rassemble les livrables demandés, les jalons importants et 
 
 Par défaut, consulter la dernière sortie enregistrée dans une conversation au premier plan, envoyer un message ou répondre à une décision marque les éléments précédents de la boîte comme lus. Désactivez **Settings → Chats → Inbox → Automatically mark Inbox items as read in chats** (`inbox.auto_mark_read: false`) pour empêcher le marquage automatique. Ouvrir un élément directement le marque toujours comme lu. Le réglage distinct **Let agents post to Inbox** autorise la publication pour les nouveaux Runs (`inbox.enabled`).
 
-## Partager un Thread ou un Project
+## Partager un fil ou un projet
 
-1. Sélectionnez **Share** dans un Thread ou dans le menu d’un Project, puis choisissez la portée **Thread** ou **Project**.
-2. Choisissez **View only** ou **Send messages**, puis définissez une durée de validité (1 heure, 1 jour ou 7 jours).
-3. Sélectionnez **Create link**, puis **Copy link**. Le secret n’est affiché qu’une fois. Gérez ou révoquez les liens sous **Manage links**.
+1. Sélectionnez **Partager** dans un fil ou dans le menu d’un projet. Sous **Inclure**, choisissez le fil actuel ou tous les fils du projet.
+2. Choisissez **Lecture seule** ou **Envoyer des messages**, puis la durée de validité du lien : **1 heure**, **1 jour** (par défaut), **7 jours** ou **N’expire jamais**. Un lien sans date d’expiration reste utilisable tant que le fil ou le projet partagé est disponible et que le lien n’a pas été révoqué.
+3. Sélectionnez **Créer un lien**, puis **Copier le lien**. Le secret n’est affiché qu’une fois. Gérez ou révoquez les liens sous **Gérer les liens**.
+
+Si plusieurs processus WebUI partagent un répertoire de données, mettez à niveau et redémarrez tous les processus qui gèrent le partage avant de créer le premier lien avec l’option **N’expire jamais**. Les versions antérieures ne peuvent ni lister ni ouvrir ces liens. Les liens existants et les nouveaux liens à durée limitée restent utilisables pendant la mise à niveau.
 
 > [!IMPORTANT]
-> Réservez les liens **Send messages** aux collaborateurs de confiance. Leurs requêtes utilisent les outils configurés de l’Agent et les permissions de son environnement. Les invités ne peuvent pas changer les réglages, approuver des outils ni utiliser les fonctions natives Files et Terminal.
+> Réservez les liens **Envoyer des messages** aux collaborateurs de confiance. Leurs requêtes utilisent les outils configurés de l’Agent et les permissions de son environnement. Les invités ne peuvent pas changer les réglages, approuver des outils ni utiliser les fonctions natives Fichiers et Terminal.
 
 ## Travailler avec un coordinateur
 

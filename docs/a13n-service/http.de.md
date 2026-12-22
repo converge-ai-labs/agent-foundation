@@ -22,7 +22,7 @@ Browser-Clients mit Login-Cookies (`/api/v1/auth/login`) müssen `X-CSRF-Token` 
 
 ## Gleichzeitige Änderungen absichern
 
-Änderungen an Ressourcen nutzen optimistische Nebenläufigkeitskontrolle mit starken ETags (`"{id}:{version}"`):
+Verwende bei bedingten Schreibzugriffen `If-Match`, damit du Änderungen anderer Clients nicht überschreibst:
 
 1. Rufe die Ressource per `GET` ab und kopiere den Antwortheader `ETag` samt Anführungszeichen.
 2. Sende bei `PATCH`, `PUT` oder `DELETE` den Header `If-Match: "<id>:<version>"`. Ohne ihn erhältst du `428 precondition_required`. Ist der Wert veraltet, erhältst du `412 precondition_failed`. Rufe die Ressource vor einer Wiederholung erneut ab:
@@ -35,7 +35,9 @@ curl -i -X PATCH "${A13N_SERVICE_URL%/}/api/v1/agents/ap_example" \
   -d '{"description": "Answers billing questions"}'
 ```
 
-Verwende das ETag des **Threads**, wenn du seine Inbox oder die eingebundenen Ausführungsumgebungen oder Speicher änderst.
+Verwende das ETag des **Threads**, wenn du seine Inbox oder die eingebundenen Ausführungsumgebungen oder Speicher änderst. Bei Modellen enthält das ETag den Modellschlüssel statt der ID.
+
+Die Ansichten für Speicher, Memory Spaces und die Organisationsrichtlinie eines eigenständigen Speichers liefern `Cache-Control: no-store`. Verwende das jeweilige `ETag` für Konfigurationsänderungen. Die Dateinutzung und der Fortschritt des Schedulers können sich bei unverändertem Tag ändern. Rufe die Ansicht erneut ab, wenn du diese Werte benötigst.
 
 ## Idempotente Anfragen
 

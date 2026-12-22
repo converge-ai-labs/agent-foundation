@@ -100,7 +100,7 @@ security:
 
 **Settings → Chats → Context & follow-ups** を開いて **Suggest follow-ups** をオンにします。応答の後、空の入力欄に候補が表示されることがあります。Tab で入力し、Escape で非表示にします。送信は自分で決められます。
 
-ネイティブのチャットでは、直前の応答のモデルとコンテキストを使用します。ACP のチャットでは **ACP follow-up model** を選びます。Harness UI は短い会話の抜粋、利用可能なガイダンス、メモリファイルの短縮した抜粋とファイル名を、選択したモデルに送ります。コーディネーターのワーカーのチャットでも候補が必要なら、**Suggest follow-ups in Coordinator workers** をオンにします。これらの設定は `a13n-harness-ui.yaml` の `input_prediction.enabled`、`input_prediction.model`、`input_prediction.include_workers` に対応します。
+ネイティブのチャットでは、直前の応答のモデルとコンテキストを使用します。ACP のチャットでは **ACP follow-up model** を選びます。Harness UI は、会話の短い抜粋、スレッドとタスクの概要、有効なメモリから選んだ抜粋をモデルに送ります。ユーザーが入力したテキストが会話にない場合は、言語選択の手がかりとしてグローバルガイダンスの短い抜粋も送ります。コーディネーターのワーカーのチャットでも候補が必要なら、**Suggest follow-ups in Coordinator workers** をオンにします。これらの設定は `a13n-harness-ui.yaml` の `input_prediction.enabled`、`input_prediction.model`、`input_prediction.include_workers` に対応します。
 
 ## チャットのタイトル
 

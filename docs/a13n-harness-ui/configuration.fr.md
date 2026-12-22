@@ -100,7 +100,7 @@ Réglez les options de la boîte de réception pour toute l’instance (`inbox.e
 
 Ouvrez **Settings → Chats → Context & follow-ups** et activez **Suggest follow-ups**. Après une réponse, une suggestion peut apparaître dans la zone de saisie vide. Appuyez sur Tab pour l’insérer ou sur Échap pour la fermer. Vous décidez de l’envoyer ou non.
 
-Les conversations natives utilisent le modèle et le contexte de la dernière réponse. Pour les conversations ACP, choisissez **ACP follow-up model**. Harness UI transmet à ce modèle un court extrait de la conversation, les consignes disponibles, les noms des fichiers de mémoire et des extraits tronqués de leur contenu. Activez **Suggest follow-ups in Coordinator workers** pour les obtenir aussi dans les conversations des workers du coordinateur. Ces options correspondent à `input_prediction.enabled`, `input_prediction.model` et `input_prediction.include_workers` dans `a13n-harness-ui.yaml`.
+Les conversations natives utilisent le modèle et le contexte de la dernière réponse. Pour les conversations ACP, choisissez **ACP follow-up model**. Harness UI envoie au modèle un court extrait de la conversation, un résumé du fil et de ses tâches, ainsi que des extraits choisis de la mémoire activée. Si la conversation ne contient aucun texte rédigé par la personne, le modèle reçoit aussi un court extrait des consignes globales pour l’aider à choisir la langue. Activez **Suggest follow-ups in Coordinator workers** pour les obtenir aussi dans les conversations des workers du coordinateur. Ces options correspondent à `input_prediction.enabled`, `input_prediction.model` et `input_prediction.include_workers` dans `a13n-harness-ui.yaml`.
 
 ## Titres des conversations
 

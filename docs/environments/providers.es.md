@@ -40,9 +40,10 @@ Elige la configuración de arranque del sandbox y del tráfico saliente antes de
 Para un destino Docker gestionado:
 
 1. Apunta `DockerConnectionConfiguration.docker_host` al Engine accesible desde el host. Para volver a conectarte, necesitas acceso al mismo Engine. El [despliegue Compose](https://github.com/converge-ai-labs/agent-foundation/tree/main/deploy/docker/compose) de Service muestra cómo accede al socket su proceso sin privilegios de root.
-2. Elige una imagen y un modo de ejecución. `DockerRecipe` de Service usa `execution="native"` y `ghcr.io/converge-ai-labs/a13n-sandbox:dev` por defecto. El modo nativo usa Docker exec; `execution="envd_http"` usa el daemon Envd de la imagen.
-3. Añade límites de recursos y, si los necesitas, montajes enlazados del host. Las rutas `source` deben existir en el equipo del Engine. `read_only` es verdadero por defecto y no se admiten volúmenes con nombre de Docker. Mantén `/workspace` y los metadatos privados de comandos en el sistema de archivos propio del contenedor.
-4. Crea el destino, guarda su estado y abre un conector. Descargar o recompilar una etiqueta de imagen no reemplaza un contenedor existente.
+2. Elige un modo de ejecución. `DockerRecipe` usa `execution="native"` (Docker exec) por defecto. Usa `execution="envd_http"` para ejecutar comandos con el daemon Envd de la imagen.
+3. Comprueba la [imagen predeterminada](../a13n-service/environments.md#docker-image-versions). En las versiones estables y RC de Service, `DockerRecipe` usa `ghcr.io/converge-ai-labs/a13n-sandbox:1.0.0` por defecto. Las compilaciones de Service desde el código fuente, las versiones de desarrollo y `DockerEnvironmentConfiguration` de Harness usan la etiqueta `:dev` por defecto.
+4. Añade límites de recursos y, si los necesitas, montajes enlazados del host. Las rutas `source` deben existir en el equipo del Engine. `read_only` es verdadero por defecto y no se admiten volúmenes con nombre de Docker. Mantén `/workspace` y los metadatos privados de comandos en el sistema de archivos propio del contenedor.
+5. Crea el destino, guarda su estado y abre un conector. Descargar o recompilar una etiqueta de imagen no reemplaza un contenedor existente.
 
 La política predeterminada `pull_policy="if_missing"` descarga solo las imágenes ausentes. Con `"never"`, una imagen ausente produce `environment_image_missing`. Para identificar la imagen exacta, usa un digest inmutable. El modo nativo elige la identidad en este orden: `user` explícito en la receta, `ai.a13n.environment.user` y `USER` de la imagen. La imagen estándar del sandbox usa UID/GID 1000.
 

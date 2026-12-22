@@ -111,11 +111,15 @@ Generated output must compile, type-check where applicable, and pass its contrac
 
 Service I/O is async-first. Use async database, `httpx2`, Redis, object-store, and subprocess clients. Do not introduce `httpx` or another general HTTP client alongside `httpx2`. Isolate unavoidable bounded blocking work with `anyio.to_thread.run_sync`; never block the event loop or call `asyncio.run()` from an active async path.
 
+`httpx2` limits the length of each line in `response.aiter_lines()`. For streams that carry large payloads, pass a `max_line_length` derived from the payload budget. Allow for framing and encoding, such as JSON escaping or Base64 in NDJSON command output. Enforce the total output budget separately.
+
 Create process-wide engines and clients during FastAPI lifespan, store them in explicit application state, and close them during shutdown. Module import must not open connections, start tasks, or configure logging. External calls have explicit timeouts; retries are bounded, observable, and restricted to retry-safe operations. Preserve cancellation and re-raise `CancelledError` after bounded cleanup.
 
 ## Database Sessions and Transactions
 
 All service code obtains the canonical engine and session factory from `a13n_service.infra.db.Storage` and opens sessions only through the canonical `short_session(storage)` and `transaction(storage)` scopes in `a13n_service.infra.db`. Do not construct local engines or session makers.
+
+Read database time with `await a13n_service.infra.db.now(session)`. The helper runs the clock query under `with session.no_autoflush:`. Read timestamps before changing interdependent ORM fields, especially those covered by a shared `CHECK` constraint. SQLAlchemy 2.1 can autoflush even on a Core query, exposing a partial update such as an `operation_id` without its `operation_started_at`.
 
 An `AsyncSession` is a mutable unit of work. Never share it across concurrent tasks or store it in a singleton. Keep each transaction around one small database operation, and do not hold a session, connection, transaction, or lock while waiting for:
 
@@ -179,6 +183,8 @@ These values apply only to migration connections. Override them only for a revie
 ## Logging
 
 Configure Python logging once in the executable before Uvicorn or a worker starts. Libraries only obtain namespaced loggers through `a13n-logging`. Use Rich-backed `pretty` output locally and structured `json` output in deployments, writing to stdout, to a size-rotated JSON file, or both.
+
+Disable native telemetry on every `FastAPI(...)` application in Service, Harness UI WebUI and the Harness UI App Plugin web runtime. Pass `telemetry={"metrics": False, "tracing": False, "logs": False, "auto_configure": False}` (requires `fastapi>=0.143`). Otherwise FastAPI's native telemetry can duplicate HTTP metrics, traces and logs through global OpenTelemetry providers and capture raw query strings containing OAuth codes or signed transfer tokens before route-level redaction.
 
 Prefer stable event names and structured fields. Bind the IDs of a unit of work, such as a request, run or attempt, with `log_context` at the boundary that owns it, instead of passing them to every call. Include service, role, build version, request or trace ID, and applicable session, thread, run, and attempt IDs. At the boundary that handles a Service failure, use `a13n_logging.exception_details` to record exception types, stack locations and causes without exception messages, source lines or locals. Never log credentials, authorization headers, password-bearing URLs, cookies, raw prompts, model output, tool payloads, or uploaded content by default.
 

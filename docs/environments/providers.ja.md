@@ -40,9 +40,10 @@ Local Envd のコネクターに `runtime` を渡します。最初の取得時�
 管理対象の Docker ターゲットを使う手順は次のとおりです。
 
 1. `DockerConnectionConfiguration.docker_host` に、ホストからアクセスできる Engine を設定します。再接続にも同じ Engine へのアクセスが必要です。Service の [Compose デプロイ](https://github.com/converge-ai-labs/agent-foundation/tree/main/deploy/docker/compose)では、非 root プロセスからソケットにアクセスする設定を確認できます。
-2. イメージと実行方式を選びます。Service の `DockerRecipe` は、既定で `execution="native"` と `ghcr.io/converge-ai-labs/a13n-sandbox:dev` を使います。ネイティブ実行は Docker exec を、`execution="envd_http"` はイメージの Envd デーモンを使います。
-3. リソース制限と、必要に応じてホストのバインドマウントを追加します。マウントの `source` パスは Engine が動くマシン上に存在する必要があります。`read_only` は既定で true です。Docker の名前付きボリュームには対応していません。`/workspace` とコマンドの非公開メタデータは、コンテナ自身のファイルシステムに置いてください。
-4. ターゲットを作成して状態を保存し、コネクターを開きます。イメージタグをプルしたり再ビルドしたりしても、既存コンテナは置き換わりません。
+2. 実行方式を選びます。`DockerRecipe` の既定値は `execution="native"`（Docker exec）です。イメージの Envd デーモンを使う場合は `execution="envd_http"` に設定します。
+3. [既定のイメージ](../a13n-service/environments.md#docker-image-versions)を確認します。Service の安定版と RC 版では、`DockerRecipe` は既定で `ghcr.io/converge-ai-labs/a13n-sandbox:1.0.0` を使います。Service のソースビルドと開発版、Harness の `DockerEnvironmentConfiguration` では、既定のタグは `:dev` です。
+4. リソース制限と、必要に応じてホストのバインドマウントを追加します。マウントの `source` パスは Engine が動くマシン上に存在する必要があります。`read_only` は既定で true です。Docker の名前付きボリュームには対応していません。`/workspace` とコマンドの非公開メタデータは、コンテナ自身のファイルシステムに置いてください。
+5. ターゲットを作成して状態を保存し、コネクターを開きます。イメージタグをプルしたり再ビルドしたりしても、既存コンテナは置き換わりません。
 
 既定の `pull_policy="if_missing"` では、ローカルにないイメージだけをプルします。`"never"` でイメージがなければ `environment_image_missing` が返ります。特定のイメージを厳密に指定する必要がある場合は、不変のダイジェストを使います。ネイティブ実行のユーザーは、レシピの明示的な `user`、`ai.a13n.environment.user`、イメージの USER の順で選ばれます。標準のサンドボックスイメージは UID/GID 1000 を選びます。
 

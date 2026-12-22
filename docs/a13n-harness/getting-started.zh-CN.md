@@ -8,13 +8,26 @@ description: 离线构建首个类型安全的 Python 智能体，流式接收�
 
 ## 环境要求
 
-安装 Python 3.13+、Git 与 [`uv`](https://docs.astral.sh/uv/)，克隆仓库并同步依赖：
+使用 Python 3.13 或更高版本，在 [`uv`](https://docs.astral.sh/uv/) 项目或已激活的虚拟环境中从 PyPI 安装 Harness：
 
-```bash
-git clone https://github.com/converge-ai-labs/agent-foundation.git
-cd agent-foundation
-uv sync --locked --package a13n-harness
+```bash tab="uv"
+uv add a13n-harness
 ```
+
+```bash tab="pip"
+pip install a13n-harness
+```
+
+如果用 pip 安装，后面的示例请将 `uv run python app.py` 换成 `python app.py`。
+
+> [!NOTE]
+> 如需使用源码，可用 Git 克隆仓库并同步工作区依赖：
+>
+> ```bash
+> git clone https://github.com/converge-ai-labs/agent-foundation.git
+> cd agent-foundation
+> uv sync --locked --package a13n-harness
+> ```
 
 ## 离线运行并延续多轮对话
 

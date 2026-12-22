@@ -1,29 +1,29 @@
 ---
 title: Service の SDK と CLI
-description: Service 0.9 向けの Python、TypeScript、Go、Rust SDK をインストールし、エージェントの実行、結果のストリーミング、クライアントツールの実行、ファイルのアップロードを行います。
+description: Service 1.0.0 向けの Python、TypeScript、Go、Rust SDK をインストールし、エージェントの実行、結果のストリーミング、クライアントツールの実行、ファイルのアップロードを行います。
 ---
 
-アプリケーションからマネージドエージェントを呼び出すには、公式 SDK を使います。Service はエージェントを実行し、会話を保存します。このページの例は Service と SDK のバージョン `0.9.0` を対象としています。
+アプリケーションからマネージドエージェントを呼び出すには、公式 SDK を使います。Service はエージェントを実行し、会話を保存します。このページの例は Service と SDK のバージョン `1.0.0` を対象としています。
 
 ## クライアントを選ぶ
 
 アプリケーションのプロジェクトに SDK をインストールします。Python は 3.13 以降、Go は 1.25 以降が必要です。Go の新規プロジェクトでは、`go get` の前に `go mod init example.com/my-app` を実行します。Rust の依存関係は `Cargo.toml` に追加します。
 
 ```sh tab="Python"
-python -m pip install 'a13n==0.9.0'
+python -m pip install 'a13n==1.0.0'
 ```
 
 ```sh tab="TypeScript"
-npm install @converge.ai/a13n@0.9.0
+npm install @converge.ai/a13n@1.0.0
 ```
 
 ```sh tab="Go"
-go get github.com/converge-ai-labs/a13n-sdk-go@v0.9.0
+go get github.com/converge-ai-labs/a13n-sdk-go@v1.0.0
 ```
 
 ```toml tab="Rust"
 [dependencies]
-a13n = "0.9"
+a13n = "1.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -147,6 +147,6 @@ TypeScript では、`client.assets.upload(bytes, { filename: "notes.txt" })` に
 
 SDK とリモート CLI は Service とは別にリリースされます。アップグレード時には、SDK が対象とする Service の API 仕様とデプロイ先のバージョンを照合し、インストールする SDK のリリースに対応したガイドを使ってください。
 
-- バージョン 0.9.0 の SDK アプリケーションガイド：[Python](https://github.com/converge-ai-labs/a13n-sdk-python/blob/release/a13n/python/0.9.0/docs/README.md)、[TypeScript](https://github.com/converge-ai-labs/a13n-sdk-typescript/blob/release/a13n/typescript/0.9.0/docs/README.md)、[Go](https://github.com/converge-ai-labs/a13n-sdk-go/blob/v0.9.0/docs/README.md)、[Rust](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/release/a13n/rust/0.9.0/docs/README.md)。
-- シェルスクリプトや API の試用には、別プロジェクトの [`a13n-service-cli`](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/main/a13n-service-cli/README.md)を参照してください。`a13n-service` コマンドはサーバーの運用に使います。
+- バージョン 1.0.0 の SDK アプリケーションガイド：[Python](https://github.com/converge-ai-labs/a13n-sdk-python/blob/release/a13n/python/1.0.0/docs/README.md)、[TypeScript](https://github.com/converge-ai-labs/a13n-sdk-typescript/blob/release/a13n/typescript/1.0.0/docs/README.md)、[Go](https://github.com/converge-ai-labs/a13n-sdk-go/blob/v1.0.0/docs/README.md)、[Rust](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/release/a13n/rust/1.0.0/docs/README.md)。
+- シェルスクリプトで使うには、環境に合う [`a13n-service-cli` 1.0.0](https://github.com/converge-ai-labs/a13n-sdk-rust/releases/tag/release/a13n-service-cli-v1.0.0) をダウンロードし、`SHA256SUMS` でアーカイブを検証します。展開した実行ファイルを `PATH` の通ったディレクトリに置き、`a13n-service-cli --help` で動作を確認します。`a13n-service` コマンドはサーバーの運用に使います。
 - 直接連携する場合は、[HTTP の規約](http.md)と [API リファレンス](api-reference/index.md)を参照してください。

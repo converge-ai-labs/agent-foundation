@@ -1,29 +1,29 @@
 ---
 title: Service SDK 및 CLI
-description: Python, TypeScript, Go, Rust용 Service 0.9 SDK를 설치합니다. 에이전트 실행, 결과 스트리밍, 클라이언트 도구 실행 및 파일 업로드 방법을 설명합니다.
+description: Python, TypeScript, Go, Rust용 Service 1.0.0 SDK를 설치합니다. 에이전트 실행, 결과 스트리밍, 클라이언트 도구 실행 및 파일 업로드 방법을 설명합니다.
 ---
 
-공식 SDK를 사용해 애플리케이션에서 매니지드 에이전트를 호출합니다. Service가 에이전트를 실행하고 대화를 저장합니다. 이 페이지의 예제는 Service와 SDK의 `0.9.0` 버전을 기준으로 합니다.
+공식 SDK를 사용해 애플리케이션에서 매니지드 에이전트를 호출합니다. Service가 에이전트를 실행하고 대화를 저장합니다. 이 페이지의 예제는 Service와 SDK의 `1.0.0` 버전을 기준으로 합니다.
 
 ## 클라이언트 선택
 
 애플리케이션 프로젝트에 SDK를 설치합니다. Python은 3.13 이상, Go는 1.25 이상이 필요합니다. 새 Go 프로젝트에서는 `go get`을 실행하기 전에 `go mod init example.com/my-app`을 실행합니다. Rust의 경우 `Cargo.toml`에 의존성을 추가합니다.
 
 ```sh tab="Python"
-python -m pip install 'a13n==0.9.0'
+python -m pip install 'a13n==1.0.0'
 ```
 
 ```sh tab="TypeScript"
-npm install @converge.ai/a13n@0.9.0
+npm install @converge.ai/a13n@1.0.0
 ```
 
 ```sh tab="Go"
-go get github.com/converge-ai-labs/a13n-sdk-go@v0.9.0
+go get github.com/converge-ai-labs/a13n-sdk-go@v1.0.0
 ```
 
 ```toml tab="Rust"
 [dependencies]
-a13n = "0.9"
+a13n = "1.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -147,6 +147,6 @@ TypeScript에서는 `client.assets.upload(bytes, { filename: "notes.txt" })`에 
 
 SDK와 원격 CLI는 Service와 별도로 릴리스됩니다. 업그레이드할 때는 SDK가 대상으로 삼는 Service 계약을 배포 버전과 비교하고, 설치하는 SDK 버전의 가이드를 따릅니다.
 
-- 0.9.0용 SDK 애플리케이션 가이드: [Python](https://github.com/converge-ai-labs/a13n-sdk-python/blob/release/a13n/python/0.9.0/docs/README.md), [TypeScript](https://github.com/converge-ai-labs/a13n-sdk-typescript/blob/release/a13n/typescript/0.9.0/docs/README.md), [Go](https://github.com/converge-ai-labs/a13n-sdk-go/blob/v0.9.0/docs/README.md), [Rust](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/release/a13n/rust/0.9.0/docs/README.md).
-- 셸 스크립트를 작성하거나 API를 살펴보려면 별도의 [`a13n-service-cli` 프로젝트](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/main/a13n-service-cli/README.md)를 참고합니다. `a13n-service` 명령은 서버를 운영하는 데 사용합니다.
+- 1.0.0용 SDK 애플리케이션 가이드: [Python](https://github.com/converge-ai-labs/a13n-sdk-python/blob/release/a13n/python/1.0.0/docs/README.md), [TypeScript](https://github.com/converge-ai-labs/a13n-sdk-typescript/blob/release/a13n/typescript/1.0.0/docs/README.md), [Go](https://github.com/converge-ai-labs/a13n-sdk-go/blob/v1.0.0/docs/README.md), [Rust](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/release/a13n/rust/1.0.0/docs/README.md).
+- 셸 스크립트에서 사용하려면 플랫폼에 맞는 [`a13n-service-cli` 1.0.0](https://github.com/converge-ai-labs/a13n-sdk-rust/releases/tag/release/a13n-service-cli-v1.0.0)을 다운로드하고 `SHA256SUMS`로 압축 파일을 검증합니다. 압축을 푼 실행 파일을 `PATH`에 있는 디렉터리에 넣고 `a13n-service-cli --help`로 설치를 확인합니다. `a13n-service` 명령은 서버 운영에 사용합니다.
 - 직접 연동하려면 [HTTP 규칙](http.md)과 [API 레퍼런스](api-reference/index.md)를 참고합니다.

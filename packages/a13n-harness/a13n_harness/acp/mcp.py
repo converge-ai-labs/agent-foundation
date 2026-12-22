@@ -42,7 +42,7 @@ from a13n_harness.model_context import (
 from a13n_harness.tools.prefix import MAX_ACP_EXPORT_TOOL_NAME_LENGTH, compact_tool_name
 from a13n_harness.tools.tool_search import proxy_membership
 
-from .tool_identity import SERVER_NAME, SERVER_PREFIXES, UNANCHORED_CALL_PREFIX
+from .tool_identity import SERVER_NAME, SERVER_PREFIXES, UNANCHORED_CALL_PREFIX, acp_wrapped_host_tool
 from .tool_identity import acp_host_tool_name as acp_host_tool_name
 from .tool_identity import acp_host_tool_turn_id as acp_host_tool_turn_id
 from .transport import AcpError
@@ -378,6 +378,11 @@ class AcpHostToolBridge:
             self._active_names.pop(update.tool_call_id, None)
             return
         name = update.name
+        active = self._active_names.get(update.tool_call_id)
+        if wrapped := acp_wrapped_host_tool(name or active, update.raw_input):
+            name = wrapped[0]
+        elif name == "call_mcp_tool" and update.raw_input is None and active:
+            name = active
         if name is None and isinstance(legacy := (update.field_meta or {}).get("claudeCode"), dict):
             if isinstance(hint := legacy.get("toolName"), str):
                 name = hint

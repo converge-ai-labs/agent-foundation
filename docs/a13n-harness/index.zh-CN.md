@@ -93,4 +93,4 @@ Harness 将构建期定义、单次运行期权限与可移植对话状态严格
 
 ## 版本关系与架构规范
 
-本文档对应仓库 `main` 分支源码，快速入门示例配合仓库锁文件运行。`a13n-harness` 与 `a13n-stream-protocol` 始终保持完全相同的发布版本号。底层架构契约详见 [`spec/a13n-harness/`](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec/a13n-harness)。
+本文档跟随 `main` 分支更新。快速入门从 PyPI 安装已发布的 Harness 包，`examples/` 下的示例项目各自使用独立的锁文件。`a13n-harness` 与 `a13n-stream-protocol` 始终保持完全相同的发布版本号。底层架构契约详见 [`spec/a13n-harness/`](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec/a13n-harness)。

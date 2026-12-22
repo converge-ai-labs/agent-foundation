@@ -1,29 +1,29 @@
 ---
 title: SDK et CLI de Service
-description: Installez les SDK de Service 0.9 pour Python, TypeScript, Go et Rust. Appelez des agents, recevez les résultats en flux, exécutez des outils clients et téléversez des fichiers.
+description: Installez les SDK de Service 1.0.0 pour Python, TypeScript, Go et Rust. Appelez des agents, recevez les résultats en flux, exécutez des outils clients et téléversez des fichiers.
 ---
 
-Utilisez un SDK officiel pour appeler un agent managé depuis votre application. Service exécute l’agent et enregistre la conversation. Ces exemples ciblent la version `0.9.0` de Service et des SDK.
+Utilisez un SDK officiel pour appeler un agent managé depuis votre application. Service exécute l’agent et enregistre la conversation. Ces exemples ciblent la version `1.0.0` de Service et des SDK.
 
 ## Choisir un client
 
 Installez le SDK dans le projet de votre application. Python nécessite la version 3.13 ou ultérieure, et Go la version 1.25 ou ultérieure. Dans un nouveau projet Go, exécutez `go mod init example.com/my-app` avant `go get`. Pour Rust, ajoutez les dépendances à `Cargo.toml`.
 
 ```sh tab="Python"
-python -m pip install 'a13n==0.9.0'
+python -m pip install 'a13n==1.0.0'
 ```
 
 ```sh tab="TypeScript"
-npm install @converge.ai/a13n@0.9.0
+npm install @converge.ai/a13n@1.0.0
 ```
 
 ```sh tab="Go"
-go get github.com/converge-ai-labs/a13n-sdk-go@v0.9.0
+go get github.com/converge-ai-labs/a13n-sdk-go@v1.0.0
 ```
 
 ```toml tab="Rust"
 [dependencies]
-a13n = "0.9"
+a13n = "1.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -147,6 +147,6 @@ En TypeScript, transmettez les octets et le nom du fichier à `client.assets.upl
 
 Les SDK et la CLI distante ont leurs propres versions, indépendantes de celles de Service. Avant une mise à niveau, comparez le contrat Service ciblé par le SDK à la version de votre déploiement. Suivez le guide de la version du SDK que vous installez.
 
-- Guides d’intégration des SDK 0.9.0 : [Python](https://github.com/converge-ai-labs/a13n-sdk-python/blob/release/a13n/python/0.9.0/docs/README.md), [TypeScript](https://github.com/converge-ai-labs/a13n-sdk-typescript/blob/release/a13n/typescript/0.9.0/docs/README.md), [Go](https://github.com/converge-ai-labs/a13n-sdk-go/blob/v0.9.0/docs/README.md) et [Rust](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/release/a13n/rust/0.9.0/docs/README.md).
-- Pour écrire des scripts shell et explorer l’API, consultez le [projet `a13n-service-cli`](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/main/a13n-service-cli/README.md). La commande `a13n-service` sert à exploiter le serveur.
+- Guides d’intégration des SDK 1.0.0 : [Python](https://github.com/converge-ai-labs/a13n-sdk-python/blob/release/a13n/python/1.0.0/docs/README.md), [TypeScript](https://github.com/converge-ai-labs/a13n-sdk-typescript/blob/release/a13n/typescript/1.0.0/docs/README.md), [Go](https://github.com/converge-ai-labs/a13n-sdk-go/blob/v1.0.0/docs/README.md) et [Rust](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/release/a13n/rust/1.0.0/docs/README.md).
+- Pour vos scripts shell, téléchargez [`a13n-service-cli` 1.0.0](https://github.com/converge-ai-labs/a13n-sdk-rust/releases/tag/release/a13n-service-cli-v1.0.0) pour votre plateforme. Vérifiez l’archive avec `SHA256SUMS`, puis placez l’exécutable extrait dans un répertoire du `PATH`. Vérifiez l’installation avec `a13n-service-cli --help`. La commande `a13n-service` sert à exploiter le serveur.
 - Pour une intégration directe, consultez les [conventions HTTP](http.md) et la [référence de l’API](api-reference/index.md).

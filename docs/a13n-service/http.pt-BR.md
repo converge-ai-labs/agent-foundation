@@ -22,7 +22,7 @@ Clientes no navegador que usam cookies de login (`/api/v1/auth/login`) precisam 
 
 ## Controle de concorrência
 
-As alterações em recursos exigem controle otimista de concorrência com ETags fortes (`"{id}:{version}"`):
+Use `If-Match` nas gravações condicionais para evitar sobrescrever alterações feitas por outros clientes:
 
 1. Consulte o recurso com `GET` e copie o cabeçalho `ETag` da resposta, incluindo as aspas.
 2. Envie `If-Match: "<id>:<version>"` nas requisições `PATCH` / `PUT` / `DELETE`. A ausência do cabeçalho retorna `428 precondition_required`. Se a versão estiver desatualizada, a resposta será `412 precondition_failed`: consulte o recurso novamente antes de tentar outra vez.
@@ -35,7 +35,9 @@ curl -i -X PATCH "${A13N_SERVICE_URL%/}/api/v1/agents/ap_example" \
   -d '{"description": "Answers billing questions"}'
 ```
 
-As edições na caixa de entrada e as alterações nas montagens de ambientes ou memórias usam o ETag **da thread**.
+As edições na caixa de entrada e as alterações nas montagens de ambientes ou memórias usam o ETag **da thread**. O ETag de um modelo usa a chave do modelo em vez do ID.
+
+As visualizações de memória, de Memory Space e da política de organização de uma memória independente retornam `Cache-Control: no-store`. Use o `ETag` da resposta para alterar a configuração. O uso de arquivos e o progresso do agendador podem mudar sem que o ETag mude. Consulte a visualização novamente quando precisar desses dados.
 
 ## Requisições idempotentes
 

@@ -100,7 +100,7 @@ Set instance-wide Inbox options (`inbox.enabled` and `inbox.auto_mark_read`, bot
 
 Open **Settings → Chats → Context & follow-ups** and turn on **Suggest follow-ups**. After a reply, a suggestion may appear in the empty composer. Press Tab to insert it or Escape to dismiss it. You decide whether to send it.
 
-Native chats use the model and context from the last reply. For ACP chats, pick an **ACP follow-up model**; Harness UI sends a short chat excerpt, available guidance, and truncated excerpts and filenames from memory files to that model. Turn on **Suggest follow-ups in Coordinator workers** if you also want suggestions in worker chats. These settings correspond to `input_prediction.enabled`, `input_prediction.model`, and `input_prediction.include_workers` in `a13n-harness-ui.yaml`.
+Native chats use the model and context from the last reply. For ACP chats, pick an **ACP follow-up model**; Harness UI sends a short excerpt of the conversation, Thread and task summaries, and selected excerpts from enabled memory. If the conversation has no human-written text, the model also gets a brief excerpt of global guidance to help it choose a language. Turn on **Suggest follow-ups in Coordinator workers** if you also want suggestions in worker chats. These settings correspond to `input_prediction.enabled`, `input_prediction.model`, and `input_prediction.include_workers` in `a13n-harness-ui.yaml`.
 
 ## Chat titles
 

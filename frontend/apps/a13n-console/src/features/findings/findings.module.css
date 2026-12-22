@@ -139,12 +139,13 @@
   text-decoration: underline;
 }
 
-/* Generated prose is bounded locally; other resource tables retain their layout. */
-.findingsTable {
+.findingsTable,
+.historyTable {
   table-layout: fixed;
   min-width: 0;
 }
-.findingsTable [data-column] {
+.findingsTable [data-column],
+.historyTable [data-column] {
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -467,18 +468,23 @@
   color: var(--a13n-text);
   font-weight: 500;
 }
-.historyTable {
-  table-layout: fixed;
-  min-width: 0;
+.historyTable .hint {
+  text-wrap: balance;
 }
+.historyTable .hint time {
+  display: inline-block;
+  max-width: 100%;
+}
+/* Fixed table layout needs definite widths. Resolve them against the table frame. */
 .historyTable [data-column="status"] {
-  width: min(8rem, 22%);
+  width: min(9rem, 24cqi);
 }
 .historyTable [data-column="results"] {
-  width: min(11rem, 24%);
+  width: min(13rem, 24cqi);
+  text-wrap: balance;
 }
 .historyTable [data-column="created"] {
-  width: min(9rem, 22%);
+  width: min(9rem, 22cqi);
 }
 .rowTitle[aria-current] {
   text-decoration: underline;

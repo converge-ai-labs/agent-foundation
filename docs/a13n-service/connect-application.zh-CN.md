@@ -13,7 +13,7 @@ description: 使用工作区 API 密钥、官方多语言 SDK 或带幂等键与
 
 ## 使用官方 SDK 快速接入
 
-将示例保存为 `call_agent.py`，执行 `uv run --python 3.13 --with 'a13n==0.9.0' call_agent.py`。TypeScript、Go 和 Rust 示例见 [SDK 快速入门](sdks.md#choose-a-client)。
+将示例保存为 `call_agent.py`，执行 `uv run --python 3.13 --with 'a13n==1.0.0' call_agent.py`。TypeScript、Go 和 Rust 示例见 [SDK 快速入门](sdks.md#choose-a-client)。
 
 ```python title="call_agent.py"
 import asyncio

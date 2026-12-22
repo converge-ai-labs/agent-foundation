@@ -22,7 +22,7 @@ Los clientes web que usan las cookies de inicio de sesión (`/api/v1/auth/login`
 
 ## Control de concurrencia
 
-Las operaciones que modifican recursos requieren un bloqueo optimista con ETag fuertes (`"{id}:{version}"`):
+Usa `If-Match` en las escrituras condicionales para evitar sobrescribir los cambios de otros clientes:
 
 1. Consulta el recurso con `GET` y copia el encabezado de respuesta `ETag`, incluidas las comillas.
 2. Envía `If-Match: "<id>:<version>"` en las solicitudes `PATCH`, `PUT` o `DELETE`. Si falta, Service devuelve `428 precondition_required`; si el valor ya no está vigente, devuelve `412 precondition_failed`. En ese caso, vuelve a consultar el recurso antes de reintentar.
@@ -35,7 +35,9 @@ curl -i -X PATCH "${A13N_SERVICE_URL%/}/api/v1/agents/ap_example" \
   -d '{"description": "Answers billing questions"}'
 ```
 
-Para editar la bandeja de entrada de un hilo o cambiar sus montajes de entornos o memorias, usa el ETag **del hilo**.
+Para editar la bandeja de entrada de un hilo o cambiar sus montajes de entornos o memorias, usa el ETag **del hilo**. El ETag de un modelo usa su clave en lugar del ID.
+
+Las vistas de memoria, de Memory Space y de la política de organización de una memoria independiente devuelven `Cache-Control: no-store`. Usa su `ETag` para cambiar la configuración. El uso de archivos y el progreso del programador pueden cambiar sin que cambie la etiqueta. Vuelve a consultar la vista cuando necesites esos datos.
 
 ## Solicitudes idempotentes
 

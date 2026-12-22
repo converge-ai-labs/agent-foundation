@@ -40,9 +40,10 @@ runtime = LocalEnvdProviderRuntime(
 配置托管 Docker 目标时：
 
 1. 将 `DockerConnectionConfiguration.docker_host` 设为 Host 可访问的 Engine。后续重连需访问同一 Engine。Service 的 [Compose 部署](https://github.com/converge-ai-labs/agent-foundation/tree/main/deploy/docker/compose)展示了非 root 进程如何访问 socket。
-2. 选择镜像和执行路径。Service 的 `DockerRecipe` 默认采用 `execution="native"` 和 `ghcr.io/converge-ai-labs/a13n-sandbox:dev`。Native 执行使用 Docker exec；`execution="envd_http"` 使用镜像内的 Envd 守护进程。
-3. 添加资源限制和可选宿主机绑定挂载。挂载 `source` 必须已存在于 Engine 所在机器上；`read_only` 默认为 true（配方不支持 Docker 命名卷）。保留容器自身文件系统中的 `/workspace` 和私有命令元数据。
-4. 创建目标、保存状态并打开 connector。拉取或重新构建镜像标签不会替换已有容器。
+2. 选择执行路径。`DockerRecipe` 默认通过 `execution="native"` 使用 Docker exec。要使用镜像内的 Envd 守护进程，请设置 `execution="envd_http"`。
+3. 检查[默认镜像](../a13n-service/environments.md#docker-image-versions)。在 Service 稳定版和 RC 版中，`DockerRecipe` 默认使用 `ghcr.io/converge-ai-labs/a13n-sandbox:1.0.0`。从源码构建 Service、使用开发版或直接使用 Harness 的 `DockerEnvironmentConfiguration` 时，默认标签为 `:dev`。
+4. 添加资源限制和可选宿主机绑定挂载。挂载 `source` 必须已存在于 Engine 所在机器上；`read_only` 默认为 true（配方不支持 Docker 命名卷）。保留容器自身文件系统中的 `/workspace` 和私有命令元数据。
+5. 创建目标、保存状态并打开 connector。拉取或重新构建镜像标签不会替换已有容器。
 
 默认 `pull_policy="if_missing"` 只拉取缺失镜像。`"never"` 在镜像缺失时报告 `environment_image_missing`。需要精确镜像身份时使用不可变 digest。Native 执行按以下顺序选择用户：显式配方 `user`、`ai.a13n.environment.user`、镜像 USER。标准沙箱镜像选择 UID/GID 1000。
 

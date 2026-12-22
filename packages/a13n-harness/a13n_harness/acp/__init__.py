@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING, Any
 
-from .tool_identity import acp_host_tool_name, acp_host_tool_turn_id
+from .tool_identity import acp_host_tool_name, acp_host_tool_turn_id, acp_wrapped_host_tool
 from .transport import (
     AcpChannel,
     AcpError,
@@ -56,5 +56,6 @@ __all__ = [
     "StreamChannel",
     "acp_host_tool_name",
     "acp_host_tool_turn_id",
+    "acp_wrapped_host_tool",
     "connect_streams",
 ]

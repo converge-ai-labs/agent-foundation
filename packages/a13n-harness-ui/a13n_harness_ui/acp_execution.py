@@ -28,6 +28,7 @@ from a13n_harness.acp import (
     SteeringOutcome,
     acp_host_tool_name,
     acp_host_tool_turn_id,
+    acp_wrapped_host_tool,
 )
 from a13n_harness.acp.profile import PROFILE, PROFILE_VERSION
 from a13n_harness.audio_input import AudioInputPolicy
@@ -1643,7 +1644,12 @@ class AcpTurn(AbstractHarnessPlugin):
                         return
                     if isinstance(update, schema.ToolCallStart):
                         name = update.name or (update.title or "").removeprefix("Run ")
-                        host_quiet_call = name != "finish_silently" and acp_host_tool_name(name) == "finish_silently"
+                        wrapped = acp_wrapped_host_tool(update.name, update.raw_input)
+                        host_quiet_call = (
+                            wrapped[0] == "finish_silently"
+                            if wrapped
+                            else name != "finish_silently" and acp_host_tool_name(name) == "finish_silently"
+                        )
                         if not host_quiet_call and update.tool_call_id != quiet_call_id:
                             self.silent_exit = False
                     if isinstance(update, schema.SessionUpdateCompactionUpdate) and update.status == "completed":

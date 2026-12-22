@@ -22,7 +22,7 @@ curl -i "${A13N_SERVICE_URL%/}/api/v1/agents" -H "Authorization: Bearer $A13N_AP
 
 ## 동시성 제어
 
-리소스를 변경할 때는 강한 ETag(`"{id}:{version}"`)를 사용한 낙관적 잠금이 필요합니다.
+조건부 쓰기에서는 다른 사용자의 변경 사항을 덮어쓰지 않도록 `If-Match`를 사용합니다.
 
 1. `GET`으로 리소스를 조회하고 응답의 `ETag` 헤더를 따옴표까지 복사합니다.
 2. `PATCH` / `PUT` / `DELETE` 요청에 `If-Match: "<id>:<version>"`을 넣습니다. 생략하면 `428 precondition_required`, 버전이 오래되었으면 `412 precondition_failed`가 반환됩니다. 재시도하기 전에 리소스를 다시 조회합니다.
@@ -35,7 +35,9 @@ curl -i -X PATCH "${A13N_SERVICE_URL%/}/api/v1/agents/ap_example" \
   -d '{"description": "Answers billing questions"}'
 ```
 
-스레드 수신함을 편집하거나 환경 또는 메모리 마운트를 변경할 때는 **스레드의** ETag를 사용합니다.
+스레드 수신함을 편집하거나 환경 또는 메모리 마운트를 변경할 때는 **스레드의** ETag를 사용합니다. 모델의 ETag에는 ID 대신 모델 키가 들어갑니다.
+
+메모리, Memory Space, 독립형 메모리 정리 정책의 조회 응답에는 `Cache-Control: no-store`가 포함됩니다. 설정을 변경할 때는 응답의 `ETag`를 사용합니다. 태그가 그대로여도 파일 사용량과 스케줄러 진행 상황은 바뀔 수 있으므로 이 값이 필요할 때는 다시 조회합니다.
 
 ## 멱등 요청
 
