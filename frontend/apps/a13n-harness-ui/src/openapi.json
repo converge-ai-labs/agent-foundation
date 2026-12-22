@@ -13709,6 +13709,7 @@
             "title": "Message"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "provider",
@@ -29397,7 +29398,6 @@
           },
           "price": {
             "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Price"
           },
           "tiers": {
@@ -29428,7 +29428,6 @@
           },
           "price": {
             "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Price"
           }
         },
@@ -37419,7 +37418,6 @@
           },
           "model_cost_usd": {
             "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Model Cost Usd"
           },
           "unknown_model_costs": {
@@ -37433,8 +37431,7 @@
                   "type": "string"
                 },
                 {
-                  "type": "string",
-                  "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+                  "type": "string"
                 }
               ],
               "type": "array",

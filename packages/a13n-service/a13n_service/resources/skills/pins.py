@@ -49,13 +49,11 @@ async def validate_pin_manifests(
     append_overrides: Mapping[str, SkillTriggerOverride] | None = None,
 ) -> None:
     """Check model-facing names and validate appended rules against their pinned defaults."""
-    rows = (
-        await session.execute(
-            select(
-                SkillRevisionRow.id, SkillRevisionRow.config["name"].astext, SkillRevisionRow.config["triggers"]
-            ).where(SkillRevisionRow.workspace_id == workspace_id, SkillRevisionRow.id.in_(set(revisions.values())))
+    rows = await session.execute(
+        select(SkillRevisionRow.id, SkillRevisionRow.config["name"].astext, SkillRevisionRow.config["triggers"]).where(
+            SkillRevisionRow.workspace_id == workspace_id, SkillRevisionRow.id.in_(set(revisions.values()))
         )
-    ).tuples()
+    )
     manifests = {revision: (name, triggers) for revision, name, triggers in rows}
     seen: set[str] = set(reserved)
     for path, revision_id in revisions.items():

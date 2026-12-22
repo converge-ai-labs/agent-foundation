@@ -67,6 +67,7 @@ from .contracts import (
 from .database import DatabaseSessions, short_session, write_transaction
 from .drafts import PromotedDraftHandoff
 from .models import (
+    WAITING_ROOT,
     AcceptedConfigurationRecord,
     ChildExecutionRecord,
     CompactionRecord,
@@ -661,14 +662,7 @@ class ThreadRepository:
         )
 
     async def waiting_root_ids(self, *, coordinators: Sequence[str] | None = None) -> tuple[str, ...]:
-        statement = select(ThreadRecord.thread_id).where(
-            ThreadRecord.parent_thread_id.is_(None),
-            ThreadRecord.memory_scope.is_(None),
-            ThreadRecord.archived.is_(False),
-            ThreadRecord.read_model_digest == ThreadRecord.continuation_digest,
-            ThreadRecord.read_model_schema_version == ThreadRecord.continuation_schema_version,
-            func.json_type(ThreadRecord.read_model_json, "$.deferred_requests") == "object",
-        )
+        statement = select(ThreadRecord.thread_id).where(WAITING_ROOT)
         if coordinators is not None:
             # Drive the lookup from the requested owners. An IN subquery on thread
             # lets SQLite scan the broad memory_scope IS NULL index instead.
@@ -2619,7 +2613,7 @@ def child_display_source():
     )
 
 
-def latest_child_checkpoint_query(child_thread_id: str) -> Select[tuple[ChildExecutionRecord]]:
+def latest_child_checkpoint_query(child_thread_id: str) -> Select[ChildExecutionRecord]:
     return (
         select(ChildExecutionRecord)
         .where(

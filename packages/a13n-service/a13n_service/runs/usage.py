@@ -120,9 +120,7 @@ async def ingest(session: AsyncSession, run: RunRow, attempt: AttemptRow, report
             await session.execute(
                 select(UsageRecordRow.id, UsageRecordRow.digest).where(UsageRecordRow.id.in_(conflicted))
             )
-        )
-        .tuples()
-        .all()
+        ).all()
     )
     for record_id in conflicted:
         if stored.get(record_id) != rows[record_id]["digest"]:

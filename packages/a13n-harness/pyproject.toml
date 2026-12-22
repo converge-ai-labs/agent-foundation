@@ -17,18 +17,18 @@ dependencies = [
     "pillow>=13,<14",
     "pillow-heif>=1.9.0,<2",
     "a13n-logging",
-    "anyio>=4.14.2,<4.15",
+    "anyio>=4.14.2,<4.17",
     "anthropic>=1.3,<2",
     "botocore>=1.43.3,<1.43.57",
     "cryptography>=45,<51",
     "filelock>=3.18,<4",
-    "fastmcp-slim[client]>=4.1.5,<4.2",
-    "mcp>=2,<2.4",
+    "fastmcp-slim[client]>=4.1.5,<4.3",
+    "mcp>=2,<2.5",
     "google-auth>=2.40,<3",
     "google-genai>=1.0,<3",
     "openai>=3.50,<4",
     "genai-prices==0.3.*",
-    "httpx2>=2.5,<2.15",
+    "httpx2>=2.18,<2.19",
     "jsonschema>=4.25,<5",
     "opentelemetry-api>=1.39,<1.45",
     "opentelemetry-exporter-otlp-proto-common>=1.39,<1.45",
@@ -51,9 +51,9 @@ dependencies = [
 boxd = ["boxd>=0.3.1,<0.4"]
 docker = ["docker>=7.2,<7.3"]
 e2b = [
-    "e2b>=2.46.4,<2.47",
+    "e2b>=2.46.4,<2.69",
 ]
-modal = ["modal>=1.5.5,<1.7"]
+modal = ["modal>=1.5.5,<1.8"]
 kubernetes = [
     "kubernetes-asyncio>=34.3,<34.4",
 ]
@@ -65,7 +65,7 @@ Repository = "https://github.com/converge-ai-labs/agent-foundation"
 
 [dependency-groups]
 test = [
-    "fastmcp>=4.1.5,<5",
+    "fastmcp>=4.2,<4.3",
     "pytest>=9,<10",
 ]
 

@@ -30,9 +30,11 @@ type Command = {
 export function DeviceBrowserChip({
   threadId,
   bindings,
+  active,
   noticeHost,
 }: {
   threadId: string;
+  active: boolean;
   bindings?: readonly string[] | null;
   noticeHost: HTMLDivElement | null;
 }) {
@@ -45,6 +47,7 @@ export function DeviceBrowserChip({
       key={threadId}
       threadId={threadId}
       bindings={bindings}
+      active={active}
       noticeHost={noticeHost}
     />
   );
@@ -53,9 +56,11 @@ export function DeviceBrowserChip({
 function OwnerDeviceBrowsers({
   threadId,
   bindings,
+  active,
   noticeHost,
 }: {
   threadId: string;
+  active: boolean;
   bindings: readonly string[];
   noticeHost: HTMLDivElement | null;
 }) {
@@ -64,7 +69,7 @@ function OwnerDeviceBrowsers({
   const triggerId = useId();
   const popupId = useId();
   const [open, setOpen] = useState(false);
-  const queryKey = ["thread-device-browsers", threadId] as const;
+  const queryKey = ["thread-device-browsers", threadId, bindings] as const;
   const browsers = useQuery({
     queryKey,
     queryFn: ({ signal }) =>
@@ -74,8 +79,28 @@ function OwnerDeviceBrowsers({
           signal,
         }),
       ),
-    refetchInterval: open ? 2000 : 8000,
+    refetchInterval: ({ state }) => {
+      if (open) return 2000;
+      if (
+        !state.error &&
+        state.data?.some(({ phase }) =>
+          [
+            "preparing",
+            "awaiting_approval",
+            "launching",
+            "opening",
+            "stopping",
+          ].includes(phase),
+        )
+      )
+        return 2000;
+      return active ? 8000 : 30_000;
+    },
   });
+  function changeOpen(next: boolean) {
+    setOpen(next);
+    if (next) void browsers.refetch({ cancelRefetch: false });
+  }
   const selected = bindings.filter((key) => key !== HOST_BROWSER);
   const awaiting = selected.filter((key) =>
     browsers.data?.some(
@@ -89,7 +114,7 @@ function OwnerDeviceBrowsers({
     devices.data?.find((device) => device.id === id)?.name ?? id;
   const connected = browsers.data?.some(({ phase }) => phase === "connected");
   return (
-    <Popover open={open} onOpenChange={setOpen} triggerId={triggerId}>
+    <Popover open={open} onOpenChange={changeOpen} triggerId={triggerId}>
       <PopoverTrigger
         id={triggerId}
         className={styles.trigger}
@@ -131,7 +156,7 @@ function OwnerDeviceBrowsers({
               aria-haspopup="dialog"
               aria-expanded={open}
               aria-controls={open ? popupId : undefined}
-              onClick={() => setOpen(true)}
+              onClick={() => changeOpen(true)}
             >
               {t("Details")}
             </Button>
@@ -176,7 +201,7 @@ function DeviceBrowserRow({
   name: string;
   isDefault: boolean;
   status?: Status;
-  queryKey: readonly ["thread-device-browsers", string];
+  queryKey: readonly ["thread-device-browsers", string, readonly string[]];
 }) {
   const { t } = useTranslation();
   const { client } = useTransport();

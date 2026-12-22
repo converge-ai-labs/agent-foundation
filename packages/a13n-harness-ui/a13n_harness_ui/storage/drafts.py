@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import delete, select
+from sqlalchemy import NotNullable, delete, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -166,7 +166,9 @@ class DraftRepository:
     async def unsent(self) -> tuple[tuple[str, str, datetime], ...]:
         async with short_session(self._sessions) as session:
             rows = await session.execute(
-                select(WebuiDraftRecord.thread_id, WebuiDraftRecord.draft_id, WebuiDraftRecord.unsent_since)
+                select(
+                    WebuiDraftRecord.thread_id, WebuiDraftRecord.draft_id, NotNullable(WebuiDraftRecord.unsent_since)
+                )
                 .join(ThreadRecord, ThreadRecord.thread_id == WebuiDraftRecord.thread_id)
                 .where(ThreadRecord.hidden.is_(False), WebuiDraftRecord.unsent_since.is_not(None))
             )
@@ -250,7 +252,7 @@ class NewDraftRepository:
                     WebuiNewDraftRecord.config_version,
                     WebuiNewDraftRecord.preview_text,
                     WebuiNewDraftRecord.attachment_count,
-                    WebuiNewDraftRecord.unsent_since,
+                    NotNullable(WebuiNewDraftRecord.unsent_since),
                     WebuiNewDraftRecord.created_at,
                     WebuiNewDraftRecord.updated_at,
                 )

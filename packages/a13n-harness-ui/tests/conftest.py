@@ -526,10 +526,8 @@ def fast_aiosqlite(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
     import asyncio
     import sqlite3
     import time
-    from collections import deque
 
     import aiosqlite
-    from sqlalchemy.dialects.sqlite import aiosqlite as sa_aiosqlite
 
     def _is_busy(err: sqlite3.OperationalError) -> bool:
         code = getattr(err, "sqlite_errorcode", 0) & 0xFF
@@ -628,91 +626,12 @@ def fast_aiosqlite(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
         self._connection = None
         conn.close()
 
-    original_cursor_execute = sa_aiosqlite.AsyncAdapt_aiosqlite_cursor.execute
-    original_cursor_executemany = sa_aiosqlite.AsyncAdapt_aiosqlite_cursor.executemany
-
-    def _fast_cursor_execute(self, operation, parameters=None):
-        conn = self._connection
-        if self.server_side or not getattr(conn, "_direct_in_loop", False):
-            return original_cursor_execute(self, operation, parameters)
-        deadline: float | None = None
-        while True:
-            raw_cur = None
-            try:
-                raw_conn = conn._conn
-                raw_cur = raw_conn.cursor()
-                if parameters is None:
-                    raw_cur.execute(operation)
-                else:
-                    raw_cur.execute(operation, parameters)
-                if raw_cur.description:
-                    self.description = raw_cur.description
-                    self.lastrowid = self.rowcount = -1
-                    self._rows = deque(raw_cur.fetchall())
-                else:
-                    self.description = None
-                    self.lastrowid = raw_cur.lastrowid
-                    self.rowcount = raw_cur.rowcount
-                raw_cur.close()
-                self.await_(_maybe_yield_loop())
-                return
-            except sqlite3.OperationalError as err:
-                if raw_cur is not None:
-                    raw_cur.close()
-                if _is_busy(err):
-                    now = time.monotonic()
-                    if deadline is None:
-                        deadline = now + getattr(conn, "_busy_timeout_seconds", 5.0)
-                    if now < deadline:
-                        self.await_(asyncio.sleep(0.002))
-                        continue
-                self._adapt_connection._handle_exception(err)
-            except Exception as err:
-                if raw_cur is not None:
-                    raw_cur.close()
-                self._adapt_connection._handle_exception(err)
-
-    def _fast_cursor_executemany(self, operation, seq_of_parameters):
-        conn = self._connection
-        if self.server_side or not getattr(conn, "_direct_in_loop", False):
-            return original_cursor_executemany(self, operation, seq_of_parameters)
-        deadline: float | None = None
-        while True:
-            raw_cur = None
-            try:
-                raw_conn = conn._conn
-                raw_cur = raw_conn.cursor()
-                raw_cur.executemany(operation, seq_of_parameters)
-                self.description = None
-                self.lastrowid = raw_cur.lastrowid
-                self.rowcount = raw_cur.rowcount
-                raw_cur.close()
-                self.await_(_maybe_yield_loop())
-                return
-            except sqlite3.OperationalError as err:
-                if raw_cur is not None:
-                    raw_cur.close()
-                if _is_busy(err):
-                    now = time.monotonic()
-                    if deadline is None:
-                        deadline = now + getattr(conn, "_busy_timeout_seconds", 5.0)
-                    if now < deadline:
-                        self.await_(asyncio.sleep(0.002))
-                        continue
-                self._adapt_connection._handle_exception(err)
-            except Exception as err:
-                if raw_cur is not None:
-                    raw_cur.close()
-                self._adapt_connection._handle_exception(err)
-
     monkeypatch.setattr(aiosqlite.Connection, "__init__", _fast_init)
     monkeypatch.setattr(aiosqlite.Connection, "_connect", _fast_connect)
     monkeypatch.setattr(aiosqlite.Connection, "__await__", _fast_await)
     monkeypatch.setattr(aiosqlite.Connection, "_execute", _fast_execute)
     monkeypatch.setattr(aiosqlite.Connection, "stop", _fast_stop)
     monkeypatch.setattr(aiosqlite.Connection, "close", _fast_close)
-    monkeypatch.setattr(sa_aiosqlite.AsyncAdapt_aiosqlite_cursor, "execute", _fast_cursor_execute)
-    monkeypatch.setattr(sa_aiosqlite.AsyncAdapt_aiosqlite_cursor, "executemany", _fast_cursor_executemany)
 
 
 # Explicit checkpoint sweeps must own their test's deletion counts.
@@ -771,6 +690,7 @@ def fast_to_thread(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
     _OFF_LOOP_NAMES = frozenset(
         {
             "test_old_reuse_waits_on_peer_unlink_but_young_reuse_does_not",
+            "test_parallel_unlinks_hold_reuse_lock_until_both_lanes_settle",
             "test_root_history_preparation_runs_off_loop",
             "test_root_history_worker_is_joined_before_cancellation_settles",
         }

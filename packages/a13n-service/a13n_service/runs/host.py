@@ -137,9 +137,7 @@ async def resolve_host(
                     AgentRow.source == "builtin",
                 )
             )
-        )
-        .tuples()
-        .all()
+        ).all()
     )
     for node in agent.agents():
         if node.definition_id in parts:

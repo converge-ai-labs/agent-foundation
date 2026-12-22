@@ -115,11 +115,17 @@ class ChildDetailExpiry:
         self._objects = objects
         self._after: tuple[datetime, str] | None = None
 
+    @property
+    def has_backlog(self) -> bool:
+        # A full page of protected heads can still have eligible successors.
+        return self._after is not None
+
     async def prepare(
         self, days: int | Literal["never"], *, now: datetime | None = None, limit: int = _BATCH_SIZE
     ) -> tuple[datetime, tuple[PreparedOutcome, ...]]:
         now = now or datetime.now(UTC)
         if days == "never":
+            self._after = None
             return now, ()
         # Clamp very large valid settings before constructing a timedelta.
         cutoff = now - timedelta(days=min(days, (now - datetime.min.replace(tzinfo=UTC)).days))
@@ -220,5 +226,7 @@ class ChildDetailExpiry:
                 row.selected_checkpoint_schema_version = None
                 count += 1
 
-        await try_write_transaction(self._sessions, apply)
+        if not await try_write_transaction(self._sessions, apply):
+            # Yield to foreground writes. Revisit the skipped page on the next pass.
+            self._after = None
         return count

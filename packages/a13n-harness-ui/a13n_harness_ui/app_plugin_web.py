@@ -591,7 +591,12 @@ class AppWebRuntime:
                     raise TypeError("Expected an AppBackend with an AppRouter")
                 if any(not isinstance(route, (APIRoute, APIWebSocketRoute)) for route in contribution.router.routes):
                     raise TypeError("AppRouter supports only HTTP and WebSocket endpoints")
-                handler = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+                handler = FastAPI(
+                    openapi_url=None,
+                    docs_url=None,
+                    redoc_url=None,
+                    telemetry={"metrics": False, "tracing": False, "logs": False, "auto_configure": False},
+                )
                 handler.router.routes.extend(contribution.router.routes)
                 app.exports = {(item.capability, item.major_version): item for item in contribution.exports}
                 if len(app.exports) != len(contribution.exports) or any(

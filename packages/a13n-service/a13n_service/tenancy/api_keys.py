@@ -207,7 +207,7 @@ async def _revoke(session: AsyncSession, row: ApiKeyRow, actor: Principal, if_ma
 
 
 async def _page(
-    session: AsyncSession, query: Select[tuple[ApiKeyRow]], owner: str, *, limit: int, cursor: str | None
+    session: AsyncSession, query: Select[ApiKeyRow], owner: str, *, limit: int, cursor: str | None
 ) -> ApiKeyPage:
     rows, next_cursor = await cursors.id_page(
         session, query, ApiKeyRow.id, kind="api_keys", owner=owner, cursor=cursor, limit=limit

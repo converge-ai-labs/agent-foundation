@@ -3,6 +3,7 @@
 import asyncio
 from collections import deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from functools import partial
@@ -12,6 +13,7 @@ from stat import S_ISREG
 from time import monotonic, time
 from typing import Any, Literal
 
+from a13n_logging import get_logger
 from anyio import to_thread
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, FiniteFloat, TypeAdapter
@@ -28,6 +30,8 @@ from .display_index import DisplayIndex, live_sidecars
 from .display_pages import DisplayContent, DisplayPage
 from .models import ChildExecutionRecord, PlannedRestartRecord, ScheduleOccurrenceRecord, ThreadRecord
 from .objects import OBJECT_GRACE_SECONDS, ImmutableObjectStore, ObjectKind, ObjectRef
+
+_SWEEP_SECONDS = 30
 
 # Unlink outer manifests before their payload families. Within the display
 # chain, visit newer files first without opening any unreachable object.
@@ -165,13 +169,36 @@ class CheckpointPruner:
             ):
                 occurrences.add(("1", digest))
             restart = await session.scalar(select(PlannedRestartRecord.payload))
-            sidecars = frozenset((await session.execute(live_sidecars())).tuples())
+            sidecars = frozenset(await session.execute(live_sidecars()))
         return initial, selected, completion, children, outcomes, occurrences, restart, sidecars
 
-    def _mark(self, roots: set[ObjectRef]) -> tuple[set[ObjectRef], int, int]:
-        reachable = set(roots)
-        queue = deque(roots)
-        cache = {}
+    async def _changed_snapshot(
+        self, snapshot: tuple[Any, ...], checked: dict[object, tuple[int, int]]
+    ) -> tuple[Any, ...] | None:
+        # data_version tracks commits from other connections; total_changes covers
+        # writes through this pooled connection. Neither is comparable across handles.
+        async with short_session(self._sessions) as session:
+            connection = await session.connection()
+            driver = (await connection.get_raw_connection()).driver_connection
+            version, changes = (
+                await session.execute(text("SELECT data_version, total_changes() FROM pragma_data_version"))
+            ).one()
+        stamp = (version, changes)
+        if checked.get(driver) == stamp:
+            return None
+        # Sample before reading the snapshot: a concurrent commit must invalidate
+        # the next check, even if the current read did not yet see it.
+        current = await self._roots()
+        if current != snapshot:
+            return current
+        checked[driver] = stamp
+        return None
+
+    def _mark(self, roots: set[ObjectRef], known: set[ObjectRef] | None = None) -> tuple[set[ObjectRef], int, int]:
+        reachable = set() if known is None else known
+        queue = deque(roots - reachable)
+        reachable.update(queue)
+        cache = {} if known is None else self._edges
         hits = reads = 0
         while queue:
             ref = queue.popleft()
@@ -276,11 +303,39 @@ class CheckpointPruner:
                 stage.unlink(missing_ok=True)
         return eligible
 
-    async def prune(self, *, limit: int = 4096) -> int:
-        return (await self.sweep(limit=limit)).reclaimed
+    def _observe_root_change(
+        self,
+        current: tuple[Any, ...],
+        reachable: set[ObjectRef],
+        candidates: list[tuple[ObjectRef, int]],
+        now: float,
+        report: SweepResult,
+    ) -> SweepResult:
+        # Follow only newly reachable edges, including shared payloads whose mtime did not change.
+        try:
+            self._mark(set(_snapshot_refs(current)), reachable)
+        except (OSError, ValueError, ObjectIntegrityError):
+            # An unverifiable graph cannot establish which observations remain valid.
+            self._observe([], now)
+            return replace(report, status="incomplete")
+        self._observe([item for item in candidates if item[0] not in reachable], now)
+        return replace(report, status="roots_changed")
 
-    async def sweep(self, *, limit: int = 4096, dry_run: bool = False) -> SweepResult:
-        if limit <= 0 and not dry_run:
+    async def prune(self, *, limit: int | None = None) -> int:
+        result = await self.sweep(limit=limit)
+        if result.status == "incomplete":
+            get_logger(__name__).warning("Checkpoint collection incomplete; totals unavailable")
+        else:
+            get_logger(__name__).info(
+                "Checkpoint collection: %s, %d candidates, %d reclaimed",
+                result.status,
+                result.candidates,
+                result.reclaimed,
+            )
+        return result.reclaimed
+
+    async def sweep(self, *, limit: int | None = None, dry_run: bool = False) -> SweepResult:
+        if limit is not None and limit <= 0 and not dry_run:
             return SweepResult(status="bounded")
         try:
             with FileLock(self._pass_lock, timeout=0):
@@ -290,7 +345,7 @@ class CheckpointPruner:
         except (OSError, ValueError, ObjectIntegrityError):
             return SweepResult(status="incomplete")
 
-    async def _collect(self, limit: int, *, dry_run: bool) -> SweepResult:
+    async def _collect(self, limit: int | None, *, dry_run: bool) -> SweepResult:
         now = self._clock()
         cutoff = now - OBJECT_GRACE_SECONDS
         old = await to_thread.run_sync(self._old_files, cutoff)
@@ -328,21 +383,31 @@ class CheckpointPruner:
         )
         if dry_run:
             return report
-        if await self._roots() != snapshot:
-            await _mutate(self._observe, [], now)
-            return replace(report, status="roots_changed")
         eligible = await _mutate(self._observe, candidates, now)
-        started = monotonic()
-        limit = min(limit, 4096)
+        if not eligible:
+            if candidates and (current := await self._roots()) != snapshot:
+                return await _mutate(self._observe_root_change, current, reachable, candidates, now, report)
+            return report
+        if limit is None:
+            limit = len(eligible)
+        deadline = monotonic() + _SWEEP_SECONDS
         reclaimed = 0
-        for batch in batched(eligible[:limit], 64, strict=False):
-            if monotonic() - started >= 2:
-                return replace(report, status="bounded", reclaimed=reclaimed)
-            if await self._roots() != snapshot:
-                await _mutate(self._observe, [], now)
-                return replace(report, status="roots_changed", reclaimed=reclaimed)
-            removed = await _mutate(self._objects.remove_gc_batch, batch, cutoff)
-            if removed is None:
-                return replace(report, status="busy", reclaimed=reclaimed)
-            reclaimed += removed
+        checked: dict[object, tuple[int, int]] = {}
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="checkpoint-unlink") as helper:
+            for batch in batched(eligible[:limit], 64, strict=False):
+                if monotonic() >= deadline:
+                    return replace(report, status="bounded", reclaimed=reclaimed)
+                if (current := await self._changed_snapshot(snapshot, checked)) is not None:
+                    return await _mutate(
+                        self._observe_root_change,
+                        current,
+                        reachable,
+                        candidates,
+                        now,
+                        replace(report, reclaimed=reclaimed),
+                    )
+                removed = await _mutate(self._objects.remove_gc_batch, batch, cutoff, helper)
+                if removed is None:
+                    return replace(report, status="busy", reclaimed=reclaimed)
+                reclaimed += removed
         return replace(report, status="bounded" if len(eligible) > limit else "complete", reclaimed=reclaimed)

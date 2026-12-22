@@ -749,7 +749,9 @@ async def test_service_accounts_and_workspace_keys(tenancy_http) -> None:  # typ
         )
     ).status_code == 404
 
-    promoted = await client.patch(path, headers=if_match(account), json={"role": "builder"})
+    # Replacing the grant must not flush the account edit as a separate version.
+    promoted = await client.patch(path, headers=if_match(account), json={"role": "builder", "description": "Build CI"})
+    assert promoted.json()["description"] == "Build CI"
     assert promoted.json()["version"] == account["version"] + 1
     stale = await client.patch(path, headers=if_match(account), json={"role": "viewer"})
     assert stale.status_code == 412, stale.text

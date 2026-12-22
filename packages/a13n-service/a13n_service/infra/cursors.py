@@ -97,7 +97,7 @@ def time_position(cursor: str, kind: str, owner: str) -> tuple[datetime, str]:
 
 async def id_page[T](
     session: AsyncSession,
-    query: Select[tuple[T]],
+    query: Select[T],
     key: InstrumentedAttribute[str],
     *,
     kind: str,
@@ -124,7 +124,7 @@ type KeysetOrder = tuple[
 
 async def keyset_page[T](
     session: AsyncSession,
-    query: Select[tuple[T]] | Sequence[Select[tuple[T]]],
+    query: Select[T] | Sequence[Select[T]],
     order: KeysetOrder,
     *,
     kind: str,
@@ -141,7 +141,7 @@ async def keyset_page[T](
     time, key = order
     position = None if cursor is None else tuple_(*map(literal, time_position(cursor, kind, owner)))
 
-    def bounded[R](part: Select[tuple[R]], columns: KeysetOrder) -> Select[tuple[R]]:
+    def bounded[R](part: Select[R], columns: KeysetOrder) -> Select[R]:
         if position is not None:
             after = tuple_(*columns)
             part = part.where(after < position if newest_first else after > position)

@@ -236,7 +236,11 @@ async def test_files_change_under_their_etags_and_each_change_is_one_revision(se
     assert (totals.seq, totals.file_count, totals.content_bytes) == (6, 1, len("other\n"))
     assert totals.history_bytes == 43 + 2 * len("likes coffee\n")
     async with short_session(service.runtime.storage) as session:
-        audit = (await session.scalars(select(AuditEventRow).where(AuditEventRow.target_id == memory["id"]))).all()
+        audit = (
+            await session.scalars(
+                select(AuditEventRow).where(AuditEventRow.target_id == memory["id"]).order_by(AuditEventRow.occurred_at)
+            )
+        ).all()
     assert [event.action for event in audit][1:] == [
         "memory.file.create",
         "memory.file.update",

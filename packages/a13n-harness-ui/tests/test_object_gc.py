@@ -11,10 +11,12 @@ from a13n_harness_ui.settings import StorageSettings
 from a13n_harness_ui.storage import open_local_store
 from a13n_harness_ui.storage.continuations import publish_continuation
 from a13n_harness_ui.storage.contracts import ReferencedContinuation, ThreadReadModel
+from a13n_harness_ui.storage.database import transaction, write_transaction
 from a13n_harness_ui.storage.display import seal_display
 from a13n_harness_ui.storage.object_gc import CheckpointPruner
 from a13n_harness_ui.storage.objects import OBJECT_GRACE_SECONDS, ObjectKind
 from anyio import to_thread
+from sqlalchemy import text
 
 from .object_store_test_support import publish_v1_display
 from .test_checkpoint_pruning import age_objects, create_owner
@@ -111,26 +113,89 @@ async def test_two_observations_and_reuse_reset_survive_reopen(tmp_path):
         assert not store.objects._path_for(orphan).exists()
 
 
-async def test_roots_changed_before_batch_stops_unlink(tmp_path, monkeypatch):
+@pytest.mark.parametrize("elapsed", [60, 3600])
+async def test_root_change_resets_only_the_referenced_checkpoint_and_its_dependencies(tmp_path, monkeypatch, elapsed):
     async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        sessions = store.database.sessions
         root = await select(store, checkpoint())
-        dead = await segment(store, "old dead")
-        age_objects(store, [root, dead])
-        gc = CheckpointPruner(store.database.sessions, store.objects, tmp_path, unreferenced_grace_seconds=0)
-        assert await gc.prune() == 0
+        manifest = await store.objects.read_model(root, ReferencedContinuation)
+        dead = await segment(store, "unrelated orphan")
+        age_objects(store, [root, manifest.native_state, dead])
+        async with transaction(sessions) as session:
+            await session.execute(
+                text("UPDATE thread SET continuation_digest = NULL, continuation_schema_version = NULL")
+            )
+        now = time()
+        gc = CheckpointPruner(sessions, store.objects, tmp_path, clock=lambda: now)
+        assert (await gc.sweep()).candidates == 3
+        now += elapsed
         original = gc._roots
         checks = 0
 
         async def roots():
             nonlocal checks
             checks += 1
-            result = await original()
-            return result if checks != 3 else (*result[:-1], "changed restart snapshot")
+            if checks == 2:
+                async with transaction(sessions) as session:
+                    await session.execute(
+                        text("UPDATE thread SET completion_digest = :digest"), {"digest": root.logical_digest}
+                    )
+            return await original()
 
         monkeypatch.setattr(gc, "_roots", roots)
         result = await gc.sweep()
         assert result.status == "roots_changed" and result.reclaimed == 0
-        assert store.objects._path_for(dead).exists()
+        async with transaction(sessions) as session:
+            await session.execute(text("UPDATE thread SET completion_digest = NULL"))
+        now += 3600
+        assert await gc.prune() == 1
+        assert not store.objects._path_for(dead).exists()
+        now += 3600
+        assert await gc.prune() == 2
+
+
+@pytest.mark.parametrize("writer", ["pooled", "peer", "broken_root"])
+async def test_batch_rechecks_roots_after_local_or_peer_write(tmp_path, monkeypatch, writer):
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        root = await select(store, checkpoint())
+        dead = [await segment(store, f"dead {index}") for index in range(129)]
+        age_objects(store, dead)
+        sessions = store.database.sessions
+        gc = CheckpointPruner(sessions, store.objects, tmp_path, unreferenced_grace_seconds=0)
+        assert await gc.prune() == 0
+        original = gc._changed_snapshot
+        roots = gc._roots
+        reads = batches = 0
+
+        async def counted_roots():
+            nonlocal reads
+            reads += 1
+            return await roots()
+
+        async def before_batch(snapshot, checked):
+            nonlocal batches
+            batches += 1
+            if batches == 3:
+                # The next batch must see a root committed between file operations.
+                digest = "a" * 64 if writer == "broken_root" else root.logical_digest
+                change = text("UPDATE thread SET completion_digest = :digest").bindparams(digest=digest)
+                if writer == "pooled":
+                    async with transaction(sessions) as session:
+                        await session.execute(change)
+                else:
+                    await write_transaction(sessions, lambda session: session.execute(change))
+            return await original(snapshot, checked)
+
+        monkeypatch.setattr(gc, "_roots", counted_roots)
+        monkeypatch.setattr(gc, "_changed_snapshot", before_batch)
+        result = await gc.sweep()
+        assert result.status == ("incomplete" if writer == "broken_root" else "roots_changed")
+        assert result.reclaimed == 128
+        assert sum(store.objects._path_for(ref).exists() for ref in dead) == 1
+        # Initial mark, first batch and changed third batch.
+        assert reads == 3
+        if writer != "broken_root":
+            assert await gc.prune() == 1
 
 
 async def test_old_reuse_waits_on_peer_unlink_but_young_reuse_does_not(tmp_path):
@@ -210,6 +275,48 @@ async def test_cancelled_ledger_update_keeps_collector_lock(tmp_path, monkeypatc
             release.set()
             with pytest.raises(asyncio.CancelledError):
                 await task
+
+
+async def test_parallel_unlinks_hold_reuse_lock_until_both_lanes_settle(tmp_path, monkeypatch):
+    from filelock import FileLock, Timeout
+
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        objects = store.objects
+        dead = [
+            (await objects.publish(object_kind=ObjectKind.continuation_state, object_schema_version="1", payload=i)).ref
+            for i in range(2)
+        ]
+        age_objects(store, dead)
+        gc = CheckpointPruner(store.database.sessions, objects, tmp_path, unreferenced_grace_seconds=0)
+        assert await gc.prune() == 0
+        objects.take_count_delta()
+        entered, release, finished = Event(), Event(), Event()
+        unlink = objects._unlink_gc_files
+
+        def pause(items, cutoff):
+            if items[0][0] == dead[0]:
+                entered.set()
+                assert release.wait(10)
+            removed = unlink(items, cutoff)
+            finished.set()
+            return removed
+
+        monkeypatch.setattr(objects, "_unlink_gc_files", pause)
+        task = asyncio.create_task(gc.sweep())
+        try:
+            assert await to_thread.run_sync(entered.wait, 5)
+            assert await to_thread.run_sync(finished.wait, 5)
+            task.cancel()
+            await asyncio.sleep(0)
+            with pytest.raises(Timeout), FileLock(objects._gc_lock, timeout=0):
+                pytest.fail("old-object reuse raced a pending unlink")
+            assert (await gc.sweep()).status == "busy"
+        finally:
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert objects.take_count_delta() == -2
+        assert not any(objects._path_for(ref).exists() for ref in dead)
 
 
 async def test_fresh_store_prune_does_not_read_checkpoint_objects(tmp_path, monkeypatch):

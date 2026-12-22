@@ -262,8 +262,11 @@ async def test_real_sdk_reuses_client_task_id_and_router_but_reads_tags_and_poll
         for index in range(2):
             reference = HttpReference(config, "env-real", state, runtime)
             try:
+                waits_before_lookup = cloud.calls.count("SandboxWait")
                 sandbox = await reference.lookup()
                 assert sandbox is not None
+                # The SDK's lazy from_id does no I/O; each lookup still polls the sandbox.
+                assert cloud.calls.count("SandboxWait") == waits_before_lookup + 1
                 clients.append(reference.client)
                 assert (await execute_command(sandbox, ["python3", "-c", f"print({index})"], 10)).strip() == str(index)
             finally:
@@ -273,8 +276,6 @@ async def test_real_sdk_reuses_client_task_id_and_router_but_reads_tags_and_poll
         assert cloud.calls.count("TaskGetCommandRouterAccess") == 1
         assert cloud.calls.count("SandboxTagsGet") == 2
         assert cloud.calls.count("TaskExecStart") == 2
-        # First from_id performs an additional SandboxWait; each borrowed request still polls.
-        assert cloud.calls.count("SandboxWait") == 3
     finally:
         await pool.close()
         server.close()

@@ -352,9 +352,9 @@ Die Tabellen werden aus `Settings` generiert. Wer diese Definitionen ändert, ge
 
 ## `composer`
 
-| Einstellung       | Umgebungsvariable       | Typ / Werte             | Einschränkungen und Standardwert                                                       |
-| ----------------- | ----------------------- | ----------------------- | -------------------------------------------------------------------------------------- |
-| `composer.models` | `A13N_COMPOSER__MODELS` | Array von Zeichenketten | default=["gpt-5.6-luna", "claude-sonnet-5", "deepseek-v4.1-flash", "gemini-3.8-flash"] |
+| Einstellung       | Umgebungsvariable       | Typ / Werte             | Einschränkungen und Standardwert                                                                                                                    |
+| ----------------- | ----------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `composer.models` | `A13N_COMPOSER__MODELS` | Array von Zeichenketten | default=["claude-opus-5-6", "claude-sonnet-5-6", "gpt-5.6-luna", "claude-sonnet-5-5", "claude-sonnet-5", "deepseek-v4.1-flash", "gemini-3.8-flash"] |
 
 ## `telemetry`
 

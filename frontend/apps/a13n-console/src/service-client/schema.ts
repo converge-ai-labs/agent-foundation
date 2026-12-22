@@ -8143,9 +8143,7 @@ export interface components {
       enabled?: boolean;
       /** Limit Amount */
       limit_amount?: number | string;
-      /** Mode */
       mode?: components["schemas"]["BudgetMode"];
-      /** Period */
       period?: components["schemas"]["BudgetPeriod"];
       /** Reset Day */
       reset_day?: number | null;
@@ -8934,13 +8932,10 @@ export interface components {
     ConnectionUpdate: {
       /** Archived */
       archived?: boolean;
-      /** Auth */
       auth?: components["schemas"]["ConnectionAuth"];
       /** Client Secret */
       client_secret?: string | null;
-      /** Config */
       config?: components["schemas"]["ConnectionConfig"];
-      /** Credential */
       credential?: components["schemas"]["EnteredCredential"] | null;
       /** Enabled */
       enabled?: boolean;
@@ -9366,9 +9361,7 @@ export interface components {
     };
     /** CredentialUpdate */
     CredentialUpdate: {
-      /** Description */
       description?: components["schemas"]["Description"] | null;
-      /** Name */
       name?: components["schemas"]["Name"];
     };
     /** Format: password */
@@ -9482,7 +9475,6 @@ export interface components {
     };
     /** DashboardUpdate */
     DashboardUpdate: {
-      /** Config */
       config?: components["schemas"]["DashboardConfig"];
       /** Name */
       name?: string;
@@ -9552,15 +9544,12 @@ export interface components {
     };
     /** DataSourceUpdate */
     DataSourceUpdate: {
-      /** Config */
       config?: components["schemas"]["Configuration"];
       /** Enabled */
       enabled?: boolean;
-      /** Export Credentials */
       export_credentials?: components["schemas"]["Credentials"] | null;
       /** Name */
       name?: string;
-      /** Query Credentials */
       query_credentials?: components["schemas"]["Credentials"] | null;
     };
     /** DaytonaVolumeMount */
@@ -10224,11 +10213,8 @@ export interface components {
     EntryUpdate: {
       /** Agent Revision Id */
       agent_revision_id?: string | null;
-      /** Delivery */
       delivery?: components["schemas"]["Delivery"];
-      /** Input */
       input?: components["schemas"]["MessagePayload"];
-      /** Options */
       options?: components["schemas"]["RunOptions-Input"];
     };
     /** EntryView */
@@ -10601,7 +10587,6 @@ export interface components {
     EnvironmentUpdate: {
       /** Endpoint */
       endpoint?: string;
-      /** Idle Policy */
       idle_policy?: components["schemas"]["IdlePolicy"] | null;
       /** Name */
       name?: string;
@@ -11407,7 +11392,6 @@ export interface components {
     };
     /** FindingUpdate */
     FindingUpdate: {
-      /** Assessment */
       assessment?: components["schemas"]["Assessment"];
       /** Assessment Note */
       assessment_note?: string | null;
@@ -12594,13 +12578,13 @@ export interface components {
      */
     "MediaProfileOverride-Output": {
       /** Supported Audio Media Types */
-      supported_audio_media_types?: string[];
+      supported_audio_media_types?: null | string[];
       /** Supported Document Media Types */
-      supported_document_media_types?: string[];
+      supported_document_media_types?: null | string[];
       /** Supported Image Media Types */
-      supported_image_media_types?: string[];
+      supported_image_media_types?: null | string[];
       /** Supported Video Media Types */
-      supported_video_media_types?: string[];
+      supported_video_media_types?: null | string[];
       /** Supports Audio File Input */
       supports_audio_file_input?: boolean | null;
       /** Supports Document Input */
@@ -12923,7 +12907,6 @@ export interface components {
      * @description Fields left out stay unchanged.
      */
     MemoryMountUpdate: {
-      /** Access */
       access?: components["schemas"]["MemoryAccess"];
       /** Recall */
       recall?: boolean;
@@ -13187,7 +13170,6 @@ export interface components {
       description?: string | null;
       /** Enabled */
       enabled?: boolean;
-      /** Guidance */
       guidance?: components["schemas"]["FileMemoryGuidance"];
       /** Labels */
       labels?: {
@@ -13195,7 +13177,6 @@ export interface components {
       };
       /** Name */
       name?: string;
-      /** Organization */
       organization?: components["schemas"]["OrganizationPolicy"];
     };
     /**
@@ -13207,7 +13188,6 @@ export interface components {
       always_load?: string[];
       /** Description */
       description?: string | null;
-      /** Guidance */
       guidance?: components["schemas"]["FileMemoryGuidance"];
       /** Guide */
       guide?: string | null;
@@ -13468,7 +13448,6 @@ export interface components {
       /** Name */
       name: string;
       pricing?: components["schemas"]["ModelPricingEntry-Input"] | null;
-      /** Pricing Mode */
       pricing_mode?: components["schemas"]["PricingMode"];
       /** Provider Id */
       provider_id: string;
@@ -13630,9 +13609,7 @@ export interface components {
     };
     /** ModelUpdate */
     ModelUpdate: {
-      /** Catalog Ref */
       catalog_ref?: components["schemas"]["CatalogRef"] | null;
-      /** Config */
       config?: components["schemas"]["ModelConfig-Input"];
       /** Description */
       description?: string | null;
@@ -13640,9 +13617,7 @@ export interface components {
       enabled?: boolean;
       /** Name */
       name?: string;
-      /** Pricing */
       pricing?: components["schemas"]["ModelPricingEntry-Input"] | null;
-      /** Pricing Mode */
       pricing_mode?: components["schemas"]["PricingMode"];
       /** Provider Id */
       provider_id?: string;
@@ -16434,7 +16409,6 @@ export interface components {
     ScheduleUpdate: {
       /** Description */
       description?: string | null;
-      /** Invocation */
       invocation?: components["schemas"]["ScheduleInvocation-Input"];
       /** Labels */
       labels?: {
@@ -16444,9 +16418,7 @@ export interface components {
       max_lateness_seconds?: number;
       /** Name */
       name?: string;
-      /** Schedule */
       schedule?: components["schemas"]["ScheduleRule"];
-      /** Target */
       target?: components["schemas"]["ScheduleTarget"];
     };
     /** SecretReference */
@@ -16791,9 +16763,7 @@ export interface components {
       labels?: {
         [key: string]: string;
       };
-      /** Memory */
       memory?: components["schemas"]["SessionMemorySettings"];
-      /** Origin */
       origin?: components["schemas"]["SessionOrigin"] | null;
       /** Title */
       title?: string | null;
@@ -17638,7 +17608,6 @@ export interface components {
     SubscriptionUpdate: {
       /** Enabled */
       enabled?: boolean;
-      /** Filter */
       filter?: components["schemas"]["SubscriptionFilter"];
       /** Kinds */
       kinds?: components["schemas"]["LifecycleKind"][];
@@ -17806,7 +17775,6 @@ export interface components {
      *     refuses new environments, including reserved ones never created; created ones keep working.
      */
     TemplateUpdate: {
-      /** Config */
       config?: components["schemas"]["TemplateConfig"];
       /** Description */
       description?: string | null;
@@ -18131,13 +18099,11 @@ export interface components {
     };
     /** ThreadUpdate */
     ThreadUpdate: {
-      /** Execution */
       execution?: components["schemas"]["ExecutionOverride"] | null;
       /** Labels */
       labels?: {
         [key: string]: string;
       };
-      /** Mcp Headers */
       mcp_headers?: components["schemas"]["McpHeaders"];
     };
     /** ThreadView */
@@ -18550,7 +18516,6 @@ export interface components {
     TriggerUpdate: {
       /** Name */
       name?: string;
-      /** Target */
       target?: components["schemas"]["Target"];
     };
     /** TypedQuery */
@@ -18664,7 +18629,10 @@ export interface components {
      * @description The multipart form: one file part named `file`.
      */
     UploadCreate: {
-      /** File */
+      /**
+       * File
+       * Format: binary
+       */
       file: Binary;
     };
     /**

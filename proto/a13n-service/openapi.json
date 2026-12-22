@@ -4529,7 +4529,6 @@
             "title": "Last Reset At"
           },
           "limit_amount": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Limit Amount",
             "type": "string"
           },
@@ -4594,7 +4593,6 @@
             "$ref": "#/components/schemas/BudgetScope"
           },
           "spent_amount": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Spent Amount",
             "type": "string"
           },
@@ -4712,7 +4710,6 @@
                 "type": "number"
               },
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,14}|(?=[\\d.]{1,21}0*$)\\d{0,14}\\.\\d{0,6}0*$)",
                 "type": "string"
               }
             ],
@@ -4875,19 +4872,16 @@
                 "type": "number"
               },
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,14}|(?=[\\d.]{1,21}0*$)\\d{0,14}\\.\\d{0,6}0*$)",
                 "type": "string"
               }
             ],
             "title": "Limit Amount"
           },
           "mode": {
-            "$ref": "#/components/schemas/BudgetMode",
-            "title": "Mode"
+            "$ref": "#/components/schemas/BudgetMode"
           },
           "period": {
-            "$ref": "#/components/schemas/BudgetPeriod",
-            "title": "Period"
+            "$ref": "#/components/schemas/BudgetPeriod"
           },
           "reset_day": {
             "anyOf": [
@@ -7036,8 +7030,7 @@
             "type": "boolean"
           },
           "auth": {
-            "$ref": "#/components/schemas/ConnectionAuth",
-            "title": "Auth"
+            "$ref": "#/components/schemas/ConnectionAuth"
           },
           "client_secret": {
             "anyOf": [
@@ -7056,8 +7049,7 @@
             "writeOnly": true
           },
           "config": {
-            "$ref": "#/components/schemas/ConnectionConfig",
-            "title": "Config"
+            "$ref": "#/components/schemas/ConnectionConfig"
           },
           "credential": {
             "anyOf": [
@@ -7068,7 +7060,6 @@
                 "type": "null"
               }
             ],
-            "title": "Credential",
             "writeOnly": true
           },
           "enabled": {
@@ -8284,12 +8275,10 @@
               {
                 "type": "null"
               }
-            ],
-            "title": "Description"
+            ]
           },
           "name": {
-            "$ref": "#/components/schemas/Name",
-            "title": "Name"
+            "$ref": "#/components/schemas/Name"
           }
         },
         "title": "CredentialUpdate",
@@ -8580,8 +8569,7 @@
         "additionalProperties": false,
         "properties": {
           "config": {
-            "$ref": "#/components/schemas/DashboardConfig",
-            "title": "Config"
+            "$ref": "#/components/schemas/DashboardConfig"
           },
           "name": {
             "maxLength": 128,
@@ -8767,8 +8755,7 @@
         "additionalProperties": false,
         "properties": {
           "config": {
-            "$ref": "#/components/schemas/Configuration",
-            "title": "Config"
+            "$ref": "#/components/schemas/Configuration"
           },
           "enabled": {
             "title": "Enabled",
@@ -8782,8 +8769,7 @@
               {
                 "type": "null"
               }
-            ],
-            "title": "Export Credentials"
+            ]
           },
           "name": {
             "maxLength": 128,
@@ -8799,8 +8785,7 @@
               {
                 "type": "null"
               }
-            ],
-            "title": "Query Credentials"
+            ]
           }
         },
         "title": "DataSourceUpdate",
@@ -10717,16 +10702,13 @@
             "title": "Agent Revision Id"
           },
           "delivery": {
-            "$ref": "#/components/schemas/Delivery",
-            "title": "Delivery"
+            "$ref": "#/components/schemas/Delivery"
           },
           "input": {
-            "$ref": "#/components/schemas/MessagePayload",
-            "title": "Input"
+            "$ref": "#/components/schemas/MessagePayload"
           },
           "options": {
-            "$ref": "#/components/schemas/RunOptions-Input",
-            "title": "Options"
+            "$ref": "#/components/schemas/RunOptions-Input"
           }
         },
         "title": "EntryUpdate",
@@ -11401,8 +11383,7 @@
               {
                 "type": "null"
               }
-            ],
-            "title": "Idle Policy"
+            ]
           },
           "name": {
             "maxLength": 128,
@@ -13471,8 +13452,7 @@
         "additionalProperties": false,
         "properties": {
           "assessment": {
-            "$ref": "#/components/schemas/Assessment",
-            "title": "Assessment"
+            "$ref": "#/components/schemas/Assessment"
           },
           "assessment_note": {
             "anyOf": [
@@ -16554,32 +16534,60 @@
         "description": "Explicit native file-input capabilities. Null fields inherit the provider's value.",
         "properties": {
           "supported_audio_media_types": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Supported Audio Media Types",
-            "type": "array"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            ],
+            "title": "Supported Audio Media Types"
           },
           "supported_document_media_types": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Supported Document Media Types",
-            "type": "array"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            ],
+            "title": "Supported Document Media Types"
           },
           "supported_image_media_types": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Supported Image Media Types",
-            "type": "array"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            ],
+            "title": "Supported Image Media Types"
           },
           "supported_video_media_types": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Supported Video Media Types",
-            "type": "array"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            ],
+            "title": "Supported Video Media Types"
           },
           "supports_audio_file_input": {
             "anyOf": [
@@ -17627,8 +17635,7 @@
         "description": "Fields left out stay unchanged.",
         "properties": {
           "access": {
-            "$ref": "#/components/schemas/MemoryAccess",
-            "title": "Access"
+            "$ref": "#/components/schemas/MemoryAccess"
           },
           "recall": {
             "title": "Recall",
@@ -18461,8 +18468,7 @@
             "type": "boolean"
           },
           "guidance": {
-            "$ref": "#/components/schemas/FileMemoryGuidance",
-            "title": "Guidance"
+            "$ref": "#/components/schemas/FileMemoryGuidance"
           },
           "labels": {
             "additionalProperties": {
@@ -18484,8 +18490,7 @@
             "type": "string"
           },
           "organization": {
-            "$ref": "#/components/schemas/OrganizationPolicy",
-            "title": "Organization"
+            "$ref": "#/components/schemas/OrganizationPolicy"
           }
         },
         "title": "MemorySpaceUpdate",
@@ -18518,8 +18523,7 @@
             "title": "Description"
           },
           "guidance": {
-            "$ref": "#/components/schemas/FileMemoryGuidance",
-            "title": "Guidance"
+            "$ref": "#/components/schemas/FileMemoryGuidance"
           },
           "guide": {
             "anyOf": [
@@ -19305,8 +19309,7 @@
             ]
           },
           "pricing_mode": {
-            "$ref": "#/components/schemas/PricingMode",
-            "title": "Pricing Mode"
+            "$ref": "#/components/schemas/PricingMode"
           },
           "provider_id": {
             "maxLength": 41,
@@ -19383,7 +19386,6 @@
           "cost": {
             "anyOf": [
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               },
               {
@@ -19873,12 +19875,10 @@
               {
                 "type": "null"
               }
-            ],
-            "title": "Catalog Ref"
+            ]
           },
           "config": {
-            "$ref": "#/components/schemas/ModelConfig-Input",
-            "title": "Config"
+            "$ref": "#/components/schemas/ModelConfig-Input"
           },
           "description": {
             "anyOf": [
@@ -19910,12 +19910,10 @@
               {
                 "type": "null"
               }
-            ],
-            "title": "Pricing"
+            ]
           },
           "pricing_mode": {
-            "$ref": "#/components/schemas/PricingMode",
-            "title": "Pricing Mode"
+            "$ref": "#/components/schemas/PricingMode"
           },
           "provider_id": {
             "maxLength": 41,
@@ -19951,7 +19949,6 @@
           "cost": {
             "anyOf": [
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               },
               {
@@ -22890,7 +22887,6 @@
                 "type": "number"
               },
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               }
             ],
@@ -22924,7 +22920,6 @@
         "description": "One genai-prices usage dimension and its USD unit price.",
         "properties": {
           "price": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Price",
             "type": "string"
           },
@@ -22962,7 +22957,6 @@
                 "type": "number"
               },
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               }
             ],
@@ -22986,7 +22980,6 @@
         "description": "One cliff-pricing threshold applied to the complete usage quantity.",
         "properties": {
           "price": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Price",
             "type": "string"
           },
@@ -27833,8 +27826,7 @@
             "title": "Description"
           },
           "invocation": {
-            "$ref": "#/components/schemas/ScheduleInvocation-Input",
-            "title": "Invocation"
+            "$ref": "#/components/schemas/ScheduleInvocation-Input"
           },
           "labels": {
             "additionalProperties": {
@@ -27862,12 +27854,10 @@
             "type": "string"
           },
           "schedule": {
-            "$ref": "#/components/schemas/ScheduleRule",
-            "title": "Schedule"
+            "$ref": "#/components/schemas/ScheduleRule"
           },
           "target": {
-            "$ref": "#/components/schemas/ScheduleTarget",
-            "title": "Target"
+            "$ref": "#/components/schemas/ScheduleTarget"
           }
         },
         "title": "ScheduleUpdate",
@@ -28924,8 +28914,7 @@
             "type": "object"
           },
           "memory": {
-            "$ref": "#/components/schemas/SessionMemorySettings",
-            "title": "Memory"
+            "$ref": "#/components/schemas/SessionMemorySettings"
           },
           "origin": {
             "anyOf": [
@@ -28935,8 +28924,7 @@
               {
                 "type": "null"
               }
-            ],
-            "title": "Origin"
+            ]
           },
           "title": {
             "anyOf": [
@@ -29037,7 +29025,6 @@
           "cost": {
             "anyOf": [
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               },
               {
@@ -30198,7 +30185,6 @@
           "cost_usd": {
             "anyOf": [
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               },
               {
@@ -30435,7 +30421,6 @@
           "cost_usd": {
             "anyOf": [
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               },
               {
@@ -30612,7 +30597,6 @@
           "cost_usd": {
             "anyOf": [
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               },
               {
@@ -31305,8 +31289,7 @@
             "type": "boolean"
           },
           "filter": {
-            "$ref": "#/components/schemas/SubscriptionFilter",
-            "title": "Filter"
+            "$ref": "#/components/schemas/SubscriptionFilter"
           },
           "kinds": {
             "items": {
@@ -31946,8 +31929,7 @@
         "description": "Fields left out stay unchanged; `description: null` clears it.\n\nA new provider or recipe needs `write` on the provider and applies to environments created afterwards;\nexisting ones keep their accepted recipe. Idle timers apply live to instances that inherit them. `enabled: false`\nrefuses new environments, including reserved ones never created; created ones keep working.",
         "properties": {
           "config": {
-            "$ref": "#/components/schemas/TemplateConfig",
-            "title": "Config"
+            "$ref": "#/components/schemas/TemplateConfig"
           },
           "description": {
             "anyOf": [
@@ -32619,7 +32601,6 @@
           "cost": {
             "anyOf": [
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               },
               {
@@ -32921,8 +32902,7 @@
               {
                 "type": "null"
               }
-            ],
-            "title": "Execution"
+            ]
           },
           "labels": {
             "additionalProperties": {
@@ -32938,8 +32918,7 @@
             "type": "object"
           },
           "mcp_headers": {
-            "$ref": "#/components/schemas/McpHeaders",
-            "title": "Mcp Headers"
+            "$ref": "#/components/schemas/McpHeaders"
           }
         },
         "title": "ThreadUpdate",
@@ -33796,7 +33775,6 @@
           "cost_usd": {
             "anyOf": [
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               },
               {
@@ -33808,7 +33786,6 @@
           "duration_seconds": {
             "anyOf": [
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               },
               {
@@ -33968,8 +33945,7 @@
             "type": "string"
           },
           "target": {
-            "$ref": "#/components/schemas/Target",
-            "title": "Target"
+            "$ref": "#/components/schemas/Target"
           }
         },
         "title": "TriggerUpdate",
@@ -34171,6 +34147,7 @@
         "properties": {
           "file": {
             "contentMediaType": "application/octet-stream",
+            "format": "binary",
             "title": "File",
             "type": "string"
           }
@@ -34273,6 +34250,7 @@
         "type": "object"
       },
       "UsageLimits-Input": {
+        "additionalProperties": false,
         "description": "Limits on model usage.\n\nThe request count is tracked by Pydantic AI, and the request limit is checked at the start of each step of the\nagent loop. Token counts are provided in responses from the model: response-token limits are checked after each\nresponse, and output usage carried into the next request is also checked against the output-token limit before\nthe request.\n\nThe limits are checked against the run's [`RunUsage`][pydantic_ai.usage.RunUsage], which starts from the usage\nthe run carries in. A run given `conversation=` or `usage=` counts on from that usage, so the limits cover the\nearlier runs as well as this one. A run given only `message_history=` starts from zero. To limit what each turn of\na conversation adds, see [Limiting each turn of a conversation](../agent.md#limiting-each-turn-of-a-conversation).\n\nEach of the limits can be set to `None` to disable that limit.",
         "properties": {
           "cost_limit": {
@@ -34281,7 +34259,6 @@
                 "type": "number"
               },
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               },
               {
@@ -34367,12 +34344,12 @@
         "type": "object"
       },
       "UsageLimits-Output": {
+        "additionalProperties": false,
         "description": "Limits on model usage.\n\nThe request count is tracked by Pydantic AI, and the request limit is checked at the start of each step of the\nagent loop. Token counts are provided in responses from the model: response-token limits are checked after each\nresponse, and output usage carried into the next request is also checked against the output-token limit before\nthe request.\n\nThe limits are checked against the run's [`RunUsage`][pydantic_ai.usage.RunUsage], which starts from the usage\nthe run carries in. A run given `conversation=` or `usage=` counts on from that usage, so the limits cover the\nearlier runs as well as this one. A run given only `message_history=` starts from zero. To limit what each turn of\na conversation adds, see [Limiting each turn of a conversation](../agent.md#limiting-each-turn-of-a-conversation).\n\nEach of the limits can be set to `None` to disable that limit.",
         "properties": {
           "cost_limit": {
             "anyOf": [
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               },
               {
@@ -72961,7 +72938,6 @@
                   "type": "number"
                 },
                 {
-                  "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,15}|(?=[\\d.]{1,31}0*$)\\d{0,15}\\.\\d{0,15}0*$)",
                   "type": "string"
                 },
                 {
@@ -72983,7 +72959,6 @@
                   "type": "number"
                 },
                 {
-                  "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,15}|(?=[\\d.]{1,31}0*$)\\d{0,15}\\.\\d{0,15}0*$)",
                   "type": "string"
                 },
                 {
@@ -73004,7 +72979,6 @@
                   "type": "number"
                 },
                 {
-                  "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,15}|(?=[\\d.]{1,31}0*$)\\d{0,15}\\.\\d{0,15}0*$)",
                   "type": "string"
                 },
                 {
@@ -73025,7 +72999,6 @@
                   "type": "number"
                 },
                 {
-                  "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,15}|(?=[\\d.]{1,31}0*$)\\d{0,15}\\.\\d{0,15}0*$)",
                   "type": "string"
                 },
                 {

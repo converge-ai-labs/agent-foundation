@@ -329,9 +329,9 @@ class ModalManagement(ModalReference, NativeManagement[ModalEnvironmentConfigura
         with sdk_errors():
             try:
                 source = await modal.Sandbox.from_id.aio(self.target.target_id, client=await self.connection())
+                tags = await source.get_tags.aio()
             except modal.exception.NotFoundError:
                 return
-            tags = await source.get_tags.aio()
         self.validate_labels(tags)
         if image_id := tags.get("a13n_snapshot"):
             self.observe(

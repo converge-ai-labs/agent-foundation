@@ -290,6 +290,36 @@ def test_reviewed_provider_prices_and_context():
         assert parts["output_mtok"] == Decimal(output_price), key
 
 
+@pytest.mark.parametrize(
+    "variant,rates",
+    [("opus", ("4", "20", "0.2", "5", "8")), ("sonnet", ("2", "10", "0.1", "2.5", "4"))],
+)
+def test_claude_5_6_catalog_facts_and_pricing(variant, rates):
+    key = f"anthropic:claude-{variant}-5-6"
+    source_url = f"https://platform.claude.com/docs/en/models/{variant}-5-6/overview"
+    facts = get_official_model_catalog()[key]
+    assert facts.characteristics.context_window_tokens == 1_000_000
+    assert facts.characteristics.capabilities == {"image_understanding"}
+    assert str(facts.source_url) == source_url
+
+    entry = get_default_pricing_catalog()[key]
+    assert entry.context_window == 1_000_000
+    assert (entry.source, entry.source_revision, str(entry.source_url)) == (
+        "harness_overlay",
+        "official-2026-12-21",
+        source_url,
+    )
+    (rule,) = entry.rules
+    assert rule.rule_id == "standard"
+    assert {part.price_key: part.price for part in rule.prices} == dict(
+        zip(
+            ("input_mtok", "output_mtok", "cache_read_mtok", "cache_write_mtok", "cache_write_1h_mtok"),
+            map(Decimal, rates),
+            strict=True,
+        )
+    )
+
+
 @pytest.mark.parametrize("tokens,rate", [(199999, "2"), (200000, "4")])
 def test_grok_long_context_includes_threshold(tokens, rate):
     quote = CatalogModelCostCapability().quote(

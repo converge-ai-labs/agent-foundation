@@ -121,20 +121,16 @@ async def get_thread_activity(session: AsyncSession, workspace_id: str, thread_i
         .exists()
     )
     found = (
-        (
-            await session.execute(
-                select(ThreadRow, RunRow, pending)
-                .options(defer(ThreadRow.message_history))
-                .outerjoin(
-                    RunRow,
-                    RunRow.id == ThreadRow.last_run_id,
-                )
-                .where(ThreadRow.workspace_id == workspace_id, ThreadRow.id == thread_id)
+        await session.execute(
+            select(ThreadRow, RunRow, pending)
+            .options(defer(ThreadRow.message_history))
+            .outerjoin(
+                RunRow,
+                RunRow.id == ThreadRow.last_run_id,
             )
+            .where(ThreadRow.workspace_id == workspace_id, ThreadRow.id == thread_id)
         )
-        .tuples()
-        .one_or_none()
-    )
+    ).one_or_none()
     if found is None:
         raise not_found("thread", thread_id)
     thread, last, has_pending = found
@@ -216,9 +212,7 @@ async def list_child_threads(
                     RunRow.id.in_({row.last_run_id for row in rows if row.last_run_id is not None}),
                 )
             )
-        )
-        .tuples()
-        .all()
+        ).all()
     )
     return ChildThreadPage(
         tuple(
@@ -259,7 +253,7 @@ class RunOutput:
     thread_id: str
     status: RunStatus
     sealed_at: datetime | None
-    output: JsonValue | None
+    output: "JsonValue | None"
     output_text: str | None
     failure: Failure | None
     wait_reason: WaitReason | None

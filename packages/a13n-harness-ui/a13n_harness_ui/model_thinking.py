@@ -124,9 +124,11 @@ def _choices(route: str) -> tuple[_Choice, ...]:
             return ()
         profile = anthropic_model_profile(name) or {}
         off_type = "between_tools" if profile.get("anthropic_disables_thinking_with_between_tools") else "disabled"
+        # Pydantic AI 2.82 does not mark Claude 5.6 thinking as always on.
+        always_on = profile.get("thinking_always_enabled") or name.startswith(("claude-opus-5-6", "claude-sonnet-5-6"))
         off = (
             ()
-            if profile.get("thinking_always_enabled")
+            if always_on
             else (
                 _Choice(
                     False,
@@ -141,7 +143,7 @@ def _choices(route: str) -> tuple[_Choice, ...]:
             efforts: tuple[ThinkingSelection, ...] = ("low", "medium", "high")
             if profile.get("anthropic_supports_xhigh_effort"):
                 efforts = (*efforts, "xhigh")
-            if name.startswith("claude-opus"):
+            if profile.get("anthropic_supports_max_effort"):
                 efforts = (*efforts, "max")
             return (
                 *off,

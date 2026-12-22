@@ -561,6 +561,9 @@ def build_app(
 
     app = FastAPI(
         title="a13n Service",
+        # Service owns request observations and provider setup. FastAPI otherwise records the same requests
+        # through the process-wide providers, outside Service's telemetry field and exception policy.
+        telemetry={"metrics": False, "tracing": False, "logs": False, "auto_configure": False},
         version=service_version,
         lifespan=lifespan,
         openapi_url="/api/v1/openapi.json" if serves_api else None,

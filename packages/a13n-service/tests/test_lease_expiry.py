@@ -35,7 +35,7 @@ async def _expired(service: SimpleNamespace, scripted_model, runs_kit: SimpleNam
 
 async def _statuses(service: SimpleNamespace) -> dict[str, str]:
     async with transaction(service.runtime.storage) as session:
-        return dict((await session.execute(select(RunRow.id, RunRow.status))).tuples().all())
+        return dict((await session.execute(select(RunRow.id, RunRow.status))).all())
 
 
 @pytest.mark.parametrize("row_type", [ThreadRow, AttemptRow])

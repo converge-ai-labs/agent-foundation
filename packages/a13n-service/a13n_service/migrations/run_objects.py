@@ -17,7 +17,7 @@ import zstandard
 from a13n_logging import get_logger
 from anyio.to_thread import run_sync
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
-from sqlalchemy import ColumnElement, exists, or_, select, text, update
+from sqlalchemy import ColumnElement, NotNullable, exists, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra.db import Storage, short_session, transaction
@@ -187,7 +187,14 @@ async def migrate(
     async with short_session(storage) as session:
         rows = (
             await session.execute(
-                select(RunRow.id, RunRow.organization_id, RunRow.version, RunRow.status, RunRow.tail, RunRow.checkpoint)
+                select(
+                    RunRow.id,
+                    RunRow.organization_id,
+                    RunRow.version,
+                    RunRow.status,
+                    NotNullable(RunRow.tail),
+                    RunRow.checkpoint,
+                )
                 .where(legacy_objects())
                 .order_by(RunRow.id)
                 .limit(limit)

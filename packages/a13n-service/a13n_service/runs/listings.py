@@ -36,7 +36,7 @@ from a13n_service.tenancy.authorize import Principal
 FIELDS = tuple(name for name in RunListItem.model_fields if name != "input_preview")
 
 
-def query() -> Select[tuple[RunRow]]:
+def query() -> Select[RunRow]:
     """Fail closed if a list accidentally accesses full payloads, settings or checkpoints."""
     return select(RunRow).options(load_only(*(getattr(RunRow, name) for name in FIELDS), raiseload=True))
 
@@ -51,9 +51,7 @@ async def views(session: AsyncSession, rows: Sequence[RunRow]) -> list[RunListIt
                 .outerjoin(InboxEntryRow, InboxEntryRow.id == RunRow.source_entry_id)
                 .where(RunRow.id.in_([row.id for row in rows]))
             )
-        )
-        .tuples()
-        .all()
+        ).all()
     )
     return [
         RunListItem(

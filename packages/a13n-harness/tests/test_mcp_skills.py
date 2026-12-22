@@ -22,7 +22,7 @@ from anyio import fail_after
 from fastmcp import FastMCP
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.server.extensions import MethodBinding, ServerExtension, read_client_extension_settings
-from fastmcp.skills import ListSkillsResult, Skill, SkillsClientExtension
+from fastmcp.skills import ListSkillsResult, MCPSkill, SkillsClientExtension
 from fastmcp.skills.models import ListSkillsParams
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import ModelRequest, ToolReturnPart
@@ -55,7 +55,7 @@ def _resource(uri, text):
 
 
 def _entry(*, document=_DOC, name="remote", root=_ROOT, extra=(), guide=_GUIDE, description="Remote workflow"):
-    return Skill.model_validate(
+    return MCPSkill.model_validate(
         {
             "uri": root + "SKILL.md",
             "frontmatter": {"name": name, "description": description},

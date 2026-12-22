@@ -46,9 +46,11 @@ def _supported(route: str) -> bool:
     if provider in {"openai", "openai-chat", "openai-responses", "openai-codex"}:
         return name.startswith(("gpt-5", "gpt-6", "o3", "o4"))
     if provider == "anthropic":
-        # Older SDK profiles still advertise retired 4.6/4.7 Fast support.
-        return name.startswith(("claude-opus-4-8", "claude-opus-5")) and bool(
-            (anthropic_model_profile(name) or {}).get("anthropic_supports_fast_speed")
+        # SDK profiles still advertise Fast for 4.6, 4.7, and 5.6 on this route.
+        return (
+            name.startswith(("claude-opus-4-8", "claude-opus-5"))
+            and not name.startswith("claude-opus-5-6")
+            and bool((anthropic_model_profile(name) or {}).get("anthropic_supports_fast_speed"))
         )
     if provider in {"google-gla", "gemini"}:
         return name.startswith(("gemini-2.5", "gemini-3"))

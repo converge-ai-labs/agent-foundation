@@ -549,6 +549,67 @@ jobs:
           path: test-results/
           retention-days: 7
 
+  unlocked-dependencies:
+    name: Smoke-test Harness UI with unlocked dependencies
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-suffix: unlocked-harness-ui
+
+      - name: Install Harness UI with published dependencies
+        run: |
+          env_path="$RUNNER_TEMP/harness-ui-unlocked"
+          uv venv --python 3.13 "$env_path"
+          # Install the current workspace packages. The editable application does not need a WebUI build.
+          uv pip install --no-sources --python "$env_path/bin/python" \
+            ./packages/a13n-logging ./packages/a13n-envd-client ./packages/a13n-harness ./packages/a13n-stream-protocol \
+            --editable ./packages/a13n-harness-ui
+          "$env_path/bin/a13n-harness-ui" --help
+
+      - name: Import WebUI and write to a SQLite database
+        run: |
+          "$RUNNER_TEMP/harness-ui-unlocked/bin/python" -I - <<'PY'
+          import asyncio
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+
+          import a13n_harness_ui.webui
+          from a13n_harness_ui.settings import StorageSettings
+          from a13n_harness_ui.storage.database import open_database, short_session, write_transaction
+          from sqlalchemy import text
+
+          async def main():
+              with TemporaryDirectory() as directory:
+                  root = Path(directory)
+                  path = root / "metadata.sqlite3"
+                  settings = StorageSettings(data_root=root)
+                  async with open_database(path, settings) as database:
+                      def write(session):
+                          session.execute(text("CREATE TABLE dependency_smoke (value INTEGER NOT NULL)"))
+                          session.execute(text("INSERT INTO dependency_smoke VALUES (1)"))
+
+                      await write_transaction(database.sessions, write)
+                  async with open_database(path, settings) as database, short_session(database.sessions) as session:
+                      assert await session.scalar(text("SELECT value FROM dependency_smoke")) == 1
+
+          asyncio.run(main())
+          PY
+
   linux:
     name: UI (Linux)
     needs: [changes, checks, tests, webui, webui-checks, distribution]

@@ -35,14 +35,22 @@ const studio: Schema<"DeviceBrowserStatus"> = {
   reason: null,
 };
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
-function mount(shareId?: string, primary = workshop) {
-  let secondary = studio;
+function mount(
+  shareId?: string,
+  primary = workshop,
+  active = false,
+  secondary = studio,
+) {
   const queries = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  const queryKey = ["thread-device-browsers", "thread-test"];
+  const bindings = [workshop.device_id, "host", studio.device_id];
+  const queryKey = ["thread-device-browsers", "thread-test", bindings];
   const get = vi.fn(async (route: string) => ({
     data:
       route === "/api/threads/{thread_id}/device-browsers"
@@ -79,7 +87,8 @@ function mount(shareId?: string, primary = workshop) {
       <>
         <DeviceBrowserChip
           threadId="thread-test"
-          bindings={[workshop.device_id, "host", studio.device_id]}
+          bindings={bindings}
+          active={active}
           noticeHost={noticeHost}
         />
         <div ref={setNoticeHost} />
@@ -270,4 +279,46 @@ it("does not show or request Device browser data in scoped guest views", () => {
   expect(screen.queryByRole("status")).toBeNull();
   expect(get).not.toHaveBeenCalled();
   expect(post).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  "backs off stable Device status only for idle chats (active: %s)",
+  async (active) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { get } = mount(undefined, workshop, active, {
+      ...studio,
+      phase: "disconnected",
+    });
+    const reads = () =>
+      get.mock.calls.filter(([route]) => route.endsWith("/device-browsers"))
+        .length;
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(reads()).toBe(1);
+    await act(() => vi.advanceTimersByTimeAsync(8000));
+    expect(reads()).toBe(active ? 2 : 1);
+    if (!active) {
+      get.mockRejectedValueOnce(new Error("Device offline"));
+      await act(() => vi.advanceTimersByTimeAsync(22_000));
+      expect(reads()).toBe(2);
+      // A failed status read should not switch an idle chat to active polling.
+      await act(() => vi.advanceTimersByTimeAsync(8000));
+      expect(reads()).toBe(2);
+    }
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Device Browser" }));
+    expect(reads()).toBe(3);
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(reads()).toBe(4);
+  },
+);
+
+it("keeps checking approval with the popover closed", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { get } = mount();
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(
+    get.mock.calls.filter(([route]) => route.endsWith("/device-browsers")),
+  ).toHaveLength(2);
 });

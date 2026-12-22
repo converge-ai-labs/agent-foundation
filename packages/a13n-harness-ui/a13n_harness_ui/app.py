@@ -1205,13 +1205,18 @@ class HarnessUiApp:
                     "Automatic chat title unavailable", extra={"thread_id": thread.thread_id, "code": exc.code}
                 )
                 return
-            await self.update_thread_metadata(
-                thread_id=thread.thread_id,
-                mutation=ThreadMetadataMutation(
-                    expected_version=thread.metadata_version,
-                    patch=ThreadMetadataPatch(title=title),
-                ),
-            )
+            try:
+                await self.update_thread_metadata(
+                    thread_id=thread.thread_id,
+                    mutation=ThreadMetadataMutation(
+                        expected_version=thread.metadata_version,
+                        patch=ThreadMetadataPatch(title=title),
+                    ),
+                )
+            except HarnessUiError as exc:
+                # A later edit or deletion wins over the first submission's automatic title.
+                if exc.code not in {"thread_metadata_conflict", "thread_missing"}:
+                    raise
 
     async def _transcribe_subscription(
         self,
@@ -4327,6 +4332,14 @@ class HarnessUiApp:
                 )
 
     async def _prune_subagent_detail(self) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 30
+        while loop.time() < deadline:
+            await self._prune_subagent_detail_batch()
+            if not self._store.child_detail_expiry.has_backlog:
+                break
+
+    async def _prune_subagent_detail_batch(self) -> None:
         expiry = self._store.child_detail_expiry
         cutoff, prepared = await expiry.prepare(self._settings.storage.subagent_detail_retention_days)
         if not prepared:
