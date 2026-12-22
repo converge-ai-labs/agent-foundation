@@ -8,6 +8,7 @@ import {
   DraftContext,
   getSourcePublishState,
   isDraftDirty,
+  mcpConnectionDraftKey,
   setSourcePublishState,
   useDraftStoreVersion,
   type SourceDraft,
@@ -133,6 +134,15 @@ export function useSourceDocument(
       ),
     onSuccess: () => setNotice("Configuration valid - not saved"),
   });
+  function clearFileDrafts() {
+    drafts.delete(path);
+    if (source.data?.resource_kind === "mcp_server") {
+      // Replacement can remove or rename any of the original wrapper entries.
+      for (const id of source.data.resource_ids) {
+        drafts.delete(mcpConnectionDraftKey(id));
+      }
+    }
+  }
   const save = useMutation({
     mutationFn: ({
       content,
@@ -170,7 +180,7 @@ export function useSourceDocument(
       );
       const current = drafts.get(path);
       if (path.startsWith("mcp/")) {
-        drafts.delete(path);
+        clearFileDrafts();
         setDraft(null);
       } else if (current) {
         const next: SourceDraft = {
@@ -232,7 +242,7 @@ export function useSourceDocument(
         }),
       ),
     onSuccess: () => {
-      drafts.delete(path);
+      clearFileDrafts();
       void queries.invalidateQueries();
       navigate(back);
     },

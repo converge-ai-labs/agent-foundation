@@ -1,6 +1,17 @@
 import { docsUrl } from "../shell/docs-url";
-import { useEffect, useRef, useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useContext, useRef } from "react";
+import {
+  useIsMutating,
+  useQuery,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
+import {
+  DraftContext,
+  mcpConnectionDraftKey,
+  useDraftStoreVersion,
+} from "./drafts";
+import { isSourceConflictError } from "./use-source-document";
 import { Button, Input, Switch } from "a13n-ui";
 import { useTranslation } from "../i18n";
 import { useTransport } from "../transport/context";
@@ -123,32 +134,64 @@ export function SavedMcpConnection({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const { client } = useTransport();
   const cache = useQueryClient();
-  const [draft, setDraft] = useState<Schema<"McpConnectionUpdate">>();
+  const drafts = useContext(DraftContext);
+  useDraftStoreVersion();
+  const key = mcpConnectionDraftKey(serverId);
+  const stored = drafts.get(key);
+  const draft = stored
+    ? (JSON.parse(stored.content) as Schema<"McpConnectionUpdate">)
+    : undefined;
+  const mutationKey = ["mcp-connection", serverId];
+  const saving = useIsMutating({ mutationKey }) > 0;
   const container = useRef<HTMLFieldSetElement>(null);
   const params = { path: { server_id: serverId } };
   const connection = useQuery({
-    queryKey: ["mcp-connection", serverId],
+    queryKey: mutationKey,
+    refetchOnMount: stored ? "always" : true,
     queryFn: ({ signal }) =>
       result(client.GET("/api/mcp/{server_id}/connection", { params, signal })),
   });
   const save = useMutation({
+    mutationKey,
+    gcTime: 0,
     mutationFn: () =>
       result(
         client.PUT("/api/mcp/{server_id}/connection", { params, body: draft! }),
       ),
+    onError: (error) => {
+      if (isSourceConflictError(error))
+        void cache.invalidateQueries({ queryKey: mutationKey });
+    },
     onSuccess: async () => {
+      if (drafts.get(key) === stored) drafts.delete(key);
       cache.removeQueries({ queryKey: ["mcp-discovery", serverId] });
       await Promise.all(
         ["mcp-connection", "mcp-tools", "sources", "source", "selectors"].map(
           (key) => cache.invalidateQueries({ queryKey: [key] }),
         ),
       );
-      setDraft(undefined);
     },
   });
   const current = draft ?? (connection.data && editConnection(connection.data));
+  const conflict =
+    !!draft &&
+    !!connection.data &&
+    draft.expected_source_digest !== connection.data.source_digest;
+  function edit(change: Partial<Connection>) {
+    if (!current) return;
+    const content = JSON.stringify({ ...current, ...change });
+    const base = stored?.base ?? JSON.stringify(current);
+    if (content === base) drafts.delete(key);
+    else
+      drafts.set(key, {
+        content,
+        base,
+        digest: current.expected_source_digest,
+        replacement: false,
+      });
+  }
   function submit() {
-    if (!draft || save.isPending) return;
+    if (!draft || saving || conflict || !connection.data?.writable) return;
     const invalid =
       container.current?.querySelector<HTMLInputElement>("input:invalid");
     if (invalid) {
@@ -157,19 +200,20 @@ export function SavedMcpConnection({ serverId }: { serverId: string }) {
     }
     save.mutate();
   }
-  useEffect(() => {
-    if (!draft) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [draft]);
   return (
     <div>
       <ErrorNotice errors={[connection.error, save.error]} />
+      {conflict && (
+        <p role="alert">
+          {t(
+            "Saved settings changed. Your draft is preserved; reload before saving.",
+          )}
+        </p>
+      )}
       {current && (
         <fieldset
           ref={container}
-          disabled={save.isPending || !connection.data?.writable}
+          disabled={saving || !connection.data?.writable}
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === "s") {
               e.preventDefault();
@@ -181,21 +225,21 @@ export function SavedMcpConnection({ serverId }: { serverId: string }) {
           <ConnectionFields
             value={current}
             nameEditable={connection.data?.name_editable}
-            onChange={(change) => setDraft({ ...current, ...change })}
+            onChange={edit}
           />
           {draft && (
             <div className={styles.actions}>
               <Button
                 variant="ghost"
                 onClick={() => {
-                  setDraft(undefined);
+                  drafts.delete(key);
                   save.reset();
                   void connection.refetch();
                 }}
               >
-                {t("Discard")}
+                {conflict ? t("Reload saved settings") : t("Discard")}
               </Button>
-              <Button loading={save.isPending} onClick={submit}>
+              <Button loading={saving} disabled={conflict} onClick={submit}>
                 {t("Save connection")}
               </Button>
             </div>
