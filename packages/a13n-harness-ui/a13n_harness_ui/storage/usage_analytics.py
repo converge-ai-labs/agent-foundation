@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import NotNullable, select
 
 from .database import DatabaseSessions
 from .models import ThreadConfigurationRecord, ThreadRecord, ThreadUsageRecord, UsageFactRecord
@@ -165,10 +165,10 @@ class UsageAnalyticsRepository:
             rows = await session.stream(
                 select(
                     f.root_thread_id,
-                    f.day,
+                    NotNullable(f.day),
                     f.recipe_id,
-                    f.model_key,
-                    f.model_label,
+                    NotNullable(f.model_key),
+                    NotNullable(f.model_label),
                     f.input_tokens,
                     f.output_tokens,
                     f.cache_read_tokens,

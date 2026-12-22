@@ -47,7 +47,7 @@ async def list_account_events(storage: Storage, actor: Principal, *, limit: int,
 
 async def _page(
     session: AsyncSession,
-    query: Select[tuple[AuditEventRow]] | Sequence[Select[tuple[AuditEventRow]]],
+    query: Select[AuditEventRow] | Sequence[Select[AuditEventRow]],
     owner: str,
     *,
     limit: int,

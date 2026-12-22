@@ -296,7 +296,7 @@ async def sweep(runtime: Runtime) -> None:
             .order_by(FindingAutomationRow.next_due_at, FindingAutomationRow.workspace_id)
             .limit(batch)
         )
-        candidates = dict((*unsettled.tuples(), *due.tuples()))
+        candidates = dict((*unsettled, *due))
         # Keep the original NULLS FIRST order across both paths within the shared batch.
         ordered = sorted(candidates.items(), key=lambda item: (item[1] is not None, item[1], item[0]))[:batch]
     for workspace_id, _ in ordered:

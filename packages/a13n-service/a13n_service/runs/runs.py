@@ -57,16 +57,16 @@ async def run_views(session: AsyncSession, runs: Sequence[RunRow]) -> list[RunVi
             await session.execute(
                 select(AnalysisRow.run_id, AnalysisRow.id).where(AnalysisRow.run_id.in_([run.id for run in runs]))
             )
-        )
-        .tuples()
-        .all()
+        ).all()
     )
     sources = [run.source_entry_id for run in runs if run.source_entry_id is not None]
     payloads = (
         dict(
-            (await session.execute(select(InboxEntryRow.id, InboxEntryRow.input).where(InboxEntryRow.id.in_(sources))))
-            .tuples()
-            .all()
+            (
+                await session.execute(
+                    select(InboxEntryRow.id, InboxEntryRow.input).where(InboxEntryRow.id.in_(sources))
+                )
+            ).all()
         )
         if sources
         else {}
@@ -138,7 +138,7 @@ async def agent(storage: Storage, actor: Principal, workspace_id: str, run_id: s
 async def _summaries(session: AsyncSession, values: Sequence[RunView]) -> list[read_views.RunCompact]:
     ids = {value.agent_id for value in values}
     names = (
-        dict((await session.execute(select(AgentRow.id, AgentRow.name).where(AgentRow.id.in_(ids)))).tuples().all())
+        dict((await session.execute(select(AgentRow.id, AgentRow.name).where(AgentRow.id.in_(ids)))).all())
         if ids
         else {}
     )

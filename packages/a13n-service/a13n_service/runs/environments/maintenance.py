@@ -225,7 +225,7 @@ async def _retire_idle(runtime: Runtime, phase: Literal["stopping", "deleting"],
             )
 
 
-async def _each(runtime: Runtime, due: Select[tuple[str]], call: Callable[[str], Awaitable[None]], sweep: str) -> None:
+async def _each(runtime: Runtime, due: Select[str], call: Callable[[str], Awaitable[None]], sweep: str) -> None:
     """Call `call` concurrently for at most `environments.batch` of the `due` instances; a failure is logged."""
     async with transaction(runtime.storage) as session:
         environment_ids = list(await session.scalars(due.limit(runtime.settings.environments.batch)))

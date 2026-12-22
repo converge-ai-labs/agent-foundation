@@ -165,7 +165,7 @@ class CheckpointPruner:
             ):
                 occurrences.add(("1", digest))
             restart = await session.scalar(select(PlannedRestartRecord.payload))
-            sidecars = frozenset((await session.execute(live_sidecars())).tuples())
+            sidecars = frozenset(await session.execute(live_sidecars()))
         return initial, selected, completion, children, outcomes, occurrences, restart, sidecars
 
     def _mark(self, roots: set[ObjectRef]) -> tuple[set[ObjectRef], int, int]:

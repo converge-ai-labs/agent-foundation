@@ -96,17 +96,13 @@ async def backfill_usage_index(sessions: DatabaseSessions) -> None:
     while True:
         async with short_session(sessions) as session:
             headers = (
-                (
-                    await session.execute(
-                        select(ledger.sequence, ledger.root_thread_id, ledger.scope_json, ledger.observed_at)
-                        .where(pending)
-                        .order_by(ledger.sequence)
-                        .limit(_BACKFILL_BATCH)
-                    )
+                await session.execute(
+                    select(ledger.sequence, ledger.root_thread_id, ledger.scope_json, ledger.observed_at)
+                    .where(pending)
+                    .order_by(ledger.sequence)
+                    .limit(_BACKFILL_BATCH)
                 )
-                .tuples()
-                .all()
-            )
+            ).all()
         if not headers:
             return
         prepared: list[tuple[int, str, str | None, datetime, list[dict[str, object]]]] = []
