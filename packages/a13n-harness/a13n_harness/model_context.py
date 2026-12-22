@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Awaitable, Callable, Iterable
 from copy import copy, deepcopy
 from dataclasses import dataclass, field, replace
@@ -29,7 +30,6 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import Model, ModelRequestContext, ModelRequestParameters
 from pydantic_ai.models._prompt_cache import snap_cache_setting, split_cache_setting
 from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
-from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import CacheConfig, ModelSettings, merge_model_settings
 
@@ -557,13 +557,20 @@ def _unwrap_model(model: Model) -> Model:
     return model
 
 
+def _is_openai_responses_model(model: Model) -> bool:
+    # Avoid importing `openai` at CLI/WebUI startup; any live Responses instance has already loaded its defining module.
+    module = sys.modules.get("pydantic_ai.models.openai._responses_model")
+    responses_model = getattr(module, "OpenAIResponsesModel", None)
+    return isinstance(responses_model, type) and isinstance(model, responses_model)
+
+
 def _requires_retained_request_context(request: ModelRequestContext) -> bool:
     """Whether the serving model binds continuation or encrypted reasoning to the sent tail."""
     model = _unwrap_model(request.model)
     effective = (
         merge_model_settings(model.settings, merge_model_settings(request.model.settings, request.model_settings)) or {}
     )
-    if isinstance(model, OpenAIResponsesModel):
+    if _is_openai_responses_model(model):
         return (
             effective.get("openai_transport") == "websocket"
             or effective.get("openai_previous_response_id") is not None
