@@ -192,13 +192,15 @@ def _prediction_config(tmp_path, *peer_flags, acp, model=True, workers=False):
     root = _write_configuration(tmp_path)
     if acp:
         _ui_peer_config(tmp_path, *peer_flags)
-        root.write_text(root.read_text() + "  project: project-main\n")
+        root.write_text(root.read_text(encoding="utf-8") + "  project: project-main\n", encoding="utf-8")
     fields = "enabled: true"
     if model:
         fields += ", model: model-primary"
     if workers:
         fields += ", include_workers: true"
-    root.write_text(root.read_text() + f"auto_chat_title: false\ninput_prediction: {{{fields}}}\n")
+    root.write_text(
+        root.read_text(encoding="utf-8") + f"auto_chat_title: false\ninput_prediction: {{{fields}}}\n", encoding="utf-8"
+    )
     return root
 
 
@@ -352,7 +354,7 @@ async def test_acp_prediction_uses_bounded_context_and_standalone_stream(
 ):
     root = _prediction_config(tmp_path, acp=True)
     (tmp_path / "AGENTS.md").write_text("<GLOBAL> 中文", encoding="utf-8")
-    (tmp_path / "workspace/AGENTS.md").write_text("<PROJECT> conventions")
+    (tmp_path / "workspace/AGENTS.md").write_text("<PROJECT> conventions", encoding="utf-8")
     for file, text in {
         "global/MEMORY.md": "Global memory & terminology",
         "global/preferences/chat.md": "Keep it brief",
@@ -361,9 +363,9 @@ async def test_acp_prediction_uses_bounded_context_and_standalone_stream(
     }.items():
         path = tmp_path / "memory" / file
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
     model_path = tmp_path / "models/primary.yaml"
-    model_source = yaml.safe_load(model_path.read_text())
+    model_source = yaml.safe_load(model_path.read_text(encoding="utf-8"))
     model_source.update(
         route="example-oauth:example-text",
         authentication={"kind": "plugin_subscription", "provider": "example-oauth"},
@@ -378,7 +380,7 @@ async def test_acp_prediction_uses_bounded_context_and_standalone_stream(
             "extra_body": {"instruction": "secret-settings"},
         },
     )
-    model_path.write_text(yaml.safe_dump(model_source))
+    model_path.write_text(yaml.safe_dump(model_source), encoding="utf-8")
     finished = asyncio.Event()
     generate = InputPredictionPlugin.post_run
     calls = []
@@ -482,21 +484,21 @@ async def test_acp_prediction_cache_and_affinity_reach_the_provider_request(
     tmp_path, monkeypatch, route, policy, stable_prefix, affinity_enabled
 ):
     root = _prediction_config(tmp_path, acp=True)
-    root.write_text(root.read_text() + f"auto_prompt_cache: {policy}\n")
+    root.write_text(root.read_text(encoding="utf-8") + f"auto_prompt_cache: {policy}\n", encoding="utf-8")
     if stable_prefix:
         memory = tmp_path / "memory/global/MEMORY.md"
         memory.parent.mkdir(parents=True)
-        memory.write_text("Remember this shared convention.")
+        memory.write_text("Remember this shared convention.", encoding="utf-8")
     expect_openai_key = route.startswith("openai") and policy != "false" and stable_prefix and affinity_enabled
     monkeypatch.setenv("A13N_HARNESS_MODEL_REQUEST_OPENAI_PROMPT_CACHE_KEY_ENABLED", str(affinity_enabled).lower())
     model_file = tmp_path / "models/primary.yaml"
-    source = yaml.safe_load(model_file.read_text())
+    source = yaml.safe_load(model_file.read_text(encoding="utf-8"))
     source.update(
         route=route,
         model_configuration={"session_affinity_header": "x-test-affinity"},
         settings={"extra_body": {"should_not_leak": True}},
     )
-    model_file.write_text(yaml.safe_dump(source))
+    model_file.write_text(yaml.safe_dump(source), encoding="utf-8")
     monkeypatch.setenv("OPENAI_API_KEY", "local-fixture-key")
     calls = []
     finished = asyncio.Queue()
@@ -1054,7 +1056,7 @@ async def test_scheduled_quiet_completion_does_not_check_prediction_eligibility(
 
 async def test_acp_prediction_language_fallback_ignores_scheduled_prompt(tmp_path, monkeypatch):
     root = _prediction_config(tmp_path, acp=True)
-    (tmp_path / "AGENTS.md").write_text("Preferred language: 中文。")
+    (tmp_path / "AGENTS.md").write_text("Preferred language: 中文。", encoding="utf-8")
     received = asyncio.Queue()
 
     async def resolve(self, *args, **kwargs):
@@ -1086,7 +1088,7 @@ async def test_acp_prediction_language_fallback_ignores_scheduled_prompt(tmp_pat
 
 async def test_acp_prediction_uses_retained_long_user_text_preview(tmp_path, monkeypatch):
     root = _prediction_config(tmp_path, acp=True)
-    root.write_text(root.read_text() + "input:\n  long_text_threshold_chars: 300\n")
+    root.write_text(root.read_text(encoding="utf-8") + "input:\n  long_text_threshold_chars: 300\n", encoding="utf-8")
     finished = asyncio.Event()
     references = []
 
