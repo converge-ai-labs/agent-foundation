@@ -240,7 +240,8 @@ async def open_runtime(
         apps = tuple(app.bind_settings(config) for app in apps)
         registry = _app_registry(distribution, config, apps)
     catalog = AppCatalog(tuple(app.manifest for app in apps))
-    validate_artifact_catalog(tuple(tool for contribute in distribution.platform_tools for tool in contribute()))
+    platform_definitions = tuple(tool for contribute in distribution.platform_tools for tool in contribute())
+    validate_artifact_catalog(platform_definitions)
     await asyncio.to_thread(initialize)
     storage = open_storage(config.database)
     stack.push_async_callback(storage.close)
@@ -329,6 +330,7 @@ async def open_runtime(
         settings=config,
         registry=registry,
         platform_mounts=platform_files.mounts,
+        platform_writes={tool.name: tool for tool in platform_definitions if tool.effect == "write"},
         builtin_skills=platform_files.skills,
         modal_transports=modal_transports,
         metrics_queries=metrics_queries,

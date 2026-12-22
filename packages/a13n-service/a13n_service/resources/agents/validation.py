@@ -9,7 +9,6 @@ from dataclasses import dataclass
 
 from a13n_harness import HarnessError
 from a13n_harness.plugin_factories import HarnessPluginFactoryCatalog
-from a13n_harness.tools import ToolIdentity, ToolPermissions
 from a13n_harness.toolsets.interaction import ASK_USER_QUESTION_ASYNC_TOOL_NAME
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
@@ -18,13 +17,12 @@ from pydantic_ai.usage import UsageLimits
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from a13n_service.infra.errors import ServiceError, at_field, conflict, invalid, not_found
+from a13n_service.infra.errors import PublicInputError, ServiceError, at_field, conflict, invalid, not_found
 from a13n_service.providers.realtime import PROTOCOLS
-from a13n_service.providers.registry import Registry, WebOperation, web_operations
+from a13n_service.providers.registry import Registry, web_operations
 from a13n_service.resources.agents import definition, stored, toolsets
 from a13n_service.resources.agents.schemas import AgentConfig, PluginSelection, SkillSelection, SubagentSelection
 from a13n_service.resources.agents.tables import AgentRevisionRow, AgentRow
-from a13n_service.resources.agents.toolsets import ScrapeConfiguration, SearchConfiguration
 from a13n_service.resources.connections.schemas import ConnectionSelection, connection_tool_prefix
 from a13n_service.resources.connections.service import parse_config, validate_selection
 from a13n_service.resources.connections.tables import ConnectionRow
@@ -236,15 +234,10 @@ def require_subagent_tool_names(config: AgentConfig, *, controls: bool = False) 
 
 def _check_rules(config: AgentConfig) -> None:
     """The rules a configuration obeys on its own, before any referenced resource is read."""
-    permissions = ToolPermissions(rules=toolsets.permission_rules(config.toolsets))
-    for operation, tool in _provider_tools(config).items():
-        field = f"toolsets.web.tools.{operation}.config.backends"
-        if not tool.backends:
-            raise invalid(field, "at least one backend is required while the tool is enabled")
-        if tool.backends == ("native",) and (
-            tool.restricted or permissions.resolve(ToolIdentity(f"web.{operation}", "allow")) != "allow"
-        ):
-            raise invalid(field, "domain restrictions and non-allow permissions require a Host backend")
+    try:
+        toolsets.check_web_routes(config.toolsets)
+    except PublicInputError as error:
+        raise invalid(".".join(("toolsets", *error.path)), str(error)) from None
     reserved = toolsets.model_names(config.toolsets) | ({definition.QUESTION_TOOL} if config.user_questions else set())
     if config.async_user_questions:
         reserved |= {ASK_USER_QUESTION_ASYNC_TOOL_NAME}
@@ -264,18 +257,6 @@ def _check_rules(config: AgentConfig) -> None:
             limits = edge.usage_limits
             if limits is not None and limits != UsageLimits(request_limit=limits.request_limit):
                 raise invalid(f"subagents.named.{name}.usage_limits", "an async child run takes only request_limit")
-
-
-def _provider_tools(config: AgentConfig) -> dict[WebOperation, SearchConfiguration | ScrapeConfiguration]:
-    """The enabled web tools that run through a web provider, by operation."""
-    web = toolsets.web_tools(config.toolsets)
-    if web is None:
-        return {}
-    tools: tuple[tuple[WebOperation, SearchConfiguration | ScrapeConfiguration | None], ...] = (
-        ("search", web.search),
-        ("scrape", web.scrape),
-    )
-    return {operation: tool for operation, tool in tools if tool is not None}
 
 
 def _schema_error(schema: Mapping[str, JsonValue]) -> str | None:
@@ -449,7 +430,7 @@ async def _check_web(
     authority: ExecutionAuthority | None,
 ) -> None:
     """Resolve every Host backend under the requested workspace authority."""
-    for operation, tool in _provider_tools(config).items():
+    for operation, tool in toolsets.provider_tools(config.toolsets).items():
         for index, provider_id in enumerate(tool.backends):
             if provider_id == "native":
                 continue

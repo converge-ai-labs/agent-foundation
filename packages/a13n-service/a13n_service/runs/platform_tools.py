@@ -4,21 +4,25 @@ from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx2
 from a13n_harness import AgentContext
 from a13n_harness.mcp import MCPServer, ToolsetFactory
+from a13n_harness.tools.diagnostics import tool_error_text
 from a13n_harness.tools.identity import TOOL_IDENTITY_KEY, ToolIdentity
+from pydantic import ValidationError
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import MCP
-from pydantic_ai.exceptions import UserError
+from pydantic_ai.exceptions import ToolFailed, UserError
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.models import Model, ModelRequestParameters
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import ToolsetTool, WrapperToolset
 
 from a13n_service.infra.platform import PLATFORM_TOOLS, PlatformGroup
+from a13n_service.platform_tools import Definition, argument_error
 from a13n_service.providers.tools.mcp import AttemptToolset
 from a13n_service.resources.agents.toolsets import PLATFORM_SOURCE
 from a13n_service.runs.attempts import Lease
@@ -26,11 +30,33 @@ from a13n_service.runs.platform_tokens import issue
 from a13n_service.runs.runtime import Runtime
 
 
+@dataclass(frozen=True)
+class _WriteValidator:
+    """Run before Harness asks for approval. Only Control uses the parsed values."""
+
+    tool: ToolsetTool[AgentContext]
+    contract: Definition
+
+    def validate_json(self, input: str | bytes | bytearray, **kwargs: Any) -> dict[str, Any]:
+        return self._check(self.tool.args_validator.validate_json(input, **kwargs))
+
+    def validate_python(self, input: Any, **kwargs: Any) -> dict[str, Any]:
+        return self._check(self.tool.args_validator.validate_python(input, **kwargs))
+
+    def _check(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        try:
+            self.contract.parse_arguments(arguments)
+        except ValidationError as error:
+            raise ToolFailed(tool_error_text(argument_error(error))) from None
+        return arguments
+
+
 @dataclass
 class PlatformToolset(WrapperToolset[AgentContext]):
     """Only the enabled tools, each with the identity its permission rule and default apply to."""
 
     tools: Mapping[str, ToolIdentity]
+    writes: Mapping[str, Definition] = field(default_factory=dict)
     _checked_model: Model | None = field(default=None, init=False, repr=False)
     _checked_tools: dict[str, ToolDefinition] = field(default_factory=dict, init=False, repr=False)
 
@@ -59,6 +85,8 @@ class PlatformToolset(WrapperToolset[AgentContext]):
                         f"Platform tool {name} schema is incompatible with the selected model at parameters: {error}"
                     ) from error
                 metadata = {**(tool.tool_def.metadata or {}), TOOL_IDENTITY_KEY: self.tools[name]}
+                if contract := self.writes.get(name):
+                    tool = replace(tool, args_validator=_WriteValidator(tool, contract))
                 result[name] = replace(tool, tool_def=replace(tool.tool_def, metadata=metadata))
         self._checked_tools = checked
         return result
@@ -120,7 +148,7 @@ async def platform_capability(
                 return MCP(
                     id=PLATFORM_SOURCE,
                     # MCP accepts any AbstractToolset at runtime, not just MCPToolset.
-                    local=PlatformToolset(toolset, tools),  # ty: ignore[invalid-argument-type]
+                    local=PlatformToolset(toolset, tools, runtime.platform_writes),  # ty: ignore[invalid-argument-type]
                 )
 
             yield MCPServer(id=PLATFORM_SOURCE, prepare=prepare, project=project)

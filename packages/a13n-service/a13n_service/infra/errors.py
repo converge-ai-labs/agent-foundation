@@ -1,8 +1,8 @@
 """One detached error contract shared by Service operations and HTTP."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import JsonValue
 
@@ -26,6 +26,26 @@ type ErrorCode = Literal[
     "rate_limited",
     "internal",
 ]
+
+
+class PublicInputError(ValueError):
+    """A validator's explicit correction, safe to show without its input or exception context."""
+
+    def __init__(self, message: str, *path: str):
+        super().__init__(message)
+        self.path = path
+
+
+def input_issues(
+    issues: Sequence[Mapping[str, Any]],
+) -> Iterator[tuple[tuple[str | int, ...], Mapping[str, Any]]]:
+    """An omitted-field union contributes both a MISSING error and a synthetic branch label."""
+    optional_paths = {tuple(item["loc"][:-1]) for item in issues if item["type"] == "missing_sentinel_error"}
+    for item in issues:
+        if item["type"] == "missing_sentinel_error":
+            continue
+        location = tuple(item["loc"])
+        yield tuple(part for index, part in enumerate(location) if location[:index] not in optional_paths), item
 
 
 class ServiceError(Exception):

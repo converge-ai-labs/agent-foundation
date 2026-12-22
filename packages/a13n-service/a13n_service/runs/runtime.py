@@ -38,6 +38,7 @@ from a13n_service.tenancy.workspaces import WorkspaceCreated
 
 if TYPE_CHECKING:
     from a13n_service.app_sdk.hooks import EnvironmentLifecycleHook, EnvironmentRunHook
+    from a13n_service.platform_tools import Definition
     from a13n_service.runs.compaction_model import BackgroundCompaction
     from a13n_service.runs.environments.clients.connections import Connections
     from a13n_service.runs.environments.clients.routing import Routing
@@ -60,6 +61,7 @@ class Runtime:
     settings: Settings
     registry: Registry
     platform_mounts: dict[str, EnvironmentMount]
+    platform_writes: dict[str, Definition]
     builtin_skills: dict[BuiltinSkillName, BuiltinPackage]
     # Who may call and what their grants mean: the distribution's authenticator, roles and grant sources.
     access: Access

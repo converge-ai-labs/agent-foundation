@@ -17,7 +17,7 @@ from fastmcp.tools import Tool, ToolResult
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, create_model, model_validator
 
-from a13n_service.infra.errors import ServiceError
+from a13n_service.infra.errors import PublicInputError, ServiceError, input_issues
 from a13n_service.infra.http import request_id
 from a13n_service.infra.platform import PLATFORM_METADATA, PlatformGroup
 from a13n_service.infra.reads import tool_response
@@ -44,6 +44,75 @@ class Definition:
     handler: Callable[..., Awaitable[object]]
     containers: dict[str, type[BaseModel]]
     version_when: str | None = None
+
+    def parse_arguments(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Parse public inputs without invoking the operation or resolving resources."""
+        parsed = self.inputs.model_validate(arguments, context={"platform_input": True})
+        kwargs = {name: getattr(parsed, name) for name in parsed.model_fields_set}
+        if isinstance(version := kwargs.get("expected_version"), str):
+            kwargs["expected_version"] = version if version.startswith('"') else f'"{version}"'
+        for name, model in self.containers.items():
+            kwargs[name] = model.model_validate({key: kwargs.pop(key) for key in model.model_fields if key in kwargs})
+        return kwargs
+
+
+# Only built-in diagnostics with static text or schema-owned bounds are public.
+_SAFE_MESSAGES = {
+    "missing",
+    "extra_forbidden",
+    "bool_type",
+    "bool_parsing",
+    "string_type",
+    "int_type",
+    "int_parsing",
+    "list_type",
+    "dict_type",
+    "greater_than",
+    "greater_than_equal",
+    "less_than",
+    "less_than_equal",
+    "string_too_short",
+    "string_too_long",
+    "literal_error",
+    "enum",
+}
+
+
+def argument_error(error: ValidationError) -> dict[str, Any]:
+    """Hide union branch names, submitted values and arbitrary validator exception text."""
+    fields = []
+    for location, item in input_issues(error.errors(include_input=False, include_url=False)):
+        kind = item["type"]
+        path = [
+            part
+            for part in location
+            if not isinstance(part, str) or not part.startswith(("function-", "union[", "literal[", "constrained-"))
+        ]
+        cause = item.get("ctx", {}).get("error")
+        if isinstance(cause, PublicInputError):
+            path.extend(cause.path)
+            message = str(cause)
+        elif kind in _SAFE_MESSAGES:
+            message = item["msg"]
+        else:
+            message = "Check the value against the field definition."
+        fields.append(
+            {
+                "path": [part[:64] if isinstance(part, str) else part for part in path[:8]],
+                "type": kind[:64],
+                "message": message[:256],
+            }
+        )
+        if len(fields) == 8:
+            break
+    return {
+        **system_error(
+            INVALID_ARGUMENT,
+            "Tool arguments do not match the tool schema.",
+            hint="Correct the indicated fields using the current tool schema.",
+        ),
+        "fields": fields,
+    }
 
 
 def definition(
@@ -86,7 +155,9 @@ def definition(
             if (required and value.expected_version is None) or (
                 not required and "expected_version" in value.model_fields_set
             ):
-                raise ValueError(f"expected_version must be supplied exactly when {version_when} is true")
+                raise PublicInputError(
+                    f"expected_version must be supplied exactly when {version_when} is true", "expected_version"
+                )
         return value
 
     validators: dict[str, Any] = {"require_version": require_version} if version_when is not None else {}
@@ -163,33 +234,10 @@ class PlatformTool(Tool):
                 is_error=True,
             )
         try:
-            parsed = contract.inputs.model_validate(arguments)
-            kwargs = {name: getattr(parsed, name) for name in parsed.model_fields_set}
-            if isinstance(version := kwargs.get("expected_version"), str):
-                kwargs["expected_version"] = version if version.startswith('"') else f'"{version}"'
-            for name, model in contract.containers.items():
-                kwargs[name] = model.model_validate(
-                    {key: kwargs.pop(key) for key in model.model_fields if key in kwargs}
-                )
+            kwargs = contract.parse_arguments(arguments)
         except ValidationError as error:
             return ToolResult(
-                structured_content={
-                    "error": {
-                        **system_error(
-                            INVALID_ARGUMENT,
-                            "Tool arguments do not match the tool schema.",
-                            hint="Correct the indicated fields using the current tool schema.",
-                        ),
-                        "fields": [
-                            {
-                                "path": [part[:64] if isinstance(part, str) else part for part in item["loc"][:8]],
-                                "type": item["type"][:64],
-                            }
-                            for item in error.errors(include_input=False, include_context=False, include_url=False)[:8]
-                        ],
-                    },
-                    "request_id": identity,
-                },
+                structured_content={"error": argument_error(error), "request_id": identity},
                 is_error=True,
             )
         try:

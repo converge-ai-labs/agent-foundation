@@ -25,7 +25,7 @@ from a13n_harness.environment import DynamicEnvironmentConfiguration
 from a13n_harness.environment.configuration import ComputerConfiguration
 from a13n_harness.providers.web.domains import DomainRestrictions
 from a13n_harness.providers.web.options import MAX_SCRAPE_CONTENT_BYTES
-from a13n_harness.tools import ToolIdentity, ToolPermissionMode, ToolPermissionSetting, source_tool_id
+from a13n_harness.tools import ToolIdentity, ToolPermissionMode, ToolPermissions, ToolPermissionSetting, source_tool_id
 from a13n_harness.tools.prefix import RESERVED_TOOL_PREFIXES, normalize_prefix_key
 from a13n_harness.toolsets.web_contracts import validate_web_backends
 from pydantic import (
@@ -35,10 +35,13 @@ from pydantic import (
     Field,
     JsonValue,
     StringConstraints,
+    ValidationError,
     ValidationInfo,
     model_validator,
 )
+from pydantic_core import InitErrorDetails
 
+from a13n_service.infra.errors import PublicInputError
 from a13n_service.infra.ids import ObjectId
 from a13n_service.infra.platform import PLATFORM_TOOLS, PlatformGroup
 from a13n_service.infra.schema import model_schema
@@ -81,7 +84,11 @@ class _WebBackendConfiguration[NativeOptionsT](DomainRestrictions):
 
     @model_validator(mode="after")
     def _validate_backend_selection(self):
-        validate_web_backends(self.backends, has_native_options=self.native is not None)
+        try:
+            validate_web_backends(self.backends, has_native_options=self.native is not None)
+        except ValueError as error:
+            # This validator supplies only fixed route diagnostics, never provider IDs.
+            raise PublicInputError(str(error), "backends") from None
         return self
 
 
@@ -821,16 +828,30 @@ def _read_legacy_web(value: dict[ToolsetKey, ToolsetSelection]) -> dict[ToolsetK
     return {**value, "web": web.model_copy(update={"tools": {**web.tools, **updated}})} if updated else value
 
 
+def _configuration(model: type[BaseModel], value: JsonObject, *path: str) -> JsonObject:
+    try:
+        return model.model_validate(value).model_dump(mode="json", exclude_none=True)
+    except ValidationError as error:
+        # Dynamic catalogue models cannot infer their parent keys during validation.
+        raise ValidationError.from_exception_data(
+            model.__name__,
+            [
+                cast(InitErrorDetails, {**item, "loc": (*path, *item["loc"])})
+                for item in error.errors(include_url=False)
+            ],
+        ) from None
+
+
 def _normalize(toolset: _Toolset, selected: ToolsetSelection | None) -> ToolsetSelection:
     selected = selected or ToolsetSelection(enabled=toolset.default_enabled)
-    configuration = toolset.config.model_validate(selected.config).model_dump(mode="json", exclude_none=True)
+    configuration = _configuration(toolset.config, selected.config, toolset.key, "config")
     unknown = selected.tools.keys() - {tool.key for tool in toolset.tools}
     if unknown:
         raise ValueError(f"unknown {toolset.key} tool {sorted(unknown)[0]!r}")
     tools: dict[str, ToolSelection] = {}
     for tool in toolset.tools:
         submitted = selected.tools.get(tool.key) or ToolSelection(enabled=tool.default_enabled)
-        config = tool.config.model_validate(submitted.config).model_dump(mode="json", exclude_none=True)
+        config = _configuration(tool.config, submitted.config, toolset.key, "tools", tool.key, "config")
         tools[tool.key] = submitted.model_copy(update={"config": config})
     return ToolsetSelection(enabled=selected.enabled, config=configuration, tools=tools)
 
@@ -838,7 +859,10 @@ def _normalize(toolset: _Toolset, selected: ToolsetSelection | None) -> ToolsetS
 def _validate_toolsets(
     value: dict[ToolsetKey, ToolsetSelection], info: ValidationInfo
 ) -> dict[ToolsetKey, ToolsetSelection]:
-    return normalize_toolsets(value, info)
+    normalized = normalize_toolsets(value, info)
+    if info.context and info.context.get("platform_input"):
+        check_web_routes(normalized)
+    return normalized
 
 
 def _validate_overrides(
@@ -995,6 +1019,32 @@ def web_tools(toolsets: dict[ToolsetKey, ToolsetSelection]) -> WebTools | None:
         download=configured("download", DownloadConfiguration),
     )
     return None if tools == WebTools(None, None, None, None) else tools
+
+
+def provider_tools(
+    selections: dict[ToolsetKey, ToolsetSelection],
+) -> dict[WebOperation, SearchConfiguration | ScrapeConfiguration]:
+    """The enabled web tools that run through a web provider, by operation."""
+    web = web_tools(selections)
+    if web is None:
+        return {}
+    tools: tuple[tuple[WebOperation, SearchConfiguration | ScrapeConfiguration | None], ...] = (
+        ("search", web.search),
+        ("scrape", web.scrape),
+    )
+    return {operation: tool for operation, tool in tools if tool is not None}
+
+
+def check_web_routes(selections: dict[ToolsetKey, ToolsetSelection]) -> None:
+    permissions = ToolPermissions(rules=permission_rules(selections))
+    for operation, tool in provider_tools(selections).items():
+        path = ("web", "tools", operation, "config", "backends")
+        if not tool.backends:
+            raise PublicInputError("at least one backend is required while the tool is enabled", *path)
+        if tool.backends == ("native",) and (
+            tool.restricted or permissions.resolve(ToolIdentity(f"web.{operation}", "allow")) != "allow"
+        ):
+            raise PublicInputError("domain restrictions and non-allow permissions require a Host backend", *path)
 
 
 def web_configuration(tools: WebTools) -> WebConfiguration:
