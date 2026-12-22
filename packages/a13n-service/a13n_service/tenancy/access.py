@@ -15,6 +15,7 @@ from typing import Protocol
 
 from a13n_logging import exception_details, get_logger
 from sqlalchemy import ColumnElement, Select, and_, case, false, or_, select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 from starlette.responses import Response
@@ -144,7 +145,7 @@ class Access:
         return Grant(grant.organization_id, grant.workspace_id, verbs)
 
 
-def effective_oidc_grant_ids(access: Access) -> Select[tuple[str]]:
+def effective_oidc_grant_ids(access: Access) -> Select[str]:
     """One highest unoverridden grant per principal and exact scope, before pagination."""
     principal, organization, workspace = (
         OIDCGrantRow.principal_id,
@@ -165,12 +166,15 @@ def effective_oidc_grant_ids(access: Access) -> Select[tuple[str]]:
     order = case(
         {role: len(verbs) for role, verbs in access.roles.items()}, value=OIDCGrantRow.role, else_=len(VERBS) + 1
     )
-    return (
+    scope = (principal, organization, workspace)
+    query = (
         select(OIDCGrantRow.id)
         .where(~manual)
-        .distinct(principal, organization, workspace)
-        .order_by(principal, organization, workspace, order.desc(), OIDCGrantRow.role.collate("C"), OIDCGrantRow.id)
+        .order_by(*scope, order.desc(), OIDCGrantRow.role.collate("C"), OIDCGrantRow.id)
     )
+    if hasattr(postgresql, "distinct_on"):
+        return query.ext(postgresql.distinct_on(*scope))
+    return query.distinct(*scope)  # SQLAlchemy 2.0
 
 
 async def _current_grants(session: AsyncSession, access: Access, principal_ids: set[str]) -> dict[str, list[RoleGrant]]:
@@ -182,7 +186,7 @@ async def _current_grants(session: AsyncSession, access: Access, principal_ids: 
         OIDCGrantRow.principal_id, OIDCGrantRow.organization_id, OIDCGrantRow.workspace_id, OIDCGrantRow.role
     ).where(OIDCGrantRow.id.in_(effective))
     result: dict[str, list[RoleGrant]] = defaultdict(list)
-    for principal_id, organization_id, workspace_id, role in (await session.execute(grants.union_all(mapped))).tuples():
+    for principal_id, organization_id, workspace_id, role in await session.execute(grants.union_all(mapped)):
         result[principal_id].append(RoleGrant(organization_id, workspace_id, role))
     return result
 
@@ -236,7 +240,7 @@ async def principals_for(
                 .outerjoin(WorkspaceRow, WorkspaceRow.id == PrincipalRow.home_workspace_id)
                 .where(PrincipalRow.id.in_(ids))
             )
-        ).tuples()
+        )
     }
     grants = await _current_grants(session, access, ids)
     principals: dict[tuple[str, WorkspaceScope], Principal | ServiceError] = {}
@@ -343,7 +347,7 @@ def confined_cursor_owner(principal: Principal, owner: str) -> str:
     return cursors.query_owner(owner, principal.confinement.workspace_id)
 
 
-def readable_workspaces(principal: Principal) -> Select[tuple[str]]:
+def readable_workspaces(principal: Principal) -> Select[str]:
     predicates: list[ColumnElement[bool]] = []
     for grant in principal.grants:
         if "read" not in grant.verbs:

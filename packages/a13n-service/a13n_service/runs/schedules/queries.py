@@ -93,7 +93,7 @@ async def has_unfinished(session: AsyncSession, row: ScheduleRow) -> bool:
     )
 
 
-def occurrence_query(row: ScheduleRow, filters: OccurrenceQuery) -> Select[tuple[OccurrenceRow]]:
+def occurrence_query(row: ScheduleRow, filters: OccurrenceQuery) -> Select[OccurrenceRow]:
     query = (
         select(OccurrenceRow)
         .options(defer(OccurrenceRow.snapshot), defer(OccurrenceRow.authority))

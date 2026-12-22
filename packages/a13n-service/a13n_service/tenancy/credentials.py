@@ -97,7 +97,7 @@ async def issue_link(
     return secret
 
 
-def _live_link(kind: LinkKind, secret: str) -> Select[tuple[TokenRow]]:
+def _live_link(kind: LinkKind, secret: str) -> Select[TokenRow]:
     return select(TokenRow).where(
         TokenRow.secret_hash == secret_hash(secret),
         TokenRow.kind == kind,

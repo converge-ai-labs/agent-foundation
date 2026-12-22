@@ -41,7 +41,7 @@ def _view(row: PrincipalRow, scope: WorkspaceScope, role: str | None) -> Service
     )
 
 
-def _accounts(scope: WorkspaceScope) -> Select[tuple[PrincipalRow]]:
+def _accounts(scope: WorkspaceScope) -> Select[PrincipalRow]:
     return select(PrincipalRow).where(
         PrincipalRow.kind == "service_account", PrincipalRow.home_workspace_id == scope.workspace_id
     )
@@ -54,7 +54,7 @@ async def _views(session: AsyncSession, scope: WorkspaceScope, rows: Sequence[Pr
             GrantRow.workspace_id == scope.workspace_id, GrantRow.principal_id.in_([row.id for row in rows])
         )
     )
-    role_of = dict(roles.tuples().all())
+    role_of = dict(roles.all())
     return [_view(row, scope, role_of.get(row.id)) for row in rows]
 
 

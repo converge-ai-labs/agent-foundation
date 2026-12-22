@@ -429,17 +429,15 @@ class ChildRuns(SubagentOperator):
             total = await session.scalar(select(func.count()).select_from(children.subquery())) or 0
             if execution_id is not None and total == 0:
                 raise not_found("execution", execution_id)
-            rows = (
-                await session.execute(
-                    children.order_by(ThreadRow.created_at, ThreadRow.id, RunRow.created_at, RunRow.id)
-                    .offset(offset)
-                    .limit(limit)
-                )
-            ).tuples()
+            rows = await session.execute(
+                children.order_by(ThreadRow.created_at, ThreadRow.id, RunRow.created_at, RunRow.id)
+                .offset(offset)
+                .limit(limit)
+            )
             page = list(rows)
             sources = [run.source_entry_id for run, _, _ in page if run.source_entry_id is not None]
             selected = select(InboxEntryRow.id, InboxEntryRow.input).where(InboxEntryRow.id.in_(sources))
-            payloads = dict((await session.execute(selected)).tuples().all())
+            payloads = dict((await session.execute(selected)).all())
         executions = []
         for run, thread, earlier_runs in page:
             payload = payloads.get(run.source_entry_id or "")
@@ -451,7 +449,7 @@ class ChildRuns(SubagentOperator):
         await prove(self.runtime, self.lease)
         async with short_session(self.runtime.storage) as session:
             rows = await session.execute(select(RunRow.id, RunRow.status).where(RunRow.id.in_(list(run_ids))))
-            return dict(rows.tuples().all())
+            return dict(rows.all())
 
     async def _reread(self, executions: list[_Execution]) -> list[_Execution]:
         """The page's executions with their runs read again."""

@@ -13,7 +13,7 @@ from a13n_service.infra.db import Storage, lock, short_session, transaction
 from a13n_service.runs.tables import ThreadCodeActRow
 
 # PostgreSQL stamps each new row version, including writes by older Service workers.
-_ROW_VERSION = literal_column("xmin::text", String)
+_ROW_VERSION = literal_column("xmin::text", String())
 
 
 class SharedCodeActState(CodeActStateOwner):

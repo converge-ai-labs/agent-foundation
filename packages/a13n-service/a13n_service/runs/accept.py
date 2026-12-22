@@ -783,8 +783,8 @@ class ThreadAdvancer:
         pending = (
             select(InboxEntryRow.thread_id)
             .where(InboxEntryRow.status == "pending", InboxEntryRow.thread_id > self.after, inbox.auto_startable())
-            .distinct(InboxEntryRow.thread_id)
-            .order_by(InboxEntryRow.thread_id, InboxEntryRow.position)
+            .distinct()
+            .order_by(InboxEntryRow.thread_id)
             .subquery()
         )
         # Keep eligibility as a per-candidate lookup: LIMIT prevents PostgreSQL from flattening

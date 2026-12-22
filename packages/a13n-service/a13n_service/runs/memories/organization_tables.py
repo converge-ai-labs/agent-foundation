@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import ClassVar
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, ForeignKeyConstraint, Index, String, func, text
+from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, ForeignKeyConstraint, Index, String, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -55,23 +55,26 @@ class OrganizationState:
     active_run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id"))
     last_run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id"))
     source_seq: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
-    # Keep the physical column for older processes until a later rolling upgrade drops it.
-    observed_seq: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
     processed_seq: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
     configuration_version: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
     history_gap: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     failure: Mapped[dict | None] = mapped_column(JSONB)
 
 
+def _legacy_observed_seq() -> Column[int]:
+    # Keep the physical column for older processes without mapping it on either scheduler.
+    return Column("observed_seq", BigInteger, nullable=False, server_default=text("0"))
+
+
 class SpaceOrganizationRow(OrganizationState, Base):
     __tablename__ = "memory_space_organizations"
-    __table_args__ = (Index("ix_memory_space_organizations_due", "due_at"),)
+    __table_args__ = (_legacy_observed_seq(), Index("ix_memory_space_organizations_due", "due_at"))
     space_id: Mapped[str] = mapped_column(ForeignKey("memory_spaces.id", ondelete="CASCADE"), primary_key=True)
 
 
 class FileOrganizationRow(OrganizationState, Base):
     __tablename__ = "memory_file_organizations"
-    __table_args__ = (Index("ix_memory_file_organizations_due", "due_at"),)
+    __table_args__ = (_legacy_observed_seq(), Index("ix_memory_file_organizations_due", "due_at"))
     memory_id: Mapped[str] = mapped_column(ForeignKey("memories.id", ondelete="CASCADE"), primary_key=True)
     policy: Mapped[dict] = mapped_column(JSONB)
     authority: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
