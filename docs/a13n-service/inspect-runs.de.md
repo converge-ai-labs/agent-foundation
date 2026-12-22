@@ -21,7 +21,7 @@ Konfiguriere ein [Trace-Backend](configuration.md#logs-metrics-and-traces) und �
 
 1. Wähle einen Zeitraum aus.
 2. Filtere nach Run, Thread, Session oder Attributen des Root-Spans. Unter **Agent und Skills** kannst du die Ergebnisse nach der erfassten Agent-ID und den exakten Namen verfügbarer oder aufgerufener Skills eingrenzen. Alle Bedingungen gelten auch für sortierte Suchen und Folgeseiten. Gib unter **Metadaten** den Namen eines Attributs des Root-Spans wie `run.label.order_id` ein oder wähle einen Vorschlag von der aktuellen Seite. Du kannst auch nach Schlüsseln suchen, die auf dieser Seite nicht vorkommen.
-3. Lege Grenzen für die Dauer in Sekunden oder die Kosten in US-Dollar fest und sortiere nach **Duration**, **Cost** oder **Started**.
+3. Lege Grenzen für die Dauer in Sekunden oder die Kosten in US-Dollar fest und sortiere nach **Dauer**, **Kosten** oder **Gestartet**.
 4. Öffne einen Trace und prüfe die relevanten Spans und Belege.
 
 Mit einer Mindestdauer von `60` und Mindestkosten von `0.01`, sortiert nach absteigenden Kosten, findest du beispielsweise erfasste Traces, die mindestens eine Minute dauern und mindestens 0,01 US-Dollar kosten. Die Grenzwerte zählen mit. Die Trace-Kosten ergeben sich aus den gemeldeten Span-Kosten. Fehlende Kosten sind unbekannt; Trace-Summen werden getrennt von der Abrechnung der Service-Runs ermittelt.

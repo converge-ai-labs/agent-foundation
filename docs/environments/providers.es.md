@@ -41,7 +41,7 @@ Para un destino Docker gestionado:
 
 1. Apunta `DockerConnectionConfiguration.docker_host` al Engine accesible desde el host. Para volver a conectarte, necesitas acceso al mismo Engine. El [despliegue Compose](https://github.com/converge-ai-labs/agent-foundation/tree/main/deploy/docker/compose) de Service muestra cómo accede al socket su proceso sin privilegios de root.
 2. Elige un modo de ejecución. `DockerRecipe` usa `execution="native"` (Docker exec) por defecto. Usa `execution="envd_http"` para ejecutar comandos con el daemon Envd de la imagen.
-3. En las versiones estables y RC de Service, la [imagen predeterminada](../a13n-service/environments.md#docker-image-versions) de `DockerRecipe` es `ghcr.io/converge-ai-labs/a13n-sandbox:1.0.0`. Las compilaciones de Service desde el código fuente, las versiones de desarrollo y `DockerEnvironmentConfiguration` de Harness usan la etiqueta `:dev` por defecto.
+3. Comprueba la [imagen predeterminada](../a13n-service/environments.md#docker-image-versions). En las versiones estables y RC de Service, `DockerRecipe` usa `ghcr.io/converge-ai-labs/a13n-sandbox:1.0.0` por defecto. Las compilaciones de Service desde el código fuente, las versiones de desarrollo y `DockerEnvironmentConfiguration` de Harness usan la etiqueta `:dev` por defecto.
 4. Añade límites de recursos y, si los necesitas, montajes enlazados del host. Las rutas `source` deben existir en el equipo del Engine. `read_only` es verdadero por defecto y no se admiten volúmenes con nombre de Docker. Mantén `/workspace` y los metadatos privados de comandos en el sistema de archivos propio del contenedor.
 5. Crea el destino, guarda su estado y abre un conector. Descargar o recompilar una etiqueta de imagen no reemplaza un contenedor existente.
 

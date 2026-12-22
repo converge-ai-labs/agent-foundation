@@ -93,4 +93,4 @@ Harness は、ビルド時の定義、各実行で有効な権限、持ち運べ
 
 ## バージョン管理と仕様
 
-これらのガイドは `main` ブランチに追従し、クイックスタートのサンプルではリポジトリのロックファイルを使います。`a13n-harness` と `a13n-stream-protocol` は常に同じバージョンで同時にリリースされます。詳しいアーキテクチャ上の仕様は [`spec/a13n-harness/`](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec/a13n-harness) を参照してください。
+このガイドは `main` ブランチに合わせて更新されます。クイックスタートでは PyPI で公開されている Harness パッケージをインストールします。`examples/` 以下の実行可能なサンプルは、それぞれ専用のロックファイルを使います。`a13n-harness` と `a13n-stream-protocol` は常に同じバージョンで同時にリリースされます。詳しいアーキテクチャ上の仕様は [`spec/a13n-harness/`](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec/a13n-harness) を参照してください。

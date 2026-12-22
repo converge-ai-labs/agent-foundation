@@ -10,7 +10,7 @@ description: 汇总各版本的破坏性变更切换要求、配置项迁移与�
 从 `0.x` 升级时，部署前先检查两个镜像：
 
 - **Service**：使用 `1.0.1` 或更高版本的发布镜像。从 `1.0.1` 起，构建镜像时会按该版本的 `uv.lock` 锁定第三方 Python 依赖的版本。
-- **Docker 沙箱**：新建实例时，如果未指定镜像，默认使用 [Envd `1.0.0` 沙箱镜像](environments.md#docker-image-versions)。检查已固定的标签或摘要。已有实例在重建前仍使用原镜像。
+- **Docker 沙箱**：新建实例时，如果未指定镜像，默认使用 [Envd `1.0.0` 沙箱镜像](environments.md#docker-image-versions)。检查已固定的标签或 digest。已有实例在重建前仍使用原镜像。
 
 按实际使用的功能查阅下文。例如，安排停机前先查看[模型定价切换](#model-pricing-cutover)，切换 Webhook 接收端前先查看[签名要求](#webhook-signatures)。
 

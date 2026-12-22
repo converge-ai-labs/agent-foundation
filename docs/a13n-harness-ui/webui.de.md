@@ -148,16 +148,16 @@ Die **Inbox** bündelt angeforderte Ergebnisse, wichtige Meilensteine und Entsch
 
 Wenn du in einem fokussierten Chat die neueste gespeicherte Ausgabe ansiehst, eine Nachricht sendest oder auf eine Entscheidung antwortest, werden ältere Inbox-Einträge standardmäßig als gelesen markiert. Deaktiviere **Settings → Chats → Inbox → Automatically mark Inbox items as read in chats** (`inbox.auto_mark_read: false`), um die Automatik abzuschalten. Beim direkten Öffnen eines Eintrags gilt dieser weiterhin als gelesen. **Let agents post to Inbox** steuert separat, ob neue Runs Einträge erstellen können (`inbox.enabled`).
 
-## Einen Thread oder ein Project freigeben
+## Einen Thread oder ein Projekt freigeben
 
-1. Klicke an einem Thread oder im Project-Menü auf **Share** und wähle den Geltungsbereich **Thread** oder **Project**.
+1. Klicke in einem Thread oder im Projektmenü auf **Teilen**. Wähle unter **Freigeben** den aktuellen Thread oder alle Threads im Projekt aus.
 2. Wähle **Nur ansehen** oder **Nachrichten senden** und lege die Gültigkeit fest: **1 Stunde**, **1 Tag** (Standard), **7 Tage** oder **Läuft nie ab**. Ein unbefristeter Link funktioniert, solange der freigegebene Thread oder das freigegebene Projekt verfügbar ist und du den Link nicht widerrufst.
-3. Klicke auf **Create link** und **Copy link**. Der geheime Link wird einmal angezeigt. Unter **Manage links** kannst du Links verwalten und widerrufen.
+3. Klicke auf **Link erstellen** und **Link kopieren**. Der geheime Link wird einmal angezeigt. Unter **Links verwalten** kannst du Berechtigungen ändern oder Links widerrufen.
 
 Wenn mehrere WebUI-Prozesse ein Datenverzeichnis gemeinsam nutzen, aktualisiere alle für Freigaben zuständigen Prozesse und starte sie neu, bevor du den ersten Link mit **Läuft nie ab** erstellst. Ältere Versionen können solche Links weder auflisten noch öffnen. Bestehende Links und neue befristete Links funktionieren während des Upgrades weiter.
 
 > [!IMPORTANT]
-> Gib Links mit **Send messages** nur vertrauenswürdigen Personen. Ihre Prompts laufen mit den konfigurierten Tools des Agenten und den Berechtigungen seiner Ausführungsumgebung. Gäste können weder Einstellungen ändern noch Tools freigeben oder die nativen Datei- und Terminalfunktionen nutzen.
+> Gib Links mit **Nachrichten senden** nur vertrauenswürdigen Personen. Ihre Prompts laufen mit den konfigurierten Tools des Agenten und den Berechtigungen seiner Ausführungsumgebung. Gäste können weder Einstellungen ändern noch Tools freigeben oder die nativen Datei- und Terminalfunktionen nutzen.
 
 ## Mit einem Koordinator arbeiten
 

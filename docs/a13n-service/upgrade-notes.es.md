@@ -9,7 +9,7 @@ Usa esta página para actualizar un despliegue existente de Service. Las instala
 
 Si actualizas desde `0.x`, revisa las dos imágenes antes del despliegue:
 
-- **Service:** Usa una imagen de la versión `1.0.1` o posterior. A partir de `1.0.1`, la compilación de la imagen fija las dependencias de Python de terceros a las versiones del archivo `uv.lock` de cada versión de Service.
+- **Service:** Usa una imagen de la versión `1.0.1` o posterior. Desde entonces, el archivo `uv.lock` de cada lanzamiento fija las versiones de los paquetes de Python de terceros que se instalan en la imagen.
 - **Sandbox de Docker:** Las instancias nuevas sin imagen explícita usan la [imagen de sandbox de Envd `1.0.0`](environments.md#docker-image-versions). Revisa las etiquetas o los digests que hayas fijado. Las instancias existentes conservan su imagen hasta que las vuelvas a crear.
 
 Consulta las secciones siguientes según las funciones que uses. Por ejemplo, revisa los [precios de los modelos](#model-pricing-cutover) antes de programar la parada y las [firmas de webhooks](#webhook-signatures) antes de cambiar los receptores.

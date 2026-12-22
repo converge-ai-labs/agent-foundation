@@ -9,7 +9,7 @@ Use this page when upgrading an existing Service deployment (fresh installations
 
 When moving from `0.x`, check both images before rollout:
 
-- **Service:** Use a `1.0.1` or later release image. Starting with `1.0.1`, the image build constrains third-party Python dependencies to the versions in the release’s `uv.lock`.
+- **Service:** Use a `1.0.1` or later release image. Starting with `1.0.1`, the image build constrains third-party Python dependencies to the versions in the release's `uv.lock`.
 - **Docker sandbox:** New instances without an explicit image use the [Envd `1.0.0` sandbox](environments.md#docker-image-versions). Review any pinned tags or digests. Existing instances keep their image until you recreate them.
 
 Read the sections below for features you use. For example, check [model pricing](#model-pricing-cutover) before scheduling downtime and [webhook signatures](#webhook-signatures) before switching receivers.

@@ -9,7 +9,7 @@ Use esta página ao atualizar uma implantação existente do Service. Novas inst
 
 Ao atualizar da versão `0.x`, verifique as duas imagens antes da implantação:
 
-- **Service:** Use uma imagem da versão `1.0.1` ou posterior. A partir da `1.0.1`, a compilação da imagem fixa as dependências Python de terceiros nas versões registradas no `uv.lock` da respectiva versão do Service.
+- **Service:** Use uma imagem da versão `1.0.1` ou posterior. Desde então, o arquivo `uv.lock` de cada lançamento define as versões dos pacotes Python de terceiros instalados na imagem.
 - **Sandbox do Docker:** Novas instâncias sem imagem explícita usam a [imagem de sandbox do Envd `1.0.0`](environments.md#docker-image-versions). Revise as tags ou os digests que você fixou. As instâncias existentes mantêm a imagem original até que você as recrie.
 
 Consulte as seções abaixo sobre os recursos que você usa. Por exemplo, confira os [preços dos modelos](#model-pricing-cutover) antes de agendar a parada e as [assinaturas de webhooks](#webhook-signatures) antes de trocar os receptores.

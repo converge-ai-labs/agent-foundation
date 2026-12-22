@@ -9,7 +9,7 @@ Utilisez cette page pour mettre à niveau un déploiement Service existant. Les 
 
 Si vous partez d’une version `0.x`, vérifiez les deux images avant le déploiement :
 
-- **Service** : utilisez une image de la version `1.0.1` ou ultérieure. À partir de `1.0.1`, la construction de l’image fixe les versions des dépendances Python tierces d’après le fichier `uv.lock` de la version publiée.
+- **Service** : utilisez une image de la version `1.0.1` ou ultérieure. Depuis cette version, la construction de l’image fixe les versions des dépendances Python tierces d’après le fichier `uv.lock` de chaque publication.
 - **Bac à sable Docker** : les nouvelles instances sans image explicite utilisent l’[image de bac à sable d’Envd `1.0.0`](environments.md#docker-image-versions). Vérifiez les tags ou les empreintes que vous avez fixés. Les instances existantes conservent leur image jusqu’à leur recréation.
 
 Consultez les sections ci-dessous qui concernent les fonctionnalités utilisées. Par exemple, vérifiez la [tarification des modèles](#model-pricing-cutover) avant de planifier l’arrêt et les [signatures des webhooks](#webhook-signatures) avant de changer de récepteur.

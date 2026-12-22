@@ -41,7 +41,7 @@ runtime = LocalEnvdProviderRuntime(
 
 1. 将 `DockerConnectionConfiguration.docker_host` 设为 Host 可访问的 Engine。后续重连需访问同一 Engine。Service 的 [Compose 部署](https://github.com/converge-ai-labs/agent-foundation/tree/main/deploy/docker/compose)展示了非 root 进程如何访问 socket。
 2. 选择执行路径。`DockerRecipe` 默认通过 `execution="native"` 使用 Docker exec。要使用镜像内的 Envd 守护进程，请设置 `execution="envd_http"`。
-3. Service 稳定版和 RC 版中，`DockerRecipe` 的[默认镜像](../a13n-service/environments.md#docker-image-versions)为 `ghcr.io/converge-ai-labs/a13n-sandbox:1.0.0`。Service 源码构建、开发版以及直接使用 Harness 的 `DockerEnvironmentConfiguration` 时，默认标签均为 `:dev`。
+3. 检查[默认镜像](../a13n-service/environments.md#docker-image-versions)。在 Service 稳定版和 RC 版中，`DockerRecipe` 默认使用 `ghcr.io/converge-ai-labs/a13n-sandbox:1.0.0`。从源码构建 Service、使用开发版或直接使用 Harness 的 `DockerEnvironmentConfiguration` 时，默认标签为 `:dev`。
 4. 添加资源限制和可选宿主机绑定挂载。挂载 `source` 必须已存在于 Engine 所在机器上；`read_only` 默认为 true（配方不支持 Docker 命名卷）。保留容器自身文件系统中的 `/workspace` 和私有命令元数据。
 5. 创建目标、保存状态并打开 connector。拉取或重新构建镜像标签不会替换已有容器。
 

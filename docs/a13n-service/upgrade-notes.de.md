@@ -9,7 +9,7 @@ Nutze diese Seite beim Upgrade einer bestehenden Service-Instanz. Neue Installat
 
 Prüfe beim Wechsel von `0.x` vor dem Rollout beide Images:
 
-- **Service:** Verwende ein Release-Image ab `1.0.1`. Ab dieser Version legt der Image-Build die Python-Abhängigkeiten von Drittanbietern auf die Versionen aus der `uv.lock` des jeweiligen Releases fest.
+- **Service:** Verwende ein Release-Image ab `1.0.1`. Seitdem bestimmt die Datei `uv.lock` des jeweiligen Releases, welche Versionen der Python-Pakete von Drittanbietern beim Image-Build installiert werden.
 - **Docker-Sandbox:** Neue Instanzen ohne explizite Image-Angabe verwenden das [Sandbox-Image von Envd `1.0.0`](environments.md#docker-image-versions). Prüfe festgelegte Tags oder Digests. Bestehende Instanzen behalten ihr Image, bis du sie neu erstellst.
 
 Lies die folgenden Abschnitte zu den Funktionen, die du nutzt. Prüfe beispielsweise die [Modellpreise](#model-pricing-cutover), bevor du die Ausfallzeit planst, und die [Webhook-Signaturen](#webhook-signatures), bevor du die Empfänger umstellst.

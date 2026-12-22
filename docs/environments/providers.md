@@ -40,8 +40,8 @@ Select launch Sandbox and egress settings before acquisition. Envd enforces thos
 For a managed Docker target:
 
 1. Set `DockerConnectionConfiguration.docker_host` to the Engine the Host can reach. Reconnecting later requires access to the same Engine. Service's [Compose deployment](https://github.com/converge-ai-labs/agent-foundation/tree/main/deploy/docker/compose) shows socket access for its non-root process.
-2. Choose an execution route. `DockerRecipe` defaults to `execution="native"` (Docker exec). Use `execution="envd_http"` for the image’s Envd daemon.
-3. Check the [default image](../a13n-service/environments.md#docker-image-versions). Stable and RC Service releases use `ghcr.io/converge-ai-labs/a13n-sandbox:1.0.0` for `DockerRecipe`. Service source builds, development builds, and Harness’s `DockerEnvironmentConfiguration` use `:dev` by default.
+2. Choose an execution route. `DockerRecipe` defaults to `execution="native"` (Docker exec). Use `execution="envd_http"` for the image's Envd daemon.
+3. Check the [default image](../a13n-service/environments.md#docker-image-versions). Stable and RC Service releases use `ghcr.io/converge-ai-labs/a13n-sandbox:1.0.0` for `DockerRecipe`. Service source builds, development builds, and Harness's `DockerEnvironmentConfiguration` use `:dev` by default.
 4. Add resource limits and optional host bind mounts. Mount `source` paths must already exist on the Engine's machine; `read_only` defaults to true (Docker named volumes are unsupported). Keep `/workspace` and private command metadata under the container's own filesystem.
 5. Create the target, save its state, and open a connector. Pulling or rebuilding an image tag does not replace an existing container.
 
