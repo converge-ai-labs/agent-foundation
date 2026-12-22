@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router";
+import { Link, MemoryRouter, Route, Routes } from "react-router";
 import { parse } from "yaml";
 import { ModelsPage } from "./models";
 import { ApiError } from "../transport/client";
@@ -82,44 +82,50 @@ vi.mock("../transport/context", () => ({
 afterEach(async () => {
   cleanup();
   await i18n.changeLanguage("en");
-  vi.clearAllMocks();
+  state.put.mockReset();
 });
-function setup(dirty = false, entry = "/settings/models?tab=defaults") {
+function setup() {
+  const entry = "/settings/models?tab=defaults";
   state.content = 'schema_version: "1"\nmax_goal_iterations: 17\n';
   state.selection = {};
   state.digest = "one";
   state.put.mockImplementation(async (_url, { body }) => {
     state.content = body.content;
     state.selection = parse(state.content).media_understanding ?? {};
-    state.digest = "two";
+    state.digest = state.digest === "one" ? "two" : "three";
     return { data: { source_digest: state.digest } };
   });
   const drafts = new DraftStore();
-  if (dirty)
-    drafts.set("custom.yaml", {
-      content: state.content + "display: {theme: dark}\n",
-      base: state.content,
-      digest: "one",
-      replacement: false,
-    });
+  const queries = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
+    <QueryClientProvider client={queries}>
       <DraftContext value={drafts}>
         <MemoryRouter initialEntries={[entry]}>
-          <ModelsPage />
+          <Routes>
+            <Route
+              path="/settings/models"
+              element={
+                <>
+                  <Link to="/new">New chat</Link>
+                  <ModelsPage />
+                </>
+              }
+            />
+            <Route
+              path="/new"
+              element={<Link to={entry}>Return to settings</Link>}
+            />
+          </Routes>
         </MemoryRouter>
       </DraftContext>
     </QueryClientProvider>,
   );
-  return { user: userEvent.setup(), drafts };
+  return { user: userEvent.setup(), drafts, queries };
 }
 
-it("queues compatible media choices behind the in-flight revision and preserves other root fields", async () => {
-  const { user } = setup();
+function holdPublication() {
   const publish = state.put.getMockImplementation()!;
   let accept!: () => void;
   state.put.mockImplementationOnce(async (...args) => {
@@ -128,6 +134,106 @@ it("queues compatible media choices behind the in-flight revision and preserves 
     });
     return publish(...args);
   });
+  return () => accept();
+}
+
+async function queueChoicesAndLeave() {
+  const { user, drafts, queries } = setup();
+  const acceptFirst = holdPublication();
+  for (const name of ["Image understanding", "Document understanding"]) {
+    await user.click(await screen.findByRole("combobox", { name }));
+    await user.click(await screen.findByRole("option", { name: "Vision" }));
+    await screen.findByText("Saving…");
+  }
+  await user.click(screen.getByRole("link", { name: "New chat" }));
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(state.put).toHaveBeenCalledOnce();
+  return { user, drafts, queries, acceptFirst };
+}
+
+it("publishes queued choices against the accepted revision after leaving Settings", async () => {
+  const { user, drafts, queries, acceptFirst } = await queueChoicesAndLeave();
+  const acceptSecond = holdPublication();
+  acceptFirst();
+  await waitFor(() => expect(state.put).toHaveBeenCalledTimes(2));
+  const path = "custom.yaml";
+  const second = state.put.mock.calls[1][1].body;
+  expect(second.expected_source_digest).toBe("two");
+  expect(parse(second.content).media_understanding).toEqual({
+    image: "model-vision",
+    document: "model-vision",
+  });
+  expect(drafts.getPublishState(path)).toMatchObject({
+    pending: true,
+    notice: "",
+  });
+  expect(queries.getQueryData(["source", path])).toMatchObject({
+    content: state.content,
+    source_digest: "two",
+  });
+  acceptSecond();
+  await waitFor(() =>
+    expect(drafts.getPublishState(path)).toMatchObject({
+      pending: false,
+      notice: "Saved",
+      error: null,
+    }),
+  );
+  expect(drafts.get(path)).toMatchObject({
+    base: second.content,
+    content: second.content,
+    digest: "three",
+    autoSave: false,
+  });
+  expect(queries.getQueryData(["source", path])).toMatchObject({
+    content: second.content,
+    source_digest: "three",
+  });
+  await user.click(screen.getByRole("link", { name: "Return to settings" }));
+  await screen.findByText("Saved");
+  expect(state.put).toHaveBeenCalledTimes(2);
+});
+
+it("preserves a manual draft that supersedes the queued choice", async () => {
+  const { drafts, acceptFirst } = await queueChoicesAndLeave();
+  const path = "custom.yaml";
+  const queued = drafts.get(path)!;
+  const content = queued.content + "auto_chat_title: false\n";
+  drafts.set(path, { ...queued, content, autoSave: false });
+  acceptFirst();
+  await waitFor(() => expect(drafts.getPublishState(path).pending).toBe(false));
+  expect(state.put).toHaveBeenCalledOnce();
+  expect(drafts.get(path)).toMatchObject({
+    base: state.content,
+    content,
+    digest: "two",
+  });
+});
+
+it("keeps the accepted base and rejected digest when a queued PUT conflicts", async () => {
+  const { drafts, acceptFirst } = await queueChoicesAndLeave();
+  const error = new ApiError("Changed externally", 409);
+  state.put.mockRejectedValueOnce(error);
+  acceptFirst();
+  const path = "custom.yaml";
+  await waitFor(() =>
+    expect(drafts.getPublishState(path)).toMatchObject({
+      pending: false,
+      error,
+      rejectedDigest: "two",
+    }),
+  );
+  expect(state.put).toHaveBeenCalledTimes(2);
+  expect(drafts.get(path)).toMatchObject({
+    base: state.content,
+    content: state.put.mock.calls[1][1].body.content,
+    digest: "two",
+  });
+});
+
+it("queues compatible media choices behind the in-flight revision and preserves other root fields", async () => {
+  const { user } = setup();
+  const accept = holdPublication();
   const image = await screen.findByRole("combobox", {
     name: "Image understanding",
   });

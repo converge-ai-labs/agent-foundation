@@ -132,53 +132,95 @@ export function useSourceDocument(
       ),
     onSuccess: () => setNotice("Configuration valid - not saved"),
   });
+  const acceptPublication = async (
+    publication: Schema<"ConfigurationPublication">,
+    submitted: string,
+  ) => {
+    const key = ["source", path];
+    const digest = publication.source_digest;
+    await queries.cancelQueries({ queryKey: key, exact: true });
+    queries.setQueryData<Schema<"ConfigurationSourceView">>(key, (previous) =>
+      previous && digest
+        ? {
+            ...previous,
+            source_digest: digest,
+            generation_digest:
+              publication.generation_digest ?? previous.generation_digest,
+            ...(previous.content_available
+              ? { content: submitted, upgraded_capabilities: undefined }
+              : {}),
+          }
+        : previous,
+    );
+    const current = drafts.get(path);
+    if (current) {
+      const next: SourceDraft = {
+        ...current,
+        base: submitted,
+        autoSave: !!current.autoSave && current.content !== submitted,
+        digest: publication.source_digest,
+        replacement: false,
+      };
+      drafts.set(path, next);
+      setDraft(next);
+    }
+    const savingAcp = readDocument(submitted)?.get("kind") === "acp_agent";
+    void queries.invalidateQueries({
+      // The new ACP source revision refreshes auth first, then its Settings catalog.
+      predicate: ({ queryKey: [kind, context] }) =>
+        !savingAcp ||
+        (kind !== "acp-auth" &&
+          !(kind === "acp-agent-options" && context === "settings")),
+    });
+  };
   const save = useMutation({
-    mutationFn: ({
+    mutationFn: async ({
       content,
       expectedDigest,
     }: {
       content: string;
-      expectedDigest?: string | null;
-    }) =>
-      result(
-        client.PUT("/api/configuration/sources/{relative_path}", {
-          params: { path: { relative_path: path } },
-          body: expectedDigest
-            ? { content, expected_source_digest: expectedDigest }
-            : { content },
-        }),
-      ),
-    onSuccess: async (publication, { content: submitted }) => {
-      const key = ["source", path];
-      const digest = publication.source_digest;
-      await queries.cancelQueries({ queryKey: key, exact: true });
-      queries.setQueryData<Schema<"ConfigurationSourceView">>(
-        key,
-        (previous) =>
-          previous && digest
-            ? {
-                ...previous,
-                source_digest: digest,
-                generation_digest:
-                  publication.generation_digest ?? previous.generation_digest,
-                ...(previous.content_available
-                  ? { content: submitted, upgraded_capabilities: undefined }
-                  : {}),
-              }
-            : previous,
-      );
-      const current = drafts.get(path);
-      if (current) {
-        const next: SourceDraft = {
-          ...current,
-          base: submitted,
-          autoSave: !!current.autoSave && current.content !== submitted,
-          digest: publication.source_digest,
-          replacement: false,
-        };
-        drafts.set(path, next);
-        setDraft(next);
+      expectedDigest: string | null;
+    }) => {
+      // The mutation outlives its editor. Keep one pending publication until all
+      // queued choices have used the preceding PUT's accepted revision.
+      try {
+        for (;;) {
+          const publication = await result(
+            client.PUT("/api/configuration/sources/{relative_path}", {
+              params: { path: { relative_path: path } },
+              body: expectedDigest
+                ? { content, expected_source_digest: expectedDigest }
+                : { content },
+            }),
+          );
+          await acceptPublication(publication, content);
+          const queued = drafts.get(path);
+          if (!queued?.autoSave || !queued.digest || !isDraftDirty(queued))
+            return;
+          content = queued.content;
+          expectedDigest = queued.digest;
+        }
+      } catch (error) {
+        const conflict = isSourceConflictError(error);
+        const conflictDigest = conflict ? expectedDigest : null;
+        setLocalNotice("");
+        setLocalRejectedDigest(conflictDigest);
+        setSourcePublishState(drafts, path, {
+          pending: false,
+          error,
+          notice: "",
+          rejectedDigest: conflictDigest,
+        });
+        if (conflict) {
+          void queries.invalidateQueries({
+            queryKey: ["source", path],
+            exact: true,
+          });
+        }
+        throw error;
       }
+    },
+    onSuccess: () => {
       setLocalNotice("Saved");
       setLocalRejectedDigest(null);
       setSourcePublishState(drafts, path, {
@@ -187,37 +229,10 @@ export function useSourceDocument(
         notice: "Saved",
         rejectedDigest: null,
       });
-      const savingAcp = readDocument(submitted)?.get("kind") === "acp_agent";
-      void queries.invalidateQueries({
-        // The new ACP source revision refreshes auth first, then its Settings catalog.
-        predicate: ({ queryKey: [kind, context] }) =>
-          !savingAcp ||
-          (kind !== "acp-auth" &&
-            !(kind === "acp-agent-options" && context === "settings")),
-      });
       if (isNew)
         navigate(`/settings/source?path=${encodeURIComponent(path)}`, {
           replace: true,
         });
-    },
-    onError: (error, { expectedDigest }) => {
-      const conflictDigest = isSourceConflictError(error)
-        ? (expectedDigest ?? null)
-        : null;
-      setLocalNotice("");
-      setLocalRejectedDigest(conflictDigest);
-      setSourcePublishState(drafts, path, {
-        pending: false,
-        error,
-        notice: "",
-        rejectedDigest: conflictDigest,
-      });
-      if (isSourceConflictError(error)) {
-        void queries.invalidateQueries({
-          queryKey: ["source", path],
-          exact: true,
-        });
-      }
     },
   });
   const remove = useMutation({
@@ -302,7 +317,6 @@ export function useSourceDocument(
       getSourcePublishState(drafts, path)?.pending
     )
       return;
-    // A later change made during a PUT waits here for its accepted digest.
     submit(true, () => true);
   }, [autoSaving, dirty, pending, draft, drafts, path]);
   useEffect(() => {
