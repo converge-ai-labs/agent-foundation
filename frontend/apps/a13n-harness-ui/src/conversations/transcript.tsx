@@ -1412,6 +1412,34 @@ function Reasoning({
   );
 }
 
+function AcpSessionDetails({
+  row,
+  children,
+}: {
+  row: Extract<Row, { kind: "acp-session" }>;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const parentOpen = useContext(ExecutionDetailsOpen);
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      className={styles.acpSession}
+      data-acp-session-id={row.sessionId}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>
+        {row.title || t("Peer session")}
+        {row.state && <small>{row.state}</small>}
+      </summary>
+      {row.description && <p>{row.description}</p>}
+      <ExecutionDetailsOpen value={parentOpen && open}>
+        {children}
+      </ExecutionDetailsOpen>
+    </details>
+  );
+}
+
 function Rows({
   rows,
   threadId,
@@ -1433,6 +1461,7 @@ function Rows({
 }) {
   const { t } = useTranslation();
   const guest = useGuestAccess();
+  const logOpen = useContext(ExecutionDetailsOpen);
   const actions = useContext(MessageBranches);
   const key =
     turn?.turn_id.startsWith("entry:") && turn.timestamp != null
@@ -1508,22 +1537,15 @@ function Rows({
       ) : row.kind === "tools" ? (
         <ToolActivity tools={row.tools} />
       ) : row.kind === "acp-session" ? (
-        <details
-          className={styles.acpSession}
-          data-acp-session-id={row.sessionId}
-        >
-          <summary>
-            {row.title || t("Peer session")}
-            {row.state && <small>{row.state}</small>}
-          </summary>
-          {row.description && <p>{row.description}</p>}
+        <AcpSessionDetails row={row}>
           <Rows rows={row.children} />
-        </details>
+        </AcpSessionDetails>
       ) : row.kind === "assistant" && row.acpScope ? (
         row.textTarget ? (
           <SavedDisplayText
             target={row.textTarget}
             preview={row.text}
+            autoLoad={logOpen}
             render={(text) => (
               <MessageText
                 text={text}
@@ -1554,18 +1576,19 @@ function Rows({
               <SavedDisplayText
                 target={row.textTarget}
                 preview={row.text}
-                render={(text) =>
+                autoLoad={logOpen}
+                render={(text, complete) =>
                   row.subagentRunId ? (
                     <MessageText
                       text={text}
                       citations={row.citations}
-                      previewHtml={text !== row.text}
+                      previewHtml={complete}
                     />
                   ) : (
                     <AssistantMessageBody
                       text={text}
                       citations={row.citations}
-                      previewHtml={text !== row.text}
+                      previewHtml={complete}
                     />
                   )
                 }
