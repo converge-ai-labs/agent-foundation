@@ -734,7 +734,14 @@ async def _inspect(
     if protocol is None:
         return RealtimeAvailability(), authority
     protocol = protocol.for_model(model.config.model_name)
+    duration = runtime.settings.worker.realtime_max_duration_seconds
+    if protocol.max_duration:
+        duration = min(duration, protocol.max_duration)
     reason = _unavailable_reason(runtime)
+    if reason is None and model.config.model_api == "nexushub.live":
+        base = str(model.provider.config.get("base_url") or "").rstrip("/")
+        if base != runtime.settings.providers.nexushub_live_base_url:
+            reason = "Enable NexusHub Live for this provider endpoint on the deployment"
     if reason is None and start.thread_id and thread is not None and not eligible(thread, last):
         reason = "Wait until this Thread is open and idle"
     return RealtimeAvailability(
@@ -747,7 +754,7 @@ async def _inspect(
         audio_input_hz=protocol.audio_input_hz,
         audio_output_hz=protocol.audio_output_hz,
         supports_interruption=protocol.supports_interruption,
-        max_duration_seconds=runtime.settings.worker.realtime_max_duration_seconds,
+        max_duration_seconds=duration,
         reason=reason,
         transports=("websocket", "webrtc") if protocol.webrtc else ("websocket",),
     ), authority
@@ -787,7 +794,7 @@ async def create_realtime_session(
         raise invalid("transport", "The Agent's primary model does not support WebRTC; use websocket")
     if availability.reason is not None:
         raise ServiceError("conflict", availability.reason)
-    ceiling = runtime.settings.worker.realtime_max_duration_seconds
+    ceiling = availability.max_duration_seconds or runtime.settings.worker.realtime_max_duration_seconds
     max_duration = body.max_duration_seconds or ceiling
     if max_duration > ceiling:
         raise invalid("max_duration_seconds", f"The configured maximum is {ceiling} seconds")

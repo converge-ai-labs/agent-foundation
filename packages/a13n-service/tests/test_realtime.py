@@ -22,6 +22,7 @@ from a13n_service.infra.crypto import KeyRing, SecretLocation
 from a13n_service.infra.db import short_session, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import new_object_id
+from a13n_service.providers.nexus_live import NexusLiveModel
 from a13n_service.providers.registry import Registry
 from a13n_service.resources.models.realtime import open_realtime_model
 from a13n_service.resources.models.schemas import ModelConfig
@@ -93,6 +94,7 @@ async def create_voice_agent(service, runs_kit, model_api="openai.realtime", *, 
     provider_type, default_model_name = {
         "openai.realtime": ("openai", "gpt-realtime-2.1"),
         "openai.live": ("openai", "gpt-live-1"),
+        "nexushub.live": ("openai", "live+planner"),
         "azure.realtime": ("azure_openai", "azure-deployment"),
         "google.realtime": ("google_gemini", "gemini-3.1-flash-live-preview"),
         "xai.realtime": ("xai", "grok-voice-latest"),
@@ -100,6 +102,8 @@ async def create_voice_agent(service, runs_kit, model_api="openai.realtime", *, 
     provider_config = (
         {"resource_endpoint": "https://resource.openai.azure.com"} if model_api == "azure.realtime" else {}
     )
+    if model_api == "nexushub.live":
+        provider_config = {"base_url": "https://nexus.example.com/v1"}
     provider = await service.client.post(
         f"{service.api}/model-providers",
         json={
@@ -212,6 +216,7 @@ async def test_failed_plan_finishes_an_accepted_realtime_connection(settings, se
     [
         ("openai", "openai.realtime", "gpt-realtime-2.1", OpenAIRealtimeModel),
         ("openai", "openai.live", "gpt-live-1", OpenAILiveModel),
+        ("openai", "nexushub.live", "live-ability+planner", NexusLiveModel),
         ("azure_openai", "azure.realtime", "azure-deployment", AzureRealtimeModel),
         ("google_gemini", "google.realtime", "gemini-3.1-flash-live-preview", GoogleRealtimeModel),
         ("xai", "xai.realtime", "grok-voice-latest", XaiRealtimeModel),
@@ -224,7 +229,11 @@ async def test_primary_model_selects_its_realtime_adapter(provider_type, api, na
         id="mp_test",
         version=1,
         type=provider_type,
-        config={"resource_endpoint": "https://resource.openai.azure.com"} if api == "azure.realtime" else {},
+        config={"resource_endpoint": "https://resource.openai.azure.com"}
+        if api == "azure.realtime"
+        else {"base_url": "https://nexus.example.com/v1"}
+        if api == "nexushub.live"
+        else {},
         enabled=True,
         credential=keys.protect(b'{"api_key":"test-key"}', location),
         extra_headers={},
@@ -239,7 +248,11 @@ async def test_primary_model_selects_its_realtime_adapter(provider_type, api, na
         provider=provider,
     )
     registry = Registry.of((OPENAI, XAI, AZURE, GOOGLE))
-    options = {"registry": registry, "keys": keys, "settings": Providers()}
+    options = {
+        "registry": registry,
+        "keys": keys,
+        "settings": Providers(nexushub_live_base_url="https://nexus.example.com/v1"),
+    }
     async with open_realtime_model(model, policy=EndpointPolicy(), **options) as native:
         assert type(native) is adapter and native.model_name == name
         assert native.profile["audio_input_sample_rate"] == (16000 if api == "google.realtime" else 24000)
@@ -667,6 +680,7 @@ def _server_frame_validators() -> tuple[dict, dict[str, Draft202012Validator]]:
             [
                 ("openai.realtime", "webrtc", OpenAIRealtimeModel),
                 ("openai.live", "websocket", OpenAILiveModel),
+                ("nexushub.live", "websocket", NexusLiveModel),
             ],
         ),
         (
@@ -684,6 +698,13 @@ async def test_app_opens_realtime_over_http_and_websocket(
     # These are transport and approval cases, not a sub-50 ms database heartbeat test.
     worker_policy = settings.worker.model_copy(update={"authority_seconds": 1})
     settings = settings.model_copy(update={"worker": worker_policy})
+    settings = settings.model_copy(
+        update={
+            "providers": settings.providers.model_copy(
+                update={"nexushub_live_base_url": "https://nexus.example.com/v1"}
+            )
+        }
+    )
     schema, validators = _server_frame_validators()
 
     def server_frame(raw):
@@ -722,7 +743,7 @@ async def test_app_opens_realtime_over_http_and_websocket(
         async def run_case(idx: int, api: str, transport: str, adapter: type) -> None:
             audio_enabled = (api, transport) != ("openai.live", "websocket")
             input_hz = 16000 if api == "google.realtime" else 24000
-            interruption = api not in {"openai.live", "google.realtime"}
+            interruption = api not in {"openai.live", "google.realtime", "nexushub.live"}
             provider = ScriptedWebRTCProvider()
             calls: list[str] = []
             with monkeypatch.context() as patch:
@@ -766,16 +787,21 @@ async def test_app_opens_realtime_over_http_and_websocket(
                 assert checks["maturity"] == "alpha" and checks["can_start"]
                 assert (checks["audio_input_hz"], checks["audio_output_hz"]) == (input_hz, 24000)
                 assert checks["supports_interruption"] is interruption
-                assert checks["max_duration_seconds"] == settings.worker.realtime_max_duration_seconds
+                assert checks["max_duration_seconds"] == (
+                    min(270, settings.worker.realtime_max_duration_seconds)
+                    if api == "nexushub.live"
+                    else settings.worker.realtime_max_duration_seconds
+                )
                 image_types, image_limit = {
                     "openai.realtime": (["image/png", "image/jpeg"], 4),
                     "azure.realtime": (["image/png", "image/jpeg"], 4),
                     "google.realtime": (["image/jpeg"], 1),
+                    "nexushub.live": (["image/jpeg"], 1),
                 }.get(api, ([], 0))
                 assert checks["accepts_images"] is bool(image_types)
                 assert checks["supported_image_types"] == image_types
                 assert checks["max_images_per_input"] == image_limit
-                if api == "google.realtime":
+                if api in {"google.realtime", "nexushub.live"}:
                     too_many = await service.client.post(
                         f"{service.api}/realtime/sessions",
                         headers=bearer,
@@ -785,7 +811,7 @@ async def test_app_opens_realtime_over_http_and_websocket(
                         },
                     )
                     assert too_many.status_code == 400 and "at most 1" in too_many.text
-                if api in {"xai.realtime", "google.realtime"}:
+                if api in {"xai.realtime", "google.realtime", "nexushub.live"}:
                     assert checks["transports"] == ["websocket"]
                     unsupported = await service.client.post(
                         f"{service.api}/realtime/sessions",
@@ -812,7 +838,7 @@ async def test_app_opens_realtime_over_http_and_websocket(
                 ticket = response.json()
                 assert ticket["maturity"] == "alpha"
                 assert (ticket["audio_input_hz"], ticket["audio_output_hz"]) == (input_hz, 24000)
-                assert ticket["max_duration_seconds"] == settings.worker.realtime_max_duration_seconds
+                assert ticket["max_duration_seconds"] == checks["max_duration_seconds"]
                 assert ticket["ice_servers"] == (
                     [{"urls": ["turn:relay.example.org:3478"], "username": "voice", "credential": "fake-turn"}]
                     if transport == "webrtc"

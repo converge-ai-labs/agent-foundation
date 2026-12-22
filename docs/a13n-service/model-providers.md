@@ -15,22 +15,22 @@ Use this reference for provider-specific setup after choosing your [model workfl
 
 The provider type determines which calling APIs a model may use. The first API in each row is the default:
 
-| Provider type                                                      | Model APIs                                                                        |
-| ------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| `openai`                                                           | `openai.responses`, `openai.chat_completions`, `openai.realtime`, `openai.live`   |
-| `azure_openai`                                                     | `openai.responses`, `openai.chat_completions`, `azure.realtime`                   |
-| `anthropic`                                                        | `anthropic.messages`                                                              |
-| `google_gemini`                                                    | `google.generate_content`, `google.realtime`                                      |
-| `google_vertex`                                                    | `google.generate_content`                                                         |
-| `aws_bedrock`                                                      | `bedrock.converse`, `bedrock_mantle.responses`, `bedrock_mantle.chat_completions` |
-| `openrouter`                                                       | `openrouter.chat_completions`                                                     |
-| `fireworks`, `together`, `cerebras`, `sambanova`, `vercel`         | `openai.chat_completions`                                                         |
-| `xai`                                                              | `openai.chat_completions`, `xai.realtime`                                         |
-| `ollama`                                                           | `ollama.chat_completions`                                                         |
-| `alibaba_model_studio`, `deepseek`, `moonshot`, `minimax`, `zhipu` | `openai.chat_completions`                                                         |
-| `cloudflare_ai_gateway`                                            | `openai.chat_completions`                                                         |
-| `typesafe`                                                         | `typesafe.system_one`                                                             |
-| `openai_chatgpt`                                                   | `openai.responses`; authorize as described below                                  |
+| Provider type                                                      | Model APIs                                                                                                                    |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `openai`                                                           | `openai.responses`, `openai.chat_completions`, `openai.realtime`, `openai.live`, [`nexushub.live`](realtime.md#nexushub-live) |
+| `azure_openai`                                                     | `openai.responses`, `openai.chat_completions`, `azure.realtime`                                                               |
+| `anthropic`                                                        | `anthropic.messages`                                                                                                          |
+| `google_gemini`                                                    | `google.generate_content`, `google.realtime`                                                                                  |
+| `google_vertex`                                                    | `google.generate_content`                                                                                                     |
+| `aws_bedrock`                                                      | `bedrock.converse`, `bedrock_mantle.responses`, `bedrock_mantle.chat_completions`                                             |
+| `openrouter`                                                       | `openrouter.chat_completions`                                                                                                 |
+| `fireworks`, `together`, `cerebras`, `sambanova`, `vercel`         | `openai.chat_completions`                                                                                                     |
+| `xai`                                                              | `openai.chat_completions`, `xai.realtime`                                                                                     |
+| `ollama`                                                           | `ollama.chat_completions`                                                                                                     |
+| `alibaba_model_studio`, `deepseek`, `moonshot`, `minimax`, `zhipu` | `openai.chat_completions`                                                                                                     |
+| `cloudflare_ai_gateway`                                            | `openai.chat_completions`                                                                                                     |
+| `typesafe`                                                         | `typesafe.system_one`                                                                                                         |
+| `openai_chatgpt`                                                   | `openai.responses`; authorize as described below                                                                              |
 
 Realtime models use official endpoints. For Azure OpenAI, set `resource_endpoint` on `*.openai.azure.com`. See the [Realtime API (Alpha)](realtime.md#choose-a-provider-and-transport) for endpoint and header restrictions.
 

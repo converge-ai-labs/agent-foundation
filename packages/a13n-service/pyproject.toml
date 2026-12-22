@@ -55,6 +55,8 @@ dependencies = [
     "zstandard>=0.25,<0.26",
     "tzdata>=2026.3",
     "croniter>=6,<6.3",
+    "aiortc>=1.14,<2",
+    "av>=16,<19",
 ]
 
 [project.urls]

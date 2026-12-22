@@ -828,8 +828,14 @@ async def test_provider_types_describe_each_registered_definition(service) -> No
     models = await types("model")
     openai = models["openai"]
     assert openai["supports_test"] is True
-    assert openai["model_apis"] == ["openai.responses", "openai.chat_completions", "openai.realtime", "openai.live"]
-    assert openai["realtime_model_apis"] == ["openai.realtime", "openai.live"]
+    assert openai["model_apis"] == [
+        "openai.responses",
+        "openai.chat_completions",
+        "openai.realtime",
+        "openai.live",
+        "nexushub.live",
+    ]
+    assert openai["realtime_model_apis"] == ["openai.realtime", "openai.live", "nexushub.live"]
     assert models["xai"]["realtime_model_apis"] == ["xai.realtime"]
     assert models["vercel"]["realtime_model_apis"] == []
     assert openai["default_model_api"] == "openai.responses"

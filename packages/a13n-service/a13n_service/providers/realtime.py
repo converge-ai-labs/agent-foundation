@@ -14,6 +14,10 @@ from pydantic_ai.realtime.openai import OpenAIRealtimeModel, OpenAIRealtimeModel
 from pydantic_ai.realtime.openai_live import OpenAILiveModel, OpenAILiveModelSettings
 from pydantic_ai.realtime.xai import XaiRealtimeModel, XaiRealtimeModelSettings
 
+from a13n_service.providers.nexus_live import NexusLiveModel, NexusSettings
+from a13n_service.providers.nexus_live import profile as nexus_profile
+from a13n_service.providers.nexus_signaling import MAX_DURATION
+
 
 @dataclass(frozen=True, slots=True)
 class Protocol:
@@ -21,10 +25,17 @@ class Protocol:
     label: str
     endpoint: str | None
     settings: type
-    adapter: type[OpenAIRealtimeModel] | type[OpenAILiveModel] | type[XaiRealtimeModel] | type[GoogleRealtimeModel]
+    adapter: (
+        type[OpenAIRealtimeModel]
+        | type[OpenAILiveModel]
+        | type[XaiRealtimeModel]
+        | type[GoogleRealtimeModel]
+        | type[NexusLiveModel]
+    )
     model_profile: Callable[[str], RealtimeModelProfile]
     profile_name: str
     websocket_path: str
+    max_duration: int | None = None
     webrtc: bool = False
     native_image_types: tuple[str, ...] = ()
     native_images_per_input: int = 0
@@ -95,6 +106,20 @@ PROTOCOLS = {
         webrtc=True,
         group_user_speech=True,
         text_defaults=OpenAILiveModelSettings(openai_live_idle_audio=True),
+    ),
+    "nexushub.live": Protocol(
+        "openai",
+        "NexusHub GPT-Live 1.2",
+        None,
+        NexusSettings,
+        NexusLiveModel,
+        nexus_profile,
+        "gpt-live-1.2",
+        "",
+        max_duration=MAX_DURATION,
+        group_user_speech=True,
+        native_image_types=("image/jpeg",),
+        native_images_per_input=1,
     ),
     "azure.realtime": Protocol(
         "azure_openai",

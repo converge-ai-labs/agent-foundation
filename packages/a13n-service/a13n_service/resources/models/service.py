@@ -31,6 +31,7 @@ from a13n_service.infra.errors import disabled, invalid, not_found
 from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import KEY_MAX_LENGTH, new_object_id
 from a13n_service.providers.model_settings import check_request_headers, effective_settings
+from a13n_service.providers.nexus_live import split_name
 from a13n_service.providers.realtime import PROTOCOLS
 from a13n_service.providers.registry import Registry
 from a13n_service.resources.models.pricing import catalog_price, current_catalog, default_pricing_mode, pricing_status
@@ -446,6 +447,11 @@ def model_settings(
 ) -> ModelSettings:
     """Compose and check the settings of one live Model/Provider, without revealing any secrets."""
     definition = registry.get("model", provider.type)
+    if config.model_api == "nexushub.live":
+        try:
+            split_name(config.model_name)
+        except ValueError as exc:
+            raise invalid("config.model_name", str(exc)) from None
     if _check_realtime_api(definition.type, config.model_api):
         return cast(
             ModelSettings,

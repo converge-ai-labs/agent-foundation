@@ -1135,6 +1135,7 @@ class _Attempt:
                 previous_state=self.plan.state,
                 model_settings=settings,
                 webrtc=webrtc,
+                duration=duration,
                 desktop=desktop,
             ) as stream,
             AsyncExitStack() as stack,

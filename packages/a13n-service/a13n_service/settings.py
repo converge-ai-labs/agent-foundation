@@ -840,6 +840,7 @@ class Providers(Section):
     # Exact service account ID -> connection ID -> original tool names allowed outside Agent runs.
     direct_tool_grants: dict[str, dict[str, tuple[str, ...]]] = Field(default_factory=dict)
 
+    nexushub_live_base_url: str | None = Field(default=None, pattern=r"^https://[a-zA-Z0-9.-]+(?::[0-9]+)?/v1$")
     http_origins: tuple[str, ...] = ()
     require_https: bool = True
     # Exact URLs a browser authorization may return to after the connection callback, besides any page on the

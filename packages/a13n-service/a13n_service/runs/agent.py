@@ -263,6 +263,7 @@ async def open_realtime(
     model_settings: RealtimeModelSettings | None = None,
     usage_limits: UsageLimits | None = None,
     webrtc: LiveWebRTC | None = None,
+    duration: int | None = None,
     desktop: "LiveDesktopConfig | None" = None,
 ) -> AsyncIterator[HarnessLiveStream]:
     """Open the Agent's primary model for a caller that owns admission and continuation."""
@@ -273,6 +274,7 @@ async def open_realtime(
         policy=runtime.endpoint_policy.for_run(bindings.configuration),
         settings=runtime.settings.providers,
         model_settings=model_settings,
+        duration=duration,
     ) as model:
         live = partial(
             executable.live,

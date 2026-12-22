@@ -56,7 +56,8 @@ Attach images before a call or while it is active, with or without text. The Con
 
 - OpenAI Realtime and Azure OpenAI Realtime: up to four JPEG or PNG images per message.
 - Gemini Live: one JPEG per message, because a typed turn can pick up only the most recent frame.
-- GPT-Live and Grok Voice: no attachments. The GPT-Live adapter does not send the typed question and image to the visual backend together.
+- NexusHub Live: one JPEG frame per message.
+- Direct OpenAI GPT-Live and Grok Voice: no attachments. The GPT-Live adapter does not send the typed question and image to the visual backend together.
 
 Each image can be at most 4 MiB. The deployment's upload limits also apply.
 
@@ -64,20 +65,31 @@ API clients read `accepts_images`, `supported_image_types`, and `max_images_per_
 
 ## Choose a provider and transport
 
-| Model API         | Provider              | Voice transports      | PCM input / output | Verification in Service                  |
-| ----------------- | --------------------- | --------------------- | ------------------ | ---------------------------------------- |
-| `openai.realtime` | OpenAI Realtime       | WebRTC, WebSocket PCM | 24 / 24 kHz        | Upstream adapter and deterministic tests |
-| `openai.live`     | OpenAI GPT-Live       | WebRTC, WebSocket PCM | 24 / 24 kHz        | Upstream adapter and deterministic tests |
-| `azure.realtime`  | Azure OpenAI Realtime | WebRTC, WebSocket PCM | 24 / 24 kHz        | Upstream adapter and deterministic tests |
-| `google.realtime` | Google Gemini Live    | WebSocket PCM         | 16 / 24 kHz        | Upstream adapter and deterministic tests |
-| `xai.realtime`    | xAI Grok Voice        | WebSocket PCM         | 24 / 24 kHz        | Upstream adapter and deterministic tests |
+| Model API         | Provider              | Voice transports      | PCM input / output | Verification in Service                    |
+| ----------------- | --------------------- | --------------------- | ------------------ | ------------------------------------------ |
+| `openai.realtime` | OpenAI Realtime       | WebRTC, WebSocket PCM | 24 / 24 kHz        | Upstream adapter and deterministic tests   |
+| `openai.live`     | OpenAI GPT-Live       | WebRTC, WebSocket PCM | 24 / 24 kHz        | Upstream adapter and deterministic tests   |
+| `nexushub.live`   | NexusHub GPT-Live 1.2 | WebSocket PCM         | 24 / 24 kHz        | Local WebRTC loopback and scripted gateway |
+| `azure.realtime`  | Azure OpenAI Realtime | WebRTC, WebSocket PCM | 24 / 24 kHz        | Upstream adapter and deterministic tests   |
+| `google.realtime` | Google Gemini Live    | WebSocket PCM         | 16 / 24 kHz        | Upstream adapter and deterministic tests   |
+| `xai.realtime`    | xAI Grok Voice        | WebSocket PCM         | 24 / 24 kHz        | Upstream adapter and deterministic tests   |
 
 The matrix reports verification with fake transports and adapters; it does not report live vendor calls. Verify the model and transports you intend to deploy with your own provider credentials.
 
 - **WebSocket PCM:** Send and receive mono signed 16-bit little-endian PCM as binary frames. Each input frame must contain whole samples and be at most 16 KiB. Resample capture at `ready.audio_input_hz` and play output at `ready.audio_output_hz`. The legacy `ready.audio_hz` alias always means output. Use `ready.supports_interruption` to decide whether to offer manual interrupt.
 - **WebRTC:** Create an audio-only `RTCPeerConnection`. Ticket `ice_servers` can supply STUN or TURN configuration; omit entries with no optional username or credential when building the browser configuration. Send the local SDP as `{"type":"offer","sdp":"…"}` within 10 seconds of WebSocket acceptance (up to 32,768 characters), and apply `answer.sdp`. Wait for both `ready` and the peer connection before starting audio. The browser negotiates its media format independently of the PCM rates reported by Service.
 
-Provider credentials stay in Service. Use official endpoints: `api.openai.com`, `api.x.ai`, `generativelanguage.googleapis.com`, or the Azure OpenAI `resource_endpoint` on `*.openai.azure.com`. Use the provider’s API key (with the default Bearer authentication for OpenAI). Realtime calls do not accept custom gateways, additional headers, or session-affinity headers. Leave `base_url` unset for Azure (use `resource_endpoint`) and Gemini (use the default endpoint).
+Provider credentials stay in Service. Except for the operator-configured NexusHub integration below, use official endpoints: `api.openai.com`, `api.x.ai`, `generativelanguage.googleapis.com`, or the Azure OpenAI `resource_endpoint` on `*.openai.azure.com`. Use the provider’s API key (with the default Bearer authentication for OpenAI). Direct realtime calls do not accept custom gateways, additional headers, or session-affinity headers. Leave `base_url` unset for Azure (use `resource_endpoint`) and Gemini (use the default endpoint).
+
+### NexusHub Live
+
+Use a NexusHub deployment that serves both `POST /v1/live/tasks` with `gpt-live.v1` and `POST /v1/chat/completions`. The same token needs both permissions. Configure `providers.nexushub_live_base_url = "https://gateway.example.com/v1"` on Control and Worker, replacing the example host. Leave it unset to disable this integration. Allow the Worker to connect to the HTTPS gateway, the WSS signaling service from the ticket, and the upstream WebRTC peer over UDP.
+
+In **Models → Add model**, select an OpenAI-compatible provider of type `openai` with exactly that base URL. Use Bearer authentication, the NexusHub token in the API key field, and no extra headers or session affinity. Select **NexusHub GPT-Live 1.2** (`nexushub.live`). Enter the Live ability key followed by `+` and a vision-capable Chat Completions model with function calling, for example `live-ability+vision-planner`. Select the saved model on the Agent. Check `can_start` and the reported session limit before minting a ticket. The maximum is 270 seconds or the deployment limit, whichever is shorter.
+
+Use WebSocket PCM for simultaneous microphone input and playback. For screen sharing, send a sequence of existing JPEG assets, one per `{"type":"input","asset_ids":["ast_…"],"respond":false}` message. The Worker forwards the latest screen on a send-only WebRTC video track. Uploading each frame adds storage and latency. For an attached Computer desktop, the Worker can supply silent frames directly. No raw video track is negotiated between the client and Service.
+
+GPT-Live delegates work by ID. The Worker sends recent transcript context, the latest JPEG if available, Agent instructions and advertised tool definitions to the second model on the same gateway. That model may propose one tool call per delegation. The Agent validates the arguments, applies approvals and runs the tool. Its text result returns to the voice session. Both models may incur charges. Confirm that your data policy permits sharing the screen and conversation with both.
 
 ## Handle subtitles, approvals, and barge-in
 
