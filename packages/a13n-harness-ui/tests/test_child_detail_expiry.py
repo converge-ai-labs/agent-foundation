@@ -281,6 +281,30 @@ async def test_expiry_cas_yields_to_concurrent_resume_and_never_falls_back(tmp_p
         assert error.value.code == "subagent_detail_expired"
 
 
+async def test_maintenance_continues_past_a_protected_page_without_wrapping(tmp_path, monkeypatch):
+    settings = _settings(tmp_path / "state")
+    async with open_harness_ui_app(settings, configuration_path=_write_configuration(tmp_path)) as app:
+        store = app._store
+        ref = await _root_and_child(store)
+        await _finish(store, await _running(store, ref), wait=True)
+        await _thread(store, "thread_second", "thread_root")
+        await _finish(store, await _running(store, ref, "second", child="thread_second"))
+        expiry = store.child_detail_expiry
+        prepare = expiry.prepare
+        pages = []
+
+        async def one_at_a_time(days):
+            cutoff, candidates = await prepare(days, now=NOW, limit=1)
+            pages.append([item.head.execution_id for item in candidates])
+            return cutoff, candidates
+
+        monkeypatch.setattr(expiry, "prepare", one_at_a_time)
+        await app._prune_subagent_detail()
+        assert pages == [[], ["second"], []]
+        assert (await store.child_executions.get("first")).selected_checkpoint is not None
+        assert (await store.child_executions.get("second")).detail_expired
+
+
 async def test_periodic_expiry_through_gc_preserves_answer_identity_and_usage(tmp_path):
     answer = "完整答案\n" * 16000
     settings = _settings(tmp_path / "state")

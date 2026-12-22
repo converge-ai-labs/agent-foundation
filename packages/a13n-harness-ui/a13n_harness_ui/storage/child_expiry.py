@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from a13n_logging import get_logger
+from anyio import create_task_group
 from sqlalchemy import bindparam, literal_column, select, text, tuple_
 from sqlalchemy.orm import Session
 
@@ -115,11 +116,17 @@ class ChildDetailExpiry:
         self._objects = objects
         self._after: tuple[datetime, str] | None = None
 
+    @property
+    def has_backlog(self) -> bool:
+        # A full page of protected heads can still have eligible successors.
+        return self._after is not None
+
     async def prepare(
         self, days: int | Literal["never"], *, now: datetime | None = None, limit: int = _BATCH_SIZE
     ) -> tuple[datetime, tuple[PreparedOutcome, ...]]:
         now = now or datetime.now(UTC)
         if days == "never":
+            self._after = None
             return now, ()
         # Clamp very large valid settings before constructing a timedelta.
         cutoff = now - timedelta(days=min(days, (now - datetime.min.replace(tzinfo=UTC)).days))
@@ -141,14 +148,22 @@ class ChildDetailExpiry:
             eligibility = await session.execute(_ELIGIBLE, _parameters([row.execution_id for row in rows], cutoff))
             eligible = {execution_id: (root_id, latest) for execution_id, root_id, latest in eligibility}
             heads = tuple(_child_value(row) for row in rows if row.execution_id in eligible)
-        prepared = []
-        for head in heads:
-            root_id, latest = eligible[head.execution_id]
-            try:
-                if (outcome := await self._prepare_outcome(head, root_id)) is not None:
-                    prepared.append(PreparedOutcome(head, outcome, latest))
-            except ObjectIntegrityError:
-                get_logger(__name__).warning("Could not verify expiring child checkpoint: %s", head.execution_id)
+        prepared: list[PreparedOutcome] = []
+        pending = iter(heads)
+
+        async def worker() -> None:
+            for head in pending:
+                root_id, latest = eligible[head.execution_id]
+                try:
+                    if (outcome := await self._prepare_outcome(head, root_id)) is not None:
+                        prepared.append(PreparedOutcome(head, outcome, latest))
+                except ObjectIntegrityError:
+                    get_logger(__name__).warning("Could not verify expiring child checkpoint: %s", head.execution_id)
+
+        # Bound simultaneous decoded checkpoints; only immutable work overlaps.
+        async with create_task_group() as group:
+            for _ in range(min(2, len(heads))):
+                group.start_soon(worker)
         return cutoff, tuple(prepared)
 
     async def _prepare_outcome(self, head: ChildExecutionHead, root_id: str) -> ChildOutcome | None:
