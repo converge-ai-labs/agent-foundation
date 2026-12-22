@@ -61,7 +61,7 @@ The credential journeys are included in the `docker` selection and require the c
 | `boxd`    | `BOXD_API_KEY`, `BOXD_REGION` (`fra` or `nyc`); optional `BOXD_ORGANIZATION`. The journey uses a 1 vCPU / 4 GiB machine                                 |
 | `kosa8`   | `KOSA8_API_KEY`; optional `KOSA8_REGION` (`us` or `us-ash1`) in the recipe. The journey uses a 2 vCPU / 4 GiB sandbox                                   |
 
-For Modal, set `MODAL_ENVD_IMAGE=auto` to let Service prepare a headless Envd image. The journey's environment variable checks require `python3` in the sandbox. The headless profile does not install it, so the base image must provide it. An explicit image selects preinstalled Envd and requires `startup_command`, which the hosted fixture does not pass.
+For Modal, `hosted_account` passes only `image` and `timeout_seconds` in the recipe. The fixture exposes neither `base_image` nor `startup_command`. With `MODAL_ENVD_IMAGE=auto`, Service prepares a headless Envd image from `debian:trixie-slim` without the `python3` executable that `check_defaults` needs. An explicit image selects preinstalled Envd, so Service rejects the recipe because `startup_command` is missing.
 
 ```sh
 set -a; . ~/.a13n/.env; set +a; make service-e2e SERVICE_E2E_ARGS="-k e2b"      # the E2B journeys
