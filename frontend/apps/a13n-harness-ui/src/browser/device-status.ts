@@ -11,18 +11,35 @@ export function remoteDebuggingUrl(
     : "chrome://inspect/#remote-debugging";
 }
 
-export function deviceBrowserHostUpdate(
+export type DeviceBrowserIssue = {
+  label: string;
+  guidance?: string;
+  channel?: Schema<"DeviceBrowserStatus">["channel"];
+};
+
+export function deviceBrowserIssue(
   status: Schema<"DeviceBrowserStatus"> | undefined,
   t: TFunction,
-) {
-  if (!status?.online || status.reason !== "envd_client_upgrade_required")
-    return null;
-  return {
-    label: t("Host client update required"),
-    guidance: t(
-      "Update a13n-envd-client on the Harness Host to enable Device browser control.",
-    ),
-  };
+): DeviceBrowserIssue | null {
+  if (status?.reason === "transport_unsupported")
+    return {
+      label: t("HTTP devices don’t support browser control"),
+      guidance: t("Use Connect device to pair over WebSocket."),
+    };
+  if (!status?.online) return null;
+  if (status.reason === "envd_client_upgrade_required")
+    return {
+      label: t("Host client update required"),
+      guidance: t(
+        "Update a13n-envd-client on the Harness Host to enable Device browser control.",
+      ),
+    };
+  if (!status.browser_supported || status.policy === "off")
+    return {
+      label: t("Browser control is off on this Device"),
+      channel: status.channel,
+    };
+  return null;
 }
 
 export function useDeviceBrowserStatus(

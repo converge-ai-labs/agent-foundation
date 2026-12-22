@@ -73,8 +73,12 @@ beforeEach(() => {
           : json({ action: "deleted" });
       if (url.pathname === "/api/devices")
         return json([
-          { id: "device-build", name: "Build machine", transport: "http" },
-          { id: "device-other", name: "Second machine", transport: "http" },
+          { id: "device-build", name: "Build machine", transport: "websocket" },
+          {
+            id: "device-other",
+            name: "Second machine",
+            transport: "websocket",
+          },
         ]);
       if (url.pathname === "/api/devices/device-build/browser")
         return json(browserStatus);
@@ -96,7 +100,7 @@ beforeEach(() => {
         return json({
           id: "device-build",
           name: "Build machine",
-          transport: "http",
+          transport: "websocket",
           available,
           directory_discovery: discovery,
           default_working_directory: available ? "/work" : null,
@@ -223,14 +227,87 @@ it("shows the Host client prerequisite and prevents enabling the unavailable Dev
   );
   const toggle = await row.findByRole<HTMLButtonElement>("switch", {
     name: "Browser control for Build machine",
-    description: /Update a13n-envd-client on the Harness Host/,
+    description: "Host client update required",
   });
   expect(
     toggle.disabled || toggle.getAttribute("aria-disabled") === "true",
   ).toBe(true);
   expect(toggle.getAttribute("aria-checked")).toBe("false");
-  expect(row.getByTitle("Host client update required")).toBeTruthy();
-  expect(row.queryByTitle("Browser control is off on this Device")).toBeNull();
+  await userEvent
+    .setup()
+    .click(row.getByRole("button", { name: "Host client update required" }));
+  expect(
+    await screen.findByText(/Update a13n-envd-client on the Harness Host/),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Copy browser option" }),
+  ).toBeNull();
+});
+
+it("copies only the browser option for an existing device and refreshes support on recheck", async () => {
+  browserStatus = {
+    ...browserStatus,
+    browser_supported: false,
+    reason: "browser_disabled",
+  };
+  mount(<Fields />);
+  const user = userEvent.setup();
+  const help = await screen.findByRole("button", {
+    name: "Browser control is off on this Device",
+  });
+  help.focus();
+  await user.keyboard("{Enter}");
+  await user.click(
+    await screen.findByRole("button", { name: "Copy browser option" }),
+  );
+  expect(await navigator.clipboard.readText()).toBe("--browser auto");
+  expect(screen.queryByText(/a13n-envd connect/)).toBeNull();
+  await user.click(
+    screen.getByRole("button", { name: "Copy remote debugging address" }),
+  );
+  expect(await navigator.clipboard.readText()).toBe(
+    "chrome://inspect/#remote-debugging",
+  );
+  expect(
+    screen.getByRole("link", { name: "Setup guide" }).getAttribute("href"),
+  ).toBe("https://a13n.dev/docs/a13n-harness-ui/host-browser#device-browser");
+  await user.keyboard("{Escape}");
+  browserStatus = { ...browserStatus, browser_supported: true, reason: null };
+  const row = within(screen.getByRole("region", { name: "Build machine" }));
+  await user.click(row.getByRole("button", { name: "Check connection" }));
+  await waitFor(() =>
+    expect(
+      row.queryByRole("button", {
+        name: "Browser control is off on this Device",
+      }),
+    ).toBeNull(),
+  );
+  const toggle = row.getByRole("switch");
+  await user.click(toggle);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+});
+
+it("blocks HTTP browser control even without a reverse carrier", async () => {
+  browserStatus = {
+    device_id: binding.device_id,
+    online: false,
+    browser_supported: false,
+    phase: "disconnected",
+    reason: "transport_unsupported",
+  };
+  mount(<Fields />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: /HTTP devices/ }));
+  expect(await screen.findByText(/pair over WebSocket/)).toBeTruthy();
+  const toggle = screen.getByRole<HTMLButtonElement>("switch", {
+    name: "Browser control for Build machine",
+  });
+  expect(
+    toggle.disabled || toggle.getAttribute("aria-disabled") === "true",
+  ).toBe(true);
+  expect(
+    screen.queryByRole("button", { name: "Copy browser option" }),
+  ).toBeNull();
 });
 
 it("selects an explicit Device directory and preserves it when reopening", async () => {

@@ -16,7 +16,7 @@ import { copyText } from "../platform";
 import { ErrorNotice } from "../shell/ui";
 import { result, type Schema } from "../transport/client";
 import { useGuestAccess, useTransport } from "../transport/context";
-import { deviceBrowserHostUpdate, remoteDebuggingUrl } from "./device-status";
+import { deviceBrowserIssue, remoteDebuggingUrl } from "./device-status";
 import styles from "./device-browser-chip.module.css";
 
 type Status = Schema<"DeviceBrowserStatus">;
@@ -248,7 +248,7 @@ function DeviceBrowserRow({
     failed: t("Failed"),
   };
   const phase = status?.phase;
-  const hostUpdate = deviceBrowserHostUpdate(status, t);
+  const issue = deviceBrowserIssue(status, t);
   const actionable =
     status?.online && status.browser_supported && status.policy !== "off";
   const terminal =
@@ -287,11 +287,12 @@ function DeviceBrowserRow({
       <p className={styles.meta}>
         {status
           ? [
-              status.online ? t("Online") : t("Offline"),
-              hostUpdate?.label ??
-                (status.online && !status.browser_supported
-                  ? t("Browser control is off")
-                  : phases[status.phase]),
+              status.reason === "transport_unsupported"
+                ? null
+                : status.online
+                  ? t("Online")
+                  : t("Offline"),
+              issue?.label ?? phases[status.phase],
               status.mode === "attach"
                 ? t("Attach")
                 : status.mode === "managed"
@@ -303,12 +304,12 @@ function DeviceBrowserRow({
               .join(" · ")
           : t("Status unavailable")}
       </p>
-      {hostUpdate && (
+      {issue?.guidance && (
         <div className={styles.guidance}>
-          <p>{hostUpdate.guidance}</p>
+          <p>{issue.guidance}</p>
         </div>
       )}
-      {!hostUpdate && (needsApproval || fallback || debuggingUnavailable) && (
+      {!issue && (needsApproval || fallback || debuggingUnavailable) && (
         <div className={styles.guidance}>
           <p>
             {needsApproval

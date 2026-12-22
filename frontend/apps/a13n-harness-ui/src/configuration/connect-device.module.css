@@ -24,14 +24,27 @@
 .step > button {
   justify-self: start;
 }
-.browserHints {
-  display: grid;
-  gap: 4px;
-  overflow-wrap: anywhere;
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 16px;
 }
-.browserHints code {
-  display: inline-block;
-  max-width: 100%;
+.links details {
+  width: auto;
+}
+.links details[open] {
+  flex-basis: 100%;
+}
+.links summary {
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-body);
+}
+@media (pointer: coarse) {
+  .links summary {
+    line-height: 44px;
+  }
 }
 .command {
   margin: 0;
@@ -40,7 +53,12 @@
   line-height: 20px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  line-break: after-white-space;
+}
+.command code {
+  font-size: var(--harness-type-code, 12px);
+}
+.command span {
+  white-space: nowrap;
 }
 
 .commandBlock {
@@ -57,11 +75,4 @@
   padding: 4px 4px 0 12px;
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-body);
-}
-
-.waiting {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
 }

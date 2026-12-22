@@ -56,9 +56,6 @@ export function ForgetEnvironment({
       }}
       title={t("Forget {{name}}?", { name })}
       closeLabel={t("Close")}
-      description={t(
-        "Remove this saved connection or profile. Remote files, devices, active runs and history are kept.",
-      )}
       trigger={
         <Button
           type="button"
@@ -91,7 +88,7 @@ export function ForgetEnvironment({
     >
       <p>
         <Trans
-          i18nKey="Remove this from <settings>Defaults</settings> and project defaults first. Update any existing chats that still use it before their next run."
+          i18nKey="Remove references in <settings>Defaults</settings> and projects first."
           components={{ settings: <Link to="/settings/defaults" /> }}
         />
       </p>

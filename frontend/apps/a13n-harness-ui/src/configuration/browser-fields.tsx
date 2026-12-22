@@ -1,3 +1,4 @@
+import { docsUrl } from "../shell/docs-url";
 import { useTranslation } from "../i18n";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -261,7 +262,9 @@ function LocalBrowserFields({
               )}
               <p className="text-xs text-muted-foreground">
                 <a
-                  href="https://a13n.dev/docs/a13n-harness-ui/webui#first-time-setup"
+                  href={docsUrl(
+                    "a13n-harness-ui/host-browser#first-time-setup",
+                  )}
                   target="_blank"
                   rel="noreferrer"
                   className="underline underline-offset-4"

@@ -139,7 +139,9 @@ memory:
 
 ## 宿主机浏览器
 
-在 `a13n-harness-ui.yaml` 的 `browser:` 下覆盖 Chromium 可执行路径或沙箱参数，详见[宿主机浏览器](host-browser.md)。
+在 `a13n-harness-ui.yaml` 中设置 `browser.mode`，可在启动时准备主机浏览器（默认值 `auto`），或关闭主机浏览器（`disabled`）。使用本地后端时，可在 `browser.executable` 和 `browser.vnc_executable` 中指定绝对路径。保存后重启 Harness UI 生效。
+
+项目文件中的 `defaults.browser_bindings` 指定项目对话可用的浏览器。填入 `host` 或已配置的设备 ID，每项只能出现一次，第一项是默认浏览器。例如，`browser_bindings: [device-studio, host]` 默认使用 `device-studio`。填入 `[]` 可关闭浏览器工具，也可以在对话的「环境」中单独选择。详见[主机浏览器和设备浏览器](host-browser.md)。
 
 ## WebUI 允许的来源
 

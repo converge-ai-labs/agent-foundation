@@ -12,12 +12,12 @@ Mit **Browser** bedient der Agent Chromium auf dem Server, während du dessen na
 ### Ersteinrichtung
 
 1. [Installiere die Host-Komponenten](#install-host-components) auf dem Server, auf dem die WebUI läuft. Auf Client-Geräten reicht ein normaler Browser. Lass beim WebUI-Start die Computerfreigabe aktiv.
-2. Starte die WebUI mit der Vorgabe `browser.mode: auto`. Harness UI erkennt installierte Komponenten und bereitet den gemeinsamen Browser vor. Prüfe den Zustand und die Komponenten unter **Settings → Environments → Browser**. Behebe bei einem Startfehler die Ursache und wähle **Retry browser startup**.
+2. Starte die WebUI mit der Vorgabe `browser.mode: auto`. Harness UI erkennt installierte Komponenten und bereitet den gemeinsamen Browser vor. Prüfe den Zustand und die Komponenten unter **Settings → Environments → Host browser**. Behebe bei einem Startfehler die Ursache und wähle **Retry browser startup**.
 3. Starte ein Gespräch mit **Full Control** und bitte den Agenten, den Browser zu nutzen. Ein Run erhält Browser-Tools, wenn der Browser bei der Zulassung bereit ist. Die erste Navigation oder Tab-Erstellung öffnet das Gesprächsfenster. Du kannst auch **Browser → Open browser** wählen, selbst während eines Runs.
 4. Bei der ersten Live-Nutzung erscheint der Viewer, ohne den Tastaturfokus zu übernehmen. Ist Files/Changes geöffnet oder der Bildschirm schmal, wähle **View browser**. Beim Schließen des Viewers läuft der Browser weiter und öffnet den Viewer in diesem Run nicht erneut automatisch.
 5. Wähle zur Anmeldung oder manuellen Korrektur unter Linux **Take control**, führe die Aktion aus und wähle danach **Hand back to Agent**. Unter macOS wählst du **Pause automation**, bedienst den Browser direkt auf dem Mac und wählst anschließend **Resume automation**.
 
-Du brauchst weder einen Schalter pro Gespräch noch einen manuellen Capability-Eintrag. Globalen Modus (Auto/Disabled) und eigene Pfade für ausführbare Dateien findest du unter **Settings → Environments → Browser**. Speichere Änderungen und starte neu. Gewöhnliche Chats, Dateien und Shell-Nutzung belegen keine Browser-Seiten für das Gespräch. Runs starten unabhängig vom Browser-Start. Ist der Browser nicht verfügbar, erfährt der Agent den Grund und arbeitet ohne Browser-Tools weiter. Starte nach der Wiederherstellung einen neuen Run, damit er die Tools erhält.
+Aktiviere **Host-Browser** unter **Umgebungen** im Gespräch. Globalen Modus (Auto/Disabled) und eigene Pfade für ausführbare Dateien findest du unter **Settings → Environments → Host browser**. Speichere Änderungen und starte neu. Gewöhnliche Chats, Dateien und Shell-Nutzung belegen keine Browser-Seiten für das Gespräch. Runs starten unabhängig vom Browser-Start. Ist der Browser nicht verfügbar, erfährt der Agent den Grund und arbeitet ohne Browser-Tools weiter. Starte nach der Wiederherstellung einen neuen Run, damit er die Tools erhält.
 
 ### Host-Komponenten installieren
 
@@ -61,7 +61,7 @@ Die automatische Auswahl nutzt installierte Browser und bevorzugt Chrome vor Chr
 
 Die automatische Erkennung wählt den ersten vollständigen Adapter in dieser Reihenfolge. WayVNC braucht private Unix-Sockets und einen Ansichtsmodus ohne Eingabe. Linux-Desktops erhalten eigene private Display- und Laufzeitverzeichnisse, getrennt vom Desktop angemeldeter Benutzer. Ein X11-Fenstermanager wie Openbox, Fluxbox, IceWM oder twm ermöglicht das Verschieben und Schließen von Fenstern. Einfaches Browsen funktioniert auch ohne ihn.
 
-Um einen Pfad zu überschreiben, öffne **Settings → Environments → Browser**. Wähle eine erkannte ausführbare Datei oder **Other** und gib einen absoluten Pfad an. Speichere und starte neu. **Automatic** setzt die Überschreibung zurück. Ungültige explizite Pfade führen sofort zu einem Fehler. **Scan** prüft den aktuellen Entwurf und aktualisiert die Ergebnisse für Pflichtkomponenten und optionale Komponenten, ohne zu speichern oder zu starten. Auch nach erfolgreicher Erkennung können beim Start etwa fehlende Shared Libraries oder Display-Berechtigungen auffallen.
+Um einen Pfad zu überschreiben, öffne **Settings → Environments → Host browser**. Wähle eine erkannte ausführbare Datei oder **Other** und gib einen absoluten Pfad an. Speichere und starte neu. **Automatic** setzt die Überschreibung zurück. Ungültige explizite Pfade führen sofort zu einem Fehler. **Scan** prüft den aktuellen Entwurf und aktualisiert die Ergebnisse für Pflichtkomponenten und optionale Komponenten, ohne zu speichern oder zu starten. Auch nach erfolgreicher Erkennung können beim Start etwa fehlende Shared Libraries oder Display-Berechtigungen auffallen.
 
 **Active configuration** zeigt die Einstellungen, mit denen diese App läuft. Gespeicherte Browser-Änderungen gelten nach einem Neustart von Harness UI. **Retry** nutzt die aktive Konfiguration, ohne Gesprächsseiten zu öffnen.
 
@@ -117,3 +117,11 @@ Bei manueller Steuerung unter Linux kannst du auch andere Fenster auf dem gemein
 Für die Aufnahme brauchst du keine Steuerungsübernahme; der Agent arbeitet weiter. Der Editor pausiert nur die Ferneingaben und die Textsynchronisierung dieses Viewers. Beim Kopieren wartet der Editor auf zuvor angestoßene Schreibvorgänge der Text-Zwischenablage. Füge das kopierte Bild ausdrücklich in das Eingabefeld ein, wenn du es senden möchtest.
 
 Die PNG-Abmessungen folgen dem Zuschnitt in Quellpixeln, unabhängig von Vorschau-Zoom und Pixeldichte. Per Tastatur bearbeitest du vorhandene Markierungen. Neue Markierungen und Zuschnitte brauchen ein Zeigegerät. Schlägt Kopieren oder Exportieren fehl, bleiben Änderungen erhalten. Versuche es erneut oder verwende **Download PNG**; der Editor bleibt dabei offen. Beim Schließen fragt er nach, wenn Texteingaben oder der Rückgängig- und Wiederholverlauf verworfen würden. Beim Einfügen in den Chat gelten die üblichen Anhangsgrenzen.
+
+## Gerätebrowser
+
+Aktiviere beim [Verbinden des Geräts](environments-and-projects.md#connect-and-approve-envd) die Option **Browsersteuerung**. Bei einem bereits gekoppelten Gerät ergänze den bisherigen Startbefehl um `--browser auto` oder setze `A13N_ENVD_BROWSER_MODE=auto` und starte Envd neu.
+
+Um offene Tabs zu verwenden, aktiviere auf dem Gerät unter `chrome://inspect/#remote-debugging` das Remote-Debugging und bestätige die Verbindungsanfrage. Findet `auto` keinen Endpunkt, startet Envd den Browser mit einem separaten Profil.
+
+Aktiviere unter **Umgebungen** im Gespräch die Option **Browser** neben dem Gerät, wähle den **Standardbrowser** und übernimm die Änderungen.

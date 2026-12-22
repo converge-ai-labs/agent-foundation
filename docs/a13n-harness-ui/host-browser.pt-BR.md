@@ -12,12 +12,12 @@ O painel **Navegador** permite acompanhar a janela nativa do Chromium enquanto o
 ### Configuração inicial
 
 1. [Instale os componentes do host](#install-host-components) na máquina que roda a WebUI. Nos dispositivos clientes, basta um navegador comum. Mantenha o compartilhamento do computador ativo ao iniciar a WebUI.
-2. Inicie a WebUI com `browser.mode: auto`, o padrão. O Harness UI detecta os componentes instalados e prepara o navegador compartilhado. Confira o estado e os componentes em **Configurações → Ambientes → Navegador**. Se a inicialização falhar, resolva o erro e use **Tentar iniciar o navegador novamente**.
+2. Inicie a WebUI com `browser.mode: auto`, o padrão. O Harness UI detecta os componentes instalados e prepara o navegador compartilhado. Confira o estado e os componentes em **Configurações → Ambientes → Navegador do Host**. Se a inicialização falhar, resolva o erro e use **Tentar iniciar o navegador novamente**.
 3. Abra uma conversa em **Controle total** e peça ao agente que navegue. A execução recebe ferramentas de navegação quando o navegador já está pronto no momento da admissão. A primeira navegação ou criação de aba abre a janela da conversa. Você também pode escolher **Navegador → Abrir navegador**, inclusive durante uma execução.
 4. O primeiro uso em tempo real exibe o visor sem mudar o foco do teclado. Se o painel de arquivos ou alterações estiver aberto ou a tela for estreita, escolha **Ver navegador**. Fechar o visor mantém o navegador ativo e impede que o visor abra automaticamente outra vez naquela execução.
 5. Para fazer login ou corrigir algo manualmente no Linux, escolha **Assumir controle**, conclua a ação e escolha **Devolver ao agente**. No macOS, escolha **Pausar automação**, use o navegador localmente no Mac e escolha **Retomar automação**.
 
-O navegador dispensa um controle por conversa ou uma entrada manual de capacidade. Use **Configurações → Ambientes → Navegador** para escolher o modo global Automático/Desativado e substituir caminhos de executáveis. Salve e reinicie após mudar essas opções. Conversas comuns, arquivos e shell não reservam páginas de navegador para a conversa. A inicialização do navegador não atrasa a execução. Se ele estiver indisponível, o agente recebe o motivo e continua sem as ferramentas de navegação. Depois de restaurar o navegador, inicie uma nova execução para usá-lo. As ferramentas não são acrescentadas a uma execução ativa.
+Ative **Navegador do host** em **Ambientes** na conversa. Use **Configurações → Ambientes → Navegador do Host** para escolher o modo global Automático/Desativado e substituir caminhos de executáveis. Salve e reinicie após mudar essas opções. Conversas comuns, arquivos e shell não reservam páginas de navegador para a conversa. A inicialização do navegador não atrasa a execução. Se ele estiver indisponível, o agente recebe o motivo e continua sem as ferramentas de navegação. Depois de restaurar o navegador, inicie uma nova execução para usá-lo. As ferramentas não são acrescentadas a uma execução ativa.
 
 ### Instale os componentes do host
 
@@ -61,7 +61,7 @@ A seleção automática dá preferência aos navegadores instalados nesta ordem:
 
 A detecção automática seleciona o primeiro adaptador completo nessa ordem. WayVNC precisa de sockets Unix privados e suporte a visualização com entrada desativada. Os desktops Linux usam diretórios próprios e privados de exibição e execução, isolados do desktop de qualquer usuário conectado. Um gerenciador X11, como Openbox, Fluxbox, IceWM ou twm, permite arrastar e fechar janelas. A navegação básica funciona sem ele.
 
-Para substituir um caminho, abra **Configurações → Ambientes → Navegador**, escolha um executável detectado ou selecione **Outro** e forneça o caminho absoluto. Salve e reinicie. **Automático** limpa o caminho personalizado. Caminhos explícitos inválidos são rejeitados imediatamente. **Detectar** verifica o rascunho atual e atualiza o resultado para componentes obrigatórios e opcionais, sem salvar nem iniciar o navegador. A detecção bem-sucedida ainda pode ser seguida de um erro de inicialização, como uma biblioteca compartilhada ausente ou falta de permissão para a tela.
+Para substituir um caminho, abra **Configurações → Ambientes → Navegador do Host**, escolha um executável detectado ou selecione **Outro** e forneça o caminho absoluto. Salve e reinicie. **Automático** limpa o caminho personalizado. Caminhos explícitos inválidos são rejeitados imediatamente. **Detectar** verifica o rascunho atual e atualiza o resultado para componentes obrigatórios e opcionais, sem salvar nem iniciar o navegador. A detecção bem-sucedida ainda pode ser seguida de um erro de inicialização, como uma biblioteca compartilhada ausente ou falta de permissão para a tela.
 
 **Configuração ativa** mostra as opções em uso no aplicativo atual. Mudanças salvas no navegador entram em vigor após reiniciar o Harness UI. **Tentar novamente** usa a configuração ativa sem abrir páginas de conversas.
 
@@ -117,3 +117,11 @@ No Linux, quem assume o controle pode ver e operar outras janelas no desktop pri
 A captura dispensa assumir o controle e mantém o agente trabalhando. O editor suspende apenas a entrada remota e a sincronização de texto deste visor. Antes de copiar, ele aguarda as gravações de texto já solicitadas à área de transferência. Quando estiver pronto para enviar, cole a imagem no campo de mensagem.
 
 As dimensões do PNG seguem o recorte em pixels da imagem original, independentemente do zoom da prévia e da densidade da tela. Os atalhos de teclado editam marcas existentes. Criar marcas ou recortes exige um dispositivo apontador. Se a cópia ou exportação falhar, as edições são preservadas. Tente novamente ou use **Baixar PNG**, que mantém o editor aberto. Ao fechar, confirme se texto ou histórico de alterações serão descartados. A colagem em conversas segue os limites normais de anexos.
+
+## Navegador do dispositivo
+
+Ative **Controle do navegador** ao [conectar um dispositivo](environments-and-projects.md#connect-and-approve-envd). Se já estiver pareado, reinicie o Envd com o comando anterior e `--browser auto` ou defina `A13N_ENVD_BROWSER_MODE=auto`.
+
+Para usar as abas abertas, ative a depuração remota em `chrome://inspect/#remote-debugging` no dispositivo e aceite a solicitação de conexão. Se não encontrar um endpoint, o modo `auto` abre o navegador com um perfil separado.
+
+Em **Ambientes** na conversa, ative **Navegador** ao lado do dispositivo, selecione **Navegador padrão** e aplique as alterações.

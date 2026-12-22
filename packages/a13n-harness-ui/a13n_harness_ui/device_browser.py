@@ -213,6 +213,8 @@ class DeviceBrowsers:
         supported = bool(online and carrier is not None and carrier.supported)
         if not online:
             phase, reason = BrowserPhase.DISCONNECTED, "device_offline"
+        elif carrier is not None and not carrier.advertises_browser:
+            reason = "browser_disabled"
         elif blocked is not None:
             phase, reason = blocked
         elif carrier is not None and carrier.task is not None and phase in {BrowserPhase.IDLE, *_TERMINAL}:

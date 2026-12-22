@@ -36,7 +36,7 @@ from a13n_harness_ui.configuration.models import (
     WebSocketDeviceTransport,
     canonical_digest,
 )
-from a13n_harness_ui.device_browser import DeviceBrowserCarrier, DeviceBrowsers
+from a13n_harness_ui.device_browser import BrowserPhase, DeviceBrowserCarrier, DeviceBrowsers, DeviceBrowserStatus
 from a13n_harness_ui.environment_monitoring import MonitoringSource
 from a13n_harness_ui.errors import EnvironmentLifecycleError, HarnessUiError
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyStore
@@ -365,6 +365,18 @@ class DeviceConnections:
         return await (await self._websocket_connections(resource, token)).acquire_device(
             expected_device_id=resource.device_id, timeout=resource.transport.configuration.connection_timeout
         )
+
+    async def browser_status(self, device_id: str) -> DeviceBrowserStatus:
+        resource = self._browser_registrations.get(device_id)
+        if resource is not None and isinstance(resource.transport, HttpDeviceTransport):
+            return DeviceBrowserStatus(
+                device_id=device_id,
+                online=False,
+                browser_supported=False,
+                phase=BrowserPhase.DISCONNECTED,
+                reason="transport_unsupported",
+            )
+        return await self.browsers.describe(device_id)
 
     async def info(self, resource: DeviceResource) -> DeviceInfo:
         summary = DeviceSummary.from_resource(resource)

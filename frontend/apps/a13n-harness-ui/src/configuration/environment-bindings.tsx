@@ -15,11 +15,12 @@ import {
 import styles from "./environments.module.css";
 import type { Schema } from "../transport/client";
 import {
-  deviceBrowserHostUpdate,
+  deviceBrowserIssue,
   useDeviceBrowserStatus,
 } from "../browser/device-status";
 import { ErrorNotice } from "../shell/ui";
 import { DeviceDirectory, useDeviceInfo, useDevices } from "./device-directory";
+import { DeviceBrowserHelp } from "./device-setup-guide";
 import { ConnectDevice } from "./connect-device";
 import {
   fullControl,
@@ -268,8 +269,7 @@ export function EnvironmentBindings({
                 </div>
               </div>
               <div className={styles.deviceActions}>
-                {configured !== false && <BindingStatus deviceId={deviceId} />}
-                <DeviceBrowserToggle
+                <DeviceActions
                   deviceId={deviceId}
                   name={name}
                   checked={browserOn}
@@ -458,9 +458,6 @@ export function EnvironmentBindings({
           if (!open) setRemoving(undefined);
         }}
         title={t("Remove directory?")}
-        description={t(
-          "Remove this directory from the environment? Files, the device connection, and run history are kept.",
-        )}
         closeLabel={t("Close")}
         footer={
           <>
@@ -621,7 +618,7 @@ function DeviceEnvironmentEditor({
             description={
               permission === "full"
                 ? t(
-                    "Allows file access, commands, and any enabled desktop controls. Desktop access extends beyond the directories below. Screenshots may be sent to the model and saved in chat history.",
+                    "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.",
                   )
                 : permission === "read_only"
                   ? t(
@@ -796,27 +793,7 @@ function DeviceEnvironmentEditor({
   );
 }
 
-function BindingStatus({ deviceId }: { deviceId: string }) {
-  const { t } = useTranslation();
-  const info = useDeviceInfo(deviceId, false);
-  return (
-    <Button
-      type="button"
-      size="sm"
-      variant="ghost"
-      loading={info.isFetching}
-      onClick={() => void info.refetch()}
-    >
-      {info.data
-        ? info.data.available
-          ? t("Online · Recheck")
-          : t("Offline · Retry")
-        : t("Check connection")}
-    </Button>
-  );
-}
-
-function DeviceBrowserToggle({
+function DeviceActions({
   deviceId,
   name,
   checked,
@@ -833,34 +810,51 @@ function DeviceBrowserToggle({
 }) {
   const { t } = useTranslation();
   const hintId = useId();
-  const { data: status } = useDeviceBrowserStatus(deviceId, {
-    enabled: configured,
-  });
-  const hostUpdate = deviceBrowserHostUpdate(status, t);
-  const unavailable = status?.online && !status.browser_supported;
+  const info = useDeviceInfo(deviceId, false);
+  const browser = useDeviceBrowserStatus(deviceId, { enabled: configured });
+  const issue = browser.isError
+    ? { label: t("Status unavailable"), guidance: t("Retry connection") }
+    : deviceBrowserIssue(browser.data, t);
   return (
-    <div>
-      <span
-        className="flex items-center gap-2 text-sm"
-        title={
-          hostUpdate?.label ??
-          (unavailable ? t("Browser control is off on this Device") : undefined)
-        }
-      >
+    <>
+      {configured && (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          loading={info.isFetching}
+          onClick={() => {
+            void info.refetch();
+            void browser.refetch();
+          }}
+        >
+          {info.data
+            ? info.data.available
+              ? t("Online · Recheck")
+              : t("Offline · Retry")
+            : t("Check connection")}
+        </Button>
+      )}
+      <div className="flex items-center gap-2 text-sm">
+        {issue && (
+          <>
+            <span id={hintId} className="sr-only">
+              {issue.label}
+            </span>
+            <DeviceBrowserHelp issue={issue} />
+          </>
+        )}
         {t("Browser")}
         <Switch
           aria-label={t("Browser control for {{name}}", { name })}
-          aria-describedby={hostUpdate ? hintId : undefined}
+          aria-describedby={issue ? hintId : undefined}
           checked={checked}
-          disabled={!checked && (!configured || !canAdd || !!unavailable)}
+          disabled={
+            !checked && (!configured || !canAdd || !browser.data || !!issue)
+          }
           onCheckedChange={onChange}
         />
-      </span>
-      {hostUpdate && (
-        <p id={hintId} className="mt-1 max-w-xs text-sm text-muted-foreground">
-          {hostUpdate.guidance}
-        </p>
-      )}
-    </div>
+      </div>
+    </>
   );
 }

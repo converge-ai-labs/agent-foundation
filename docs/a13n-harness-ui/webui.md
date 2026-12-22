@@ -122,7 +122,7 @@ With a Project attached and computer sharing enabled:
 - **Files:** Browse directories, preview Markdown, search (`Cmd/Ctrl+F`), rename/upload/delete files, or select lines and click **Add to chat** to attach a snapshot.
 - **Changes:** Inspect Git diffs and attach selected hunks directly to the composer.
 - **Terminal:** Open a shared native terminal running under the server account.
-- **Host browser:** Let the Agent browse or annotate screenshots together—see [Host browser](host-browser.md#browse-on-the-host).
+- **Browsers:** Open **Chat options → Environments** to select the [Host browser](host-browser.md#first-time-setup) or a [Device browser](host-browser.md#device-browser) for this conversation. Choose **Default browser** if you enable more than one. The next Run uses your selection.
 - **Interactive MCP Apps:** Opted-in [MCP Apps](mcp-apps.md) render inline beside tool results; click **Open App** and **Activate interactions** to use them.
 
 ### Work in a separate Git worktree

@@ -227,13 +227,14 @@ it("connects inline, waits for the approved resource ID, and saves a remote-only
   let wizard = await screen.findByRole("dialog", { name: "Connect device" });
   expect(await within(wizard).findByText("ABCD-1234")).not.toBeNull();
   await user.click(
-    within(wizard).getByRole("switch", { name: /Enable shell execution/ }),
+    within(wizard).getByRole("switch", { name: /Shell execution/ }),
   );
-  expect(
-    within(wizard).getByText(
-      `A13N_ENVD_FULL_CONTROL=1 a13n-envd connect '${window.location.origin}' --computer-use false`,
-    ),
-  ).not.toBeNull();
+  await user.click(
+    within(wizard).getByRole("button", { name: "Copy command" }),
+  );
+  expect(await navigator.clipboard.readText()).toBe(
+    `A13N_ENVD_FULL_CONTROL=1 a13n-envd connect '${window.location.origin}' --computer-use false`,
+  );
   await user.click(
     within(wizard).getByRole("button", { name: "Approve Device" }),
   );
@@ -331,15 +332,18 @@ it("remembers the wizard's browser toggle and channel when reopened", async () =
   await user.click(wizard.getByRole("switch", { name: "Browser control" }));
   const channel = wizard.getByRole("combobox", { name: "Browser channel" });
   expect(channel.textContent).toBe("Google Chrome");
-  expect(wizard.getByText("chrome://inspect/#remote-debugging")).toBeTruthy();
+  expect(
+    wizard.getByRole("link", { name: "Setup guide" }).getAttribute("href"),
+  ).toBe(
+    "https://a13n.dev/docs/a13n-harness-ui/environments-and-projects#connect-and-approve-envd",
+  );
   await user.click(channel);
   await user.click(
     await screen.findByRole("option", { name: "Microsoft Edge" }),
   );
-  expect(wizard.getByText("edge://inspect/#remote-debugging")).toBeTruthy();
-  expect(
-    wizard.getByText(/--browser auto --browser-channel edge/),
-  ).toBeTruthy();
+  expect(wizard.getByText(/^A13N_ENVD_/).textContent).toContain(
+    "--browser auto --browser-channel edge",
+  );
   expect(
     JSON.parse(window.localStorage.getItem(browserPreferenceKey)!),
   ).toEqual({
@@ -354,9 +358,9 @@ it("remembers the wizard's browser toggle and channel when reopened", async () =
   expect(
     wizard.getByRole("combobox", { name: "Browser channel" }).textContent,
   ).toBe("Microsoft Edge");
-  expect(
-    wizard.getByText(/--browser auto --browser-channel edge/),
-  ).toBeTruthy();
+  expect(wizard.getByText(/^A13N_ENVD_/).textContent).toContain(
+    "--browser auto --browser-channel edge",
+  );
 
   await user.click(browser);
   await closeWizard(wizard);
@@ -364,7 +368,9 @@ it("remembers the wizard's browser toggle and channel when reopened", async () =
   expect(
     wizard.queryByRole("combobox", { name: "Browser channel" }),
   ).toBeNull();
-  expect(wizard.queryByText(/--browser/)).toBeNull();
+  expect(wizard.getByText(/^A13N_ENVD_/).textContent).not.toContain(
+    "--browser",
+  );
   await user.click(wizard.getByRole("switch", { name: "Browser control" }));
   expect(
     wizard.getByRole("combobox", { name: "Browser channel" }).textContent,
@@ -407,11 +413,9 @@ it("offers Browser control during pairing and shows the connected Device capabil
   const browser = wizard.getByRole("switch", { name: "Browser control" });
   expect(browser.getAttribute("aria-checked")).toBe("false");
   await user.click(browser);
-  expect(
-    wizard.getByText(
-      /A13N_ENVD_FULL_CONTROL=0 .* --computer-use false --browser auto/,
-    ),
-  ).toBeTruthy();
+  expect(wizard.getByText(/^A13N_ENVD_/).textContent).toMatch(
+    /A13N_ENVD_FULL_CONTROL=0 .* --computer-use false --browser auto/,
+  );
   await user.click(
     await wizard.findByRole("button", { name: "Approve Device" }),
   );

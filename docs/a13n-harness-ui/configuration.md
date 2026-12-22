@@ -139,7 +139,9 @@ Configure the managed or custom `a13n-envd` executable, local Computer Use (`com
 
 ## Host browser
 
-Override the Chromium executable path or sandbox flags under `browser:` in `a13n-harness-ui.yaml`. See [Host browser](host-browser.md).
+Use `browser.mode` in `a13n-harness-ui.yaml` to prepare the Host browser at startup (`auto`, the default) or turn it off (`disabled`). The local backend accepts absolute paths in `browser.executable` and `browser.vnc_executable`. Save and restart Harness UI to apply changes.
+
+Set `defaults.browser_bindings` in a Project file to choose the browsers for its conversations. Use `host` or configured Device IDs, each once. The first entry is the default. For example, `browser_bindings: [device-studio, host]` selects `device-studio` first. Use `[]` to turn off browser tools or change the selection in the conversation's **Environments**. See [Host and Device browsers](host-browser.md).
 
 ## WebUI allowed origins
 

@@ -3,7 +3,7 @@ title: 运行环境与项目
 description: 组织多根目录代码项目，在 Full Control 与 Envd 操作系统沙箱间切换，并将远程 Envd 设备绑定到 Harness UI。
 ---
 
-**Environment** 决定智能体在哪里读写文件和执行命令；**Project** 用于归类对话并提供默认工作目录与初始配置。
+环境 决定智能体在哪里读写文件和执行命令；项目 用于归类对话并提供默认工作目录与初始配置。
 
 ## 选择运行环境
 
@@ -17,7 +17,7 @@ a13n-harness-ui --environment-mode full-control
 a13n-harness-ui --environment-mode sandbox
 ```
 
-- 在 TUI 中使用 `/environment`，或在 WebUI 输入框打开 **Environments** 为后续轮次切换模式。
+- 在 TUI 中使用 `/environment`，或在 WebUI 输入框打开「对话选项 → 环境」，切换后续轮次的运行模式。
 - 使用 `--environment-profile <id>` 选择自定义配置集（通过 `a13n-harness-ui environment list --format json` 查看）。
 
 ## 执行权限
@@ -29,12 +29,12 @@ a13n-harness-ui --environment-mode sandbox
 | `environment-desktop` | 通过本地 Envd 以 Full Control 运行并启用计算机使用   |
 | `environment-sandbox` | Envd 操作系统沙箱隔离文件与进程（继承宿主机网络）    |
 
-- **Full Control** 继承当前终端的 `PATH`、已导出环境变量与账号权限。
-- **Sandbox** 将写入限制在项目根目录与线程 `tmp/` 内；Linux 与 macOS 同时限制读取，Windows（实验性 MXC）限制写入但允许较宽的本地读取。沙箱就绪失败会明确报错，绝不会静默降级为 Full Control。各平台边界详见 [Envd 隔离](../a13n-envd/isolation.md)。
+- 「完全控制」继承当前终端的 `PATH`、已导出环境变量与账号权限。
+- 「沙箱」将写入限制在项目根目录与线程 `tmp/` 内；Linux 与 macOS 同时限制读取，Windows（实验性 MXC）限制写入但允许较宽的本地读取。沙箱启动失败时，先按错误提示修复环境再重试。各平台边界详见 [Envd 隔离](../a13n-envd/isolation.md)。
 
 ### 管理本地 envd
 
-在 **Settings → Environments → Local runtime**（或通过 CLI）安装、启动、检查或停止 Sandbox 与本地计算机使用所需的托管 Envd：
+在「设置 → 环境 → 本地运行时」（或通过 CLI）安装、启动、检查或停止 Sandbox 与本地计算机使用所需的托管 Envd：
 
 ```console
 a13n-harness-ui environment status
@@ -42,7 +42,7 @@ a13n-harness-ui environment check --profile environment-envd
 a13n-harness-ui environment configure --profile environment-envd
 ```
 
-如需启用本地计算机使用，在 **Settings → Environments** 开启 **Desktop capability**，重启 Harness UI 后在宿主机执行 **Check permissions**。
+如需启用本地计算机使用，在「设置 → 环境」开启「桌面功能」，重启 Harness UI 后在宿主机执行「检查权限」。
 
 ## 项目文件参考
 
@@ -63,7 +63,7 @@ roots:
 
 ### 新对话默认值
 
-在项目文件中添加 `defaults`（或在 WebUI 的 **Project settings** 中编辑）：
+在项目文件中添加 `defaults`（或在 WebUI 的「项目设置」中编辑）：
 
 ```yaml
 defaults:
@@ -74,7 +74,7 @@ defaults:
   mcp_servers: []
 ```
 
-新对话优先级：显式启动/界面选择 → 项目默认值 → 智能体默认值 → 根 YAML 默认值。已有对话保持原配置，除非你显式点击 **Apply Project defaults**。
+新对话优先级：显式启动/界面选择 → 项目默认值 → 智能体默认值 → 根 YAML 默认值。已有对话可点击「应用项目默认设置」更新。
 
 ## 添加设备绑定
 
@@ -82,24 +82,31 @@ defaults:
 
 ### 连接并批准 Envd
 
-1. 在远程计算机上运行：
+1. 在要连接的电脑上[安装 Envd](../a13n-envd/installation.md)，确保能在终端通过 `PATH` 找到 `a13n-envd`。用这台电脑能访问的 HTTPS 地址打开 WebUI。向导会使用当前地址，命令里的 `localhost` 指向执行命令的电脑。
+2. 打开「设置 → 环境 → 设备」，点击「连接设备」。也可以从「对话选项 → 环境」进入。选择设备终端和需要的权限，然后点击「复制命令」。
+3. 在设备上运行命令，保持终端开启。核对 WebUI 和终端显示的验证码，一致后点击「批准设备」。
+4. 看到「设备在线」后，在设置中点击「完成」，或在环境编辑器中点击「选择目录」。如需访问文件，选择工作目录和「允许的操作」，再保存环境。如果只用浏览器，直接开启设备旁的「浏览器」即可。
+
+| 向导选项        | 命令授予的权限                                                                                                                                              |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 执行 Shell 命令 | `A13N_ENVD_FULL_CONTROL=1` 允许以设备用户身份在沙箱外执行命令。只需访问文件时，保持关闭。                                                                   |
+| 浏览器控制      | `--browser auto` 优先连接已有浏览器；找不到调试端口时，改用独立配置。可通过「浏览器渠道」选择其他浏览器。详见[设备浏览器](host-browser.md#device-browser)。 |
+| 高级 → 桌面控制 | `--computer-use true` 允许查看和操作桌面。请在设备上授予桌面权限。截图可能会发给模型并保存到对话历史中。                                                    |
+
+**重启后重新连接：** 再次运行原命令，保留环境变量和权限参数。Envd 会复用已保存的凭据。设备重启后，下一轮运行可以新建 Envd 会话。重试之前的命令前，请先检查上次的执行结果。
+
+**连接多个主机：** 每台主机分别启动一个进程，用 `--instance` 区分设备身份，用 `--host` 给保存的连接命名。例如，重新连接第一台主机时，运行 `a13n-envd connect work --instance office`。
 
 ```console
-a13n-envd connect https://your-webui-host.example.com --host work
+a13n-envd connect https://work.example.com --instance office --host work
+a13n-envd connect https://home.example.com --instance personal --host home
 ```
 
-2. 在 WebUI 中打开打印的审批链接并确认验证码。
-3. 在 **Project settings → Environments**（或 **Conversation details → Configuration**）中挂载已批准的设备，选择工作目录并设置允许的操作。
-
-如需手动定义 HTTP 或反向 WebSocket 设备，可在 `devices/*.yaml` 中使用凭据引用（切勿写入明文 Token）。
-
-设备离线时，对话可以略过该设备上的可选技能和上下文。需要读写文件或执行命令的请求仍指向原设备。要继续使用该设备，请重新连接后发送一条新消息。
-
-如果原设备重启且设置未变，下一轮需要用到它时会开启新会话，并在对话中提示。系统不会重放之前的命令。重试前，请先核对原命令是否已执行、是否产生了影响。
+已有 HTTP 或反向 WebSocket 连接时，选择「手动连接」，或在 `devices/*.yaml` 中使用凭据引用。详见 [Envd 连接设置](../a13n-envd/configuration.md#connect-to-harness-ui)。
 
 ### 撤销设备
 
-在 **Settings → Environments → Devices** 中点击 **Revoke** 可立即吊销设备凭据，阻止后续连接；移除本地配置仅删除保存的条目，不会影响远程文件。
+打开「设置 → 环境 → 设备」，点击「撤销」即可吊销凭据并断开设备连接。要移除保存的配置，请先清除默认设置和项目中的引用，再点击「移除」。文件仍保存在设备上。
 
 ## 自定义环境配置集
 
