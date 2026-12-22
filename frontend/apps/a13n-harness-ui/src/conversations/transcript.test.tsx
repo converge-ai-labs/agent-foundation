@@ -637,12 +637,19 @@ it("hides legacy wrapped Antigravity finish_silently calls and results without s
   expect(screen.getByText("Other MCP finish_silently")).toBeTruthy();
 });
 
-it("renders standalone Goal markers as styled pills, suppresses streaming prefixes, and strips markers from Copy", () => {
+it("renders standalone Goal markers as styled pills, suppresses streaming prefixes, and strips markers from Copy", async () => {
+  const user = userEvent.setup();
+  const writeText = vi.spyOn(navigator.clipboard, "writeText");
   const view = render(
     <ConversationTranscript
       entries={[
         {
           position: 0,
+          message_kind: "request",
+          parts: [{ kind: "user", text: "Verify everything." }],
+        } as Schema<"TranscriptEntry">,
+        {
+          position: 1,
           message_kind: "response",
           parts: [
             {
@@ -654,12 +661,25 @@ it("renders standalone Goal markers as styled pills, suppresses streaming prefix
       ]}
       blocks={[]}
       localInputs={[]}
+      turns={[
+        {
+          turn_id: "turn-0",
+          input_position: 0,
+          end_position: 2,
+          final_position: 1,
+          preview: "Verify everything.",
+        },
+      ]}
       threadId="goal-thread"
     />,
   );
   expect(screen.getByText("Verified every requirement.")).toBeTruthy();
   expect(screen.getByRole("status").textContent).toContain("Goal verified");
   expect(view.container.textContent).not.toContain("[GOAL_COMPLETE]");
+  await user.click(
+    screen.getAllByRole("button", { name: "Copy message" }).at(-1)!,
+  );
+  expect(writeText).toHaveBeenLastCalledWith("Verified every requirement.");
 
   // Marker-only reply renders only the styled badge with no empty prose paragraph.
   view.rerender(
@@ -717,6 +737,46 @@ it("renders standalone Goal markers as styled pills, suppresses streaming prefix
   );
   expect(screen.queryByRole("status")).toBeNull();
   expect(screen.getByText("[GOAL_COMPLETE]")).toBeTruthy();
+
+  // Indented Markdown code blocks keep literal marker lines intact in render and Copy.
+  const indentedExample =
+    "Example:\n\n    first line\n    [GOAL_COMPLETE]\n    last line";
+  view.rerender(
+    <ConversationTranscript
+      entries={[
+        {
+          position: 2,
+          message_kind: "request",
+          parts: [{ kind: "user", text: "Show an indented code example." }],
+        } as Schema<"TranscriptEntry">,
+        {
+          position: 3,
+          message_kind: "response",
+          parts: [{ kind: "assistant", text: indentedExample }],
+        } as Schema<"TranscriptEntry">,
+      ]}
+      blocks={[]}
+      localInputs={[]}
+      turns={[
+        {
+          turn_id: "turn-3",
+          input_position: 2,
+          end_position: 4,
+          final_position: 3,
+          preview: "Show an indented code example.",
+        },
+      ]}
+      threadId="goal-thread"
+    />,
+  );
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(view.container.querySelector("pre code")?.textContent).toContain(
+    "first line\n[GOAL_COMPLETE]\nlast line",
+  );
+  await user.click(
+    screen.getAllByRole("button", { name: "Copy message" }).at(-1)!,
+  );
+  expect(writeText).toHaveBeenLastCalledWith(indentedExample);
 
   // Streaming unterminated exact marker stays hidden until finalized or extended into prose.
   view.rerender(

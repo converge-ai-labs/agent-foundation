@@ -15,7 +15,23 @@ const CONTROL_MARKERS = [
   FINISH_SILENTLY_MARKER,
 ] as const;
 
-const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})([^\r\n]*)$/;
+const FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})([^\r\n]*)$/;
+
+function isIndentedCode(line: string): boolean {
+  let columns = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === " ") {
+      columns += 1;
+    } else if (ch === "\t") {
+      columns += 4 - (columns % 4);
+    } else {
+      break;
+    }
+    if (columns >= 4) return true;
+  }
+  return false;
+}
 
 function isFenceClose(line: string, char: string, length: number): boolean {
   const stripped = line.trim();
@@ -123,6 +139,11 @@ export function stripControlMarkersWithRanges(
     if (inFence) {
       keptIndices.push(index);
       if (isFenceClose(line, inFence[0], inFence[1])) inFence = null;
+      index++;
+      continue;
+    }
+    if (isIndentedCode(line)) {
+      keptIndices.push(index);
       index++;
       continue;
     }

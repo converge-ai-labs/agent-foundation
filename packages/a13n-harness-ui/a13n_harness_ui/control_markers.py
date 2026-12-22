@@ -16,8 +16,23 @@ GOAL_BLOCKED_MARKER = "[GOAL_BLOCKED]"
 GoalMarkerKind = Literal["complete", "blocked"]
 
 _CONTROL_MARKERS = (GOAL_COMPLETE_MARKER, GOAL_BLOCKED_MARKER, FINISH_SILENTLY_MARKER)
-_FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})([^\r\n]*)$")
+_FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})([^\r\n]*)$")
 _MAX_QUIET_PREFIX_CHARS = 64
+
+
+def _is_indented_code(line: str) -> bool:
+    """Return True for lines with 4+ leading columns (CommonMark indented code)."""
+    columns = 0
+    for ch in line:
+        if ch == " ":
+            columns += 1
+        elif ch == "\t":
+            columns += 4 - (columns % 4)
+        else:
+            break
+        if columns >= 4:
+            return True
+    return False
 
 
 def _fence_close(line: str, char: str, length: int) -> bool:
@@ -56,16 +71,18 @@ def _match_single_marker_fence(
 
 def is_quiet_completion_marker(text: str) -> bool:
     """Return True when text is solely a standalone [FINISH_SILENTLY] marker."""
-    stripped = text.strip()
-    if stripped == FINISH_SILENTLY_MARKER:
-        return True
     lines = text.splitlines()
     start = 0
     while start < len(lines) and not lines[start].strip():
         start += 1
     if start >= len(lines):
         return False
-    match = _FENCE_OPEN_RE.match(lines[start])
+    first = lines[start]
+    if _is_indented_code(first):
+        return False
+    if first.strip() == FINISH_SILENTLY_MARKER:
+        return all(not line.strip() for line in lines[start + 1 :])
+    match = _FENCE_OPEN_RE.match(first)
     if match is None:
         return False
     fence, info = match.group(1), match.group(2)
@@ -80,9 +97,15 @@ def is_quiet_completion_prefix(text: str) -> bool:
     """Return True while streamed text could still resolve to [FINISH_SILENTLY]."""
     if len(text) > _MAX_QUIET_PREFIX_CHARS:
         return False
-    stripped = text.lstrip()
-    if not stripped:
+    lines = text.splitlines(keepends=True)
+    start = 0
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    if start >= len(lines):
         return True
+    if _is_indented_code(lines[start]):
+        return False
+    stripped = "".join(lines[start:]).lstrip()
     if FINISH_SILENTLY_MARKER.startswith(stripped):
         return True
     if stripped.startswith(FINISH_SILENTLY_MARKER):
@@ -161,6 +184,10 @@ def strip_control_markers_with_ranges(
             kept_indices.append(index)
             if _fence_close(line, in_fence[0], in_fence[1]):
                 in_fence = None
+            index += 1
+            continue
+        if _is_indented_code(line):
+            kept_indices.append(index)
             index += 1
             continue
         match = _FENCE_OPEN_RE.match(line.rstrip("\r\n"))

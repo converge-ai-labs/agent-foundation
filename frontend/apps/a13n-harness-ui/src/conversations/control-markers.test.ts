@@ -29,6 +29,30 @@ it("strips standalone Goal and quiet-completion markers while preserving inline 
     goalMarker: undefined,
   });
 
+  const indentedCode = [
+    "Example:",
+    "",
+    "    first line",
+    `    ${GOAL_COMPLETE_MARKER}`,
+    "    last line",
+  ].join("\n");
+  expect(stripControlMarkers(indentedCode)).toEqual({
+    text: indentedCode,
+    goalMarker: undefined,
+  });
+  expect(stripControlMarkers(`\t${GOAL_BLOCKED_MARKER}`)).toEqual({
+    text: `\t${GOAL_BLOCKED_MARKER}`,
+    goalMarker: undefined,
+  });
+  expect(
+    stripControlMarkers(`    ${GOAL_COMPLETE_MARKER.slice(0, 6)}`, {
+      streaming: true,
+    }),
+  ).toEqual({
+    text: `    ${GOAL_COMPLETE_MARKER.slice(0, 6)}`,
+    goalMarker: undefined,
+  });
+
   expect(
     stripControlMarkers(`All checks passed.\n${GOAL_COMPLETE_MARKER}`),
   ).toEqual({

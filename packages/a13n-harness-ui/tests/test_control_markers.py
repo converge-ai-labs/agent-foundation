@@ -35,6 +35,8 @@ from pydantic_ai.messages import ModelResponse, TextPart
     [
         (FINISH_SILENTLY_MARKER, True),
         (f"  {FINISH_SILENTLY_MARKER} \n", True),
+        (f"    {FINISH_SILENTLY_MARKER}\n", False),
+        (f"\t{FINISH_SILENTLY_MARKER}\n", False),
         (f"```\n{FINISH_SILENTLY_MARKER}\n```", True),
         (f"```text\n{FINISH_SILENTLY_MARKER}\n```", False),
         (f"~~~\n  {FINISH_SILENTLY_MARKER}\n~~~", True),
@@ -55,6 +57,8 @@ def test_is_quiet_completion_marker(text: str, expected: bool) -> None:
         ("[", True),
         ("[FINISH_", True),
         (f"  {FINISH_SILENTLY_MARKER}\n ", True),
+        (f"    {FINISH_SILENTLY_MARKER}", False),
+        ("    [FIN", False),
         ("```\n[FIN", True),
         ("```\n[FINISH_SILENTLY]\n``", True),
         ("```python\n", False),
@@ -73,6 +77,14 @@ def test_strip_control_markers_preserves_inline_and_multiline_code() -> None:
 
     code = f'```python\nMARKER = "{GOAL_COMPLETE_MARKER}"\n{GOAL_COMPLETE_MARKER}\n```'
     assert strip_control_markers(code) == (code, None)
+
+    indented_code = f"Example:\n\n    first line\n    {GOAL_COMPLETE_MARKER}\n    last line"
+    assert strip_control_markers(indented_code) == (indented_code, None)
+    assert strip_control_markers(f"\t{GOAL_BLOCKED_MARKER}") == (f"\t{GOAL_BLOCKED_MARKER}", None)
+    assert strip_control_markers(f"    {GOAL_COMPLETE_MARKER[:6]}", streaming=True) == (
+        f"    {GOAL_COMPLETE_MARKER[:6]}",
+        None,
+    )
 
     assert strip_control_markers(f"All checks passed.\n{GOAL_COMPLETE_MARKER}") == ("All checks passed.", "complete")
     assert strip_control_markers(f"```\n{GOAL_COMPLETE_MARKER}\n```") == ("", "complete")
