@@ -7254,7 +7254,7 @@ async def open_harness_ui_app(
                     app._background_tasks = background
                     app._dictation_lookups = background
                     app._thread_links.start(background)
-                    background.start_soon(browsers.prepare)
+                    background.start_soon(browsers.prepare_startup)
                     background.start_soon(run_official_model_updates)
                     memory_organizer.start(background)
                     if app._connectors is not None:

@@ -237,6 +237,7 @@ class HostBrowsers:
         self.runtime: Chromium | None = None
         self.runtime_failed = False
         self.runtime_ready = False
+        self.local_standby = False
         self.prepared = False
         self.startup_error: str | None = None
         self.keepalive: str | None = None
@@ -244,6 +245,7 @@ class HostBrowsers:
         self.native_windows: dict[int, int] = {}
         self.process: asyncio.subprocess.Process | None = None
         self.monitor: asyncio.Task | None = None
+        self._cleanup_task: asyncio.Task[None] | None = None
         self.lifecycle = asyncio.Lock()
         self.control_lock = asyncio.Lock()
         self.operations: set[asyncio.Future[None]] = set()
@@ -337,6 +339,10 @@ class HostBrowsers:
             for target in item.scope.targets
         }
 
+    @property
+    def _standby_ready(self) -> bool:
+        return self.driver is None and self.local_standby and not self.runtime_failed
+
     def runtime_state(self) -> BrowserRuntimeState:
         enabled = self.available and self.configuration.mode != "disabled"
         return BrowserRuntimeState(
@@ -344,7 +350,7 @@ class HostBrowsers:
                 "disabled"
                 if not enabled
                 else "ready"
-                if self.runtime_ready
+                if self.runtime_ready or self._standby_ready
                 else "failed"
                 if self.startup_error
                 else "starting"
@@ -361,7 +367,13 @@ class HostBrowsers:
             if not self.available or self.configuration.mode == "disabled":
                 return BrowserState()
             return BrowserState(
-                status="failed" if self.startup_error else "enabled" if self.runtime_ready else "starting",
+                status=(
+                    "failed"
+                    if self.startup_error
+                    else "enabled"
+                    if self.runtime_ready or self._standby_ready
+                    else "starting"
+                ),
                 features=self.features,
                 error=self.startup_error,
                 geometry_revision=self.geometry_revision,
@@ -390,6 +402,25 @@ class HostBrowsers:
             runtime_generation=self.runtime_generation,
         )
 
+    async def prepare_startup(self) -> None:
+        """Prepare remote backends at startup; keep local Chromium lazy until first use."""
+        if not self.available or self.configuration.mode == "disabled":
+            return
+        if self.driver is not None:
+            await self.prepare()
+            return
+        async with self.control_lock, self.lifecycle:
+            if self.runtime_ready or self.local_standby or self.prepared:
+                return
+            self.startup_error = None
+            try:
+                await require_browser(self.configuration, no_sandbox=self.no_sandbox)
+                self.runtime_failed = False
+                self.local_standby = True
+                self.publish_geometry()
+            except Exception as exc:
+                self.failed(str(exc))
+
     async def prepare(self, *, retry: bool = False) -> None:
         """Prepare the shared process without allocating conversation pages."""
         if not self.available or self.configuration.mode == "disabled":
@@ -401,7 +432,10 @@ class HostBrowsers:
             self.startup_error = None
             try:
                 await self.launch()
+                self.runtime_failed = False
                 self.runtime_ready = True
+                if self.driver is None:
+                    self.local_standby = True
                 self.publish_geometry()
             except Exception as exc:
                 self.failed(str(exc))
@@ -413,25 +447,57 @@ class HostBrowsers:
             return "Browser is disabled in settings."
         if self.startup_error:
             return f"Browser startup failed: {self.startup_error}"
-        if not self.runtime_ready:
+        if not self.runtime_ready and not self._standby_ready:
             return "Browser is still starting."
         return "Thread browser binding is being retired."
 
     async def admit(self, thread_id: str) -> str | None:
-        """Capture only a ready runtime; never prepare it or wait for browser locks."""
+        """Capture only a ready runtime or verified local standby; never launch Chromium here."""
         if not self.available or self.configuration.mode == "disabled":
             return None
         await self.authorize(thread_id)
-        if not self.runtime_ready or self.runtime is None or self.runtime_failed:
+        if self.runtime_failed:
+            return None
+        if not self.runtime_ready and not self._standby_ready:
+            return None
+        if self.runtime_ready and self.runtime is None:
             return None
         item = self.bindings.get(thread_id)
         if item is not None and (item.retiring or (item.closed.is_set() and item.status not in {"stopped", "failed"})):
             return None
         if item is None or item.status in {"stopped", "failed"}:
             item = self.bindings[thread_id] = Binding(status="ready")
-
-            item.scope = self.make_scope(thread_id, item)
+            if self.runtime is not None:
+                item.scope = self.make_scope(thread_id, item)
         return item.identity
+
+    async def ensure_scope(self, thread_id: str, binding: str) -> CdpBrowserBackend:
+        """Wake a local standby Chromium runtime on demand for the first browser operation."""
+        item = self.checked(thread_id, binding)
+        if item.scope is not None and self.runtime_ready and not self.runtime_failed:
+            return item.scope
+        if not self._standby_ready or item.status != "ready":
+            raise failure("Browser is not running.", "not_ready")
+        async with self.control_lock, self.lifecycle:
+            item = self.checked(thread_id, binding)
+            if self.human_thread:
+                raise failure("The user controls the browser. Ask for handback.", "human_control")
+            if item.status != "ready" or self.runtime_failed:
+                raise failure("Browser is not running.", "not_ready")
+            if not self.runtime_ready or self.runtime is None:
+                self.prepared = True
+                self.startup_error = None
+                try:
+                    await self.launch()
+                    self.runtime_failed = False
+                    self.runtime_ready = True
+                    self.publish_geometry()
+                except Exception as exc:
+                    self.failed(str(exc))
+                    raise failure(f"Chromium startup failed: {exc}", "runtime_unavailable") from exc
+            if item.scope is None:
+                item.scope = self.make_scope(thread_id, item)
+            return item.scope
 
     async def open(self, thread_id: str) -> BrowserState:
         await self.authorize(thread_id)
@@ -529,6 +595,7 @@ class HostBrowsers:
         self.handback.stop()
         self.runtime_failed = True
         self.runtime_ready = False
+        self.local_standby = False
         self.startup_error = reason
         self.generation += 1
         self.controller = None
@@ -874,9 +941,24 @@ class HostBrowsers:
             if item and item.status == "ready":
                 self.human_tabs[info["targetId"]] = (self.human_thread, item.identity)
 
+    def _schedule_local_cleanup(self) -> None:
+        if self.driver is not None or self.process is None or self.process.returncode is not None:
+            return
+        if self._cleanup_task is not None and not self._cleanup_task.done():
+            return
+
+        async def cleanup() -> None:
+            async with self.control_lock, self.lifecycle:
+                if self.runtime_failed and self.process is not None:
+                    await self.close_runtime()
+
+        with suppress(RuntimeError):
+            self._cleanup_task = asyncio.create_task(cleanup())
+
     def page_closed(self, target: str) -> None:
         if target == self.keepalive:
             self.failed("The browser runtime window closed. Start the browser to continue.")
+            self._schedule_local_cleanup()
             return
         self.human_tabs.pop(target, None)
         self.detached_urls.pop(target, None)
@@ -1806,6 +1888,10 @@ class HostBrowsers:
             await self.settle_viewers()
         except (OSError, TimeoutError):
             pass
+        cleanup, self._cleanup_task = self._cleanup_task, None
+        if cleanup is not None and cleanup is not asyncio.current_task():
+            cleanup.cancel()
+            await asyncio.gather(cleanup, return_exceptions=True)
         monitor, self.monitor = self.monitor, None
         if monitor:
             monitor.cancel()
@@ -1891,16 +1977,20 @@ class HostBrowserBackend:
             raise failure("The user controls the browser. Ask for handback.", "human_control")
         if self.browsers.geometry_changing:
             raise BrowserError("The browser geometry is changing. Observe before continuing.")
+        scope = item.scope
+        if scope is None and item.status == "ready" and self.browsers._standby_ready:
+            scope = await self.browsers.ensure_scope(self.thread_id, self.binding)
+            item = self.browsers.checked(self.thread_id, self.binding)
         if (
             item.status != "ready"
-            or item.scope is None
+            or scope is None
             or (self.browsers.driver is not None and not self.browsers.runtime_ready)
         ):
             raise failure("Browser is not running.", "not_ready")
         completion = asyncio.get_running_loop().create_future()
         self.browsers.operations.add(completion)
         try:
-            yield item.scope
+            yield scope
         finally:
             self.browsers.operations.discard(completion)
             completion.set_result(None)
@@ -1977,6 +2067,13 @@ class HostBrowserBackend:
             return await scope.wait(condition, revision=revision, timeout=timeout)
 
     async def tabs(self, action: BrowserTabAction, *, target: str = "", url: str = "") -> tuple[BrowserTab, ...]:
+        if action == "list":
+            await self.browsers.authorize(self.thread_id)
+            item = self.browsers.checked(self.thread_id, self.binding)
+            if self.browsers.human_thread:
+                raise failure("The user controls the browser. Ask for handback.", "human_control")
+            if item.status == "ready" and item.scope is None and self.browsers._standby_ready:
+                return ()
         async with self.operation() as scope:
             empty = action == "new" and not await scope.tabs("list")
             before = self.browsers.preview_windows() if empty else None

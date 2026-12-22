@@ -51,7 +51,8 @@ class BrowserContextCapability(AbstractModelContextCapability):
         browsers = self.backend.browsers
         await browsers.authorize(self.backend.thread_id)
         item = browsers.checked(self.backend.thread_id, self.backend.binding)
-        if not browsers.runtime_ready or item.status != "ready" or item.scope is None or item.closed.is_set():
+        ready = (browsers.runtime_ready and item.scope is not None) or browsers._standby_ready
+        if not ready or item.status != "ready" or item.closed.is_set():
             raise BrowserError(
                 "Browser binding is unavailable. Ask the user to reopen the browser; handback cannot repair it."
             )

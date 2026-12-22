@@ -7,6 +7,8 @@ import json
 import logging
 import os
 import secrets
+import signal
+import socket
 import time
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -88,6 +90,148 @@ class BrowserDriver(Protocol):
     async def detach(self) -> None: ...
 
 
+_SINGLETON_FILES = ("SingletonLock", "SingletonCookie", "SingletonSocket")
+_MANAGED_PID_FILE = "browser.pid"
+_LOGGER = logging.getLogger(__name__)
+
+
+def _singleton_lock_pid(root: Path) -> tuple[bool, int | None]:
+    lock = root / "SingletonLock"
+    try:
+        if not lock.is_symlink():
+            return False, None
+        target = os.readlink(lock)
+    except OSError:
+        return False, None
+    host, sep, pid_text = target.rpartition("-")
+    if not sep or not pid_text.isdecimal():
+        return False, None
+    return host == socket.gethostname(), int(pid_text)
+
+
+def _managed_pid_path(root: Path) -> Path:
+    return root.parent / _MANAGED_PID_FILE
+
+
+def _read_managed_pid(root: Path) -> int | None:
+    path = _managed_pid_path(root)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    pid = payload.get("pid")
+    profile = payload.get("profile")
+    if not isinstance(pid, int) or pid <= 1 or not isinstance(profile, str):
+        return None
+    if profile not in {str(root), str(root.resolve())}:
+        return None
+    return pid
+
+
+def _write_managed_pid(root: Path, pid: int) -> None:
+    path = _managed_pid_path(root)
+    payload = json.dumps({"pid": pid, "profile": str(root.resolve())})
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, payload.encode("utf-8"))
+    finally:
+        os.close(fd)
+
+
+def _clear_managed_pid(root: Path, expected_pid: int | None = None) -> None:
+    path = _managed_pid_path(root)
+    if expected_pid is not None:
+        current = _read_managed_pid(root)
+        if current is not None and current != expected_pid:
+            return
+    with suppress(OSError):
+        path.unlink()
+
+
+def _process_alive(pid: int) -> bool:
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+async def _process_owns_profile(pid: int, root: Path) -> bool:
+    markers = {f"--user-data-dir={root}", f"--user-data-dir={root.resolve()}"}
+    proc_cmdline = Path(f"/proc/{pid}/cmdline")
+    if proc_cmdline.exists():
+        try:
+            raw = await asyncio.to_thread(proc_cmdline.read_bytes)
+        except OSError:
+            return False
+        args = raw.decode(errors="ignore").split("\x00")
+        return any(arg in markers for arg in args)
+    if os.name != "posix":
+        return False
+    try:
+        probe = await asyncio.create_subprocess_exec(
+            "ps", "-p", str(pid), "-o", "args=", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+        )
+        stdout, _ = await asyncio.wait_for(probe.communicate(), 2)
+    except (OSError, TimeoutError):
+        return False
+    text = stdout.decode(errors="ignore")
+    return any(marker in text for marker in markers)
+
+
+async def _terminate_pid(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    except PermissionError:
+        return
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if not _process_alive(pid):
+            return
+        await asyncio.sleep(0.05)
+    with suppress(ProcessLookupError, PermissionError):
+        os.kill(pid, signal.SIGKILL)
+    kill_deadline = time.monotonic() + 2.0
+    while time.monotonic() < kill_deadline:
+        if not _process_alive(pid):
+            return
+        await asyncio.sleep(0.05)
+
+
+def _unlink_singleton_files(root: Path) -> None:
+    for name in _SINGLETON_FILES:
+        with suppress(OSError):
+            (root / name).unlink()
+
+
+async def reclaim_local_profile(root: Path) -> None:
+    """Clean stale singleton locks or verified orphaned Harness Chromium processes."""
+    same_host, lock_pid = await asyncio.to_thread(_singleton_lock_pid, root)
+    managed_pid = await asyncio.to_thread(_read_managed_pid, root)
+    candidates: list[int] = []
+    for candidate in (lock_pid if same_host else None, managed_pid):
+        if candidate is not None and candidate > 1 and candidate != os.getpid() and candidate not in candidates:
+            candidates.append(candidate)
+
+    for pid in candidates:
+        if _process_alive(pid) and await _process_owns_profile(pid, root):
+            _LOGGER.warning("Terminating orphaned Harness browser process %s holding %s", pid, root)
+            await _terminate_pid(pid)
+
+    if same_host and lock_pid is not None and not _process_alive(lock_pid):
+        await asyncio.to_thread(_unlink_singleton_files, root)
+    if managed_pid is not None and not _process_alive(managed_pid):
+        await asyncio.to_thread(_clear_managed_pid, root, managed_pid)
+
+
 @dataclass
 class LocalBrowserDriver:
     """Own the native process and presentation; the Host owns its Thread scopes."""
@@ -108,6 +252,7 @@ class LocalBrowserDriver:
         assert self.setup.browser is not None
         await self.desktop.start()
         await asyncio.to_thread(self.root.mkdir, mode=0o700, parents=True, exist_ok=True)
+        await reclaim_local_profile(self.root)
         endpoint = self.root / "DevToolsActivePort"
         endpoint.unlink(missing_ok=True)
         arguments = [
@@ -136,11 +281,20 @@ class LocalBrowserDriver:
         self.process = await asyncio.create_subprocess_exec(
             *arguments, env=self.desktop.env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
         )
+        if isinstance(self.process.pid, int):
+            await asyncio.to_thread(_write_managed_pid, self.root, self.process.pid)
         async with asyncio.timeout(20):
             while True:
                 if self.process.returncode is not None:
+                    code = self.process.returncode
+                    if isinstance(self.process.pid, int):
+                        await asyncio.to_thread(_clear_managed_pid, self.root, self.process.pid)
+                    if code == 0:
+                        raise RuntimeError(
+                            "Chromium exited during startup (code 0); another browser process may still own this profile"
+                        )
                     raise RuntimeError(
-                        "Chromium exited during startup; check executable, system libraries and profile ownership"
+                        f"Chromium exited during startup (code {code}); check executable, system libraries and profile ownership"
                     )
                 if endpoint.exists():
                     parts = (await asyncio.to_thread(endpoint.read_text)).splitlines()
@@ -171,6 +325,8 @@ class LocalBrowserDriver:
         process, self.process = self.process, None
         self.address = None
         await self.stop(process, self.desktop)
+        pid = process.pid if process is not None and isinstance(process.pid, int) else None
+        await asyncio.to_thread(_clear_managed_pid, self.root, pid)
 
 
 class LocalLinuxDriver(LocalBrowserDriver):
