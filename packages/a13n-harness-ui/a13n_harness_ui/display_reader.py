@@ -756,12 +756,15 @@ class DisplayReader:
             envelope_bytes = len(candidate.model_dump_json().encode())
             turn_bytes = (len(turn.model_dump_json().encode()) + bool(turns)) if turn is not None else 0
 
+            unhydrated: Item | None = None
+            metadata = projected.content.get("metadata")
             if (
                 projected.kind == "text_message"
                 and projected.content.get("role") == "assistant"
                 and not projected.content.get("redacted")
                 and not projected.content.get("subagentRunId")
                 and not projected.content.get("acpSessionId")
+                and not (isinstance(metadata, dict) and metadata.get("a13n.context"))
                 and projected.content.get("input_media") is None
                 and (text_ref := projected.content_refs.get("text")) is not None
                 and not text_ref.truncated
@@ -790,6 +793,7 @@ class DisplayReader:
                 if text_edge is not None:
                     hydrated = await read_value(objects, text_edge, text_ref)
                     if isinstance(hydrated, str):
+                        unhydrated = projected
                         projected = projected.model_copy(
                             update={
                                 "content": {**projected.content, "text": hydrated},
@@ -814,8 +818,15 @@ class DisplayReader:
             item_bytes = (len(value.model_dump_json().encode()) + bool(items)) if value is not None else 0
             added = item_bytes + turn_bytes
             total = envelope_bytes + entries_bytes + added
-            if items and total > max_bytes:
-                break
+            if total > max_bytes:
+                if items:
+                    break
+                if unhydrated is not None:
+                    projected = unhydrated
+                    value = compact_work(projected)
+                    item_bytes = len(value.model_dump_json().encode())
+                    added = item_bytes + turn_bytes
+                    total = envelope_bytes + entries_bytes + added
             envelope = candidate
             entries_bytes += added
             if value is not None:
