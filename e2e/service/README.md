@@ -61,6 +61,8 @@ The credential journeys are included in the `docker` selection and require the c
 | `boxd`    | `BOXD_API_KEY`, `BOXD_REGION` (`fra` or `nyc`); optional `BOXD_ORGANIZATION`. The journey uses a 1 vCPU / 4 GiB machine                                 |
 | `kosa8`   | `KOSA8_API_KEY`; optional `KOSA8_REGION` (`us` or `us-ash1`) in the recipe. The journey uses a 2 vCPU / 4 GiB sandbox                                   |
 
+For Modal, set `MODAL_ENVD_IMAGE=auto` to let Service prepare a headless Envd image. The journey's environment variable checks require `python3` in the sandbox. The headless profile does not install it, so the base image must provide it. An explicit image selects preinstalled Envd and requires `startup_command`, which the hosted fixture does not pass.
+
 ```sh
 set -a; . ~/.a13n/.env; set +a; make service-e2e SERVICE_E2E_ARGS="-k e2b"      # the E2B journeys
 set -a; . ~/.a13n/.env; set +a; make service-e2e SERVICE_E2E_ARGS="--hosted"   # include hosted journeys

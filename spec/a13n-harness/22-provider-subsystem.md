@@ -156,7 +156,7 @@ Errors expose bounded Provider and distribution context. They never expose crede
 
 ## Compatibility
 
-Provider `type` values are stable serialized discriminators shared by configuration records, state envelopes, and host APIs. Plugins using this execution-only contract require `a13n-harness>=0.10.0,<0.11.0`. Authors supply Harness execution definitions and, when needed, separate Service management definitions or custom Host management. Installed code provenance is diagnostic metadata, not a per-resource Python package lock.
+Provider `type` values are stable serialized discriminators shared by configuration records, state envelopes, and host APIs. Environment Provider plugins targeting Harness 1.x declare `a13n-harness>=1.0.0,<2.0.0` or a narrower supported range. The manifest API version stays `1` independently of the package version. Authors supply Harness execution definitions and, when needed, separate Service management definitions or custom Host management. Installed code provenance is diagnostic metadata, not a per-resource Python package lock.
 
 Definitions carry no configuration schema version. A Provider owns exactly one model per input role: account configuration, optional credentials, and, for Environment execution, target-compatible configuration. Service's allocation recipe composes those shared inputs with management-only fields under the [management contract](../a13n-service/06a-environment-management.md#definitions-and-inputs). Splitting ownership does not change serialized field meaning; changing an input's meaning changes the Provider type rather than introducing a parallel versioned schema.
 

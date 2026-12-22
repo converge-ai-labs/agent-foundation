@@ -15,6 +15,8 @@ Each signal answers one kind of question:
 
 PostgreSQL facts are authoritative for every per-tenant and per-object number. Metrics carry global rates and distributions only, so no metric is labelled with a tenant, principal, run or other object. Observations are recorded at their owning boundaries, including HTTP requests, realtime connections, attempts, sweep passes and outbox deliveries. A fact such as an accepted or sealed run is logged and counted only after the transaction that records it commits, so a rollback leaves no record.
 
+Service disables FastAPI's built-in OpenTelemetry instrumentation so that Service alone controls HTTP request metrics, traces and logs, including field selection and redaction.
+
 Logs and metrics never carry credentials, request or response bodies, URLs or query strings; paths and query strings can carry identifiers and authorization codes. Service failure handlers record `exception_details`: bounded exception types, stack locations (file, line and function), cause and group relationships, and numeric HTTP status or OS error codes when available. Exception messages, notes, source lines and locals are excluded, including for defects ([09](09-runtime.md#http-ingress-and-escaping-failures)). Expected refusals can log their stable reason alone.
 
 ## Logs
