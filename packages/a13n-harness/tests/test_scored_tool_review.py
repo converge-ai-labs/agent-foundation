@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import importlib
 import json
+import sys
+from typing import Any
 
 import httpx2
 import pytest
@@ -19,6 +22,14 @@ pytestmark = pytest.mark.anyio
 
 async def _allow_endpoint(self, endpoint):
     return endpoint
+
+
+def _decode_json_body(request: httpx2.Request) -> Any:
+    content = request.content
+    if (request.headers.get("content-encoding") or "").lower() == "zstd":
+        zstd = importlib.import_module("compression.zstd" if sys.version_info >= (3, 14) else "backports.zstd")
+        content = zstd.decompress(content)
+    return json.loads(content)
 
 
 def _wire_model(monkeypatch, handler):
@@ -63,7 +74,7 @@ async def test_native_jev_score_maps_to_risk_without_text_or_confidence_policy(
     requests = []
 
     def respond(request):
-        requests.append(json.loads(request.content))
+        requests.append(_decode_json_body(request))
         assert request.headers["authorization"] == "Bearer fixture"
         return httpx2.Response(200, json=_answer(score, confidence))
 
