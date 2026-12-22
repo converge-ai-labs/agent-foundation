@@ -1,5 +1,7 @@
+import { useContext, useState } from "react";
 import { SavedDisplayContent } from "./display-content";
 import type { DisplayContentTarget } from "./display-projection";
+import { ExecutionDetailsOpen } from "./execution-details";
 import { record } from "./tool-presentation";
 import { useTranslation } from "../i18n";
 import { MessageText } from "./message-text";
@@ -29,6 +31,8 @@ export function ContextActivity({
   target?: DisplayContentTarget;
 }) {
   const { t } = useTranslation();
+  const parentOpen = useContext(ExecutionDetailsOpen);
+  const [open, setOpen] = useState(false);
   // The reducer reports the operation state; backend diagnostics travel beside
   // it and keep their original values.
   const states: Record<ContextState, string> = {
@@ -41,7 +45,11 @@ export function ContextActivity({
   };
   const excerpt = text || (target ? diagnostics?.[0] : undefined);
   return (
-    <details className={styles.contextActivity} data-kind={context}>
+    <details
+      className={styles.contextActivity}
+      data-kind={context}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
       <summary>
         <span>
           {context === "handoff" ? t("Summary") : t("Compact Summary")}
@@ -63,6 +71,7 @@ export function ContextActivity({
         <SavedDisplayContent
           target={target}
           preview={{ text, diagnostics }}
+          autoLoad={parentOpen && open}
           select={(value) => {
             if (typeof value === "string") return { text: value, diagnostics };
             if (!record(value)) return;

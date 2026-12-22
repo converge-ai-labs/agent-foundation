@@ -1236,3 +1236,126 @@ async def test_wire_work_previews_hydrate_only_authorized_exact_fields(tmp_path,
         with pytest.raises(ThreadError) as changed:
             await hydrate(owner, thinking, "text", source_id="another-continuation")
         assert changed.value.code == "thread_history_continuation_changed"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_conversation_window_inlines_externalized_assistant_text(tmp_path, monkeypatch, legacy):
+    long_input = "Long user prompt: " + "keep user input expandable on demand. " * 600
+    peer_reply = "Peer reply: " + "nested peer content " * 1200
+    compact_summary = "Compaction summary: " + "collapsed context summary body. " * 600
+    long_reply = "Architecture summary\n\n" + "Keep the full assistant reply visible. " * 600 + "\n\nEnd marker."
+    original = work_history(
+        [
+            ("text_message", {"role": "user", "text": long_input}),
+            ("text_message", {"role": "assistant", "acpSessionId": "peer-session-1", "text": peer_reply}),
+            (
+                "text_message",
+                {"role": "assistant", "text": compact_summary, "metadata": {"a13n.context": "compaction"}},
+            ),
+            ("text_message", {"role": "assistant", "text": long_reply}),
+        ]
+    )
+    async with selected(tmp_path, monkeypatch, original, legacy=legacy) as (_, store, thread_id, ref, _):
+        reader, source = store.display_reader, ref.logical_digest
+        owner, guest = DisplayAccess(allowed), DisplayAccess(allowed, guest=True)
+
+        raw = await reader.read_window(owner, thread_id, source)
+        assert all("text" in item.content_refs for item in raw.items)
+
+        owner_wire = await reader.read_window(owner, thread_id, source, window="conversation")
+        user_item, peer_item, summary_item, reply_item = owner_wire.items
+        assert "text" in user_item.content_refs and user_item.content["text"] != long_input
+        assert "text" in peer_item.content_refs and peer_item.content["text"] != peer_reply
+        assert "text" in summary_item.content_refs and summary_item.content["text"] != compact_summary
+        assert not reply_item.content_refs and reply_item.content["text"] == long_reply
+
+        guest_wire = await reader.read_window(guest, thread_id, source, window="conversation")
+        guest_user, guest_peer, guest_summary, guest_reply = guest_wire.items
+        assert "text" in guest_user.content_refs
+        assert guest_peer.content == {"redacted": True} and not guest_peer.content_refs
+        assert "text" in guest_summary.content_refs and guest_summary.content["text"] != compact_summary
+        assert not guest_reply.content_refs and guest_reply.content["text"] == long_reply
+
+
+async def test_conversation_window_respects_budget_when_inlining_assistant_text(tmp_path, monkeypatch):
+    older_reply = "Older reply: " + ("甲" * 100 + "\n") * 1000  # ~301 KiB UTF-8
+    newer_reply = "Newer reply: " + ("乙" * 100 + "\n") * 1000  # ~301 KiB UTF-8
+    oversized_reply = "Oversized reply: " + ("丙" * 100 + "\n") * 1900  # ~572 KiB UTF-8
+    original = work_history(
+        [
+            ("text_message", {"role": "user", "text": "first"}),
+            ("text_message", {"role": "assistant", "text": older_reply}),
+            ("text_message", {"role": "user", "text": "second"}),
+            ("text_message", {"role": "assistant", "text": newer_reply}),
+        ]
+    )
+    async with selected(tmp_path, monkeypatch, original) as (_, store, thread_id, ref, _):
+        reader, source = store.display_reader, ref.logical_digest
+        owner, guest = DisplayAccess(allowed), DisplayAccess(allowed, guest=True)
+
+        content_reads: list[str] = []
+        read_model = store.objects.read_model
+
+        async def record(reference, model):
+            if reference.object_kind == ObjectKind.display_content:
+                content_reads.append(reference.logical_digest)
+            return await read_model(reference, model)
+
+        monkeypatch.setattr(store.objects, "read_model", record)
+
+        tail = await reader.read_window(owner, thread_id, source, window="conversation")
+        assert len(content_reads) == 1
+        assert [item.content["text"] for item in tail.items] == ["second", newer_reply]
+        assert not tail.items[-1].content_refs
+        assert tail.earlier_cursor
+
+        earlier = await reader.read_window(owner, thread_id, source, window="conversation", cursor=tail.earlier_cursor)
+        assert [item.content["text"] for item in earlier.items] == ["first", older_reply]
+        assert not earlier.items[-1].content_refs
+
+        # For a guest (256 KiB budget), a 301 KiB reply exceeds the window cap and stays externalized for auto-load.
+        guest_tail = await reader.read_window(guest, thread_id, source, window="conversation")
+        guest_reply = guest_tail.items[-1]
+        assert "text" in guest_reply.content_refs
+        hydrated_guest = await reader.read_field_content(
+            guest, thread_id, source, guest_reply.id, guest_reply.ordinal, "text", guest_reply.content_refs["text"].id
+        )
+        assert hydrated_guest.value == newer_reply and not hydrated_guest.truncated
+
+    oversized_history = work_history(
+        [
+            ("text_message", {"role": "user", "text": "huge"}),
+            ("text_message", {"role": "assistant", "text": oversized_reply}),
+        ]
+    )
+    async with selected(tmp_path, monkeypatch, oversized_history) as (_, store, thread_id, ref, _):
+        reader, source = store.display_reader, ref.logical_digest
+        owner = DisplayAccess(allowed)
+        tail = await reader.read_window(owner, thread_id, source, window="conversation")
+        reply = tail.items[-1]
+        assert "text" in reply.content_refs
+        hydrated = await reader.read_field_content(
+            owner, thread_id, source, reply.id, reply.ordinal, "text", reply.content_refs["text"].id
+        )
+        assert hydrated.value == oversized_reply and not hydrated.truncated
+
+    # Raw UTF-8 fits 512 KiB, but JSON escaping expands it past the wire budget;
+    # optional inlining falls back to ContentRef instead of exceeding max_bytes.
+    escaped_reply = "a\\" * 220_000  # 440,000 B raw UTF-8 -> ~660,000 B JSON-encoded
+    escaped_history = work_history(
+        [
+            ("text_message", {"role": "user", "text": "escaped"}),
+            ("text_message", {"role": "assistant", "text": escaped_reply}),
+        ]
+    )
+    async with selected(tmp_path, monkeypatch, escaped_history) as (_, store, thread_id, ref, _):
+        reader, source = store.display_reader, ref.logical_digest
+        owner = DisplayAccess(allowed)
+        tail = await reader.read_window(owner, thread_id, source, window="conversation")
+        assert len(tail.model_dump_json().encode()) <= 512 * 1024
+        reply = tail.items[-1]
+        assert "text" in reply.content_refs
+        hydrated = await reader.read_field_content(
+            owner, thread_id, source, reply.id, reply.ordinal, "text", reply.content_refs["text"].id
+        )
+        assert hydrated.value == escaped_reply and not hydrated.truncated

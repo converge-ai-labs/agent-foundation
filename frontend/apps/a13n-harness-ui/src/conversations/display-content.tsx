@@ -84,7 +84,7 @@ export function SavedDisplayText({
   target: DisplayContentTarget;
   preview: string;
   autoLoad?: boolean;
-  render: (text: string) => ReactNode;
+  render: (text: string, complete: boolean) => ReactNode;
   select?: (value: unknown) => string | undefined;
 }) {
   return <SavedDisplayContent {...props} select={select} />;
@@ -101,7 +101,7 @@ export function SavedDisplayContent<T>({
   preview: T;
   autoLoad?: boolean;
   select: (value: unknown) => T | undefined;
-  render: (value: T) => ReactNode;
+  render: (value: T, complete: boolean) => ReactNode;
 }) {
   const { t } = useTranslation();
   const transport = useTransport();
@@ -117,7 +117,12 @@ export function SavedDisplayContent<T>({
     query.data && !query.data.truncated ? select(query.data.value) : undefined;
   return (
     <div>
-      <div id={id}>{render(expanded ? (full ?? preview) : preview)}</div>
+      <div id={id}>
+        {render(
+          expanded ? (full ?? preview) : preview,
+          expanded && full !== undefined,
+        )}
+      </div>
       {autoLoad === undefined && (
         <button
           type="button"
