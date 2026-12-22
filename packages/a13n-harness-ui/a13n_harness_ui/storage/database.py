@@ -432,12 +432,14 @@ async def _await_write[T](result: Future[T]) -> T:
         raise
 
 
-async def try_write_transaction(factory: DatabaseSessions, apply: Callable[[Session], None]) -> None:
-    """Attempt an advisory write only when the writer is idle, with a 25 ms busy timeout."""
+async def try_write_transaction(factory: DatabaseSessions, apply: Callable[[Session], None]) -> bool:
+    """Return False if the writer is busy; admitted writes use a 25 ms busy timeout."""
     await checkpoint_if_cancelled()
     result = factory._writer.try_submit(apply)
-    if result is not None:
-        await _await_write(result)
+    if result is None:
+        return False
+    await _await_write(result)
+    return True
 
 
 async def incremental_vacuum(factory: DatabaseSessions) -> None:

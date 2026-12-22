@@ -4327,6 +4327,14 @@ class HarnessUiApp:
                 )
 
     async def _prune_subagent_detail(self) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 30
+        while loop.time() < deadline:
+            await self._prune_subagent_detail_batch()
+            if not self._store.child_detail_expiry.has_backlog:
+                break
+
+    async def _prune_subagent_detail_batch(self) -> None:
         expiry = self._store.child_detail_expiry
         cutoff, prepared = await expiry.prepare(self._settings.storage.subagent_detail_retention_days)
         if not prepared:
