@@ -573,11 +573,12 @@ jobs:
 
       - name: Install Harness UI with published dependencies
         run: |
-          # Apply the release dependency pins; resolve the install from package metadata, not uv.lock.
-          python scripts/prepare-release-version.py a13n-harness-ui 0.0.1
           env_path="$RUNNER_TEMP/harness-ui-unlocked"
           uv venv --python 3.13 "$env_path"
-          uv pip install --no-sources --python "$env_path/bin/python" --editable ./packages/a13n-harness-ui
+          # Install the current workspace packages. The editable application does not need a WebUI build.
+          uv pip install --no-sources --python "$env_path/bin/python" \
+            ./packages/a13n-logging ./packages/a13n-envd-client ./packages/a13n-harness ./packages/a13n-stream-protocol \
+            --editable ./packages/a13n-harness-ui
           "$env_path/bin/a13n-harness-ui" --help
 
       - name: Import WebUI and write to a SQLite database
