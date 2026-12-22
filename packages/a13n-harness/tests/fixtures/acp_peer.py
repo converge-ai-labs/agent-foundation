@@ -28,8 +28,6 @@ RESIDENT_ONLY = MODE == "ui" and "resident" in sys.argv[2:]
 CATALOG = ["identify"]
 if "questions" in FLAGS:
     CATALOG.append("ask_user_question")
-if "quiet-catalog" in FLAGS:
-    CATALOG.append("finish_silently")
 STEERING = not RESIDENT_ONLY and MODE not in {"load", "new-no-system", "legacy"}
 PENDING = None
 ADDITIONAL = ()
@@ -222,18 +220,6 @@ def host_tool(name, arguments, *, qualified=True, call_id=None):
     return output
 
 
-def finish_silently(*, qualified=True):
-    catalog = mcp("tools/list")["tools"]
-    (tool,) = [item for item in catalog if item["name"] == "finish_silently"]
-    assert tool["inputSchema"] == {"type": "object", "properties": {}, "additionalProperties": False}, tool
-    return host_tool("finish_silently", {}, qualified=qualified)
-
-
-def reject_quiet_while_pending():
-    completion = host_tool("finish_silently", {}, call_id="host-finish-while-pending")
-    assert completion == {"ok": False, "error": "Handle the pending input before finishing this turn."}
-
-
 for line in sys.stdin.buffer:
     frame = json.loads(line)
     method = frame.get("method")
@@ -336,6 +322,7 @@ for line in sys.stdin.buffer:
             instructions = params["systemPrompt"]["content"]
             if "quiet-catalog" in FLAGS:
                 assert instructions[0]["text"].startswith("## Harness UI Host\n")
+                assert "[FINISH_SILENTLY]" in instructions[0]["text"]
                 instructions = instructions[1:]
             assert instructions[0] == {"type": "text", "text": "guide"}
         if MODE == "legacy":
@@ -357,7 +344,8 @@ for line in sys.stdin.buffer:
             catalog = [entry["name"] for entry in mcp("tools/list")["tools"]]
             if MODE != "ui":
                 assert set(catalog) == set(CATALOG)
-            inactive_tool = "finish_silently" if "quiet-catalog" in FLAGS else "identify"
+                assert "finish_silently" not in catalog
+            inactive_tool = "identify"
             if MCP["type"] == "acp":
                 # An opening connection can list schemas, but has no admitted tool session.
                 denied = callback(
@@ -601,49 +589,48 @@ for line in sys.stdin.buffer:
         if MODE == "ui" and "quiet-lifecycle" in FLAGS:
             notice = next((block for block in blocks if "Host notification: Thread " in block), "")
             if match := re.search(r"Host notification: Thread (\S+) ended a root operation", notice):
-                assert "call finish_silently" in notice
-                inspected = host_tool("get_thread", {"thread_id": match[1]})
-                assert "Worker verified the fix." in json.dumps(inspected), inspected
+                assert "[FINISH_SILENTLY]" in notice
+                assert all(entry["name"] != "finish_silently" for entry in mcp("tools/list")["tools"])
                 if "quiet-visible" in FLAGS:
                     text("Worker results are ready for review.")
-                completion = finish_silently(qualified="quiet-visible" not in FLAGS)
-                assert completion["ok"] is True and completion["silent"] is True, completion
-                if "quiet-boilerplate" in FLAGS:
-                    text("Duplicate completion boilerplate.")
+                inspected = host_tool("get_thread", {"thread_id": match[1]})
+                assert "Worker verified the fix." in json.dumps(inspected), inspected
+                if "quiet-fenced" in FLAGS:
+                    text("```\n")
+                    text("[FINISH_SILENTLY]\n")
+                    text("```")
+                else:
+                    text("[FINISH_")
+                    text("SILENTLY]")
                 send(id=ident, result={"stopReason": "end_turn"})
                 continue
-        if MODE == "ui" and message == "quiet-wrapped":
-            # MCP can run before the peer announces its tool call ID.
-            result = mcp("tools/call", {"name": "finish_silently", "arguments": {}})
-            assert json.loads(result["content"][0]["text"])["silent"] is True
-            for server in ("harness-host", "other"):
-                update(
-                    "tool_call",
-                    toolCallId=server,
-                    title="MCP Tool finish_silently",
-                    name="call_mcp_tool",
-                    rawInput={"ServerName": server, "ToolName": "finish_silently", "Arguments": {}},
-                )
-                update("tool_call_update", toolCallId=server, status="completed")
-                text(f"Reply after {server}.")
+        if MODE == "ui" and message == "quiet-bracket-text":
+            text("[Note] ")
+            text("Regular bracketed reply.")
             send(id=ident, result={"stopReason": "end_turn"})
             continue
         if MODE == "ui" and message in {"quiet-wait-steer", "quiet-then-peer-tool", "quiet-goal"}:
-            completion = finish_silently()
+            assert all(entry["name"] != "finish_silently" for entry in mcp("tools/list")["tools"])
             if message == "quiet-goal":
-                assert completion == {"ok": False, "error": "Cannot finish silently while Goal mode is active."}
-                text("Verified requested result.\n[GOAL_COMPLETE]")
+                text("[FINISH_SILENTLY]")
+            elif message == "quiet-wait-steer":
+                update("tool_call", toolCallId="peer-quiet-ready", title="Ready", name="ready", status="in_progress")
+                update("tool_call_update", toolCallId="peer-quiet-ready", status="completed")
+                text("[FINISH_")
+                text("SILENTLY]")
+                PENDING = ident
+                if STEER_GATE is not None:
+                    Thread(target=settle_when_released, daemon=True).start()
+                continue
             else:
-                assert completion["ok"] is True and completion["silent"] is True, completion
-                text("Duplicate completion boilerplate.")
-                if message == "quiet-wait-steer":
-                    PENDING = ident
-                    if STEER_GATE is not None:
-                        Thread(target=settle_when_released, args=(reject_quiet_while_pending,), daemon=True).start()
-                    continue
+                text("[FINISH_SILENTLY]")
                 update("tool_call", toolCallId="peer-finish", title="Peer command", name="finish_silently")
                 update("tool_call_update", toolCallId="peer-finish", status="completed")
                 text("Peer tool produced a new result.")
+            send(id=ident, result={"stopReason": "end_turn"})
+            continue
+        if MODE == "ui" and any("<goal-check>" in block for block in blocks) and "quiet-steer" in FLAGS:
+            text("Verified requested result.\n[GOAL_COMPLETE]")
             send(id=ident, result={"stopReason": "end_turn"})
             continue
         if MODE == "ui" and message == "finish-steering-goal":

@@ -541,3 +541,314 @@ it("dismisses a peer notice and reveals the linked child's messages without movi
   expect(within(card).queryByText("Root answer.")).toBeNull();
   expect(screen.getByText("Root answer.")).toBeTruthy();
 });
+
+it("hides legacy wrapped Antigravity finish_silently calls and results without splitting tool groups", () => {
+  const wrappedHostArgs = JSON.stringify({
+    ServerName: "harness-host",
+    ToolName: "finish_silently",
+    Arguments: {},
+  });
+  const wrappedOtherArgs = JSON.stringify({
+    ServerName: "other-mcp",
+    ToolName: "finish_silently",
+    Arguments: {},
+  });
+  const hostAcp = {
+    title: "MCP Tool finish_silently",
+    name: "call_mcp_tool",
+    status: "completed",
+  };
+  const entry = {
+    position: 0,
+    message_kind: "response",
+    parts: [
+      {
+        kind: "tool_call",
+        tool_name: "view",
+        tool_call_id: "r1",
+        value: { file_path: "a.py" },
+      },
+      {
+        kind: "tool_result",
+        tool_name: "view",
+        tool_call_id: "r1",
+        value: "ok",
+      },
+      {
+        kind: "tool_call",
+        tool_name: "call_mcp_tool",
+        tool_call_id: "legacy-quiet",
+        value: wrappedHostArgs,
+        metadata: { acp: hostAcp },
+      },
+      {
+        kind: "tool_result",
+        tool_name: "call_mcp_tool",
+        tool_call_id: "legacy-quiet",
+        value: '{"ok":true,"silent":true}',
+        metadata: { acp: hostAcp },
+      },
+      {
+        kind: "tool_call",
+        tool_name: "view",
+        tool_call_id: "r2",
+        value: { file_path: "b.py" },
+      },
+      {
+        kind: "tool_result",
+        tool_name: "view",
+        tool_call_id: "r2",
+        value: "ok",
+      },
+    ],
+  } as Schema<"TranscriptEntry">;
+  const view = render(<SavedEntry entry={entry} threadId="acp-legacy" />);
+  expect(screen.queryByText("MCP Tool finish_silently")).toBeNull();
+  expect(screen.queryByText("call_mcp_tool")).toBeNull();
+  expect(screen.getByText("Explored 2 files")).toBeTruthy();
+
+  view.rerender(
+    <LiveOutput
+      blocks={[
+        {
+          id: "live-legacy-host",
+          kind: "tool",
+          name: "call_mcp_tool",
+          text: wrappedHostArgs,
+          result: '{"ok":true,"silent":true}',
+          done: true,
+          acp: hostAcp,
+        },
+        {
+          id: "live-legacy-other",
+          kind: "tool",
+          name: "call_mcp_tool",
+          text: wrappedOtherArgs,
+          result: '{"ok":true}',
+          done: true,
+          acp: { title: "Other MCP finish_silently", name: "call_mcp_tool" },
+        },
+      ]}
+      gap={false}
+      threadId="acp-legacy"
+    />,
+  );
+  expect(screen.queryByText("MCP Tool finish_silently")).toBeNull();
+  expect(screen.getByText("Other MCP finish_silently")).toBeTruthy();
+});
+
+it("renders standalone Goal markers as styled pills, suppresses streaming prefixes, and strips markers from Copy", () => {
+  const view = render(
+    <ConversationTranscript
+      entries={[
+        {
+          position: 0,
+          message_kind: "response",
+          parts: [
+            {
+              kind: "assistant",
+              text: "Verified every requirement.\n[GOAL_COMPLETE]",
+            },
+          ],
+        } as Schema<"TranscriptEntry">,
+      ]}
+      blocks={[]}
+      localInputs={[]}
+      threadId="goal-thread"
+    />,
+  );
+  expect(screen.getByText("Verified every requirement.")).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toContain("Goal verified");
+  expect(view.container.textContent).not.toContain("[GOAL_COMPLETE]");
+
+  // Marker-only reply renders only the styled badge with no empty prose paragraph.
+  view.rerender(
+    <SavedEntry
+      entry={
+        {
+          position: 1,
+          message_kind: "response",
+          parts: [{ kind: "assistant", text: "[GOAL_BLOCKED]" }],
+        } as Schema<"TranscriptEntry">
+      }
+      threadId="goal-thread"
+    />,
+  );
+  expect(screen.getByRole("status").textContent).toContain("Goal blocked");
+  expect(view.container.textContent).not.toContain("[GOAL_BLOCKED]");
+  expect(view.container.querySelector("[data-markdown-root]")).toBeNull();
+
+  // Streaming partial prefix stays hidden until resolved.
+  view.rerender(
+    <LiveOutput
+      blocks={[
+        {
+          id: "stream-1",
+          kind: "assistant",
+          text: "Checked tests.\n[GOAL_COM",
+          done: false,
+        },
+      ]}
+      running
+      gap={false}
+      threadId="goal-thread"
+    />,
+  );
+  expect(screen.getByText("Checked tests.")).toBeTruthy();
+  expect(view.container.textContent).not.toContain("[GOAL_COM");
+
+  // Inline mentions remain literal prose.
+  view.rerender(
+    <SavedEntry
+      entry={
+        {
+          position: 2,
+          message_kind: "response",
+          parts: [
+            {
+              kind: "assistant",
+              text: "Mention `[GOAL_COMPLETE]` inline without turning it into a pill.",
+            },
+          ],
+        } as Schema<"TranscriptEntry">
+      }
+      threadId="goal-thread"
+    />,
+  );
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.getByText("[GOAL_COMPLETE]")).toBeTruthy();
+
+  // Streaming unterminated exact marker stays hidden until finalized or extended into prose.
+  view.rerender(
+    <LiveOutput
+      blocks={[
+        {
+          id: "stream-exact",
+          kind: "assistant",
+          text: "[GOAL_COMPLETE]",
+          done: false,
+        },
+      ]}
+      running
+      gap={false}
+      threadId="goal-thread"
+    />,
+  );
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(view.container.textContent).not.toContain("[GOAL_COMPLETE]");
+
+  view.rerender(
+    <LiveOutput
+      blocks={[
+        {
+          id: "stream-exact",
+          kind: "assistant",
+          text: "[GOAL_COMPLETE] is a marker",
+          done: true,
+        },
+      ]}
+      running={false}
+      gap={false}
+      threadId="goal-thread"
+    />,
+  );
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.getByText("[GOAL_COMPLETE] is a marker")).toBeTruthy();
+});
+
+it("remaps citations after stripping leading Goal markers and keeps reused call IDs and early peer tools visible", () => {
+  const citedText = "[GOAL_COMPLETE]\nClaim. More text";
+  const claimStart = citedText.indexOf("Claim.");
+  const claimEnd = claimStart + "Claim.".length;
+  const wrappedHostArgs = JSON.stringify({
+    ServerName: "harness-host",
+    ToolName: "finish_silently",
+    Arguments: {},
+  });
+  const view = render(
+    <ConversationTranscript
+      entries={[
+        {
+          position: 0,
+          message_kind: "response",
+          parts: [
+            {
+              kind: "tool_call",
+              tool_name: "call_mcp_tool",
+              tool_call_id: "c1",
+              value: wrappedHostArgs,
+              metadata: { acp: { name: "call_mcp_tool" } },
+            },
+            {
+              kind: "tool_result",
+              tool_name: "call_mcp_tool",
+              tool_call_id: "c1",
+              value: '{"ok":true}',
+              metadata: { acp: { name: "call_mcp_tool" } },
+            },
+          ],
+        } as Schema<"TranscriptEntry">,
+        {
+          position: 1,
+          message_kind: "response",
+          parts: [
+            {
+              kind: "tool_call",
+              tool_name: "view",
+              tool_call_id: "c1",
+              value: { file_path: "spec.md" },
+            },
+            {
+              kind: "tool_result",
+              tool_name: "view",
+              tool_call_id: "c1",
+              value: "ok",
+            },
+            {
+              kind: "assistant",
+              text: citedText,
+              citations: [
+                {
+                  sources: [
+                    {
+                      kind: "web",
+                      url: "https://example.com/spec",
+                      title: "Spec",
+                    },
+                  ],
+                  anchor: {
+                    kind: "content",
+                    start: claimStart,
+                    end: claimEnd,
+                  },
+                },
+              ],
+            },
+          ],
+        } as Schema<"TranscriptEntry">,
+      ]}
+      blocks={[
+        {
+          id: "live-peer-early",
+          kind: "tool",
+          name: "finish_silently",
+          text: "{}",
+          acpPeerTool: true,
+          done: false,
+        },
+      ]}
+      localInputs={[]}
+      running
+      threadId="goal-citations"
+    />,
+  );
+  // Later view tool reusing c1 stays visible while earlier legacy finish_silently stays hidden.
+  expect(screen.queryByText("call_mcp_tool")).toBeNull();
+  expect(screen.getByText("spec.md")).toBeTruthy();
+  // Early private ACP peer tool without acp metadata stays visible.
+  expect(screen.getByText("finish_silently")).toBeTruthy();
+  // Citation anchor shifts cleanly onto "Claim." rather than drifting past the stripped marker.
+  const paragraph = view.container.querySelector("[data-markdown-root] p");
+  expect(paragraph?.textContent).toBe("Claim.example.com[1] More text");
+  expect(screen.getByRole("status").textContent).toContain("Goal verified");
+});

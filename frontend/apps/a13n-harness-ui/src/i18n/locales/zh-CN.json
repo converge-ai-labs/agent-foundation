@@ -4838,5 +4838,7 @@
   "Remove references in <settings>Defaults</settings> and projects first.": "请先移除<settings>默认设置</settings>和项目中的引用。",
   "Full path on the device. Access can extend beyond it.": "填写设备上的完整路径。访问范围不限于此目录。",
   "Device offline. Enter a path or retry.": "设备已离线。请输入路径或重试。",
-  "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.": "文件访问、命令和已启用的桌面控制不限于此目录。截图可能会发给模型并保存到对话历史中。"
+  "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.": "文件访问、命令和已启用的桌面控制不限于此目录。截图可能会发给模型并保存到对话历史中。",
+  "Goal verified": "目标已验证",
+  "Goal blocked": "目标受阻"
 }

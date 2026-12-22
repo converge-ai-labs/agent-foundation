@@ -44,6 +44,7 @@ from a13n_harness_ui.configuration.models import (
     ResourceId,
 )
 from a13n_harness_ui.configuration_inspection import ThreadConfigurationInspection
+from a13n_harness_ui.control_markers import FINISH_SILENTLY_MARKER
 from a13n_harness_ui.environment_bindings import (
     EnvironmentBindingSelection,
     directory_name,
@@ -543,8 +544,13 @@ class ThreadToolController:
             return
         if not await self._auto_followup_enabled(owner_id):
             return
+        owner = await self._threads.get(owner_id)
+        is_acp = owner is not None and owner.configuration.agent_source.kind == "acp_agent"
+        quiet_action = (
+            f"respond with only {FINISH_SILENTLY_MARKER} on its own line" if is_acp else "call finish_silently"
+        )
         quiet_guidance = (
-            " Outside Goal mode, if nothing new needs reporting and no user reply is pending, call finish_silently."
+            f" Outside Goal mode, if nothing new needs reporting and no user reply is pending, {quiet_action}."
             " In Goal mode, if only worker work remains, give a brief status and end the turn normally without"
             " [GOAL_BLOCKED]."
         )

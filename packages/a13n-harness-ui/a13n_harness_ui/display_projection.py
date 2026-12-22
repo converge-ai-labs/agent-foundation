@@ -17,6 +17,7 @@ from a13n_harness_ui.conversation import (
     TRANSCRIPT_PREFIX_LIMIT,
     TRANSCRIPT_TEXT_LIMIT,
     TRANSCRIPT_TRUNCATION,
+    assistant_excerpt_text,
     excerpt_text,
 )
 from a13n_harness_ui.display_history import DisplayHistory, display_turn_key, ordinary_input
@@ -382,8 +383,10 @@ def display_turns(display: DisplayHistory, *, rows: list[_Row] | None = None) ->
                 end_position=end,
                 final_position=final,
                 output_position=output,
-                output_preview=excerpt_text(
-                    " ".join(str(part.get("text") or "") for part in rows[output].parts if part["kind"] == "assistant"),
+                output_preview=assistant_excerpt_text(
+                    "\n".join(
+                        str(part.get("text") or "") for part in rows[output].parts if part["kind"] == "assistant"
+                    ),
                     512,
                 )
                 if output is not None

@@ -177,7 +177,7 @@ In owner and shared chat navigation, background read failures preserve previousl
 
 Live and saved root transcripts surface a short, localized notice when a selected remote Device is unavailable or a new Session is ready after replacement. The notices are visible in the conversation flow without opening execution details; they do not change the selected default or require confirmation.
 
-Live and saved root transcripts hide native `finish_silently` and ACP `harness-host` `finish_silently` tool calls and results. A same-named private ACP tool remains visible. Retained execution history keeps the calls and results, and assistant text already shown stays visible.
+Live and saved root transcripts (in both WebUI and TUI) hide native `finish_silently` and historical ACP `harness-host` `finish_silently` (including wrapped `call_mcp_tool`) tool calls and paired results without splitting adjacent tool groups, and omit stray standalone `[FINISH_SILENTLY]` lines. A same-named private ACP tool remains visible. Retained execution history keeps the calls and results, and assistant text already shown stays visible. Standalone `[GOAL_COMPLETE]` and `[GOAL_BLOCKED]` lines in root assistant replies (including single-marker fenced blocks, with trailing-prefix suppression during streaming and `blocked` taking precedence) render as styled status indicators rather than raw bracketed text, while inline mentions and multi-line code blocks stay literal and **Copy** and reply excerpts omit the markers.
 
 ## Task Notifications
 

@@ -4891,5 +4891,7 @@
   "Remove references in <settings>Defaults</settings> and projects first.": "Remove references in <settings>Defaults</settings> and projects first.",
   "Full path on the device. Access can extend beyond it.": "Full path on the device. Access can extend beyond it.",
   "Device offline. Enter a path or retry.": "Device offline. Enter a path or retry.",
-  "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.": "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history."
+  "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.": "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.",
+  "Goal verified": "Goal verified",
+  "Goal blocked": "Goal blocked"
 }

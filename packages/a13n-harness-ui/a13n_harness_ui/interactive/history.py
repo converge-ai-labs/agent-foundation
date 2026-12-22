@@ -7,6 +7,12 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from a13n_harness_ui.background_input import ACTIVITY_SOURCES
+from a13n_harness_ui.control_markers import (
+    format_tui_goal_marker,
+    quiet_completion_part_ids,
+    remap_citations,
+    strip_control_markers_with_ranges,
+)
 from a13n_harness_ui.question_receipts import format_tui_question_receipt, question_receipts_from_metadata
 from a13n_harness_ui.surfaces import TranscriptFailure, TranscriptPart
 
@@ -45,6 +51,7 @@ def restore_transcript(renderer: StreamRenderer, page: TranscriptPage) -> None:
     selected: list[tuple[TranscriptPart | TranscriptFailure | AsyncQuestionReceipt, str]] = []
     size = 0
     omitted = page.next_cursor is not None
+    quiet_part_ids = quiet_completion_part_ids(page.entries)
     parts = (
         part for entry in reversed(page.entries) for part in reversed((*composer_history(entry.parts), *entry.failures))
     )
@@ -52,12 +59,15 @@ def restore_transcript(renderer: StreamRenderer, page: TranscriptPage) -> None:
         peer = _peer_part(part) if isinstance(part, TranscriptPart) else None
         receipts = () if isinstance(part, TranscriptFailure) else question_receipts_from_metadata(part.metadata)
         if not isinstance(part, TranscriptFailure) and not receipts:
-            recovery_warning = (part.metadata.model_extra or {}).get("a13n.recovery") == "context_recovery"
+            extra = part.metadata.model_extra or {}
+            recovery_warning = extra.get("a13n.recovery") == "context_recovery"
             if (
                 not part.metadata.display
                 or part.kind == "system"
                 or (part.kind == "other" and not (recovery_warning or peer))
             ):
+                continue
+            if id(part) in quiet_part_ids:
                 continue
         if receipts:
             budget_exhausted = False
@@ -97,7 +107,12 @@ def restore_transcript(renderer: StreamRenderer, page: TranscriptPage) -> None:
         if peer is not None:
             text = peer
         elif not isinstance(part, TranscriptFailure) and part.kind == "assistant":
-            text = cited_text(text, part.citations)
+            cleaned, _, removed_ranges = strip_control_markers_with_ranges(text)
+            adjusted_citations = remap_citations(part.citations, removed_ranges, len(cleaned))
+            text = cited_text(cleaned, adjusted_citations)
+            if not text and part.text:
+                # Preserve marker-only replies so the render loop emits the styled status line.
+                text = part.text
         safe = terminal_text(text)
         bounded = bounded_text(safe, min(_PART_BYTES, _HISTORY_BYTES - size))
         omitted |= bounded != safe or (not isinstance(part, TranscriptFailure) and part.value_omitted)
@@ -144,14 +159,23 @@ def restore_transcript(renderer: StreamRenderer, page: TranscriptPage) -> None:
             renderer.append("Activity · " + text, kind="tool")
         else:
             user = part.kind in {"user", "media"}
-            renderer.append(
-                ("> " if user else "") + text,
-                markdown=part.kind in {"assistant", "thinking"},
-                kind="user" if user else "thinking" if part.kind == "thinking" else "text",
-                skills=skill_ranges(part.text or "", part.metadata, 2)
-                if user and text == terminal_text(part.text or "")
-                else (),
-            )
+            if part.kind == "assistant":
+                cleaned, goal_marker, _ = strip_control_markers_with_ranges(text)
+                if goal_marker is None and part.text:
+                    _, goal_marker, _ = strip_control_markers_with_ranges(part.text)
+                if cleaned:
+                    renderer.append(cleaned, markdown=True, kind="text")
+                if goal_marker is not None:
+                    renderer.append(format_tui_goal_marker(goal_marker) + "\n", kind="notice")
+            else:
+                renderer.append(
+                    ("> " if user else "") + text,
+                    markdown=part.kind == "thinking",
+                    kind="user" if user else "thinking" if part.kind == "thinking" else "text",
+                    skills=skill_ranges(part.text or "", part.metadata, 2)
+                    if user and text == terminal_text(part.text or "")
+                    else (),
+                )
 
 
 class HistoryControl(TranscriptControl):

@@ -10,6 +10,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from a13n_harness_ui.background_input import ACTIVITY_SOURCES
+from a13n_harness_ui.control_markers import (
+    format_tui_goal_marker,
+    is_quiet_completion_tool,
+    remap_citations,
+    strip_control_markers_with_ranges,
+)
 from a13n_harness_ui.question_receipts import (
     AsyncQuestionReceipt,
     format_tui_question_receipt,
@@ -343,6 +349,7 @@ class StreamRenderer:
         # child executions keep their ordinary Run-local correlation.
         self._questions: dict[str, _QuestionReceipt] = {}
         self._async_receipts: dict[str, int] = {}
+        self._quiet_tool_calls: set[tuple[str, str]] = set()
 
     @property
     def gap(self) -> bool:
@@ -789,7 +796,22 @@ class StreamRenderer:
                 call_id = content.get("toolCallId")
                 if content.get("provider"):
                     call_id = f"native:{content['provider']}:{call_id}"
-                common = {"toolCallId": call_id, "toolCallName": content.get("toolCallName")}
+                peer = bool(content.get("acpPeerTool"))
+                raw_tool_name = content.get("toolCallName")
+                if not child and is_quiet_completion_tool(
+                    raw_tool_name if isinstance(raw_tool_name, str) else None,
+                    content.get("acp"),
+                    content.get("arguments"),
+                    acp_peer=peer,
+                ):
+                    if call_id is not None:
+                        self._quiet_tool_calls.add((identity, terminal_text(str(call_id))))
+                    continue
+                common = {
+                    "toolCallId": call_id,
+                    "toolCallName": content.get("toolCallName"),
+                    "acpPeerTool": peer,
+                }
                 # Deferred responses can arrive in a new Run with only a result.
                 # Do not invent a running invocation or an unknown-name preview.
                 if before is None and (item.state == "in_progress" or "arguments" in content):
@@ -799,7 +821,6 @@ class StreamRenderer:
                 args = str(content.get("arguments", ""))
                 old_args = str(before.content.get("arguments", "")) if before is not None else ""
                 before_name = before.content.get("toolCallName") if before is not None else None
-                peer = bool(content.get("acpPeerTool"))
                 preview = self._tools.get((identity, str(call_id)))
                 renamed = peer and preview is not None and before_name != common["toolCallName"]
                 if renamed and preview is not None and isinstance(tool_name := common["toolCallName"], str):
@@ -918,22 +939,40 @@ class StreamRenderer:
                 else:
                     prefix = ""
                 citations = content.get("citations")
-                body = cited_text(text, citations if isinstance(citations, list) else None) if kind == "text" else text
+                goal_marker = None
+                if kind == "text" and not child:
+                    cleaned, goal_marker, removed_ranges = strip_control_markers_with_ranges(
+                        text, streaming=item.state == "in_progress"
+                    )
+                    adjusted_citations = remap_citations(
+                        citations if isinstance(citations, list) else None, removed_ranges, len(cleaned)
+                    )
+                    body = cited_text(cleaned, adjusted_citations)
+                else:
+                    body = (
+                        cited_text(text, citations if isinstance(citations, list) else None) if kind == "text" else text
+                    )
                 rendered = terminal_text(prefix + body)
                 ranges = skill_ranges(text, meta, len(terminal_text(prefix))) if kind == "user" else ()
-                block = self.transcript.semantic_blocks.get(key)
-                if block is None or not self.transcript.replace(block, rendered, skills=ranges):
-                    block = self.transcript.append(
-                        rendered,
-                        kind=kind,
-                        markdown=kind != "user",
-                        streaming=item.state == "in_progress",
-                        skills=ranges,
-                        semantic_key=key,
-                    )
-                if item.state != "in_progress":
-                    self.transcript.complete(block)
-                if kind == "text" and not child:
+                if kind != "text" or child or rendered or key in self.transcript.semantic_blocks:
+                    block = self.transcript.semantic_blocks.get(key)
+                    if block is None or not self.transcript.replace(block, rendered, skills=ranges):
+                        block = self.transcript.append(
+                            rendered,
+                            kind=kind,
+                            markdown=kind != "user",
+                            streaming=item.state == "in_progress",
+                            skills=ranges,
+                            semantic_key=key,
+                        )
+                    if item.state != "in_progress":
+                        self.transcript.complete(block)
+                marker_key = (run_id, f"{item.id}:goal_marker")
+                if goal_marker is not None:
+                    self._peer_block(marker_key, format_tui_goal_marker(goal_marker))
+                elif marker_key in self.transcript.semantic_blocks:
+                    self._peer_block(marker_key, "")
+                if kind == "text" and not child and (rendered or goal_marker is not None):
                     self.assistant_seen = True
                 self.append(
                     text[len(str(before.content.get("text", ""))) if before is not None else 0 :], display=False
@@ -1143,6 +1182,14 @@ class StreamRenderer:
             raw_call_id = str(payload.get("toolCallId", "unknown"))
             call_id = terminal_text(raw_call_id)
             key = (run_id, call_id)
+            raw_tool_name = payload.get("toolCallName")
+            tool_name = raw_tool_name if isinstance(raw_tool_name, str) else None
+            if not child and (
+                key in self._quiet_tool_calls
+                or (not payload.get("acpPeerTool") and is_quiet_completion_tool(tool_name))
+            ):
+                self._quiet_tool_calls.add(key)
+                return
             receipt = (
                 self._questions.get(raw_call_id)
                 if not child and payload.get("toolCallName") in (None, "ask_user_question")

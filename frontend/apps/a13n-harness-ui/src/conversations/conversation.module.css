@@ -912,6 +912,34 @@
   margin: 12px 0 16px;
   line-height: var(--harness-prose-leading);
 }
+.goalMarkerRow {
+  display: flex;
+  align-items: center;
+}
+.assistantMessage [data-markdown-root] + .goalMarkerRow {
+  margin-top: 8px;
+}
+.goalMarker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: var(--a13n-text-xs);
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+  background: var(--a13n-surface);
+  color: var(--a13n-secondary);
+}
+.goalMarker[data-tone="success"] {
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success-foreground);
+}
+.goalMarker[data-tone="warning"] {
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  color: var(--warning-foreground);
+}
 .messageActions {
   display: flex;
   align-items: center;

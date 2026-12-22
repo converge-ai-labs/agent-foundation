@@ -21,6 +21,7 @@ from a13n_harness_ui.configuration import (
     ResourceMutationRequest,
 )
 from a13n_harness_ui.configuration.models import MEDIA_KINDS
+from a13n_harness_ui.control_markers import format_tui_goal_marker, strip_control_markers
 from a13n_harness_ui.environment_bindings import local_root_aliases
 from a13n_harness_ui.environment_profiles import (
     environment_profile_id_for_mode,
@@ -1245,7 +1246,11 @@ class SessionBackend:
                         kind="notice",
                     )
                 else:
-                    renderer.append(str(outcome.execution.output) + "\n", markdown=True)
+                    cleaned, goal_marker = strip_control_markers(str(outcome.execution.output))
+                    if cleaned:
+                        renderer.append(cleaned + "\n", markdown=True)
+                    if goal_marker is not None:
+                        renderer.append(format_tui_goal_marker(goal_marker) + "\n", kind="notice")
             if outcome.environment.cleanup_failures:
                 renderer.append(
                     f"Warning: {len(outcome.environment.cleanup_failures)} environment cleanup failure(s).\n"
