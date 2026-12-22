@@ -40,9 +40,10 @@ Choisissez les réglages de sandbox et de trafic sortant au lancement, avant l�
 Pour une cible Docker gérée :
 
 1. Définissez `DockerConnectionConfiguration.docker_host` sur un Engine accessible à l’hôte. Il faudra accéder à ce même Engine pour vous reconnecter. Le [déploiement Compose de Service](https://github.com/converge-ai-labs/agent-foundation/tree/main/deploy/docker/compose) montre comment le processus non root accède à la socket.
-2. Choisissez l’image et le mode d’exécution. `DockerRecipe` de Service utilise par défaut `execution="native"` et `ghcr.io/converge-ai-labs/a13n-sandbox:dev`. Le mode natif passe par Docker exec. `execution="envd_http"` utilise le démon Envd de l’image.
-3. Ajoutez les limites de ressources et, si besoin, les montages liés de l’hôte. Les chemins `source` doivent déjà exister sur la machine qui exécute l’Engine. `read_only` vaut true par défaut ; les volumes Docker nommés ne sont pas pris en charge. Gardez `/workspace` et les métadonnées privées des commandes dans le système de fichiers du conteneur.
-4. Créez la cible, sauvegardez son état et ouvrez un connecteur. Récupérer ou reconstruire le tag d’une image ne remplace pas un conteneur existant.
+2. Choisissez le mode d’exécution. `DockerRecipe` utilise par défaut `execution="native"` (Docker exec). Pour utiliser le démon Envd de l’image, choisissez `execution="envd_http"`.
+3. Vérifiez l’[image par défaut](../a13n-service/environments.md#docker-image-versions). Dans les versions stables et RC de Service, `DockerRecipe` utilise `ghcr.io/converge-ai-labs/a13n-sandbox:1.0.0` par défaut. Les versions de Service compilées depuis les sources, les versions de développement et `DockerEnvironmentConfiguration` de Harness utilisent le tag `:dev` par défaut.
+4. Ajoutez les limites de ressources et, si besoin, les montages liés de l’hôte. Les chemins `source` doivent déjà exister sur la machine qui exécute l’Engine. `read_only` vaut true par défaut ; les volumes Docker nommés ne sont pas pris en charge. Gardez `/workspace` et les métadonnées privées des commandes dans le système de fichiers du conteneur.
+5. Créez la cible, sauvegardez son état et ouvrez un connecteur. Récupérer ou reconstruire le tag d’une image ne remplace pas un conteneur existant.
 
 Par défaut, `pull_policy="if_missing"` ne télécharge que les images absentes. `"never"` renvoie `environment_image_missing` si l’image manque. Utilisez une empreinte immuable pour identifier précisément l’image. Le mode natif choisit d’abord le `user` explicite de la recette, puis `ai.a13n.environment.user`, puis l’instruction USER de l’image. L’image de sandbox standard sélectionne l’UID et le GID 1000.
 

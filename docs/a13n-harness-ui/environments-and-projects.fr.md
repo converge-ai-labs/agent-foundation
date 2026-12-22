@@ -93,6 +93,10 @@ a13n-envd connect https://your-webui-host.example.com --host work
 
 Pour définir manuellement un appareil HTTP ou WebSocket inverse, enregistrez un fichier `devices/*.yaml` avec des références aux identifiants, sans y inscrire de jetons en clair.
 
+Si un appareil se déconnecte, la conversation peut continuer sans les compétences ni le contexte facultatifs de cet appareil. Les demandes qui nécessitent ses fichiers ou ses commandes ciblent toujours le même appareil. Pour le réutiliser, reconnectez-le et envoyez un nouveau message.
+
+Si le même appareil a redémarré sans changement de configuration, le prochain tour qui en a besoin ouvre une nouvelle session et affiche un avis dans la conversation. Les commandes précédentes ne sont pas relancées automatiquement. Vérifiez le résultat de la commande initiale avant de réessayer.
+
 ### Révoquer un appareil
 
 Ouvrez **Settings → Environments → Devices** et sélectionnez **Revoke** pour invalider immédiatement l’identifiant d’un appareil. La révocation empêche les nouvelles connexions. Oublier sa configuration locale supprime son entrée sans toucher aux fichiers distants.

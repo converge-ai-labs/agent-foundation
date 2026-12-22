@@ -100,7 +100,7 @@ Defina as opções da caixa de entrada da instância (`inbox.enabled` e `inbox.a
 
 Abra **Configurações → Conversas → Contexto e sugestões** e ative **Sugerir próximas mensagens**. Depois de uma resposta, pode aparecer uma sugestão no campo de mensagem vazio. Pressione Tab para inseri-la ou Esc para descartá-la. Você decide se quer enviá-la.
 
-As conversas nativas usam o modelo e o contexto da última resposta. Para conversas ACP, escolha um **Modelo de sugestões ACP**. O Harness UI envia a esse modelo um trecho curto da conversa, as orientações disponíveis, nomes de arquivos de memória e trechos reduzidos desses arquivos. Ative **Sugerir próximas mensagens nos workers do coordenador** para receber sugestões nessas conversas também. Essas opções correspondem a `input_prediction.enabled`, `input_prediction.model` e `input_prediction.include_workers` em `a13n-harness-ui.yaml`.
+As conversas nativas usam o modelo e o contexto da última resposta. Para conversas ACP, escolha um **Modelo de sugestões ACP**. O Harness UI envia ao modelo um trecho curto da conversa, um resumo do tópico e das tarefas e trechos selecionados da memória ativada. Se a conversa não tiver texto escrito pelo usuário, o modelo também recebe um trecho curto das orientações globais para ajudar na escolha do idioma. Ative **Sugerir próximas mensagens nos workers do coordenador** para receber sugestões nessas conversas também. Essas opções correspondem a `input_prediction.enabled`, `input_prediction.model` e `input_prediction.include_workers` em `a13n-harness-ui.yaml`.
 
 ## Títulos de conversas
 

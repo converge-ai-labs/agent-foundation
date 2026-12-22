@@ -20,7 +20,7 @@ O campo `usage_at_seal` de uma execução captura o uso no momento do encerramen
 Configure um [backend de traces](configuration.md#logs-metrics-and-traces) e abra **Traces** no Console para investigar uma execução lenta, cara ou com falha. Cada tentativa exporta spans do Harness, incluindo filhos inline. Sem um backend configurado, consultas de traces retornam `503 unavailable`.
 
 1. Selecione um intervalo de tempo.
-2. Filtre por run/thread/sessão ou atributos da raiz. Abra **Agente e Skills** para restringir pelo ID de agente registrado e pelos nomes exatos de Skills disponíveis/acessadas; todas as condições também valem para buscas ordenadas e páginas seguintes.
+2. Filtre por run/thread/sessão ou atributos da raiz. Abra **Agente e Skills** para restringir pelo ID de agente registrado e pelos nomes exatos de Skills disponíveis/acessadas; todas as condições também valem para buscas ordenadas e páginas seguintes. Em **Metadados**, digite o nome de um atributo do span raiz, como `run.label.order_id`, ou escolha uma sugestão da página atual. Você pode pesquisar por uma chave mesmo que ela não apareça nessa página.
 3. Aplique limites de duração em segundos ou de custo em USD e ordene por **Duração**, **Custo** ou **Iniciado**.
 4. Abra um trace e inspecione os spans e evidências relevantes.
 

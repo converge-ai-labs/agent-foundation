@@ -5,6 +5,15 @@ description: Consulta los pasos de migración por versión, la transición ante 
 
 Usa esta página para actualizar un despliegue existente de Service. Las instalaciones nuevas ya usan el esquema y los contratos vigentes. Elige las transiciones que correspondan a las versiones de origen y destino, sigue el [procedimiento de copia de seguridad y migración](operations.md) y mantén cerrada la admisión de nuevas tareas hasta confirmar que los datos, los workers y los clientes sean compatibles. Conserva el registro de las operaciones externas cuyo resultado no se conozca para poder conciliarlas.
 
+## Actualizar a 1.0
+
+Si actualizas desde `0.x`, revisa las dos imágenes antes del despliegue:
+
+- **Service:** Usa una imagen de la versión `1.0.1` o posterior. Desde entonces, el archivo `uv.lock` de cada lanzamiento fija las versiones de los paquetes de Python de terceros que se instalan en la imagen.
+- **Sandbox de Docker:** Las instancias nuevas sin imagen explícita usan la [imagen de sandbox de Envd `1.0.0`](environments.md#docker-image-versions). Revisa las etiquetas o los digests que hayas fijado. Las instancias existentes conservan su imagen hasta que las vuelvas a crear.
+
+Consulta las secciones siguientes según las funciones que uses. Por ejemplo, revisa los [precios de los modelos](#model-pricing-cutover) antes de programar la parada y las [firmas de webhooks](#webhook-signatures) antes de cambiar los receptores.
+
 ## Transición al nuevo sistema de precios de modelos
 
 Para actualizar a una compilación que incluye los modos de precios de modelos (revisión de base de datos `b684f589e53b`), programa una ventana de mantenimiento. Cierra la admisión, deja que terminen las ejecuciones activas y detén todos los procesos `all`, `control` y `worker` de la versión anterior. Ejecuta una vez la migración con la compilación de destino y arranca solo réplicas de esa compilación. Con el nuevo esquema, los procesos de escritura anteriores no pueden crear modelos y algunas actualizaciones de precios fallan.

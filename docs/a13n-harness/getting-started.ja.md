@@ -8,13 +8,26 @@ API キーなしで動く **Harness** エージェントを作ります。まず
 
 ## 前提条件
 
-Python 3.13 以降、Git、[`uv`](https://docs.astral.sh/uv/) をインストールし、ワークスペースを同期します。
+Python 3.13 以降を使い、[`uv`](https://docs.astral.sh/uv/) のプロジェクトまたは有効化した仮想環境に PyPI から Harness をインストールします。
 
-```bash
-git clone https://github.com/converge-ai-labs/agent-foundation.git
-cd agent-foundation
-uv sync --locked --package a13n-harness
+```bash tab="uv"
+uv add a13n-harness
 ```
+
+```bash tab="pip"
+pip install a13n-harness
+```
+
+pip でインストールした場合、以降の例では `uv run python app.py` の代わりに `python app.py` を実行します。
+
+> [!NOTE]
+> ソースから実行する場合は、Git でリポジトリをクローンし、ワークスペースを同期します。
+>
+> ```bash
+> git clone https://github.com/converge-ai-labs/agent-foundation.git
+> cd agent-foundation
+> uv sync --locked --package a13n-harness
+> ```
 
 ## オフラインでエージェントを実行し、同じスレッドで続ける
 

@@ -5,8 +5,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import chain, islice
@@ -41,11 +41,13 @@ from a13n_harness_ui.storage import (
     LocalStore,
     Thread,
 )
+from a13n_harness_ui.storage.continuations import ContinuationDisplayV2
 from a13n_harness_ui.storage.contracts import (
     Coordinator,
     ResolvedThreadConfiguration,
     ThreadConfiguration,
 )
+from a13n_harness_ui.storage.display import read_display_windows
 from a13n_harness_ui.storage.display_pages import DisplayPage, DisplaySpan, read_page, read_span, read_value
 from a13n_harness_ui.storage.objects import ImmutableObjectStore
 from a13n_harness_ui.surfaces import (
@@ -79,6 +81,7 @@ from a13n_harness_ui.transcript_entries import bounded_json
 from a13n_harness_ui.working_directories import resolve_working_directories
 
 _MAX_CURSOR_BYTES = 3072
+_PREDICTION_RECENT_CANDIDATES = 160
 _ROOT_INACTIVE = RootActivityView(state=RootActivityState.inactive)
 type RootActivityLookup = Callable[[str], Awaitable[RootActivityView]]
 type RootActivityBatchLookup = Callable[[tuple[str, ...]], Awaitable[Mapping[str, RootActivityView]]]
@@ -666,12 +669,41 @@ class ThreadProjectionService:
             last = [position async for position in history.title_positions(limit=24, reverse=True)]
             return await history.entries(tuple(sorted(set(first + last))))
 
-    async def leading_title_entries(self, thread_id: str) -> AsyncIterator[TranscriptEntry]:
-        async with self._history(thread_id) as history:
-            async for position in history.title_positions():
-                entries = await history.entries((position,))
-                if entries:
-                    yield entries[0]
+    @asynccontextmanager
+    async def prediction_entries(
+        self, thread: Thread, *, continuation_id: str, quiet: bool
+    ) -> AsyncIterator[tuple[AsyncIterator[tuple[TranscriptEntry, bool]], AsyncIterator[tuple[TranscriptEntry, bool]]]]:
+        """Supply leading and recent text candidates from the same immutable display snapshot."""
+        async with AsyncExitStack() as stack:
+            if not quiet:
+                history = await stack.enter_async_context(
+                    self._history(thread.thread_id, expected_source=continuation_id)
+                )
+            elif (completion := thread.completion) is not None:
+                display = await self._store.display_reader.completed_display(thread)
+                if isinstance(display, ContinuationDisplayV2):
+                    history = await self._transcript_view(completion.continuation_id, completion.version, display)
+                else:
+                    entries: list[tuple[TranscriptEntry, bool]] = []
+                    if display is not None:
+                        # Only retained pre-page histories use the compatibility projection.
+                        for window in await read_display_windows(self._store.objects, display):
+                            rows, turns = await to_thread.run_sync(_transcript_rows, window, len(entries))
+                            scheduled = {turn.input_position for turn in turns if turn.schedule_origin is not None}
+                            entries.extend((entry, entry.position in scheduled) for entry in rows)
+
+                    async def iterate(reverse: bool = False) -> AsyncIterator[tuple[TranscriptEntry, bool]]:
+                        for entry in reversed(entries[-_PREDICTION_RECENT_CANDIDATES:]) if reverse else entries:
+                            yield entry
+
+                    yield iterate(), iterate(reverse=True)
+                    return
+            else:
+                raise ValueError("A quiet prediction requires a visible completion.")
+
+            leading = await stack.enter_async_context(aclosing(history.prediction_entries()))
+            recent = await stack.enter_async_context(aclosing(history.prediction_entries(reverse=True)))
+            yield leading, recent
 
     async def input_previews(
         self,
@@ -1013,25 +1045,30 @@ class ThreadProjectionService:
         if cursor_source is not None and cursor_source != source:
             raise ThreadError("Cursor belongs to another history.", code="thread_history_cursor_mismatch")
         async with reader.selected(thread_id, source) as (completion_version, display):
-            tail = display.tail
-            old_tail = None
-            if child is None and tail.chunks and not tail.entry_count:
-                # Old v2 tails lacked row counts. Page links omit empty legacy
-                # rows and cannot establish the absolute compatibility bounds.
-                offset = sum(span.entry_count for span in display.seals)
-                entries, turns = await to_thread.run_sync(
-                    _transcript_rows, await read_span(self._store.objects, tail), offset
-                )
-                tail = tail.model_copy(update={"entry_count": len(entries), "turn_count": len(turns)})
-                old_tail = (offset, entries, turns)
-            history = _TranscriptView(self._store.objects, source, completion_version, (*display.seals, tail))
-            history._current = old_tail
+            history = await self._transcript_view(source, completion_version, display, root=child is None)
             if child is not None and not child.detail_expired:
                 history.native_child = await reader.child_transcript(child)
                 entries, turns = await to_thread.run_sync(_transcript_rows, history.native_child, 0)
                 history.message_count, history.turn_count = len(entries), len(turns)
                 history._current = (0, entries, turns)
             yield history
+
+    async def _transcript_view(
+        self, source: str, version: int, display: ContinuationDisplayV2, *, root: bool = True
+    ) -> _TranscriptView:
+        tail = display.tail
+        old_tail = None
+        if root and tail.chunks and not tail.entry_count:
+            # Old v2 tails lacked row counts. Page links omit empty legacy rows.
+            offset = sum(span.entry_count for span in display.seals)
+            entries, turns = await to_thread.run_sync(
+                _transcript_rows, await read_span(self._store.objects, tail), offset
+            )
+            tail = tail.model_copy(update={"entry_count": len(entries), "turn_count": len(turns)})
+            old_tail = (offset, entries, turns)
+        history = _TranscriptView(self._store.objects, source, version, (*display.seals, tail))
+        history._current = old_tail
+        return history
 
 
 class _TranscriptView:
@@ -1148,6 +1185,38 @@ class _TranscriptView:
         for span in reversed(self.spans) if reverse else self.spans:
             for pointer in reversed(span.chunks) if reverse else span.chunks:
                 yield await read_page(self.objects, pointer)
+
+    async def prediction_entries(self, *, reverse: bool = False) -> AsyncGenerator[tuple[TranscriptEntry, bool]]:
+        # Bound hydration on long worker-heavy Threads, including when fewer than three human inputs exist.
+        positions: list[int] = []
+        async for position in self.title_positions(
+            limit=_PREDICTION_RECENT_CANDIDATES if reverse else None, reverse=reverse
+        ):
+            positions.append(position)
+            if len(positions) == 24:
+                for entry in await self._prediction_batch(positions, reverse):
+                    yield entry
+                positions.clear()
+        if positions:
+            for entry in await self._prediction_batch(positions, reverse):
+                yield entry
+
+    async def _prediction_batch(self, positions: list[int], reverse: bool) -> list[tuple[TranscriptEntry, bool]]:
+        result = []
+        offset = 0
+        for span in self.spans:
+            end = offset + span.entry_count
+            selected = sorted(position - offset for position in positions if offset <= position < end)
+            if selected:
+                entries, turns = await self._span(span, offset)
+                scheduled = {turn.input_position for turn in turns if turn.schedule_origin is not None}
+                result.extend((entries[position], position + offset in scheduled) for position in selected)
+            offset = end
+            if offset > max(positions):
+                break
+        if reverse:
+            result.reverse()
+        return result
 
     async def title_positions(self, *, limit: int | None = None, reverse: bool = False) -> AsyncIterator[int]:
         previous = None

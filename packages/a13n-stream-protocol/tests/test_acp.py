@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from a13n_stream_protocol.acp import AcpRunStream
 from a13n_stream_protocol.display import DisplayFold
@@ -23,6 +25,30 @@ def test_acp_citation_patch_and_empty_replacement_fold_into_the_native_message()
         events.clear()
         (message,) = [item for item in fold.items.values() if item.kind == "text_message"]
         assert [item["sources"][0]["url"] for item in message.content["citations"]] == expected
+
+
+@pytest.mark.parametrize("server", ["harness-host", "other"])
+def test_acp_mcp_envelope_only_unwraps_the_host_server(server):
+    events = []
+    stream = AcpRunStream("thread", "run", events.append)
+    args = {"path": "example.codeact.py"}
+    raw = {"ServerName": server, "ToolName": "run_program", "Arguments": args}
+    stream.update(
+        schema.ToolCallStart(tool_call_id="call", title="MCP Tool run_program", name="call_mcp_tool", raw_input=raw)
+    )
+    stream.update(schema.ToolCallProgress(tool_call_id="call", status="completed", raw_input=raw))
+    stream.update(schema.ToolCallProgress(tool_call_id="call", name="call_mcp_tool", raw_output="late result"))
+    host = server == "harness-host"
+    expected = args if host else raw
+    assert [json.loads(event["delta"]) for event in events if event["type"] == "TOOL_CALL_ARGS"] == [expected]
+    fold = DisplayFold("run")
+    fold.fold(events)
+    (row,) = [item for item in fold.items.values() if item.kind == "tool_call"]
+    content = row.model_dump(mode="json")["content"]
+    assert content["toolCallName"] == ("run_program" if host else "call_mcp_tool")
+    assert json.loads(content["arguments"]) == expected
+    assert content["acp"].get("hostTool", False) is host
+    assert content["result"] == "late result"
 
 
 def test_acp_projection_owns_tool_cards_and_ignores_hidden_echoes():

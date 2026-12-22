@@ -40,9 +40,10 @@ Local Envd 커넥터에 `runtime`을 전달하세요. 처음 획득할 때 공�
 관리형 Docker 대상은 다음과 같이 설정합니다.
 
 1. 호스트가 접근할 수 있는 Engine을 `DockerConnectionConfiguration.docker_host`에 설정합니다. 나중에 다시 연결할 때도 같은 Engine에 접근할 수 있어야 합니다. Service의 [Compose 배포](https://github.com/converge-ai-labs/agent-foundation/tree/main/deploy/docker/compose)에서 비루트 프로세스의 소켓 접근 예를 확인할 수 있습니다.
-2. 이미지와 실행 경로를 선택합니다. Service `DockerRecipe`의 기본값은 `execution="native"`와 `ghcr.io/converge-ai-labs/a13n-sandbox:dev`입니다. 네이티브 실행은 Docker exec를, `execution="envd_http"`는 이미지의 Envd 데몬을 사용합니다.
-3. 리소스 한도와 필요한 호스트 바인드 마운트를 추가합니다. 마운트 `source` 경로는 Engine이 실행되는 머신에 이미 있어야 합니다. `read_only` 기본값은 true이며 Docker 이름 있는 볼륨은 지원하지 않습니다. `/workspace`와 비공개 명령 메타데이터는 컨테이너 자체 파일시스템에 유지하세요.
-4. 대상을 생성하고 상태를 저장한 뒤 커넥터를 엽니다. 같은 이미지 태그를 다시 내려받거나 빌드해도 기존 컨테이너는 교체되지 않습니다.
+2. 실행 방식을 선택합니다. `DockerRecipe`의 기본값은 `execution="native"`(Docker exec)입니다. 이미지의 Envd 데몬을 사용하려면 `execution="envd_http"`로 설정합니다.
+3. [기본 이미지](../a13n-service/environments.md#docker-image-versions)를 확인합니다. Service 안정 버전과 RC 버전에서 `DockerRecipe`는 기본적으로 `ghcr.io/converge-ai-labs/a13n-sandbox:1.0.0`을 사용합니다. Service 소스 빌드와 개발 버전, Harness의 `DockerEnvironmentConfiguration`은 기본 태그로 `:dev`를 사용합니다.
+4. 리소스 한도와 필요한 호스트 바인드 마운트를 추가합니다. 마운트 `source` 경로는 Engine이 실행되는 머신에 이미 있어야 합니다. `read_only` 기본값은 true이며 Docker 이름 있는 볼륨은 지원하지 않습니다. `/workspace`와 비공개 명령 메타데이터는 컨테이너 자체 파일시스템에 유지하세요.
+5. 대상을 생성하고 상태를 저장한 뒤 커넥터를 엽니다. 같은 이미지 태그를 다시 내려받거나 빌드해도 기존 컨테이너는 교체되지 않습니다.
 
 기본 `pull_policy="if_missing"`은 없는 이미지만 내려받습니다. `"never"`를 설정하고 이미지가 없으면 `environment_image_missing`을 보고합니다. 정확한 이미지 식별이 필요하면 불변 다이제스트를 사용하세요. 네이티브 실행 사용자 선택은 레시피의 명시적 `user`, `ai.a13n.environment.user`, 이미지 USER 순으로 확인합니다. 표준 샌드박스 이미지는 UID/GID 1000을 선택합니다.
 

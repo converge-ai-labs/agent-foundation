@@ -150,12 +150,14 @@ Por defecto, al ver el último resultado guardado en un chat que tiene el foco, 
 
 ## Compartir un Hilo o Proyecto
 
-1. Pulsa **Share** en un Hilo o en el menú del Proyecto y elige el alcance **Thread** o **Project**.
-2. Selecciona **View only** o **Send messages** y fija una caducidad (1 hora, 1 día o 7 días).
-3. Pulsa **Create link** y **Copy link**. El secreto se muestra una sola vez. Administra o revoca enlaces desde **Manage links**.
+1. Pulsa **Compartir** en un hilo o en el menú del proyecto. En **Incluir**, elige el hilo actual o todos los hilos del proyecto.
+2. Selecciona **Solo lectura** o **Enviar mensajes** y elige cuándo caduca el enlace: **1 hora**, **1 día** (opción predeterminada), **7 días** o **Nunca vence**. Un enlace sin caducidad funciona mientras el Hilo o Proyecto compartido siga disponible y no revoques el enlace.
+3. Pulsa **Crear enlace** y **Copiar enlace**. El secreto se muestra una sola vez. Administra o revoca enlaces desde **Gestionar enlaces**.
+
+Si varios procesos de WebUI comparten un directorio de datos, actualiza y reinicia todos los que gestionan el acceso compartido antes de crear el primer enlace con **Nunca vence**. Las versiones anteriores no pueden mostrar esos enlaces en la lista ni abrirlos. Durante la actualización siguen funcionando los enlaces existentes y los nuevos con fecha de caducidad.
 
 > [!IMPORTANT]
-> Comparte enlaces **Send messages** solo con colaboradores de confianza. Sus solicitudes se ejecutan con las herramientas configuradas del Agente y los permisos de su Entorno. Los invitados no pueden cambiar ajustes, aprobar herramientas ni usar los paneles nativos Files y Terminal.
+> Comparte enlaces **Enviar mensajes** solo con colaboradores de confianza. Sus solicitudes se ejecutan con las herramientas configuradas del Agente y los permisos de su Entorno. Los invitados no pueden cambiar ajustes, aprobar herramientas ni usar los paneles nativos Archivos y Terminal.
 
 ## Trabajar con un Coordinador
 

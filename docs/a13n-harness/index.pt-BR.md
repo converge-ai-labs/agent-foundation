@@ -93,4 +93,4 @@ Explore aplicações de referência completas, com vários arquivos, no diretór
 
 ## Versionamento e especificações
 
-Estes guias acompanham a branch `main` e usam o lockfile do repositório nos exemplos de início rápido. Os pacotes `a13n-harness` e `a13n-stream-protocol` são publicados juntos, sempre com a mesma versão. Os contratos detalhados da arquitetura estão em [`spec/a13n-harness/`](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec/a13n-harness).
+Estes guias acompanham a branch `main`. No início rápido, você instala o pacote do Harness publicado no PyPI. Cada exemplo executável em `examples/` usa seu próprio lockfile. Os pacotes `a13n-harness` e `a13n-stream-protocol` são publicados juntos, sempre com a mesma versão. Os contratos detalhados da arquitetura estão em [`spec/a13n-harness/`](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec/a13n-harness).

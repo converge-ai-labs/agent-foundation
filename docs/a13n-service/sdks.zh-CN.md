@@ -1,29 +1,29 @@
 ---
 title: Service 多语言 SDK 与远程 CLI
-description: 安装 Service 0.9 的 Python、TypeScript、Go 和 Rust SDK，调用智能体、流式读取结果、执行客户端工具和上传文件。
+description: 安装 Service 1.0.0 的 Python、TypeScript、Go 和 Rust SDK，调用智能体、流式读取结果、执行客户端工具和上传文件。
 ---
 
-通过官方 SDK 在应用中调用托管智能体。Service 负责执行智能体并保存对话。本页示例适用于 Service 和各语言 SDK 的 `0.9.0` 版本。
+通过官方 SDK 在应用中调用托管智能体。Service 负责执行智能体并保存对话。本页示例适用于 Service 和各语言 SDK 的 `1.0.0` 版本。
 
 ## 选择客户端
 
 在应用项目中安装对应的 SDK。Python 需要 3.13 或更高版本，Go 需要 1.25 或更高版本。新建 Go 项目时，先运行 `go mod init example.com/my-app`，再运行 `go get`。使用 Rust 时，将下列依赖加入 `Cargo.toml`。
 
 ```sh tab="Python"
-python -m pip install 'a13n==0.9.0'
+python -m pip install 'a13n==1.0.0'
 ```
 
 ```sh tab="TypeScript"
-npm install @converge.ai/a13n@0.9.0
+npm install @converge.ai/a13n@1.0.0
 ```
 
 ```sh tab="Go"
-go get github.com/converge-ai-labs/a13n-sdk-go@v0.9.0
+go get github.com/converge-ai-labs/a13n-sdk-go@v1.0.0
 ```
 
 ```toml tab="Rust"
 [dependencies]
-a13n = "0.9"
+a13n = "1.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -147,6 +147,6 @@ run = await agent.run(["Summarize these notes.", asset])
 
 SDK 和远程 CLI 独立于 Service 发布。升级前，请对照 SDK 所支持的 Service 协议版本和实际部署的版本，并查阅所安装 SDK 版本的指南。
 
-- SDK 0.9.0 应用指南：[Python](https://github.com/converge-ai-labs/a13n-sdk-python/blob/release/a13n/python/0.9.0/docs/README.md)、[TypeScript](https://github.com/converge-ai-labs/a13n-sdk-typescript/blob/release/a13n/typescript/0.9.0/docs/README.md)、[Go](https://github.com/converge-ai-labs/a13n-sdk-go/blob/v0.9.0/docs/README.md)和 [Rust](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/release/a13n/rust/0.9.0/docs/README.md)。
-- 编写 shell 脚本或探索 API 时，可使用独立的 [`a13n-service-cli` 项目](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/main/a13n-service-cli/README.md)。`a13n-service` 命令用于运维服务端。
+- SDK 1.0.0 应用指南：[Python](https://github.com/converge-ai-labs/a13n-sdk-python/blob/release/a13n/python/1.0.0/docs/README.md)、[TypeScript](https://github.com/converge-ai-labs/a13n-sdk-typescript/blob/release/a13n/typescript/1.0.0/docs/README.md)、[Go](https://github.com/converge-ai-labs/a13n-sdk-go/blob/v1.0.0/docs/README.md)和 [Rust](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/release/a13n/rust/1.0.0/docs/README.md)。
+- 编写 shell 脚本时，下载适合当前平台的 [`a13n-service-cli` 1.0.0](https://github.com/converge-ai-labs/a13n-sdk-rust/releases/tag/release/a13n-service-cli-v1.0.0)，用 `SHA256SUMS` 校验压缩包，把解压后的可执行文件放到 `PATH` 中的目录，再运行 `a13n-service-cli --help` 检查安装结果。`a13n-service` 命令用于运维服务端。
 - 直接调用 HTTP 时，参阅 [HTTP 约定](http.md)和 [API 参考](api-reference/index.md)。

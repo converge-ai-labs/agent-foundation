@@ -13,7 +13,7 @@ Live 음성 모드에는 [Realtime API(Alpha)](realtime.md)를 사용합니다. 
 
 ## SDK로 시작하기
 
-예제를 `call_agent.py`로 저장하고 `uv run --python 3.13 --with 'a13n==0.9.0' call_agent.py`를 실행합니다. TypeScript, Go, Rust를 사용하려면 [SDK 빠른 시작](sdks.md#choose-a-client)을 참고합니다.
+예제를 `call_agent.py`로 저장하고 `uv run --python 3.13 --with 'a13n==1.0.0' call_agent.py`를 실행합니다. TypeScript, Go, Rust를 사용하려면 [SDK 빠른 시작](sdks.md#choose-a-client)을 참고합니다.
 
 ```python title="call_agent.py"
 import asyncio

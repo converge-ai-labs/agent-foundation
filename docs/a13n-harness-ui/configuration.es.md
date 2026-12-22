@@ -100,7 +100,7 @@ Para configurar la bandeja de entrada de toda la instancia (`inbox.enabled` e `i
 
 Abre **Settings → Chats → Context & follow-ups** y activa **Suggest follow-ups**. Después de una respuesta, puede aparecer una sugerencia en el cuadro de redacción vacío. Pulsa Tab para insertarla o Escape para descartarla. Tú decides si la envías.
 
-Los chats nativos usan el modelo y el contexto de la última respuesta. Para los chats ACP, elige un **ACP follow-up model**. Harness UI le envía un fragmento breve del chat, las instrucciones disponibles y los nombres y extractos recortados de los archivos de memoria. Activa **Suggest follow-ups in Coordinator workers** si también quieres sugerencias en los chats de los Agentes supervisados. Los ajustes corresponden a `input_prediction.enabled`, `input_prediction.model` e `input_prediction.include_workers` en `a13n-harness-ui.yaml`.
+Los chats nativos usan el modelo y el contexto de la última respuesta. Para los chats ACP, elige un **ACP follow-up model**. Harness UI envía al modelo un fragmento breve de la conversación, un resumen del hilo y sus tareas, y extractos seleccionados de la memoria habilitada. Si no hay texto escrito por el usuario, también envía un fragmento breve de las instrucciones globales para orientar la elección del idioma. Activa **Suggest follow-ups in Coordinator workers** si también quieres sugerencias en los chats de los Agentes supervisados. Los ajustes corresponden a `input_prediction.enabled`, `input_prediction.model` e `input_prediction.include_workers` en `a13n-harness-ui.yaml`.
 
 ## Títulos de chats
 

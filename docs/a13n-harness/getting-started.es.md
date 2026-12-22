@@ -8,13 +8,26 @@ Crea y ejecuta tu primer agente de **Harness** sin conexión ni claves de API. D
 
 ## Requisitos
 
-Instala Python 3.13 o posterior, Git y [`uv`](https://docs.astral.sh/uv/). Luego sincroniza el espacio de trabajo:
+Con Python 3.13 o posterior, instala Harness desde PyPI en tu proyecto de [`uv`](https://docs.astral.sh/uv/) o en un entorno virtual activo:
 
-```bash
-git clone https://github.com/converge-ai-labs/agent-foundation.git
-cd agent-foundation
-uv sync --locked --package a13n-harness
+```bash tab="uv"
+uv add a13n-harness
 ```
+
+```bash tab="pip"
+pip install a13n-harness
+```
+
+Si usas pip, ejecuta `python app.py` en lugar de `uv run python app.py` en los ejemplos siguientes.
+
+> [!NOTE]
+> Para trabajar con el código fuente, clona el repositorio con Git y sincroniza el espacio de trabajo:
+>
+> ```bash
+> git clone https://github.com/converge-ai-labs/agent-foundation.git
+> cd agent-foundation
+> uv sync --locked --package a13n-harness
+> ```
 
 ## Ejecutar un agente sin conexión y continuar un hilo
 

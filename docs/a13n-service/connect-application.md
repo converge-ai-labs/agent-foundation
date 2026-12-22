@@ -13,7 +13,7 @@ For live voice, use the [Realtime API (Alpha)](realtime.md). Your backend exchan
 
 ## Start with an SDK
 
-Save the example as `call_agent.py` and run `uv run --python 3.13 --with 'a13n==0.9.0' call_agent.py`. For TypeScript, Go, and Rust, see [the SDK quick starts](sdks.md#choose-a-client).
+Save the example as `call_agent.py` and run `uv run --python 3.13 --with 'a13n==1.0.0' call_agent.py`. For TypeScript, Go, and Rust, see [the SDK quick starts](sdks.md#choose-a-client).
 
 ```python title="call_agent.py"
 import asyncio

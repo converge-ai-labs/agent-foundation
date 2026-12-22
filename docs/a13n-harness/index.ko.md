@@ -93,4 +93,4 @@ Harness는 빌드 시점의 정의, 개별 실행에 적용되는 권한, 다른
 
 ## 버전 관리와 명세
 
-이 가이드는 `main` 브랜치를 기준으로 작성하며, 빠른 시작 예제에서는 저장소의 잠금 파일을 사용합니다. `a13n-harness`와 `a13n-stream-protocol`은 항상 정확히 같은 버전으로 함께 릴리스합니다. 상세한 아키텍처 계약은 [`spec/a13n-harness/`](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec/a13n-harness)에서 확인할 수 있습니다.
+이 가이드는 `main` 브랜치를 기준으로 합니다. 빠른 시작에서는 PyPI에 배포된 Harness 패키지를 설치합니다. `examples/` 아래의 실행 가능한 예제는 각각 자체 잠금 파일을 사용합니다. `a13n-harness`와 `a13n-stream-protocol`은 항상 정확히 같은 버전으로 함께 릴리스합니다. 상세한 아키텍처 계약은 [`spec/a13n-harness/`](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec/a13n-harness)에서 확인할 수 있습니다.

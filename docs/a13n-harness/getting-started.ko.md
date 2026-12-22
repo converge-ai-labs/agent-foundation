@@ -8,13 +8,26 @@ API 키 없이 오프라인에서 첫 **Harness** 에이전트를 만들고 실�
 
 ## 요구 사항
 
-Python 3.13 이상, Git, [`uv`](https://docs.astral.sh/uv/)를 설치한 뒤 워크스페이스를 동기화합니다.
+Python 3.13 이상을 사용하는 [`uv`](https://docs.astral.sh/uv/) 프로젝트나 활성화된 가상 환경에 PyPI에서 Harness를 설치합니다.
 
-```bash
-git clone https://github.com/converge-ai-labs/agent-foundation.git
-cd agent-foundation
-uv sync --locked --package a13n-harness
+```bash tab="uv"
+uv add a13n-harness
 ```
+
+```bash tab="pip"
+pip install a13n-harness
+```
+
+pip로 설치했다면 아래 예제에서 `uv run python app.py` 대신 `python app.py`를 실행합니다.
+
+> [!NOTE]
+> 소스에서 실행하려면 Git으로 저장소를 복제하고 워크스페이스를 동기화합니다.
+>
+> ```bash
+> git clone https://github.com/converge-ai-labs/agent-foundation.git
+> cd agent-foundation
+> uv sync --locked --package a13n-harness
+> ```
 
 ## 오프라인에서 에이전트를 실행하고 스레드 이어가기
 
