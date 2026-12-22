@@ -4891,5 +4891,7 @@
   "Remove references in <settings>Defaults</settings> and projects first.": "पहले <settings>डिफ़ॉल्ट</settings> और प्रोजेक्ट से संदर्भ हटाएँ।",
   "Full path on the device. Access can extend beyond it.": "डिवाइस का पूरा पथ। इसके बाहर भी ऐक्सेस हो सकता है।",
   "Device offline. Enter a path or retry.": "डिवाइस ऑफ़लाइन है। पथ दर्ज करें या फिर कोशिश करें।",
-  "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.": "फ़ाइलों, कमांड और सक्षम डेस्कटॉप नियंत्रण का असर इस डायरेक्टरी के बाहर भी हो सकता है। स्क्रीनशॉट मॉडल को भेजे जा सकते हैं और चैट इतिहास में सहेजे जा सकते हैं।"
+  "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.": "फ़ाइलों, कमांड और सक्षम डेस्कटॉप नियंत्रण का असर इस डायरेक्टरी के बाहर भी हो सकता है। स्क्रीनशॉट मॉडल को भेजे जा सकते हैं और चैट इतिहास में सहेजे जा सकते हैं।",
+  "Goal verified": "लक्ष्य सत्यापित",
+  "Goal blocked": "लक्ष्य अवरुद्ध"
 }

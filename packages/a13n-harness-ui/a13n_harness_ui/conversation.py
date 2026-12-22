@@ -25,6 +25,7 @@ from pydantic_ai.messages import (
 )
 
 from a13n_harness_ui.background_input import ACTIVITY_SOURCES
+from a13n_harness_ui.control_markers import strip_control_markers
 
 EXCERPT_LIMIT = 2048
 TRANSCRIPT_TEXT_LIMIT = 64 * 1024
@@ -113,9 +114,14 @@ def _request_excerpt(message: ModelRequest) -> str:
     return input_excerpt(request_input_content(message))
 
 
+def assistant_excerpt_text(text: str, limit: int = EXCERPT_LIMIT) -> str:
+    cleaned, _ = strip_control_markers(text)
+    return excerpt_text(cleaned, limit=limit) if cleaned else ""
+
+
 def _response_excerpt(message: ModelResponse) -> str:
     texts = [part.content for part in message.parts if isinstance(part, TextPart) and part.content]
-    return excerpt_text(" ".join(texts)) if texts else ""
+    return assistant_excerpt_text("\n".join(texts)) if texts else ""
 
 
 def checkpoint_excerpt(previous: ConversationExcerpt, history: Iterable[object]) -> ConversationExcerpt:
@@ -197,16 +203,19 @@ class ExcerptCollector:
                 self._segment = ""
         elif isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
             self._segment = event.part.content
-            if text := excerpt_text(self._reply + " " + self._segment):
+            if text := assistant_excerpt_text(f"{self._reply}\n{self._segment}" if self._reply else self._segment):
                 self.visible_reply = text
         elif isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta):
             # Keep the live segment separately from the closed-part excerpt. A
             # recovering provider can leave visible text without a PartEndEvent.
             self._segment = (self._segment + event.delta.content_delta)[:TRANSCRIPT_TEXT_LIMIT]
-            if text := excerpt_text(self._reply + " " + self._segment):
+            if text := assistant_excerpt_text(f"{self._reply}\n{self._segment}" if self._reply else self._segment):
                 self.visible_reply = text
         elif isinstance(event, PartEndEvent) and isinstance(event.part, TextPart):
-            self._reply = excerpt_text(self._reply + " " + event.part.content)
+            cleaned_part = assistant_excerpt_text(event.part.content)
+            self._reply = excerpt_text(
+                f"{self._reply} {cleaned_part}" if self._reply and cleaned_part else self._reply or cleaned_part
+            )
             if self._reply:
                 self.visible_reply = self._reply
                 self.value = self.value.model_copy(update={"latest_reply": self._reply, "reply_kind": "progress"})
@@ -214,7 +223,7 @@ class ExcerptCollector:
 
     def finish(self, result: HarnessRunResult[str | None] | None) -> ConversationExcerpt:
         if result is not None and result.status == "completed" and isinstance(result.output, str):
-            text = excerpt_text(result.output)
+            text = assistant_excerpt_text(result.output)
             if text:
                 self.value = self.value.model_copy(update={"latest_reply": text, "reply_kind": "final"})
                 self.changed = True

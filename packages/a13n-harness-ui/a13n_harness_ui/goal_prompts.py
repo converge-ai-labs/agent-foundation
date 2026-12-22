@@ -1,7 +1,11 @@
 """Goal completion protocol and audit prompts, preserving YAACLI behavior."""
 
-GOAL_COMPLETE_MARKER = "[GOAL_COMPLETE]"
-GOAL_BLOCKED_MARKER = "[GOAL_BLOCKED]"
+from a13n_harness_ui.control_markers import (
+    GOAL_BLOCKED_MARKER as GOAL_BLOCKED_MARKER,
+)
+from a13n_harness_ui.control_markers import (
+    GOAL_COMPLETE_MARKER as GOAL_COMPLETE_MARKER,
+)
 
 
 def has_blocked_marker(output: str) -> bool:

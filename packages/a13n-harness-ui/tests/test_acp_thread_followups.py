@@ -134,9 +134,9 @@ async def test_worker_messages_wait_for_coordinator_model_on_recovery(tmp_path, 
     "flags, visible",
     [
         ((), None),
-        (("quiet-boilerplate",), None),
+        (("quiet-fenced",), None),
         (
-            ("quiet-boilerplate", "quiet-visible"),
+            ("quiet-visible",),
             "Worker results are ready for review.",
         ),
     ],
@@ -228,7 +228,7 @@ async def test_acp_coordinator_reconciles_worker_settlement_quietly(
             assert [e.payload.get("delta") for e in events if e.event_type == "TEXT_MESSAGE_CONTENT" and e.payload] == (
                 [visible] if visible else []
             )
-            assert any(
+            assert not any(
                 e.event_type == "TOOL_CALL_START" and e.payload and e.payload.get("toolCallName") == "finish_silently"
                 for e in events
             )
@@ -243,9 +243,7 @@ async def test_acp_coordinator_reconciles_worker_settlement_quietly(
             assert [part.text for part in parts if part.kind == "assistant"] == [prior_reply] + (
                 [visible] if visible else []
             )
-            quiet_parts = [part for part in parts if part.tool_name == "finish_silently"]
-            assert [part.kind for part in quiet_parts] == ["tool_call", "tool_result"]
-            assert all(part.metadata.model_dump()["acp"]["hostTool"] for part in quiet_parts)
+            assert not any(part.tool_name == "finish_silently" for part in parts)
 
 
 @pytest.mark.parametrize(("auto_followup", "unowned_report"), [(True, False), (False, False), (True, True)])
@@ -372,7 +370,7 @@ async def test_nonsteering_coordinator_collects_messages_and_worker_lifecycle_in
             if auto_followup:
                 assert "Multiple managed worker operations updated" in blocks[-1]
                 assert second.thread_id in blocks[-1]
-                assert "call finish_silently" in blocks[-1]
+                assert "[FINISH_SILENTLY]" in blocks[-1]
             else:
                 assert not any("Host notification:" in block for block in blocks)
             transcript = await app.get_thread_transcript(thread_id=lead.thread_id)

@@ -77,6 +77,7 @@ export type DisplayBlock = {
   stopped?: boolean;
   edit?: AppliedEdit;
   acp?: Record<string, unknown>;
+  acpPeerTool?: boolean;
   images?: Schema<"ToolImageView">[];
   apps?: Schema<"AppReference">[];
   imageUnavailable?: boolean;
@@ -116,7 +117,7 @@ export function environmentStatus(
 function string(value: unknown) {
   return typeof value === "string" ? value : "";
 }
-function acpHostToolName(name: string) {
+export function acpHostToolName(name: string) {
   return name.replace(
     /^(?:mcp__harness-host__|mcp_harness-host_|harness-host[/.])(?=.)/,
     "",
@@ -939,6 +940,7 @@ export class FocusDisplay {
         Schema<"ToolImageView">[] | undefined;
       block.apps = content.mcp_apps as Schema<"AppReference">[] | undefined;
       block.acp = object(content.acp) ? content.acp : undefined;
+      block.acpPeerTool = content.acpPeerTool === true || undefined;
       block.edit =
         (content.applied_edit as AppliedEdit | undefined) ??
         acpEdit(block.acp, block.name, block.text);

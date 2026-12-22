@@ -4891,5 +4891,7 @@
   "Remove references in <settings>Defaults</settings> and projects first.": "Zuerst Verweise in <settings>Standardwerte</settings> und Projekten entfernen.",
   "Full path on the device. Access can extend beyond it.": "Vollständiger Pfad auf dem Gerät. Zugriff ist auch außerhalb möglich.",
   "Device offline. Enter a path or retry.": "Gerät offline. Pfad eingeben oder erneut versuchen.",
-  "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.": "Dateizugriff, Befehle und aktive Desktopsteuerung können über diesen Ordner hinausgehen. Screenshots können an das Modell gesendet und im Chatverlauf gespeichert werden."
+  "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.": "Dateizugriff, Befehle und aktive Desktopsteuerung können über diesen Ordner hinausgehen. Screenshots können an das Modell gesendet und im Chatverlauf gespeichert werden.",
+  "Goal verified": "Ziel verifiziert",
+  "Goal blocked": "Ziel blockiert"
 }

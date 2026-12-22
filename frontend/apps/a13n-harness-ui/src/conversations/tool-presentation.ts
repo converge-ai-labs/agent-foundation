@@ -3,6 +3,7 @@ import { readContentParts } from "a13n-ui";
 import { toolExecutionReceipt, type ToolProgress } from "a13n-ui/display";
 import type { Schema } from "../transport/client";
 import { ProcessObservations } from "./process-observations";
+import { quietCompletionParts } from "./control-markers";
 
 import type { DisplayContentTarget, DisplayPart } from "./display-projection";
 import { readCodeAct, type CodeActExecutionView } from "./codeact";
@@ -1042,12 +1043,13 @@ export function activityKind(tool: ToolView): ActivityKind | undefined {
 /** Group adjacent operations only; messages and other visible content remain boundaries. */
 export function savedToolGroups(entries: Schema<"TranscriptEntry">[]) {
   const views = savedTools(entries);
+  const quietParts = quietCompletionParts(entries);
   const groups = new Map<Schema<"TranscriptPart">, ToolView[] | null>();
   let current: ToolView[] | undefined;
   let kind: ActivityKind | undefined;
   for (const entry of entries) {
     for (const part of entry.parts) {
-      if (part.metadata?.display === false) continue;
+      if (part.metadata?.display === false || quietParts.has(part)) continue;
       const tool = views.get(part);
       if (tool === null) {
         groups.set(part, null);

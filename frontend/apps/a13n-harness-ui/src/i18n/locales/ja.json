@@ -4838,5 +4838,7 @@
   "Remove references in <settings>Defaults</settings> and projects first.": "先に<settings>デフォルト</settings>とプロジェクトから参照を削除してください。",
   "Full path on the device. Access can extend beyond it.": "デバイス上のフルパス。アクセスはこの範囲外にも及びます。",
   "Device offline. Enter a path or retry.": "デバイスはオフラインです。パスを入力するか再試行してください。",
-  "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.": "ファイル操作、コマンド、有効なデスクトップ操作はこのディレクトリの外にも及びます。スクリーンショットはモデルに送信され、チャット履歴に残る場合があります。"
+  "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.": "ファイル操作、コマンド、有効なデスクトップ操作はこのディレクトリの外にも及びます。スクリーンショットはモデルに送信され、チャット履歴に残る場合があります。",
+  "Goal verified": "目標を検証済み",
+  "Goal blocked": "目標がブロック中"
 }

@@ -42,11 +42,21 @@ import {
   ArrowClockwise,
   CalendarBlank,
   CaretRight,
+  Check,
   Sparkle,
   CheckCircle,
   Circle,
   CircleHalf,
+  WarningCircle,
 } from "@phosphor-icons/react";
+import {
+  isQuietCompletionTool,
+  quietCompletionParts,
+  remapCitations,
+  stripControlMarkers,
+  stripControlMarkersWithRanges,
+  type GoalMarkerKind,
+} from "./control-markers";
 import { executionTime } from "./execution-time";
 import { ExecutionDetails, ExecutionDetailsOpen } from "./execution-details";
 import { AppCard } from "../mcp-apps/app-card";
@@ -474,16 +484,89 @@ function mergeAssistantRows(rows: Row[]): Row[] {
 }
 
 function copyTextAvailable(rows: readonly AssistantRow[]) {
-  return rows.some((row) => row.text.trim() || row.textTarget);
+  return rows.some(
+    (row) =>
+      (row.subagentRunId || row.acpScope
+        ? row.text
+        : stripControlMarkers(row.text).text
+      ).trim() || row.textTarget,
+  );
 }
 
 function replyCopy(rows: readonly AssistantRow[], unavailable: string) {
   return formatCitedCopyText(
     mergeCitedSegments(
-      rows.filter((row) => row.text),
+      rows
+        .map((row) => {
+          if (row.subagentRunId || row.acpScope) return row;
+          const parsed = stripControlMarkersWithRanges(row.text);
+          return {
+            ...row,
+            text: parsed.text,
+            citations: remapCitations(
+              row.citations,
+              parsed.removedRanges,
+              [...parsed.text].length,
+            ),
+          };
+        })
+        .filter((row) => row.text),
       "\n\n",
     ),
     unavailable,
+  );
+}
+
+function GoalMarkerBadge({ marker }: { marker: GoalMarkerKind }) {
+  const { t } = useTranslation();
+  const verified = marker === "complete";
+  const Icon = verified ? Check : WarningCircle;
+  return (
+    <div className={styles.goalMarkerRow}>
+      <span
+        className={styles.goalMarker}
+        data-tone={verified ? "success" : "warning"}
+        role="status"
+      >
+        <Icon aria-hidden="true" size={14} weight="bold" />
+        {verified ? t("Goal verified") : t("Goal blocked")}
+      </span>
+    </div>
+  );
+}
+
+function AssistantMessageBody({
+  text,
+  citations,
+  streaming = false,
+  previewHtml = false,
+}: {
+  text: string;
+  citations?: readonly Citation[];
+  streaming?: boolean;
+  previewHtml?: boolean;
+}) {
+  const parsed = useMemo(
+    () => stripControlMarkersWithRanges(text, { streaming }),
+    [text, streaming],
+  );
+  const adjustedCitations = useMemo(
+    () =>
+      remapCitations(citations, parsed.removedRanges, [...parsed.text].length),
+    [citations, parsed.removedRanges, parsed.text],
+  );
+  return (
+    <>
+      {parsed.text && (
+        <MessageText
+          text={parsed.text}
+          citations={adjustedCitations}
+          streaming={streaming}
+          previewHtml={previewHtml}
+        />
+      )}
+      {parsed.goalMarker && <GoalMarkerBadge marker={parsed.goalMarker} />}
+    </>
   );
 }
 
@@ -577,14 +660,6 @@ function refreshAppCards(saved: Row[], live: Row[]): Row[] {
   });
 }
 
-function isQuietCompletionTool(name: string | null | undefined, acp: unknown) {
-  return (
-    name === "finish_silently" &&
-    (acp == null ||
-      (typeof acp === "object" && "hostTool" in acp && acp.hostTool === true))
-  );
-}
-
 function savedRows(
   entries: Schema<"TranscriptEntry">[],
   groups: Map<Schema<"TranscriptPart">, ToolView[] | null>,
@@ -595,6 +670,7 @@ function savedRows(
   const rows: Row[] = [];
   const seenReceipts = new Set<string>();
   const appCardIndices = new Map<string, number>();
+  const quietParts = quietCompletionParts(entries);
   for (const entry of entries) {
     const identity = savedEntryIdentity(entry);
     const botInput =
@@ -644,7 +720,7 @@ function savedRows(
       if (
         part.metadata?.display === false ||
         part.kind === "system" ||
-        isQuietCompletionTool(part.tool_name, part.metadata?.acp)
+        quietParts.has(part)
       )
         return;
       // Sibling parts can grow at later checkpoints without replacing this part.
@@ -707,11 +783,16 @@ function savedRows(
         if (tools)
           rows.push({ id: `tools:${tools[0].id}`, kind: "tools", tools });
       } else if (part.kind === "assistant" || acpRole === "assistant") {
+        const text = part.text ?? "";
+        if (!acpScope && !part.textTarget && text) {
+          const parsed = stripControlMarkers(text);
+          if (!parsed.text && !parsed.goalMarker) return;
+        }
         rows.push({
           id,
           kind: "assistant",
           displayId: part.display_id ?? undefined,
-          text: part.text ?? "",
+          text,
           citations: readCitations(part.citations),
           truncated: part.text_truncated,
           textTarget: part.textTarget,
@@ -826,8 +907,11 @@ function liveRows(
       block.kind === "task" ||
       block.metadata?.display === false ||
       (block.kind === "tool" &&
-        isQuietCompletionTool(block.name, block.acp) &&
-        !block.subagentRunId)
+        !block.subagentRunId &&
+        !block.acpSessionId &&
+        isQuietCompletionTool(block.name, block.acp, block.text, {
+          acpPeer: block.acpPeerTool,
+        }))
     )
       continue;
     const firstRow = rows.length;
@@ -909,7 +993,13 @@ function liveRows(
           },
         ],
       });
-    } else if (block.kind === "assistant")
+    } else if (block.kind === "assistant") {
+      if (!block.acpSessionId && !block.subagentRunId && block.text) {
+        const parsed = stripControlMarkers(block.text, {
+          streaming: running && !block.done,
+        });
+        if (!parsed.text && !parsed.goalMarker) continue;
+      }
       rows.push({
         id: block.id,
         kind: "assistant",
@@ -920,7 +1010,7 @@ function liveRows(
         live: true,
         streaming: running && !block.done,
       });
-    else
+    } else
       rows.push({
         id: block.id,
         kind: "activity",
@@ -1487,16 +1577,31 @@ function Rows({
                 target={row.textTarget}
                 preview={row.text}
                 autoLoad={logOpen}
-                render={(text, complete) => (
-                  <MessageText
-                    text={text}
-                    citations={row.citations}
-                    previewHtml={complete}
-                  />
-                )}
+                render={(text, complete) =>
+                  row.subagentRunId ? (
+                    <MessageText
+                      text={text}
+                      citations={row.citations}
+                      previewHtml={complete}
+                    />
+                  ) : (
+                    <AssistantMessageBody
+                      text={text}
+                      citations={row.citations}
+                      previewHtml={complete}
+                    />
+                  )
+                }
+              />
+            ) : row.subagentRunId ? (
+              <MessageText
+                text={row.text}
+                citations={row.citations}
+                streaming={row.streaming && !row.truncated}
+                previewHtml={!row.streaming && !row.truncated}
               />
             ) : (
-              <MessageText
+              <AssistantMessageBody
                 text={row.text}
                 citations={row.citations}
                 streaming={row.streaming && !row.truncated}
