@@ -13,7 +13,7 @@ Pour la voix en temps réel, utilisez [l’API Realtime (alpha)](realtime.md). V
 
 ## Démarrer avec un SDK
 
-Enregistrez l’exemple dans `call_agent.py`, puis exécutez `uv run --python 3.13 --with 'a13n==0.9.0' call_agent.py`. Pour TypeScript, Go et Rust, consultez les [guides de démarrage rapide des SDK](sdks.md#choose-a-client).
+Enregistrez l’exemple dans `call_agent.py`, puis exécutez `uv run --python 3.13 --with 'a13n==1.0.0' call_agent.py`. Pour TypeScript, Go et Rust, consultez les [guides de démarrage rapide des SDK](sdks.md#choose-a-client).
 
 ```python title="call_agent.py"
 import asyncio

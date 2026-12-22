@@ -20,7 +20,7 @@ Les totaux par modèle comprennent le nombre de requêtes, les nombres de tokens
 Configurez un [backend de traces](configuration.md#logs-metrics-and-traces), puis ouvrez **Traces** dans Console pour examiner une exécution lente, coûteuse ou en échec. Chaque tentative exporte les spans Harness, y compris ceux des exécutions enfants en ligne. Sans backend, les requêtes de traces renvoient `503 unavailable`.
 
 1. Sélectionnez une plage horaire.
-2. Filtrez par exécution, fil, session ou attribut du span racine. Ouvrez **Agent and Skills** pour affiner la recherche par identifiant d’agent enregistré et par nom exact des compétences disponibles ou consultées. Toutes les conditions s’appliquent aussi aux recherches triées et aux pages suivantes.
+2. Filtrez par exécution, fil, session ou attribut du span racine. Ouvrez **Agent et compétences** pour affiner la recherche par identifiant d’agent enregistré et par nom exact des compétences disponibles ou consultées. Toutes les conditions s’appliquent aussi aux recherches triées et aux pages suivantes. Dans **Métadonnées**, saisissez le nom d’un attribut du span racine, comme `run.label.order_id`, ou sélectionnez une suggestion de la page en cours. Vous pouvez rechercher une clé même si elle ne figure pas sur cette page.
 3. Fixez des bornes de durée en secondes ou de coût en USD, puis triez par **Duration**, **Cost** ou **Started**.
 4. Ouvrez une trace et examinez les spans et les éléments pertinents.
 

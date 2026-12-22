@@ -40,9 +40,10 @@ Wähle die Sandbox- und Egress-Starteinstellungen vor der Anforderung. Envd setz
 Für ein verwaltetes Docker-Ziel:
 
 1. Setze `DockerConnectionConfiguration.docker_host` auf die vom Host erreichbare Engine. Für die spätere Wiederverbindung brauchst du Zugriff auf dieselbe Engine. Das [Compose-Deployment](https://github.com/converge-ai-labs/agent-foundation/tree/main/deploy/docker/compose) von Service zeigt den Socket-Zugriff für einen Prozess ohne Root-Rechte.
-2. Wähle ein Image und einen Ausführungsweg. `DockerRecipe` in Service verwendet standardmäßig `execution="native"` und `ghcr.io/converge-ai-labs/a13n-sandbox:dev`. Native Ausführung nutzt Docker exec; `execution="envd_http"` nutzt den Envd-Daemon im Image.
-3. Lege Ressourcenlimits und optionale Host-Bind-Mounts fest. `source`-Pfade müssen auf dem Rechner der Engine bereits existieren. `read_only` ist standardmäßig wahr. Benannte Docker-Volumes werden nicht unterstützt. Halte `/workspace` und private Befehlsmetadaten im Dateisystem des Containers.
-4. Erstelle das Ziel, speichere seinen Zustand und öffne einen Connector. Das Ziehen oder Neubauen eines Image-Tags ersetzt keinen vorhandenen Container.
+2. Wähle den Ausführungsweg. `DockerRecipe` verwendet standardmäßig `execution="native"` (Docker exec). Für den Envd-Daemon im Image wählst du `execution="envd_http"`.
+3. In stabilen Releases und RCs von Service verwendet `DockerRecipe` das [Standard-Image](../a13n-service/environments.md#docker-image-versions) `ghcr.io/converge-ai-labs/a13n-sandbox:1.0.0`. Bei Service-Builds aus dem Quellcode, Entwicklungsversionen und der `DockerEnvironmentConfiguration` von Harness ist `:dev` der Standard-Tag.
+4. Lege Ressourcenlimits und optionale Host-Bind-Mounts fest. `source`-Pfade müssen auf dem Rechner der Engine bereits existieren. `read_only` ist standardmäßig wahr. Benannte Docker-Volumes werden nicht unterstützt. Halte `/workspace` und private Befehlsmetadaten im Dateisystem des Containers.
+5. Erstelle das Ziel, speichere seinen Zustand und öffne einen Connector. Das Ziehen oder Neubauen eines Image-Tags ersetzt keinen vorhandenen Container.
 
 Standardmäßig lädt `pull_policy="if_missing"` nur fehlende Images. Mit `"never"` meldet ein fehlendes Image `environment_image_missing`. Für eine exakte Image-Identität verwende einen unveränderlichen Digest. Der native Ausführungspfad wählt den Benutzer in dieser Reihenfolge: explizites `user` im Rezept, `ai.a13n.environment.user`, dann USER des Images. Das Standard-Sandbox-Image wählt UID/GID 1000.
 

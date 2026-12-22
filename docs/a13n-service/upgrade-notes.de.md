@@ -5,6 +5,15 @@ description: Versionsspezifische Migrationsanleitungen, inkompatible Schnittstel
 
 Nutze diese Seite beim Upgrade einer bestehenden Service-Instanz. Neue Installationen starten mit dem Schema und den Schnittstellen des installierten Releases. Wähle die Umstellungen aus, die deine Ausgangs- und Zielversion betreffen, und befolge das [Verfahren für Sicherung und Migration](operations.md). Nimm erst dann wieder neue Anfragen an, wenn Daten, Worker und Clients kompatibel sind. Halte offene Fälle mit ungewissem Ausgang externer Operationen für den späteren Abgleich fest.
 
+## Upgrade auf 1.0
+
+Prüfe beim Wechsel von `0.x` vor dem Rollout beide Images:
+
+- **Service:** Verwende ein Release-Image ab `1.0.1`. Ab dieser Version legt der Image-Build die Python-Abhängigkeiten von Drittanbietern auf die Versionen aus der `uv.lock` des jeweiligen Releases fest.
+- **Docker-Sandbox:** Neue Instanzen ohne explizite Image-Angabe verwenden das [Sandbox-Image von Envd `1.0.0`](environments.md#docker-image-versions). Prüfe festgelegte Tags oder Digests. Bestehende Instanzen behalten ihr Image, bis du sie neu erstellst.
+
+Lies die folgenden Abschnitte zu den Funktionen, die du nutzt. Prüfe beispielsweise die [Modellpreise](#model-pricing-cutover), bevor du die Ausfallzeit planst, und die [Webhook-Signaturen](#webhook-signatures), bevor du die Empfänger umstellst.
+
 ## Umstellung der Modellpreise
 
 Plane für das Upgrade auf einen Build mit Preismodi für Modelle (Datenbankrevision `b684f589e53b`) ein Wartungsfenster ein. Stoppe die Annahme neuer Runs, lass aktive Runs auslaufen und halte alle alten Prozesse der Rollen `all`, `control` und `worker` an. Führe die Migration mit dem Ziel-Build einmal aus und starte danach nur Repliken dieses Builds. Alte Prozesse können im neuen Schema keine Modelle anlegen; auch einige Preisaktualisierungen schlagen fehl.

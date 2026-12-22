@@ -74,8 +74,8 @@ $envdVersion = python -c "from importlib.metadata import version; import re; pri
 a13n-envd update --check
 a13n-envd update
 # 锁定与客户端匹配的版本号、强制重装或切换构建变体：
-a13n-envd update --version 0.12.1
-a13n-envd update --version 0.12.1 --variant slim
+a13n-envd update --version 1.0.0
+a13n-envd update --version 1.0.0 --variant slim
 ```
 
 macOS 升级后若提示录屏或辅助功能权限缺失，请按[升级后恢复 macOS 权限](computer-use.md#restore-macos-permissions-after-an-upgrade)处理。容器化运行请参阅[官方沙箱镜像](sandbox.md)（提供 `<version>`、`<version>-vm`、`<version>-slim-vm`、`<version>-desktop-vm` 标签）、[守护进程配置](configuration.md)与[安全隔离边界](isolation.md)。

@@ -5,6 +5,15 @@ description: Instruções específicas por versão para migrar dados e adotar mu
 
 Use esta página ao atualizar uma implantação existente do Service. Novas instalações já começam com o esquema e os contratos mais recentes. Selecione as transições aplicáveis às versões de origem e destino, siga o [procedimento de backup e migração](operations.md) e mantenha a admissão fechada até que os dados, os workers e os clientes sejam compatíveis. Preserve os registros de operações externas com resultado desconhecido para conciliação posterior.
 
+## Atualização para a versão 1.0
+
+Ao atualizar da versão `0.x`, verifique as duas imagens antes da implantação:
+
+- **Service:** Use uma imagem da versão `1.0.1` ou posterior. A partir da `1.0.1`, a compilação da imagem fixa as dependências Python de terceiros nas versões registradas no `uv.lock` da respectiva versão do Service.
+- **Sandbox do Docker:** Novas instâncias sem imagem explícita usam a [imagem de sandbox do Envd `1.0.0`](environments.md#docker-image-versions). Revise as tags ou os digests que você fixou. As instâncias existentes mantêm a imagem original até que você as recrie.
+
+Consulte as seções abaixo sobre os recursos que você usa. Por exemplo, confira os [preços dos modelos](#model-pricing-cutover) antes de agendar a parada e as [assinaturas de webhooks](#webhook-signatures) antes de trocar os receptores.
+
 ## Transição para os modos de precificação de modelos
 
 Ao atualizar para uma versão com modos de precificação de modelos (revisão de banco de dados `b684f589e53b`), reserve uma janela de manutenção. Feche a admissão, aguarde as execuções ativas terminarem e pare todos os processos antigos `all`, `control` e `worker`. Execute a migração da nova versão uma vez e inicie apenas réplicas dessa versão. Processos antigos não conseguem criar modelos no novo esquema, e algumas atualizações de preço falham.

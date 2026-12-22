@@ -40,9 +40,10 @@ Selecione as configurações de sandbox e saída de rede antes de adquirir uma e
 Para um destino Docker gerenciado:
 
 1. Aponte `DockerConnectionConfiguration.docker_host` para o Engine acessível ao Host. Uma reconexão exige acesso ao mesmo Engine. A [implantação Compose do Service](https://github.com/converge-ai-labs/agent-foundation/tree/main/deploy/docker/compose) mostra como o processo sem root acessa o socket.
-2. Escolha uma imagem e uma rota de execução. A `DockerRecipe` do Service usa `execution="native"` e `ghcr.io/converge-ai-labs/a13n-sandbox:dev` por padrão. A execução nativa usa Docker exec; `execution="envd_http"` usa o daemon Envd da imagem.
-3. Adicione limites de recursos e, opcionalmente, bind mounts do Host. Os caminhos `source` já devem existir na máquina do Engine. `read_only` é verdadeiro por padrão, e volumes nomeados do Docker não são aceitos. Mantenha `/workspace` e os metadados privados de comandos no sistema de arquivos do contêiner.
-4. Crie o destino, salve seu estado e abra um conector. Baixar ou reconstruir uma tag de imagem não substitui um contêiner existente.
+2. Escolha o modo de execução. A `DockerRecipe` usa `execution="native"` (Docker exec) por padrão. Para usar o daemon Envd da imagem, defina `execution="envd_http"`.
+3. Nas versões estáveis e RC do Service, a [imagem padrão](../a13n-service/environments.md#docker-image-versions) da `DockerRecipe` é `ghcr.io/converge-ai-labs/a13n-sandbox:1.0.0`. As compilações do Service a partir do código-fonte, as versões de desenvolvimento e a `DockerEnvironmentConfiguration` do Harness usam a tag `:dev` por padrão.
+4. Adicione limites de recursos e, opcionalmente, bind mounts do Host. Os caminhos `source` já devem existir na máquina do Engine. `read_only` é verdadeiro por padrão, e volumes nomeados do Docker não são aceitos. Mantenha `/workspace` e os metadados privados de comandos no sistema de arquivos do contêiner.
+5. Crie o destino, salve seu estado e abra um conector. Baixar ou reconstruir uma tag de imagem não substitui um contêiner existente.
 
 A política padrão `pull_policy="if_missing"` baixa somente imagens ausentes. `"never"` retorna `environment_image_missing` se a imagem estiver ausente. Use um digest imutável quando precisar identificar exatamente a imagem. A seleção de usuário na execução nativa testa, nesta ordem, `user` explícito na receita, `ai.a13n.environment.user` e `USER` da imagem. A imagem padrão de sandbox seleciona UID/GID 1000.
 

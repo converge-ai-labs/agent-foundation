@@ -151,8 +151,10 @@ Par défaut, consulter la dernière sortie enregistrée dans une conversation au
 ## Partager un Thread ou un Project
 
 1. Sélectionnez **Share** dans un Thread ou dans le menu d’un Project, puis choisissez la portée **Thread** ou **Project**.
-2. Choisissez **View only** ou **Send messages**, puis définissez une durée de validité (1 heure, 1 jour ou 7 jours).
+2. Choisissez **Lecture seule** ou **Envoyer des messages**, puis la durée de validité du lien : **1 heure**, **1 jour** (par défaut), **7 jours** ou **N’expire jamais**. Un lien sans date d’expiration reste utilisable tant que le Thread ou le Project partagé est disponible et que le lien n’a pas été révoqué.
 3. Sélectionnez **Create link**, puis **Copy link**. Le secret n’est affiché qu’une fois. Gérez ou révoquez les liens sous **Manage links**.
+
+Si plusieurs processus WebUI partagent un répertoire de données, mettez à niveau et redémarrez tous les processus qui gèrent le partage avant de créer le premier lien avec l’option **N’expire jamais**. Les versions antérieures ne peuvent ni lister ni ouvrir ces liens. Les liens existants et les nouveaux liens à durée limitée restent utilisables pendant la mise à niveau.
 
 > [!IMPORTANT]
 > Réservez les liens **Send messages** aux collaborateurs de confiance. Leurs requêtes utilisent les outils configurés de l’Agent et les permissions de son environnement. Les invités ne peuvent pas changer les réglages, approuver des outils ni utiliser les fonctions natives Files et Terminal.

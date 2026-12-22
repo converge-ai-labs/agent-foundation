@@ -20,7 +20,7 @@ Die Summen pro Modell enthalten die Anzahl der Anfragen, die Anzahl der Token un
 Konfiguriere ein [Trace-Backend](configuration.md#logs-metrics-and-traces) und öffne in Console **Traces**, um langsame, teure oder fehlgeschlagene Ausführungen zu untersuchen. Jeder Ausführungsversuch exportiert Harness-Spans, einschließlich der eingebetteten untergeordneten Spans. Ohne Backend liefern Trace-Abfragen `503 unavailable`.
 
 1. Wähle einen Zeitraum aus.
-2. Filtere nach Run, Thread, Session oder Attributen des Root-Spans. Unter **Agent and Skills** kannst du die Ergebnisse nach der erfassten Agent-ID und den exakten Namen verfügbarer oder aufgerufener Skills eingrenzen. Alle Bedingungen gelten auch für sortierte Suchen und Folgeseiten.
+2. Filtere nach Run, Thread, Session oder Attributen des Root-Spans. Unter **Agent und Skills** kannst du die Ergebnisse nach der erfassten Agent-ID und den exakten Namen verfügbarer oder aufgerufener Skills eingrenzen. Alle Bedingungen gelten auch für sortierte Suchen und Folgeseiten. Gib unter **Metadaten** den Namen eines Attributs des Root-Spans wie `run.label.order_id` ein oder wähle einen Vorschlag von der aktuellen Seite. Du kannst auch nach Schlüsseln suchen, die auf dieser Seite nicht vorkommen.
 3. Lege Grenzen für die Dauer in Sekunden oder die Kosten in US-Dollar fest und sortiere nach **Duration**, **Cost** oder **Started**.
 4. Öffne einen Trace und prüfe die relevanten Spans und Belege.
 

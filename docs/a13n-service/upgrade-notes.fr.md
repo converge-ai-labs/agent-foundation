@@ -5,6 +5,15 @@ description: Instructions de migration propres à chaque version, bascules avec 
 
 Utilisez cette page pour mettre à niveau un déploiement Service existant. Les nouvelles installations démarrent directement avec le schéma et les contrats de la version installée. Repérez les bascules qui concernent vos versions de départ et d’arrivée, suivez la [procédure de sauvegarde et de migration](operations.md), puis recommencez à accepter des demandes une fois les données, les workers et les clients compatibles. Conservez les informations sur les opérations externes dont l’issue reste inconnue pour les vérifier ultérieurement.
 
+## Mise à niveau vers la version 1.0
+
+Si vous partez d’une version `0.x`, vérifiez les deux images avant le déploiement :
+
+- **Service** : utilisez une image de la version `1.0.1` ou ultérieure. À partir de `1.0.1`, la construction de l’image fixe les versions des dépendances Python tierces d’après le fichier `uv.lock` de la version publiée.
+- **Bac à sable Docker** : les nouvelles instances sans image explicite utilisent l’[image de bac à sable d’Envd `1.0.0`](environments.md#docker-image-versions). Vérifiez les tags ou les empreintes que vous avez fixés. Les instances existantes conservent leur image jusqu’à leur recréation.
+
+Consultez les sections ci-dessous qui concernent les fonctionnalités utilisées. Par exemple, vérifiez la [tarification des modèles](#model-pricing-cutover) avant de planifier l’arrêt et les [signatures des webhooks](#webhook-signatures) avant de changer de récepteur.
+
 ## Bascule vers les modes de tarification des modèles
 
 Prévoyez une fenêtre de maintenance si la version cible introduit les modes de tarification des modèles (révision de base de données `b684f589e53b`). Bloquez les nouvelles demandes, laissez se terminer les exécutions en cours, puis arrêtez tous les anciens processus `all`, `control` et `worker`. Exécutez une fois la migration fournie par la version cible, puis démarrez uniquement des répliques de cette version. Avec le nouveau schéma, les anciens processus ne peuvent plus créer de modèles et certaines mises à jour de tarifs échouent.

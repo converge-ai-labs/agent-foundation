@@ -151,8 +151,10 @@ Wenn du in einem fokussierten Chat die neueste gespeicherte Ausgabe ansiehst, ei
 ## Einen Thread oder ein Project freigeben
 
 1. Klicke an einem Thread oder im Project-Menü auf **Share** und wähle den Geltungsbereich **Thread** oder **Project**.
-2. Wähle **View only** oder **Send messages** und lege den Ablauf fest (1 Stunde, 1 Tag oder 7 Tage).
+2. Wähle **Nur ansehen** oder **Nachrichten senden** und lege die Gültigkeit fest: **1 Stunde**, **1 Tag** (Standard), **7 Tage** oder **Läuft nie ab**. Ein unbefristeter Link funktioniert, solange der freigegebene Thread oder das freigegebene Projekt verfügbar ist und du den Link nicht widerrufst.
 3. Klicke auf **Create link** und **Copy link**. Der geheime Link wird einmal angezeigt. Unter **Manage links** kannst du Links verwalten und widerrufen.
+
+Wenn mehrere WebUI-Prozesse ein Datenverzeichnis gemeinsam nutzen, aktualisiere alle für Freigaben zuständigen Prozesse und starte sie neu, bevor du den ersten Link mit **Läuft nie ab** erstellst. Ältere Versionen können solche Links weder auflisten noch öffnen. Bestehende Links und neue befristete Links funktionieren während des Upgrades weiter.
 
 > [!IMPORTANT]
 > Gib Links mit **Send messages** nur vertrauenswürdigen Personen. Ihre Prompts laufen mit den konfigurierten Tools des Agenten und den Berechtigungen seiner Ausführungsumgebung. Gäste können weder Einstellungen ändern noch Tools freigeben oder die nativen Datei- und Terminalfunktionen nutzen.
