@@ -394,6 +394,7 @@ function ConnectionFields({
           <SettingsRow label={t("Init timeout")}>
             <DurationInput
               label={t("Init timeout")}
+              placeholder={t("Default")}
               units={["ms", "s", "min"]}
               allowFloat
               min={0.001}

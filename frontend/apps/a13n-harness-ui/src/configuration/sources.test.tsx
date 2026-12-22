@@ -826,12 +826,7 @@ it("edits shell review from the structured view while preserving unrelated root 
     </QueryClientProvider>,
   );
   const review = await screen.findByText("Shell review");
-  await user.click(
-    review
-      .closest("details")!
-      .parentElement!.closest("details")!
-      .querySelector("summary")!,
-  );
+  expect(review.closest("details")?.open).toBe(false);
   await user.click(review);
   await user.click(screen.getByRole("switch", { name: "Guardian credits" }));
   await user.click(screen.getByRole("tab", { name: "YAML" }));

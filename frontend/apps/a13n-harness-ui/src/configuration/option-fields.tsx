@@ -21,6 +21,7 @@ function Entries({
     <div>
       <SettingsRow label={label}>
         <Button
+          className={styles.add}
           size="sm"
           variant="ghost"
           disabled={disabled}

@@ -3,11 +3,11 @@ title: MCP 服务器
 description: 在 Harness UI 中接入 stdio 与 Streamable HTTP MCP 服务器，配置 OAuth DCR 与工具过滤，并管理宿主常驻连接与人工输入。
 ---
 
-分三步接入模型上下文协议（MCP）服务器：在根配置 `a13n-harness-ui.yaml` 同级的 `mcp/*.yaml` 下注册服务定义（或在 **Settings → Connections → MCP** 中添加），在智能体或项目中勾选启用，最后运行 `a13n-harness-ui config validate` 校验。
+打开**设置 → 连接 → MCP 服务器**，添加或编辑模型上下文协议（MCP）服务器。为本地服务器填写命令、参数和环境变量，为 HTTP 服务器填写网址、请求头和 OAuth 设置。展开**高级**可设置服务器指令、工作区根目录、超时和工具命名。保存后，在智能体、项目或**对话选项 → 连接**中选择这台服务器。
 
 ## 添加 MCP 服务器
 
-在 `mcp/` 目录下保存 **Streamable HTTP** 远程传输或本地 **stdio 命令**传输定义：
+也可以在 `a13n-harness-ui.yaml` 同级的 `mcp/` 目录下保存 **Streamable HTTP** 或 **stdio** 配置文件，再运行 `a13n-harness-ui config validate` 校验。
 
 ```yaml title="mcp/docs.yaml — Streamable HTTP 远程服务"
 schema_version: "2"
@@ -35,7 +35,7 @@ transport:
       env: LOCAL_MCP_TOKEN
 ```
 
-在智能体文件（`agents/*.yaml`）的 `mcp_servers: [mcp-docs]`、项目的 `defaults.mcp_servers` 或会话设置中启用该服务（`null` 继承默认，`[]` 不启用任何服务）。也可在 **Settings → Connections** 中直接粘贴标准客户端 `{"mcpServers": {...}}` JSON 配置。
+在智能体文件 `agents/*.yaml` 中填写 `mcp_servers: [mcp-docs]`，或在项目文件中设置 `defaults.mcp_servers`。`null` 继承默认选择，`[]` 表示不启用任何服务器。`mcp/` 目录也支持包含 `mcpServers` 映射的标准客户端 JSON 文件。
 
 ## MCP 字段参考
 
@@ -47,13 +47,13 @@ transport:
 | `tools`                  | `null`/省略（允许全部工具，含后续新增）、`[]`（禁用全部）或 `[exact_name, ...]` 精确工具名白名单                                       |
 | `tool_prefix`            | `true` 根据服务器 ID 生成前缀，也可以填入自定义前缀字符串，或设为 `false` 保留原始工具名。                                             |
 | `object_ref_tools`       | 启用[对象引用传输](../a13n-harness/capabilities.md#object-reference-transport)的工具名称或通配模式列表                                 |
-| `expose_roots`           | 共享 Thread 已保存的本地根目录。stdio 默认为 `true`，HTTP 默认为 `false`。                                                             |
+| `expose_roots`           | 共享 对话已保存的本地根目录。stdio 默认为 `true`，HTTP 默认为 `false`。                                                                |
 | `on_error`               | MCP 连接启动失败时，`skip`（默认）跳过该服务器，`raise` 抛出启动异常。                                                                 |
 | `authority`              | 服务器指令的应用方式：`operator`（默认，直连时作为系统指令）、`user`（用户上下文）或 `none`（仅作参考数据）。保存资源时省略默认值。    |
 
-可在资源顶层或 `mcpServers` 的指定条目中设置 `authority`。在 WebUI 中编辑已有服务器时，打开 **设置 → 连接**，选择服务器，再修改 **高级 → 服务器指令**。编辑界面不会显示已保存的凭据，工具权限保持不变。
+可在资源顶层或 `mcpServers` 的指定条目中设置 `authority`。在 WebUI 中编辑已有服务器时，打开 **设置 → 连接 → MCP 服务器**，选择服务器，再修改 **高级 → 服务器指令**。编辑界面不会显示已保存的凭据，工具权限保持不变。
 
-MCP Roots 通过目录名和 `file://` URI 向服务器提供 Thread 已保存的本地目录。未关联 Project 的 Thread 也可以共享自己的本地目录；设备绑定中的目录不包含在内。编辑 Project 只会更新新 Thread 的默认值；如需更新已有 Thread，请显式应用 Project 环境。
+MCP Roots 通过目录名和 `file://` URI 向服务器提供对话保存的本地目录，包括未关联项目的对话目录。设备绑定的目录不在其中。修改项目只会改变新对话的默认值；要更新已有对话，请选择**应用项目默认设置**。
 
 升级后，未设置此字段的 stdio 服务器会开始收到 Roots。若不想向某个命令服务器透露路径，请设为 `expose_roots: false`。只有信任某个 HTTP 服务器、愿意向它透露本地绝对路径时，才设为 `expose_roots: true`。该字段可写在资源顶层，也可写在 `mcpServers` 的单个服务器条目中。
 
@@ -69,9 +69,9 @@ MCP Roots 通过目录名和 `file://` URI 向服务器提供 Thread 已保存�
 | -------------------------------------- | --------------------------------------------------------- |
 | 服务器的 `tools` 和 `object_ref_tools` | 服务器的原始工具名，例如 `write`。                        |
 | 工具权限规则                           | 服务器 ID 和原始工具名，例如 `mcp/mcp-openviking/write`。 |
-| Agent 的 `tools`                       | 模型看到的规范名称，例如 `openviking_write`。             |
+| 智能体的 `tools`                       | 模型看到的规范名称，例如 `openviking_write`。             |
 
-工具搜索分组会取代自动前缀。在 `openviking` 组中，模型按组名和组内名称调用 `write`；Agent 的 `tools` 白名单则填写 `openviking__write`。不同于组名的自定义前缀仍会保留在组内名称中；与组名相同的前缀只显示一次。
+工具搜索分组会取代自动前缀。在 `openviking` 组中，模型按组名和组内名称调用 `write`；智能体的 `tools` 白名单则填写 `openviking__write`。不同于组名的自定义前缀仍会保留在组内名称中；与组名相同的前缀只显示一次。
 
 ## OAuth 授权
 
@@ -89,12 +89,15 @@ transport:
     scope: read
 ```
 
-在 WebUI 中打开 **Settings → Connections**，选中该服务并点击 **Connect** 完成浏览器授权（远程访问 WebUI 时，需在 `webui.allowed_origins` 中配置精确的公网 HTTPS 源并转发 `/oauth/mcp/callback`）。保存后的令牌会在共享同一数据目录的 WebUI 与 TUI 运行中自动刷新。
+在 WebUI 中打开 **设置 → 连接 → MCP 服务器**，选中该服务并点击 **连接** 完成浏览器授权（远程访问 WebUI 时，需在 `webui.allowed_origins` 中配置精确的公网 HTTPS 源并转发 `/oauth/mcp/callback`）。保存后的令牌会在共享同一数据目录的 WebUI 与 TUI 运行中自动刷新。
 
 ## 连接生命周期与协议覆盖
 
-- **单次运行连接与宿主常驻连接：** MCP 客户端默认随每次运行建立与关闭。将服务 ID 加入 `a13n-harness-ui.yaml` 的 `mcp.host_owned_servers` 可跨运行保持长连接存活（可通过 `mcp_status` 或 WebUI **Connections** 查看与断开）。
-- **协议版本覆盖：** 当服务端要求特定协议版本时，可在 `mcp.protocol_overrides` 中按服务 ID 指定 `auto`、`legacy` 或 `2026-07-28`。
+在**设置 → 连接 → MCP 服务器 → 高级**中调整以下选项。修改会写入 `a13n-harness-ui.yaml`：
+
+- **由主机管理的服务器**（`mcp.host_owned_servers`）：默认每次运行单独连接。选中服务器后，多次运行可以复用同一连接。嵌入 Harness UI 时，调用 `mcp_status(thread_id)` 查看连接，调用 `close_mcp_integration(thread_id, server_id)` 断开连接。
+- **协议覆盖**（`mcp.protocol_overrides`）：按服务器选择 `auto`、`legacy` 或 `2026-07-28`。
+- **MCP 应用**（`webui.mcp_apps`）：启用[交互式应用](mcp-apps.md)，选择服务器，并配置沙箱的监听地址、端口和公网网址。修改后重启 Harness UI。
 
 ## 来自 MCP 服务器的人工输入
 

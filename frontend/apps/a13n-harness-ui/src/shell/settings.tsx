@@ -66,7 +66,7 @@ export function SettingsDisclosure({
       <summary>
         <span>{label}</span>
         {customized && <small>{t("Customized")}</small>}
-        <CaretRight size={13} aria-hidden />
+        <CaretRight size={16} aria-hidden />
       </summary>
       <div className={styles.disclosureBody}>{children}</div>
     </details>

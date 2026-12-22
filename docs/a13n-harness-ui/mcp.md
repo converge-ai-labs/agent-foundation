@@ -3,11 +3,11 @@ title: MCP servers
 description: Connect stdio and Streamable HTTP MCP servers in Harness UI, configure OAuth DCR and tool filters, and manage host-owned connections and human input.
 ---
 
-Connect Model Context Protocol (MCP) servers in three steps: register a file under `mcp/*.yaml` beside your root `a13n-harness-ui.yaml` (or under **Settings → Connections → MCP**), select the server on an Agent or Project, and validate with `a13n-harness-ui config validate`.
+Open **Settings → Connections → MCP servers** to add or edit a Model Context Protocol (MCP) server. Set the command, arguments, and environment for a local server, or the URL, headers, and OAuth settings for an HTTP server. Expand **Advanced** for server instructions, workspace roots, timeouts, and tool naming. Select the saved server on an Agent, a Project, or in **Chat options → Connections**.
 
 ## Add an MCP server
 
-Save either a **Streamable HTTP** remote transport or a local **stdio command** transport under `mcp/`:
+To configure a server from a file, save a **Streamable HTTP** or **stdio** definition under `mcp/` beside `a13n-harness-ui.yaml`. Run `a13n-harness-ui config validate` to check the configuration.
 
 ```yaml title="mcp/docs.yaml — Streamable HTTP server"
 schema_version: "2"
@@ -35,7 +35,7 @@ transport:
       env: LOCAL_MCP_TOKEN
 ```
 
-Enable the server by adding `mcp_servers: [mcp-docs]` on an Agent (`agents/*.yaml`), in a Project's `defaults.mcp_servers`, or in conversation settings (`null` inherits defaults; `[]` selects none). You can also paste standard client `{"mcpServers": {...}}` JSON into **Settings → Connections**.
+Set `mcp_servers: [mcp-docs]` in `agents/*.yaml` or use `defaults.mcp_servers` in the Project file. `null` inherits the default selection; `[]` selects none. Standard client JSON with a `mcpServers` map is also supported under `mcp/`.
 
 ## MCP field reference
 
@@ -51,9 +51,9 @@ Enable the server by adding `mcp_servers: [mcp-docs]` on an Agent (`agents/*.yam
 | `on_error`               | MCP connection startup: `skip` (default) skips an unavailable server; `raise` propagates the startup error.                                                                                   |
 | `authority`              | How to apply server instructions: `operator` (default, system instructions for direct connections), `user` (user context), or `none` (reference data). Serialized resources omit the default. |
 
-Set `authority` on the resource or inside a named `mcpServers` entry. To edit an existing server in the WebUI, open **Settings → Connections**, select the server, and change **Advanced → Server instructions**. The editor keeps saved credentials hidden and leaves tool permissions unchanged.
+Set `authority` on the resource or inside a named `mcpServers` entry. To edit an existing server in the WebUI, open **Settings → Connections → MCP servers**, select the server, and change **Advanced → Server instructions**. The editor keeps saved credentials hidden and leaves tool permissions unchanged.
 
-MCP Roots let a server discover the Thread’s saved local directories by name and `file://` URI. This includes local directories on projectless Threads and excludes Device bindings. A Project edit only changes the defaults for new Threads; use **Apply Project environments** to update an existing Thread.
+MCP Roots let a server discover the Thread’s saved local directories by name and `file://` URI. This includes local directories on projectless Threads and excludes Device bindings. A Project edit only changes the defaults for new Threads; use **Apply Project defaults** to update an existing Thread.
 
 On upgrade, existing stdio servers without this field start receiving Roots. Set `expose_roots: false` to keep paths private from a command server. Set `expose_roots: true` only for HTTP servers you trust with local absolute paths. This field belongs at the resource level or inside a named `mcpServers` entry.
 
@@ -89,12 +89,15 @@ transport:
     scope: read
 ```
 
-Open **Settings → Connections** in WebUI, select the server, and click **Connect** to complete browser consent (for remote WebUI deployments, configure the exact public HTTPS origin in `webui.allowed_origins` and route `/oauth/mcp/callback`). Tokens refresh automatically across WebUI and TUI runs sharing the same data root.
+Open **Settings → Connections → MCP servers** in WebUI, select the server, and click **Connect** to complete browser consent (for remote WebUI deployments, configure the exact public HTTPS origin in `webui.allowed_origins` and route `/oauth/mcp/callback`). Tokens refresh automatically across WebUI and TUI runs sharing the same data root.
 
 ## Connection lifetime and protocol
 
-- **Per-Run vs. Host-owned:** By default, MCP clients open per Run. Add server IDs to `mcp.host_owned_servers` in `a13n-harness-ui.yaml` to retain warm connections across Runs (inspect or close via `mcp_status` / WebUI **Connections**).
-- **Protocol overrides:** Set `mcp.protocol_overrides` per server ID (`auto`, `legacy`, or `2026-07-28`) when a server requires a specific MCP protocol revision.
+Open **Settings → Connections → MCP servers → Advanced** to set these options in `a13n-harness-ui.yaml`:
+
+- **Host-owned servers** (`mcp.host_owned_servers`): By default, clients connect for one Run. Select servers to keep their connections open across Runs. When embedding Harness UI, use `mcp_status(thread_id)` to inspect connections and `close_mcp_integration(thread_id, server_id)` to close one.
+- **Protocol overrides** (`mcp.protocol_overrides`): Choose `auto`, `legacy`, or `2026-07-28` for each server.
+- **MCP Apps** (`webui.mcp_apps`): Enable [interactive apps](mcp-apps.md), select servers, and configure the sandbox address, port, and public URL. Restart Harness UI after changing these settings.
 
 ## Human input from MCP servers
 

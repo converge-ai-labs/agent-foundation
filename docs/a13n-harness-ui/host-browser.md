@@ -82,7 +82,7 @@ Use a paired computer's browser without mounting a directory or enabling Shell o
 
 2. To use existing tabs, open `chrome://inspect/#remote-debugging` in Chrome on the Device (`edge://inspect/#remote-debugging` in Edge) and enable remote debugging. Select the matching **Browser channel** when pairing. Approve the prompt on the Device when the Agent first connects.
 
-3. In WebUI, open **Chat options → Environments**. Choose **Check connection** after restarting Envd, turn on **Browser** beside the Device, choose the **Default browser**, and apply. You can also set these defaults in Project settings.
+3. After restarting Envd, open **Chat options → Environments** in WebUI. Refresh the connection beside the Device, turn on its browser switch, and choose the **Default browser** if you enabled more than one. Select **Apply** for a new chat or **Save** for an existing one. You can also set these defaults in Project settings.
 
 4. Send a new message and check **Device Browser** in the conversation header. This menu shows the active mode and offers **Retry** after a rejected prompt or disconnect. The browser window stays on the Device.
 

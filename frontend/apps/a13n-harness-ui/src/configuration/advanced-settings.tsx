@@ -22,7 +22,7 @@ function useFields({ source, onChange }: Props) {
     onChange(updateDocument(source, path, v));
   return { raw, set };
 }
-export function shellCustomized(review: Record<string, unknown> = {}) {
+function shellCustomized(review: Record<string, unknown> = {}) {
   return !!(
     review.enable ||
     review.guardian_credits ||

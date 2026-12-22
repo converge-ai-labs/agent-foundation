@@ -461,7 +461,9 @@ export function DiagnosticsPage({
             {message}
           </p>
         ))}
-        <AppAttentionLink always />
+        <SettingsRow label={t("App Plugins")}>
+          <AppAttentionLink always />
+        </SettingsRow>
       </SettingsSection>
       <WorkspaceOptions group="system" />
       <SettingsSection title={t("Server capabilities")}>

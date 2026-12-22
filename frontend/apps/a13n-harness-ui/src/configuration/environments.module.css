@@ -13,8 +13,8 @@
   padding: 0 var(--harness-group-inset);
 }
 .remoteHeading {
-  padding-block: 8px;
-  justify-content: space-between;
+  container-type: inline-size;
+  justify-content: flex-end;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -22,6 +22,11 @@
 }
 .remoteHeading button {
   font-weight: 400;
+}
+@container (max-width: 380px) {
+  .remoteHeading > button {
+    flex: 1 0 100%;
+  }
 }
 .editor [data-slot="settings-row"] > :first-child {
   display: contents;
@@ -213,11 +218,27 @@
   flex: 1;
 }
 .deviceActions {
-  display: flex;
+  --action-size: 32px;
+  display: grid;
+  grid-template-columns: auto var(--action-size) auto var(--action-size);
   align-items: center;
+  justify-items: center;
   gap: 4px;
   color: var(--a13n-secondary);
-  margin-inline-end: -6px;
+  margin-inline-end: calc(8px - var(--action-size) / 2);
+}
+.refresh {
+  grid-column: 2;
+}
+.browserControl {
+  grid-column: 3;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 4px;
+}
+.addDirectory {
+  grid-column: 4;
 }
 .browserLabel {
   font-size: var(--a13n-text-xs);
@@ -228,13 +249,16 @@
   }
 }
 @media (pointer: coarse) {
+  .deviceActions {
+    --action-size: 44px;
+  }
   .deviceActions > button {
     min-width: 44px;
     min-height: 44px;
   }
 }
 .browserHelp {
-  margin-inline-end: -6px;
+  grid-column: 1;
   color: var(--a13n-secondary);
 }
 .browserHelp svg {

@@ -2,7 +2,6 @@ import {
   AppDefaults,
   McpDefaults,
   ShellReviewFields,
-  shellCustomized,
   SystemDefaults,
 } from "./advanced-settings";
 import { OptionFields, StringList } from "./option-fields";
@@ -1488,38 +1487,33 @@ export function ResourceFields({
                   </SettingsRow>
                   <SettingsDisclosure
                     label={t("Advanced")}
-                    customized={
-                      raw.tools?.enable_codeact === false ||
-                      shellCustomized(raw.security?.shell_review)
-                    }
+                    customized={raw.tools?.enable_codeact === false}
                   >
-                    <div>
-                      <SettingsRow
-                        label={t("CodeAct execution")}
-                        controlId="tools-enable-codeact"
-                        stackOnNarrow={false}
-                        description={t(
-                          "Allow native agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.",
-                        )}
-                      >
-                        <Switch
-                          id="tools-enable-codeact"
-                          checked={get(["tools", "enable_codeact"]) !== false}
-                          onCheckedChange={(enabled) =>
-                            set(
-                              ["tools", "enable_codeact"],
-                              enabled ? undefined : false,
-                            )
-                          }
-                        />
-                      </SettingsRow>
-                      <ShellReviewFields
-                        source={source}
-                        onChange={onChange}
-                        models={models}
+                    <SettingsRow
+                      label={t("CodeAct execution")}
+                      controlId="tools-enable-codeact"
+                      stackOnNarrow={false}
+                      description={t(
+                        "Allow native agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.",
+                      )}
+                    >
+                      <Switch
+                        id="tools-enable-codeact"
+                        checked={get(["tools", "enable_codeact"]) !== false}
+                        onCheckedChange={(enabled) =>
+                          set(
+                            ["tools", "enable_codeact"],
+                            enabled ? undefined : false,
+                          )
+                        }
                       />
-                    </div>
+                    </SettingsRow>
                   </SettingsDisclosure>
+                  <ShellReviewFields
+                    source={source}
+                    onChange={onChange}
+                    models={models}
+                  />
                 </SettingsSection>
               </section>
             </>

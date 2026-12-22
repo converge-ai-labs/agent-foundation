@@ -1,3 +1,9 @@
+.add {
+  padding-inline-end: 10px;
+}
+.line > button {
+  width: 32px;
+}
 .entries {
   display: grid;
   gap: 8px;

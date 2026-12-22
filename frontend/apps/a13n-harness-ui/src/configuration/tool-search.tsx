@@ -213,7 +213,30 @@ export function ToolGroups({
         const change = (patch: Partial<Group>) =>
           set({ groups: { ...groups, [name]: { ...group, ...patch } } });
         return (
-          <SettingsSection key={i} title={name || t("New group")}>
+          <SettingsSection
+            key={i}
+            title={
+              <span className={styles.groupHeading}>
+                <span>{name || t("New group")}</span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={t("Remove {{name}}", {
+                    name: name || t("New group"),
+                  })}
+                  onClick={() =>
+                    set({
+                      groups: Object.fromEntries(
+                        entries.filter(([key]) => name !== key),
+                      ),
+                    })
+                  }
+                >
+                  {t("Remove")}
+                </Button>
+              </span>
+            }
+          >
             <SettingsTextField
               label={t("Name")}
               value={name}
@@ -260,25 +283,12 @@ export function ToolGroups({
                 onChange={(v) => change({ [key]: v })}
               />
             ))}
-            <SettingsRow label={t("Group")}>
-              <Button
-                variant="ghost"
-                onClick={() =>
-                  set({
-                    groups: Object.fromEntries(
-                      entries.filter(([key]) => name !== key),
-                    ),
-                  })
-                }
-              >
-                {t("Remove")}
-              </Button>
-            </SettingsRow>
           </SettingsSection>
         );
       })}
-      <SettingsRow label={t("Tool groups")}>
+      <div className={styles.groupFooter}>
         <Button
+          size="sm"
           variant="ghost"
           onClick={() => {
             let i = 1;
@@ -289,7 +299,7 @@ export function ToolGroups({
           <Plus />
           {t("Add group")}
         </Button>
-      </SettingsRow>
+      </div>
       <SettingsDisclosure label={t("Search options")} customized={custom}>
         <IntegerField
           label={t("Maximum results")}

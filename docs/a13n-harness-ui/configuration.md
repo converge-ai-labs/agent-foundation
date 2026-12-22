@@ -3,7 +3,7 @@ title: Configuration reference
 description: Reference for Harness UI's root a13n-harness-ui.yaml file, resource directories, precedence rules, built-in tools, memory, and WebUI server settings.
 ---
 
-Harness UI reads one root file (`a13n-harness-ui.yaml`) and sibling resource directories (`models/`, `agents/`, `projects/`, `devices/`, `mcp_servers/`, `subagents/`, `web_providers/`).
+Harness UI reads `a13n-harness-ui.yaml` and the resource directories beside it: `models/`, `agents/`, `acp_agents/`, `projects/`, `devices/`, `extensions/`, `mcp/`, `subagents/`, `subscription_groups/`, and `web_providers/`.
 
 ## Locate and validate your files
 
@@ -72,7 +72,7 @@ Model, native Agent, and ACP Agent YAML each accept an optional `description` (u
 
 ## Shell review shortcut
 
-Enable automatic LLM review of `environment.shell_exec` calls across root and child Runs:
+Open **Settings → Agents → Policies & execution → Shell review** to review `environment.shell_exec` calls in both root and child Runs. You can also set `security.shell_review` in `a13n-harness-ui.yaml`:
 
 ```yaml title="a13n-harness-ui.yaml — security.shell_review"
 security:
@@ -92,25 +92,25 @@ Automatic context recovery is enabled by default to recover from provider contex
 
 ## Display settings
 
-Configure instance display preferences and notification sounds in `a13n-harness-ui.yaml` or **Settings → General**.
+Choose the WebUI appearance and notifications in **Settings → Preferences**. Set terminal display defaults in **Settings → Health & updates → Terminal CLI** or under `display` in `a13n-harness-ui.yaml`.
 
-Set instance-wide Inbox options (`inbox.enabled` and `inbox.auto_mark_read`, both defaulting to `true`) in `a13n-harness-ui.yaml` or **Settings → Chats → Inbox**. See [Read your Inbox](webui.md#read-your-inbox) for what each switch controls.
+Set instance-wide Inbox options (`inbox.enabled` and `inbox.auto_mark_read`, both defaulting to `true`) in `a13n-harness-ui.yaml` or **Settings → Chats → Behavior → Advanced**. See [Read your Inbox](webui.md#read-your-inbox) for what each switch controls.
 
 ## Follow-up suggestions
 
-Open **Settings → Chats → Context & follow-ups** and turn on **Suggest follow-ups**. After a reply, a suggestion may appear in the empty composer. Press Tab to insert it or Escape to dismiss it. You decide whether to send it.
+Open **Settings → Chats → Behavior → Advanced** and turn on **Suggest follow-ups**. After a reply, a suggestion may appear in the empty composer. Press Tab to insert it or Escape to dismiss it. You decide whether to send it.
 
 Native chats use the model and context from the last reply. For ACP chats, pick an **ACP follow-up model**; Harness UI sends a short chat excerpt, available guidance, and truncated excerpts and filenames from memory files to that model. Turn on **Suggest follow-ups in Coordinator workers** if you also want suggestions in worker chats. These settings correspond to `input_prediction.enabled`, `input_prediction.model`, and `input_prediction.include_workers` in `a13n-harness-ui.yaml`.
 
 ## Chat titles
 
-Open **Settings → Chats → Chat titles** to choose the title model or give it instructions such as “Use English and keep titles under five words.” The same instructions (`chat_title_instructions` in `a13n-harness-ui.yaml`) apply to new chats and **Rename chat → Generate title**. Turning off automatic titles leaves **Generate title** available.
+Open **Settings → Chats → Behavior → Advanced** to choose the title model or give it instructions such as “Use English and keep titles under five words.” The same instructions (`chat_title_instructions` in `a13n-harness-ui.yaml`) apply to new chats and **Rename chat → Generate title**. Turning off automatic titles leaves **Generate title** available.
 
 Title requests send up to 4,000 characters of your global `AGENTS.md` to the title model for reference. Without custom instructions, the title follows the language of your messages and uses the global communication preference only when there is no clear language, such as for an image alone.
 
 ## Chat retention
 
-Harness UI archives eligible chats after 30 days of inactivity and permanently deletes eligible archived chats after 7 days. Change these windows under **Settings → Chats → Chat retention**, or set `thread_retention.archive_after_days` and `thread_retention.delete_after_archive_days` in the root YAML. Use a positive whole number of days or `never` for either setting. The accepted policy applies at the next maintenance sweep.
+Harness UI archives eligible chats after 30 days of inactivity and permanently deletes eligible archived chats after 7 days. Change these windows under **Settings → Chats → Behavior → Chat retention**, or set `thread_retention.archive_after_days` and `thread_retention.delete_after_archive_days` in the root YAML. Use a positive whole number of days or `never` for either setting. The accepted policy applies at the next maintenance sweep.
 
 Pinned and starred chats, open **Needs you** Inbox items, active direct shares, unsent drafts, scheduled chats, and active work are protected. In **Archived chats**, check the remaining grace time or restore a chat to restart its inactivity clock.
 
@@ -131,7 +131,7 @@ View memory files and organization history in WebUI's **Memory** panel.
 ## Media understanding and voice input
 
 - `media_understanding` (`image`, `audio`, `video`): Fallback saved Model IDs when the active Model cannot read that media natively. See [Media understanding defaults](models-and-authentication.md#media-understanding-defaults).
-- `dictation`: Configure Codex subscription or audio-input Model voice dictation in **Settings → Chats → Dictation** (see [Voice input](webui.md#voice-input)).
+- `dictation`: Configure Codex subscription or audio-input Model voice dictation in **Settings → Chats → Voice** (see [Voice input](webui.md#voice-input)).
 
 ## Local envd runtime
 
@@ -145,7 +145,7 @@ Set `defaults.browser_bindings` in a Project file to choose the browsers for its
 
 ## WebUI allowed origins
 
-Restrict accepted `Host` / `Origin` addresses when running WebUI behind a reverse proxy:
+Behind a reverse proxy, set the allowed origins in **Settings → Health & updates → System & storage** or in `a13n-harness-ui.yaml`. Restart Harness UI to apply the change:
 
 ```yaml title="a13n-harness-ui.yaml — webui.allowed_origins"
 webui:
@@ -161,18 +161,20 @@ Configure the optional always-on Bot under `webui.bot:` in `a13n-harness-ui.yaml
 
 ## MCP host ownership
 
+Choose which servers the Host manages and set per-server protocol versions in **Settings → Connections → MCP servers → Advanced** or in `a13n-harness-ui.yaml`:
+
 - `mcp.host_owned_servers`: List of MCP server IDs whose clients stay alive across Runs.
 - `mcp.protocol_overrides`: Map of server IDs to `auto`, `legacy`, or `2026-07-28`.
 
 ## Object store
 
-Harness UI automatically retains a local Thread-scoped Object Store (`ObjectStoreSettings` in `HarnessUiSettings` when embedding) so media and large outputs can be reused across tool calls via `object_ref_tools` without repeating base64 payloads in model history.
+The Object Store lets tools reuse media and large outputs within a chat. Set the maximum object size, temporary lifetime, count and storage limits in **Settings → Health & updates → System & storage** or under `process.max_object_bytes` and `process.object_store` in `a13n-harness-ui.yaml`. Restart Harness UI to apply the limits.
 
 ## Subagent detail retention
 
 Harness UI keeps the detailed history and resumable checkpoint of an idle, settled subagent for seven days by default. After expiry, you can still inspect its status, failure if any, and saved final answer. To continue the work after the checkpoint expires, delegate a new subagent and give it the retained answer as context.
 
-Set a positive number of days in the root YAML file, or set `"never"` to disable expiry. Restart Harness UI to apply the change.
+Set the retention period in **Settings → Health & updates → System & storage** or in `a13n-harness-ui.yaml`. Use a positive number of days or `"never"` to keep details indefinitely. Restart Harness UI to apply the change.
 
 ```yaml
 process:

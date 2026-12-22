@@ -3,7 +3,7 @@ title: 配置参考
 description: Harness UI 根配置文件 a13n-harness-ui.yaml、资源目录、优先级规则、内置工具、记忆以及 WebUI 服务器设置参考。
 ---
 
-Harness UI 读取一个根配置文件（`a13n-harness-ui.yaml`）以及同级资源目录（`models/`、`agents/`、`projects/`、`devices/`、`mcp_servers/`、`subagents/`、`web_providers/`）。
+Harness UI 读取根配置文件 `a13n-harness-ui.yaml` 和同级资源目录：`models/`、`agents/`、`acp_agents/`、`projects/`、`devices/`、`extensions/`、`mcp/`、`subagents/`、`subscription_groups/` 和 `web_providers/`。
 
 ## 定位并校验配置文件
 
@@ -72,7 +72,7 @@ subagents:
 
 ## Shell 审查快捷开关
 
-为根运行和子运行的 `environment.shell_exec` 启用自动 LLM 安全审查：
+打开**设置 → 智能体 → 策略与执行 → 命令审查**，为根对话和子对话中的 `environment.shell_exec` 调用启用自动审查。也可在 `a13n-harness-ui.yaml` 中设置 `security.shell_review`：
 
 ```yaml title="a13n-harness-ui.yaml — security.shell_review"
 security:
@@ -92,27 +92,27 @@ security:
 
 ## 显示设置
 
-在 `a13n-harness-ui.yaml` 或 **Settings → General** 中配置实例显示偏好和通知音效。
+在**设置 → 偏好设置**中调整 WebUI 外观和通知。终端显示默认值可在**设置 → 健康与更新 → 终端 CLI** 中调整，也可写入 `a13n-harness-ui.yaml` 的 `display`。
 
-在 `a13n-harness-ui.yaml` 或**设置 → 聊天 → 收件箱**中配置实例级收件箱开关（`inbox.enabled` 和 `inbox.auto_mark_read`，默认为 `true`）。各开关的作用见[查看收件箱](webui.md#read-your-inbox)。
+在 `a13n-harness-ui.yaml` 或**设置 → 对话 → 行为 → 高级**中配置实例级收件箱开关（`inbox.enabled` 和 `inbox.auto_mark_read`，默认为 `true`）。各开关的作用见[查看收件箱](webui.md#read-your-inbox)。
 
 ## 后续消息建议
 
-打开**设置 → 聊天 → 上下文与后续建议**，开启**建议后续消息**。助手回复后，空白输入框里可能出现建议。按 Tab 填入，按 Esc 关闭；是否发送由你决定。
+打开**设置 → 对话 → 行为 → 高级**，开启**建议后续消息**。助手回复后，空白输入框里可能出现建议。按 Tab 填入，按 Esc 关闭；是否发送由你决定。
 
-原生聊天使用上一次回复的模型和上下文。ACP 聊天需要选择 **ACP 后续消息模型**；Harness UI 会向所选模型发送一小段聊天内容、可用的指导、记忆文件的截断原文和文件名。如需在协调器 Worker 的聊天中也显示建议，请开启**为协调器 Worker 建议后续消息**。这三项分别对应 `a13n-harness-ui.yaml` 的 `input_prediction.enabled`、`input_prediction.model` 和 `input_prediction.include_workers`。
+原生对话使用上一次回复的模型和上下文。ACP 对话需要选择 **ACP 后续消息模型**；Harness UI 会向所选模型发送一小段对话内容、可用的指导、记忆文件的截断原文和文件名。如需在协调器 Worker 的对话中也显示建议，请开启**为协调器 Worker 建议后续消息**。这三项分别对应 `a13n-harness-ui.yaml` 的 `input_prediction.enabled`、`input_prediction.model` 和 `input_prediction.include_workers`。
 
 ## 聊天标题
 
-打开**设置 → 聊天 → 聊天标题**，可以选择生成标题的模型，或添加指令，例如“统一使用中文，不超过十个字”。这项设置对应 `a13n-harness-ui.yaml` 中的 `chat_title_instructions`，同时适用于新聊天的自动命名和**重命名聊天 → 生成标题**。关闭自动命名后，仍可手动生成标题。
+打开**设置 → 对话 → 行为 → 高级**，可以选择生成标题的模型，或添加指令，例如“统一使用中文，不超过十个字”。这项设置对应 `a13n-harness-ui.yaml` 中的 `chat_title_instructions`，同时适用于新对话的自动命名和**重命名对话 → 生成标题**。关闭自动命名后，仍可手动生成标题。
 
 生成请求会将全局 `AGENTS.md` 的最多 4,000 个字符发送给标题模型作参考。未设置自定义指令时，标题跟随消息使用的语言；只发送图片等无法判断语言的情况，才使用全局沟通语言偏好。
 
 ## 聊天保留期限
 
-Harness UI 默认将闲置满 30 天且符合条件的聊天归档，并在归档满 7 天后永久删除符合条件的聊天。可在 **Settings → Chats → Chat retention** 修改这两个期限，也可以在根 YAML 中设置 `thread_retention.archive_after_days` 和 `thread_retention.delete_after_archive_days`。每项设置均接受正整数天数或 `never`（关闭该步骤）。生效后的设置会用于下一次维护扫描。
+Harness UI 默认将闲置满 30 天且符合条件的对话归档，并在归档满 7 天后永久删除符合条件的对话。可在 **设置 → 对话 → 行为 → 聊天保留** 修改这两个期限，也可以在根 YAML 中设置 `thread_retention.archive_after_days` 和 `thread_retention.delete_after_archive_days`。每项设置均接受正整数天数或 `never`（关闭该步骤）。生效后的设置会用于下一次维护扫描。
 
-已置顶或加星的聊天、关联尚未处理的 **Needs you** 收件箱条目的聊天、具有有效直接分享或未发送草稿的聊天、定时任务关联的聊天，以及正在处理的聊天均受保护。在 **Archived chats** 中可查看距离永久删除还有多久。恢复聊天后，闲置时间会重新计算。
+已置顶或加星的对话、关联尚未处理的 **需要你处理** 收件箱条目的对话、具有有效直接分享或未发送草稿的对话、定时任务关联的对话，以及正在处理的对话均受保护。在 **已归档对话** 中可查看距离永久删除还有多久。恢复对话后，闲置时间会重新计算。
 
 ## 文件记忆
 
@@ -126,12 +126,12 @@ memory:
     model: model-primary
 ```
 
-可在 WebUI 的 **Memory** 面板中查看记忆文件与自动整理记录。
+可在 WebUI 的 **记忆** 面板中查看记忆文件与自动整理记录。
 
 ## 媒体理解与语音输入
 
 - `media_understanding`（`image`、`audio`、`video`）：当前模型不支持原生读取对应媒体时的回退模型 ID，见[媒体理解默认模型](models-and-authentication.md#media-understanding-defaults)。
-- `dictation`：在 **Settings → Chats → Dictation** 配置 Codex 订阅或音频模型语音输入，见[语音输入](webui.md#voice-input)。
+- `dictation`：在 **设置 → 对话 → 声音** 配置 Codex 订阅或音频模型语音输入，见[语音输入](webui.md#voice-input)。
 
 ## 本地 envd 运行时
 
@@ -145,7 +145,7 @@ memory:
 
 ## WebUI 允许的来源
 
-在反向代理后运行 WebUI 时，限制允许的 `Host` / `Origin` 地址：
+通过反向代理运行 WebUI 时，在**设置 → 健康与更新 → 系统与存储**中添加允许的来源，或修改 `a13n-harness-ui.yaml`。重启 Harness UI 后生效：
 
 ```yaml title="a13n-harness-ui.yaml — webui.allowed_origins"
 webui:
@@ -161,18 +161,20 @@ webui:
 
 ## MCP 宿主连接管理
 
+在**设置 → 连接 → MCP 服务器 → 高级**中选择由主机管理的服务器，并按需指定各服务器的协议版本。对应的 `a13n-harness-ui.yaml` 配置项如下：
+
 - `mcp.host_owned_servers`：跨运行保持客户端存活的 MCP 服务器 ID 列表。
 - `mcp.protocol_overrides`：按服务器 ID 覆盖协议版本（`auto`、`legacy` 或 `2026-07-28`）。
 
 ## 对象存储
 
-Harness UI 自动维护会话级本地对象存储（嵌入调用时可通过 `HarnessUiSettings` 的 `ObjectStoreSettings` 配置），支持通过 `object_ref_tools` 在工具调用间直接传递媒体与大型输出引用，避免在模型历史中重复携带 Base64 字节。
+对象存储让工具在同一对话中复用媒体和大型输出。在**设置 → 健康与更新 → 系统与存储**中设置单个对象的大小上限，以及临时对象的保留时间、数量和总容量上限。也可在 `a13n-harness-ui.yaml` 中配置 `process.max_object_bytes` 和 `process.object_store`。重启 Harness UI 后生效。
 
 ## 子代理详情保留期
 
-子代理结束并进入空闲状态后，Harness UI 默认保留七天的详细历史和可恢复的检查点。到期后，仍可查看执行状态、失败信息和已保存的最终回答。如果还要继续这项工作，可以委派新的子代理，并把之前的回答作为上下文。
+子智能体结束并进入空闲状态后，Harness UI 默认保留七天的详细历史和可恢复的检查点。到期后，仍可查看执行状态、失败信息和已保存的最终回答。如果还要继续这项工作，可以委派新的子智能体，并把之前的回答作为上下文。
 
-在根 YAML 文件中设置正整数天数，或设为 `"never"` 禁用过期清理。重启 Harness UI 后生效。
+在**设置 → 健康与更新 → 系统与存储**中调整子智能体详情保留期，或在 `a13n-harness-ui.yaml` 中填写正整数天数。设为 `"never"` 可永久保留。重启 Harness UI 后生效。
 
 ```yaml
 process:

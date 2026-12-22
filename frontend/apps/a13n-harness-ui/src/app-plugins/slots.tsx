@@ -262,7 +262,7 @@ export function AppAttentionLink({ always = false }: { always?: boolean }) {
     ? t("App inventory unavailable")
     : count
       ? t("{{count}} Apps need attention", { count })
-      : t("App Plugins");
+      : t("Open App Plugins");
   return (
     <Link
       className={`${styles.attention} ${always ? "" : styles.attentionIcon}`}

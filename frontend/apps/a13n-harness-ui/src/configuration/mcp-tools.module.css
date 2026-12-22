@@ -27,6 +27,20 @@
   font-size: calc(var(--a13n-text-body) * 13 / 14);
   font-weight: 400;
 }
+.groupHeading,
+.groupFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.groupFooter {
+  justify-content: flex-end;
+  min-height: 48px;
+}
+.groupHeading button,
+.groupFooter button,
 .heading button,
 .bulk button:last-child {
   margin-inline-end: -8px;

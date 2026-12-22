@@ -380,6 +380,9 @@
   min-width: 0;
   padding-bottom: 4px;
 }
+.disclosureBody .disclosure {
+  margin-inline-start: var(--harness-group-inset);
+}
 .disclosureBody > .section {
   padding-block: 12px 4px;
 }
