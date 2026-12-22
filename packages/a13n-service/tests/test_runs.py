@@ -747,8 +747,7 @@ async def test_the_agent_composer_creates_an_agent_once_approved(service, script
         async def custom() -> list[dict[str, Any]]:
             return (await service.client.get(agents, params={"source": "custom"})).json()["items"]
 
-        scripted_model.call("list_tool_groups", {}, call_id="groups_1")
-        scripted_model.call("list_tool_groups", {"offset": 10}, call_id="groups_2")
+        scripted_model.call("list_tool_groups", {}, call_id="groups")
         for tool in ("list_agents", "create_agent"):
             scripted_model.call(
                 "discover_tools", {"group": "agents", "query": tool, "limit": 1}, call_id=f"find_{tool}"
@@ -798,7 +797,7 @@ async def test_the_agent_composer_creates_an_agent_once_approved(service, script
         revision = f"{agents}/{greeter['id']}/revisions/{greeter['default_revision_id']}"
         # Created with the authority of the user whose message started the run.
         assert (await service.client.get(revision)).json()["created_by_id"] == service.tenant.principal_id
-        requests = [await scripted_model.request() for _ in range(7)]
+        requests = [await scripted_model.request() for _ in range(6)]
         initial = {tool["function"]["name"] for tool in requests[0]["tools"]}
         assert len(requests[0]["tools"]) <= 20
         assert {"list_tool_groups", "discover_tools", "call_tool", "configure_provider"} <= initial
@@ -808,8 +807,8 @@ async def test_the_agent_composer_creates_an_agent_once_approved(service, script
             for message in requests[-1]["messages"]
             if message["role"] == "tool"
         }
-        assert results["groups_1"]["next_offset"] == 10 and results["groups_2"]["next_offset"] is None
-        groups = results["groups_1"]["groups"] + results["groups_2"]["groups"]
+        assert results["groups"]["next_offset"] is None
+        groups = results["groups"]["groups"]
         assert {group["group"] for group in groups} == set(PLATFORM_GROUPS) - {"execution_control"}
         for tool in ("list_agents", "create_agent"):
             [match] = results[f"find_{tool}"]["tools"]
