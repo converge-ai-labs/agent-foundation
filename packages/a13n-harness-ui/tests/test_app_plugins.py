@@ -31,6 +31,10 @@ from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.webui import create_webui
 from anyio import Event, fail_after, sleep
 from fastapi import Request, WebSocket
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 from starlette.responses import Response
 from starlette.testclient import TestClient
@@ -322,6 +326,31 @@ def test_discovery_selectors_and_fail_soft(
     }
     assert "fixture filter failure" in caplog.text
     assert all("fixture filter failure" not in item.message for item in catalog.diagnostics)
+
+
+def test_webui_and_app_backends_do_not_emit_fastapi_spans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _write_configuration(tmp_path)
+    _manifest(tmp_path, "example", web=f"{__name__}:backend")
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+
+    def factory():
+        return open_harness_ui_app(settings, configuration_path=config, host_mode="webui", instrumentation=None)
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider(shutdown_on_exit=False)
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer_provider", lambda: provider)
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")  # Keep ambient exporters out of this in-memory test.
+    try:
+        server = create_webui(factory, api_key=_SECRET, no_update_check=True)
+        with TestClient(server, base_url="http://localhost") as client:
+            assert client.get("/healthz", params={"code": "test-code"}).status_code == 200
+            response = client.get("/api/apps/example/hello", headers=_OWNER, params={"token": "test-token"})
+            assert response.status_code == 200, response.text
+            assert response.json() == {"app": "example"}
+        assert not [span for span in exporter.get_finished_spans() if span.instrumentation_scope.name == "fastapi"]
+    finally:
+        provider.shutdown()
 
 
 def test_owner_web_runtime_routes_peer_assets_and_degradation(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:

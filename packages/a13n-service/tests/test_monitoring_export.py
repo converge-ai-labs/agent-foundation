@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from unittest.mock import Mock
 
 import pytest
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
@@ -125,8 +126,10 @@ async def current():
 
 
 @pytest.mark.anyio
-async def test_export_queue_is_bounded_and_checks_current_owner():
+async def test_export_queue_is_bounded_and_checks_current_owner(monkeypatch):
     exporter = Exporter(EndpointPolicy())
+    acquire_client = Mock(wraps=exporter.http.client)
+    monkeypatch.setattr(exporter.http, "client", acquire_client)
     data = Projection("ws_test", "env_test", "device-test").encode(report(), observed_at=NOW)
 
     async def expired():
@@ -142,12 +145,45 @@ async def test_export_queue_is_bounded_and_checks_current_owner():
         try:
             await asyncio.wait_for(exporter.queue.join(), timeout=3)
             assert exporter.health().dropped == 130
+            acquire_client.assert_not_called()
             assert not calls
             exporter.submit(data, destination, current)
             await asyncio.wait_for(exporter.queue.join(), timeout=3)
             assert exporter.health().exported == 1
             assert exporter.health().last_success_at is not None
             assert len(calls) == 1
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await exporter.close()
+
+
+@pytest.mark.anyio
+async def test_export_rechecks_a_stored_source_after_acquiring_its_client(monkeypatch):
+    exporter = Exporter(EndpointPolicy())
+    original = exporter.http.client
+    admitted = True
+
+    async def fence():
+        return admitted
+
+    @asynccontextmanager
+    async def client(*args):
+        nonlocal admitted
+        async with original(*args) as acquired:
+            admitted = False
+            yield acquired
+
+    monkeypatch.setattr(exporter.http, "client", client)
+    async with receiver() as (endpoint, calls):
+        destination = Destination(endpoint, source=("ws_test", "source_test"))
+        data = Projection("ws_test", "env_test", "device-test").encode(report(), observed_at=NOW)
+        exporter.submit(data, destination, fence)
+        task = asyncio.create_task(exporter.run())
+        try:
+            await asyncio.wait_for(exporter.queue.join(), timeout=3)
+            assert exporter.health().dropped == 1
+            assert not calls
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
