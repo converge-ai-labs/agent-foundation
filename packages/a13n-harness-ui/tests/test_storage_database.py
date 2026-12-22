@@ -230,6 +230,39 @@ async def test_thread_id_lookup_uses_primary_key(
         assert any("SEARCH thread USING INDEX sqlite_autoindex_thread_1 (thread_id=?)" in plan for plan in plans), plans
 
 
+async def test_waiting_roots_use_partial_index_and_follow_checkpoint_changes(
+    tmp_path: Path, migrated_database_template: bytes
+) -> None:
+    path = tmp_path / "metadata.sqlite3"
+    path.write_bytes(migrated_database_template)
+    async with open_database(path, StorageSettings(data_root=tmp_path)) as database:
+        repository = ThreadRepository(database.sessions)
+        await repository.create(thread_id="root", configuration=_configuration(), initial_state=_initial())
+        plans: list[str] = []
+
+        @event.listens_for(database.engine.sync_engine, "before_cursor_execute")
+        def explain(conn: Connection, _cursor, statement: str, parameters, _context, _executemany) -> None:
+            if statement.startswith("SELECT thread.thread_id"):
+                plans.extend(row[3] for row in conn.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, parameters))
+
+        async with transaction(database.sessions) as session:
+            await session.execute(
+                text(
+                    "UPDATE thread SET continuation_digest = 'a', read_model_digest = 'a', "
+                    "continuation_schema_version = '1', read_model_schema_version = '1', read_model_json = :data"
+                ),
+                {"data": '{"deferred_requests":{}}'},
+            )
+        assert await repository.waiting_root_ids() == ("root",)
+        assert any("ix_thread_waiting_root" in plan for plan in plans), plans
+        async with transaction(database.sessions) as session:
+            await session.execute(text("UPDATE thread SET continuation_digest = 'b'"))
+        assert not await repository.waiting_root_ids()
+        async with transaction(database.sessions) as session:
+            await session.execute(text("UPDATE thread SET read_model_digest = 'b', read_model_json = 'broken'"))
+        assert not await repository.waiting_root_ids()
+
+
 async def test_child_activity_seeks_roots_and_uses_covering_index(
     tmp_path: Path, migrated_database_template: bytes
 ) -> None:
