@@ -8,7 +8,7 @@ from math import isfinite
 from typing import Any
 
 from a13n_harness._json import redact_json
-from a13n_harness.acp import AcpUpdate, acp_host_tool_name
+from a13n_harness.acp import AcpUpdate, acp_host_tool_name, acp_wrapped_host_tool
 from a13n_harness.acp.profile import PROFILE
 from a13n_harness.tools.diagnostics import SYSTEM_FAILURE_METADATA_KEY
 from acp import schema
@@ -50,6 +50,7 @@ def _content_block_text(block: object) -> str:
 @dataclass
 class _Tool:
     metadata: dict[str, Any] = field(default_factory=dict)
+    peer_name: str | None = None
     arguments_sent: bool = False
     result: Any = None
 
@@ -354,8 +355,19 @@ class AcpRunStream:
                 )
                 for item in update.content
             ]
-        if update.name:
-            tool.metadata["name"] = update.name
+        tool.peer_name = update.name or tool.peer_name
+        reported_name = update.name
+        if wrapped := acp_wrapped_host_tool(tool.peer_name, values.get("rawInput")):
+            reported_name, values["rawInput"] = wrapped
+            tool.metadata["hostTool"] = True
+        elif (
+            reported_name == "call_mcp_tool"
+            and update.raw_input is None
+            and (completed or tool.metadata.get("hostTool"))
+        ):
+            reported_name = None  # A status-only update can repeat the wrapper name.
+        if reported_name:
+            tool.metadata["name"] = reported_name
             tool.metadata.pop("fallbackName", None)
         elif fallback_name and "name" not in tool.metadata:
             tool.metadata["fallbackName"] = fallback_name
@@ -371,7 +383,7 @@ class AcpRunStream:
                 self._event("CUSTOM", name="a13n.acp.tool", value={"toolCallId": call_id, **tool.metadata})
             return
         title = update.title or "Tool"
-        name = update.name or fallback_name or title.removeprefix("Run ")
+        name = reported_name or fallback_name or title.removeprefix("Run ")
         canonical = acp_host_tool_name(name)
         if canonical != name or call_id in self._host_tools:
             tool.metadata["hostTool"] = True
@@ -379,7 +391,7 @@ class AcpRunStream:
             self._event(
                 "TOOL_CALL_START",
                 toolCallId=call_id,
-                toolCallName=canonical if canonical != name else update.name or fallback_name or title,
+                toolCallName=canonical if canonical != name else reported_name or fallback_name or title,
             )
         if not tool.arguments_sent and update.raw_input is not None:
             tool.arguments_sent = True
