@@ -281,12 +281,13 @@ async def test_expiry_cas_yields_to_concurrent_resume_and_never_falls_back(tmp_p
         assert error.value.code == "subagent_detail_expired"
 
 
-async def test_maintenance_continues_past_a_protected_page_without_wrapping(tmp_path, monkeypatch):
+@pytest.mark.parametrize("writer_busy", [False, True])
+async def test_maintenance_skips_protected_pages_but_yields_to_a_busy_writer(tmp_path, monkeypatch, writer_busy):
     settings = _settings(tmp_path / "state")
     async with open_harness_ui_app(settings, configuration_path=_write_configuration(tmp_path)) as app:
         store = app._store
         ref = await _root_and_child(store)
-        await _finish(store, await _running(store, ref), wait=True)
+        await _finish(store, await _running(store, ref), wait=not writer_busy)
         await _thread(store, "thread_second", "thread_root")
         await _finish(store, await _running(store, ref, "second", child="thread_second"))
         expiry = store.child_detail_expiry
@@ -299,9 +300,16 @@ async def test_maintenance_continues_past_a_protected_page_without_wrapping(tmp_
             return cutoff, candidates
 
         monkeypatch.setattr(expiry, "prepare", one_at_a_time)
+        if writer_busy:
+            with monkeypatch.context() as patch:
+                patch.setattr(store.database.sessions._writer, "try_submit", lambda _apply: None)
+                await app._prune_subagent_detail()
+            assert pages == [["first"]]
+            assert not (await store.child_executions.get("first")).detail_expired
+            pages.clear()
         await app._prune_subagent_detail()
-        assert pages == [[], ["second"], []]
-        assert (await store.child_executions.get("first")).selected_checkpoint is not None
+        assert pages == [["first"] if writer_busy else [], ["second"], []]
+        assert (await store.child_executions.get("first")).detail_expired is writer_busy
         assert (await store.child_executions.get("second")).detail_expired
 
 

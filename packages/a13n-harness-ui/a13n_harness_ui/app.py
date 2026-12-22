@@ -4329,10 +4329,9 @@ class HarnessUiApp:
     async def _prune_subagent_detail(self) -> None:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + 30
-        # Drain up to 4,096 candidates without extending any admission or writer fence.
-        for _ in range(128):
+        while loop.time() < deadline:
             await self._prune_subagent_detail_batch()
-            if not self._store.child_detail_expiry.has_backlog or loop.time() >= deadline:
+            if not self._store.child_detail_expiry.has_backlog:
                 break
 
     async def _prune_subagent_detail_batch(self) -> None:
