@@ -97,6 +97,41 @@ def calls_and_text():
     return value, full, arguments
 
 
+async def test_collection_checks_shared_content_without_decoding_it(tmp_path, monkeypatch):
+    original, _, _ = calls_and_text()
+    async with selected(tmp_path, monkeypatch, original) as (_, store, thread_id, ref, value):
+        replacement = await publish_continuation(store.objects, value)
+        content = next(r for r in await store.objects.references() if r.object_kind == ObjectKind.display_content)
+        expired = time() - 2 * 86400
+        os.utime(store.objects._path_for(content), (expired, expired))
+        read = store.objects._read_ref
+
+        def inspect(reference):
+            assert reference.object_kind != ObjectKind.display_content
+            return read(reference)
+
+        monkeypatch.setattr(store.objects, "_read_ref", inspect)
+        gc = store.checkpoints
+        result = await gc.sweep(dry_run=True)
+        assert result.status == "complete" and result.candidates == 0
+        roots = gc._roots
+
+        async def replace_after_snapshot():
+            snapshot = await roots()
+            monkeypatch.setattr(gc, "_roots", roots)
+            await store.threads.select_continuation(
+                thread_id=thread_id, expected=ref, replacement=replacement, read_model=ThreadReadModel()
+            )
+            # Both checkpoints point to the same page. Failure under the old
+            # root must not count as a verified subtree under its successor.
+            store.objects._path_for(content).unlink()
+            return snapshot
+
+        monkeypatch.setattr(gc, "_roots", replace_after_snapshot)
+        result = await gc.sweep()
+        assert result.status == "incomplete" and result.failure and "object=display-content" in result.failure
+
+
 async def test_input_previews_skip_pages_and_externalized_tool_values(tmp_path, monkeypatch):
     original, _, _ = calls_and_text()
     async with selected(tmp_path, monkeypatch, original) as (app, store, thread_id, ref, _):

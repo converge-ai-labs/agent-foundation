@@ -8,8 +8,8 @@ from time import time
 
 import pytest
 from a13n_harness_ui.settings import StorageSettings
-from a13n_harness_ui.storage import open_local_store
-from a13n_harness_ui.storage.continuations import publish_continuation
+from a13n_harness_ui.storage import object_gc, open_local_store
+from a13n_harness_ui.storage.continuations import publish_continuation, remove_continuation
 from a13n_harness_ui.storage.contracts import ReferencedContinuation, ThreadReadModel
 from a13n_harness_ui.storage.database import transaction, write_transaction
 from a13n_harness_ui.storage.display import seal_display
@@ -73,6 +73,60 @@ async def test_mark_reads_only_reachable_parents_and_reuses_edges(tmp_path, monk
         assert store.objects._path_for(root).exists() and path.exists()
 
 
+@pytest.mark.parametrize("cleanup", ["removed", "retained", "broken_successor", "continuous"])
+async def test_replacement_during_mark_does_not_starve_unrelated_collection(tmp_path, monkeypatch, cleanup):
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        value = checkpoint()
+        previous = await select(store, value)
+        manifest = await store.objects.read_model(previous, ReferencedContinuation)
+        value = value.model_copy(update={"run_composition": manifest.run_composition})
+        dead = await segment(store, "unrelated orphan")
+        age_objects(store, [dead])
+        now = time()
+        gc = CheckpointPruner(store.database.sessions, store.objects, tmp_path, clock=lambda: now)
+        assert (await gc.sweep()).candidates == 1
+        now += 3600
+        roots = gc._roots
+        replacements = []
+        if cleanup == "continuous":
+            monkeypatch.setattr(object_gc, "monotonic", lambda: len(replacements) * 10)
+
+        async def racing_snapshot():
+            nonlocal previous
+            snapshot = await roots()
+            if len(replacements) < 2 or cleanup == "continuous":
+                current = await publish_continuation(store.objects, value)
+                await store.threads.select_continuation(
+                    thread_id=value.harness_state.thread_id,
+                    expected=previous,
+                    replacement=current,
+                    read_model=ThreadReadModel(),
+                )
+                if cleanup != "retained":
+                    await remove_continuation(store.objects, previous)
+                replacements.append(current)
+                previous = current
+                if cleanup == "broken_successor" and len(replacements) == 2:
+                    successor = await store.objects.read_model(current, ReferencedContinuation)
+                    store.objects._path_for(successor.native_state).unlink()
+            return snapshot
+
+        monkeypatch.setattr(gc, "_roots", racing_snapshot)
+        result = await gc.sweep()
+        if cleanup == "continuous":
+            assert result.status == "bounded" and result.reclaimed == 0
+            monkeypatch.setattr(gc, "_roots", roots)
+            assert await gc.prune() == 1  # The unrelated file keeps its first observation.
+        elif cleanup == "broken_successor":
+            assert len(replacements) == 2
+            assert result.status == "incomplete" and result.reclaimed == 0
+            assert store.objects._path_for(dead).exists()
+        else:
+            assert result.status == "complete" and result.reclaimed == 1
+            assert not store.objects._path_for(dead).exists()
+            assert store.objects._path_for(replacements[-1]).exists()
+
+
 @pytest.mark.parametrize("damage", ["corrupt_parent", "missing_leaf"])
 async def test_incomplete_graph_suppresses_all_deletion(tmp_path, damage):
     async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
@@ -88,6 +142,12 @@ async def test_incomplete_graph_suppresses_all_deletion(tmp_path, damage):
             store.objects._path_for(manifest.native_state).unlink()
         result = await gc.sweep()
         assert result.status == "incomplete" and result.reclaimed == 0
+        assert result.failure and "stage=mark" in result.failure and "root=continuation" in result.failure
+        assert root.logical_digest not in result.failure and str(tmp_path) not in result.failure
+        if damage == "missing_leaf":
+            assert "object=continuation-state" in result.failure and "FileNotFoundError" in result.failure
+        else:
+            assert "ObjectIntegrityError" in result.failure and "code=object_" in result.failure
         assert store.objects._path_for(dead).is_file()
 
 
@@ -144,11 +204,12 @@ async def test_root_change_resets_only_the_referenced_checkpoint_and_its_depende
 
         monkeypatch.setattr(gc, "_roots", roots)
         result = await gc.sweep()
-        assert result.status == "roots_changed" and result.reclaimed == 0
+        assert result.status == "complete" and result.reclaimed == int(elapsed >= 3600)
+        assert store.objects._path_for(root).exists() and store.objects._path_for(manifest.native_state).exists()
         async with transaction(sessions) as session:
             await session.execute(text("UPDATE thread SET completion_digest = NULL"))
         now += 3600
-        assert await gc.prune() == 1
+        assert await gc.prune() == int(elapsed < 3600)
         assert not store.objects._path_for(dead).exists()
         now += 3600
         assert await gc.prune() == 2
@@ -189,13 +250,14 @@ async def test_batch_rechecks_roots_after_local_or_peer_write(tmp_path, monkeypa
         monkeypatch.setattr(gc, "_roots", counted_roots)
         monkeypatch.setattr(gc, "_changed_snapshot", before_batch)
         result = await gc.sweep()
-        assert result.status == ("incomplete" if writer == "broken_root" else "roots_changed")
-        assert result.reclaimed == 128
-        assert sum(store.objects._path_for(ref).exists() for ref in dead) == 1
+        if writer == "broken_root":
+            assert result.status == "incomplete" and result.reclaimed == 128
+            assert sum(store.objects._path_for(ref).exists() for ref in dead) == 1
+        else:
+            assert result.status == "complete" and result.reclaimed == 129
+            assert not any(store.objects._path_for(ref).exists() for ref in dead)
         # Initial mark, first batch and changed third batch.
         assert reads == 3
-        if writer != "broken_root":
-            assert await gc.prune() == 1
 
 
 async def test_old_reuse_waits_on_peer_unlink_but_young_reuse_does_not(tmp_path):
