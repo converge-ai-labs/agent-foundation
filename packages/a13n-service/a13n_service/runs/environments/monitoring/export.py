@@ -364,8 +364,12 @@ class Exporter:
     async def deliver(self, item: Pending) -> Outcome:
         try:
             with anyio.fail_after(self.timeout):
-                async with self.http.client(self.policy, item.destination.endpoint, item.destination.source) as client:
-                    if not await item.current():
+                if not await item.current():
+                    return "dropped"
+                source = item.destination.source
+                async with self.http.client(self.policy, item.destination.endpoint, source) as client:
+                    # A pooled acquisition may wait for a lock or idle-client close before we can send.
+                    if source is not None and not await item.current():
                         return "dropped"
                     response = await client.post(
                         item.destination.endpoint,

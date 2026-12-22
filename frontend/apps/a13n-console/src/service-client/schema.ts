@@ -18629,7 +18629,10 @@ export interface components {
      * @description The multipart form: one file part named `file`.
      */
     UploadCreate: {
-      /** File */
+      /**
+       * File
+       * Format: binary
+       */
       file: Binary;
     };
     /**

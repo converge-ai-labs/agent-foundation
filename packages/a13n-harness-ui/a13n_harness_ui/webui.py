@@ -717,7 +717,14 @@ def create_webui(
     mcp_app = build_management_mcp(lambda: app().thread_tools())
 
     server = FastAPI(
-        title="Harness UI", version=API_VERSION, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
+        title="Harness UI",
+        version=API_VERSION,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        # Observe requests at the Host boundary; FastAPI sees raw queries before credential redaction.
+        telemetry={"metrics": False, "tracing": False, "logs": False, "auto_configure": False},
     )
     server.state.shutdown = None
     ipaddress.ip_address(host)
