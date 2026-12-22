@@ -113,38 +113,57 @@ async def test_two_observations_and_reuse_reset_survive_reopen(tmp_path):
         assert not store.objects._path_for(orphan).exists()
 
 
-async def test_roots_changed_before_batch_stops_unlink(tmp_path, monkeypatch):
+@pytest.mark.parametrize("elapsed", [60, 3600])
+async def test_root_change_resets_only_the_referenced_checkpoint_and_its_dependencies(tmp_path, monkeypatch, elapsed):
     async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        sessions = store.database.sessions
         root = await select(store, checkpoint())
-        dead = await segment(store, "old dead")
-        age_objects(store, [root, dead])
-        gc = CheckpointPruner(store.database.sessions, store.objects, tmp_path, unreferenced_grace_seconds=0)
-        assert await gc.prune() == 0
+        manifest = await store.objects.read_model(root, ReferencedContinuation)
+        dead = await segment(store, "unrelated orphan")
+        age_objects(store, [root, manifest.native_state, dead])
+        async with transaction(sessions) as session:
+            await session.execute(
+                text("UPDATE thread SET continuation_digest = NULL, continuation_schema_version = NULL")
+            )
+        now = time()
+        gc = CheckpointPruner(sessions, store.objects, tmp_path, clock=lambda: now)
+        assert (await gc.sweep()).candidates == 3
+        now += elapsed
         original = gc._roots
         checks = 0
 
         async def roots():
             nonlocal checks
             checks += 1
-            result = await original()
-            return result if checks != 3 else (*result[:-1], "changed restart snapshot")
+            if checks == 2:
+                async with transaction(sessions) as session:
+                    await session.execute(
+                        text("UPDATE thread SET completion_digest = :digest"), {"digest": root.logical_digest}
+                    )
+            return await original()
 
         monkeypatch.setattr(gc, "_roots", roots)
         result = await gc.sweep()
         assert result.status == "roots_changed" and result.reclaimed == 0
-        assert store.objects._path_for(dead).exists()
+        async with transaction(sessions) as session:
+            await session.execute(text("UPDATE thread SET completion_digest = NULL"))
+        now += 3600
+        assert await gc.prune() == 1
+        assert not store.objects._path_for(dead).exists()
+        now += 3600
+        assert await gc.prune() == 2
 
 
-@pytest.mark.parametrize("pooled_writer", [False, True])
-async def test_batch_rechecks_roots_after_local_or_peer_write(tmp_path, monkeypatch, pooled_writer):
+@pytest.mark.parametrize("writer", ["pooled", "peer", "broken_root"])
+async def test_batch_rechecks_roots_after_local_or_peer_write(tmp_path, monkeypatch, writer):
     async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
-        await create_owner(store, checkpoint())
+        root = await select(store, checkpoint())
         dead = [await segment(store, f"dead {index}") for index in range(129)]
         age_objects(store, dead)
         sessions = store.database.sessions
         gc = CheckpointPruner(sessions, store.objects, tmp_path, unreferenced_grace_seconds=0)
         assert await gc.prune() == 0
-        original = gc._roots_changed
+        original = gc._changed_snapshot
         roots = gc._roots
         reads = batches = 0
 
@@ -158,8 +177,9 @@ async def test_batch_rechecks_roots_after_local_or_peer_write(tmp_path, monkeypa
             batches += 1
             if batches == 3:
                 # The next batch must see a root committed between file operations.
-                change = text("UPDATE thread SET completion_digest = :digest").bindparams(digest="a" * 64)
-                if pooled_writer:
+                digest = "a" * 64 if writer == "broken_root" else root.logical_digest
+                change = text("UPDATE thread SET completion_digest = :digest").bindparams(digest=digest)
+                if writer == "pooled":
                     async with transaction(sessions) as session:
                         await session.execute(change)
                 else:
@@ -167,12 +187,15 @@ async def test_batch_rechecks_roots_after_local_or_peer_write(tmp_path, monkeypa
             return await original(snapshot, checked)
 
         monkeypatch.setattr(gc, "_roots", counted_roots)
-        monkeypatch.setattr(gc, "_roots_changed", before_batch)
+        monkeypatch.setattr(gc, "_changed_snapshot", before_batch)
         result = await gc.sweep()
-        assert result.status == "roots_changed" and result.reclaimed == 128
+        assert result.status == ("incomplete" if writer == "broken_root" else "roots_changed")
+        assert result.reclaimed == 128
         assert sum(store.objects._path_for(ref).exists() for ref in dead) == 1
-        # Initial mark, pre-observation check, first batch and changed third batch.
-        assert reads == 4
+        # Initial mark, first batch and changed third batch.
+        assert reads == 3
+        if writer != "broken_root":
+            assert await gc.prune() == 1
 
 
 async def test_old_reuse_waits_on_peer_unlink_but_young_reuse_does_not(tmp_path):
