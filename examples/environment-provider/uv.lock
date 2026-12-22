@@ -265,7 +265,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=50,<50.1" },
     { name = "docker", specifier = ">=7.2,<7.3" },
     { name = "e2b", specifier = ">=2.46.4,<2.47" },
-    { name = "fastapi", specifier = ">=0.116,<0.169" },
+    { name = "fastapi", specifier = ">=0.143,<0.169" },
     { name = "fastmcp-slim", extras = ["client", "server"], specifier = ">=4.0,<4.2" },
     { name = "httpx2", specifier = ">=2.5,<2.19" },
     { name = "jieba", specifier = "==0.42.1" },

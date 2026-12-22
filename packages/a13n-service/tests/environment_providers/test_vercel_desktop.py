@@ -290,6 +290,22 @@ async def test_eip_uses_guest_token_and_closes_on_cancellation(monkeypatch):
     assert events == ["session-close", "close"]
 
 
+async def test_command_accepts_a_large_json_escaped_stdout_frame(monkeypatch):
+    output = "\x01" * (200 * 1024)
+    frame = json.dumps({"stream": "stdout", "data": output})
+    assert len(frame) > 1024 * 1024
+
+    def handler(request):
+        return httpx2.Response(200, content=frame + '\n{"command":{"exitCode":0}}\n')
+
+    install_transport(monkeypatch, handler)
+    manage = manager()
+    try:
+        assert await command(manage, "session-1", ["true"], timeout=1, max_output=len(output)) == output
+    finally:
+        await manage.close()
+
+
 @pytest.mark.parametrize(
     "body",
     ['{"stream":"stdout","data":"too long"}', '{"command":{"exitCode":1}}', '{"broken":true}', '{"stream":"error"}'],

@@ -24,7 +24,7 @@ dependencies = [
     "botocore>=1.43.3,<1.43.57",
     "click>=8.2,<8.5",
     "cryptography>=50,<50.1",
-    "fastapi>=0.116,<0.169",
+    "fastapi>=0.143,<0.169",
     "fastmcp-slim[client,server]>=4.0,<4.2",
     "httpx2>=2.5,<2.19",
     "jieba==0.42.1",

@@ -22,6 +22,9 @@ async def command(
 ) -> str:
     output: list[str] = []
     size = 0
+    # A single stdout frame can carry the entire output, with up to six JSON characters per byte.
+    # Keep space for command and diagnostic frames even when the stdout budget is small.
+    max_frame_chars = max(1024 * 1024, 6 * max_output + 1024)
     try:
         async with asyncio.timeout(timeout + 5):
             async with reference.transport().stream(
@@ -37,7 +40,7 @@ async def command(
                     "timeout": math.ceil(timeout * 1000),
                 },
             ) as response:
-                async for line in response.aiter_lines():
+                async for line in response.aiter_lines(max_line_length=max_frame_chars):
                     if not line:
                         continue
                     event = json.loads(line)
