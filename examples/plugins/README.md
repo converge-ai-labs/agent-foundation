@@ -52,7 +52,7 @@ The project is intentionally outside the root release workspace. Its independent
 a13n-harness = { path = "../../packages/a13n-harness", editable = true }
 ```
 
-This checkout targets Harness 0.10; the unversioned local dependency resolves source version `0.0.0`, not an arbitrary released version. Before publishing this integration package, remove those development sources and declare `a13n-harness>=0.10.0,<0.11.0`.
+This example targets Harness 1.x. The unversioned local dependency resolves the checkout's source version `0.0.0`. Before publishing this integration package, remove the development sources and declare the Harness versions you support, for example `a13n-harness>=1.0.0,<2.0.0`.
 
 The Environment plugin declares `ProviderManifest(api_version=1)` and uses execution connectors with Host-owned preparation. Harness middleware configuration uses `schema_version="1"`.
 

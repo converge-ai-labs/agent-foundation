@@ -129,9 +129,14 @@ The cross-group requirement policy is:
 
 Current concrete specifiers live in `release-dependencies.toml` rather than being duplicated here.
 
-Harness constrains Pydantic AI to one reviewed minor line, currently `==2.82.*`, paired with `pydantic-ai-harness==0.82.*`. Direct Pydantic AI dependencies in its consumers and examples use the same line, while lock files select the tested patch release. A new minor line requires an explicit compatibility update and validation across consumers.
+Harness UI and Service validate their selected Harness-group release before publication. For independently versioned libraries, each consumer's declared range defines compatibility, including within `1.x`. A patch within that range does not by itself require a consumer release. Raise the minimum when the consumer needs newer APIs or behavior. Crossing a compatibility boundary requires an explicit consumer update. Python prerelease resolution follows standard package-manager rules.
 
-Harness UI and Service dependency updates explicitly select an exact Harness-group release and validate it before publication. Other independent release lines do not force consumer releases or lower-bound bumps for every dependency patch. Raise the minimum when the consumer needs newer APIs or behavior; a breaking compatibility change crosses the declared line and requires an explicit consumer update. These bounded requirements are reviewed compatibility policy, not a general semantic-versioning guarantee for all `0.x` releases. Python prerelease resolution follows standard package-manager rules.
+Each package's `pyproject.toml` sets its direct third-party runtime requirements:
+
+- Applications (`a13n-service`, `a13n-harness-ui`) normally set an exclusive upper bound at the next minor version after the one tested in `uv.lock`. For example, testing SQLAlchemy 2.1 gives an upper bound of `<2.2`. Coupled packages such as `pydantic` and `pydantic-core` allow compatible versions across the major line. Calendar-versioned `tzdata` uses a minimum version.
+- Embeddable libraries (`a13n-harness`, `a13n-stream-protocol`, `a13n-logging`, `a13n-envd-client`) allow wider major-line ranges for stable libraries shared with the Host. They use narrower bounds or exact pins for tightly coupled or fast-changing runtime, protocol and provider dependencies.
+
+Harness constrains Pydantic AI to one reviewed minor line, currently `==2.82.*`, paired with `pydantic-ai-harness==0.82.*`. Direct Pydantic AI dependencies in its consumers and examples use the same line, while lock files select the tested patch release. A new minor line requires an explicit compatibility update and validation across consumers.
 
 ### Release Identity
 
