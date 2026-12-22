@@ -712,6 +712,57 @@ async def test_computer_presets_and_quick_model_for_openai_and_google(tmp_path, 
                 "https://proxy.example.com/gemini"
             )
 
+            # Explicitly passing base_url=None selects the provider default instead of inheriting or reusing a custom URL.
+            default_gemini = (
+                (
+                    await client.post(
+                        "/api/computer/quick-model",
+                        json={"preset": "gemini-4-live", "base_url": None},
+                    )
+                )
+                .raise_for_status()
+                .json()
+            )
+            assert default_gemini["id"] == "model-gemini-4-live-2"
+            source = await _app._configurations.current()
+            assert source is not None
+            assert source.models["model-gemini-4-live-2"].model_configuration == {}
+
+            # Omitting base_url still inherits an existing same-provider model's custom base_url when no env key is set.
+            monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+            (
+                await client.post(
+                    "/api/computer/quick-model",
+                    json={
+                        "preset": "gpt-realtime",
+                        "api_key": "sk-proxy-only",
+                        "base_url": "https://proxy.example.com/openai",
+                    },
+                )
+            ).raise_for_status()
+            # Remove the default-endpoint models so only the custom-base-url OpenAI model remains reusable.
+            for existing_name in ("model-gpt-realtime.yaml", "model-gpt-realtime-2-1.yaml", "model-gpt-live-1.yaml"):
+                (tmp_path / "models" / existing_name).unlink()
+            inherited_live = (
+                (await client.post("/api/computer/quick-model", json={"preset": "gpt-live-1"}))
+                .raise_for_status()
+                .json()
+            )
+            source = await _app._configurations.current()
+            assert source is not None
+            assert source.models[inherited_live["id"]].model_configuration["base_url"] == (
+                "https://proxy.example.com/openai"
+            )
+            # Clearing base_url (sending base_url=None) creates with the provider default, not the inherited URL.
+            cleared_rt = (
+                (await client.post("/api/computer/quick-model", json={"preset": "gpt-realtime-2.1", "base_url": None}))
+                .raise_for_status()
+                .json()
+            )
+            source = await _app._configurations.current()
+            assert source is not None
+            assert source.models[cleared_rt["id"]].model_configuration == {}
+
 
 def test_overlay_ipc_is_bounded_and_framed():
     first = {"type": "start", "synthetic_event_tag": 91}

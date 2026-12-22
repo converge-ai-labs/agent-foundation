@@ -33,7 +33,7 @@ type QuickAddPayload = {
   preset: PresetId;
   api_key?: string;
   credential_ref?: string;
-  base_url?: string;
+  base_url?: string | null;
 };
 
 const QUICK_ADD_PREFIX = "__quick_add__:";
@@ -215,7 +215,7 @@ export function ComputerFields({
     const trimmedUrl = baseUrl.trim();
     const payload: QuickAddPayload = {
       preset: activePreset.id,
-      ...(trimmedUrl ? { base_url: trimmedUrl } : {}),
+      base_url: trimmedUrl || null,
     };
     if (keySource === NEW_KEY_SOURCE) {
       payload.api_key = key.trim();

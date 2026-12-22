@@ -5740,6 +5740,7 @@ class HarnessUiApp:
             if request.api_key is not None and request.credential_ref is not None:
                 raise ConfigurationError("Choose one credential source.", code="computer_credential_conflict")
             spec = QUICK_MODEL_SPECS_BY_ID[request.preset]
+            explicit_base_url = "base_url" in request.model_fields_set
             requested_base_url: str | None = None
             if request.base_url is not None and request.base_url.strip():
                 from a13n_harness_ui.model_presets import validate_base_url
@@ -5750,6 +5751,10 @@ class HarnessUiApp:
                     raise ConfigurationError(str(error), code="invalid_base_url") from error
             if request.api_key is None:
                 for model in source.models.values():
+                    existing_url = model.model_configuration.get("base_url")
+                    normalized_existing_url = (
+                        existing_url.strip() if isinstance(existing_url, str) and existing_url.strip() else None
+                    )
                     if (
                         route_matches_preset(model.route, spec)
                         and isinstance(model.authentication, ApiKeyAuthentication)
@@ -5757,10 +5762,7 @@ class HarnessUiApp:
                             request.credential_ref is None
                             or model.authentication.credential_ref == request.credential_ref
                         )
-                        and (
-                            requested_base_url is None
-                            or model.model_configuration.get("base_url") == requested_base_url
-                        )
+                        and (not explicit_base_url or normalized_existing_url == requested_base_url)
                         and await computer_api_key(model.authentication, self._api_keys)
                     ):
                         choice = computer_model_choice(model)
@@ -5786,7 +5788,7 @@ class HarnessUiApp:
             elif reusable := await provider_reusable_model(source.models.values(), spec.provider, self._api_keys):
                 assert isinstance(reusable.authentication, ApiKeyAuthentication)
                 authentication = reusable.authentication
-                if resolved_base_url is None:
+                if not explicit_base_url:
                     inherited = reusable.model_configuration.get("base_url")
                     if isinstance(inherited, str) and inherited.strip():
                         resolved_base_url = inherited

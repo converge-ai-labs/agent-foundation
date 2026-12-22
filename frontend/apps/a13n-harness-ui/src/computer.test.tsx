@@ -18,7 +18,7 @@ import { ComputerFields } from "./configuration/computer-fields";
 import { DesktopRuntimeReadiness } from "./configuration/desktop-runtime-readiness";
 import { readDocument } from "./configuration/documents";
 import { ThreadDraft } from "./conversations/draft";
-import { createTransport } from "./transport/client";
+import { createTransport, type Schema } from "./transport/client";
 import { TransportContext } from "./transport/context";
 
 vi.mock("./conversations/conversation", () => ({
@@ -79,7 +79,7 @@ const openaiModel = {
   supports_thinking: false,
   supports_audio_output: true,
 };
-const presets = [
+const presets: Schema<"ComputerQuickModelPreset">[] = [
   {
     id: "gemini-4-live",
     name: "Gemini 4 Live",
@@ -522,6 +522,7 @@ it("updates a single root draft and quick-adds models directly from the realtime
   await waitFor(() =>
     expect(calls).toHaveBeenCalledWith("POST", "/api/computer/quick-model", {
       preset: "gemini-4-live",
+      base_url: null,
     }),
   );
   await waitFor(() =>
@@ -599,4 +600,45 @@ it("prompts for an OpenAI key on quick add and hides thinking level for gpt-real
     ).toBeNull(),
   );
   expect(screen.getByText("Uses on-demand screenshots.")).toBeTruthy();
+});
+
+it("sends base_url: null when the user clears a prefilled reusable Base URL", async () => {
+  computerModels = [];
+  computerPresets = presets.map((preset) =>
+    preset.id === "gpt-live-1"
+      ? {
+          ...preset,
+          credential_source: "existing_model",
+          credential_hint: "Existing OpenAI",
+          reusable_base_url: "https://proxy.example.com/v1",
+        }
+      : preset,
+  );
+  function Draft() {
+    const [source, set] = useState('schema_version: "1"\n');
+    return <ComputerFields source={source} onChange={set} />;
+  }
+  mount("/settings/computer", <Draft />);
+  const user = userEvent.setup();
+  const trigger = await screen.findByRole("combobox", {
+    name: "Realtime model",
+  });
+  await waitFor(() =>
+    expect((trigger as HTMLButtonElement).disabled).toBe(false),
+  );
+  await user.click(trigger);
+  await user.click(await screen.findByText("GPT Live 1"));
+  const dialog = await screen.findByRole("dialog", { name: "Add GPT Live 1" });
+  const baseUrlInput = within(dialog).getByLabelText(
+    "Base URL (optional)",
+  ) as HTMLInputElement;
+  expect(baseUrlInput.value).toBe("https://proxy.example.com/v1");
+  fireEvent.change(baseUrlInput, { target: { value: "" } });
+  await user.click(within(dialog).getByRole("button", { name: "Add model" }));
+  await waitFor(() =>
+    expect(calls).toHaveBeenCalledWith("POST", "/api/computer/quick-model", {
+      preset: "gpt-live-1",
+      base_url: null,
+    }),
+  );
 });
