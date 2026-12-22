@@ -29,18 +29,18 @@ proxy = ToolSearchCapability(
 )
 ```
 
-À l’exécution, le modèle procède en trois étapes, ou utilise `detail="full"` pour les regrouper en un appel :
+Le modèle recherche un outil, consulte sa définition puis l’appelle. Si la définition tient dans la réponse, `discover_tools(query="customer_name", detail="full")` regroupe les deux premières étapes :
 
 | Outil de contrôle                 | Utilité                                                                                       |
 | --------------------------------- | --------------------------------------------------------------------------------------------- |
 | `discover_tools`                  | Recherche par mot-clé (`detail="auto"`, `"summary"` ou `"full"` ; `group` facultatif)         |
-| `describe_tool`                   | Examiner les paramètres ou le schéma JSON d’un champ                                          |
+| `describe_tool`                   | Lire la définition ou sélectionner une valeur avec un pointeur JSON                           |
 | `call_tool`                       | Invoque `(group, tool, arguments)` en appliquant la validation et les permissions habituelles |
 | `list_tool_groups` / `list_tools` | Parcourt les domaines disponibles et leurs outils par pages (`next_offset`)                   |
 
-Appelez `describe_tool(group="crm", tool="lookup")` avec le nom exact. Par défaut, `detail="auto"` renvoie les petites définitions en entier. Pour les entrées volumineuses, consultez `required` et `fields`, puis passez un chemin de `expand` ou `variants` à `path`. Vous pouvez indiquer directement un chemin connu comme `options.max_usage`. Utilisez `detail="summary"` pour un aperçu ou `detail="full"` pour le schéma complet dans la limite d’octets.
+`describe_tool(group="crm", tool="customer_name")` renvoie la définition complète (`full`). Si la réponse dépasse `max_search_bytes` ou 20 000 caractères, `index` fournit le `pointer` de chaque élément et sa `value` complète quand elle tient dans la réponse. Recopiez le pointeur dans l’appel suivant, par exemple `pointer="/parameters_json_schema/properties/customer_id"`, pour lire cette valeur (`fragment`).
 
-Sur un champ objet Pydantic, `json_schema_extra={"x-a13n-discovery": "expand"}` donne la priorité aux sous-champs et `"collapse"` affiche un chemin. Sans réglage, la sélection est automatique. Seul l’aperçu est concerné.
+Les pointeurs RFC 6901 partent de la racine de la définition. Accédez directement à `/instructions` ou à `/return_schema`. Pour une référence locale comme `#/$defs/Options` dans le schéma d’entrée, consultez `/parameters_json_schema/$defs/Options`. Pour un index (`index`) ou un texte long (`text`), passez `next_offset` comme `offset` avec le même pointeur jusqu’à ce que `next_offset` soit null.
 
 Le regroupement agit sur la découverte du schéma. Les appels restent soumis à la validation, aux [permissions des outils gérés](managed-tools.md#select-tool-permissions), aux approbations et aux [réponses des outils clients](client-tools.md). Pour appeler les outils regroupés dans `CodeAct`, encapsulez la source dans `CodeActPolicyToolset` (voir [CodeAct](delegation-and-codeact.md#codeact)).
 

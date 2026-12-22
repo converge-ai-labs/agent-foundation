@@ -6,6 +6,7 @@ import json
 from dataclasses import replace
 
 import pytest
+from a13n_harness._json import dump_json_bytes, redact_json
 from a13n_harness.capabilities import CodeActCapability, ProxyToolSearchConfig, ToolSearchCapability, ToolSearchGroup
 from pydantic_ai import Tool
 from pydantic_ai.toolsets import FunctionToolset
@@ -170,23 +171,24 @@ async def test_summary_uses_full_description_for_search_without_reading_source_g
 
 @pytest.mark.parametrize("budget", [1024, 32768])
 @pytest.mark.parametrize("control", ["discover_tools", "describe_tool"])
-async def test_auto_expansion_budget_counts_complete_utf8_response(budget, control):
+async def test_discovery_limits_count_the_complete_compact_response(budget, control):
     def request(name):
         return (control, {"query": name} if control == "discover_tools" else {"group": "crm", "tool": name})
 
     config = ProxyToolSearchConfig(max_search_bytes=budget)
-    threshold = min(8192, budget)
+    threshold = min(8192 if control == "discover_tools" else 20_000, budget)
+    fallback = "summary" if control == "discover_tools" else "index"
     _, results = await _run(
-        (_group(Tool(_operation, name="large", description="多" * 3000), config=config),),
+        (_group(Tool(_operation, name="large", description="多" * 12_000), config=config),),
         [request("large")],
     )
-    assert results[0].content["detail"] == "summary"
+    assert results[0].content["detail"] == fallback
     _, baseline = await _run(
         (_group(Tool(_operation, name="small", description="x"), config=config),),
         [request("small")],
     )
-    size = len(json.dumps(baseline[0].content, ensure_ascii=False).encode())
-    for extra, expected in [(threshold - size, "full"), (threshold - size + 1, "summary")]:
+    size = len(dump_json_bytes(baseline[0].content))
+    for extra, expected in [(threshold - size, "full"), (threshold - size + 1, fallback)]:
         _, results = await _run(
             (_group(Tool(_operation, name="small", description="x" * (extra + 1)), config=config),),
             [request("small")],
@@ -217,7 +219,7 @@ async def test_byte_limited_pages_follow_next_offset_without_losing_entries(deta
         [("discover_tools", {"query": "", "detail": detail, "offset": i, "limit": 6}) for i in range(7)],
     )
     pages = [result.content for result in results]
-    assert all(len(json.dumps(page, ensure_ascii=False).encode()) <= 1024 for page in pages)
+    assert all(len(dump_json_bytes(page)) <= 1024 for page in pages)
     assert 0 < len(pages[0]["tools"]) < 6
     offset = 0
     found = []
@@ -234,28 +236,38 @@ async def test_byte_limited_pages_follow_next_offset_without_losing_entries(deta
     assert pages[6]["tools"] == [] and pages[6]["next_offset"] is None
 
 
-async def test_auto_describe_summarizes_oversized_definitions_and_explicit_full_still_fails():
+async def test_group_pages_measure_expanding_redactions_before_returning_results():
+    groups = {
+        f"g{i}": ToolSearchGroup(FunctionToolset([_operation], id=f"source{i}"), "Bearer a " * 40) for i in range(30)
+    }
+    search = ToolSearchCapability(groups=groups, config=ProxyToolSearchConfig(max_results=30))
+    _, results = await _run((search,), [("list_tool_groups", {})])
+    page = results[0].content
+    assert 0 < page["next_offset"] == len(page["groups"]) < page["total"]
+    assert "[REDACTED]" in page["groups"][0]["description"]
+    assert len(dump_json_bytes(page)) <= 20_000
+
+
+async def test_full_pages_stop_before_the_final_character_limit_and_preserve_whole_entries():
     _, results = await _run(
         (
             _group(
-                Tool(_operation, name="giant", description="x" * 2000),
-                config=ProxyToolSearchConfig(max_search_bytes=1024),
+                *(Tool(_operation, name=name, description="x" * 11_000) for name in ("one", "two")),
+                Tool(_operation, name="wide", description="x" * 22_000),
             ),
         ),
         [
-            ("discover_tools", {"query": "giant"}),
-            ("discover_tools", {"query": "giant", "detail": "full"}),
-            ("describe_tool", {"group": "crm", "tool": "giant", "detail": "full"}),
-            ("describe_tool", {"group": "crm", "tool": "giant"}),
+            ("list_tools", {"detail": "full"}),
+            ("discover_tools", {"query": "", "detail": "full", "offset": 1}),
+            ("discover_tools", {"query": "wide", "detail": "full"}),
+            ("describe_tool", {"group": "crm", "tool": "wide"}),
         ],
     )
-    assert results[0].content["detail"] == "summary"
-    assert results[-1].content["detail"] == "summary"
-    assert results[-1].content["tool"]["fields"] == {"value": "integer"}
-    assert len(json.dumps(results[-1].content, ensure_ascii=False).encode()) <= 1024
-    for result in results[1:3]:
-        assert result.outcome == "failed"
-        assert "no partial schema" in result.content
+    for n, part in enumerate(results[:2], 1):
+        assert part.content["next_offset"] == n
+        assert part.content["tools"][0]["description"] == "x" * 11_000
+    assert results[2].outcome == "failed" and "no partial schema" in results[2].content
+    assert results[3].content["detail"] == "index"
 
 
 @pytest.mark.parametrize("codeact", [False, True])
@@ -544,62 +556,108 @@ def test_config_preserves_existing_positional_arguments():
     ) == ("find", "invoke", 20, 4096, "describe_tool")
 
 
-async def test_description_paths_follow_prepared_refs_and_overrides_without_mutating_the_tool():
+async def test_pointers_preserve_recursion_constraints_and_escaped_names_without_following_refs():
+    leaf = {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 42}
+    schema = {
+        "type": "object",
+        "required": ["a~/b"],
+        "properties": {"a~/b": {"oneOf": [leaf, {"$ref": "#/$defs/Node"}]}},
+        "$defs": {"Node": {"$ref": "#/$defs/Node"}, "Wide": {"enum": list(range(30_000))}},
+    }
+
+    async def prepare(ctx, definition):
+        return replace(definition, parameters_json_schema=schema, return_schema={"type": "boolean"})
+
+    prefix = "/parameters_json_schema"
+    branch = f"{prefix}/properties/a~0~1b/oneOf"
+    pointers = ["", branch + "/0", branch + "/1", f"{prefix}/$defs/Node", "/return_schema", "/instructions/0"]
+    invalid = ["private", branch + "/01", branch + "/-", branch + "/2", "/~2personal", "/tool/name"]
+    _, results = await _run(
+        (_group(Tool(_operation, name="inspect_fields", prepare=prepare)),),
+        [("describe_tool", {"group": "crm", "tool": "inspect_fields", "pointer": path}) for path in pointers + invalid],
+    )
+    root = results[0].content
+    assert root["detail"] == "index" and root["next_offset"] is None
+    items = {item["pointer"]: item for item in root["items"]}
+    assert items[f"{prefix}/properties"]["value"] == schema["properties"]
+    assert items[f"{prefix}/required"]["value"] == ["a~/b"]
+    assert "value" not in items[f"{prefix}/$defs"]
+    assert items["/instructions"]["value"] == ["Use exact customer IDs."]
+    assert items["/return_schema"]["value"] == {"type": "boolean"}
+    assert [part.content["value"] for part in results[1:6]] == [
+        leaf,
+        {"$ref": "#/$defs/Node"},
+        {"$ref": "#/$defs/Node"},
+        {"type": "boolean"},
+        "Use exact customer IDs.",
+    ]
+    for path, part in zip(invalid, results[6:], strict=True):
+        assert part.outcome == "failed" and path not in part.content
+
+
+async def test_discovery_redacts_values_before_projection_without_treating_schema_names_as_values():
+    secret = "private-value"
     schema = {
         "type": "object",
         "properties": {
-            "options": {"anyOf": [{"$ref": "#/$defs/Options"}, {"type": "null"}]},
-            "items": {"type": "array", "items": {"$ref": "#/$defs/Item"}},
-            "named": {"type": "object", "additionalProperties": {"$ref": "#/$defs/Item"}},
-            "choice": {"oneOf": [{"$ref": "#/$defs/A"}, {"$ref": "#/$defs/B"}]},
-        },
-        "$defs": {
-            "Options": {
-                "type": "object",
-                "properties": {
-                    "small": {
-                        "type": "object",
-                        "x-a13n-discovery": "collapse",
-                        "properties": {"id": {"type": "string"}},
-                    },
-                    "large": {
-                        "type": "object",
-                        "x-a13n-discovery": "expand",
-                        "properties": {"count": {"type": "integer", "minimum": 1, "description": "x" * 600}},
-                    },
-                },
-            },
-            "Item": {
-                "type": "object",
-                "properties": {"next": {"$ref": "#/$defs/Item"}, "value": {"$ref": "#/$defs/Value"}},
-            },
-            "Value": {"type": "string"},
-            "A": {"type": "object", "properties": {"type": {"const": "alpha"}}},
-            "B": {"type": "object", "properties": {"type": {"const": "beta"}}},
+            "credential_id": {"type": "string", "default": secret},
+            "token": {"anyOf": [{"type": "string", "examples": [secret], "const": secret}]},
+            "plain": {"default": {"password": secret}, "description": f"Bearer {secret}"},
         },
     }
 
     async def prepare(ctx, definition):
-        return replace(definition, parameters_json_schema=schema)
+        return replace(definition, parameters_json_schema=schema, return_schema=schema)
 
-    identity = {"group": "crm", "tool": "inspect_fields"}
-    paths = ["options.small", "items[]", "named.*", "choice[type=beta].type", "options.large.count", "private.secret"]
+    identity = {"group": "crm", "tool": "action"}
     _, results = await _run(
-        (_group(Tool(_operation, name="inspect_fields", prepare=prepare)),),
-        [("describe_tool", {**identity, "detail": "summary"})]
-        + [("describe_tool", {**identity, "path": path}) for path in paths]
-        + [("describe_tool", identity)],
+        (_group(Tool(_operation, name="action", prepare=prepare), instructions=f"Bearer {secret}"),),
+        [
+            ("discover_tools", {"query": "action", "detail": "full"}),
+            ("describe_tool", identity),
+            ("describe_tool", {**identity, "pointer": "/parameters_json_schema/properties/token/anyOf/0/const"}),
+            ("describe_tool", {**identity, "pointer": "/return_schema/properties"}),
+        ],
     )
-    fields = results[0].content["tool"]["fields"]
-    assert fields["options"]["fields"]["large"]["fields"] == {"count": "integer 1.."}
-    assert fields["options"]["fields"]["small"]["expand"] == "options.small"
-    assert fields["items"]["expand"] == "items[]"
-    assert fields["named"]["expand"] == "named.*"
-    assert fields["choice"]["variants"] == ["choice[type=alpha]", "choice[type=beta]"]
-    assert "id" in results[1].content["tool"]["parameters_json_schema"]["properties"]
-    for result in results[2:4]:
-        assert set(result.content["tool"]["parameters_json_schema"]["$defs"]) == {"Item", "Value"}
-    assert results[4].content["tool"]["parameters_json_schema"] == {"const": "beta"}
-    assert results[5].content["tool"]["parameters_json_schema"]["minimum"] == 1
-    assert results[6].outcome == "failed" and "private.secret" not in results[6].content
-    assert results[7].content["tool"]["parameters_json_schema"] == schema
+    assert all(secret not in str(part.content) for part in results)
+    full = results[1].content["tool"]
+    assert results[0].content["tools"] == [full]
+    props = full["parameters_json_schema"]["properties"]
+    assert props["credential_id"] == {"type": "string", "default": "[REDACTED]"}
+    assert results[2].content["value"] == "[REDACTED]"
+    assert results[3].content["value"] == props
+    assert schema["properties"]["credential_id"]["default"] == secret
+    assert redact_json(schema)["properties"]["credential_id"] == "[REDACTED]"
+
+
+def test_large_array_and_text_pages_are_complete_and_bounded():
+    from a13n_harness.toolsets._schema_discovery import describe
+    from pydantic_ai.exceptions import ToolFailed
+
+    text = '多"\n' * 1500
+    values = list(range(1000))
+    entry = {
+        "group": "crm",
+        "tool": "action",
+        "instructions": [text],
+        "return_schema": {"enum": values},
+        "x" * 1100: False,
+    }
+    with pytest.raises(ToolFailed, match="cannot fit"):
+        describe(entry, "", 4, 1024)
+    for pointer, detail in [("/instructions/0", "text"), ("/return_schema/enum", "index")]:
+        offset = 0
+        collected = []
+        while offset is not None:
+            page = describe(entry, pointer, offset, 1024)
+            assert page["detail"] == detail and len(dump_json_bytes(page)) <= 1024
+            if detail == "text":
+                assert page["offset"] == offset
+                collected.extend(page["text"])
+            else:
+                for item in page["items"]:
+                    assert item["pointer"] == f"{pointer}/{len(collected)}"
+                    collected.append(item["value"])
+            offset = page["next_offset"]
+            assert offset is None or offset == len(collected)
+        assert collected == (list(text) if detail == "text" else values)

@@ -647,7 +647,7 @@ async def test_call_recency_controls_eviction(monkeypatch):
 
 
 @pytest.mark.parametrize("nested", [False, True])
-async def test_wrapped_proxy_search_does_not_break_called_tool_retention(nested):
+async def test_indexed_description_does_not_replace_called_tool_retention(nested):
     def lookup() -> int:
         return 42
 
@@ -661,9 +661,9 @@ async def test_wrapped_proxy_search_does_not_break_called_tool_retention(nested)
         CodeActCapability(),
         HandoffCapability(),
     )
-    search = ("discover_tools", {"query": "lookup", "detail": "full"})
+    search = ("describe_tool", {"group": "db", "tool": "lookup"})
     if nested:
-        search = ("run_code", {"code": "await discover_tools(query='lookup', detail='full')"})
+        search = ("run_code", {"code": "await describe_tool(group='db', tool='lookup')"})
     result, snapshots = await _run_calls(
         capabilities,
         [
@@ -674,7 +674,7 @@ async def test_wrapped_proxy_search_does_not_break_called_tool_retention(nested)
     )
     if not nested:
         original = next(p for msg in snapshots[1][0] for p in msg.parts if isinstance(p, ToolReturnPart))
-        assert "result" in original.content  # Generic output bounding wraps this large search.
+        assert original.content["detail"] == "index"
     retained = next(p for msg in snapshots[-1][0] for p in msg.parts if isinstance(p, ToolReturnPart))
     assert retained.content["tools"][0]["description"] == description
     assert len(json.dumps(result.state.agent_context_state.get(discovery._DISCOVERY_ID).data)) < 200
@@ -830,6 +830,26 @@ async def test_deferred_completion_retains_actual_tool_but_failure_does_not(prox
         assert saved.data["called"] == [
             {"name": "editor__lookup" if proxy else "lookup", "tool_id": "tool/external-source/lookup"}
         ]
+
+
+async def test_retention_rebuilds_safe_complete_entries_and_skips_oversized_ones():
+    def action(credential_id: str = "hidden-value") -> str:
+        return "ok"
+
+    tools = FunctionToolset(
+        [Tool(action, name="medium", description="x" * 40_000), Tool(action, name="large", description="y" * 80_000)]
+    )
+    search = ToolSearchCapability(groups={"crm": ToolSearchGroup(tools, "Customers")})
+    _, snapshots = await _run_calls(
+        (search, HandoffCapability()),
+        [("call_tool", {"group": "crm", "tool": name, "arguments": {}}) for name in ("medium", "large")]
+        + [("summarize", {"content": "Continue"})],
+    )
+    retained = next(p for msg in snapshots[-1][0] for p in msg.parts if isinstance(p, ToolReturnPart))
+    assert retained.content["detail"] == "full"
+    [entry] = retained.content["tools"]
+    assert entry["tool"] == "medium" and entry["description"] == "x" * 40_000
+    assert entry["parameters_json_schema"]["properties"]["credential_id"]["default"] == "[REDACTED]"
 
 
 async def test_proxy_call_without_search_reconstructs_current_schema():

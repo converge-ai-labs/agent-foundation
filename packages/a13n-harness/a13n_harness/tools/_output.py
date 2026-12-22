@@ -346,7 +346,7 @@ def _bounded_json_preview(
             "output_bytes": output_bytes,
             "output_file_path": output_file_path,
         }
-        if _json_fits(envelope, char_limit=char_limit, byte_limit=byte_limit):
+        if json_fits(envelope, char_limit=char_limit, byte_limit=byte_limit):
             return envelope
         leaf_limit //= 2
 
@@ -368,7 +368,7 @@ def _bounded_json_preview(
         retained = (low + high) // 2
         candidate = _head_tail_chars(preview, retained)
         envelope["result"] = candidate
-        if _json_fits(envelope, char_limit=char_limit, byte_limit=byte_limit):
+        if json_fits(envelope, char_limit=char_limit, byte_limit=byte_limit):
             low = retained + 1
         else:
             high = retained - 1
@@ -444,7 +444,7 @@ def _bounded_text_prefix(value: str, *, char_limit: int, byte_limit: int) -> str
     return value[: max(0, high)]
 
 
-def _json_fits(value: JsonValue, *, char_limit: int, byte_limit: int) -> bool:
+def json_fits(value: JsonValue, *, char_limit: int, byte_limit: int) -> bool:
     text = dump_json_text(value)
     return len(text) <= char_limit and len(text.encode("utf-8")) <= byte_limit
 

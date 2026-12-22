@@ -134,6 +134,10 @@ def is_sensitive_key(key: str, *, value: JsonValue = None) -> bool:
     return bool(segments & _SENSITIVE_KEY_SEGMENTS) or "api_key" in normalized
 
 
+class SchemaNames(dict[str, JsonValue]):
+    """A schema's property/definition names, never a map of submitted values."""
+
+
 def redact_json(value: JsonValue) -> JsonValue:
     """Return a detached JSON value with common authority-bearing content removed.
 
@@ -147,6 +151,10 @@ def redact_json(value: JsonValue) -> JsonValue:
         return redact_bearer(value)
     if isinstance(value, list):
         return [redact_json(item) for item in value]
+    if isinstance(value, SchemaNames):
+        # Only the discovery projector marks schema maps. Ordinary tool results,
+        # including objects that look like schemas, retain key-based redaction.
+        return SchemaNames({key: redact_json(item) for key, item in value.items()})
     if isinstance(value, dict):
         return {
             key: "[REDACTED]" if is_sensitive_key(key, value=item) else redact_json(item) for key, item in value.items()

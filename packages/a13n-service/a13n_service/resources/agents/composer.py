@@ -11,6 +11,7 @@ from typing import Literal
 
 from a13n_harness.plugin_factories import HarnessPluginFactoryCatalog
 from a13n_harness.tools.client import ClientToolDefinition
+from a13n_harness.tools.tool_search import ProxyToolSearchConfig
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from a13n_service.infra.db import Storage
@@ -81,7 +82,7 @@ def configuration(model: str) -> AgentConfig:
             "memory": ToolsetSelection(enabled=False),
             **{group: ToolsetSelection(enabled=group != "execution_control") for group in PLATFORM_GROUPS},
         },
-        tool_search=ToolSearch(automatic=AutomaticToolSearch()),
+        tool_search=ToolSearch(config=ProxyToolSearchConfig(max_results=16), automatic=AutomaticToolSearch()),
         builtin_skills=frozenset({"platform-operations"}),
         user_questions=True,
         client_tools=(provider_tool(), *configuration_tools()),

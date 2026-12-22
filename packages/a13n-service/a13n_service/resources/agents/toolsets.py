@@ -664,9 +664,15 @@ _TOOLSETS: tuple[_Toolset, ...] = (
         "Environments",
         "Discover and connect existing environments for this Run and optionally its Thread.",
     ),
-    _platform("providers", "Providers", "Providers, and tests of their saved connections."),
     _platform(
-        "execution", "Execution", "Sessions, threads, runs, traces and findings; its only write submits a finding."
+        "providers",
+        "Providers",
+        "List, inspect and test saved Model, Environment, Connector, Web and Browser Providers.",
+    ),
+    _platform(
+        "execution",
+        "Execution",
+        "Inspect Sessions, Threads, Runs, traces, tool executions, content and Findings. Create Findings or record recurrences during analysis.",
     ),
     _platform("execution_control", "Execution control", "Create threads, submit messages and interrupt runs."),
     _platform("schedules", "Schedules", "One-time and recurring Agent schedules, manual dispatch and trigger history."),
