@@ -113,7 +113,7 @@ subagents:
 
 ## Write a Markdown subagent
 
-Use a Markdown file under `subagents/` for a helper that shares its parent's Model and Capabilities but needs focused instructions or a restricted tool list:
+In **Settings → Agents → Markdown subagents**, add a helper or open an existing one. Enter its name, description, and instructions. Under **Advanced**, you can restrict the tools it shares with its parent. The editor saves to `subagents/*.md`. You can also create the file directly:
 
 ```markdown title="subagents/investigator.md"
 ---
@@ -146,12 +146,12 @@ subagents:
 ## Instructions and guidance
 
 - **`instructions`:** Defined on the Agent YAML.
-- **Global `AGENTS.md`:** Placed in your Harness UI config directory; injected into root and child conversations.
+- **Global `AGENTS.md`:** Open **Settings → Agents → Global instructions** to create or edit `AGENTS.md` in your Harness UI configuration directory. Its instructions apply to root and child conversations.
 - **Project `AGENTS.md`:** Discovered automatically from the active workspace root.
 
 ## Tool search groups
 
-When an Agent has many tools (such as large MCP servers), configure `tool_search` groups on the Agent to defer tool schemas until the Agent searches for them, reducing prompt token usage without changing tool permissions.
+Open **Settings → Agents**, select a native Agent, and expand **Tool groups**. Add a group, describe when to use it, and select its MCP servers, plugins, or capabilities. Turn on **Search tools on demand** under **Tool search** to defer loading tool schemas. These settings live under `tool_search` in the Agent file.
 
 ## Agent file reference
 

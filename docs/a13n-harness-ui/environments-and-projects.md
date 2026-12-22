@@ -110,4 +110,4 @@ In **Settings → Environments → Devices**, choose **Revoke** to invalidate th
 
 ## Custom Environment profiles
 
-Create custom profiles under `environment_profiles/*.yaml` (with `schema_version: "1"`, `kind: environment_profile`, `id`, and `name`) to bind cloud sandbox providers (Docker, E2B, Modal, Daytona, Vercel, Sprites) or custom Envd egress/isolation policies. See [Environments overview](../environments/index.md) for provider recipes.
+Create custom profiles under `extensions/*.yaml` (with `schema_version: "1"`, `kind: environment_profile`, `id`, and `name`) to bind cloud sandbox providers (Docker, E2B, Modal, Daytona, Vercel, Sprites) or custom Envd egress/isolation policies. See [Environments overview](../environments/index.md) for provider recipes.

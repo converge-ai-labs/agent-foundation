@@ -398,6 +398,38 @@ async function openDefaults(_user: ReturnType<typeof userEvent.setup>) {
   fireEvent.click(tab);
   await screen.findByRole("tabpanel", { name: "Model defaults" });
 }
+it("edits media and typed inference options without dropping existing model settings", async () => {
+  const user = userEvent.setup();
+  mount(
+    original.replace(
+      "  thinking: high",
+      "  extra_body: {penalty: 2, controls: {fast: false}}",
+    ),
+  );
+  await openDefaults(user);
+  const advanced = screen.getByText("Media inputs").closest("details")!;
+  expect(advanced.open).toBe(false);
+  await user.click(advanced.querySelector("summary")!);
+  await user.click(screen.getByRole("switch", { name: "Image input" }));
+  const penalty = screen.getByLabelText("penalty");
+  await user.clear(penalty);
+  await user.type(penalty, "3");
+  const controls = screen.getByLabelText<HTMLInputElement>("controls");
+  fireEvent.change(controls, { target: { value: "{" } });
+  expect(controls.checkValidity()).toBe(false);
+  fireEvent.change(controls, { target: { value: '{"fast":true}' } });
+  expect(controls.checkValidity()).toBe(true);
+  const edited = parse(source());
+  expect(edited.model_characteristics.capabilities).toContain(
+    "image_understanding",
+  );
+  expect(edited.settings).toMatchObject({
+    temperature: 0.3,
+    max_tokens: 4000,
+    extra_body: { penalty: 3, controls: { fast: true } },
+  });
+});
+
 async function chooseModel(id: string) {
   const user = userEvent.setup({ pointerEventsCheck: 0 });
   await user.click(await screen.findByRole("combobox", { name: "Model" }));

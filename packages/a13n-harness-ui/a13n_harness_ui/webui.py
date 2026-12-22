@@ -89,6 +89,7 @@ from a13n_harness_ui.computer import ComputerStatus
 from a13n_harness_ui.computer_models import ComputerModelChoice, ComputerQuickModelRequest
 from a13n_harness_ui.computer_transport import computer_socket
 from a13n_harness_ui.configuration import ResourceMutationRequest
+from a13n_harness_ui.configuration.mcp_connection import McpConnection, McpConnectionUpdate
 from a13n_harness_ui.configuration.mcp_tools import McpToolDescriptor, McpToolSelection, McpToolSettings
 from a13n_harness_ui.configuration.models import BrowserConfiguration
 from a13n_harness_ui.configuration.setup import SetupPreview, SetupPublication, SetupSelection
@@ -2448,6 +2449,20 @@ def create_webui(
         await app().disconnect_mcp_authorization(await _document(request, AuthorizationTarget))
         return Response(status_code=204)
 
+    @server.get("/api/mcp/{server_id}/connection", response_model=McpConnection)
+    async def mcp_connection(server_id: str) -> McpConnection:
+        return await app().mcp_connection(server_id)
+
+    @server.put(
+        "/api/mcp/{server_id}/connection",
+        response_model=ConfigurationPublication,
+        openapi_extra=_body(McpConnectionUpdate),
+    )
+    async def update_mcp_connection(server_id: str, request: Request) -> ConfigurationPublication:
+        return ConfigurationPublication.from_result(
+            await app().update_mcp_server(server_id, await _document(request, McpConnectionUpdate))
+        )
+
     @server.get("/api/mcp/{server_id}/tools", response_model=McpToolSettings)
     async def mcp_tools_settings(server_id: str) -> McpToolSettings:
         return await app().mcp_tool_settings(server_id)
@@ -2461,7 +2476,7 @@ def create_webui(
     )
     async def mcp_tools_select(server_id: str, request: Request) -> ConfigurationPublication:
         return ConfigurationPublication.from_result(
-            await app().select_mcp_tools(server_id, await _document(request, McpToolSelection))
+            await app().update_mcp_server(server_id, await _document(request, McpToolSelection))
         )
 
     @server.get("/api/web-providers", response_model=WebProviderCatalogView)

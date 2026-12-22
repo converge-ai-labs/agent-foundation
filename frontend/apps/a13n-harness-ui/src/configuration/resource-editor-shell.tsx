@@ -53,12 +53,14 @@ type ResourceTabsState = {
 };
 
 export function ResourceEditorTabs({
+  markdown,
   value,
   onValueChange,
   source,
   model,
   children,
 }: ResourceTabsState & {
+  markdown?: boolean;
   model?: { defaultsAvailable: boolean };
   children: ReactNode;
 }) {
@@ -80,7 +82,7 @@ export function ResourceEditorTabs({
         ) : (
           <TabsTab value="settings">{t("Settings")}</TabsTab>
         )}
-        <TabsTab value="yaml">{t("YAML")}</TabsTab>
+        <TabsTab value="yaml">{markdown ? t("Source") : t("YAML")}</TabsTab>
       </TabsList>
       {model ? (
         children

@@ -3,7 +3,7 @@ title: 运行环境与项目
 description: 组织多根目录代码项目，在 Full Control 与 Envd 操作系统沙箱间切换，并将远程 Envd 设备绑定到 Harness UI。
 ---
 
-环境 决定智能体在哪里读写文件和执行命令；项目 用于归类对话并提供默认工作目录与初始配置。
+**环境**决定智能体在哪里读写文件和执行命令；**项目**用于归类对话，并提供默认工作目录与初始配置。
 
 ## 选择运行环境
 
@@ -110,4 +110,4 @@ a13n-envd connect https://home.example.com --instance personal --host home
 
 ## 自定义环境配置集
 
-在 `environment_profiles/*.yaml` 中定义自定义配置集（包含 `schema_version: "1"`、`kind: environment_profile`、`id` 与 `name`），即可接入云沙箱提供方（Docker、E2B、Modal、Daytona、Vercel、Sprites）或自定义 Envd 出站与隔离策略。各提供方配方见[运行环境概览](../environments/index.md)。
+在 `extensions/*.yaml` 中定义自定义配置集（包含 `schema_version: "1"`、`kind: environment_profile`、`id` 与 `name`），即可接入云沙箱提供方（Docker、E2B、Modal、Daytona、Vercel、Sprites）或自定义 Envd 出站与隔离策略。各提供方配方见[运行环境概览](../environments/index.md)。

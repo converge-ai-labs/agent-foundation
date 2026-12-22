@@ -27,7 +27,7 @@ export function DeviceSetupGuide({ browser = false }: { browser?: boolean }) {
       target="_blank"
       rel="noreferrer"
     >
-      {t("Setup guide")} <ArrowSquareOut aria-hidden />
+      {t("Setup guide")} <ArrowSquareOut size={14} aria-hidden />
     </a>
   );
 }

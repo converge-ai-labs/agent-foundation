@@ -23,6 +23,10 @@ const emptyPublishState: SourcePublishState = {
   rejectedDigest: null,
 };
 
+export function mcpConnectionDraftKey(serverId: string) {
+  return `mcp-connection:${serverId}`;
+}
+
 export function isDraftDirty(
   candidate: SourceDraft | null | undefined,
   isNew = false,

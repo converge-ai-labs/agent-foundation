@@ -1,3 +1,4 @@
+import { CredentialSourceField } from "./credential-source";
 import { useTranslation } from "../i18n";
 import { SettingsTextField as TextField } from "../shell/settings";
 import { SettingsChoice as ChoiceField } from "../shell/settings";
@@ -18,7 +19,6 @@ export function DeviceFields({
   const set = (path: string[], value: unknown) =>
     onChange(updateDocument(source, path, value));
   const carrier = text(["transport", "kind"]);
-  const storedKey = document.hasIn(["authentication", "credential_ref"]);
   if (text(["authentication", "kind"]) === "paired") {
     return (
       <SettingsSection
@@ -102,38 +102,11 @@ export function DeviceFields({
           <span>/api/devices/{text(["id"])}/connect</span>
         </SettingsRow>
       )}
-      <ChoiceField
-        label={t("Credential source")}
-        value={storedKey ? "stored" : "env"}
-        onValueChange={(value) =>
-          set(
-            ["authentication"],
-            value === "stored"
-              ? { kind: "api_key", credential_ref: "" }
-              : { kind: "api_key", env: "A13N_DEVICE_TOKEN" },
-          )
-        }
-        options={[
-          { value: "env", label: t("Server environment variable") },
-          { value: "stored", label: t("Saved API key reference") },
-        ]}
-      />
-      <TextField
-        label={
-          storedKey
-            ? t("Saved credential reference")
-            : t("Environment variable")
-        }
-        value={text(["authentication", storedKey ? "credential_ref" : "env"])}
-        onChange={(value) =>
-          set(["authentication"], {
-            kind: "api_key",
-            [storedKey ? "credential_ref" : "env"]: value,
-          })
-        }
-        description={t(
-          "Use a reference from Accounts & keys, not the key itself.",
-        )}
+      <CredentialSourceField
+        generic
+        suggestedEnv="A13N_DEVICE_TOKEN"
+        value={document.toJS().authentication}
+        onChange={(v) => set(["authentication"], { kind: "api_key", ...v })}
       />
     </SettingsSection>
   );

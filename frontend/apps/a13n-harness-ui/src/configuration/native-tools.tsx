@@ -1,3 +1,5 @@
+import { OptionFields, StringList } from "./option-fields";
+import { SettingsDisclosure, SettingsTextField } from "../shell/settings";
 import { useTranslation } from "react-i18next";
 import { SettingsToggle } from "../shell/settings";
 import { useQuery } from "@tanstack/react-query";
@@ -41,10 +43,18 @@ export function toggleNativeTool(source: string, tool: Tool, enabled: boolean) {
     (item) => nativeToolKind(item) === tool.value,
   );
   if (index >= 0 && !enabled) document.deleteIn(["capabilities", index]);
-  if (index < 0 && enabled && tool.capability) {
+  if (index < 0 && enabled) {
     if (!document.has("capabilities"))
       document.set("capabilities", document.createNode([]));
-    document.addIn(["capabilities"], document.createNode(tool.capability));
+    document.addIn(
+      ["capabilities"],
+      document.createNode(
+        tool.capability ?? {
+          capability: "NativeTool",
+          configuration: { kind: tool.value },
+        },
+      ),
+    );
   }
   return document.toString();
 }
@@ -162,29 +172,94 @@ export function AgentNativeTools({
             description={[
               knownText[tool.description] ?? tool.description,
               tool.recommended && t("Recommended for this model."),
-              !tool.capability &&
-                t("Configure required provider parameters in advanced YAML."),
             ]
               .filter(Boolean)
               .join(" ")}
             checked={configured.includes(tool.value)}
-            disabled={!tool.capability}
             onCheckedChange={(checked) =>
               onChange(toggleNativeTool(source, tool, checked))
             }
           />
         ))
       )}
-      {options.data &&
-        configured.some(
-          (kind: string) => !tools.some((tool) => tool.value === kind),
-        ) && (
-          <p role="status">
-            {t(
-              "Some saved tools aren't available for this model. Review them in Capabilities or YAML.",
-            )}
-          </p>
-        )}
+      {capabilities.map(
+        (item: { configuration?: Record<string, unknown> }, index: number) => {
+          const kind = nativeToolKind(item);
+          if (!kind) return null;
+          const { kind: discriminator, ...config } = item.configuration ?? {};
+          const change = (next: Record<string, unknown>) => {
+            const doc = readDocument(source)!;
+            doc.setIn(
+              ["capabilities", index, "configuration"],
+              doc.createNode(
+                discriminator ? { ...next, kind: discriminator } : next,
+              ),
+            );
+            onChange(doc.toString());
+          };
+          const extra = { ...config };
+          const fields =
+            kind === "mcp_server"
+              ? [
+                  ["id", t("Server ID")],
+                  ["url", t("Server URL")],
+                ]
+              : kind === "advisor"
+                ? [["model", t("Model ID")]]
+                : [];
+          for (const [key] of fields) delete extra[key];
+          if (kind === "file_search") delete extra.file_store_ids;
+          const tool = tools.find((t) => t.value === kind);
+          return (
+            <SettingsDisclosure
+              key={index}
+              label={`${tool ? (knownText[tool.label] ?? tool.label) : kind} · ${t("Options")}`}
+              customized={Object.keys(config).length > 0}
+            >
+              {!tool && (
+                <SettingsToggle
+                  label={t("Enabled")}
+                  checked
+                  onCheckedChange={() => {
+                    const doc = readDocument(source)!;
+                    doc.deleteIn(["capabilities", index]);
+                    onChange(doc.toString());
+                  }}
+                />
+              )}
+              {fields.map(([key, label]) => (
+                <SettingsTextField
+                  key={key}
+                  label={label}
+                  value={String(config[key] ?? "")}
+                  onChange={(v) => change({ ...config, [key]: v })}
+                />
+              ))}
+              {kind === "file_search" && (
+                <StringList
+                  label={t("File store IDs")}
+                  values={config.file_store_ids as string[] | undefined}
+                  onChange={(v) => change({ ...config, file_store_ids: v })}
+                />
+              )}
+              <OptionFields
+                label={t("Provider options")}
+                values={extra}
+                onChange={(v) =>
+                  change({
+                    ...Object.fromEntries(
+                      Object.entries(config).filter(
+                        ([k]) => !Object.hasOwn(extra, k),
+                      ),
+                    ),
+                    ...v,
+                  })
+                }
+              />
+            </SettingsDisclosure>
+          );
+        },
+      )}
     </>
   );
 }

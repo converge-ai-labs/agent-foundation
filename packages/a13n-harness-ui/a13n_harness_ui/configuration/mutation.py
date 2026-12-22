@@ -74,8 +74,11 @@ async def mutate_configuration_source(
         False,
     )
     content = _encode_content(request.content, target)
-    if request.expected_source_digest is not None:
-        await to_thread.run_sync(_check_source_digest, target, request.expected_source_digest)
+    expected = request.expected_source_digest
+    if normalized == "AGENTS.md" and expected is None:
+        expected = ""  # A missing digest is a create-only precondition for global instructions.
+    if expected is not None:
+        await to_thread.run_sync(_check_source_digest, target, expected)
     candidate = await _validate_candidate(
         selected,
         normalized,
@@ -86,7 +89,7 @@ async def mutate_configuration_source(
         validate_candidate(candidate)
 
     action: Literal["created", "updated"] = "updated" if await to_thread.run_sync(target.exists) else "created"
-    await to_thread.run_sync(_publish_content, target, content, request.expected_source_digest)
+    await to_thread.run_sync(_publish_content, target, content, expected)
     loaded = await load_harness_ui_configuration(selected, content_plugin_root=content_plugin_root)
     return ConfigurationMutationResult(action, normalized, hashlib.sha256(content).hexdigest(), loaded)
 
@@ -165,7 +168,7 @@ def _select_target(
     ):
         raise _error("configuration_mutation_invalid", "The configuration source path is invalid.", selected)
 
-    if relative_path == selected.name:
+    if relative_path in {selected.name, "AGENTS.md"}:
         if deleting:
             raise _error("configuration_mutation_invalid", "The root configuration cannot be deleted.", selected)
     elif len(relative.parts) != 2:
@@ -263,6 +266,10 @@ def _check_source_digest(path: Path, expected: str) -> None:
     conflict = _error(
         "configuration_source_conflict", "This configuration source changed. Reload it before saving.", path
     )
+    if expected == "":
+        if path.exists():
+            raise conflict
+        return
     try:
         current, _ = _read_bounded_stable(path, _MAX_SOURCE_BYTES)
     except ConfigurationError as exc:

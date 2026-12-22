@@ -1,3 +1,4 @@
+import { ModelAdvanced } from "./model-advanced";
 import { SettingsDisclosure } from "../shell/settings";
 import { SchemaForm } from "../forms/schema-form";
 import type { FormSchema, Json } from "../forms/schema";
@@ -1097,6 +1098,11 @@ function LoadedModelEditor({
           }
         />
       </SettingsSection>
+      <ModelAdvanced
+        value={value}
+        update={update}
+        defaults={options.data?.characteristics}
+      />
       {selected.supports_session_affinity && (
         <SettingsSection title={t("Gateway")}>
           <ChoiceField

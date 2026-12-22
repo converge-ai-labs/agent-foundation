@@ -24,7 +24,7 @@ a13n-harness-ui webui
 ```
 
 1. Wait for **WebUI ready** (default `http://127.0.0.1:8765`) and open the printed login link.
-2. On first run, connect a Model in the setup wizard, choose **Full Control** or **Sandbox**, and click **Save and start chatting**.
+2. On first run, connect a Model in the setup wizard, choose **Full Control** or **Sandbox**, and click **Save and start**.
 3. Send a short test prompt to verify end-to-end model connectivity.
 
 To change the port or disable native Host surfaces (**Files**, **Changes**, **Terminal**, **Browser**):
@@ -65,20 +65,20 @@ Right-click a sidebar conversation or open its three-dot menu to access the same
 | Attach files                  | Attach, paste, or drop files into the composer                                                |
 | Search chats                  | Click **Search** or press `Cmd/Ctrl+F`                                                        |
 | Rename, star, archive, delete | Open a conversation's **…** menu (**Delete chat** is permanent; stop active work first)       |
-| Fork or branch                | Choose **… → Fork conversation**, or hover a reply and select **Branch in new chat**          |
+| Fork or branch                | Choose **… → Fork chat**, or hover a reply and select **Branch in new chat**                  |
 | Edit a sent message           | Hover the input and choose **Edit message**. Select the checkmark to send again in this chat. |
-| Navigate history              | Use the left input rail to jump to earlier turns; expand **Execution details** for tool calls |
+| Navigate history              | Use the left input rail to jump to earlier turns; expand the work summary for tool calls      |
 | Inspect usage & cost          | Open conversation usage to see token totals and estimated USD cost by model                   |
 
 Editing replaces the selected message and everything after it. Keep or remove its existing attachments as you edit. If a Run is active, **Stop & send** stops it before sending the replacement. Press `Escape` to cancel the edit and leave the Run alone.
 
-To require `Ctrl+Enter` (`⌘+Enter` on Apple devices), go to **Settings → Chats → Chat input**, change **Send messages with**, and save changes. The setting is stored as `webui.send_shortcut` in the instance configuration and applies across browsers. In that mode, `Enter` and `Shift+Enter` both insert a new line. On touch-first devices, the on-screen Enter key inserts a new line in either mode.
+To require `Ctrl+Enter` (`⌘+Enter` on Apple devices), go to **Settings → Chats → Chat input** and change **Send messages with**. The selection saves automatically. The setting is stored as `webui.send_shortcut` in the instance configuration and applies across browsers. In that mode, `Enter` and `Shift+Enter` both insert a new line. On touch-first devices, the on-screen Enter key inserts a new line in either mode.
 
-To let Agents consider summarizing long histories before starting a task, open **Settings → Chats → Context & follow-ups** and turn on **Suggest summarizing before a new task**. The **New-task summary threshold (%)** defaults to 50% of the Model's context window; adjust it if needed and save. The reminder can appear when a native chat or idle Coordinator worker starts a new run, or when a linked resume gives an existing subagent a new assignment. Steering an active run skips the reminder.
+To let Agents consider summarizing long histories before starting a task, open **Settings → Chats → Behavior → Advanced** and turn on **Suggest summarizing before a new task**. The **New-task summary threshold (%)** defaults to 50% of the Model's context window; adjust it if needed and save. The reminder can appear when a native chat or idle Coordinator worker starts a new run, or when a linked resume gives an existing subagent a new assignment. Steering an active run skips the reminder.
 
 The instance setting starts off. In YAML, set `webui.new_run_summary_reminder` to `{ enabled: true, threshold: 0.75 }` to enable it at 75%. You can [override the threshold per Agent](extensions-and-mcp.md#context-management).
 
-To customize workbench keys, open **Settings → Chats → Keyboard shortcuts**, choose a binding for each action, and save changes. By default, `Ctrl+F` (`⌘F` on Apple devices) opens chat search, and the terminal uses `` Ctrl+` `` to open or close and `` Ctrl+Shift+` `` to create a session. The other actions start off. Choose **Off** to disable a shortcut without hiding its control. The owner workbench reads these choices from `webui.shortcuts` in the instance configuration. If you edit the YAML directly, quote the value `"off"`.
+To customize workbench keys, open **Settings → Chats → Workbench shortcuts** and choose a binding for each action. By default, `Ctrl+F` (`⌘F` on Apple devices) opens chat search, and the terminal uses `` Ctrl+` `` to open or close and `` Ctrl+Shift+` `` to create a session. The other actions start off. Choose **Off** to disable a shortcut without hiding its control. The owner workbench reads these choices from `webui.shortcuts` in the instance configuration. If you edit the YAML directly, quote the value `"off"`.
 
 New chat offers `Ctrl+Shift+O` (`⌘⇧O`) for browser tabs. When you're viewing a chat in a Project, the shortcut opens New chat with the same Project selected. Browsers normally reserve `Ctrl+N` (`⌘N`) for a new window; choose it for an installed app window or desktop shell. Similarly, use an installed app window or desktop shell for `⌘,` on macOS, where browsers use the chord for their own settings. Editors keep local find, and the Host Browser and terminal retain their own keyboard input.
 
@@ -88,7 +88,9 @@ Messages and Markdown previews render LaTeX math (`$inline$` and `$$display$$`).
 
 Click the current Model in the composer footer to choose the **Agent**, **Model**, and supported controls such as **Thinking** and **Fast**. The choices save to this chat and apply to its next Run. Choose **Agent default** to follow the Agent’s Model, or **Default** on a control to inherit the Model setting. Changing Agent or Model resets the saved controls.
 
-Open **Chat options → Environments** to choose the local execution mode and working directories. **Follow Project** tracks the Project’s directories; owned workers can choose **Follow Coordinator**. Choose **Custom** to edit a copy for this chat, then select **Save**. **Chat Details → Configuration** shows the same settings. You can make these changes while a Run is active; the active Run keeps its original settings. ACP peer options such as its Model remain editable when the chat is idle.
+For a new or existing chat, open **Chat options → Connections** to select MCP servers, plugins, and run extensions.
+
+Open **Chat options → Environments** to choose the local execution mode and working directories. **Follow Project** tracks the Project’s directories; owned workers can choose **Follow Coordinator**. Choose **Custom** to edit a copy for this chat, then select **Apply** for a new chat or **Save** for an existing one. **Chat Details → Configuration** shows the same settings. You can make these changes while a Run is active; the active Run keeps its original settings. ACP peer options such as its Model remain editable when the chat is idle.
 
 ## Tool executions and immediate steering
 
@@ -100,7 +102,7 @@ Open **Chat options → Environments** to choose the local execution mode and wo
 
 When the Agent asks an async question, a card appears above the composer. Select options or enter a custom answer, then click **Send answer**. You can keep chatting, page through multiple questions, collapse the card without losing your draft, or click **Dismiss** to close it without waking the Agent. Async questions survive a restart and are visible only to the owner.
 
-In **Settings → Chats**, choose **Sync (blocking)** to pause the Run for each question.
+In **Settings → Chats → Behavior → Question mode**, choose **Sync (blocking)** to pause the Run for each question.
 
 Respond to pending decisions and ACP/MCP input requests in the cards in the latest conversation window. If you are reading earlier messages, click **Response needed** to return to the bottom and review the request. Submit your answer from the card itself.
 
@@ -123,7 +125,7 @@ With a Project attached and computer sharing enabled:
 - **Changes:** Inspect Git diffs and attach selected hunks directly to the composer.
 - **Terminal:** Open a shared native terminal running under the server account.
 - **Browsers:** Open **Chat options → Environments** to select the [Host browser](host-browser.md#first-time-setup) or a [Device browser](host-browser.md#device-browser) for this conversation. Choose **Default browser** if you enable more than one. The next Run uses your selection.
-- **Interactive MCP Apps:** Opted-in [MCP Apps](mcp-apps.md) render inline beside tool results; click **Open App** and **Activate interactions** to use them.
+- **Interactive MCP Apps:** Opted-in [MCP Apps](mcp-apps.md) render inline beside tool results; click **Open App** and **Enable controls** to use them.
 
 ### Work in a separate Git worktree
 
@@ -133,7 +135,7 @@ Open **Activity** in the chat header (which displays compact worktree and link i
 
 ## Voice input
 
-1. Open **Settings → Chats → Dictation**, choose **Codex subscription** (or an audio-input Model), and enable **Voice input**.
+1. Open **Settings → Chats → Voice**, choose **Codex subscription** (or an audio-input Model), and enable **Voice input**.
 2. Click the microphone in the composer or an **Add to chat** comment, speak, and click **Stop**.
 3. The final transcript is inserted at your cursor without auto-sending (microphone capture requires `localhost` or HTTPS).
 
@@ -146,15 +148,13 @@ Open **Activity** in the chat header (which displays compact worktree and link i
 3. Use the two icons beside **Needs you** or **Updates**: **Mark all as read** clears unread marks and leaves items in **Open**; **Mark all as done** moves the entire section to **Done**. Both include items you have not loaded.
 4. In a chat, use the **Sent to Inbox** card’s envelope and checkmark to change its read or Done state without leaving the conversation. On a Done card, use **Move back to Open** to reopen it.
 
-By default, viewing the latest saved output in a focused chat, sending a message, or responding to a decision marks earlier Inbox items read. Turn off **Settings → Chats → Inbox → Automatically mark Inbox items as read in chats** (`inbox.auto_mark_read: false`) to keep automatic reading off. Opening an item directly still reads that item. The separate **Let agents post to Inbox** switch controls posting for new runs (`inbox.enabled`).
+By default, viewing the latest saved output in a focused chat, sending a message, or responding to a decision marks earlier Inbox items read. Turn off **Settings → Chats → Behavior → Advanced → Automatically mark Inbox items as read in chats** (`inbox.auto_mark_read: false`) to keep automatic reading off. Opening an item directly still reads that item. The separate **Let agents post to Inbox** switch controls posting for new runs (`inbox.enabled`).
 
 ## Share a Thread or Project
 
 1. Click **Share** on a Thread or from a Project's menu and choose **Thread** or **Project** scope.
 2. Pick **View only** or **Send messages** and choose when the link expires: **1 hour**, **1 day** (the default), **7 days**, or **Never expires**. A link with no expiration stays usable while the shared Thread or Project is available and the link has not been revoked.
 3. Click **Create link** and **Copy link** (the secret is shown once). Manage or revoke links under **Manage links**.
-
-If multiple WebUI processes share a data directory, upgrade and restart every process that serves sharing before creating your first **Never expires** link. Older versions cannot list or open these links. Existing links and new links with a finite lifetime continue to work during the upgrade.
 
 > [!IMPORTANT]
 > Only give **Send messages** links to trusted collaborators—their prompts run with the Agent's configured tools and Environment authority. Guests cannot change settings, approve tools, or use native Files/Terminal.
@@ -167,7 +167,7 @@ A Coordinator plans the work, delegates to independent worker chats, and reviews
 2. Expand the Coordinator in the sidebar to inspect its workers, or click **New worker** to assign a task directly.
 3. Toggle **Pause/Enable automatic follow-up** in the Coordinator menu to control whether worker completion events automatically wake the Coordinator.
 
-To preselect **Coordinate agents** in new Project chats, turn on **Settings → Chats → New chats → Coordinate agents by default** and save. The instance setting is `webui.coordinator_by_default` (off by default). You can still turn **Coordinate agents** off before the first message.
+To preselect **Coordinate agents** in new Project chats, turn on **Settings → Defaults → Coordinate agents by default**. The instance setting is `webui.coordinator_by_default` (off by default). You can still turn **Coordinate agents** off before the first message.
 
 ## Agent collaboration
 
@@ -180,7 +180,7 @@ Agents can inspect related chats, spin up new work, and message existing convers
 | `spawn_subagent`      | A child execution inside the current conversation         | Root chats with dynamic subagents enabled |
 | `send_thread_message` | Sends a follow-up or steering message to an existing chat | Allowed roots within collaboration scope  |
 
-Open **Settings → Agents** to adjust creation policy:
+Open **Settings → Agents → Policies & execution** to adjust creation policy:
 
 - **New chats & workers:** Allow all configured Agents, select specific Agents, or disable agent-initiated creation. Manual chat creation is unaffected.
 - **Subagents:** Enable dynamic spawning, select built-in roles, and set the concurrency limit.
@@ -191,6 +191,6 @@ Use **When to use** in a Model or Agent editor to describe suitable tasks. You c
 ## Observe Memory and configure the workbench
 
 - **Memory:** Open **Memory** in the bottom-left navigation to view Global or Project memory files and automatic organization runs. Manage settings under **Settings → Memory**.
-- **Settings:** Use **Settings** to configure **Agents**, **Models**, **Accounts & API keys**, **Connections** (MCP and plugins), **Environments**, **General** (Live, notifications, diagnostics), and raw **Configuration files**. See [configuration recipes](configuration-recipes.md) for file-based setups.
+- **Settings:** Manage **Agents**, **Models**, **Accounts & keys**, **Connections**, and **Environments**. Open **Chats → Voice** for dictation and Live, **Health & updates** for diagnostics, or **Configuration files** to edit source files. See [configuration recipes](configuration-recipes.md).
 - **Notifications & PWA:** Enable browser/task notifications under **Settings → Preferences → Notifications**, and choose **Entire workspace** or **My runs only** for in-app and background alerts. My runs includes work started from this browser profile across its tabs. Another device has its own setting. You can also install WebUI as a desktop/mobile app from your browser's install menu.
 - **Remote operations:** See [Run and restart WebUI](running-webui.md) for authentication keys, reverse proxies, restarts, and server logs.

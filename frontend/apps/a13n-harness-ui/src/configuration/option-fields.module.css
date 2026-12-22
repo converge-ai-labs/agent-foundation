@@ -1,0 +1,72 @@
+.add {
+  padding-inline-end: 10px;
+}
+.line > button {
+  width: 32px;
+}
+.entries {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding-bottom: 12px;
+}
+.line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.value {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+.value > * {
+  min-width: 0;
+}
+.value > :first-child:not(:only-child) {
+  width: auto;
+  max-width: 56%;
+}
+.value > :last-child:not(:only-child) {
+  flex: 1;
+}
+.value > :only-child {
+  margin-inline-start: auto;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-block: 8px;
+}
+@media (max-width: 600px) {
+  .pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .line {
+    align-items: start;
+  }
+  .entries {
+    gap: 16px;
+  }
+  .value {
+    flex-wrap: wrap;
+  }
+  .value > :first-child:not(:only-child) {
+    max-width: 100%;
+  }
+  .value > :last-child:not(:only-child) {
+    flex-basis: 8rem;
+  }
+}

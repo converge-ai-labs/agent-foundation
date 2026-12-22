@@ -1528,37 +1528,82 @@ it("does not pretend unavailable MCP source is an editable empty document", asyn
     "",
     "/settings/source?path=mcp%2Fprivate.json",
   );
+  let revision = "a".repeat(64);
+  const updateConnection = vi.fn(async (request: Request) => {
+    const submitted = await request.json();
+    revision = "b".repeat(64);
+    return submitted;
+  });
   vi.stubGlobal(
     "fetch",
     vi.fn((request: Request) =>
-      Promise.resolve(
-        decodeURIComponent(new URL(request.url).pathname) ===
-          "/api/configuration/sources/mcp/private.json"
-          ? json({
-              ...source,
-              relative_path: "mcp/private.json",
-              resource_kind: "mcp_server",
-              resource_ids: ["mcp-one", "mcp-two"],
-              content_available: false,
-              content: null,
-            })
-          : /^\/api\/mcp\/mcp-(one|two)\/tools$/.test(
-                new URL(request.url).pathname,
-              )
-            ? json({
-                server_id: new URL(request.url).pathname.split("/")[3],
-                name: "Private MCP server",
-                resource_digest: "a",
-                tools: null,
-              })
-            : fixture(request),
-      ),
+      request.method === "PUT" &&
+      new URL(request.url).pathname.endsWith("/connection")
+        ? updateConnection(request).then(() =>
+            json({ source_digest: revision }),
+          )
+        : Promise.resolve(
+            decodeURIComponent(new URL(request.url).pathname) ===
+              "/api/configuration/sources/mcp/private.json"
+              ? json({
+                  ...source,
+                  relative_path: "mcp/private.json",
+                  source_digest: revision,
+                  resource_kind: "mcp_server",
+                  resource_ids: ["mcp-one", "mcp-two"],
+                  content_available: false,
+                  content: null,
+                })
+              : new URL(request.url).pathname.endsWith("/connection")
+                ? json({
+                    name: new URL(request.url).pathname.split("/")[3],
+                    source_digest: revision,
+                    writable: true,
+                    name_editable: false,
+                    transport: {
+                      kind: "stdio",
+                      command: "python",
+                      environment: { TOKEN: { kind: "saved" } },
+                    },
+                  })
+                : /^\/api\/mcp\/mcp-(one|two)\/tools$/.test(
+                      new URL(request.url).pathname,
+                    )
+                  ? json({
+                      server_id: new URL(request.url).pathname.split("/")[3],
+                      name: "Private MCP server",
+                      resource_digest: "a",
+                      tools: null,
+                    })
+                  : fixture(request),
+          ),
     ),
   );
   render(<BrowserApp />);
-  await screen.findByRole("heading", {
-    name: "Saved connection details are hidden",
+  await waitFor(() =>
+    expect(
+      screen.getAllByRole("heading", { name: "Server connection" }),
+    ).toHaveLength(2),
+  );
+  expect(screen.getAllByRole("button", { name: "Replace" })).toHaveLength(2);
+  await userEvent.type(screen.getAllByLabelText("Command")[0], "3");
+  await userEvent.click(
+    screen.getByRole("button", { name: "Save connection" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Save connection" }),
+    ).toBeNull(),
+  );
+  expect(updateConnection).toHaveBeenCalledTimes(1);
+  await expect(updateConnection.mock.results[0].value).resolves.toMatchObject({
+    expected_source_digest: "a".repeat(64),
+    transport: {
+      command: "python3",
+      environment: { TOKEN: { kind: "keep_saved" } },
+    },
   });
+  expect(screen.queryByText(/This file changed elsewhere/)).toBeNull();
   expect(screen.queryByText(/Unsaved changes/)).toBeNull();
   expect(screen.queryByLabelText("YAML source")).toBeNull();
   await waitFor(() =>
@@ -1567,7 +1612,9 @@ it("does not pretend unavailable MCP source is an editable empty document", asyn
   const toolSaves = screen.getAllByRole("button", { name: "Save" });
   for (const button of toolSaves)
     expect(button).toHaveProperty("disabled", true);
-  expect(screen.getByRole("button", { name: "Replace file" })).toBeTruthy();
+  await userEvent.click(
+    screen.getByText("Replace file", { selector: "summary span" }),
+  );
   expect(
     screen.getByText(/Tool selections are saved separately/).textContent,
   ).toContain("mcp-one, mcp-two");
@@ -1581,7 +1628,7 @@ it("does not pretend unavailable MCP source is an editable empty document", asyn
       name: "Discard",
     }),
   );
-  await screen.findByRole("button", { name: "Replace file" });
+  await screen.findByText("Replace file", { selector: "summary span" });
   expect(screen.queryByRole("tab", { name: "YAML" })).toBeNull();
 });
 

@@ -132,6 +132,12 @@ from a13n_harness_ui.configuration import (
     mutate_configuration_source,
     preview_external_subagent_import,
 )
+from a13n_harness_ui.configuration.mcp_connection import (
+    McpConnection,
+    McpConnectionUpdate,
+    connection_mutation,
+    connection_settings,
+)
 from a13n_harness_ui.configuration.mcp_tools import (
     McpToolDescriptor,
     McpToolSelection,
@@ -1549,6 +1555,12 @@ class HarnessUiApp:
                 self._configuration_fingerprint = fingerprint
                 await self._reload_configuration_from_path()
 
+    async def mcp_connection(self, server_id: str) -> McpConnection:
+        async with self._operation():
+            return await to_thread.run_sync(
+                connection_settings, self._require_configuration_path(), await self._configurations.current(), server_id
+            )
+
     async def mcp_tool_settings(self, server_id: str) -> McpToolSettings:
         async with self._operation():
             return await to_thread.run_sync(
@@ -1562,11 +1574,18 @@ class HarnessUiApp:
                 source, server_id, self._require_configuration_path().parent, oauth=self._mcp_oauth
             )
 
-    async def select_mcp_tools(self, server_id: str, request: McpToolSelection) -> ConfigurationMutationResult:
+    async def update_mcp_server(
+        self, server_id: str, request: McpToolSelection | McpConnectionUpdate
+    ) -> ConfigurationMutationResult:
         async with self._operation(), self._configuration_lock:
             source = await self._configurations.current()
             path = self._require_configuration_path()
-            relative_path, mutation = await to_thread.run_sync(selection_mutation, path, source, server_id, request)
+            if isinstance(request, McpToolSelection):
+                relative_path, mutation = await to_thread.run_sync(selection_mutation, path, source, server_id, request)
+            else:
+                relative_path, mutation = await to_thread.run_sync(
+                    connection_mutation, path, source, server_id, request
+                )
             result = await mutate_configuration_source(
                 path,
                 relative_path,
@@ -1587,8 +1606,7 @@ class HarnessUiApp:
 
     def _validate_configuration_edit(self, candidate: LoadedHarnessUiConfiguration, *, relative_path: str) -> None:
         self._configurations.validate(candidate)
-        # The source validator permits only the root file or an immediate resource path.
-        if "/" not in relative_path:
+        if relative_path == self._require_configuration_path().name:
             self.computer.validate_configuration(candidate.document.webui.computer)
 
     async def validate_configuration(

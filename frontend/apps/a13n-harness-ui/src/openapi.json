@@ -6544,6 +6544,92 @@
         }
       }
     },
+    "/api/mcp/{server_id}/connection": {
+      "get": {
+        "summary": "Mcp Connection",
+        "operationId": "mcp_connection_api_mcp__server_id__connection_get",
+        "parameters": [
+          {
+            "name": "server_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Server Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpConnection"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Update Mcp Connection",
+        "operationId": "update_mcp_connection_api_mcp__server_id__connection_put",
+        "parameters": [
+          {
+            "name": "server_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Server Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigurationPublication"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpConnectionUpdate"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/mcp/{server_id}/tools": {
       "get": {
         "summary": "Mcp Tools Settings",
@@ -25715,6 +25801,219 @@
         ],
         "title": "MarkdownSubagentSource"
       },
+      "McpCommandFields_Union_McpEnvReference__McpSavedValue__": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "stdio",
+            "title": "Kind"
+          },
+          "command": {
+            "type": "string",
+            "title": "Command"
+          },
+          "arguments": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Arguments"
+          },
+          "environment": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/McpEnvReference"
+                },
+                {
+                  "$ref": "#/components/schemas/McpSavedValue"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Environment"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "command"
+        ],
+        "title": "McpCommandFields[Union[McpEnvReference, McpSavedValue]]"
+      },
+      "McpConnection": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "transport": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpCommandFields_Union_McpEnvReference__McpSavedValue__"
+              },
+              {
+                "$ref": "#/components/schemas/McpHttpFields_Union_McpEnvReference__McpSavedValue__"
+              }
+            ],
+            "title": "Transport"
+          },
+          "expose_roots": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expose Roots"
+          },
+          "on_error": {
+            "type": "string",
+            "enum": [
+              "skip",
+              "raise"
+            ],
+            "title": "On Error",
+            "default": "skip"
+          },
+          "authority": {
+            "type": "string",
+            "enum": [
+              "operator",
+              "user",
+              "none"
+            ],
+            "title": "Authority",
+            "default": "operator"
+          },
+          "tool_prefix": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*$"
+              },
+              {
+                "type": "boolean"
+              }
+            ],
+            "title": "Tool Prefix",
+            "default": true
+          },
+          "object_ref_tools": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/McpToolName"
+            },
+            "type": "object",
+            "title": "Object Ref Tools"
+          },
+          "source_digest": {
+            "$ref": "#/components/schemas/SourceDigest"
+          },
+          "writable": {
+            "type": "boolean",
+            "title": "Writable"
+          },
+          "name_editable": {
+            "type": "boolean",
+            "title": "Name Editable"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "transport",
+          "source_digest",
+          "writable",
+          "name_editable"
+        ],
+        "title": "McpConnection"
+      },
+      "McpEnvReference": {
+        "additionalProperties": false,
+        "properties": {
+          "env": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Env",
+            "type": "string"
+          },
+          "kind": {
+            "const": "env",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "env",
+          "kind"
+        ],
+        "title": "McpEnvReference",
+        "type": "object"
+      },
+      "McpHttpFields_Union_McpEnvReference__McpSavedValue__": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "http",
+            "title": "Kind"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "headers": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/McpEnvReference"
+                },
+                {
+                  "$ref": "#/components/schemas/McpSavedValue"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Headers"
+          },
+          "init_timeout_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Init Timeout Seconds"
+          },
+          "oauth": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpOAuthConfiguration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "url"
+        ],
+        "title": "McpHttpFields[Union[McpEnvReference, McpSavedValue]]"
+      },
       "McpInputDeadlineView": {
         "properties": {
           "request_id": {
@@ -25981,6 +26280,46 @@
           "retired"
         ],
         "title": "McpIntegrationView"
+      },
+      "McpOAuthConfiguration": {
+        "additionalProperties": false,
+        "properties": {
+          "registration": {
+            "const": "dcr",
+            "default": "dcr",
+            "title": "Registration",
+            "type": "string"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          }
+        },
+        "title": "McpOAuthConfiguration",
+        "type": "object"
+      },
+      "McpSavedValue": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "saved",
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "McpSavedValue"
       },
       "McpToolDescriptor": {
         "properties": {
@@ -32938,6 +33277,10 @@
           "items"
         ],
         "title": "SkillCatalogView"
+      },
+      "SourceDigest": {
+        "pattern": "^[0-9a-f]{64}$",
+        "type": "string"
       },
       "SpendControl": {
         "properties": {
@@ -42092,6 +42435,228 @@
           "id"
         ],
         "title": "AuthorizationTarget"
+      },
+      "McpCommandFields_Union_McpEnvReference__McpKeepSaved__McpReplacement__": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "stdio",
+            "title": "Kind",
+            "type": "string"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "arguments": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Arguments",
+            "type": "array"
+          },
+          "environment": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/McpEnvReference"
+                },
+                {
+                  "$ref": "#/components/schemas/McpKeepSaved"
+                },
+                {
+                  "$ref": "#/components/schemas/McpReplacement"
+                }
+              ]
+            },
+            "title": "Environment",
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind",
+          "command"
+        ],
+        "title": "McpCommandFields[Union[McpEnvReference, McpKeepSaved, McpReplacement]]",
+        "type": "object"
+      },
+      "McpHttpFields_Union_McpEnvReference__McpKeepSaved__McpReplacement__": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "http",
+            "title": "Kind",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "headers": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/McpEnvReference"
+                },
+                {
+                  "$ref": "#/components/schemas/McpKeepSaved"
+                },
+                {
+                  "$ref": "#/components/schemas/McpReplacement"
+                }
+              ]
+            },
+            "title": "Headers",
+            "type": "object"
+          },
+          "init_timeout_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Init Timeout Seconds"
+          },
+          "oauth": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpOAuthConfiguration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "url"
+        ],
+        "title": "McpHttpFields[Union[McpEnvReference, McpKeepSaved, McpReplacement]]",
+        "type": "object"
+      },
+      "McpKeepSaved": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "keep_saved",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "McpKeepSaved",
+        "type": "object"
+      },
+      "McpReplacement": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "value",
+            "title": "Kind",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "value"
+        ],
+        "title": "McpReplacement",
+        "type": "object"
+      },
+      "McpConnectionUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "transport": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpCommandFields_Union_McpEnvReference__McpKeepSaved__McpReplacement__"
+              },
+              {
+                "$ref": "#/components/schemas/McpHttpFields_Union_McpEnvReference__McpKeepSaved__McpReplacement__"
+              }
+            ],
+            "title": "Transport"
+          },
+          "expose_roots": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expose Roots"
+          },
+          "on_error": {
+            "default": "skip",
+            "enum": [
+              "skip",
+              "raise"
+            ],
+            "title": "On Error",
+            "type": "string"
+          },
+          "authority": {
+            "default": "operator",
+            "enum": [
+              "operator",
+              "user",
+              "none"
+            ],
+            "title": "Authority",
+            "type": "string"
+          },
+          "tool_prefix": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*$",
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              }
+            ],
+            "default": true,
+            "title": "Tool Prefix"
+          },
+          "object_ref_tools": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/McpToolName"
+            },
+            "title": "Object Ref Tools",
+            "type": "object"
+          },
+          "expected_source_digest": {
+            "$ref": "#/components/schemas/SourceDigest"
+          }
+        },
+        "required": [
+          "name",
+          "transport",
+          "expected_source_digest"
+        ],
+        "title": "McpConnectionUpdate",
+        "type": "object"
       },
       "McpToolSelection": {
         "additionalProperties": false,

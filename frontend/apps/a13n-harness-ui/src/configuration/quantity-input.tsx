@@ -1,3 +1,12 @@
+import { SettingsRow } from "../shell/settings";
+import {
+  UnitInput,
+  availableByteUnits,
+  composeBytes,
+  decomposeBytes,
+  parseByteInput,
+  bytePlaceholder,
+} from "a13n-ui";
 import {
   QuantityInput,
   availableDurationUnits,
@@ -45,6 +54,7 @@ export function DurationInput({ units, ...props }: DurationInputProps) {
   };
   return (
     <QuantityInput
+      className="w-32 max-w-full"
       {...props}
       messages={messages}
       unitLabel={t("{{label}} unit", { label: props.label })}
@@ -63,4 +73,85 @@ export function reportQuantityValidity(container: HTMLElement | null) {
     '[data-slot="quantity-control"] input:invalid',
   );
   return invalid?.reportValidity() ?? true;
+}
+
+export function IntegerField({
+  label,
+  value,
+  onChange,
+  min = 1,
+  max,
+  suffix,
+  disabled = false,
+}: {
+  label: string;
+  value: number;
+  onChange: (v: number) => void;
+  min?: number;
+  max?: number;
+  suffix?: string;
+  disabled?: boolean;
+}) {
+  const copy = useQuantityCopy();
+  return (
+    <SettingsRow label={label}>
+      <UnitInput
+        className="w-32 max-w-full"
+        label={label}
+        {...copy}
+        min={min}
+        max={max}
+        step={1}
+        suffix={suffix}
+        required
+        disabled={disabled}
+        validValuesOnly
+        value={value}
+        onValueChange={(n) => {
+          if (n !== undefined) onChange(n);
+        }}
+      />
+    </SettingsRow>
+  );
+}
+export function ByteField({
+  label,
+  value,
+  onChange,
+  min = 1,
+  max,
+}: {
+  label: string;
+  value: number;
+  onChange: (v: number) => void;
+  min?: number;
+  max?: number;
+}) {
+  const { t } = useTranslation();
+  const { messages, locale } = useQuantityCopy();
+  const allowed = availableByteUnits("bytes", { min, max });
+  return (
+    <SettingsRow label={label}>
+      <QuantityInput
+        className="w-36 max-w-full"
+        label={label}
+        messages={messages}
+        unitLabel={t("{{label}} unit", { label })}
+        options={allowed.map((unit) => ({ unit, short: unit, label: unit }))}
+        decompose={(raw) => decomposeBytes(raw, "bytes", allowed)}
+        compose={(amount, unit) => composeBytes(amount, unit, "bytes")}
+        parse={parseByteInput}
+        format={(raw, unit) => bytePlaceholder(raw, "bytes", unit, locale)}
+        min={min}
+        max={max}
+        step={1}
+        required
+        validValuesOnly
+        value={value}
+        onValueChange={(n) => {
+          if (n !== undefined) onChange(n);
+        }}
+      />
+    </SettingsRow>
+  );
 }

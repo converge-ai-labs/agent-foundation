@@ -252,11 +252,19 @@ Rules:
 
 A completed source write is not a promise that its bytes remain current after another writer saves. Source digests identify accepted source content; the generation digest remains a provenance field, not a write precondition. Internal SQLite head selection and immutable-object integrity follow [Local Storage](03-local-storage-and-recovery.md); last-write-wins file publication does not change Thread, continuation, or execution concurrency contracts.
 
+### Global instructions and MCP connections
+
+Owners create or edit `AGENTS.md` through `PUT /api/configuration/sources/AGENTS.md`. This path accepts bounded NUL-free UTF-8 text. Omitting `expected_source_digest` creates a missing file only; replacing an existing file requires its digest. The source API rejects deletion of global instructions. Saving empty content clears the guidance for later Runs.
+
+`GET /api/mcp/{server_id}/connection` returns the accepted server name, source digest, editability, transport, roots policy, startup error policy, authority, tool prefix and object-reference rules. A `stdio` transport carries the command, arguments and environment; `http` carries the URL, handshake timeout, OAuth configuration and headers. Environment and header entries expose only `{kind: env, env: NAME}` or `{kind: saved}`. Raw MCP source content remains unavailable.
+
+Owners send the connection fields and `expected_source_digest` to `PUT` on the same route. Each entry names an environment variable (`env`), supplies a write-only string (`value`), or retains a literal at the same server, transport and key (`keep_saved`). Omitted keys are removed. An unknown saved key fails validation. The complete source digest guards sibling edits as well as changes to this server. The App preserves tool selection, unrelated fields and sibling servers, validates the complete candidate and publishes through the source mutation contract. A wrapper entry's name determines its ID and stays fixed. Wrapper entries accept `object_ref_tools` alongside `tools`.
+
 ### Agent Tool-Proxy Configuration and Preview
 
 Agent YAML owns tool-search groups. `config show` exposes a static preview for Agents with grouping configured: the Agent ID, authored grouping configuration, and configured MCP/Harness Plugin source identities with enabled membership and `active`, `dormant`, `direct`, or `disabled` presentation. It uses Agent creation defaults, not a particular Thread's sticky selections or live tools. Neither preview nor validation constructs MCP clients or discovers tools.
 
-Grouping semantics and immutable Run capture belong to [Agent composition](02-agent-composition-and-snapshots.md#tool-search-groups). WebUI exposes the Agent search switch and MCP membership editing while preserving custom groups; advanced group definitions remain editable in the source. Explicit MCP tool discovery and secret-preserving selection updates follow the browser configuration contract.
+Grouping semantics and immutable Run capture belong to [Agent composition](02-agent-composition-and-snapshots.md#tool-search-groups). WebUI edits the Agent search switch, search configuration and named groups with MCP, Harness Plugin and Capability membership. Explicit MCP tool discovery and secret-preserving selection updates follow the browser configuration contract.
 
 ## First-use Initialization
 

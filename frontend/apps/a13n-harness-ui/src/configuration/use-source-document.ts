@@ -8,6 +8,7 @@ import {
   DraftContext,
   getSourcePublishState,
   isDraftDirty,
+  mcpConnectionDraftKey,
   setSourcePublishState,
   useDraftStoreVersion,
   type SourceDraft,
@@ -86,6 +87,7 @@ export function useSourceDocument(
   }, [sharedDraft, draft, storeVersion]);
   const external =
     !!source.data &&
+    (source.data.content_available || !!draft?.replacement) &&
     !!draft?.digest &&
     source.data.source_digest !== draft.digest;
   const kind = String(
@@ -132,6 +134,15 @@ export function useSourceDocument(
       ),
     onSuccess: () => setNotice("Configuration valid - not saved"),
   });
+  function clearFileDrafts() {
+    drafts.delete(path);
+    if (source.data?.resource_kind === "mcp_server") {
+      // Replacement can remove or rename any of the original wrapper entries.
+      for (const id of source.data.resource_ids) {
+        drafts.delete(mcpConnectionDraftKey(id));
+      }
+    }
+  }
   const acceptPublication = async (
     publication: Schema<"ConfigurationPublication">,
     submitted: string,
@@ -153,7 +164,10 @@ export function useSourceDocument(
         : previous,
     );
     const current = drafts.get(path);
-    if (current) {
+    if (path.startsWith("mcp/")) {
+      clearFileDrafts();
+      setDraft(null);
+    } else if (current) {
       const next: SourceDraft = {
         ...current,
         base: submitted,
@@ -243,7 +257,7 @@ export function useSourceDocument(
         }),
       ),
     onSuccess: () => {
-      drafts.delete(path);
+      clearFileDrafts();
       void queries.invalidateQueries();
       navigate(back);
     },
@@ -280,6 +294,7 @@ export function useSourceDocument(
     const current = drafts.get(path);
     if (!isDirty(current)) return;
     const content =
+      !path.endsWith(".md") &&
       readDocument(current.content)?.get("kind") === "model"
         ? normalizeModelSourceForSave(current.content)
         : current.content;

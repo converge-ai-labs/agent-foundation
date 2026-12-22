@@ -51,7 +51,7 @@ Activez le serveur en ajoutant `mcp_servers: [mcp-docs]` à un Agent (`agents/*.
 | `on_error`               | Si la connexion MCP échoue au démarrage, `skip` (par défaut) ignore le serveur et `raise` propage l’erreur.                                                                                                                                                  |
 | `authority`              | Définit comment appliquer les instructions du serveur : `operator` (par défaut, instructions système pour les connexions directes), `user` (contexte utilisateur) ou `none` (données de référence). La valeur par défaut est omise lors de la sérialisation. |
 
-Définissez `authority` sur la ressource ou dans une entrée nommée de `mcpServers`. Pour modifier un serveur dans WebUI, ouvrez **Settings → Connections**, sélectionnez le serveur et modifiez **Server instructions → Apply as**. L’éditeur garde les identifiants enregistrés masqués et conserve les permissions d’outils.
+Définissez `authority` sur la ressource ou dans une entrée nommée de `mcpServers`. Pour modifier un serveur dans WebUI, ouvrez **Settings → Connections**, sélectionnez le serveur et modifiez **Advanced → Server instructions**. L’éditeur garde les identifiants enregistrés masqués et conserve les permissions d’outils.
 
 Avec MCP Roots, un serveur découvre le nom et l’URI `file://` des répertoires locaux enregistrés dans le Thread. Les répertoires des Threads sans Project sont inclus, tandis que les liaisons Device restent exclues. Modifier un Project change uniquement les valeurs par défaut des nouveaux Threads. Pour actualiser un Thread existant, utilisez **Apply Project environments**.
 
@@ -59,11 +59,11 @@ Après une mise à niveau, les serveurs stdio existants qui ne précisent pas ce
 
 ### Valeurs littérales et références aux secrets
 
-Dans `transport.headers` et `transport.environment`, référencez les secrets avec `{env: VAR_NAME}` ou `{credential_ref: key-id}` (ou utilisez l’interpolation `"Bearer ${TOKEN}"` si elle est prise en charge). Les identifiants restent ainsi hors des fichiers YAML en clair.
+Sélectionnez le serveur dans **Settings → Connections → MCP servers**. Pour `transport.headers` ou `transport.environment`, choisissez **Environment variable** (`{env: VAR_NAME}`) pour garder les identifiants hors du fichier. **Saved value** écrit la valeur en clair dans le fichier. Laissez la ligne intacte pour conserver la valeur, utilisez **Replace** pour la remplacer ou supprimez la ligne pour la retirer. Enregistrez séparément la connexion et la sélection des outils.
 
 ## Noms et préfixes des outils
 
-Dans WebUI, ouvrez **Tool settings → Tool prefix** pour le serveur. Vous pouvez aussi définir `tool_prefix` dans la ressource YAML du serveur ou dans son entrée `mcpServers`. Par exemple, le serveur `mcp-openviking` expose par défaut son outil `write` sous `openviking_write`. Pour distinguer des serveurs dont les outils ont des noms proches, choisissez un préfixe personnalisé. Pour conserver `write`, choisissez **None (raw names)**.
+Dans WebUI, ouvrez **Advanced → Tool prefix** pour le serveur. Vous pouvez aussi définir `tool_prefix` dans la ressource YAML du serveur ou dans son entrée `mcpServers`. Par exemple, le serveur `mcp-openviking` expose par défaut son outil `write` sous `openviking_write`. Pour distinguer des serveurs dont les outils ont des noms proches, choisissez un préfixe personnalisé. Pour conserver `write`, choisissez **None (raw names)**.
 
 | Où saisir le nom de l’outil              | Nom à utiliser                                                                       |
 | ---------------------------------------- | ------------------------------------------------------------------------------------ |
