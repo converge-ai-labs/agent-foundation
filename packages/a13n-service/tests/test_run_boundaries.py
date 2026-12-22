@@ -177,18 +177,19 @@ async def test_handoff_keeps_model_cut_when_tool_checkpoint_is_already_queued(
     runs_kit.lookup(scripted_model, call_id="call_handoff")
     submitted = await runs_kit.start_thread(service, agent, "look around")
     run_id = submitted["run"]["id"]
-    queued = asyncio.Event()
     stage, commit = Boundaries._stage, _Attempt._commit
     committed = []
 
     async def staged(self, ctx, messages, at):
         completed = await stage(self, ctx, messages, at)
         if at == "tool":
-            queued.set()
+            # Request the drain after dispatch, before the writer commits the model cut.
+            assert self.handoff is not None
+            self.handoff.set()
         return completed
 
     async def delayed(self, state, **kwargs):
-        await queued.wait()
+        await self.control.handoff.wait()
         result = await commit(self, state, **kwargs)
         committed.append(state)
         return result
@@ -196,7 +197,7 @@ async def test_handoff_keeps_model_cut_when_tool_checkpoint_is_already_queued(
     monkeypatch.setattr(Boundaries, "_stage", staged)
     monkeypatch.setattr(_Attempt, "_commit", delayed)
     async with asyncio.timeout(10):
-        await (await runs_kit.attempt(service, handoff=True))
+        await (await runs_kit.attempt(service))
 
     assert len(committed) == 1
     assert open_tool_calls(committed[0].message_history) == frozenset()

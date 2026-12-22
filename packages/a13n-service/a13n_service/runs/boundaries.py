@@ -45,8 +45,9 @@ async def close_realtime_tool(ctx: RunContext) -> Never:
 class Boundaries(AbstractCapability[AgentContext]):
     id = "a13n.service.boundaries"
 
-    def __init__(self, cursors: Callable[[], dict[str, str | None]]) -> None:
+    def __init__(self, cursors: Callable[[], dict[str, str | None]], *, handoff: asyncio.Event | None = None) -> None:
         self.cursors = cursors
+        self.handoff = handoff
         self.freeze_display: Callable[[frozenset[str]], Snapshot] | None = None
         self.primary: str | None = None
         self.accepting_steers = False
@@ -147,7 +148,10 @@ class Boundaries(AbstractCapability[AgentContext]):
     ) -> ModelRequestContext:
         if ctx.run_id == self.primary:
             completed = await self._stage(ctx, ctx.messages, "model")
-            if self.wait_for_model or ctx.deps.context_recovery_pending:
+            if self.handoff is not None and self.handoff.is_set():
+                # The writer commits the handoff cut and cancels the run before dispatching another request.
+                await asyncio.shield(completed)
+            elif self.wait_for_model or ctx.deps.context_recovery_pending:
                 # Commit replacement history and its consumed allowance under the
                 # existing lease fence before any recovery request can dispatch.
                 await asyncio.shield(completed)

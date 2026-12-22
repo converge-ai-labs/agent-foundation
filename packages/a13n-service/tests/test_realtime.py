@@ -27,7 +27,8 @@ from a13n_service.resources.models.realtime import open_realtime_model
 from a13n_service.resources.models.schemas import ModelConfig
 from a13n_service.resources.models.service import ResolvedModel
 from a13n_service.resources.providers.service import ResolvedProvider
-from a13n_service.runs import agent, checkpoints, realtime, realtime_cleanup
+from a13n_service.runs import agent, checkpoints, realtime, realtime_cleanup, realtime_transport
+from a13n_service.runs.realtime_transport import Bridge, Pipe, TransportError
 from a13n_service.runs.seal import LeaseExpirer
 from a13n_service.runs.tables import AttemptRow, RealtimeCallRow, RunRow
 from a13n_service.settings import Providers
@@ -63,6 +64,7 @@ from pydantic_ai.realtime.lifecycle import InferredLifecycle, LifecycleEvent, Re
 from pydantic_ai.realtime.openai import OpenAIRealtimeModel
 from pydantic_ai.realtime.openai_live import OpenAILiveModel
 from pydantic_ai.realtime.xai import XaiRealtimeModel
+from redis.asyncio import Redis
 from sqlalchemy import JSON, func, select, update
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosedError, InvalidStatus
@@ -74,9 +76,9 @@ pytestmark = pytest.mark.anyio
 
 @pytest.fixture(autouse=True)
 def _fast_realtime_transport(monkeypatch: pytest.MonkeyPatch) -> None:
-    transport = import_module("a13n_service.runs.realtime_transport")
-    monkeypatch.setattr(transport, "HEARTBEAT_SECONDS", 0.05)
-    monkeypatch.setattr(transport, "_COMMIT_WAIT", 0.02)
+    monkeypatch.setattr(realtime_transport, "HEARTBEAT_SECONDS", 0.05)
+    monkeypatch.setattr(realtime_transport, "_PEER_TIMEOUT", 1)
+    monkeypatch.setattr(realtime_transport, "_COMMIT_WAIT", 0.02)
 
 
 OPENAI_AUDIO_OFFER = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
@@ -1139,101 +1141,68 @@ async def test_split_realtime_stops_when_no_capable_worker_attaches(
         assert run["attempts"] == 0
 
 
-async def test_split_realtime_reconnects_after_peer_loss(settings, serve, service_app, runs_kit, monkeypatch):
-    settings = settings.model_copy(
-        update={
-            "worker": settings.worker.model_copy(update={"authority_seconds": 0.05, "scan_seconds": 0.015}),
-        }
-    )
+async def test_split_realtime_reconnects_after_lease_expiry(settings, serve, service_app, runs_kit, monkeypatch):
+    settings = settings.model_copy(update={"worker": settings.worker.model_copy(update={"authority_seconds": 1.0})})
     provider = ScriptedRealtimeProvider()
     monkeypatch.setattr(OpenAIRealtimeModel, "connect", provider.connect)
-    transport = import_module("a13n_service.runs.realtime_transport")
-    send = transport.Pipe.send
-    failed = asyncio.Event()
-    active_peer = ""
 
-    async def break_one_side(pipe, frame):
-        if frame == b"ping" and failed.is_set() and pipe.inbox.endswith(f":{active_peer}"):
-            raise transport.unavailable()
-        await send(pipe, frame)
-
-    monkeypatch.setattr(transport.Pipe, "send", break_one_side)
     async with AsyncExitStack() as stack:
         service = await stack.enter_async_context(serve(role="control", settings=settings))
         worker = service_app(role="worker", settings=settings)
         await stack.enter_async_context(worker.router.lifespan_context(worker))
+        url = await stack.enter_async_context(serve_http(service.app, lifespan="off"))
         agent_view = await create_voice_agent(service, runs_kit)
-        bearer = await runs_kit.bearer(service)
-        async with serve_http(service.app, lifespan="off") as url, asyncio.timeout(30):
-            for failed_peer in ("control", "worker", "lease"):
-                provider = ScriptedRealtimeProvider()
-                monkeypatch.setattr(OpenAIRealtimeModel, "connect", provider.connect)
-                active_peer = failed_peer
-                failed.clear()
-                body: dict[str, object] = {"agent_id": agent_view["id"], "audio": False}
-                for attempt in range(2):
-                    response = await service.client.post(f"{service.api}/realtime/sessions", headers=bearer, json=body)
-                    assert response.status_code == 201, response.text
-                    ticket = response.json()
-                    socket_url = url.replace("http://", "ws://", 1) + ticket["websocket_path"]
-                    async with connect(socket_url, subprotocols=[ticket["subprotocol"], ticket["ticket"]]) as socket:
-                        accepted = json.loads(await socket.recv())
-                        assert accepted["type"] == "accepted"
-                        assert json.loads(await socket.recv())["type"] == "ready"
-                        if attempt == 0:
-                            await socket.send('{"type":"text","text":"Before the disconnect"}')
-                            assert await provider.connection.outgoing.get() == "Before the disconnect"
-                            await provider.connection.incoming.put(OutputTranscript("Saved", is_final=True))
-                            await provider.connection.incoming.put(ResponseDone())
-                            assert json.loads(await socket.recv())["type"] == "transcript"
-                            if failed_peer == "lease":
-                                async with short_session(service.runtime.storage) as session:
-                                    attempt_id = await session.scalar(
-                                        select(AttemptRow.id).where(AttemptRow.run_id == accepted["run_id"])
-                                    )
-                                (attempt_task,) = [
-                                    task for task in asyncio.all_tasks() if task.get_name() == f"attempt-{attempt_id}"
-                                ]
-                                attempt_task.cancel()
-                                await asyncio.gather(attempt_task, return_exceptions=True)
-                                async with transaction(service.runtime.storage) as session:
-                                    await session.execute(
-                                        update(AttemptRow)
-                                        .where(AttemptRow.id == attempt_id)
-                                        .values(lease_expires_at=func.now())
-                                    )
-                                await LeaseExpirer(service.runtime, batch=10)()
-                            else:
-                                failed.set()
-                            while (frame := json.loads(await socket.recv()))["type"] == "transcript":
-                                pass
-                            assert frame["type"] == "error"
-                            if failed_peer == "worker":
-                                assert json.loads(await socket.recv()) == {
-                                    "type": "sealed",
-                                    "run_id": accepted["run_id"],
-                                    "status": "failed",
-                                    "reason": "realtime_transport_failed",
-                                }
-                            else:
-                                with pytest.raises(ConnectionClosedError):
-                                    await socket.recv()
-                        else:
-                            await socket.send('{"type":"stop"}')
-                            async for frame in socket:
-                                assert json.loads(frame)["type"] in {"transcript", "sealed"}, frame
-                    while True:
-                        run = await runs_kit.get_run(service, accepted["run_id"])
-                        if run["status"] in {"completed", "cancelled", "failed"}:
-                            break
-                        await asyncio.sleep(0.01)
-                    assert run["attempts"] == 1
-                    if attempt == 0 and failed_peer == "lease":
-                        assert run["status"] == "failed"
-                        assert run["failure"]["code"] == "lease_expired"
-                    failed.clear()
-                    body["thread_id"] = accepted["thread_id"]
-                assert run["status"] == "completed"
+        headers = await runs_kit.bearer(service)
+
+        @asynccontextmanager
+        async def connection(**selection):
+            response = await service.client.post(
+                f"{service.api}/realtime/sessions",
+                headers=headers,
+                json={"agent_id": agent_view["id"], "audio": False, **selection},
+            )
+            assert response.status_code == 201, response.text
+            ticket = response.json()
+            async with connect(
+                url.replace("http://", "ws://", 1) + ticket["websocket_path"],
+                subprotocols=[ticket["subprotocol"], ticket["ticket"]],
+            ) as socket:
+                yield socket
+
+        async with connection() as socket, asyncio.timeout(10):
+            accepted = json.loads(await socket.recv())
+            assert accepted["type"] == "accepted"
+            assert json.loads(await socket.recv())["type"] == "ready"
+            # Simulate a dead worker: the attempt and its heartbeats stop, but the lease remains durable.
+            async with short_session(service.runtime.storage) as session:
+                attempt_id = await session.scalar(
+                    select(RunRow.current_attempt_id).where(RunRow.id == accepted["run_id"])
+                )
+            (attempt,) = (task for task in asyncio.all_tasks() if task.get_name() == f"attempt-{attempt_id}")
+            attempt.cancel()
+            await asyncio.gather(attempt, return_exceptions=True)
+            async with transaction(service.runtime.storage) as session:
+                await session.execute(
+                    update(AttemptRow).where(AttemptRow.id == attempt_id).values(lease_expires_at=AttemptRow.created_at)
+                )
+            assert json.loads(await socket.recv())["type"] == "error"
+            with pytest.raises(ConnectionClosedError):
+                await socket.recv()
+
+        expired = await runs_kit.sealed(service, accepted["run_id"])
+        assert expired["status"] == "failed" and expired["failure"]["code"] == "lease_expired"
+        assert expired["attempts"] == 1
+
+        async with connection(thread_id=accepted["thread_id"]) as socket, asyncio.timeout(10):
+            resumed = json.loads(await socket.recv())
+            assert resumed["type"] == "accepted" and resumed["thread_id"] == accepted["thread_id"]
+            assert resumed["run_id"] != accepted["run_id"]
+            assert json.loads(await socket.recv())["type"] == "ready"
+            await socket.send('{"type":"stop"}')
+            assert json.loads(await socket.recv())["type"] == "sealed"
+
+        finished = await runs_kit.get_run(service, resumed["run_id"])
+        assert finished["status"] == "completed" and finished["attempts"] == 1
 
 
 async def test_webrtc_rejects_data_channels_and_hangs_up_when_sideband_fails(settings, serve, runs_kit, monkeypatch):
@@ -1418,7 +1387,7 @@ async def test_app_realtime_rejects_expired_tickets_and_closes_revoked_connectio
 ):
     settings = settings.model_copy(
         update={
-            "worker": settings.worker.model_copy(update={"authority_seconds": 0.1}),
+            "worker": settings.worker.model_copy(update={"authority_seconds": 1.0}),
         }
     )
     provider = ScriptedRealtimeProvider()
@@ -1599,9 +1568,30 @@ async def test_concurrent_redemptions_on_two_controls(service, service_app, sett
             )
 
 
-async def test_control_delivery_with_saturated_pcm(service):
-    from a13n_service.runs.realtime_transport import Bridge, Pipe
+@pytest.mark.parametrize("missing_side", ["control", "worker"])
+async def test_realtime_pipe_detects_expired_peer_heartbeat(redis_url: str, missing_side: str) -> None:
+    async with Redis.from_url(redis_url) as redis, AsyncExitStack() as stack:
+        control = Pipe(Bridge(redis), "run_heartbeat", side="control")
+        worker = Pipe(Bridge(redis), "run_heartbeat", side="worker")
+        control.attempt_id = worker.attempt_id = "att_heartbeat"
+        control.peer = worker.bridge.id
+        worker.peer = worker.control_id = control.bridge.id
+        for pipe in (control, worker):
+            stack.push_async_callback(pipe.bridge.close)
+            await stack.enter_async_context(pipe.subscribe())
+        missing, remaining = (control, worker) if missing_side == "control" else (worker, control)
+        async with asyncio.timeout(5):
+            async with remaining.handshake():
+                await missing.send(b"ping")
+                await missing.send(b"ready")
+                assert await remaining.receive() == b"ready"
 
+            # A dead process sends no close marker. Let its last Redis heartbeat expire.
+            with pytest.raises(TransportError, match="realtime transport is unavailable"):
+                await remaining.receive()
+
+
+async def test_control_delivery_with_saturated_pcm(service):
     first = service.runtime.realtime_bridge
     other = Bridge(first.redis)
     try:

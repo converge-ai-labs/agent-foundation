@@ -739,7 +739,7 @@ class _Attempt:
         )
         # The memory cursors the run's history holds context as of; recovery starts from the committed ones.
         self.cursors = MemoryCursors(plan.memory_cursors)
-        self.boundaries = Boundaries(self.cursors.snapshot)
+        self.boundaries = Boundaries(self.cursors.snapshot, handoff=control.handoff)
         self.client_recovery: ClientRecovery | None = None
         self.live_mounts: LiveMounts | None = None
         models = {model.key: model for model in plan.agent.models()}
