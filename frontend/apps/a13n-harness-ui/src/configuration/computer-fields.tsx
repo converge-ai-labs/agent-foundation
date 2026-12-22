@@ -1,7 +1,7 @@
 import { useId, useState, type ComponentProps } from "react";
 import { Link } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowSquareOut, Plus } from "@phosphor-icons/react";
+import { ArrowSquareOut } from "@phosphor-icons/react";
 import {
   Button,
   FormField,
@@ -33,9 +33,11 @@ type QuickAddPayload = {
   preset: PresetId;
   api_key?: string;
   credential_ref?: string;
+  base_url?: string;
 };
 
 const QUICK_ADD_PREFIX = "__quick_add__:";
+const AUTO_CREDENTIAL_SOURCE = "__auto__";
 const NEW_KEY_SOURCE = "__new_key__";
 
 export function updateComputerDraft(
@@ -65,6 +67,7 @@ export function ComputerFields({
   const [activePreset, setActivePreset] = useState<Preset | null>(null);
   const [keySource, setKeySource] = useState(NEW_KEY_SOURCE);
   const [key, setKey] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
   const document = readDocument(source);
   const get = (field: string) => document?.getIn(["webui", "computer", field]);
   const set = (field: string, value: unknown) =>
@@ -76,6 +79,14 @@ export function ComputerFields({
     queryFn: ({ signal }) => result(client.GET("/api/auth/keys", { signal })),
   });
 
+  const closeModal = () => {
+    setKey("");
+    setBaseUrl("");
+    setKeySource(NEW_KEY_SOURCE);
+    setActivePreset(null);
+    quick.reset();
+  };
+
   const quick = useMutation({
     mutationFn: (payload: QuickAddPayload) =>
       result(
@@ -86,6 +97,7 @@ export function ComputerFields({
     onSuccess: (model) => {
       setActivePreset(null);
       setKey("");
+      setBaseUrl("");
       setKeySource(NEW_KEY_SOURCE);
       set("model", model.id);
       void queries.invalidateQueries({ queryKey: ["computer"] });
@@ -102,66 +114,28 @@ export function ComputerFields({
 
   const configuredOptions: SearchOption[] = [
     ...(selected && !selectedModel
-      ? [
-          {
-            value: selected,
-            label: selected,
-            description: t("Saved model reference"),
-          },
-        ]
+      ? [{ value: selected, label: selected }]
       : []),
     ...models.map((model) => ({
       value: model.id,
       label: model.name,
       icon: <ModelIcon modelIdentity={model.route} />,
-      badge: model.supports_live_screen
-        ? t("Live video")
-        : t("On-demand screenshots"),
+      badge: model.supports_live_screen ? t("Live video") : t("Screenshots"),
       keywords: [model.id, model.route, model.provider],
     })),
-    ...(selected
-      ? [
-          {
-            value: "",
-            label: t("No model selected"),
-          },
-        ]
-      : []),
+    ...(selected ? [{ value: "", label: t("None") }] : []),
   ];
 
   const availablePresets = presets.filter(
     (preset) => !preset.existing_model_id,
   );
-  const quickOptions: SearchOption[] = availablePresets.map((preset) => {
-    const badge = preset.recommended
-      ? t("Recommended · Live video")
-      : preset.supports_live_screen
-        ? t("Live video")
-        : preset.supports_thinking
-          ? t("Thinking · Screenshots")
-          : t("On-demand screenshots");
-    const description =
-      preset.credential_source === "env" && preset.credential_hint
-        ? t("Quick add using {{credential}}", {
-            credential: preset.credential_hint,
-          })
-        : preset.credential_source === "existing_model" &&
-            preset.credential_hint
-          ? t("Quick add using key from {{model}}", {
-              model: preset.credential_hint,
-            })
-          : preset.provider === "google"
-            ? t("Quick add · enter Gemini API key")
-            : t("Quick add · enter OpenAI API key");
-    return {
-      value: `${QUICK_ADD_PREFIX}${preset.id}`,
-      label: preset.name,
-      icon: <ModelIcon modelIdentity={preset.route} />,
-      badge,
-      description,
-      keywords: [preset.id, preset.route, preset.provider, "quick add"],
-    };
-  });
+  const quickOptions: SearchOption[] = availablePresets.map((preset) => ({
+    value: `${QUICK_ADD_PREFIX}${preset.id}`,
+    label: preset.name,
+    icon: <ModelIcon modelIdentity={preset.route} />,
+    badge: preset.supports_live_screen ? t("Live video") : t("Screenshots"),
+    keywords: [preset.id, preset.route, preset.provider, "quick add"],
+  }));
 
   const groups: SearchGroup[] = [
     ...(configuredOptions.length
@@ -175,7 +149,12 @@ export function ComputerFields({
   const openPresetModal = (preset: Preset) => {
     quick.reset();
     setKey("");
-    setKeySource(NEW_KEY_SOURCE);
+    setBaseUrl(preset.reusable_base_url ?? "");
+    setKeySource(
+      preset.credential_source !== "none"
+        ? AUTO_CREDENTIAL_SOURCE
+        : NEW_KEY_SOURCE,
+    );
     setActivePreset(preset);
   };
 
@@ -189,11 +168,7 @@ export function ComputerFields({
         set("model", preset.existing_model_id);
         return;
       }
-      if (preset.credential_source !== "none") {
-        quick.mutate({ preset: preset.id });
-      } else {
-        openPresetModal(preset);
-      }
+      openPresetModal(preset);
       return;
     }
     set("model", value || null);
@@ -203,20 +178,28 @@ export function ComputerFields({
   const showVoice = !selectedModel || selectedModel.supports_audio_output;
   const modelDescription =
     selectedModel && !selectedModel.supports_live_screen
-      ? t(
-          "Inspects the desktop with on-demand screenshots instead of continuous video.",
-        )
+      ? t("Uses on-demand screenshots.")
       : undefined;
 
   const modalTitle = activePreset
-    ? t("Quick add {{model}}", { model: activePreset.name })
+    ? t("Add {{model}}", { model: activePreset.name })
     : "";
   const modalKeyLabel =
     activePreset?.provider === "openai"
       ? t("OpenAI API key")
       : t("Gemini API key");
+  const autoSourceLabel =
+    activePreset?.credential_source === "env" && activePreset.credential_hint
+      ? t("Use {{credential}}", { credential: activePreset.credential_hint })
+      : activePreset?.credential_source === "existing_model" &&
+          activePreset.credential_hint
+        ? t("Reuse {{model}}", { model: activePreset.credential_hint })
+        : null;
   const keyChoices = [
-    { value: NEW_KEY_SOURCE, label: t("Save a new API key") },
+    ...(autoSourceLabel
+      ? [{ value: AUTO_CREDENTIAL_SOURCE, label: autoSourceLabel }]
+      : []),
+    { value: NEW_KEY_SOURCE, label: t("New API key") },
     ...(savedKeys.data ?? []).map((item) => ({
       value: item.credential_ref,
       label: item.credential_ref,
@@ -229,13 +212,18 @@ export function ComputerFields({
 
   const submitModal = () => {
     if (!activePreset || !canSubmitModal) return;
+    const trimmedUrl = baseUrl.trim();
+    const payload: QuickAddPayload = {
+      preset: activePreset.id,
+      ...(trimmedUrl ? { base_url: trimmedUrl } : {}),
+    };
     if (keySource === NEW_KEY_SOURCE) {
-      const trimmed = key.trim();
+      payload.api_key = key.trim();
       setKey("");
-      quick.mutate({ preset: activePreset.id, api_key: trimmed });
-    } else {
-      quick.mutate({ preset: activePreset.id, credential_ref: keySource });
+    } else if (keySource !== AUTO_CREDENTIAL_SOURCE) {
+      payload.credential_ref = keySource;
     }
+    quick.mutate(payload);
   };
 
   return (
@@ -289,8 +277,7 @@ export function ComputerFields({
                   className={styles.footerLink}
                   onClick={() => setPickerOpen(false)}
                 >
-                  <Plus size={14} aria-hidden="true" />
-                  <span>{t("Configure other models…")}</span>
+                  <span>{t("Manage models")}</span>
                   <ArrowSquareOut
                     size={14}
                     aria-hidden="true"
@@ -301,25 +288,9 @@ export function ComputerFields({
             }
           />
         </SettingsRow>
-        {(computer.error || (!activePreset && quick.error)) && (
+        {computer.error && (
           <div className={styles.noticeRow}>
-            <ErrorNotice
-              error={computer.error || (!activePreset && quick.error)}
-            />
-            {!activePreset && quick.isError && quick.variables?.preset && (
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  const failed = presets.find(
-                    (item) => item.id === quick.variables?.preset,
-                  );
-                  if (failed) openPresetModal(failed);
-                }}
-              >
-                {t("Enter an API key")}
-              </Button>
-            )}
+            <ErrorNotice error={computer.error} />
           </div>
         )}
         {showThinking && (
@@ -406,26 +377,13 @@ export function ComputerFields({
       <ModalFrame
         open={activePreset !== null}
         onOpenChange={(open) => {
-          if (!open) {
-            setKey("");
-            setKeySource(NEW_KEY_SOURCE);
-            setActivePreset(null);
-            quick.reset();
-          }
+          if (!open) closeModal();
         }}
         title={modalTitle}
         closeLabel={t("Close")}
         footer={
           <div className={styles.modalFooter}>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setKey("");
-                setKeySource(NEW_KEY_SOURCE);
-                setActivePreset(null);
-                quick.reset();
-              }}
-            >
+            <Button variant="outline" onClick={closeModal}>
               {t("Cancel")}
             </Button>
             <Button
@@ -433,25 +391,16 @@ export function ComputerFields({
               loading={quick.isPending}
               onClick={submitModal}
             >
-              {keySource === NEW_KEY_SOURCE
-                ? t("Save API key and add model")
-                : t("Add model")}
+              {t("Add model")}
             </Button>
           </div>
         }
       >
         <div className={styles.modalFields}>
-          {activePreset && !activePreset.supports_live_screen && (
-            <p className={styles.modalHint}>
-              {t(
-                "This model inspects the desktop with on-demand screenshots instead of continuous video.",
-              )}
-            </p>
-          )}
-          {(savedKeys.data?.length ?? 0) > 0 && (
+          {keyChoices.length > 1 && (
             <SettingsChoice
               layout="stacked"
-              label={t("Credential source")}
+              label={t("API key")}
               value={keySource}
               options={keyChoices}
               onValueChange={(value) => {
@@ -470,6 +419,15 @@ export function ComputerFields({
               />
             </FormField>
           )}
+          <FormField label={t("Base URL (optional)")}>
+            <Input
+              type="url"
+              value={baseUrl}
+              placeholder={activePreset?.default_base_url ?? ""}
+              autoComplete="off"
+              onChange={(event) => setBaseUrl(event.target.value)}
+            />
+          </FormField>
           <ErrorNotice error={quick.error || savedKeys.error} />
         </div>
       </ModalFrame>

@@ -41,6 +41,7 @@ class QuickModelSpec:
     name: str
     route: str
     provider: ComputerModelProvider
+    default_base_url: str
     recommended: bool = False
 
 
@@ -48,31 +49,35 @@ QUICK_MODEL_SPECS: tuple[QuickModelSpec, ...] = (
     QuickModelSpec(
         id="gemini-4-live",
         model_id_prefix="model-gemini-4-live",
-        name="Gemini Live (gemini-4-live)",
+        name="Gemini 4 Live",
         route="google-gemini:gemini-4-live",
         provider="google",
+        default_base_url="https://generativelanguage.googleapis.com",
         recommended=True,
     ),
     QuickModelSpec(
         id="gpt-realtime",
         model_id_prefix="model-gpt-realtime",
-        name="OpenAI Realtime (gpt-realtime)",
+        name="GPT Realtime",
         route="openai:gpt-realtime",
         provider="openai",
+        default_base_url="https://api.openai.com/v1",
     ),
     QuickModelSpec(
         id="gpt-realtime-2.1",
         model_id_prefix="model-gpt-realtime-2-1",
-        name="OpenAI Realtime (gpt-realtime-2.1)",
+        name="GPT Realtime 2.1",
         route="openai:gpt-realtime-2.1",
         provider="openai",
+        default_base_url="https://api.openai.com/v1",
     ),
     QuickModelSpec(
         id="gpt-live-1",
         model_id_prefix="model-gpt-live-1",
-        name="OpenAI GPT-Live (gpt-live-1)",
+        name="GPT Live 1",
         route="openai:gpt-live-1",
         provider="openai",
+        default_base_url="https://api.openai.com/v1",
     ),
 )
 QUICK_MODEL_SPECS_BY_ID: dict[ComputerQuickModelPresetId, QuickModelSpec] = {
@@ -95,6 +100,7 @@ class ComputerQuickModelPreset(SurfaceModel):
     name: str
     route: str
     provider: ComputerModelProvider
+    default_base_url: str
     recommended: bool = False
     supports_live_screen: bool = True
     supports_thinking: bool = False
@@ -102,12 +108,14 @@ class ComputerQuickModelPreset(SurfaceModel):
     existing_model_id: ResourceId | None = None
     credential_source: ComputerCredentialSource = "none"
     credential_hint: str | None = None
+    reusable_base_url: str | None = None
 
 
 class ComputerQuickModelRequest(SurfaceModel):
     preset: ComputerQuickModelPresetId = "gemini-4-live"
     api_key: SecretStr | None = Field(default=None, min_length=1, max_length=32768, repr=False)
     credential_ref: ResourceId | None = None
+    base_url: str | None = Field(default=None, min_length=1, max_length=2048)
 
 
 def provider_key_source(provider: ComputerModelProvider) -> str | None:
@@ -228,27 +236,30 @@ async def computer_presets(
         if await computer_api_key(model.authentication, api_keys):
             existing_by_key[normalized] = model.id
 
-    provider_credentials: dict[ComputerModelProvider, tuple[ComputerCredentialSource, str | None]] = {}
+    provider_credentials: dict[ComputerModelProvider, tuple[ComputerCredentialSource, str | None, str | None]] = {}
     for provider in ("google", "openai"):
         if env := provider_key_source(provider):
-            provider_credentials[provider] = ("env", env)
+            provider_credentials[provider] = ("env", env, None)
         elif reusable := await provider_reusable_model(model_list, provider, api_keys):
-            provider_credentials[provider] = ("existing_model", reusable.name)
+            raw_url = reusable.model_configuration.get("base_url")
+            reusable_url = raw_url if isinstance(raw_url, str) and raw_url.strip() else None
+            provider_credentials[provider] = ("existing_model", reusable.name, reusable_url)
         else:
-            provider_credentials[provider] = ("none", None)
+            provider_credentials[provider] = ("none", None, None)
 
     presets: list[ComputerQuickModelPreset] = []
     for spec in QUICK_MODEL_SPECS:
         normalized = _normalize_route(spec.route)
         assert normalized is not None
         supports_live_screen, supports_thinking, supports_audio_output = _model_capabilities(*normalized)
-        credential_source, credential_hint = provider_credentials[spec.provider]
+        credential_source, credential_hint, reusable_base_url = provider_credentials[spec.provider]
         presets.append(
             ComputerQuickModelPreset(
                 id=spec.id,
                 name=spec.name,
                 route=spec.route,
                 provider=spec.provider,
+                default_base_url=spec.default_base_url,
                 recommended=spec.recommended,
                 supports_live_screen=supports_live_screen,
                 supports_thinking=supports_thinking,
@@ -256,6 +267,7 @@ async def computer_presets(
                 existing_model_id=existing_by_key.get(normalized),
                 credential_source=credential_source,
                 credential_hint=credential_hint,
+                reusable_base_url=reusable_base_url,
             )
         )
     return tuple(presets)

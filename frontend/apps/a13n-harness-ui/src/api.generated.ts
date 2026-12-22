@@ -6515,6 +6515,8 @@ export interface components {
             /** Route */
             route: string;
             provider: components["schemas"]["ComputerModelProvider"];
+            /** Default Base Url */
+            default_base_url: string;
             /**
              * Recommended
              * @default false
@@ -6540,6 +6542,8 @@ export interface components {
             credential_source?: components["schemas"]["ComputerCredentialSource"];
             /** Credential Hint */
             credential_hint?: string | null;
+            /** Reusable Base Url */
+            reusable_base_url?: string | null;
         };
         /** @enum {string} */
         ComputerQuickModelPresetId: "gemini-4-live" | "gpt-realtime" | "gpt-realtime-2.1" | "gpt-live-1";
@@ -14686,6 +14690,8 @@ export interface components {
             /** Api Key */
             api_key?: string | null;
             credential_ref?: components["schemas"]["ResourceId"] | null;
+            /** Base Url */
+            base_url?: string | null;
         };
         /** MacosSettingsRequest */
         MacosSettingsRequest: {

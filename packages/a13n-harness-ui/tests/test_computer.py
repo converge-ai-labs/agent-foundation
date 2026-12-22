@@ -675,11 +675,23 @@ async def test_computer_presets_and_quick_model_for_openai_and_google(tmp_path, 
             assert added_live["route"] == "openai:gpt-live-1"
             assert added_live["supports_thinking"] is True
 
-            # Adding Gemini with an explicit key saves it and updates preset existing_model_id.
+            # Adding Gemini with an explicit key and custom base_url saves both and validates base_url.
+            bad_url = await client.post(
+                "/api/computer/quick-model",
+                json={"preset": "gemini-4-live", "api_key": "gem-secret", "base_url": "ftp://invalid.example"},
+            )
+            assert bad_url.status_code == 400
+            assert bad_url.json()["error"]["code"] == "invalid_base_url"
+
             added_gemini = (
                 (
                     await client.post(
-                        "/api/computer/quick-model", json={"preset": "gemini-4-live", "api_key": "gem-secret"}
+                        "/api/computer/quick-model",
+                        json={
+                            "preset": "gemini-4-live",
+                            "api_key": "gem-secret",
+                            "base_url": "https://proxy.example.com/gemini",
+                        },
                     )
                 )
                 .raise_for_status()
@@ -690,9 +702,15 @@ async def test_computer_presets_and_quick_model_for_openai_and_google(tmp_path, 
             refreshed_presets = {item["id"]: item for item in refreshed["presets"]}
             assert refreshed_presets["gemini-4-live"]["existing_model_id"] == "model-gemini-4-live"
             assert refreshed_presets["gemini-4-live"]["credential_source"] == "existing_model"
+            assert refreshed_presets["gemini-4-live"]["reusable_base_url"] == "https://proxy.example.com/gemini"
             assert refreshed_presets["gpt-realtime"]["existing_model_id"] == "model-gpt-realtime"
             assert refreshed_presets["gpt-realtime-2.1"]["existing_model_id"] == "model-gpt-realtime-2-1"
             assert refreshed_presets["gpt-live-1"]["existing_model_id"] == "model-gpt-live-1"
+            source = await _app._configurations.current()
+            assert source is not None
+            assert source.models["model-gemini-4-live"].model_configuration["base_url"] == (
+                "https://proxy.example.com/gemini"
+            )
 
 
 def test_overlay_ipc_is_bounded_and_framed():

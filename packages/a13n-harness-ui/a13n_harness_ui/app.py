@@ -5740,6 +5740,14 @@ class HarnessUiApp:
             if request.api_key is not None and request.credential_ref is not None:
                 raise ConfigurationError("Choose one credential source.", code="computer_credential_conflict")
             spec = QUICK_MODEL_SPECS_BY_ID[request.preset]
+            requested_base_url: str | None = None
+            if request.base_url is not None and request.base_url.strip():
+                from a13n_harness_ui.model_presets import validate_base_url
+
+                try:
+                    requested_base_url = validate_base_url(request.base_url.strip())
+                except ValueError as error:
+                    raise ConfigurationError(str(error), code="invalid_base_url") from error
             if request.api_key is None:
                 for model in source.models.values():
                     if (
@@ -5748,6 +5756,10 @@ class HarnessUiApp:
                         and (
                             request.credential_ref is None
                             or model.authentication.credential_ref == request.credential_ref
+                        )
+                        and (
+                            requested_base_url is None
+                            or model.model_configuration.get("base_url") == requested_base_url
                         )
                         and await computer_api_key(model.authentication, self._api_keys)
                     ):
@@ -5760,6 +5772,7 @@ class HarnessUiApp:
                 suffix += 1
                 model_id = f"{spec.model_id_prefix}-{suffix}"
             relative_path = f"models/{model_id}.yaml"
+            resolved_base_url = requested_base_url
             if request.api_key is not None:
                 credential = f"credential-{spec.provider}-live-{uuid4().hex[:16]}"
                 await self._api_keys.put(ApiKeyInput(credential_ref=credential, key=request.api_key))
@@ -5773,6 +5786,10 @@ class HarnessUiApp:
             elif reusable := await provider_reusable_model(source.models.values(), spec.provider, self._api_keys):
                 assert isinstance(reusable.authentication, ApiKeyAuthentication)
                 authentication = reusable.authentication
+                if resolved_base_url is None:
+                    inherited = reusable.model_configuration.get("base_url")
+                    if isinstance(inherited, str) and inherited.strip():
+                        resolved_base_url = inherited
             else:
                 provider_key_prompt = "a Gemini API key" if spec.provider == "google" else "an OpenAI API key"
                 raise ConfigurationError(
@@ -5785,6 +5802,7 @@ class HarnessUiApp:
                 name=spec.name,
                 route=spec.route,
                 authentication=authentication,
+                model_configuration={"base_url": resolved_base_url} if resolved_base_url is not None else {},
             )
             result = await mutate_configuration_source(
                 path,

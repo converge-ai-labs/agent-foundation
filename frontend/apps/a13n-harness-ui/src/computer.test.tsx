@@ -64,7 +64,7 @@ vi.mock("./conversations/composer", () => ({
 const model = {
   id: "model-gemini-4-live",
   route: "google-gemini:gemini-4-live",
-  name: "Gemini Live",
+  name: "Gemini 4 Live",
   provider: "google",
   supports_live_screen: true,
   supports_thinking: true,
@@ -73,7 +73,7 @@ const model = {
 const openaiModel = {
   id: "model-gpt-realtime",
   route: "openai:gpt-realtime",
-  name: "OpenAI Realtime (gpt-realtime)",
+  name: "GPT Realtime",
   provider: "openai",
   supports_live_screen: false,
   supports_thinking: false,
@@ -82,9 +82,10 @@ const openaiModel = {
 const presets = [
   {
     id: "gemini-4-live",
-    name: "Gemini Live (gemini-4-live)",
+    name: "Gemini 4 Live",
     route: "google-gemini:gemini-4-live",
     provider: "google",
+    default_base_url: "https://generativelanguage.googleapis.com",
     recommended: true,
     supports_live_screen: true,
     supports_thinking: true,
@@ -92,12 +93,14 @@ const presets = [
     existing_model_id: null,
     credential_source: "env",
     credential_hint: "GEMINI_API_KEY",
+    reusable_base_url: null,
   },
   {
     id: "gpt-realtime",
-    name: "OpenAI Realtime (gpt-realtime)",
+    name: "GPT Realtime",
     route: "openai:gpt-realtime",
     provider: "openai",
+    default_base_url: "https://api.openai.com/v1",
     recommended: false,
     supports_live_screen: false,
     supports_thinking: false,
@@ -105,12 +108,14 @@ const presets = [
     existing_model_id: null,
     credential_source: "none",
     credential_hint: null,
+    reusable_base_url: null,
   },
   {
     id: "gpt-realtime-2.1",
-    name: "OpenAI Realtime (gpt-realtime-2.1)",
+    name: "GPT Realtime 2.1",
     route: "openai:gpt-realtime-2.1",
     provider: "openai",
+    default_base_url: "https://api.openai.com/v1",
     recommended: false,
     supports_live_screen: false,
     supports_thinking: false,
@@ -118,12 +123,14 @@ const presets = [
     existing_model_id: null,
     credential_source: "none",
     credential_hint: null,
+    reusable_base_url: null,
   },
   {
     id: "gpt-live-1",
-    name: "OpenAI GPT-Live (gpt-live-1)",
+    name: "GPT Live 1",
     route: "openai:gpt-live-1",
     provider: "openai",
+    default_base_url: "https://api.openai.com/v1",
     recommended: false,
     supports_live_screen: false,
     supports_thinking: true,
@@ -131,6 +138,7 @@ const presets = [
     existing_model_id: null,
     credential_source: "none",
     credential_hint: null,
+    reusable_base_url: null,
   },
 ];
 const target = {
@@ -504,9 +512,13 @@ it("updates a single root draft and quick-adds models directly from the realtime
   await user.click(trigger);
   await user.click(
     await screen.findByRole("option", {
-      name: /Gemini Live \(gemini-4-live\)/,
+      name: /Gemini 4 Live/,
     }),
   );
+  const dialog = await screen.findByRole("dialog", {
+    name: "Add Gemini 4 Live",
+  });
+  await user.click(within(dialog).getByRole("button", { name: "Add model" }));
   await waitFor(() =>
     expect(calls).toHaveBeenCalledWith("POST", "/api/computer/quick-model", {
       preset: "gemini-4-live",
@@ -553,25 +565,23 @@ it("prompts for an OpenAI key on quick add and hides thinking level for gpt-real
     expect((trigger as HTMLButtonElement).disabled).toBe(false),
   );
   await user.click(trigger);
-  await user.click(
-    await screen.findByRole("option", {
-      name: /OpenAI Realtime \(gpt-realtime\)/,
-    }),
-  );
+  await user.click(await screen.findByText("GPT Realtime"));
   const dialog = await screen.findByRole("dialog", {
-    name: "Quick add OpenAI Realtime (gpt-realtime)",
+    name: "Add GPT Realtime",
   });
   computerModels = [openaiModel];
   fireEvent.change(within(dialog).getByLabelText("OpenAI API key"), {
     target: { value: "sk-test-openai" },
   });
-  fireEvent.click(
-    within(dialog).getByRole("button", { name: "Save API key and add model" }),
-  );
+  fireEvent.change(within(dialog).getByLabelText("Base URL (optional)"), {
+    target: { value: "https://proxy.example.com/v1" },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add model" }));
   await waitFor(() =>
     expect(calls).toHaveBeenCalledWith("POST", "/api/computer/quick-model", {
       preset: "gpt-realtime",
       api_key: "sk-test-openai",
+      base_url: "https://proxy.example.com/v1",
     }),
   );
   await waitFor(() =>
@@ -588,9 +598,5 @@ it("prompts for an OpenAI key on quick add and hides thinking level for gpt-real
       screen.queryByRole("combobox", { name: "Thinking level" }),
     ).toBeNull(),
   );
-  expect(
-    screen.getByText(
-      "Inspects the desktop with on-demand screenshots instead of continuous video.",
-    ),
-  ).toBeTruthy();
+  expect(screen.getByText("Uses on-demand screenshots.")).toBeTruthy();
 });

@@ -1,13 +1,11 @@
 .modelPopup {
-  width: min(380px, calc(100vw - 24px));
+  width: min(336px, calc(100vw - 24px));
   min-width: var(--anchor-width);
 }
 
 .pickerFooter {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
   padding-top: 6px;
   border-top: 1px solid var(--a13n-border-soft);
 }
@@ -17,7 +15,7 @@
   align-items: center;
   gap: 6px;
   width: 100%;
-  min-height: 32px;
+  min-height: 30px;
   padding: 4px 8px;
   border-radius: var(--harness-radius-control);
   color: var(--a13n-secondary);
@@ -46,13 +44,6 @@
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-}
-
-.modalHint {
-  margin: 0;
-  color: var(--a13n-secondary);
-  font-size: var(--a13n-text-xs);
-  line-height: 17px;
 }
 
 .noticeRow {

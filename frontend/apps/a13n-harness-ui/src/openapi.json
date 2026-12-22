@@ -19419,6 +19419,10 @@
           "provider": {
             "$ref": "#/components/schemas/ComputerModelProvider"
           },
+          "default_base_url": {
+            "type": "string",
+            "title": "Default Base Url"
+          },
           "recommended": {
             "type": "boolean",
             "title": "Recommended",
@@ -19463,6 +19467,17 @@
               }
             ],
             "title": "Credential Hint"
+          },
+          "reusable_base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reusable Base Url"
           }
         },
         "additionalProperties": false,
@@ -19471,7 +19486,8 @@
           "id",
           "name",
           "route",
-          "provider"
+          "provider",
+          "default_base_url"
         ],
         "title": "ComputerQuickModelPreset"
       },
@@ -42215,6 +42231,19 @@
                 "type": "null"
               }
             ]
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
           }
         },
         "additionalProperties": false,

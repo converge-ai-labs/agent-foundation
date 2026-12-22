@@ -127,23 +127,19 @@ function DesktopAndBrowserShortcuts() {
     {
       to: "/settings/environments?tab=runtime",
       label: t("Computer use"),
-      description: t("Local runtime, desktop sharing, and host permissions."),
+      description: t("Local runtime and permissions"),
       icon: Desktop,
     },
     {
       to: "/settings/computer",
       label: t("Live Computer"),
-      description: t(
-        "Real-time voice and screen collaboration on this desktop.",
-      ),
+      description: t("Voice and screen collaboration"),
       icon: Monitor,
     },
     {
       to: "/settings/environments?tab=browser",
       label: t("Host browser"),
-      description: t(
-        "Managed browser runtime, startup mode, and viewer setup.",
-      ),
+      description: t("Managed browser and viewer"),
       icon: Globe,
     },
   ];
