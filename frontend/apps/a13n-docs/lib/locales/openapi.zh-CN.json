@@ -433,6 +433,7 @@
   "The provider's own cursor": "Provider 自身的游标",
   "List Records": "列出记录",
   "Add Record": "添加记录",
+  "Metadata predicate {field, operator, value} or a group with operator \"and\" or \"or\" and operands.": "元数据过滤条件可用 {field, operator, value} 表示，也可以用 \"and\" 或 \"or\" 运算符和 operands 组合多个条件。",
   "The records most similar to the query; the query travels in the body, never the URL.": "与查询最相似的记录；查询放在请求体中，永不放在 URL 中。",
   "Search Records": "搜索记录",
   "Delete Record": "删除记录",

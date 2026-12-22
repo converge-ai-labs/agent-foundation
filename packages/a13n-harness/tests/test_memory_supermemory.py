@@ -13,8 +13,9 @@ from a13n_harness.providers.memory import (
     SUPERMEMORY,
     MemoryRecord,
     MemoryStoreError,
+    RecordMetadata,
     RecordPage,
-    RecordStore,
+    SupermemoryStore,
 )
 
 pytestmark = pytest.mark.anyio
@@ -24,7 +25,7 @@ _NS = "a13n-probe"
 @asynccontextmanager
 async def _store(
     handle: Callable[[httpx2.Request], httpx2.Response], *, timeout: float = 5
-) -> AsyncGenerator[RecordStore]:
+) -> AsyncGenerator[SupermemoryStore]:
     def check(request: httpx2.Request) -> httpx2.Response:
         assert request.url.host == "api.supermemory.ai"
         assert request.headers["Authorization"] == "Bearer test"
@@ -33,6 +34,7 @@ async def _store(
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(check), timeout=timeout) as http:
         async with SUPERMEMORY.open({}, {"api_key": "test"}, namespace=_NS, http=http) as store:
+            assert isinstance(store, SupermemoryStore)
             yield store
         assert not http.is_closed
 
@@ -268,3 +270,72 @@ async def test_timeout_before_mutation_is_a_read_failure() -> None:
         with anyio.fail_after(2), pytest.raises(MemoryStoreError) as exc:
             await store.delete("a")
         assert exc.value.code == "unavailable"
+
+
+async def test_metadata_write_merge_and_filtered_search() -> None:
+
+    tags: RecordMetadata = {"project": "atlas", "priority": 3, "labels": ["work"], "active": True}
+    predicate = {
+        "operator": "and",
+        "operands": [
+            {"field": "project", "operator": "eq", "value": "atlas"},
+            {"field": "priority", "operator": "gte", "value": 2},
+            {"field": "labels", "operator": "arrayContains", "value": "work"},
+        ],
+    }
+    saved: dict[str, object] = {}
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET":
+            return httpx2.Response(200, json=saved)
+        body = json.loads(request.content)
+        if request.url.path.endswith("/search"):
+            assert body["filter"] == predicate and body["searchMode"] == "hybrid"
+            hit = {"similarity": 0.9, "included": {"document": {"id": saved["id"]}}}
+            return httpx2.Response(200, json={"results": [hit]})
+        if request.method == "POST":
+            assert body["metadata"] == tags
+            saved.update(_doc(body["id"], body["content"]), metadata=tags)
+        else:
+            assert request.method == "PATCH" and body["metadata"] == {"priority": 4}
+            saved.update(content=body["content"], metadata={**tags, "priority": 4})
+        return httpx2.Response(200, json={"id": saved["id"]})
+
+    async with _store(handle) as store:
+        record = await store.add("Billing", metadata=tags)
+        assert record.metadata == tags
+        changed = await store.update(record.id, "Monthly billing", metadata={"priority": 4})
+        assert changed.metadata == {**tags, "priority": 4}
+        (match,) = await store.search("billing", limit=2, filter=predicate)
+        assert match.id == record.id and match.text == changed.text and match.metadata == changed.metadata
+
+
+async def test_bad_metadata_or_filter_never_reaches_the_backend() -> None:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        pytest.fail("Unexpected provider request")
+
+    async with _store(handle) as store:
+        with pytest.raises(MemoryStoreError) as error:
+            await store.add("Billing", metadata={"sm_internal_id": "x"})
+        assert error.value.code == "invalid_metadata"
+        for invalid in [
+            {},
+            {"operator": "or", "operands": []},
+            {"field": "priority", "operator": "gt", "value": True},
+            {"field": "project", "operator": "eq", "value": "atlas", "namespace": "other"},
+        ]:
+            with pytest.raises(MemoryStoreError) as error:
+                await store.search("billing", limit=2, filter=invalid)
+            assert error.value.code == "invalid_filter"
+
+
+async def test_unconfirmed_if_provider_drops_submitted_metadata() -> None:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "POST":
+            return httpx2.Response(200, json={"id": "doc"})
+        return httpx2.Response(200, json=_doc("doc", "Billing"))
+
+    async with _store(handle) as store:
+        with pytest.raises(MemoryStoreError) as error:
+            await store.add("Billing", metadata={"project": "atlas"})
+        assert error.value.code == "write_unconfirmed"

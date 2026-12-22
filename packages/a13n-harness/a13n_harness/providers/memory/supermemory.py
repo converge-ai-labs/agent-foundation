@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import secrets
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated
@@ -16,6 +16,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    JsonValue,
     SecretStr,
     StringConstraints,
     ValidationError,
@@ -28,6 +29,7 @@ from a13n_harness.http import ProviderHttpError, bounded_response_body
 from ..endpoint_policy import EndpointPolicyError
 from .contracts import MemoryRecord, MemoryStoreError, RecordPage, RecordStore, validate_record_text
 from .definition import MemoryProviderDefinition
+from .supermemory_options import RecordFilter, RecordMetadata, validated_filter, validated_metadata
 
 _RESPONSE_BYTES = 8 * 1024 * 1024
 _PROCESSING = {"queued", "extracting", "chunking", "embedding", "indexing"}
@@ -73,6 +75,7 @@ class _System(BaseModel):
 
 class _Document(_Source):
     content: str | None
+    metadata: dict[str, JsonValue] | None = None
     system: _System
 
     def record(self, score: float | None = None) -> MemoryRecord:
@@ -83,6 +86,7 @@ class _Document(_Source):
             text=self.content,
             score=score,
             updated_at=self.system.updated_at,
+            metadata=self.metadata or None,
         )
 
 
@@ -97,6 +101,20 @@ class _Hit(BaseModel):
 
 class _Search(BaseModel):
     results: list[_Hit]
+
+
+class _Fact(BaseModel):
+    memory: str
+
+
+class _Profile(BaseModel):
+    static: list[_Fact]
+    dynamic: list[_Fact]
+    buckets: dict[str, list[_Fact]]
+
+
+class _ProfileResponse(BaseModel):
+    profile: _Profile
 
 
 class _Pagination(BaseModel):
@@ -194,13 +212,31 @@ class _SupermemoryStore:
         except TimeoutError:
             raise (_unconfirmed() if writing else _unavailable()) from None
 
-    async def search(self, query: str, *, limit: int) -> tuple[MemoryRecord, ...]:
+    async def sm_get_profile(self, *, buckets: Sequence[str] | None = None) -> dict[str, JsonValue]:
+        body = {} if buckets is None else {"buckets": buckets}
+        result = await self._request("POST", "/profile", _ProfileResponse, body=body)
+        assert result is not None
+        profile = result.profile
+        # Profile fact IDs (including synthesized summaries) are not editable record IDs.
+        return {
+            "static": [fact.memory for fact in profile.static],
+            "dynamic": [fact.memory for fact in profile.dynamic],
+            "buckets": {
+                key: [fact.memory for fact in facts]
+                for key, facts in profile.buckets.items()
+                if buckets is None or key in buckets
+            },
+        }
+
+    async def search(self, query: str, *, limit: int, filter: RecordFilter | None = None) -> tuple[MemoryRecord, ...]:
         body: dict[str, object] = {
             "query": query,
             "searchMode": "hybrid",
             "include": {"documents": True},
             "limit": min(limit, 100),
         }
+        if filter is not None:
+            body["filter"] = validated_filter(filter)
         result = await self._request("POST", "/search", _Search, body=body)
         assert result is not None
         # Both chunks and learned facts can match the same source. Keep its first rank.
@@ -247,15 +283,17 @@ class _SupermemoryStore:
         records = tuple(doc.record() for doc in result.documents[skip:size] if doc.content is not None)
         return RecordPage(records, str((page + 1) * size) if result.pagination.has_more else None)
 
-    async def add(self, text: str) -> MemoryRecord:
-        return await self._write(None, text)
+    async def add(self, text: str, *, metadata: RecordMetadata | None = None) -> MemoryRecord:
+        return await self._write(None, text, metadata)
 
-    async def update(self, record_id: str, text: str) -> MemoryRecord:
-        return await self._write(record_id, text)
+    async def update(self, record_id: str, text: str, *, metadata: RecordMetadata | None = None) -> MemoryRecord:
+        return await self._write(record_id, text, metadata)
 
-    async def _write(self, record_id: str | None, text: str) -> MemoryRecord:
+    async def _write(self, record_id: str | None, text: str, metadata: RecordMetadata | None) -> MemoryRecord:
         validate_record_text(text, max_chars=8000)
         body: dict[str, object] = {"content": text, "taskType": "memory"}
+        if metadata is not None:
+            body["metadata"] = validated_metadata(metadata)
         if record_id is None:
             # Reusing a caller-defined ID would append to an existing source.
             body["id"] = "rec_" + secrets.token_urlsafe(16)
@@ -270,9 +308,9 @@ class _SupermemoryStore:
                 raise _missing()
             if record_id is not None and source.id != record_id:
                 raise _unconfirmed()
-            return await self._confirm(source.id, text)
+            return await self._confirm(source.id, text, metadata)
 
-    async def _confirm(self, record_id: str, text: str) -> MemoryRecord:
+    async def _confirm(self, record_id: str, text: str, metadata: RecordMetadata | None) -> MemoryRecord:
         # Indexed chunks are enough for hybrid recall. Learned memories can form later.
         delay = 0.1
         try:
@@ -281,6 +319,12 @@ class _SupermemoryStore:
                 if document is None:
                     break
                 if document.system.status == "done" and document.content == text:
+                    stored = document.metadata or {}
+                    if metadata and any(
+                        stored.get(k) != v or isinstance(stored.get(k), bool) != isinstance(v, bool)
+                        for k, v in metadata.items()
+                    ):
+                        raise _unconfirmed()
                     return document.record()
                 if document.system.status not in _PROCESSING:
                     break

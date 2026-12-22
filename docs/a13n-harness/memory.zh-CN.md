@@ -83,20 +83,30 @@ async with (
 
 每次 Run 启动时，`<memory-recall>` 会自动注入最相关的记录（设置 `recall=False` 可关闭自动召回）。模型通过 `memory_record_search`、`memory_record_list`、`memory_record_add`、`memory_record_update` 与 `memory_record_delete` 检索和更新记录（`read` 挂载仅开放检索与列表）。自定义向量后端可实现 `RecordStore`。
 
-使用托管的 Supermemory 时，请设置 `SUPERMEMORY_API_KEY`，并为每份记忆分配独立的命名空间。
+使用托管的 Supermemory 时，请设置 `SUPERMEMORY_API_KEY`，并为每份记忆分配独立的命名空间。以下示例为记录添加项目标签，并在该项目内检索：
 
 ```python
 import os
-from a13n_harness.providers.memory import SUPERMEMORY
+from a13n_harness.providers.memory import SUPERMEMORY, SupermemoryStore
 
 async with SUPERMEMORY.open(
     {}, {"api_key": os.environ["SUPERMEMORY_API_KEY"]}, namespace="alice_facts"
 ) as store:
-    await store.add("We chose monthly billing.")
-    for match in await store.search("billing", limit=5):
-        print(match.text)
+    assert isinstance(store, SupermemoryStore)
+    record = await store.add("We chose monthly billing.", metadata={"project": "atlas"})
+    matches = await store.search(
+        "billing", limit=5, filter={"field": "project", "operator": "eq", "value": "atlas"}
+    )
+    for match in matches:
+        print(match.text, match.metadata)
 ```
 
 空配置默认使用 `https://api.supermemory.ai`。如需使用其他可信端点，请将第一个参数设为 `{"base_url": "https://memory.example.com"}`。默认 HTTP 客户端只允许访问公网 HTTPS 端点。
 
 命名空间长度为 1 至 100 个字符，可使用英文字母、数字、下划线、冒号和连字符。混合搜索会把匹配的文本片段和提取出的记忆对应到原始记录，同一条记录只返回一次。写入时会等待索引完成并核对原文，记忆提取可在后台继续。如果收到 `write_unconfirmed`，请先查看已有记录，再决定是否重新写入。
+
+挂载 Supermemory 后，模型还可以调用只读工具 `sm_get_profile`。例如，挂载名为 `facts` 时，`sm_get_profile(memory="facts", buckets=["work"])` 会返回长期稳定的事实（`profile.static`）、近期动态（`profile.dynamic`）和所选分类（`profile.buckets`）。省略 `buckets` 即可读取全部自定义分类。即使设置了 `recall=False`，模型仍可按需读取画像。若要为每位用户维护独立画像，请为每人分配单独的命名空间。
+
+在 Supermemory 挂载上，`memory_record_add` 和 `memory_record_update` 支持可选的 `metadata`。值可以是字符串、数字、布尔值或字符串数组。更新某个键时，其他键保持不变。调用 `memory_record_search` 时传入 [Supermemory 过滤条件](https://supermemory.ai/docs/v5/api-reference/recall-search/search-memories) 即可缩小本次检索的范围。例如，使用 `{"operator":"and","operands":[{"field":"project","operator":"eq","value":"atlas"},{"field":"priority","operator":"gte","value":2}]}` 同时按项目和优先级筛选。Supermemory 会保留 `version` 等索引字段，建议使用 `project_version` 等业务专用键名。
+
+显式检索和列出记录时，结果会包含已有的元数据。自动召回仍会检索整个挂载，只返回常规记录字段。需要隔离访问权限时，请使用独立的命名空间。

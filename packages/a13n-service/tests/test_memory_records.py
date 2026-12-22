@@ -456,3 +456,14 @@ async def test_a_backend_answer_over_the_byte_bound_is_a_classified_failure(serv
         await deliver_purges(service)
         [purge] = await purges(service)
         assert (purge.status, purge.last_error) == ("pending", "unavailable")
+
+
+async def test_unsupported_record_options_do_not_silently_widen_a_query(service) -> None:
+    memory = await create_record_memory(service, await with_fake_records(service))
+    records = f"{service.api}/memories/{memory['id']}/records"
+    predicate = {"field": "project", "operator": "eq", "value": "atlas"}
+    search = await service.client.post(records + "/search", json={"query": "billing", "filter": predicate})
+    assert search.status_code == 400 and refused_field(search) == "filter"
+    write = await service.client.post(records, json={"text": "Monthly", "metadata": {"project": "atlas"}})
+    assert write.status_code == 400 and refused_field(write) == "metadata"
+    assert not BACKEND.calls

@@ -18,6 +18,7 @@ from a13n_service.tenancy.authorize import BUILT_IN_ROLES, ExecutionAuthority, G
 
 from .conftest import domain_http
 from .records_support import BACKEND, create_record_memory, with_fake_records
+from .test_providers import Replying, serving
 from .test_runs_memory import text, tool_names, tool_result
 
 pytestmark = pytest.mark.anyio
@@ -122,6 +123,49 @@ async def test_a_failing_recall_or_an_unusable_memory_does_not_fail_the_run(serv
     request = await scripted_model.request()
     assert RECALL not in text(request) and memory_tools(request) == set()
     assert (await runs_kit.get_run(service, started["run"]["id"]))["status"] == "completed"
+
+
+async def test_profile_reads_recheck_the_provider_on_a_read_only_mount(service, scripted_model, runs_kit) -> None:
+    calls: list[str] = []
+
+    class Profile(Replying):
+        def do_POST(self) -> None:
+            calls.append(self.path)
+            self.reply(200, b'{"profile":{"static":[],"dynamic":[{"memory":"Learning French"}],"buckets":{}}}')
+
+    with serving(Profile) as port:
+        config = {"base_url": f"http://127.0.0.1:{port}"}
+        provider = (
+            await service.client.post(
+                f"{service.api}/memory-providers",
+                json={"name": "SM", "type": "supermemory", "config": config, "credential": {"api_key": "test"}},
+            )
+        ).json()
+        memory = (
+            await service.client.post(
+                f"{service.api}/memories",
+                json={"name": "Facts", "type": "supermemory", "provider_id": provider["id"]},
+            )
+        ).json()
+        agent = await runs_kit.create_agent(service, scripted_model)
+        gate = asyncio.Event()
+        scripted_model.call("sm_get_profile", {"memory": "facts"}, call_id="first")
+        scripted_model.call("sm_get_profile", {"memory": "facts"}, call_id="again", gate=gate)
+        scripted_model.say("Done")
+        await runs_kit.start_thread(service, agent, "My profile", memories=[mount(memory, "read", recall=False)])
+        running = await runs_kit.attempt(service)
+        assert "sm_get_profile" in tool_names(await scripted_model.request())
+        assert "Learning French" in tool_result(await scripted_model.request(), "first")
+        disabled = await service.client.patch(
+            f"{service.api}/memory-providers/{provider['id']}",
+            json={"enabled": False},
+            headers=runs_kit.if_match(provider),
+        )
+        assert disabled.status_code == 200, disabled.text
+        gate.set()
+        await running
+        assert "unavailable" in tool_result(await scripted_model.request(), "again")
+        assert calls == [f"/ns/{memory['namespace']}/profile"]
 
 
 async def test_a_transport_failure_reaches_the_model_as_a_store_error(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]

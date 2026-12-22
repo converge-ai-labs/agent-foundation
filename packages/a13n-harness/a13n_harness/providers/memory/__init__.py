@@ -29,6 +29,7 @@ from .mem0 import (
     Mem0PlatformConfiguration,
 )
 from .supermemory import SUPERMEMORY, SupermemoryConfiguration, SupermemoryCredential
+from .supermemory_options import RecordFilter, RecordMetadata, SupermemoryStore
 
 __all__ = [
     "BUILT_IN_MEMORY_PROVIDERS",
@@ -52,11 +53,14 @@ __all__ = [
     "MemoryRecord",
     "MemoryStoreError",
     "Origin",
+    "RecordFilter",
+    "RecordMetadata",
     "RecordPage",
     "RecordStore",
     "SearchableFileStore",
     "SupermemoryConfiguration",
     "SupermemoryCredential",
+    "SupermemoryStore",
     "describe",
     "validate_directory",
     "validate_path",

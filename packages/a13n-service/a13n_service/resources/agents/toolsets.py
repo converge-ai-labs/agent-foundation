@@ -621,6 +621,13 @@ _TOOLSETS: tuple[_Toolset, ...] = (
                 "memory_record_delete",
                 description="Delete a memory record",
             ),
+            _Tool(
+                "record_sm_get_profile",
+                "Get Supermemory profile",
+                "memory.record.sm_get_profile",
+                "sm_get_profile",
+                description="Read stable facts, recent context and custom buckets from a mounted Supermemory profile",
+            ),
         ),
         description="Read and change the memories a session mounts.",
     ),

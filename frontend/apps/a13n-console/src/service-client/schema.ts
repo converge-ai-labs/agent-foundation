@@ -12966,6 +12966,10 @@ export interface components {
     };
     /** MemoryRecordSearch */
     MemoryRecordSearch: {
+      /** Filter */
+      filter?: {
+        [key: string]: unknown;
+      } | null;
       /**
        * Limit
        * @default 10
@@ -12997,6 +13001,10 @@ export interface components {
     };
     /** MemoryRecordText */
     MemoryRecordText: {
+      /** Metadata */
+      metadata?: {
+        [key: string]: string | number | boolean | string[];
+      } | null;
       /** Text */
       text: string;
     };
@@ -13007,6 +13015,10 @@ export interface components {
     MemoryRecordView: {
       /** Id */
       id: string;
+      /** Metadata */
+      metadata?: {
+        [key: string]: components["schemas"]["JsonValue"];
+      } | null;
       provenance?: components["schemas"]["MemoryRecordProvenance"] | null;
       /** Score */
       score?: number | null;

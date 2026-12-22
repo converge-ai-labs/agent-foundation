@@ -50,6 +50,8 @@ curl -X POST "${A13N_SERVICE_URL%/}/api/v1/memories" \
 
 运行启动时若启用了 `recall`（默认 `true`），会自动检索并注入最相关的前若干条记录（`memory.recall_limit`，默认 5 条）。可通过 `/api/v1/memories/{id}/records` 直接管理记录：`GET`（分页列表）、`POST .../search`（`{query}`）、`POST`（`{text}`）、`PUT .../{record_id}`（`{text}`）与 `DELETE .../{record_id}`。
 
+使用 Supermemory 时，可在创建或更新记录的请求体中加入 `metadata`，例如 `{"text":"We chose monthly billing.","metadata":{"project":"atlas"}}`。更新时仅合并所提供的键。向 `POST .../records/search` 发送 `{"query":"billing","filter":{"field":"project","operator":"eq","value":"atlas"}}` 可限定本次检索范围。智能体可向相应的记录工具传入相同字段。过滤条件不影响自动召回或其他读取操作。需要隔离访问权限时，请使用独立的记忆。
+
 ## 在线程上挂载记忆
 
 携带**线程**的 `If-Match` 在单个线程上挂载最多 8 个独立记忆（也可在智能体 `config.memory_mounts` 中设置默认挂载）：
@@ -61,3 +63,5 @@ curl -X POST "${A13N_SERVICE_URL%/}/api/v1/threads/$THREAD/memories" \
 ```
 
 启用 `memory` [内置工具集](tools.md#built-in-toolsets)后，文件记忆暴露 `memory_file_*`（[文件工具](../a13n-harness/memory.md#what-the-model-gets)），记录记忆暴露 `memory_record_*`（`read` 权限挂载仅暴露读取与检索工具）。
+
+对于挂载名为 `team` 的 Supermemory 记忆，智能体可以调用 `sm_get_profile(memory="team", buckets=["work"])`，读取长期稳定的事实、近期动态和所选自定义分类。省略 `buckets` 即可读取全部分类。画像涵盖挂载记忆的整个命名空间。若要为每位用户维护独立画像，请为每人创建单独的记忆。如需单独禁用此工具，请在智能体配置中将 `toolsets.memory.tools.record_sm_get_profile.enabled` 设为 `false`。
