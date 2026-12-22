@@ -1876,6 +1876,9 @@ export function NativeWorkspace({
                 <DeviceBrowserChip
                   threadId={threadId}
                   bindings={browsers}
+                  active={
+                    thread.data?.thread.root_activity?.state !== "inactive"
+                  }
                   noticeHost={browserNoticeHost}
                 />
               )}
