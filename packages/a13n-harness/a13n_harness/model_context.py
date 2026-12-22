@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Awaitable, Callable, Iterable
 from copy import copy, deepcopy
 from dataclasses import dataclass, field, replace
@@ -9,8 +10,8 @@ from enum import StrEnum
 from hashlib import sha256
 from typing import Literal, Protocol, cast
 
-from pydantic_ai import RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
+from pydantic_ai import ModelRetry, RunContext
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, WrapModelRequestHandler
 from pydantic_ai.messages import (
     BaseToolCallPart,
     BaseToolReturnPart,
@@ -316,6 +317,9 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
         self._request_confirmations: tuple[Callable[[], None], ...] = ()
         self._request_events_emitted = False
         self._cache_point: CachePoint | None = None
+        self._retain_request_blocks = False
+        self._sent_request_tail: _PromptPart | None = None
+        self._attempt_responded = False
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> ModelContextCoordinatorCapability:
         return ModelContextCoordinatorCapability()
@@ -330,6 +334,9 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
         # resolve defaults against the actual attempt model, including on fallback.
         request_context = await _detach_compacted_remote_history(ctx, request_context)
         self._cache_point = None
+        self._retain_request_blocks = False
+        self._sent_request_tail = None
+        self._attempt_responded = False
         if not self._request_blocks:
             return request_context
         # Background compaction can replace the projection before the first attempt.
@@ -338,15 +345,60 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
             for confirm in self._request_confirmations:
                 confirm()
             await _emit_context_input(ctx, self._request_blocks)
-        if not _has_conversation_content(request_context.messages):
+        self._retain_request_blocks = _requires_retained_request_context(request_context)
+        if self._retain_request_blocks or not _has_conversation_content(request_context.messages):
             return request_context
         self._cache_point, settings = _request_tail_cache(request_context)
         return replace(request_context, model_settings=settings)
 
     def get_wrapper_model(self, model: Model) -> Model | None:
         if self._request_blocks:
-            return _RequestContextModel(model, self._request_blocks, self._cache_point)
+            return _RequestContextModel(
+                model,
+                self._request_blocks,
+                self._cache_point,
+                on_tail=self._record_sent_tail if self._retain_request_blocks else None,
+            )
         return None
+
+    def _record_sent_tail(self, tail: _PromptPart) -> None:
+        self._sent_request_tail = tail
+
+    def _commit_retained_request_tail(self, messages: list[ModelMessage]) -> None:
+        if not self._retain_request_blocks or self._sent_request_tail is None:
+            return
+        if not messages or not isinstance(final := messages[-1], ModelRequest):
+            return
+        tail, items = self._sent_request_tail
+        messages[-1] = annotate_prompt(replace(final, parts=(*final.parts, tail)), len(final.parts), items)
+        self._sent_request_tail = None
+
+    async def after_model_request(
+        self,
+        ctx: RunContext[AgentContext],
+        *,
+        request_context: ModelRequestContext,
+        response: ModelResponse,
+    ) -> ModelResponse:
+        del ctx, request_context
+        self._attempt_responded = True
+        return response
+
+    async def wrap_model_request(
+        self,
+        ctx: RunContext[AgentContext],
+        *,
+        request_context: ModelRequestContext,
+        handler: WrapModelRequestHandler,
+    ) -> ModelResponse:
+        try:
+            response = await handler(request_context)
+        except ModelRetry:
+            if self._attempt_responded:
+                self._commit_retained_request_tail(ctx.messages)
+            raise
+        self._commit_retained_request_tail(ctx.messages)
+        return response
 
     async def before_model_request(
         self,
@@ -363,6 +415,9 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
         self._request_confirmations = ()
         self._request_events_emitted = False
         self._cache_point = None
+        self._retain_request_blocks = False
+        self._sent_request_tail = None
+        self._attempt_responded = False
         compaction = ctx.capabilities.get(COMPACTION_CAPABILITY_ID)
         if ctx.deps._compacting or (isinstance(compaction, CompactionCapability) and compaction.generating_summary):
             return request_context
@@ -465,10 +520,18 @@ async def _detach_compacted_remote_history(
 
 
 class _RequestContextModel(WrapperModel):
-    def __init__(self, model: Model, blocks: tuple[ModelContextBlock, ...], cache_point: CachePoint | None) -> None:
+    def __init__(
+        self,
+        model: Model,
+        blocks: tuple[ModelContextBlock, ...],
+        cache_point: CachePoint | None,
+        *,
+        on_tail: Callable[[_PromptPart], None] | None = None,
+    ) -> None:
         super().__init__(model)
         self._blocks = blocks
         self._cache_point = cache_point
+        self._on_tail = on_tail
 
     def prepare_messages(
         self, messages: list[ModelMessage], model_request_parameters: ModelRequestParameters | None = None
@@ -481,9 +544,41 @@ class _RequestContextModel(WrapperModel):
             if anchor and (_ends_at_cache_point(final) or not _has_conversation_content(messages)):
                 anchor = None
             tail, items = _prompt_part(self._blocks, cache_point=anchor)
+            if self._on_tail is not None:
+                self._on_tail((tail, items))
             updated = annotate_prompt(replace(final, parts=(*final.parts, tail)), len(final.parts), items)
             messages = [*messages[:-1], updated]
         return super().prepare_messages(messages, model_request_parameters)
+
+
+def _unwrap_model(model: Model) -> Model:
+    while isinstance(model, WrapperModel):
+        model = model.wrapped
+    return model
+
+
+def _is_openai_responses_model(model: Model) -> bool:
+    # Avoid importing `openai` at CLI/WebUI startup; any live Responses instance has already loaded its defining module.
+    module = sys.modules.get("pydantic_ai.models.openai._responses_model")
+    responses_model = getattr(module, "OpenAIResponsesModel", None)
+    return isinstance(responses_model, type) and isinstance(model, responses_model)
+
+
+def _requires_retained_request_context(request: ModelRequestContext) -> bool:
+    """Whether the serving model binds continuation or encrypted reasoning to the sent tail."""
+    model = _unwrap_model(request.model)
+    effective = (
+        merge_model_settings(model.settings, merge_model_settings(request.model.settings, request.model_settings)) or {}
+    )
+    if _is_openai_responses_model(model):
+        return (
+            effective.get("openai_transport") == "websocket"
+            or effective.get("openai_previous_response_id") is not None
+            or bool(model.profile.get("openai_supports_encrypted_reasoning_content", False))
+        )
+    if isinstance(model, AnthropicModel):
+        return effective.get("anthropic_previous_message_id") is not None
+    return getattr(model, "system", None) == "xai" and effective.get("xai_previous_response_id") is not None
 
 
 def _has_conversation_content(messages: list[ModelMessage]) -> bool:
@@ -512,9 +607,7 @@ def _ends_at_cache_point(final: ModelRequest) -> bool:
 
 def _request_tail_cache(request: ModelRequestContext) -> tuple[CachePoint | None, ModelSettings | None]:
     """Move Anthropic's rolling breakpoint ahead of the transient text."""
-    model = request.model
-    while isinstance(model, WrapperModel):
-        model = model.wrapped
+    model = _unwrap_model(request.model)
     settings = request.model_settings
     if not isinstance(model, AnthropicModel):
         return None, settings

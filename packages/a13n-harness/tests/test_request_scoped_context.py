@@ -387,3 +387,456 @@ async def test_native_compaction_never_reads_the_ephemeral_tail_but_dispatch_sti
     assert len(_runtime_contents(seen[0])) == 1
     assert "Durable summary" in result.state.model_dump_json()
     assert _runtime_contents(result.state.message_history) == []
+
+
+async def test_responses_websocket_tool_loop_retains_tail_and_chains_previous_response_id():
+    from a13n_harness.models.responses import ResponsesModel
+    from openai import AsyncOpenAI
+    from websockets.asyncio.server import serve
+
+    requests: list[dict] = []
+
+    def tool_call_events(response_id: str, call_id: str) -> list[dict]:
+        response = {
+            "id": response_id,
+            "created_at": 1,
+            "model": "gpt-6.2-sol",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": True,
+            "tool_choice": "auto",
+            "tools": [],
+        }
+        item = {
+            "type": "function_call",
+            "id": f"fc_{call_id}",
+            "call_id": call_id,
+            "name": "_operation",
+            "arguments": "{}",
+            "status": "completed",
+        }
+        return [
+            {"type": "response.created", "sequence_number": 0, "response": {**response, "status": "in_progress"}},
+            {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": item},
+            {"type": "response.output_item.done", "sequence_number": 2, "output_index": 0, "item": item},
+            {"type": "response.completed", "sequence_number": 3, "response": {**response, "status": "completed"}},
+        ]
+
+    def text_events(response_id: str) -> list[dict]:
+        response = {
+            "id": response_id,
+            "created_at": 1,
+            "model": "gpt-6.2-sol",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": True,
+            "tool_choice": "auto",
+            "tools": [],
+        }
+        return [
+            {"type": "response.created", "sequence_number": 0, "response": {**response, "status": "in_progress"}},
+            {
+                "type": "response.output_item.added",
+                "sequence_number": 1,
+                "output_index": 0,
+                "item": {
+                    "type": "message",
+                    "id": "msg-done",
+                    "role": "assistant",
+                    "content": [],
+                    "status": "in_progress",
+                },
+            },
+            {
+                "type": "response.content_part.added",
+                "sequence_number": 2,
+                "output_index": 0,
+                "content_index": 0,
+                "item_id": "msg-done",
+                "part": {"type": "output_text", "text": "", "annotations": []},
+            },
+            {
+                "type": "response.output_text.delta",
+                "sequence_number": 3,
+                "output_index": 0,
+                "content_index": 0,
+                "item_id": "msg-done",
+                "delta": "done",
+            },
+            {"type": "response.completed", "sequence_number": 4, "response": {**response, "status": "completed"}},
+        ]
+
+    async def respond(socket):
+        async for raw in socket:
+            payload = json.loads(raw)
+            requests.append(payload)
+            step = len(requests)
+            frames = tool_call_events(f"resp-{step}", f"call-{step}") if step < 3 else text_events(f"resp-{step}")
+            for event in frames:
+                await socket.send(json.dumps(event))
+
+    async with serve(respond, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        async with httpx2.AsyncClient() as http:
+            provider = OpenAIProvider(
+                openai_client=AsyncOpenAI(api_key="test-key", base_url=f"http://127.0.0.1:{port}/v1", http_client=http)
+            )
+            model = ResponsesModel(
+                "gpt-6.2-sol",
+                provider=provider,
+                settings={"openai_transport": "websocket", "openai_store": False},
+            )
+            executable = HarnessBuilder(instrumentation=None).build(
+                AgentSpec(instructions="Keep standing instructions."),
+                output_type=str,
+                model=model,
+                capabilities=(
+                    Capability(tools=[_operation], id="test-tools"),
+                    RuntimeContextCapability(),
+                    HandoffCapability(HandoffConfiguration(summary_reminder_tokens=0)),
+                ),
+            )
+            result = await executable.run("Start")
+
+    assert result.output_or_raise() == "done"
+    assert len(requests) == 3
+    assert requests[0].get("previous_response_id") is None
+    assert requests[1]["previous_response_id"] == "resp-1"
+    assert requests[2]["previous_response_id"] == "resp-2"
+    # Incremental continuation sends only the new step's items, never replaying earlier steps.
+    assert "Start" not in json.dumps(requests[1]["input"])
+    assert "Start" not in json.dumps(requests[2]["input"])
+    assert json.dumps(requests[1]["input"]).count("<runtime-context ") == 1
+    assert json.dumps(requests[2]["input"]).count("<runtime-context ") == 1
+    assert len(_runtime_contents(result.state.message_history)) == 3
+
+
+@pytest.mark.parametrize(
+    ("model_name", "retain_tail"),
+    [
+        pytest.param("gpt-6.2-sol", True, id="encrypted-reasoning-retains"),
+        pytest.param("gpt-4.1", False, id="non-reasoning-stateless-omits"),
+    ],
+)
+async def test_stateless_http_responses_retains_tail_only_when_encrypted_reasoning_is_supported(
+    model_name: str,
+    retain_tail: bool,
+):
+    from a13n_harness.models.responses import ResponsesModel
+    from openai import AsyncOpenAI
+
+    payloads: list[dict] = []
+
+    async def handle(request):
+        payload = json.loads(request.content)
+        payloads.append(payload)
+        step = len(payloads)
+        response = {
+            "id": f"resp-{step}",
+            "created_at": 1,
+            "model": model_name,
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": True,
+            "tool_choice": "auto",
+            "tools": [],
+        }
+        if step == 1:
+            item = {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call-1",
+                "name": "_operation",
+                "arguments": "{}",
+                "status": "completed",
+            }
+            frames = [
+                {"type": "response.created", "sequence_number": 0, "response": {**response, "status": "in_progress"}},
+                {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": item},
+                {"type": "response.output_item.done", "sequence_number": 2, "output_index": 0, "item": item},
+                {"type": "response.completed", "sequence_number": 3, "response": {**response, "status": "completed"}},
+            ]
+        else:
+            frames = [
+                {"type": "response.created", "sequence_number": 0, "response": {**response, "status": "in_progress"}},
+                {
+                    "type": "response.output_item.added",
+                    "sequence_number": 1,
+                    "output_index": 0,
+                    "item": {
+                        "type": "message",
+                        "id": "msg-done",
+                        "role": "assistant",
+                        "content": [],
+                        "status": "in_progress",
+                    },
+                },
+                {
+                    "type": "response.content_part.added",
+                    "sequence_number": 2,
+                    "output_index": 0,
+                    "content_index": 0,
+                    "item_id": "msg-done",
+                    "part": {"type": "output_text", "text": "", "annotations": []},
+                },
+                {
+                    "type": "response.output_text.delta",
+                    "sequence_number": 3,
+                    "output_index": 0,
+                    "content_index": 0,
+                    "item_id": "msg-done",
+                    "delta": "done",
+                },
+                {"type": "response.completed", "sequence_number": 4, "response": {**response, "status": "completed"}},
+            ]
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content="".join(f"data: {json.dumps(event)}\n\n" for event in frames),
+        )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as http:
+        provider = OpenAIProvider(openai_client=AsyncOpenAI(api_key="test-key", http_client=http))
+        model = ResponsesModel(
+            model_name,
+            provider=provider,
+            settings={"openai_transport": "http", "openai_store": False},
+        )
+        executable = HarnessBuilder(instrumentation=None).build(
+            AgentSpec(instructions="Keep standing instructions."),
+            output_type=str,
+            model=model,
+            capabilities=(
+                Capability(tools=[_operation], id="test-tools"),
+                RuntimeContextCapability(),
+            ),
+        )
+        result = await executable.run("Start")
+
+    assert result.output_or_raise() == "done"
+    assert len(payloads) == 2
+    first_input, second_input = payloads[0]["input"], payloads[1]["input"]
+    if retain_tail:
+        # Step 2 replays Step 1's complete input prefix (including its <runtime-context> tail) byte-for-byte.
+        assert json.dumps(second_input[: len(first_input)]) == json.dumps(first_input)
+        assert len(_runtime_contents(result.state.message_history)) == 2
+    else:
+        assert json.dumps(second_input[: len(first_input) - 1]) == json.dumps(first_input[:-1])
+        assert json.dumps(second_input).count("<runtime-context ") == 1
+        assert _runtime_contents(result.state.message_history) == []
+
+
+async def test_native_compaction_on_responses_websocket_keeps_tail_out_of_compaction_and_chains_next_turn():
+    from a13n_harness.models.responses import ResponsesModel
+    from openai import AsyncOpenAI
+    from websockets.asyncio.server import serve
+
+    requests: list[dict] = []
+    compacted: list[list[ModelMessage]] = []
+
+    class CompactOnce(AbstractCapability[AgentContext]):
+        def __init__(self) -> None:
+            self._done = False
+
+        async def before_model_request(self, ctx, request_context):
+            if not self._done:
+                self._done = True
+                ctx.request_compaction()
+            return request_context
+
+        async def compact_history(self, ctx, request: CompactionRequest):
+            compacted.append(request.messages)
+            final = request.messages[-1]
+            assert isinstance(final, ModelRequest)
+            summary = CompactionPart(content="Durable summary")
+            return CompactionResult(
+                messages=[replace(final, parts=[summary, *final.parts])],
+                part=summary,
+                handler="test",
+            )
+
+    def ok_events(response_id: str) -> list[dict]:
+        response = {
+            "id": response_id,
+            "created_at": 1,
+            "model": "gpt-4.1",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": True,
+            "tool_choice": "auto",
+            "tools": [],
+        }
+        return [
+            {"type": "response.created", "sequence_number": 0, "response": {**response, "status": "in_progress"}},
+            {
+                "type": "response.output_item.added",
+                "sequence_number": 1,
+                "output_index": 0,
+                "item": {
+                    "type": "message",
+                    "id": f"msg-{response_id}",
+                    "role": "assistant",
+                    "content": [],
+                    "status": "in_progress",
+                },
+            },
+            {
+                "type": "response.content_part.added",
+                "sequence_number": 2,
+                "output_index": 0,
+                "content_index": 0,
+                "item_id": f"msg-{response_id}",
+                "part": {"type": "output_text", "text": "", "annotations": []},
+            },
+            {
+                "type": "response.output_text.delta",
+                "sequence_number": 3,
+                "output_index": 0,
+                "content_index": 0,
+                "item_id": f"msg-{response_id}",
+                "delta": "done",
+            },
+            {"type": "response.completed", "sequence_number": 4, "response": {**response, "status": "completed"}},
+        ]
+
+    async def respond(socket):
+        async for raw in socket:
+            payload = json.loads(raw)
+            requests.append(payload)
+            for event in ok_events(f"resp-{len(requests)}"):
+                if "response" in event:
+                    event["response"]["store"] = True
+                await socket.send(json.dumps(event))
+
+    async with serve(respond, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        async with httpx2.AsyncClient() as http:
+            provider = OpenAIProvider(
+                openai_client=AsyncOpenAI(api_key="test-key", base_url=f"http://127.0.0.1:{port}/v1", http_client=http)
+            )
+            model = ResponsesModel(
+                "gpt-4.1",
+                provider=provider,
+                settings={"openai_transport": "websocket", "openai_store": True},
+            )
+            executable = HarnessBuilder(instrumentation=None).build(
+                AgentSpec(),
+                output_type=str,
+                model=model,
+                capabilities=(CompactOnce(), RuntimeContextCapability()),
+            )
+            first = await executable.run("Start")
+            second = await executable.run("Continue", previous_state=first.state)
+
+    assert first.output_or_raise() == "done"
+    assert second.output_or_raise() == "done"
+    assert len(compacted) == 1
+    assert _runtime_contents(compacted[0]) == []
+    assert len(requests) == 2
+    assert requests[0].get("previous_response_id") is None
+    assert requests[1]["previous_response_id"] == "resp-1"
+    assert "Durable summary" not in json.dumps(requests[1]["input"])
+    assert len(_runtime_contents(second.state.message_history)) == 2
+
+
+async def test_model_fallback_from_anthropic_to_responses_websocket_retains_tail_and_chains():
+    from a13n_harness.models.responses import ResponsesModel
+    from openai import AsyncOpenAI
+    from pydantic_ai.capabilities.model_fallback import ModelFallback
+    from websockets.asyncio.server import serve
+
+    ws_requests: list[dict] = []
+
+    def ok_events(response_id: str) -> list[dict]:
+        response = {
+            "id": response_id,
+            "created_at": 1,
+            "model": "gpt-4.1",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": True,
+            "tool_choice": "auto",
+            "tools": [],
+        }
+        return [
+            {"type": "response.created", "sequence_number": 0, "response": {**response, "status": "in_progress"}},
+            {
+                "type": "response.output_item.added",
+                "sequence_number": 1,
+                "output_index": 0,
+                "item": {
+                    "type": "message",
+                    "id": f"msg-{response_id}",
+                    "role": "assistant",
+                    "content": [],
+                    "status": "in_progress",
+                },
+            },
+            {
+                "type": "response.content_part.added",
+                "sequence_number": 2,
+                "output_index": 0,
+                "content_index": 0,
+                "item_id": f"msg-{response_id}",
+                "part": {"type": "output_text", "text": "", "annotations": []},
+            },
+            {
+                "type": "response.output_text.delta",
+                "sequence_number": 3,
+                "output_index": 0,
+                "content_index": 0,
+                "item_id": f"msg-{response_id}",
+                "delta": "done",
+            },
+            {"type": "response.completed", "sequence_number": 4, "response": {**response, "status": "completed"}},
+        ]
+
+    async def respond(socket):
+        async for raw in socket:
+            payload = json.loads(raw)
+            ws_requests.append(payload)
+            for event in ok_events(f"resp-{len(ws_requests)}"):
+                if "response" in event:
+                    event["response"]["store"] = True
+                await socket.send(json.dumps(event))
+
+    async def fail_anthropic(request):
+        return httpx2.Response(503, json={"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})
+
+    async with serve(respond, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        async with (
+            httpx2.AsyncClient(transport=httpx2.MockTransport(fail_anthropic)) as anthropic_http,
+            httpx2.AsyncClient() as openai_http,
+        ):
+            primary = AnthropicModel(
+                "claude-sonnet-4-6",
+                provider=AnthropicProvider(
+                    anthropic_client=AsyncAnthropic(api_key="test-only", max_retries=0, http_client=anthropic_http)
+                ),
+                settings=AnthropicModelSettings(anthropic_cache="5m"),
+            )
+            fallback = ResponsesModel(
+                "gpt-4.1",
+                provider=OpenAIProvider(
+                    openai_client=AsyncOpenAI(
+                        api_key="test-key", base_url=f"http://127.0.0.1:{port}/v1", http_client=openai_http
+                    )
+                ),
+                settings={"openai_transport": "websocket", "openai_store": True},
+            )
+            executable = HarnessBuilder(instrumentation=None).build(
+                AgentSpec(),
+                output_type=str,
+                model=primary,
+                capabilities=(ModelFallback(fallback), RuntimeContextCapability()),
+            )
+            first = await executable.run("Start")
+            second = await executable.run("Continue", previous_state=first.state)
+
+    assert first.output_or_raise() == "done"
+    assert second.output_or_raise() == "done"
+    assert len(ws_requests) == 2
+    assert ws_requests[0].get("previous_response_id") is None
+    assert ws_requests[1]["previous_response_id"] == "resp-1"
+    assert len(_runtime_contents(second.state.message_history)) == 2
