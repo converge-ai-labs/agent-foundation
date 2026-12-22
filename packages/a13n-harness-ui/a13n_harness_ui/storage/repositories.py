@@ -2619,7 +2619,7 @@ def child_display_source():
     )
 
 
-def latest_child_checkpoint_query(child_thread_id: str) -> Select[tuple[ChildExecutionRecord]]:
+def latest_child_checkpoint_query(child_thread_id: str) -> Select[ChildExecutionRecord]:
     return (
         select(ChildExecutionRecord)
         .where(

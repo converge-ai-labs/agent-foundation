@@ -75,9 +75,7 @@ async def _views(session: AsyncSession, rows: Sequence[SessionRow]) -> list[Sess
                 .group_by(ScheduleRow.session_id)
                 .having(func.count() == 1)
             )
-        )
-        .tuples()
-        .all()
+        ).all()
     )
     previews: dict[str, SessionPreview] = {}
     for row in (
@@ -112,9 +110,7 @@ async def _views(session: AsyncSession, rows: Sequence[SessionRow]) -> list[Sess
                 .where(RunRow.workspace_id == workspace_id, RunRow.session_id.in_(ids))
                 .group_by(RunRow.session_id)
             )
-        )
-        .tuples()
-        .all()
+        ).all()
     )
     costs = {
         row.session_id: row

@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 from a13n_harness.providers.connector.events import EventWebhook
 from pydantic import BaseModel
-from sqlalchemy import or_, select
+from sqlalchemy import NotNullable, or_, select
 
 from a13n_service.infra.crypto import Envelope, SecretLocation
 from a13n_service.infra.db import now, short_session, transaction
@@ -192,7 +192,7 @@ async def recover(runtime: Runtime) -> None:
     async with short_session(runtime.storage) as session:
         rows = (
             await session.execute(
-                select(ConnectorProviderRow.id, ConnectorProviderRow.event_operation)
+                select(ConnectorProviderRow.id, NotNullable(ConnectorProviderRow.event_operation))
                 .where(
                     ConnectorProviderRow.event_operation.is_not(None),
                     or_(

@@ -379,7 +379,7 @@ def external_response():
     return and_(InboxEntryRow.kind == "tool_result", InboxEntryRow.input["external_notice"].as_string().is_not(None))
 
 
-def entry_view_query() -> Select[tuple[InboxEntryRow, str | None]]:
+def entry_view_query() -> Select[InboxEntryRow, str | None]:
     # An active Run occupies the Thread normally. Only an idle waiting or paused Run blocks its inbox.
     previous = aliased(RunRow)
     blocker = case(

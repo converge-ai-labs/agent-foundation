@@ -680,13 +680,15 @@ class ThreadUsageRepository:
                 if row is not None:
                     entries = select(Entry.ordinal, Entry.payload_zstd).where(Entry.usage_sequence == row.sequence)
                     if after_sequence is None:
-                        prior_entries.extend((await session.execute(entries.order_by(Entry.ordinal))).tuples().all())
+                        prior_entries.extend((await session.execute(entries.order_by(Entry.ordinal))).all())
                     else:
                         for start in range(0, len(ids), _BATCH):
                             prior_entries.extend(
-                                (await session.execute(entries.where(Entry.record_id.in_(ids[start : start + _BATCH]))))
-                                .tuples()
-                                .all()
+                                (
+                                    await session.execute(
+                                        entries.where(Entry.record_id.in_(ids[start : start + _BATCH]))
+                                    )
+                                ).all()
                             )
             prepared = await to_thread.run_sync(
                 _prepare_scope_write,
@@ -937,31 +939,25 @@ class ThreadUsageRepository:
             if await self._root_id(session, thread_id) != thread_id:
                 raise ValueError("Thread usage is available for root Threads.")
             raw_rows = (
-                (
-                    await session.execute(
-                        select(
-                            Entry.usage_sequence,
-                            Ledger.descendant,
-                            Entry.summary_json,
-                            Ledger.observed_at,
-                            Ledger.scope_json,
-                        )
-                        .join(Ledger, Ledger.sequence == Entry.usage_sequence)
-                        .where(Entry.root_thread_id == thread_id, _winning_entry())
-                        .order_by(Entry.usage_sequence, Entry.ordinal)
+                await session.execute(
+                    select(
+                        Entry.usage_sequence,
+                        Ledger.descendant,
+                        Entry.summary_json,
+                        Ledger.observed_at,
+                        Ledger.scope_json,
                     )
+                    .join(Ledger, Ledger.sequence == Entry.usage_sequence)
+                    .where(Entry.root_thread_id == thread_id, _winning_entry())
+                    .order_by(Entry.usage_sequence, Entry.ordinal)
                 )
-                .tuples()
-                .all()
-            )
+            ).all()
             recipe_rows = (
                 (
                     await session.execute(
                         select(UsageModelRecord.recipe_id, UsageModelRecord.model_id, UsageModelRecord.route)
                     )
-                )
-                .tuples()
-                .all()
+                ).all()
                 if raw_rows
                 else ()
             )

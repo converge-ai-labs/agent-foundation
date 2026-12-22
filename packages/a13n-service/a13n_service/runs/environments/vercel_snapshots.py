@@ -79,7 +79,7 @@ class Claim:
     builder: BuildTarget | None
 
 
-def _waiters(key: str, workspace_id: str, environment_id: str | None = None) -> Select[tuple[str]]:
+def _waiters(key: str, workspace_id: str, environment_id: str | None = None) -> Select[str]:
     due = select(EnvironmentRow.id).where(
         EnvironmentRow.workspace_id == workspace_id,
         EnvironmentRow.status == "creating",
@@ -255,7 +255,7 @@ async def cancel(runtime: Runtime, key: str, provider: ResolvedProvider, environ
     return False
 
 
-def orphaned() -> Select[tuple[str]]:
+def orphaned() -> Select[str]:
     """Unfinished legacy builds without a creating instance; ready snapshot assets stay retained."""
     row = VercelDesktopSnapshotRow
     waiters = select(EnvironmentRow.id).where(

@@ -8,7 +8,7 @@ grant there and the service accounts homed in one of its workspaces.
 from typing import Literal
 
 from pydantic import JsonValue
-from sqlalchemy import ColumnElement, SQLColumnExpression, exists, false, literal, or_, select, update
+from sqlalchemy import ColumnElement, SQLColumnExpression, delete, exists, false, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra import cursors
@@ -287,9 +287,9 @@ async def remove_grant(
         and not await other_administrator(session, access, grant.organization_id, grant.principal_id)
     ):
         raise conflict("grant", grant.id, "last_organization_admin")
-    await session.delete(grant)
     # Remove the old grant before insertion while keeping any account edits in the same principal update.
-    await session.flush([grant])
+    with session.no_autoflush:
+        await session.execute(delete(GrantRow).where(GrantRow.id == grant.id))
     record(
         session,
         Scope(grant.organization_id, grant.workspace_id),

@@ -34,27 +34,25 @@ class Synchronizer:
         row = SessionCredentialRow
         async with short_session(self.runtime.storage) as session:
             pending = set(
-                (
-                    await session.execute(
-                        select(
-                            row.thread_id,
-                            row.environment_id,
-                            row.binding_name,
-                            row.session_version,
-                        )
-                        .join(CredentialRow, CredentialRow.id == row.credential_id)
-                        .where(
-                            tuple_(row.thread_id, row.environment_id, row.binding_name, row.session_version).in_(
-                                [owner.sync_key for owner in selected]
-                            ),
-                            or_(
-                                row.applied_credential_version.is_(None),
-                                row.applied_credential_version != CredentialRow.credential_version,
-                            ),
-                        )
-                        .distinct()
+                await session.execute(
+                    select(
+                        row.thread_id,
+                        row.environment_id,
+                        row.binding_name,
+                        row.session_version,
                     )
-                ).tuples()
+                    .join(CredentialRow, CredentialRow.id == row.credential_id)
+                    .where(
+                        tuple_(row.thread_id, row.environment_id, row.binding_name, row.session_version).in_(
+                            [owner.sync_key for owner in selected]
+                        ),
+                        or_(
+                            row.applied_credential_version.is_(None),
+                            row.applied_credential_version != CredentialRow.credential_version,
+                        ),
+                    )
+                    .distinct()
+                )
             )
 
         async def apply(owner):

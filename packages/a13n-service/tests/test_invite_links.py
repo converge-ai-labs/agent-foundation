@@ -94,9 +94,7 @@ async def test_manage_links(service: SimpleNamespace, kind: str) -> None:
                 await session.execute(
                     select(AuditEventRow.action, AuditEventRow.details).where(AuditEventRow.target_id == row.id)
                 )
-            )
-            .tuples()
-            .all()
+            ).all()
         )
     assert events == {"invite_link.create": {"role": "admin"}, "invite_link.revoke": {}}
 
