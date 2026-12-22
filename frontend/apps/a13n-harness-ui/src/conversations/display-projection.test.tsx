@@ -494,12 +494,12 @@ it("loads a failed compaction diagnostic even when no summary exists", async () 
   );
   expect(screen.getByText("Failed")).toBeTruthy();
   const details = screen.getByText("Compact Summary").closest("details")!;
-  details.open = true;
   expect(reads).toHaveLength(0);
-  fireEvent.click(
-    within(details).getByRole("button", { name: "Show full message" }),
-  );
+  await userEvent.click(within(details).getByText("Compact Summary"));
   await within(details).findByText(/end of diagnostic/);
+  expect(
+    within(details).queryByRole("button", { name: "Show full message" }),
+  ).toBeNull();
   expect(screen.queryByText("Could not load the full message.")).toBeNull();
 });
 
@@ -603,10 +603,20 @@ it.each([
     expect(screen.getAllByText("Saved preview").length).toBeGreaterThan(0);
     expect(screen.queryByText(/final retained line/)).toBeNull();
     expect(reads).toHaveLength(0);
-    const button = screen.getByText("Show full message");
-    const details = button.closest("details");
-    if (details) details.open = true;
-    fireEvent.click(button);
+    if (
+      name === "a13n.acp.compaction" ||
+      name === "a13n.context.compaction_summary" ||
+      name === "a13n.context.handoff_summary"
+    ) {
+      await userEvent.click(screen.getByText(heading!));
+      expect(
+        screen.queryByRole("button", { name: "Show full message" }),
+      ).toBeNull();
+    } else {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Show full message" }),
+      );
+    }
     await screen.findByText(/final retained line/);
     expect(reads.map((url) => url.pathname)).toEqual([
       "/api/threads/chat/display/items/observation/content/value",
