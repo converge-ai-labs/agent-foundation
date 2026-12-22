@@ -1,7 +1,12 @@
 import { useTranslation } from "react-i18next";
-import { Checkbox } from "a13n-ui";
+import { Plus } from "@phosphor-icons/react";
+import { ResourceMultiSelect } from "./selection";
+import { IntegerField, ByteField } from "./quantity-input";
+import { Button, Checkbox } from "a13n-ui";
 import {
   SettingsRow,
+  SettingsSection,
+  SettingsTextField,
   SettingsDisclosure,
   SettingsToggle,
 } from "../shell/settings";
@@ -19,7 +24,15 @@ type Group = {
 type Search = {
   enabled?: boolean;
   groups?: Record<string, Group>;
-  config?: unknown;
+  config?: {
+    max_results?: number;
+    max_search_bytes?: number;
+    search_name?: string;
+    call_name?: string;
+    describe_name?: string;
+    list_name?: string;
+    groups_name?: string;
+  };
 };
 
 function hasSources(group: Group) {
@@ -146,6 +159,167 @@ export function ToolSearchFields({
           )}
         </>
       )}
+    </SettingsDisclosure>
+  );
+}
+
+export function ToolGroups({
+  source,
+  onChange,
+  capabilities,
+}: {
+  source: string;
+  onChange: (source: string) => void;
+  capabilities: { value: string; label: string }[];
+}) {
+  const { t } = useTranslation();
+  const selectors = useSelectors();
+  const plan: Search = readDocument(source)!.toJS().tool_search ?? {
+    enabled: false,
+  };
+  const groups = plan.groups ?? {};
+  const config = plan.config ?? {};
+  const set = (patch: Partial<Search>) =>
+    onChange(updateDocument(source, ["tool_search"], { ...plan, ...patch }));
+  const entries = Object.entries(groups);
+  const choices = {
+    mcp_servers: (selectors.data?.mcp_servers ?? []).map((item) => ({
+      value: item.resource_id,
+      label: item.name,
+    })),
+    harness_plugins: (selectors.data?.harness_plugins ?? []).map((item) => ({
+      value: item.resource_id,
+      label: item.name,
+    })),
+    capabilities,
+  };
+  const names = [
+    ["search_name", t("Search tool"), "discover_tools"],
+    ["call_name", t("Call tool"), "call_tool"],
+    ["describe_name", t("Describe tool"), "describe_tool"],
+    ["list_name", t("List tools"), "list_tools"],
+    ["groups_name", t("List groups"), "list_tool_groups"],
+  ] as const;
+  const custom =
+    (config.max_results ?? 10) !== 10 ||
+    (config.max_search_bytes ?? 32768) !== 32768 ||
+    names.some(([key, , fallback]) => (config[key] ?? fallback) !== fallback);
+  return (
+    <SettingsDisclosure
+      label={t("Tool groups")}
+      customized={!!entries.length || custom}
+    >
+      {entries.map(([name, group], i) => {
+        const change = (patch: Partial<Group>) =>
+          set({ groups: { ...groups, [name]: { ...group, ...patch } } });
+        return (
+          <SettingsSection key={i} title={name || t("New group")}>
+            <SettingsTextField
+              label={t("Name")}
+              value={name}
+              onChange={(next) => {
+                if (!Object.hasOwn(groups, next))
+                  set({
+                    groups: Object.fromEntries(entries.with(i, [next, group])),
+                  });
+              }}
+            />
+            <SettingsTextField
+              label={t("Description")}
+              value={group.description}
+              onChange={(description) => change({ description })}
+            />
+            {(
+              [
+                [
+                  "mcp_servers",
+                  t("MCP servers"),
+                  "/settings/connections?tab=mcp",
+                ],
+                [
+                  "harness_plugins",
+                  t("Plugins"),
+                  "/settings/connections?tab=plugins",
+                ],
+                ["capabilities", t("Capabilities"), "/settings/agents"],
+              ] as const
+            ).map(([key, label, to]) => (
+              <ResourceMultiSelect
+                key={key}
+                label={label}
+                value={group[key] ?? []}
+                options={choices[key].filter(
+                  (option) =>
+                    !entries.some(
+                      ([other, g]) =>
+                        other !== name && g[key]?.includes(option.value),
+                    ),
+                )}
+                allowInherit={false}
+                configureTo={to}
+                onChange={(v) => change({ [key]: v })}
+              />
+            ))}
+            <SettingsRow label={t("Group")}>
+              <Button
+                variant="ghost"
+                onClick={() =>
+                  set({
+                    groups: Object.fromEntries(
+                      entries.filter(([key]) => name !== key),
+                    ),
+                  })
+                }
+              >
+                {t("Remove")}
+              </Button>
+            </SettingsRow>
+          </SettingsSection>
+        );
+      })}
+      <SettingsRow label={t("Tool groups")}>
+        <Button
+          variant="ghost"
+          onClick={() => {
+            let i = 1;
+            while (Object.hasOwn(groups, `group-${i}`)) i++;
+            set({ groups: { ...groups, [`group-${i}`]: { description: "" } } });
+          }}
+        >
+          <Plus />
+          {t("Add group")}
+        </Button>
+      </SettingsRow>
+      <SettingsDisclosure label={t("Search options")} customized={custom}>
+        <IntegerField
+          label={t("Maximum results")}
+          min={1}
+          max={100}
+          value={config.max_results ?? 10}
+          onChange={(v) => set({ config: { ...config, max_results: v } })}
+        />
+        <ByteField
+          label={t("Search result size")}
+          min={1024}
+          max={32768}
+          value={config.max_search_bytes ?? 32768}
+          onChange={(v) => set({ config: { ...config, max_search_bytes: v } })}
+        />
+        {names.map(([key, label, fallback]) => (
+          <SettingsTextField
+            key={key}
+            label={label}
+            value={config[key] ?? ""}
+            placeholder={fallback}
+            onChange={(v) => {
+              const next = { ...config };
+              if (v) next[key] = v;
+              else delete next[key];
+              set({ config: next });
+            }}
+          />
+        ))}
+      </SettingsDisclosure>
     </SettingsDisclosure>
   );
 }

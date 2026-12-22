@@ -57,12 +57,29 @@ def _server_resource(
 
 
 def _server_document(
-    configuration_path: Path, source: LoadedHarnessUiConfiguration | None, server_id: str
+    configuration_path: Path,
+    source: LoadedHarnessUiConfiguration | None,
+    server_id: str,
+    *,
+    expected_digest: str | None = None,
 ) -> tuple[SourceDocument, McpServerResource, Path, bytes, dict, str | None]:
     source, resource = _server_resource(source, server_id)
     document = next(item for item in source.sources if server_id in item.indexed_resource_ids)
     _, _, target = _select_target(configuration_path, document.relative_path, False)
-    content, _ = _read_bounded_stable(target, 1024 * 1024)
+    try:
+        content, _ = _read_bounded_stable(target, 1024 * 1024)
+    except ConfigurationError as exc:
+        if expected_digest is not None and isinstance(exc.__cause__, FileNotFoundError):
+            raise ConfigurationError(
+                "The MCP configuration changed. Reload its settings.", code="configuration_source_conflict"
+            ) from exc
+        raise
+    if expected_digest is not None and (
+        document.source_digest != expected_digest or hashlib.sha256(content).hexdigest() != expected_digest
+    ):
+        raise ConfigurationError(
+            "The MCP configuration changed. Reload its settings.", code="configuration_source_conflict"
+        )
     # Validate before parsing; parser errors must not expose credentials.
     resources = _parse_mcp_resources(target, content)
     raw = json.loads(content) if target.suffix == ".json" else yaml.safe_load(content)

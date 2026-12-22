@@ -150,6 +150,50 @@ function renderFields(initial: string, group?: RootSettingsGroup) {
   );
 }
 
+it("keeps restart-required system edits manual and marks customized settings", async () => {
+  const commit = vi.fn();
+  const change = vi.fn();
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <ResourceFields
+          source={'schema_version: "1"\nprocess: {log_level: DEBUG}\n'}
+          group="system"
+          onChange={change}
+          onCommit={commit}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+  const disclosure = screen.getByText("System & storage").closest("details")!;
+  expect(disclosure.open).toBe(false);
+  expect(within(disclosure).getByText("Customized")).toBeTruthy();
+  await userEvent.click(screen.getByText("System & storage"));
+  await userEvent.click(
+    screen.getByRole("switch", { name: "Terminal update checks" }),
+  );
+  expect(commit).not.toHaveBeenCalled();
+  expect(parse(change.mock.calls[0][0]).process).toEqual({
+    log_level: "DEBUG",
+    terminal_update_check: false,
+  });
+});
+
+it("edits MCP arguments as strings even while recovering incomplete transport YAML", async () => {
+  renderFields(
+    'schema_version: "1"\nkind: mcp_server\nid: mcp-files\nname: Files\ntransport:\n',
+  );
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText("Command"), "files");
+  await user.click(screen.getByRole("button", { name: "Add Arguments" }));
+  await user.type(screen.getByLabelText("Arguments 1"), "off");
+  const text = screen.getByTestId("source").textContent!;
+  expect(parse(text, { version: "1.1" }).transport).toMatchObject({
+    command: "files",
+    arguments: ["off"],
+  });
+});
+
 it("keeps each chat retention window independent and preserves explicit Never", async () => {
   renderFields('schema_version: "1"\n', "chats");
   const user = userEvent.setup();
@@ -384,18 +428,13 @@ it("authors HTTP and reverse WebSocket Devices with credential references", asyn
     }),
   );
   expect(screen.queryByRole("textbox", { name: "Device endpoint" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Change credential" }));
   await user.click(screen.getByRole("combobox", { name: "Credential source" }));
-  await user.click(
-    await screen.findByRole("option", { name: "Saved API key reference" }),
-  );
-  fireEvent.change(
-    screen.getByRole("textbox", { name: "Saved credential reference" }),
-    { target: { value: "key-device" } },
-  );
+  await user.click(await screen.findByRole("option", { name: "key-work" }));
   expect(parse(screen.getByTestId("source").textContent ?? "")).toEqual({
     ...parse(initial),
     transport: { kind: "websocket", configuration: {} },
-    authentication: { kind: "api_key", credential_ref: "key-device" },
+    authentication: { kind: "api_key", credential_ref: "key-work" },
   });
 });
 
@@ -747,11 +786,13 @@ it("edits advanced steering, background compaction (preserving threshold), and C
   expect(codeact.getAttribute("aria-checked")).toBe("true");
   await user.click(codeact);
   expect(savedSource().tools).toEqual({ enable_codeact: false });
-  expect(
-    screen.getByText(
-      "Enabled using reviewer model-reviewer. Overrides per-agent shell review rules.",
-    ),
-  ).toBeTruthy();
+  await user.click(screen.getByText("Shell review"));
+  await choose(user, "Risk threshold", /^High$/);
+  expect(savedSource().security.shell_review).toEqual({
+    enable: true,
+    model: "model-reviewer",
+    risk_threshold: "high",
+  });
 });
 
 it("configures ACP and worker follow-up suggestions without discarding them when disabled", async () => {

@@ -39,6 +39,7 @@ import {
 import { result, type Schema } from "../transport/client";
 import { ErrorNotice, PageHeader, Panel, SearchField } from "../shell/ui";
 import {
+  GlobalInstructions,
   SourceDocument,
   SourcesPage,
   NewResourceButton,
@@ -462,6 +463,7 @@ export function DiagnosticsPage({
         ))}
         <AppAttentionLink always />
       </SettingsSection>
+      <WorkspaceOptions group="system" />
       <SettingsSection title={t("Server capabilities")}>
         <div className={styles.fieldGroup}>{instance}</div>
       </SettingsSection>
@@ -504,6 +506,14 @@ export function AgentsPage() {
             title={t("Configured agents")}
           />
           <SettingsSection>
+            <GlobalInstructions />
+          </SettingsSection>
+          <SourcesPage
+            kinds={["subagent"]}
+            headingLevel={2}
+            title={t("Markdown subagents")}
+          />
+          <SettingsSection>
             <SettingsDisclosure label={t("Installed capabilities")}>
               <InstalledCatalog kind="capability" />
             </SettingsDisclosure>
@@ -534,6 +544,7 @@ export function ConnectionsPage() {
           title={t("MCP servers")}
         />
       )}
+      {selectedTab === "mcp" && <WorkspaceOptions group="mcp" />}
       {selectedTab === "web-providers" && <WebProvidersSection />}
       {selectedTab === "plugins" && (
         <>

@@ -367,3 +367,109 @@ async def test_prefix_mutation_preserves_bundle_version_and_siblings(tmp_path):
         await mutate_configuration_source(path, target, update)
         current = await load_harness_ui_configuration(path)
         assert current.mcp_servers["mcp-openviking"].tool_prefix == requested
+
+
+@pytest.mark.parametrize("suffix", ["json", "yaml"])
+async def test_owner_edits_one_connection_without_reading_credentials(tmp_path: Path, suffix: str):
+    import httpx
+    import yaml
+
+    from .test_webui_access import AUTH, PUBLIC, webui
+
+    transport = {
+        "url": "https://example.org",
+        "headers": {"Keep": "private-fixture", "Remove": "private-fixture", "Ref": {"env": "TOKEN"}},
+    }
+    sibling = {"command": "python", "env": {"KEY": "sibling-fixture"}}
+    wrapper = suffix == "json"
+    document = (
+        {"schema_version": "2", "mcpServers": {"one": {**transport, "tools": []}, "two": sibling}}
+        if wrapper
+        else {
+            "schema_version": "2",
+            "kind": "mcp_server",
+            "name": "One",
+            "id": "mcp-one",
+            "tools": [],
+            "transport": transport,
+        }
+    )
+    _, file = _source(tmp_path, document, suffix=suffix)
+    route = "/api/mcp/mcp-one/connection"
+    async with (
+        webui(tmp_path, [PUBLIC]) as (server, _),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=server), base_url=PUBLIC) as client,
+    ):
+        assert (await client.get(route)).status_code == 401
+        assert (await client.put(route, json={})).status_code == 401
+        client.headers.update(AUTH)
+        response = await client.get(route)
+        assert response.status_code == 200, response.text
+        assert "fixture" not in response.text
+        view = response.json()
+        assert view["transport"]["headers"]["Keep"] == {"kind": "saved"}
+        assert view["transport"]["headers"]["Ref"] == {"kind": "env", "env": "TOKEN"}
+        headers = {
+            "Keep": {"kind": "keep_saved"},
+            "Ref": {"kind": "env", "env": "OTHER"},
+            "New": {"kind": "value", "value": "new-fixture"},
+        }
+        data = {
+            "name": view["name"],
+            "expected_source_digest": view["source_digest"],
+            "transport": {"kind": "http", "url": "https://example.org/updated", "headers": headers},
+            "object_ref_tools": {"*": True},
+        }
+        for invalid in ({"kind": "keep_saved"}, {"kind": "value", "value": "new-fixture", "extra": True}):
+            bad = await client.put(
+                route, json={**data, "transport": {**data["transport"], "headers": {**headers, "Unknown": invalid}}}
+            )
+            assert bad.status_code == 400 and "fixture" not in bad.text
+        response = await client.put(route, json=data)
+        assert response.status_code == 200, response.text
+        assert "fixture" not in response.text
+        assert (await client.put(route, json=data)).status_code == 409
+        saved = yaml.safe_load(file.read_text())
+        if wrapper:
+            assert saved["mcpServers"]["two"] == sibling
+            saved = saved["mcpServers"]["one"]
+        assert saved["tools"] == [] and saved["object_ref_tools"] == {"*": True}
+        assert (saved if wrapper else saved["transport"])["headers"] == {
+            "Keep": "private-fixture",
+            "New": "new-fixture",
+            "Ref": {"env": "OTHER"},
+        }
+        assert "fixture" not in (await client.get(route)).text
+
+
+async def test_connection_preserves_yaml_string_keys_and_literals(tmp_path: Path):
+    import yaml
+    from a13n_harness_ui.configuration.mcp_connection import (
+        McpConnectionUpdate,
+        connection_mutation,
+        connection_settings,
+    )
+
+    root, file = _source(tmp_path, {}, suffix="yaml")
+    file.write_text(
+        "mcpServers:\n  one: {command: python, env: {FEATURE: +008}}\n  two: {url: 'https://example.org', headers: {08: +008, 008: 009e2}}\n"
+    )
+    source = await load_harness_ui_configuration(root)
+    view = connection_settings(root, source, "mcp-one")
+    request = McpConnectionUpdate.model_validate(
+        {
+            "name": "one",
+            "expected_source_digest": view.source_digest,
+            "transport": {
+                "kind": "stdio",
+                "command": "node",
+                "arguments": ["off"],
+                "environment": {"FEATURE": {"kind": "keep_saved"}},
+            },
+        }
+    )
+    path, update = connection_mutation(root, source, "mcp-one", request)
+    await mutate_configuration_source(root, path, update)
+    servers = yaml.safe_load(file.read_text())["mcpServers"]
+    assert servers["one"] == {"command": "node", "args": ["off"], "env": {"FEATURE": "+008"}}
+    assert servers["two"]["headers"] == {"08": "+008", "008": "009e2"}

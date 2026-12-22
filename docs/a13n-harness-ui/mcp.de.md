@@ -51,7 +51,7 @@ Aktiviere den Server, indem du `mcp_servers: [mcp-docs]` in einem Agenten (`agen
 | `on_error`               | Schlägt der Aufbau der MCP-Verbindung fehl, überspringt `skip` (Standard) den Server und `raise` gibt den Startfehler weiter.                                                                         |
 | `authority`              | Umgang mit Serveranweisungen: `operator` (Standard; Systemanweisungen bei direkten Verbindungen), `user` (Benutzerkontext) oder `none` (Referenzdaten). Beim Serialisieren entfällt der Standardwert. |
 
-Setze `authority` in der Ressource oder in einem benannten `mcpServers`-Eintrag. Um einen vorhandenen Server in der WebUI zu bearbeiten, öffne **Settings → Connections**, wähle den Server aus und ändere **Server instructions → Apply as**. Der Editor zeigt gespeicherte Zugangsdaten nicht an und lässt die Tool-Berechtigungen unverändert.
+Setze `authority` in der Ressource oder in einem benannten `mcpServers`-Eintrag. Um einen vorhandenen Server in der WebUI zu bearbeiten, öffne **Settings → Connections**, wähle den Server aus und ändere **Advanced → Server instructions**. Der Editor zeigt gespeicherte Zugangsdaten nicht an und lässt die Tool-Berechtigungen unverändert.
 
 Über MCP Roots kann ein Server die gespeicherten lokalen Verzeichnisse eines Threads anhand ihres Namens und ihrer `file://`-URI ermitteln. Dazu zählen lokale Verzeichnisse von Threads ohne Project; Device-Bindings bleiben außen vor. Änderungen am Project ändern die Standardwerte nur für neue Threads. Wähle **Apply Project environments**, um einen bestehenden Thread zu aktualisieren.
 
@@ -59,11 +59,11 @@ Nach einem Upgrade erhalten bestehende stdio-Server ohne dieses Feld die MCP Roo
 
 ### Literalwerte und Referenzen auf Geheimnisse
 
-Verwende in `transport.headers` und `transport.environment` die Referenzen `{env: VAR_NAME}` oder `{credential_ref: key-id}`. Wo es unterstützt wird, kannst du auch Zeichenketten wie `"Bearer ${TOKEN}"` interpolieren. So bleiben die YAML-Dateien frei von Zugangsdaten im Klartext.
+Wählen Sie unter **Settings → Connections → MCP servers** den Server. Mit **Environment variable** (`{env: VAR_NAME}`) für `transport.headers` oder `transport.environment` bleiben Zugangsdaten außerhalb der Datei. **Saved value** schreibt den Klartext in die Datei. Lassen Sie die Zeile unverändert, wählen Sie **Replace** zum Ersetzen oder entfernen Sie die Zeile zum Löschen. Speichern Sie Verbindung und Werkzeugauswahl getrennt.
 
 ## Tool-Namen und Präfixe
 
-Öffne in der WebUI **Tool settings → Tool prefix** für den Server. Alternativ kannst du `tool_prefix` in der YAML-Ressource des Servers oder im `mcpServers`-Eintrag setzen. Der Server `mcp-openviking` bietet zum Beispiel sein Tool `write` standardmäßig unter `openviking_write` an. Wähle ein eigenes Präfix, um ähnlich benannte Server zu unterscheiden, oder **None (raw names)**, um den Namen `write` beizubehalten.
+Öffne in der WebUI **Advanced → Tool prefix** für den Server. Alternativ kannst du `tool_prefix` in der YAML-Ressource des Servers oder im `mcpServers`-Eintrag setzen. Der Server `mcp-openviking` bietet zum Beispiel sein Tool `write` standardmäßig unter `openviking_write` an. Wähle ein eigenes Präfix, um ähnlich benannte Server zu unterscheiden, oder **None (raw names)**, um den Namen `write` beizubehalten.
 
 | Wo du einen Tool-Namen eingibst             | Welchen Namen du verwendest                                          |
 | ------------------------------------------- | -------------------------------------------------------------------- |

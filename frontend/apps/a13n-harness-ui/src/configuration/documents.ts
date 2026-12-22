@@ -104,7 +104,8 @@ export function template(kind: ResourceKind, id: string): string {
   });
 }
 export function readDocument(source: string) {
-  const document = parseDocument(source);
+  // Quote strings such as CLI arguments "off" and "yes" for the PyYAML reader.
+  const document = parseDocument(source, { compat: "yaml-1.1" });
   if (document.errors.length || !isMap(document.contents)) return null;
   return document;
 }

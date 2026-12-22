@@ -107,7 +107,12 @@ function mountEditor(
     }[];
   },
 ) {
-  const path = kind === "root" ? "config.yaml" : `${kind}s/${kind}-one.yaml`;
+  const path =
+    kind === "root"
+      ? "config.yaml"
+      : kind === "subagent"
+        ? "subagents/review.md"
+        : `${kind}s/${kind}-one.yaml`;
   const content =
     upgrade?.content ??
     (kind === "root"
@@ -181,6 +186,31 @@ function mountEditor(
   );
   return { client, getSource, drafts, path, content, user: userEvent.setup() };
 }
+
+it("publishes Markdown subagent tools and body together while preserving frontmatter", async () => {
+  const { client, user } = mountEditor("subagent", false, {
+    content:
+      "---\nname: review\ndescription: Review code.\n# Tool policy\ntools: view, grep\n---\nInspect code.",
+    capabilities: [],
+  });
+  await user.click(await screen.findByText("Advanced"));
+  await user.click(
+    screen.getByRole("button", { name: "Remove Allowed tool names 2" }),
+  );
+  const instructions = screen.getByLabelText("Instructions");
+  await user.type(instructions, " Mention tests.");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(client.PUT).toHaveBeenCalledTimes(1));
+  const { content } = client.PUT.mock.calls[0][1].body;
+  const [, header, body] = content.split("---");
+  expect(header).toContain("# Tool policy");
+  expect(parse(header)).toEqual({
+    name: "review",
+    description: "Review code.",
+    tools: ["view"],
+  });
+  expect(body).toBe("\nInspect code. Mention tests.");
+});
 
 it("creates a model directly without requiring a separate validation step", async () => {
   const { client, drafts, path, content, user } = mountEditor("model");
@@ -720,7 +750,7 @@ it("sends expected_source_digest on Save, binds Overwrite to each refreshed conf
   expect(putCalls[2]!.expected_source_digest).toBe("rev-3");
 });
 
-it("switches an already-mounted root SourcePage to YAML when Edit in YAML is clicked while preserving the draft", async () => {
+it("edits shell review from the structured view while preserving unrelated root changes", async () => {
   const user = userEvent.setup();
   const rootYaml =
     'schema_version: "1"\nsecurity:\n  shell_review:\n    enable: true\n';
@@ -795,23 +825,21 @@ it("switches an already-mounted root SourcePage to YAML when Edit in YAML is cli
       </TransportContext>
     </QueryClientProvider>,
   );
-  const advancedSummaries = await screen.findAllByText("Advanced");
-  await user.click(advancedSummaries.at(-1)!);
-  const editYaml = await screen.findByRole("link", { name: "Edit in YAML" });
-  await user.click(editYaml);
+  const review = await screen.findByText("Shell review");
+  await user.click(
+    review
+      .closest("details")!
+      .parentElement!.closest("details")!
+      .querySelector("summary")!,
+  );
+  await user.click(review);
+  await user.click(screen.getByRole("switch", { name: "Guardian credits" }));
+  await user.click(screen.getByRole("tab", { name: "YAML" }));
   const editor = (await screen.findByRole("textbox", {
     name: "YAML source",
   })) as HTMLTextAreaElement;
+  expect(editor.value).toContain("guardian_credits: true");
   expect(editor.value).toContain("auto_chat_title: false");
-  await user.click(screen.getByRole("tab", { name: "Settings" }));
-  await user.click(screen.getByRole("link", { name: "Edit in YAML" }));
-  expect(
-    (
-      (await screen.findByRole("textbox", {
-        name: "YAML source",
-      })) as HTMLTextAreaElement
-    ).value,
-  ).toContain("auto_chat_title: false");
 });
 
 it("shares per-source publish state across mounted views so in-flight saves cannot duplicate and errors surface", async () => {

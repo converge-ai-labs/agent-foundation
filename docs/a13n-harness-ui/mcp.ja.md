@@ -51,7 +51,7 @@ transport:
 | `on_error`               | MCP 接続の開始に失敗した場合、`skip`（既定値）はサーバーをスキップし、`raise` は起動エラーを送出します。                                                                                 |
 | `authority`              | サーバーの指示の適用方法：`operator`（デフォルト。直接接続ではシステム指示）、`user`（ユーザーコンテキスト）、`none`（参照データ）。リソースのシリアライズ時はデフォルト値を省略します。 |
 
-`authority` はリソースの直下か、`mcpServers` 内の名前付きエントリに設定します。WebUI で既存のサーバーを編集するには、**Settings → Connections** を開いてサーバーを選び、**Server instructions → Apply as** を変更します。エディターでは保存済みの認証情報は表示されず、ツールの権限も変わりません。
+`authority` はリソースの直下か、`mcpServers` 内の名前付きエントリに設定します。WebUI で既存のサーバーを編集するには、**Settings → Connections** を開いてサーバーを選び、**Advanced → Server instructions** を変更します。エディターでは保存済みの認証情報は表示されず、ツールの権限も変わりません。
 
 MCP Roots を使うと、サーバーはスレッドに保存されたローカルディレクトリを、名前と `file://` URI で取得できます。Project にひもづかないスレッドのローカルディレクトリも対象ですが、Device のバインディングは対象外です。Project の編集が反映されるのは、新しいスレッドのデフォルト設定だけです。既存のスレッドに反映するには、**Apply Project environments** を使ってください。
 
@@ -59,11 +59,11 @@ MCP Roots を使うと、サーバーはスレッドに保存されたローカ�
 
 ### リテラル値とシークレット参照
 
-`transport.headers` と `transport.environment` では、`{env: VAR_NAME}` や `{credential_ref: key-id}` でシークレットを参照できます。対応する場合は `"Bearer ${TOKEN}"` のような文字列補間も使えます。こうして、認証情報を YAML に平文で書かずに設定できます。
+**Settings → Connections → MCP servers** でサーバーを選びます。`transport.headers` または `transport.environment` で **Environment variable**（`{env: VAR_NAME}`）を選ぶと、認証情報をファイルに書き込まずに済みます。**Saved value** はファイルに平文で保存します。行をそのままにすると既存の値を保持し、**Replace** で更新、行の削除で値を削除できます。接続とツールの選択は別々に保存してください。
 
 ## ツール名とプレフィックス
 
-WebUI では、サーバーの **Tool settings → Tool prefix** を開きます。YAML のサーバーリソースまたは `mcpServers` のエントリでも `tool_prefix` を設定できます。たとえば、`mcp-openviking` サーバーの `write` ツールは、デフォルトで `openviking_write` という名前で公開されます。名前の似たサーバーを区別するにはカスタムプレフィックスを指定し、`write` のまま使うには **None (raw names)** を選びます。
+WebUI では、サーバーの **Advanced → Tool prefix** を開きます。YAML のサーバーリソースまたは `mcpServers` のエントリでも `tool_prefix` を設定できます。たとえば、`mcp-openviking` サーバーの `write` ツールは、デフォルトで `openviking_write` という名前で公開されます。名前の似たサーバーを区別するにはカスタムプレフィックスを指定し、`write` のまま使うには **None (raw names)** を選びます。
 
 | ツール名を指定する場所                   | 使う名前                                                            |
 | ---------------------------------------- | ------------------------------------------------------------------- |

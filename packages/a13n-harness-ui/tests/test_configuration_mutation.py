@@ -203,3 +203,21 @@ async def test_mutation_preserves_global_guidance(tmp_path: Path) -> None:
     )
     assert guidance.read_bytes() == content
     assert result.configuration.source_digest == (await load_harness_ui_configuration(configuration)).source_digest
+
+
+async def test_global_instructions_are_create_only_without_digest(tmp_path: Path) -> None:
+    root = tmp_path / "a13n-harness-ui.yaml"
+    root.write_text('schema_version: "1"\n')
+    created = await mutate_configuration_source(
+        root, "AGENTS.md", ResourceMutationRequest(content="---\nPlain text — 研究")
+    )
+    request = ResourceMutationRequest(content="Updated\r\n", expected_source_digest=created.source_digest)
+    updated = await mutate_configuration_source(root, "AGENTS.md", request)
+    assert updated.configuration.source("AGENTS.md").content == request.content
+    for stale in (request, ResourceMutationRequest(content="unguarded")):
+        with pytest.raises(ConfigurationError) as caught:
+            await mutate_configuration_source(root, "AGENTS.md", stale)
+        assert caught.value.code == "configuration_source_conflict"
+    with pytest.raises(ConfigurationError):
+        await delete_configuration_source(root, "AGENTS.md")
+    assert (tmp_path / "AGENTS.md").read_bytes() == request.content.encode()

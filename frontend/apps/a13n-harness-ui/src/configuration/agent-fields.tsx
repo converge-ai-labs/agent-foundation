@@ -1,7 +1,9 @@
 import { SettingsDisclosure } from "../shell/settings";
 import { WebOptions } from "./web-options";
 import { useTranslation } from "react-i18next";
-import { ToolSearchFields } from "./tool-search";
+import { IntegerField } from "./quantity-input";
+import { OptionFields } from "./option-fields";
+import { ToolGroups, ToolSearchFields } from "./tool-search";
 import { ModelIdentity } from "../shell/model-identity";
 import { SettingsChoice as ChoiceField } from "../shell/settings";
 import {
@@ -70,21 +72,6 @@ export function AgentFields({
     document.addIn([axis], value);
     onChange(document.toString());
   };
-  const accepted = sources.data?.sources.some(
-    (item) =>
-      item.resource_kind === "agent" && item.resource_ids.includes(raw.id),
-  );
-  const proxy = useQuery({
-    queryKey: ["agent-tool-search", raw.id],
-    enabled: !!accepted,
-    queryFn: ({ signal }) =>
-      result(
-        client.GET("/api/agents/{agent_id}/tool-search", {
-          params: { path: { agent_id: raw.id } },
-          signal,
-        }),
-      ),
-  });
   if (!document) return <p>{t("Fix the YAML before editing tools.")}</p>;
   if (!editableAgentLists(raw))
     return (
@@ -110,7 +97,7 @@ export function AgentFields({
   };
   return (
     <>
-      <ErrorNotice errors={[catalog.error, proxy.error]} />
+      <ErrorNotice error={catalog.error} />
       <SettingsSection title={t("Tools & capabilities")}>
         <SettingsToggle
           label={t("Tasks")}
@@ -238,6 +225,77 @@ export function AgentFields({
       )}
       <SettingsSection title={t("Advanced tools")}>
         <ToolSearchFields source={source} onChange={onChange} />
+        <ToolGroups
+          source={source}
+          onChange={onChange}
+          capabilities={(catalog.data ?? [])
+            .filter((item) => item.kind === "capability")
+            .map((item) => ({
+              value: item.key,
+              label: capabilityLabel(item.key, t),
+            }))}
+        />
+        <SettingsDisclosure
+          label={t("File understanding")}
+          customized={raw.file_understanding != null}
+        >
+          <SettingsToggle
+            label={t("Override defaults")}
+            checked={raw.file_understanding != null}
+            onCheckedChange={(v) =>
+              onChange(
+                updateDocument(
+                  source,
+                  ["file_understanding"],
+                  v ? { enabled: true } : undefined,
+                ),
+              )
+            }
+          />
+          {raw.file_understanding != null && (
+            <>
+              <SettingsToggle
+                label={t("Enabled")}
+                checked={raw.file_understanding.enabled ?? true}
+                onCheckedChange={(v) =>
+                  onChange(
+                    updateDocument(
+                      source,
+                      ["file_understanding", "enabled"],
+                      v,
+                    ),
+                  )
+                }
+              />
+              <IntegerField
+                label={t("Files per request")}
+                value={raw.file_understanding.max_files_per_request ?? 4}
+                onChange={(v) =>
+                  onChange(
+                    updateDocument(
+                      source,
+                      ["file_understanding", "max_files_per_request"],
+                      v,
+                    ),
+                  )
+                }
+              />
+              <IntegerField
+                label={t("Maximum output characters")}
+                value={raw.file_understanding.max_output_chars ?? 16384}
+                onChange={(v) =>
+                  onChange(
+                    updateDocument(
+                      source,
+                      ["file_understanding", "max_output_chars"],
+                      v,
+                    ),
+                  )
+                }
+              />
+            </>
+          )}
+        </SettingsDisclosure>
         <SettingsDisclosure
           label={t("Delegation")}
           customized={children.length > 0}
@@ -427,31 +485,6 @@ export function AgentFields({
             )}
           </div>
         </SettingsDisclosure>
-        <SettingsDisclosure
-          label={t("Saved tool groups")}
-          customized={!!proxy.data?.sources.some((item) => item.group)}
-        >
-          <div className={styles.stack}>
-            <p>{t("Shows saved groups. Edit them in YAML.")}</p>
-            {!accepted ? (
-              <p>{t("Save this agent to inspect its tool groups.")}</p>
-            ) : proxy.isPending ? (
-              <p>{t("Loading composition…")}</p>
-            ) : (
-              <>
-                {!proxy.data?.sources.length && (
-                  <p>{t("No configured plugin or MCP sources.")}</p>
-                )}
-                {proxy.data?.sources.map((item) => (
-                  <p key={item.resource_id}>
-                    <span>{item.name}</span> - {item.presentation}
-                    {item.group ? ` - ${item.group}` : ""}
-                  </p>
-                ))}
-              </>
-            )}
-          </div>
-        </SettingsDisclosure>
       </SettingsSection>
     </>
   );
@@ -476,29 +509,45 @@ function CapabilityOptions({
   };
   if (item.capability === "skills")
     return (
-      <FormField
-        label={t("Additional skill directories")}
-        description={t(
-          "One folder per line. Adds to automatically found skills.",
-        )}
+      <SettingsDisclosure
+        label={t("Options")}
+        customized={!!config.roots?.length}
       >
-        <Textarea
-          variant="soft"
-          rows={2}
-          onBlur={(event) =>
-            set(["roots"], event.target.value.split("\n").filter(Boolean))
-          }
-          value={(config.roots ?? []).join("\n")}
-          onChange={(event) =>
-            set(
-              ["roots"],
-              event.target.value ? event.target.value.split("\n") : [],
-            )
-          }
-        />
-      </FormField>
+        <FormField
+          label={t("Additional skill directories")}
+          description={t(
+            "One folder per line. Adds to automatically found skills.",
+          )}
+        >
+          <Textarea
+            variant="soft"
+            rows={2}
+            onBlur={(event) =>
+              set(["roots"], event.target.value.split("\n").filter(Boolean))
+            }
+            value={(config.roots ?? []).join("\n")}
+            onChange={(event) =>
+              set(
+                ["roots"],
+                event.target.value ? event.target.value.split("\n") : [],
+              )
+            }
+          />
+        </FormField>
+      </SettingsDisclosure>
     );
   if (item.capability === "web")
     return <WebOptions source={source} index={index} onChange={onChange} />;
-  return null;
+  return (
+    <SettingsDisclosure
+      label={t("Options")}
+      customized={!!Object.keys(config).length}
+    >
+      <OptionFields
+        label={t("Options")}
+        values={config}
+        onChange={(v) => set([], v)}
+      />
+    </SettingsDisclosure>
+  );
 }

@@ -51,7 +51,7 @@ Enable the server by adding `mcp_servers: [mcp-docs]` on an Agent (`agents/*.yam
 | `on_error`               | MCP connection startup: `skip` (default) skips an unavailable server; `raise` propagates the startup error.                                                                                   |
 | `authority`              | How to apply server instructions: `operator` (default, system instructions for direct connections), `user` (user context), or `none` (reference data). Serialized resources omit the default. |
 
-Set `authority` on the resource or inside a named `mcpServers` entry. To edit an existing server in the WebUI, open **Settings → Connections**, select the server, and change **Server instructions → Apply as**. The editor keeps saved credentials hidden and leaves tool permissions unchanged.
+Set `authority` on the resource or inside a named `mcpServers` entry. To edit an existing server in the WebUI, open **Settings → Connections**, select the server, and change **Advanced → Server instructions**. The editor keeps saved credentials hidden and leaves tool permissions unchanged.
 
 MCP Roots let a server discover the Thread’s saved local directories by name and `file://` URI. This includes local directories on projectless Threads and excludes Device bindings. A Project edit only changes the defaults for new Threads; use **Apply Project environments** to update an existing Thread.
 
@@ -59,11 +59,11 @@ On upgrade, existing stdio servers without this field start receiving Roots. Set
 
 ### Literal values and secret references
 
-Inside `transport.headers` and `transport.environment`, reference secrets with `{env: VAR_NAME}` or `{credential_ref: key-id}` (or `"Bearer ${TOKEN}"` string interpolation where supported) to keep YAML files free of plaintext credentials.
+Open **Settings → Connections → MCP servers** and select the server. For `transport.headers` or `transport.environment`, choose **Environment variable** (`{env: VAR_NAME}`) to keep credentials out of the file. **Saved value** writes a literal into the file. Leave the row untouched to keep it, choose **Replace** to change it, or remove the row to delete it. Save the connection separately from tool selection.
 
 ## Tool names and prefixes
 
-In WebUI, open **Tool settings → Tool prefix** for the server. You can also set `tool_prefix` in a YAML server resource or `mcpServers` entry. For example, the server `mcp-openviking` exposes its `write` tool as `openviking_write` by default. Choose a custom prefix to distinguish servers with similar names, or choose **None (raw names)** to keep `write`.
+In WebUI, open **Advanced → Tool prefix** for the server. You can also set `tool_prefix` in a YAML server resource or `mcpServers` entry. For example, the server `mcp-openviking` exposes its `write` tool as `openviking_write` by default. Choose a custom prefix to distinguish servers with similar names, or choose **None (raw names)** to keep `write`.
 
 | Where you enter a tool name           | Name to use                                                        |
 | ------------------------------------- | ------------------------------------------------------------------ |

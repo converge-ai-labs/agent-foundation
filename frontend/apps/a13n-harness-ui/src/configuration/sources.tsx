@@ -1,3 +1,8 @@
+import {
+  SettingsDisclosure,
+  SettingsSection,
+  SettingsRow,
+} from "../shell/settings";
 import { useTranslation } from "../i18n";
 import { acpPresetBrand, ModelIdentity } from "../shell/model-identity";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
@@ -51,6 +56,8 @@ import editorStyles from "./resource-editor.module.css";
 import { newConversationPath } from "../conversations/new-conversation";
 import { SharePanel } from "../sharing";
 import { SourceEditor } from "./editor";
+import { MarkdownFields, splitSubagent } from "./markdown-fields";
+import { SavedMcpConnection } from "./mcp-connection";
 import { McpTools } from "./mcp-tools";
 import { AcpAuth, type AcpConnectionStatus } from "./acp-auth";
 import { AcpQuotaSection } from "./acp-usage";
@@ -99,6 +106,32 @@ function openResourceDraft(
 ) {
   drafts.set(path, { content, base: null, digest: null, replacement: true });
   navigate(`/settings/source?path=${encodeURIComponent(path)}&new=1`);
+}
+
+export function GlobalInstructions() {
+  const { t } = useTranslation();
+  const sources = useSources();
+  const drafts = useContext(DraftContext);
+  const navigate = useNavigate();
+  const path = "AGENTS.md";
+  const exists = sources.data?.sources.some(
+    (item) => item.relative_path === path,
+  );
+  return (
+    <SettingsRow label={t("Global instructions")}>
+      <Button
+        variant="ghost"
+        disabled={!sources.data}
+        onClick={() => {
+          if (exists || drafts.has(path))
+            navigate(`/settings/source?path=${path}${exists ? "" : "&new=1"}`);
+          else openResourceDraft(drafts, navigate, path, "");
+        }}
+      >
+        {path}
+      </Button>
+    </SettingsRow>
+  );
 }
 
 export function NewResourceButton({
@@ -165,7 +198,9 @@ export function DraftLinks({
             (!kinds ||
               kinds.includes(
                 (readDocument(draft.content)?.get("kind") ??
-                  (path.endsWith(".md") ? "subagent" : "")) as ResourceKind,
+                  (path.startsWith("subagents/")
+                    ? "subagent"
+                    : "")) as ResourceKind,
               )) &&
             `${path} ${draft.content}`
               .toLowerCase()
@@ -394,9 +429,6 @@ export function SourcesPage({
               {!source.writable && (
                 <span className={styles.tag}>{t("Read only")}</span>
               )}
-              {source.writable && !source.content_available && (
-                <span className={styles.tag}>{t("Connection hidden")}</span>
-              )}
               {!kinds && (
                 <span className={styles.kind}>
                   {(() => {
@@ -572,7 +604,7 @@ export function SourceDocument({
   const [folderEdited, setFolderEdited] = useState(false);
   const invalidInput = () =>
     configurationForm.current?.querySelector<HTMLInputElement>(
-      '[data-slot="quantity-control"] input:invalid',
+      '[data-slot="quantity-control"] input:invalid, input[data-option]:invalid',
     );
   const updateInputState = (target: EventTarget) => {
     setInvalidQuantity(!!invalidInput());
@@ -619,10 +651,16 @@ export function SourceDocument({
     embedded,
   );
   const sourceInfo = source.data;
-  const draftDocument = readDocument(draft?.content ?? "");
+  const markdown =
+    path.startsWith("subagents/") && path.endsWith(".md")
+      ? splitSubagent(draft?.content ?? "")
+      : null;
+  const draftDocument = path.endsWith(".md")
+    ? null
+    : readDocument(draft?.content ?? "");
   const savedDocument = readDocument(sourceInfo?.content ?? "");
   const kind = String(
-    draftDocument?.get("kind") ??
+    (path === "AGENTS.md" ? "instructions" : draftDocument?.get("kind")) ??
       sourceInfo?.resource_kind ??
       directory?.value ??
       "",
@@ -631,14 +669,15 @@ export function SourceDocument({
   const hidden =
     !!sourceInfo && !sourceInfo.content_available && !draft?.replacement;
   const structured =
-    !path.endsWith(".md") &&
+    (kind === "subagent" || !path.endsWith(".md")) &&
     (kind === "root" || resourceKinds.some((item) => item.value === kind));
   const model = kind === "model";
   const sourceAppearance = path.endsWith(".md")
     ? { language: "plain" as const, label: t("Source") }
     : {};
   const currentTab =
-    tab ?? (!draftDocument ? "yaml" : model ? "connection" : "settings");
+    tab ??
+    (!draftDocument && !markdown ? "yaml" : model ? "connection" : "settings");
   const modelTab =
     currentTab === "settings" ||
     (currentTab === "defaults" && !modelDefaultsAvailable)
@@ -747,13 +786,15 @@ export function SourceDocument({
   const displayTitle =
     (projectId && String(draftDocument?.get("name") ?? "")) ||
     title ||
+    (path === "AGENTS.md" && t("Global instructions")) ||
     (isNew
       ? t("Add {{resource}}", { resource: t(resourceLabel) })
       : String(
           draftDocument?.get("name") || mcpName || path || t("Configuration"),
         ));
   const deleteAllowed =
-    !!sourceInfo?.writable && sourceInfo.resource_kind !== "root";
+    !!sourceInfo?.writable &&
+    !["root", "instructions"].includes(sourceInfo.resource_kind);
   const documentError = validate.error || saveError;
   const localEdits = dirty || invalidQuantity || folderEdited;
   const savedKind = sourceInfo?.resource_kind;
@@ -989,7 +1030,9 @@ export function SourceDocument({
     );
   const structuredFields =
     draft &&
-    (draftDocument ? (
+    (markdown ? (
+      <MarkdownFields parts={markdown} onChange={changeField} />
+    ) : draftDocument ? (
       <div key={editorRevision} className={styles.configurationForm}>
         {acpAgentId && !executableDirty && (
           <>
@@ -1033,7 +1076,6 @@ export function SourceDocument({
             onCommit={commitChoice}
             group={group}
             isRoot={kind === "root"}
-            sourcePath={path}
             liveAvailable={
               (group === "voice" || group === "chats") &&
               readDocument(source.data?.content ?? "")?.getIn([
@@ -1132,33 +1174,38 @@ export function SourceDocument({
       {sourceInfo?.resource_kind === "mcp_server" &&
         !draft?.replacement &&
         sourceInfo.resource_ids.map((id) => (
-          <McpTools key={id} serverId={id} />
+          <div key={id} className={styles.configurationFields}>
+            <SavedMcpConnection serverId={id} />
+            <McpTools serverId={id} />
+          </div>
         ))}
       {hidden && (
-        <Panel title={t("Saved connection details are hidden")}>
-          <p>
-            {t(
-              "Tool selections are saved separately. Replacing the connection overwrites the whole file, including {{ids}}. Existing secrets and unknown fields cannot be recovered here.",
-              { ids: sourceInfo!.resource_ids.join(", ") },
+        <SettingsSection title={t("Configuration files")}>
+          <SettingsDisclosure label={t("Replace file")}>
+            <p>
+              {t(
+                "Tool selections are saved separately. Replacing the connection overwrites the whole file, including {{ids}}. Existing secrets and unknown fields cannot be recovered here.",
+                { ids: sourceInfo!.resource_ids.join(", ") },
+              )}
+            </p>
+            {writable && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  update({
+                    content: "",
+                    base: null,
+                    digest: sourceInfo!.source_digest,
+                    replacement: true,
+                  });
+                  setTab("yaml");
+                }}
+              >
+                {t("Replace file")}
+              </Button>
             )}
-          </p>
-          {writable && (
-            <Button
-              variant="outline"
-              onClick={() => {
-                update({
-                  content: "",
-                  base: null,
-                  digest: sourceInfo!.source_digest,
-                  replacement: true,
-                });
-                setTab("yaml");
-              }}
-            >
-              {t("Replace file")}
-            </Button>
-          )}
-        </Panel>
+          </SettingsDisclosure>
+        </SettingsSection>
       )}
       {canEdit && (
         <div
@@ -1180,6 +1227,7 @@ export function SourceDocument({
             structuredFields
           ) : structured ? (
             <ResourceEditorTabs
+              markdown={kind === "subagent"}
               model={
                 model
                   ? {

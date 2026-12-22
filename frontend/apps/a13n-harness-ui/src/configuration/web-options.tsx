@@ -1,3 +1,4 @@
+import { StringList } from "./option-fields";
 import { SettingsDisclosure } from "../shell/settings";
 import { Link } from "react-router";
 import {
@@ -292,6 +293,24 @@ export function WebOptions({
                       </Link>
                     </div>
                   </div>
+                  <StringList
+                    label={t("Allowed domains")}
+                    values={current.allow_domains}
+                    onChange={(values) =>
+                      patch(operation, {
+                        allow_domains: values.length ? values : undefined,
+                      })
+                    }
+                  />
+                  <StringList
+                    label={t("Blocked domains")}
+                    values={current.deny_domains}
+                    onChange={(values) =>
+                      patch(operation, {
+                        deny_domains: values.length ? values : undefined,
+                      })
+                    }
+                  />
                 </div>
               )}
             </section>

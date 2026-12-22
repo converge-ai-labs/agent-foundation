@@ -51,7 +51,7 @@ Para ativar o servidor, adicione `mcp_servers: [mcp-docs]` à configuração de 
 | `on_error`               | Se a conexão MCP falhar na inicialização, `skip` (padrão) ignora o servidor e `raise` propaga o erro.                                                                                                                     |
 | `authority`              | Como aplicar as instruções do servidor: `operator` (padrão, instruções de sistema para conexões diretas), `user` (contexto do usuário) ou `none` (dados de referência). A serialização dos recursos omite o valor padrão. |
 
-Defina `authority` no recurso ou em uma entrada nomeada de `mcpServers`. Para editar um servidor existente na WebUI, abra **Configurações → Conexões**, selecione o servidor e altere **Instruções do servidor → Aplicar como**. O editor mantém as credenciais salvas ocultas e preserva as permissões das ferramentas.
+Defina `authority` no recurso ou em uma entrada nomeada de `mcpServers`. Para editar um servidor existente na WebUI, abra **Configurações → Conexões**, selecione o servidor e altere **Avançado → Instruções do servidor**. O editor mantém as credenciais salvas ocultas e preserva as permissões das ferramentas.
 
 Com o MCP Roots, o servidor pode identificar os diretórios locais salvos na Thread pelo nome e pelo URI `file://`. Isso inclui os diretórios locais de Threads sem Projeto e exclui os vínculos com Dispositivos. Ao editar um Projeto, você altera apenas os padrões das novas Threads. Para atualizar uma Thread existente, use **Aplicar ambientes do Projeto**.
 
@@ -59,11 +59,11 @@ Após a atualização, os servidores stdio existentes sem esse campo passam a re
 
 ### Valores literais e referências a segredos
 
-Em `transport.headers` e `transport.environment`, faça referência aos segredos com `{env: VAR_NAME}` ou `{credential_ref: key-id}` (ou use a interpolação de strings `"Bearer ${TOKEN}"`, quando disponível) para evitar armazenar credenciais em texto simples nos arquivos YAML.
+Selecione o servidor em **Configurações → Conexões → Servidores MCP**. Em `transport.headers` ou `transport.environment`, escolha **Variável de ambiente** (`{env: VAR_NAME}`) para manter as credenciais fora do arquivo. **Valor salvo** grava o texto no arquivo. Mantenha a linha para preservar o valor, escolha **Substituir** para alterá-lo ou exclua a linha para removê-lo. Salve a conexão e a seleção de ferramentas separadamente.
 
 ## Nomes e prefixos das ferramentas
 
-Na WebUI, abra **Configurações de ferramentas → Prefixo das ferramentas** no servidor. Você também pode definir `tool_prefix` no recurso YAML do servidor ou em uma entrada de `mcpServers`. Por exemplo, por padrão, o servidor `mcp-openviking` disponibiliza a ferramenta `write` como `openviking_write`. Escolha um prefixo personalizado para distinguir servidores com nomes semelhantes ou selecione **Nenhum (nomes originais)** para manter `write`.
+Na WebUI, abra **Avançado → Prefixo das ferramentas** no servidor. Você também pode definir `tool_prefix` no recurso YAML do servidor ou em uma entrada de `mcpServers`. Por exemplo, por padrão, o servidor `mcp-openviking` disponibiliza a ferramenta `write` como `openviking_write`. Escolha um prefixo personalizado para distinguir servidores com nomes semelhantes ou selecione **Nenhum (nomes originais)** para manter `write`.
 
 | Onde informar o nome da ferramenta       | Nome a usar                                                          |
 | ---------------------------------------- | -------------------------------------------------------------------- |

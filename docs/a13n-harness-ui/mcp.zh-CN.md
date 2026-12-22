@@ -51,7 +51,7 @@ transport:
 | `on_error`               | MCP 连接启动失败时，`skip`（默认）跳过该服务器，`raise` 抛出启动异常。                                                                 |
 | `authority`              | 服务器指令的应用方式：`operator`（默认，直连时作为系统指令）、`user`（用户上下文）或 `none`（仅作参考数据）。保存资源时省略默认值。    |
 
-可在资源顶层或 `mcpServers` 的指定条目中设置 `authority`。在 WebUI 中编辑已有服务器时，打开 **设置 → 连接**，选择服务器，再修改 **服务器指令 → 应用方式**。编辑界面不会显示已保存的凭据，工具权限保持不变。
+可在资源顶层或 `mcpServers` 的指定条目中设置 `authority`。在 WebUI 中编辑已有服务器时，打开 **设置 → 连接**，选择服务器，再修改 **高级 → 服务器指令**。编辑界面不会显示已保存的凭据，工具权限保持不变。
 
 MCP Roots 通过目录名和 `file://` URI 向服务器提供 Thread 已保存的本地目录。未关联 Project 的 Thread 也可以共享自己的本地目录；设备绑定中的目录不包含在内。编辑 Project 只会更新新 Thread 的默认值；如需更新已有 Thread，请显式应用 Project 环境。
 
@@ -59,11 +59,11 @@ MCP Roots 通过目录名和 `file://` URI 向服务器提供 Thread 已保存�
 
 ### 字面量与密钥引用
 
-在 `transport.headers` 与 `transport.environment` 中，请使用 `{env: VAR_NAME}` 或 `{credential_ref: key-id}`（或受支持的字符串环境变量插值）引用凭据，切勿将明文密钥写入 YAML。
+打开 **设置 → 连接 → MCP 服务器**，选择要编辑的服务器。在 `transport.headers` 或 `transport.environment` 中选择**环境变量**（`{env: VAR_NAME}`），即可避免把密钥写入文件。选择**已保存的值**会将明文写入文件。保留原行即可沿用旧值，点击**替换**可更新，删除整行可移除。连接和工具选择分别保存。
 
 ## 工具名称与前缀
 
-在 WebUI 中打开服务器的**工具设置 → 工具前缀**，也可以在 YAML 服务器资源或 `mcpServers` 条目中设置 `tool_prefix`。例如，`mcp-openviking` 默认把 `write` 显示为 `openviking_write`。要区分名称相近的服务器，可以自定义前缀；要保留 `write`，请选择**无前缀（原始名称）**。
+在 WebUI 中打开服务器的**高级 → 工具前缀**，也可以在 YAML 服务器资源或 `mcpServers` 条目中设置 `tool_prefix`。例如，`mcp-openviking` 默认把 `write` 显示为 `openviking_write`。要区分名称相近的服务器，可以自定义前缀；要保留 `write`，请选择**无前缀（原始名称）**。
 
 | 配置位置                               | 填写的名称                                                |
 | -------------------------------------- | --------------------------------------------------------- |

@@ -1,3 +1,12 @@
+import {
+  AppDefaults,
+  McpDefaults,
+  ShellReviewFields,
+  shellCustomized,
+  SystemDefaults,
+} from "./advanced-settings";
+import { OptionFields, StringList } from "./option-fields";
+import { IntegerField } from "./quantity-input";
 import { SettingsDisclosure } from "../shell/settings";
 import { AppModelProfiles } from "../app-plugins/model-profile-fields";
 import { AppSurfaceFields } from "../app-plugins/surface-fields";
@@ -56,7 +65,7 @@ import { WebProviderFields } from "./web-providers";
 import { AgentFields } from "./agent-fields";
 import { ProjectFields } from "./project-fields";
 import { DeviceFields } from "./device-fields";
-import { McpAuthorityField } from "./mcp-authority";
+import { NewMcpConnection } from "./mcp-connection";
 import { UnavailableSettingsRow } from "../shell/settings";
 import { ExecutionDefaultsFields } from "./envd-fields";
 import { PromptCachingFields } from "./prompt-cache-fields";
@@ -73,6 +82,8 @@ export type RootSettingsGroup =
   | "computer"
   | "memory"
   | "apps"
+  | "mcp"
+  | "system"
   | "model-defaults";
 
 function DefaultProjectField({
@@ -165,7 +176,6 @@ export function ResourceFields({
   connectionsOnly = false,
   group,
   isRoot,
-  sourcePath,
   liveAvailable,
   onReady,
   onModelDefaultsAvailable,
@@ -178,7 +188,6 @@ export function ResourceFields({
   connectionsOnly?: boolean;
   group?: RootSettingsGroup;
   isRoot?: boolean;
-  sourcePath?: string;
   liveAvailable?: boolean;
   source: string;
   onChange: (value: string) => void;
@@ -377,6 +386,7 @@ export function ResourceFields({
         kind !== "agent" &&
         kind !== "acp_agent" &&
         kind !== "model" &&
+        kind !== "mcp_server" &&
         kind !== "project" && (
           <SettingsSection title={t("General")}>
             {field(t("Name"), ["name"])}
@@ -659,6 +669,19 @@ export function ResourceFields({
           document.has("schema_version") &&
           !document.has("mcpServers"))) && (
         <>
+          {(group === "mcp" || !group) && (
+            <McpDefaults
+              source={source}
+              onChange={onChange}
+              servers={(selectors.data?.mcp_servers ?? []).map((item) => ({
+                value: item.resource_id,
+                label: item.name,
+              }))}
+            />
+          )}
+          {(group === "system" || !group) && (
+            <SystemDefaults source={source} onChange={onChange} />
+          )}
           {(!group || group === "defaults") && (
             <>
               <SettingsSection variant="grouped" title={t("New chats")}>
@@ -710,6 +733,39 @@ export function ResourceFields({
                     title={t("Default connections & extensions")}
                   >
                     {referenceLists(["defaults"])}
+                  </SettingsSection>
+                  <SettingsSection>
+                    <SettingsDisclosure
+                      label={t("Advanced")}
+                      customized={raw.run_configuration?.allowed_hosts != null}
+                    >
+                      <SettingsToggle
+                        label={t("Restrict outbound hosts")}
+                        checked={raw.run_configuration?.allowed_hosts != null}
+                        onCheckedChange={(v) =>
+                          edit(
+                            ["run_configuration", "allowed_hosts"],
+                            v ? [] : undefined,
+                          )
+                        }
+                      />
+                      {Array.isArray(raw.run_configuration?.allowed_hosts) && (
+                        <>
+                          <StringList
+                            label={t("Allowed hosts")}
+                            values={raw.run_configuration.allowed_hosts}
+                            onChange={(v) =>
+                              edit(["run_configuration", "allowed_hosts"], v)
+                            }
+                          />
+                          {!raw.run_configuration.allowed_hosts.length && (
+                            <p className={layout.hint}>
+                              {t("An empty list blocks all hosts.")}
+                            </p>
+                          )}
+                        </>
+                      )}
+                    </SettingsDisclosure>
                   </SettingsSection>
                 </>
               )}
@@ -832,6 +888,14 @@ export function ResourceFields({
                     raw.inbox?.auto_mark_read === false ||
                     (raw.webui?.schedules?.retention_limit ?? 20) !== 20 ||
                     raw.input?.steering_mode === "queued" ||
+                    (raw.max_goal_iterations ?? 10) !== 10 ||
+                    (raw.tools?.interaction_timeout_seconds ??
+                      raw.tools?.ask_user_question_timeout_seconds ??
+                      120) !== 120 ||
+                    (raw.input?.long_text_threshold_chars !== undefined &&
+                      raw.input.long_text_threshold_chars !== 8000) ||
+                    (raw.background_compaction?.blocking_threshold ?? 0.95) !==
+                      0.95 ||
                     raw.background_compaction === false ||
                     raw.background_compaction?.enabled === false
                   }
@@ -970,6 +1034,77 @@ export function ResourceFields({
                         }}
                       />
                     </SettingsRow>
+                    <ThresholdField
+                      label={t("Blocking threshold (%)")}
+                      min={0.01}
+                      defaultPercent={95}
+                      value={raw.background_compaction?.blocking_threshold}
+                      onChange={(v) =>
+                        typeof raw.background_compaction === "boolean"
+                          ? edit(["background_compaction"], {
+                              enabled: raw.background_compaction,
+                              blocking_threshold: v,
+                            })
+                          : edit(
+                              ["background_compaction", "blocking_threshold"],
+                              v,
+                            )
+                      }
+                    />
+                    <IntegerField
+                      label={t("Goal iterations")}
+                      min={0}
+                      value={raw.max_goal_iterations ?? 10}
+                      onChange={(v) => edit(["max_goal_iterations"], v)}
+                    />
+                    <SettingsRow label={t("Interaction timeout")}>
+                      <DurationInput
+                        label={t("Interaction timeout")}
+                        allowFloat
+                        min={0.001}
+                        required
+                        validValuesOnly
+                        units={["s", "min", "hr"]}
+                        value={
+                          raw.tools?.interaction_timeout_seconds ??
+                          raw.tools?.ask_user_question_timeout_seconds ??
+                          120
+                        }
+                        onValueChange={(v) =>
+                          onChange(
+                            updateDocument(
+                              updateDocument(
+                                source,
+                                ["tools", "ask_user_question_timeout_seconds"],
+                                undefined,
+                              ),
+                              ["tools", "interaction_timeout_seconds"],
+                              v,
+                            ),
+                          )
+                        }
+                      />
+                    </SettingsRow>
+                    <SettingsToggle
+                      label={t("Attach long text as a file")}
+                      checked={raw.input?.long_text_threshold_chars !== null}
+                      onCheckedChange={(v) =>
+                        edit(
+                          ["input", "long_text_threshold_chars"],
+                          v ? undefined : null,
+                        )
+                      }
+                    />
+                    {raw.input?.long_text_threshold_chars !== null && (
+                      <IntegerField
+                        label={t("Long text threshold")}
+                        suffix={t("Characters")}
+                        value={raw.input?.long_text_threshold_chars ?? 8000}
+                        onChange={(v) =>
+                          edit(["input", "long_text_threshold_chars"], v)
+                        }
+                      />
+                    )}
                   </SettingsSection>
                   <SettingsSection variant="grouped" title={t("Chat titles")}>
                     <ResourceChoice
@@ -1355,7 +1490,7 @@ export function ResourceFields({
                     label={t("Advanced")}
                     customized={
                       raw.tools?.enable_codeact === false ||
-                      raw.security?.shell_review?.enable === true
+                      shellCustomized(raw.security?.shell_review)
                     }
                   >
                     <div>
@@ -1378,52 +1513,11 @@ export function ResourceFields({
                           }
                         />
                       </SettingsRow>
-                      <SettingsRow
-                        label={t("Instance shell review override")}
-                        description={
-                          get(["security", "shell_review", "enable"]) === true
-                            ? get([
-                                "security",
-                                "shell_review",
-                                "guardian_credits",
-                              ]) === true
-                              ? t(
-                                  "Enabled (Guardian configured for compatible models). Overrides per-agent shell review rules.",
-                                )
-                              : text(["security", "shell_review", "model"])
-                                ? t(
-                                    "Enabled using reviewer {{model}}. Overrides per-agent shell review rules.",
-                                    {
-                                      model: text([
-                                        "security",
-                                        "shell_review",
-                                        "model",
-                                      ]),
-                                    },
-                                  )
-                                : t(
-                                    "Enabled. Overrides per-agent shell review rules.",
-                                  )
-                            : t(
-                                "Off. Individual agents keep their own shell review rules.",
-                              )
-                        }
-                      >
-                        {sourcePath ? (
-                          <Link
-                            to={`/settings/source?path=${encodeURIComponent(sourcePath)}&view=yaml`}
-                          >
-                            {t("Edit in YAML")}
-                          </Link>
-                        ) : (
-                          <span>
-                            {get(["security", "shell_review", "enable"]) ===
-                            true
-                              ? t("Enabled")
-                              : t("Off")}
-                          </span>
-                        )}
-                      </SettingsRow>
+                      <ShellReviewFields
+                        source={source}
+                        onChange={onChange}
+                        models={models}
+                      />
                     </div>
                   </SettingsDisclosure>
                 </SettingsSection>
@@ -1453,6 +1547,32 @@ export function ResourceFields({
               showHeading={!group}
             />
           )}
+          {(!group || group === "bot") && (
+            <SettingsSection>
+              <SettingsDisclosure
+                label={t("Advanced")}
+                customized={
+                  (raw.webui?.bot?.connector_interval_seconds ?? 60) !== 60
+                }
+              >
+                <SettingsRow label={t("Connector interval")}>
+                  <DurationInput
+                    label={t("Connector interval")}
+                    units={["s", "min", "hr", "d"]}
+                    min={1}
+                    max={86400}
+                    step={1}
+                    required
+                    validValuesOnly
+                    value={raw.webui?.bot?.connector_interval_seconds ?? 60}
+                    onValueChange={(v) =>
+                      edit(["webui", "bot", "connector_interval_seconds"], v)
+                    }
+                  />
+                </SettingsRow>
+              </SettingsDisclosure>
+            </SettingsSection>
+          )}
           {group === "computer" && (
             <ComputerFields
               source={source}
@@ -1467,6 +1587,7 @@ export function ResourceFields({
             <>
               <AppModelProfiles source={source} onChange={onChange} />
               <AppSurfaceFields source={source} onChange={onChange} />
+              <AppDefaults source={source} onChange={onChange} />
             </>
           )}
           {(!group || group === "memory") && (
@@ -1594,45 +1715,38 @@ export function ResourceFields({
           />
           {kind === "environment_profile" &&
             field(t("Adapter key"), ["adapter_key"])}
-          <p className={styles.sectionNote}>
-            {t("Set this plugin's options in YAML.")}
-          </p>
-        </SettingsSection>
-      )}
-      {kind === "mcp_server" && (
-        <SettingsSection variant="grouped" title={t("Server connection")}>
-          <ChoiceField
-            label={t("Transport")}
-            value={document.hasIn(["transport", "url"]) ? "http" : "stdio"}
-            options={[
-              { value: "stdio", label: t("Local command") },
-              { value: "http", label: t("Remote HTTP") },
-            ]}
-            onValueChange={(value) =>
-              set(
-                ["transport"],
-                value === "http"
-                  ? { url: "https://" }
-                  : { command: "", arguments: [] },
-              )
-            }
-          />
-          {document.hasIn(["transport", "url"])
-            ? field(t("Server URL"), ["transport", "url"])
-            : field(t("Command"), ["transport", "command"])}
-          <McpAuthorityField
-            value={text(["authority"])}
-            onChange={(value) =>
-              set(["authority"], value === "operator" ? undefined : value)
-            }
-          />
-          <p className={styles.sectionNote}>
-            {t(
-              "Add arguments, environment variables or headers in YAML. Keep a copy; saved connection details are hidden.",
+          <SettingsDisclosure
+            label={t("Options")}
+            customized={[
+              raw.configuration,
+              raw.provider_configuration,
+              raw.adapter_configuration,
+            ].some((item) => Object.keys(item ?? {}).length > 0)}
+          >
+            {kind === "environment_profile" ? (
+              <>
+                <OptionFields
+                  label={t("Provider options")}
+                  values={raw.provider_configuration}
+                  onChange={(v) => edit(["provider_configuration"], v)}
+                />
+                <OptionFields
+                  label={t("Adapter options")}
+                  values={raw.adapter_configuration}
+                  onChange={(v) => edit(["adapter_configuration"], v)}
+                />
+              </>
+            ) : (
+              <OptionFields
+                label={t("Options")}
+                values={raw.configuration}
+                onChange={(v) => edit(["configuration"], v)}
+              />
             )}
-          </p>
+          </SettingsDisclosure>
         </SettingsSection>
       )}
+      {kind === "mcp_server" && <NewMcpConnection raw={raw} set={edit} />}
     </div>
   );
 }

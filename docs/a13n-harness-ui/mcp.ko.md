@@ -51,7 +51,7 @@ transport:
 | `on_error`               | MCP 연결을 시작하지 못하면 `skip`(기본값)은 해당 서버를 건너뛰고, `raise`는 시작 오류를 전달합니다.                                                                                                 |
 | `authority`              | 서버 지침을 어떻게 적용할지 지정합니다. `operator`(기본값)는 직접 연결 시 시스템 지침으로, `user`는 사용자 컨텍스트로, `none`은 참고 자료로 취급합니다. 리소스를 직렬화할 때는 기본값을 생략합니다. |
 
-`authority`는 리소스 자체에 지정하거나 `mcpServers`에서 해당 서버 이름 아래에 지정합니다. WebUI에서 기존 서버를 편집하려면 **Settings → Connections**에서 서버를 선택하고 **Server instructions → Apply as** 설정을 변경합니다. 편집기에는 저장된 인증 정보가 표시되지 않으며 도구 권한도 그대로 유지됩니다.
+`authority`는 리소스 자체에 지정하거나 `mcpServers`에서 해당 서버 이름 아래에 지정합니다. WebUI에서 기존 서버를 편집하려면 **Settings → Connections**에서 서버를 선택하고 **Advanced → Server instructions** 설정을 변경합니다. 편집기에는 저장된 인증 정보가 표시되지 않으며 도구 권한도 그대로 유지됩니다.
 
 MCP Roots를 사용하면 서버가 스레드에 저장된 로컬 디렉터리의 이름과 `file://` URI를 확인할 수 있습니다. 프로젝트에 속하지 않은 스레드의 로컬 디렉터리도 포함되지만 기기 바인딩은 제외됩니다. 프로젝트를 수정하면 새 스레드에 적용할 기본값만 바뀝니다. 기존 스레드에도 변경 사항을 적용하려면 **Apply Project environments**를 선택합니다.
 
@@ -59,11 +59,11 @@ MCP Roots를 사용하면 서버가 스레드에 저장된 로컬 디렉터리�
 
 ### 리터럴 값과 시크릿 참조
 
-YAML 파일에 인증 정보를 평문으로 저장하지 않으려면 `transport.headers`와 `transport.environment`에서 `{env: VAR_NAME}` 또는 `{credential_ref: key-id}`로 시크릿을 참조합니다. 문자열 보간을 지원하는 곳에서는 `"Bearer ${TOKEN}"`도 사용할 수 있습니다.
+**Settings → Connections → MCP servers**에서 서버를 선택합니다. `transport.headers` 또는 `transport.environment`에서 **Environment variable** (`{env: VAR_NAME}`)을 선택하면 파일에 인증 정보를 기록하지 않습니다. **Saved value**는 파일에 평문으로 저장합니다. 행을 그대로 두면 기존 값이 유지됩니다. **Replace**로 값을 변경하거나 행을 삭제해 값을 제거합니다. 연결과 도구 선택은 별도로 저장합니다.
 
 ## 도구 이름과 접두사
 
-WebUI에서 해당 서버의 **Tool settings → Tool prefix**를 엽니다. `tool_prefix`를 YAML 서버 리소스나 `mcpServers` 항목에 설정해도 됩니다. 예를 들어 `mcp-openviking` 서버의 `write` 도구는 기본적으로 모델에 `openviking_write`라는 이름으로 표시됩니다. 이름이 비슷한 서버를 구분하려면 접두사를 직접 지정합니다. `write`를 그대로 사용하려면 \*\*None (raw names)\*\*을 선택합니다.
+WebUI에서 해당 서버의 **Advanced → Tool prefix**를 엽니다. `tool_prefix`를 YAML 서버 리소스나 `mcpServers` 항목에 설정해도 됩니다. 예를 들어 `mcp-openviking` 서버의 `write` 도구는 기본적으로 모델에 `openviking_write`라는 이름으로 표시됩니다. 이름이 비슷한 서버를 구분하려면 접두사를 직접 지정합니다. `write`를 그대로 사용하려면 \*\*None (raw names)\*\*을 선택합니다.
 
 | 도구 이름을 입력하는 위치            | 사용할 이름                                                           |
 | ------------------------------------ | --------------------------------------------------------------------- |

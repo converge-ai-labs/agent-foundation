@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { SavedMcpConnection } from "./mcp-connection";
 import { McpTools } from "./mcp-tools";
 import { DraftContext } from "./drafts";
 
@@ -72,54 +73,64 @@ it("loads tools explicitly and saves selected names while preserving filtered-ou
     ),
   );
 });
-it("saves instruction trust without discovering tools or replacing the connection", async () => {
-  setup();
+it("keeps write-only headers when changing authority and prefix without discovery", async () => {
   const user = userEvent.setup();
-  const trust = await screen.findByRole("combobox", {
-    name: "Apply as",
-  });
-  expect(trust.textContent).toContain("System (default)");
-  await user.click(trust);
+  const view = {
+    name: "One",
+    source_digest: "a".repeat(64),
+    writable: true,
+    name_editable: true,
+    transport: {
+      kind: "http",
+      url: "https://example.org",
+      headers: {
+        Authorization: { kind: "saved" },
+        Region: { kind: "env", env: "REGION" },
+      },
+    },
+  };
+  api.GET.mockResolvedValue({ data: view });
+  api.PUT.mockResolvedValue({ data: {} });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SavedMcpConnection serverId="mcp-one" />
+    </QueryClientProvider>,
+  );
+  const summary = await screen.findByText("Advanced");
+  expect(summary.closest("details")?.open).toBe(false);
+  expect(screen.getByRole("button", { name: "Replace" })).toBeTruthy();
+  await user.click(summary);
+  await user.click(
+    screen.getByRole("combobox", { name: "Server instructions" }),
+  );
   await user.click(
     await screen.findByRole("option", { name: "Reference data" }),
   );
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() =>
-    expect(api.PUT).toHaveBeenCalledWith("/api/mcp/{server_id}/tools", {
-      params: { path: { server_id: "mcp-one" } },
-      body: {
-        resource_digest: "a".repeat(64),
-        tools: ["search"],
-        authority: "none",
-      },
-    }),
-  );
-  expect(api.POST).not.toHaveBeenCalled();
-});
-
-it("previews the automatic prefix and saves raw naming without discovery", async () => {
-  setup();
-  const user = userEvent.setup();
-  const prefix = await screen.findByRole("combobox", { name: "Tool prefix" });
-  expect(prefix.textContent).toContain("Automatic (one_*)");
-  await user.click(prefix);
+  await user.click(screen.getByRole("combobox", { name: "Tool prefix" }));
   await user.click(
     await screen.findByRole("option", { name: "None (raw names)" }),
   );
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: "Save connection" }));
   await waitFor(() =>
-    expect(api.PUT).toHaveBeenCalledWith("/api/mcp/{server_id}/tools", {
+    expect(api.PUT).toHaveBeenCalledWith("/api/mcp/{server_id}/connection", {
       params: { path: { server_id: "mcp-one" } },
       body: {
-        resource_digest: "a".repeat(64),
-        tools: ["search"],
+        name: "One",
+        expected_source_digest: view.source_digest,
+        authority: "none",
         tool_prefix: false,
+        transport: {
+          ...view.transport,
+          headers: {
+            Authorization: { kind: "keep_saved" },
+            Region: view.transport.headers.Region,
+          },
+        },
       },
     }),
   );
   expect(api.POST).not.toHaveBeenCalled();
 });
-
 it("retains the list and unsaved selection when refresh fails", async () => {
   setup();
   fireEvent.click(await screen.findByRole("button", { name: "Load tools" }));

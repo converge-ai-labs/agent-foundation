@@ -77,6 +77,8 @@ export function resourceOwnership(
 ): ResourceOwnership {
   if (projectId) return ownershipByKind.project;
   if (!kind) return fallbackOwnership;
+  if (kind === "subagent" || kind === "instructions")
+    return ownershipByKind.agent;
   return ownershipByKind[kind] ?? fallbackOwnership;
 }
 
@@ -167,9 +169,17 @@ function parseRootMap(source: string): Record<string, unknown> | null {
 
 function attributeRootPath(path: string[]): RootKeyAttribution {
   const [top, second, third] = path;
-  if (top === "defaults") {
+  if (top === "defaults" || top === "run_configuration") {
     return { section: "Defaults", navPath: "/settings/defaults" };
   }
+  if (top === "mcp" || (top === "webui" && second === "mcp_apps"))
+    return {
+      section: "Connections",
+      navPath: "/settings/connections",
+      restartSection: second === "mcp_apps" ? "MCP Apps" : undefined,
+    };
+  if (top === "display")
+    return { section: "Health & updates", navPath: "/settings/diagnostics" };
   if (top === "webui") {
     if (second === "coordinator_by_default")
       return { section: "Defaults", navPath: "/settings/defaults" };
@@ -186,14 +196,15 @@ function attributeRootPath(path: string[]): RootKeyAttribution {
       return { section: "Chats", navPath: "/settings/chats" };
     if (second === "allowed_origins")
       return {
-        section: "Other YAML changes",
-        navPath: "/settings/resources",
+        section: "Health & updates",
+        navPath: "/settings/diagnostics",
         restartSection: "Server origins",
       };
     return { section: "Other YAML changes", navPath: "/settings/resources" };
   }
   if (top === "tools") {
     if (
+      second === "interaction_timeout_seconds" ||
       second === "enable_ask_user_question" ||
       second === "ask_user_question_mode"
     )
@@ -203,6 +214,7 @@ function attributeRootPath(path: string[]): RootKeyAttribution {
     return { section: "Other YAML changes", navPath: "/settings/resources" };
   }
   if (
+    top === "max_goal_iterations" ||
     top === "auto_chat_title" ||
     top === "chat_title_model" ||
     top === "chat_title_instructions" ||
@@ -248,13 +260,18 @@ function attributeRootPath(path: string[]): RootKeyAttribution {
     return {
       section: "App Plugins",
       navPath: "/settings/apps",
-      restartSection: coldSurface ? "App Plugins" : undefined,
+      restartSection:
+        coldSurface ||
+        second === "paths" ||
+        (second === "apps" && path[3] === "enabled")
+          ? "App Plugins"
+          : undefined,
     };
   }
   if (top === "process") {
     return {
-      section: "Other YAML changes",
-      navPath: "/settings/resources",
+      section: "Health & updates",
+      navPath: "/settings/diagnostics",
       restartSection: "Process settings",
     };
   }

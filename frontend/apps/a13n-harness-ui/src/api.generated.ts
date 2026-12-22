@@ -2538,6 +2538,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mcp/{server_id}/connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Mcp Connection */
+        get: operations["mcp_connection_api_mcp__server_id__connection_get"];
+        /** Update Mcp Connection */
+        put: operations["update_mcp_connection_api_mcp__server_id__connection_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mcp/{server_id}/tools": {
         parameters: {
             query?: never;
@@ -8701,6 +8719,84 @@ export interface components {
             /** Id */
             id: string;
         };
+        /** McpCommandFields[Union[McpEnvReference, McpSavedValue]] */
+        McpCommandFields_Union_McpEnvReference__McpSavedValue__: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "stdio";
+            /** Command */
+            command: string;
+            /** Arguments */
+            arguments?: string[];
+            /** Environment */
+            environment?: {
+                [key: string]: components["schemas"]["McpEnvReference"] | components["schemas"]["McpSavedValue"];
+            };
+        };
+        /** McpConnection */
+        McpConnection: {
+            /** Name */
+            name: string;
+            /** Transport */
+            transport: components["schemas"]["McpCommandFields_Union_McpEnvReference__McpSavedValue__"] | components["schemas"]["McpHttpFields_Union_McpEnvReference__McpSavedValue__"];
+            /** Expose Roots */
+            expose_roots?: boolean | null;
+            /**
+             * On Error
+             * @default skip
+             * @enum {string}
+             */
+            on_error?: "skip" | "raise";
+            /**
+             * Authority
+             * @default operator
+             * @enum {string}
+             */
+            authority?: "operator" | "user" | "none";
+            /**
+             * Tool Prefix
+             * @default true
+             */
+            tool_prefix?: string | boolean;
+            /** Object Ref Tools */
+            object_ref_tools?: {
+                [key: string]: boolean;
+            };
+            source_digest: components["schemas"]["SourceDigest"];
+            /** Writable */
+            writable: boolean;
+            /** Name Editable */
+            name_editable: boolean;
+        };
+        /** McpEnvReference */
+        McpEnvReference: {
+            /** Env */
+            env: string;
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "env";
+        };
+        /** McpHttpFields[Union[McpEnvReference, McpSavedValue]] */
+        McpHttpFields_Union_McpEnvReference__McpSavedValue__: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "http";
+            /** Url */
+            url: string;
+            /** Headers */
+            headers?: {
+                [key: string]: components["schemas"]["McpEnvReference"] | components["schemas"]["McpSavedValue"];
+            };
+            /** Init Timeout Seconds */
+            init_timeout_seconds?: number | null;
+            oauth?: components["schemas"]["McpOAuthConfiguration"] | null;
+        };
         /** McpInputDeadlineView */
         McpInputDeadlineView: {
             /** Request Id */
@@ -8828,6 +8924,25 @@ export interface components {
             connected: boolean;
             /** Retired */
             retired: boolean;
+        };
+        /** McpOAuthConfiguration */
+        McpOAuthConfiguration: {
+            /**
+             * Registration
+             * @default dcr
+             * @constant
+             */
+            registration?: "dcr";
+            /** Scope */
+            scope?: string | null;
+        };
+        /** McpSavedValue */
+        McpSavedValue: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "saved";
         };
         /** McpToolDescriptor */
         McpToolDescriptor: {
@@ -11171,6 +11286,7 @@ export interface components {
             /** Items */
             items: components["schemas"]["SkillCatalogItemView"][];
         };
+        SourceDigest: string;
         /** SpendControl */
         SpendControl: {
             /** Reached */
@@ -14632,6 +14748,88 @@ export interface components {
             kind: "mcp" | "connector";
             /** Id */
             id: string;
+        };
+        /** McpCommandFields[Union[McpEnvReference, McpKeepSaved, McpReplacement]] */
+        McpCommandFields_Union_McpEnvReference__McpKeepSaved__McpReplacement__: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "stdio";
+            /** Command */
+            command: string;
+            /** Arguments */
+            arguments?: string[];
+            /** Environment */
+            environment?: {
+                [key: string]: components["schemas"]["McpEnvReference"] | components["schemas"]["McpKeepSaved"] | components["schemas"]["McpReplacement"];
+            };
+        };
+        /** McpHttpFields[Union[McpEnvReference, McpKeepSaved, McpReplacement]] */
+        McpHttpFields_Union_McpEnvReference__McpKeepSaved__McpReplacement__: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "http";
+            /** Url */
+            url: string;
+            /** Headers */
+            headers?: {
+                [key: string]: components["schemas"]["McpEnvReference"] | components["schemas"]["McpKeepSaved"] | components["schemas"]["McpReplacement"];
+            };
+            /** Init Timeout Seconds */
+            init_timeout_seconds?: number | null;
+            oauth?: components["schemas"]["McpOAuthConfiguration"] | null;
+        };
+        /** McpKeepSaved */
+        McpKeepSaved: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "keep_saved";
+        };
+        /** McpReplacement */
+        McpReplacement: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "value";
+            /** Value */
+            value: string;
+        };
+        /** McpConnectionUpdate */
+        McpConnectionUpdate: {
+            /** Name */
+            name: string;
+            /** Transport */
+            transport: components["schemas"]["McpCommandFields_Union_McpEnvReference__McpKeepSaved__McpReplacement__"] | components["schemas"]["McpHttpFields_Union_McpEnvReference__McpKeepSaved__McpReplacement__"];
+            /** Expose Roots */
+            expose_roots?: boolean | null;
+            /**
+             * On Error
+             * @default skip
+             * @enum {string}
+             */
+            on_error?: "skip" | "raise";
+            /**
+             * Authority
+             * @default operator
+             * @enum {string}
+             */
+            authority?: "operator" | "user" | "none";
+            /**
+             * Tool Prefix
+             * @default true
+             */
+            tool_prefix?: string | boolean;
+            /** Object Ref Tools */
+            object_ref_tools?: {
+                [key: string]: boolean;
+            };
+            expected_source_digest: components["schemas"]["SourceDigest"];
         };
         /** McpToolSelection */
         McpToolSelection: {
@@ -19934,6 +20132,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    mcp_connection_api_mcp__server_id__connection_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpConnection"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_mcp_connection_api_mcp__server_id__connection_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpConnectionUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigurationPublication"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
