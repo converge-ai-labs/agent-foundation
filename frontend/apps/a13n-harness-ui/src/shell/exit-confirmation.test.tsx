@@ -77,3 +77,24 @@ it.each(["standalone", "window-controls-overlay"])(
     expect(setting.getAttribute("aria-checked")).toBe("false");
   },
 );
+
+it("links directly to Computer use, Live Computer, and Host browser from Preferences", () => {
+  render(
+    <MemoryRouter initialEntries={["/settings"]}>
+      <AppearanceProvider>
+        <LanguageProvider>
+          <PreferencesPage />
+        </LanguageProvider>
+      </AppearanceProvider>
+    </MemoryRouter>,
+  );
+  expect(
+    screen.getByRole("link", { name: /Computer use/ }).getAttribute("href"),
+  ).toBe("/settings/environments?tab=runtime");
+  expect(
+    screen.getByRole("link", { name: /Live Computer/ }).getAttribute("href"),
+  ).toBe("/settings/computer");
+  expect(
+    screen.getByRole("link", { name: /Host browser/ }).getAttribute("href"),
+  ).toBe("/settings/environments?tab=browser");
+});

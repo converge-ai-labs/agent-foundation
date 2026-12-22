@@ -9,6 +9,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -65,7 +66,73 @@ const model = {
   route: "google-gemini:gemini-4-live",
   name: "Gemini Live",
   provider: "google",
+  supports_live_screen: true,
+  supports_thinking: true,
+  supports_audio_output: true,
 };
+const openaiModel = {
+  id: "model-gpt-realtime",
+  route: "openai:gpt-realtime",
+  name: "OpenAI Realtime (gpt-realtime)",
+  provider: "openai",
+  supports_live_screen: false,
+  supports_thinking: false,
+  supports_audio_output: true,
+};
+const presets = [
+  {
+    id: "gemini-4-live",
+    name: "Gemini Live (gemini-4-live)",
+    route: "google-gemini:gemini-4-live",
+    provider: "google",
+    recommended: true,
+    supports_live_screen: true,
+    supports_thinking: true,
+    supports_audio_output: true,
+    existing_model_id: null,
+    credential_source: "env",
+    credential_hint: "GEMINI_API_KEY",
+  },
+  {
+    id: "gpt-realtime",
+    name: "OpenAI Realtime (gpt-realtime)",
+    route: "openai:gpt-realtime",
+    provider: "openai",
+    recommended: false,
+    supports_live_screen: false,
+    supports_thinking: false,
+    supports_audio_output: true,
+    existing_model_id: null,
+    credential_source: "none",
+    credential_hint: null,
+  },
+  {
+    id: "gpt-realtime-2.1",
+    name: "OpenAI Realtime (gpt-realtime-2.1)",
+    route: "openai:gpt-realtime-2.1",
+    provider: "openai",
+    recommended: false,
+    supports_live_screen: false,
+    supports_thinking: false,
+    supports_audio_output: true,
+    existing_model_id: null,
+    credential_source: "none",
+    credential_hint: null,
+  },
+  {
+    id: "gpt-live-1",
+    name: "OpenAI GPT-Live (gpt-live-1)",
+    route: "openai:gpt-live-1",
+    provider: "openai",
+    recommended: false,
+    supports_live_screen: false,
+    supports_thinking: true,
+    supports_audio_output: true,
+    existing_model_id: null,
+    credential_source: "none",
+    credential_hint: null,
+  },
+];
 const target = {
   target_id: "display-1",
   name: "Main display",
@@ -92,6 +159,8 @@ const calls = vi.fn();
 let inputReady: boolean;
 let observeReady: boolean;
 let harnessAvailable: boolean | undefined;
+let computerModels = [model];
+let computerPresets = presets;
 let draft: ThreadDraft;
 
 class Socket {
@@ -116,6 +185,8 @@ beforeEach(() => {
   inputReady = false;
   observeReady = true;
   harnessAvailable = undefined;
+  computerModels = [model];
+  computerPresets = presets;
   draft = new ThreadDraft();
   calls.mockClear();
   Socket.current = undefined;
@@ -124,11 +195,8 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (request: Request) => {
       const path = new URL(request.url).pathname;
-      calls(
-        request.method,
-        path,
-        request.method === "POST" ? await request.json() : null,
-      );
+      const body = request.method === "POST" ? await request.json() : null;
+      calls(request.method, path, body);
       const data =
         path === "/api/computer"
           ? {
@@ -136,31 +204,36 @@ beforeEach(() => {
               active: false,
               configuration: { enabled: true, model: model.id },
               harness_available: harnessAvailable,
-              models: [model],
+              models: computerModels,
+              presets: computerPresets,
               google_key_source: "GEMINI_API_KEY",
             }
           : path === "/api/computer/quick-model"
-            ? model
-            : path === "/api/envd"
-              ? {
-                  computer_use: true,
-                  computer_use_allowed: true,
-                  macos_settings: true,
-                  installed: true,
-                  phase: "idle",
-                  desktop_targets: [target, secondTarget],
-                  readiness: [
-                    {
-                      profile_id: "environment-desktop",
-                      ready: observeReady && inputReady,
-                      observe_ready: observeReady,
-                      input_ready: inputReady,
-                    },
-                  ],
-                }
-              : path === "/api/envd/start"
-                ? { ready: true }
-                : null;
+            ? body?.preset === "gpt-realtime"
+              ? openaiModel
+              : model
+            : path === "/api/auth/keys"
+              ? [{ credential_ref: "key-saved-openai" }]
+              : path === "/api/envd"
+                ? {
+                    computer_use: true,
+                    computer_use_allowed: true,
+                    macos_settings: true,
+                    installed: true,
+                    phase: "idle",
+                    desktop_targets: [target, secondTarget],
+                    readiness: [
+                      {
+                        profile_id: "environment-desktop",
+                        ready: observeReady && inputReady,
+                        observe_ready: observeReady,
+                        input_ready: inputReady,
+                      },
+                    ],
+                  }
+                : path === "/api/envd/start"
+                  ? { ready: true }
+                  : null;
       return data == null
         ? new Response(null, { status: 204 })
         : Response.json(data);
@@ -403,7 +476,8 @@ it.each([false, true])(
   },
 );
 
-it("updates a single root draft and selects the quick-added Model in Computer settings", async () => {
+it("updates a single root draft and quick-adds models directly from the realtime model dropdown", async () => {
+  computerModels = [];
   function Draft() {
     const [source, set] = useState('schema_version: "1"\n');
     return (
@@ -420,8 +494,24 @@ it("updates a single root draft and selects the quick-added Model in Computer se
     readDocument(screen.getByTestId("draft").textContent ?? "");
   expect(document()?.getIn(["webui", "computer", "enabled"])).toBe(true);
   expect(document()?.getIn(["envd", "computer_use"])).toBe(true);
-  await screen.findByText("Uses the host credential GEMINI_API_KEY.");
-  fireEvent.click(screen.getByRole("button", { name: "Quick add" }));
+  const user = userEvent.setup();
+  const trigger = await screen.findByRole("combobox", {
+    name: "Realtime model",
+  });
+  await waitFor(() =>
+    expect((trigger as HTMLButtonElement).disabled).toBe(false),
+  );
+  await user.click(trigger);
+  await user.click(
+    await screen.findByRole("option", {
+      name: /Gemini Live \(gemini-4-live\)/,
+    }),
+  );
+  await waitFor(() =>
+    expect(calls).toHaveBeenCalledWith("POST", "/api/computer/quick-model", {
+      preset: "gemini-4-live",
+    }),
+  );
   await waitFor(() =>
     expect(document()?.getIn(["webui", "computer", "model"])).toBe(model.id),
   );
@@ -441,4 +531,66 @@ it("updates a single root draft and selects the quick-added Model in Computer se
       computer_use: true,
     }),
   );
+});
+
+it("prompts for an OpenAI key on quick add and hides thinking level for gpt-realtime", async () => {
+  computerModels = [];
+  function Draft() {
+    const [source, set] = useState('schema_version: "1"\n');
+    return (
+      <>
+        <ComputerFields source={source} onChange={set} />
+        <pre data-testid="draft">{source}</pre>
+      </>
+    );
+  }
+  mount("/settings/computer", <Draft />);
+  const user = userEvent.setup();
+  const trigger = await screen.findByRole("combobox", {
+    name: "Realtime model",
+  });
+  await waitFor(() =>
+    expect((trigger as HTMLButtonElement).disabled).toBe(false),
+  );
+  await user.click(trigger);
+  await user.click(
+    await screen.findByRole("option", {
+      name: /OpenAI Realtime \(gpt-realtime\)/,
+    }),
+  );
+  const dialog = await screen.findByRole("dialog", {
+    name: "Quick add OpenAI Realtime (gpt-realtime)",
+  });
+  computerModels = [openaiModel];
+  fireEvent.change(within(dialog).getByLabelText("OpenAI API key"), {
+    target: { value: "sk-test-openai" },
+  });
+  fireEvent.click(
+    within(dialog).getByRole("button", { name: "Save API key and add model" }),
+  );
+  await waitFor(() =>
+    expect(calls).toHaveBeenCalledWith("POST", "/api/computer/quick-model", {
+      preset: "gpt-realtime",
+      api_key: "sk-test-openai",
+    }),
+  );
+  await waitFor(() =>
+    expect(
+      readDocument(screen.getByTestId("draft").textContent ?? "")?.getIn([
+        "webui",
+        "computer",
+        "model",
+      ]),
+    ).toBe(openaiModel.id),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("combobox", { name: "Thinking level" }),
+    ).toBeNull(),
+  );
+  expect(
+    screen.getByText(
+      "Inspects the desktop with on-demand screenshots instead of continuous video.",
+    ),
+  ).toBeTruthy();
 });

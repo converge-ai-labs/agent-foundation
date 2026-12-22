@@ -6479,6 +6479,8 @@ export interface components {
         } & {
             [key: string]: components["schemas"]["JsonValue"];
         };
+        /** @enum {string} */
+        ComputerCredentialSource: "env" | "existing_model" | "none";
         /** ComputerModelChoice */
         ComputerModelChoice: {
             id: components["schemas"]["ResourceId"];
@@ -6486,12 +6488,61 @@ export interface components {
             name: string;
             /** Route */
             route: string;
+            provider: components["schemas"]["ComputerModelProvider"];
             /**
-             * Provider
-             * @enum {string}
+             * Supports Live Screen
+             * @default true
              */
-            provider: "google" | "openai";
+            supports_live_screen?: boolean;
+            /**
+             * Supports Thinking
+             * @default false
+             */
+            supports_thinking?: boolean;
+            /**
+             * Supports Audio Output
+             * @default true
+             */
+            supports_audio_output?: boolean;
         };
+        /** @enum {string} */
+        ComputerModelProvider: "google" | "openai";
+        /** ComputerQuickModelPreset */
+        ComputerQuickModelPreset: {
+            id: components["schemas"]["ComputerQuickModelPresetId"];
+            /** Name */
+            name: string;
+            /** Route */
+            route: string;
+            provider: components["schemas"]["ComputerModelProvider"];
+            /**
+             * Recommended
+             * @default false
+             */
+            recommended?: boolean;
+            /**
+             * Supports Live Screen
+             * @default true
+             */
+            supports_live_screen?: boolean;
+            /**
+             * Supports Thinking
+             * @default false
+             */
+            supports_thinking?: boolean;
+            /**
+             * Supports Audio Output
+             * @default true
+             */
+            supports_audio_output?: boolean;
+            existing_model_id?: components["schemas"]["ResourceId"] | null;
+            /** @default none */
+            credential_source?: components["schemas"]["ComputerCredentialSource"];
+            /** Credential Hint */
+            credential_hint?: string | null;
+        };
+        /** @enum {string} */
+        ComputerQuickModelPresetId: "gemini-4-live" | "gpt-realtime" | "gpt-realtime-2.1" | "gpt-live-1";
         /** ComputerStatus */
         ComputerStatus: {
             /**
@@ -6509,6 +6560,11 @@ export interface components {
              * @default []
              */
             models?: components["schemas"]["ComputerModelChoice"][];
+            /**
+             * Presets
+             * @default []
+             */
+            presets?: components["schemas"]["ComputerQuickModelPreset"][];
             /** Google Key Source */
             google_key_source?: string | null;
             /**
@@ -14625,6 +14681,8 @@ export interface components {
         };
         /** ComputerQuickModelRequest */
         ComputerQuickModelRequest: {
+            /** @default gemini-4-live */
+            preset?: components["schemas"]["ComputerQuickModelPresetId"];
             /** Api Key */
             api_key?: string | null;
             credential_ref?: components["schemas"]["ResourceId"] | null;
