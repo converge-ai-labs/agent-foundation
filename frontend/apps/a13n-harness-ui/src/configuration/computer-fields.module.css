@@ -1,0 +1,51 @@
+.modelPopup {
+  width: min(336px, calc(100vw - 24px));
+  min-width: var(--anchor-width);
+}
+
+.pickerFooter {
+  display: flex;
+  align-items: center;
+  padding-top: 6px;
+  border-top: 1px solid var(--a13n-border-soft);
+}
+
+.footerLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: var(--harness-radius-control);
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-sm);
+  text-decoration: none;
+}
+
+.footerLink:hover {
+  background: var(--a13n-hover);
+  color: var(--a13n-text);
+}
+
+.footerLink:focus-visible {
+  outline: 2px solid var(--a13n-signal);
+  outline-offset: -2px;
+}
+
+.modalFields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modalFooter {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.noticeRow {
+  padding-block: 8px;
+}

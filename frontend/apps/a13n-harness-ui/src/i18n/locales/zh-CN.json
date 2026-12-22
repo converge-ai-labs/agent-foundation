@@ -4840,5 +4840,22 @@
   "Device offline. Enter a path or retry.": "设备已离线。请输入路径或重试。",
   "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.": "文件访问、命令和已启用的桌面控制不限于此目录。截图可能会发给模型并保存到对话历史中。",
   "Goal verified": "目标已验证",
-  "Goal blocked": "目标受阻"
+  "Goal blocked": "目标受阻",
+  "Live video": "实时画面",
+  "OpenAI API key": "OpenAI API 密钥",
+  "Adding model…": "正在添加模型…",
+  "No realtime models available.": "暂无可用的实时模型。",
+  "Computer use": "电脑控制",
+  "Desktop & browser": "电脑与浏览器",
+  "Screenshots": "按需截图",
+  "Uses on-demand screenshots.": "使用按需截图查看桌面。",
+  "Add {{model}}": "添加 {{model}}",
+  "Use {{credential}}": "使用 {{credential}}",
+  "Reuse {{model}}": "复用 {{model}}",
+  "New API key": "新 API 密钥",
+  "Manage models": "管理模型",
+  "Base URL (optional)": "Base URL（可选）",
+  "Local runtime and permissions": "本地运行时与权限",
+  "Voice and screen collaboration": "实时语音与屏幕协作",
+  "Managed browser and viewer": "托管浏览器与查看器"
 }

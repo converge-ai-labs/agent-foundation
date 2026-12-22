@@ -4840,5 +4840,22 @@
   "Device offline. Enter a path or retry.": "デバイスはオフラインです。パスを入力するか再試行してください。",
   "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.": "ファイル操作、コマンド、有効なデスクトップ操作はこのディレクトリの外にも及びます。スクリーンショットはモデルに送信され、チャット履歴に残る場合があります。",
   "Goal verified": "目標を検証済み",
-  "Goal blocked": "目標がブロック中"
+  "Goal blocked": "目標がブロック中",
+  "Live video": "ライブ映像",
+  "OpenAI API key": "OpenAI API キー",
+  "Adding model…": "モデルを追加中…",
+  "No realtime models available.": "利用可能なリアルタイムモデルがありません。",
+  "Computer use": "コンピューター操作",
+  "Desktop & browser": "デスクトップとブラウザ",
+  "Screenshots": "スクリーンショット",
+  "Uses on-demand screenshots.": "オンデマンドのスクリーンショットを使用します。",
+  "Add {{model}}": "{{model}} を追加",
+  "Use {{credential}}": "{{credential}} を使用",
+  "Reuse {{model}}": "{{model}} を再利用",
+  "New API key": "新しい API キー",
+  "Manage models": "モデルを管理",
+  "Base URL (optional)": "ベース URL（任意）",
+  "Local runtime and permissions": "ローカルランタイムと権限",
+  "Voice and screen collaboration": "音声と画面のコラボレーション",
+  "Managed browser and viewer": "マネージドブラウザとビューアー"
 }

@@ -107,13 +107,14 @@ from a13n_harness_ui.composition import (
 from a13n_harness_ui.composition.models import ResolvedMcpRecipe, ResolvedModelRecipe
 from a13n_harness_ui.computer import ComputerService
 from a13n_harness_ui.computer_models import (
-    QUICK_MODEL_NAME,
-    QUICK_MODEL_ROUTE,
+    QUICK_MODEL_SPECS_BY_ID,
     ComputerModelChoice,
     ComputerQuickModelRequest,
     computer_api_key,
     computer_model_choice,
-    google_key_source,
+    provider_key_source,
+    provider_reusable_model,
+    route_matches_preset,
 )
 from a13n_harness_ui.configuration import (
     ConfigurationMutationResult,
@@ -5738,56 +5739,72 @@ class HarnessUiApp:
                 raise ConfigurationError("Initialize the configuration first.", code="configuration_missing")
             if request.api_key is not None and request.credential_ref is not None:
                 raise ConfigurationError("Choose one credential source.", code="computer_credential_conflict")
+            spec = QUICK_MODEL_SPECS_BY_ID[request.preset]
+            explicit_base_url = "base_url" in request.model_fields_set
+            requested_base_url: str | None = None
+            if request.base_url is not None and request.base_url.strip():
+                from a13n_harness_ui.model_presets import validate_base_url
+
+                try:
+                    requested_base_url = validate_base_url(request.base_url.strip())
+                except ValueError as error:
+                    raise ConfigurationError(str(error), code="invalid_base_url") from error
             if request.api_key is None:
                 for model in source.models.values():
+                    existing_url = model.model_configuration.get("base_url")
+                    normalized_existing_url = (
+                        existing_url.strip() if isinstance(existing_url, str) and existing_url.strip() else None
+                    )
                     if (
-                        model.route == QUICK_MODEL_ROUTE
+                        route_matches_preset(model.route, spec)
                         and isinstance(model.authentication, ApiKeyAuthentication)
                         and (
                             request.credential_ref is None
                             or model.authentication.credential_ref == request.credential_ref
                         )
+                        and (not explicit_base_url or normalized_existing_url == requested_base_url)
                         and await computer_api_key(model.authentication, self._api_keys)
                     ):
                         choice = computer_model_choice(model)
                         assert choice is not None
                         return choice
-            model_id = "model-gemini-4-live"
+            model_id = spec.model_id_prefix
             suffix = 1
             while model_id in source.models or (path.parent / "models" / f"{model_id}.yaml").exists():
                 suffix += 1
-                model_id = f"model-gemini-4-live-{suffix}"
+                model_id = f"{spec.model_id_prefix}-{suffix}"
             relative_path = f"models/{model_id}.yaml"
+            resolved_base_url = requested_base_url
             if request.api_key is not None:
-                credential = f"credential-gemini-live-{uuid4().hex[:16]}"
+                credential = f"credential-{spec.provider}-live-{uuid4().hex[:16]}"
                 await self._api_keys.put(ApiKeyInput(credential_ref=credential, key=request.api_key))
                 authentication = ApiKeyAuthentication(kind="api_key", credential_ref=credential)
             elif request.credential_ref is not None:
                 authentication = ApiKeyAuthentication(kind="api_key", credential_ref=request.credential_ref)
                 if not await computer_api_key(authentication, self._api_keys):
                     raise ConfigurationError("The selected API key is unavailable.", code="model_credential_missing")
-            elif env := google_key_source():
+            elif env := provider_key_source(spec.provider):
                 authentication = ApiKeyAuthentication(kind="api_key", env=env)
+            elif reusable := await provider_reusable_model(source.models.values(), spec.provider, self._api_keys):
+                assert isinstance(reusable.authentication, ApiKeyAuthentication)
+                authentication = reusable.authentication
+                if not explicit_base_url:
+                    inherited = reusable.model_configuration.get("base_url")
+                    if isinstance(inherited, str) and inherited.strip():
+                        resolved_base_url = inherited
             else:
-                for model in source.models.values():
-                    if (
-                        model.route.split(":", 1)[0] in {"google-gemini", "google", "google-gla"}
-                        and isinstance(model.authentication, ApiKeyAuthentication)
-                        and await computer_api_key(model.authentication, self._api_keys)
-                    ):
-                        authentication = model.authentication
-                        break
-                else:
-                    raise ConfigurationError(
-                        "Enter a Gemini API key to add this Model.", code="model_credential_missing"
-                    )
+                provider_key_prompt = "a Gemini API key" if spec.provider == "google" else "an OpenAI API key"
+                raise ConfigurationError(
+                    f"Enter {provider_key_prompt} to add this Model.", code="model_credential_missing"
+                )
             resource = ModelResource(
                 schema_version="1",
                 kind="model",
                 id=model_id,
-                name=QUICK_MODEL_NAME,
-                route=QUICK_MODEL_ROUTE,
+                name=spec.name,
+                route=spec.route,
                 authentication=authentication,
+                model_configuration={"base_url": resolved_base_url} if resolved_base_url is not None else {},
             )
             result = await mutate_configuration_source(
                 path,

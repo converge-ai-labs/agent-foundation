@@ -19346,6 +19346,14 @@
         "title": "ComputerConfiguration",
         "description": "Settings for the built-in Live Computer executor."
       },
+      "ComputerCredentialSource": {
+        "type": "string",
+        "enum": [
+          "env",
+          "existing_model",
+          "none"
+        ]
+      },
       "ComputerModelChoice": {
         "properties": {
           "id": {
@@ -19360,12 +19368,22 @@
             "title": "Route"
           },
           "provider": {
-            "type": "string",
-            "enum": [
-              "google",
-              "openai"
-            ],
-            "title": "Provider"
+            "$ref": "#/components/schemas/ComputerModelProvider"
+          },
+          "supports_live_screen": {
+            "type": "boolean",
+            "title": "Supports Live Screen",
+            "default": true
+          },
+          "supports_thinking": {
+            "type": "boolean",
+            "title": "Supports Thinking",
+            "default": false
+          },
+          "supports_audio_output": {
+            "type": "boolean",
+            "title": "Supports Audio Output",
+            "default": true
           }
         },
         "additionalProperties": false,
@@ -19377,6 +19395,110 @@
           "provider"
         ],
         "title": "ComputerModelChoice"
+      },
+      "ComputerModelProvider": {
+        "type": "string",
+        "enum": [
+          "google",
+          "openai"
+        ]
+      },
+      "ComputerQuickModelPreset": {
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ComputerQuickModelPresetId"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "route": {
+            "type": "string",
+            "title": "Route"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ComputerModelProvider"
+          },
+          "default_base_url": {
+            "type": "string",
+            "title": "Default Base Url"
+          },
+          "recommended": {
+            "type": "boolean",
+            "title": "Recommended",
+            "default": false
+          },
+          "supports_live_screen": {
+            "type": "boolean",
+            "title": "Supports Live Screen",
+            "default": true
+          },
+          "supports_thinking": {
+            "type": "boolean",
+            "title": "Supports Thinking",
+            "default": false
+          },
+          "supports_audio_output": {
+            "type": "boolean",
+            "title": "Supports Audio Output",
+            "default": true
+          },
+          "existing_model_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "credential_source": {
+            "$ref": "#/components/schemas/ComputerCredentialSource",
+            "default": "none"
+          },
+          "credential_hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Hint"
+          },
+          "reusable_base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reusable Base Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "route",
+          "provider",
+          "default_base_url"
+        ],
+        "title": "ComputerQuickModelPreset"
+      },
+      "ComputerQuickModelPresetId": {
+        "type": "string",
+        "enum": [
+          "gemini-4-live",
+          "gpt-realtime",
+          "gpt-realtime-2.1",
+          "gpt-live-1"
+        ]
       },
       "ComputerStatus": {
         "properties": {
@@ -19402,6 +19524,14 @@
             },
             "type": "array",
             "title": "Models",
+            "default": []
+          },
+          "presets": {
+            "items": {
+              "$ref": "#/components/schemas/ComputerQuickModelPreset"
+            },
+            "type": "array",
+            "title": "Presets",
             "default": []
           },
           "google_key_source": {
@@ -42073,6 +42203,10 @@
       },
       "ComputerQuickModelRequest": {
         "properties": {
+          "preset": {
+            "$ref": "#/components/schemas/ComputerQuickModelPresetId",
+            "default": "gemini-4-live"
+          },
           "api_key": {
             "anyOf": [
               {
@@ -42097,6 +42231,19 @@
                 "type": "null"
               }
             ]
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
           }
         },
         "additionalProperties": false,

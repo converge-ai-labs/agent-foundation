@@ -34,7 +34,9 @@ from a13n_harness_ui.composition.models import (
 )
 from a13n_harness_ui.computer_models import (
     ComputerModelChoice,
+    ComputerQuickModelPreset,
     computer_model_choice,
+    computer_presets,
     google_key_source,
     realtime_model,
 )
@@ -76,6 +78,7 @@ class ComputerStatus(SurfaceModel):
     active: bool
     configuration: ComputerConfiguration
     models: tuple[ComputerModelChoice, ...] = ()
+    presets: tuple[ComputerQuickModelPreset, ...] = ()
     google_key_source: str | None = None
     harness_available: bool = True
     native_overlay_available: bool = False
@@ -176,13 +179,18 @@ class ComputerService:
         source = await self._configuration()
         config = source.document.webui.computer if source is not None else ComputerConfiguration()
         harness_available = _computer_harness_available()
+        models = (
+            tuple(choice for model in source.models.values() if (choice := computer_model_choice(model)))
+            if source
+            else ()
+        )
+        presets = await computer_presets(source.models.values() if source else (), self._api_keys)
         return ComputerStatus(
             has_thread=await self._store.threads.get(COMPUTER_THREAD_ID) is not None,
             active=self._active,
             configuration=config,
-            models=tuple(choice for model in source.models.values() if (choice := computer_model_choice(model)))
-            if source
-            else (),
+            models=models,
+            presets=presets,
             google_key_source=google_key_source(),
             harness_available=harness_available,
             native_overlay_available=harness_available and self._allows_native(local_owner, config),

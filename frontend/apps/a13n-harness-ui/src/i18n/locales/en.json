@@ -4893,5 +4893,22 @@
   "Device offline. Enter a path or retry.": "Device offline. Enter a path or retry.",
   "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.": "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.",
   "Goal verified": "Goal verified",
-  "Goal blocked": "Goal blocked"
+  "Goal blocked": "Goal blocked",
+  "Live video": "Live video",
+  "OpenAI API key": "OpenAI API key",
+  "Adding model…": "Adding model…",
+  "No realtime models available.": "No realtime models available.",
+  "Computer use": "Computer use",
+  "Desktop & browser": "Desktop & browser",
+  "Screenshots": "Screenshots",
+  "Uses on-demand screenshots.": "Uses on-demand screenshots.",
+  "Add {{model}}": "Add {{model}}",
+  "Use {{credential}}": "Use {{credential}}",
+  "Reuse {{model}}": "Reuse {{model}}",
+  "New API key": "New API key",
+  "Manage models": "Manage models",
+  "Base URL (optional)": "Base URL (optional)",
+  "Local runtime and permissions": "Local runtime and permissions",
+  "Voice and screen collaboration": "Voice and screen collaboration",
+  "Managed browser and viewer": "Managed browser and viewer"
 }

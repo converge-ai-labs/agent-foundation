@@ -211,3 +211,61 @@
 .retentionControl > :first-child {
   width: 108px;
 }
+
+.shortcutRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding-block: 8px;
+  color: var(--a13n-text);
+  font-size: var(--a13n-text-body);
+  line-height: 20px;
+  text-decoration: none;
+}
+
+.shortcutRow:focus-visible {
+  outline: 2px solid var(--a13n-signal);
+  outline-offset: 2px;
+  border-radius: var(--harness-radius-control);
+}
+
+.shortcutIcon {
+  flex-shrink: 0;
+  color: var(--a13n-secondary);
+}
+
+.shortcutBody {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.shortcutLabel {
+  color: var(--a13n-text);
+  font-weight: 400;
+}
+
+.shortcutDescription {
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-xs);
+  line-height: 17px;
+}
+
+.shortcutCaret {
+  flex-shrink: 0;
+  color: var(--a13n-secondary);
+}
+
+.shortcutRow:hover .shortcutCaret,
+.shortcutRow:hover .shortcutIcon {
+  color: var(--a13n-text);
+}
+
+@media (pointer: coarse) {
+  .shortcutRow {
+    min-height: 44px;
+  }
+}

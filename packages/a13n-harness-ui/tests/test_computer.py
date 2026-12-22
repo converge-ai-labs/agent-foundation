@@ -582,6 +582,188 @@ async def test_realtime_model_uses_openai_voice_setting(tmp_path, monkeypatch):
     assert settings == {"openai_voice": "marin"}
 
 
+async def test_realtime_model_supports_openai_live_and_gemini_3_1_flash_live(tmp_path, monkeypatch):
+    from a13n_harness_ui.computer_models import computer_model_choice
+    from pydantic_ai.realtime.openai_live import OpenAILiveModel
+
+    monkeypatch.setenv("TEST_OPENAI_KEY", "test-openai-key")
+    monkeypatch.setenv("TEST_GEMINI_KEY", "test-gemini-key")
+    live_resource = ModelResource(
+        schema_version="1",
+        kind="model",
+        id="model-gpt-live-1",
+        name="OpenAI GPT-Live (gpt-live-1)",
+        route="openai:gpt-live-1",
+        authentication=ApiKeyAuthentication(kind="api_key", env="TEST_OPENAI_KEY"),
+    )
+    live_choice = computer_model_choice(live_resource)
+    assert live_choice is not None
+    assert live_choice.provider == "openai"
+    assert live_choice.supports_live_screen is False
+    assert live_choice.supports_thinking is True
+    assert live_choice.supports_audio_output is True
+
+    model, settings = await realtime_model(
+        live_resource, ComputerConfiguration(thinking="high", voice="marin"), ApiKeyStore(tmp_path / "auth.json")
+    )
+    assert isinstance(model, OpenAILiveModel)
+    assert settings == {"openai_live_idle_audio": True, "thinking": "high", "openai_voice": "marin"}
+
+    flash_resource = ModelResource(
+        schema_version="1",
+        kind="model",
+        id="model-gemini-flash-live",
+        name="Gemini 3.1 Flash Live",
+        route="google-gemini:gemini-3.1-flash-live-preview",
+        authentication=ApiKeyAuthentication(kind="api_key", env="TEST_GEMINI_KEY"),
+    )
+    flash_choice = computer_model_choice(flash_resource)
+    assert flash_choice is not None
+    assert flash_choice.provider == "google"
+    assert flash_choice.supports_live_screen is True
+    assert flash_choice.supports_thinking is False
+    assert flash_choice.supports_audio_output is True
+
+
+async def test_computer_presets_and_quick_model_for_openai_and_google(tmp_path, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+    path = tmp_path / "config.yaml"
+    path.write_text('schema_version: "1"\n')
+    async with listener_with_app(tmp_path, configuration_path=path) as (http, _, _app):
+        async with httpx.AsyncClient(base_url=http, headers={"Authorization": "Bearer test-only-key"}) as client:
+            status = (await client.get("/api/computer")).raise_for_status().json()
+            presets = {item["id"]: item for item in status["presets"]}
+            assert list(presets) == ["gemini-4-live", "gpt-realtime", "gpt-realtime-2.1", "gpt-live-1"]
+            assert presets["gemini-4-live"]["recommended"] is True
+            assert presets["gemini-4-live"]["supports_live_screen"] is True
+            assert presets["gemini-4-live"]["supports_thinking"] is True
+            assert presets["gemini-4-live"]["credential_source"] == "none"
+            assert presets["gpt-realtime"]["supports_live_screen"] is False
+            assert presets["gpt-realtime"]["supports_thinking"] is False
+            assert presets["gpt-realtime"]["credential_source"] == "env"
+            assert presets["gpt-realtime"]["credential_hint"] == "OPENAI_API_KEY"
+            assert presets["gpt-realtime-2.1"]["credential_source"] == "env"
+            assert presets["gpt-live-1"]["supports_thinking"] is True
+            assert presets["gpt-live-1"]["credential_source"] == "env"
+
+            added_rt = (
+                (await client.post("/api/computer/quick-model", json={"preset": "gpt-realtime"}))
+                .raise_for_status()
+                .json()
+            )
+            assert added_rt["id"] == "model-gpt-realtime"
+            assert added_rt["route"] == "openai:gpt-realtime"
+            assert added_rt["supports_live_screen"] is False
+            assert added_rt["supports_thinking"] is False
+
+            added_rt_v = (
+                (await client.post("/api/computer/quick-model", json={"preset": "gpt-realtime-2.1"}))
+                .raise_for_status()
+                .json()
+            )
+            assert added_rt_v["id"] == "model-gpt-realtime-2-1"
+            assert added_rt_v["route"] == "openai:gpt-realtime-2.1"
+
+            added_live = (
+                (await client.post("/api/computer/quick-model", json={"preset": "gpt-live-1"}))
+                .raise_for_status()
+                .json()
+            )
+            assert added_live["id"] == "model-gpt-live-1"
+            assert added_live["route"] == "openai:gpt-live-1"
+            assert added_live["supports_thinking"] is True
+
+            # Adding Gemini with an explicit key and custom base_url saves both and validates base_url.
+            bad_url = await client.post(
+                "/api/computer/quick-model",
+                json={"preset": "gemini-4-live", "api_key": "gem-secret", "base_url": "ftp://invalid.example"},
+            )
+            assert bad_url.status_code == 400
+            assert bad_url.json()["error"]["code"] == "invalid_base_url"
+
+            added_gemini = (
+                (
+                    await client.post(
+                        "/api/computer/quick-model",
+                        json={
+                            "preset": "gemini-4-live",
+                            "api_key": "gem-secret",
+                            "base_url": "https://proxy.example.com/gemini",
+                        },
+                    )
+                )
+                .raise_for_status()
+                .json()
+            )
+            assert added_gemini["id"] == "model-gemini-4-live"
+            refreshed = (await client.get("/api/computer")).raise_for_status().json()
+            refreshed_presets = {item["id"]: item for item in refreshed["presets"]}
+            assert refreshed_presets["gemini-4-live"]["existing_model_id"] == "model-gemini-4-live"
+            assert refreshed_presets["gemini-4-live"]["credential_source"] == "existing_model"
+            assert refreshed_presets["gemini-4-live"]["reusable_base_url"] == "https://proxy.example.com/gemini"
+            assert refreshed_presets["gpt-realtime"]["existing_model_id"] == "model-gpt-realtime"
+            assert refreshed_presets["gpt-realtime-2.1"]["existing_model_id"] == "model-gpt-realtime-2-1"
+            assert refreshed_presets["gpt-live-1"]["existing_model_id"] == "model-gpt-live-1"
+            source = await _app._configurations.current()
+            assert source is not None
+            assert source.models["model-gemini-4-live"].model_configuration["base_url"] == (
+                "https://proxy.example.com/gemini"
+            )
+
+            # Explicitly passing base_url=None selects the provider default instead of inheriting or reusing a custom URL.
+            default_gemini = (
+                (
+                    await client.post(
+                        "/api/computer/quick-model",
+                        json={"preset": "gemini-4-live", "base_url": None},
+                    )
+                )
+                .raise_for_status()
+                .json()
+            )
+            assert default_gemini["id"] == "model-gemini-4-live-2"
+            source = await _app._configurations.current()
+            assert source is not None
+            assert source.models["model-gemini-4-live-2"].model_configuration == {}
+
+            # Omitting base_url still inherits an existing same-provider model's custom base_url when no env key is set.
+            monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+            (
+                await client.post(
+                    "/api/computer/quick-model",
+                    json={
+                        "preset": "gpt-realtime",
+                        "api_key": "sk-proxy-only",
+                        "base_url": "https://proxy.example.com/openai",
+                    },
+                )
+            ).raise_for_status()
+            # Remove the default-endpoint models so only the custom-base-url OpenAI model remains reusable.
+            for existing_name in ("model-gpt-realtime.yaml", "model-gpt-realtime-2-1.yaml", "model-gpt-live-1.yaml"):
+                (tmp_path / "models" / existing_name).unlink()
+            inherited_live = (
+                (await client.post("/api/computer/quick-model", json={"preset": "gpt-live-1"}))
+                .raise_for_status()
+                .json()
+            )
+            source = await _app._configurations.current()
+            assert source is not None
+            assert source.models[inherited_live["id"]].model_configuration["base_url"] == (
+                "https://proxy.example.com/openai"
+            )
+            # Clearing base_url (sending base_url=None) creates with the provider default, not the inherited URL.
+            cleared_rt = (
+                (await client.post("/api/computer/quick-model", json={"preset": "gpt-realtime-2.1", "base_url": None}))
+                .raise_for_status()
+                .json()
+            )
+            source = await _app._configurations.current()
+            assert source is not None
+            assert source.models[cleared_rt["id"]].model_configuration == {}
+
+
 def test_overlay_ipc_is_bounded_and_framed():
     first = {"type": "start", "synthetic_event_tag": 91}
     second = {"type": "yield", "reason": "physical_input"}

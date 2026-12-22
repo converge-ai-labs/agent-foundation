@@ -4893,5 +4893,22 @@
   "Device offline. Enter a path or retry.": "डिवाइस ऑफ़लाइन है। पथ दर्ज करें या फिर कोशिश करें।",
   "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.": "फ़ाइलों, कमांड और सक्षम डेस्कटॉप नियंत्रण का असर इस डायरेक्टरी के बाहर भी हो सकता है। स्क्रीनशॉट मॉडल को भेजे जा सकते हैं और चैट इतिहास में सहेजे जा सकते हैं।",
   "Goal verified": "लक्ष्य सत्यापित",
-  "Goal blocked": "लक्ष्य अवरुद्ध"
+  "Goal blocked": "लक्ष्य अवरुद्ध",
+  "Live video": "लाइव वीडियो",
+  "OpenAI API key": "OpenAI API कुंजी",
+  "Adding model…": "मॉडल जोड़ा जा रहा है…",
+  "No realtime models available.": "कोई रीयलटाइम मॉडल उपलब्ध नहीं है।",
+  "Computer use": "कंप्यूटर उपयोग",
+  "Desktop & browser": "डेस्कटॉप और ब्राउज़र",
+  "Screenshots": "स्क्रीनशॉट",
+  "Uses on-demand screenshots.": "ऑन-डिमांड स्क्रीनशॉट का उपयोग करता है।",
+  "Add {{model}}": "{{model}} जोड़ें",
+  "Use {{credential}}": "{{credential}} उपयोग करें",
+  "Reuse {{model}}": "{{model}} पुनः उपयोग करें",
+  "New API key": "नई API कुंजी",
+  "Manage models": "मॉडल प्रबंधित करें",
+  "Base URL (optional)": "Base URL (वैकल्पिक)",
+  "Local runtime and permissions": "लोकल रनटाइम और अनुमतियाँ",
+  "Voice and screen collaboration": "आवाज़ और स्क्रीन सहयोग",
+  "Managed browser and viewer": "प्रबंधित ब्राउज़र और व्यूअर"
 }

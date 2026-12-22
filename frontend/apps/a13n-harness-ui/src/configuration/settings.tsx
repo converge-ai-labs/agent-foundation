@@ -28,6 +28,7 @@ import {
   useSearchParams,
 } from "react-router";
 import { useQuery } from "@tanstack/react-query";
+import { CaretRight, Desktop, Globe, Monitor } from "@phosphor-icons/react";
 import { Button, Input, Skeleton, Switch } from "a13n-ui";
 import { debugShortcutLabel, useDebug } from "../shell/debug";
 import {
@@ -117,6 +118,48 @@ export function SettingsLayout() {
         <div ref={setBottomSlot} className={editorStyles.saveDockSlot} />
       </div>
     </SettingsSaveDockContext>
+  );
+}
+
+function DesktopAndBrowserShortcuts() {
+  const { t } = useTranslation();
+  const shortcuts = [
+    {
+      to: "/settings/environments?tab=runtime",
+      label: t("Computer use"),
+      description: t("Local runtime and permissions"),
+      icon: Desktop,
+    },
+    {
+      to: "/settings/computer",
+      label: t("Live Computer"),
+      description: t("Voice and screen collaboration"),
+      icon: Monitor,
+    },
+    {
+      to: "/settings/environments?tab=browser",
+      label: t("Host browser"),
+      description: t("Managed browser and viewer"),
+      icon: Globe,
+    },
+  ];
+  return (
+    <SettingsSection title={t("Desktop & browser")}>
+      {shortcuts.map(({ to, label, description, icon: Icon }) => (
+        <Link key={to} to={to} className={layout.shortcutRow}>
+          <Icon size={18} aria-hidden="true" className={layout.shortcutIcon} />
+          <span className={layout.shortcutBody}>
+            <span className={layout.shortcutLabel}>{label}</span>
+            <span className={layout.shortcutDescription}>{description}</span>
+          </span>
+          <CaretRight
+            size={16}
+            aria-hidden="true"
+            className={layout.shortcutCaret}
+          />
+        </Link>
+      ))}
+    </SettingsSection>
   );
 }
 
@@ -268,6 +311,7 @@ export function PreferencesPage({
               </SettingsSection>
             </section>
           )}
+          <DesktopAndBrowserShortcuts />
           <DebugModeSetting />
         </>
       )}

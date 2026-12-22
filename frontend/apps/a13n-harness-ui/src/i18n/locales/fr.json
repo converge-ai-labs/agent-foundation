@@ -4946,5 +4946,22 @@
   "Device offline. Enter a path or retry.": "Appareil hors ligne. Saisissez un chemin ou réessayez.",
   "Files, commands and enabled desktop controls can reach beyond this directory. Screenshots may go to the model and chat history.": "Les fichiers, commandes et contrôles du bureau activés peuvent affecter d’autres dossiers. Les captures peuvent être envoyées au modèle et conservées dans l’historique.",
   "Goal verified": "Objectif vérifié",
-  "Goal blocked": "Objectif bloqué"
+  "Goal blocked": "Objectif bloqué",
+  "Live video": "Vidéo en direct",
+  "OpenAI API key": "Clé API OpenAI",
+  "Adding model…": "Ajout du modèle…",
+  "No realtime models available.": "Aucun modèle temps réel disponible.",
+  "Computer use": "Contrôle de l'ordinateur",
+  "Desktop & browser": "Bureau et navigateur",
+  "Screenshots": "Captures",
+  "Uses on-demand screenshots.": "Utilise des captures à la demande.",
+  "Add {{model}}": "Ajouter {{model}}",
+  "Use {{credential}}": "Utiliser {{credential}}",
+  "Reuse {{model}}": "Réutiliser {{model}}",
+  "New API key": "Nouvelle clé API",
+  "Manage models": "Gérer les modèles",
+  "Base URL (optional)": "URL de base (facultatif)",
+  "Local runtime and permissions": "Moteur local et autorisations",
+  "Voice and screen collaboration": "Collaboration vocale et écran",
+  "Managed browser and viewer": "Navigateur géré et visionneuse"
 }
