@@ -324,9 +324,7 @@ async def _pin_skills(
                     SkillRow.workspace_id == workspace_id, SkillRow.id.in_(unpinned)
                 )
             )
-        )
-        .tuples()
-        .all()
+        ).all()
     )
     held_pins = {(skill.skill_id, skill.revision_id) for skill in held}
     pinned: list[SkillSelection] = []
@@ -378,13 +376,11 @@ async def _pin_subagents(
         and (revision_id := edge.revision_id or heads[edge.agent_id].default_revision_id) is not None
     }
     revisions = set(
-        (
-            await session.execute(
-                select(AgentRevisionRow.agent_id, AgentRevisionRow.id).where(
-                    AgentRevisionRow.workspace_id == workspace_id, AgentRevisionRow.id.in_(wanted)
-                )
+        await session.execute(
+            select(AgentRevisionRow.agent_id, AgentRevisionRow.id).where(
+                AgentRevisionRow.workspace_id == workspace_id, AgentRevisionRow.id.in_(wanted)
             )
-        ).tuples()
+        )
     )
     pinned = {}
     for name, edge in subagents.items():
@@ -424,16 +420,12 @@ async def connection_info(
     if not connection_ids:
         return {}
     rows = (
-        (
-            await session.execute(
-                select(ConnectionRow.id, ConnectionRow.name, ConnectionRow.type, ConnectionRow.config).where(
-                    ConnectionRow.workspace_id == workspace_id, ConnectionRow.id.in_(connection_ids)
-                )
+        await session.execute(
+            select(ConnectionRow.id, ConnectionRow.name, ConnectionRow.type, ConnectionRow.config).where(
+                ConnectionRow.workspace_id == workspace_id, ConnectionRow.id.in_(connection_ids)
             )
         )
-        .tuples()
-        .all()
-    )
+    ).all()
     found = {
         id: toolsets.ConnectionInfo(
             name=name, type=kind, tool_prefix=connection_tool_prefix(parse_config(kind, config), name, id)
@@ -521,7 +513,7 @@ async def subagent_graph(
                 )
                 .where(AgentRevisionRow.workspace_id == workspace_id, AgentRevisionRow.id.in_(wanted))
             )
-            for revision, head, model_api in rows.tuples():
+            for revision, head, model_api in rows:
                 if model_api in PROTOCOLS:
                     realtime_revisions.add(revision.id)
                 graph[revision.id] = Subagent(

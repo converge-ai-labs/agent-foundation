@@ -59,7 +59,7 @@ async def list_entries(
             if len(position) != 1 or not isinstance(position[0], int):
                 raise ServiceError("invalid_cursor", "Invalid collection cursor")
             query = query.where(InboxEntryRow.position > position[0])
-        rows = (await session.execute(query.order_by(InboxEntryRow.position).limit(limit + 1))).tuples().all()
+        rows = (await session.execute(query.order_by(InboxEntryRow.position).limit(limit + 1))).all()
         values = [stored.batch_item(lambda row=row: inbox.entry_view(*row)) for row in rows[:limit]]
         if view == "compact":
             summaries = [

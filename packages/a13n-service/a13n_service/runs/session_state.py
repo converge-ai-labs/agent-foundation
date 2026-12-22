@@ -156,7 +156,7 @@ async def states(session: AsyncSession, thread_ids: Sequence[str]) -> dict[str, 
         .order_by(InboxEntryRow.position)
     )
     open_entries: dict[str, list[EntryView]] = {}
-    for entry, blocker in entries.tuples():
+    for entry, blocker in entries:
         value = stored.batch_item(lambda entry=entry, blocker=blocker: inbox.entry_view(entry, blocker))
         if isinstance(value, UnavailableConfiguration):
             unavailable.setdefault(entry.thread_id, []).append(value)

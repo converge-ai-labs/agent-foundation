@@ -8,7 +8,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = [
     "aiosqlite>=0.21,<0.23",
-    "alembic>=1.17.1,<1.20",
+    "alembic>=1.17.1,<1.21",
     "anyio>=4.14.2,<4.15",
     "click>=8.2,<8.5",
     "croniter>=6,<6.3",
@@ -43,7 +43,7 @@ dependencies = [
     "pyobjc-framework-Quartz>=11,<13; sys_platform == 'darwin'",
     "pyobjc-framework-ScreenCaptureKit>=11,<13; sys_platform == 'darwin'",
     "pyobjc-framework-libdispatch>=11,<13; sys_platform == 'darwin'",
-    "sqlalchemy[asyncio]>=2.0.41,<2.1",
+    "sqlalchemy[asyncio]>=2.0.41,<2.2",
     "zstandard>=0.25,<0.26",
     "tzdata>=2026.3",
     "tzlocal>=5,<5.5",

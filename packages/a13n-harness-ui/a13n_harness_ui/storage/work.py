@@ -121,9 +121,8 @@ class WorkRepository:
                 select(
                     ThreadRecord.thread_id,
                     ThreadRecord.continuation_digest,
-                    ThreadRecord.continuation_schema_version,
+                    _selected_schema(),
                     ThreadRecord.initial_state_digest,
-                    ThreadRecord.initial_state_schema_version,
                 )
                 .outerjoin(ThreadWorkRecord)
                 .where(
@@ -144,9 +143,9 @@ class WorkRepository:
                     thread_id,
                     ObjectRef(
                         object_kind=ObjectKind.continuation if digest is not None else ObjectKind.thread_initial_state,
-                        object_schema_version=schema if digest is not None else initial_schema,
+                        object_schema_version=schema,
                         logical_digest=digest if digest is not None else initial_digest,
                     ),
                 )
-                for thread_id, digest, schema, initial_digest, initial_schema in rows
+                for thread_id, digest, schema, initial_digest in rows
             )

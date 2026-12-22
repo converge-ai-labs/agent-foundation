@@ -51,7 +51,7 @@ async def views(session: AsyncSession, rows: Sequence[MemorySpaceRow]) -> list[M
                 .join(MemoryFileStoreRow, MemoryFileStoreRow.memory_id == MemoryRow.id)
                 .where(MemoryRow.id.in_([row.memory_id for row in rows]))
             )
-        ).tuples()
+        )
     }
     result = []
     for row in rows:

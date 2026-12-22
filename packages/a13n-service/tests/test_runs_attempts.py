@@ -529,7 +529,7 @@ def _statements(runtime: Runtime) -> Iterator[list[str]]:
 
 async def _expiries(runtime: Runtime) -> dict[str, datetime]:
     async with transaction(runtime.storage) as session:
-        return dict((await session.execute(select(AttemptRow.id, AttemptRow.lease_expires_at))).tuples().all())
+        return dict((await session.execute(select(AttemptRow.id, AttemptRow.lease_expires_at))).all())
 
 
 async def test_a_heartbeat_takes_the_same_statements_for_one_or_many_attempts(
