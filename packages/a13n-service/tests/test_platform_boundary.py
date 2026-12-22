@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 from a13n_harness.tools.identity import TOOL_IDENTITY_KEY, ToolIdentity, source_tool_id
+from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.platform import PLATFORM_GROUPS
 from a13n_service.runs.platform_tokens import issue
 from a13n_service.runs.platform_tools import PlatformToolset
@@ -65,6 +66,21 @@ async def test_invalid_tool_calls_fail_before_business_effects(service, scripted
         ):
             rejected = await rpc(http, "tools/call", name=name, arguments=arguments)
             assert rejected.json()["result"]["isError"], rejected.text
+        rejected = await call(
+            http,
+            "update_agent_configuration",
+            agent_id=agent["id"],
+            expected_version="v",
+            toolsets={"web": {"tools": {"search": {"config": {"backends": [new_object_id("wprov"), "native"]}}}}},
+        )
+        assert rejected["error"]["code"] == "invalid_argument"
+        assert rejected["error"]["fields"] == [
+            {
+                "path": ["toolsets", "web", "tools", "search", "config", "backends"],
+                "type": "value_error",
+                "message": "The native Web backend must be first",
+            }
+        ]
         assert (await call(http, "list_agents"))["items"] == before["items"]
         unchanged = await call(http, "get_agent", agent_id=agent["id"])
         assert unchanged["version"] == agent["version"]

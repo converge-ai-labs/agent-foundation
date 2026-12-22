@@ -35,10 +35,13 @@ from pydantic import (
     Field,
     JsonValue,
     StringConstraints,
+    ValidationError,
     ValidationInfo,
     model_validator,
 )
+from pydantic_core import InitErrorDetails
 
+from a13n_service.infra.errors import PublicInputError
 from a13n_service.infra.ids import ObjectId
 from a13n_service.infra.platform import PLATFORM_TOOLS, PlatformGroup
 from a13n_service.infra.schema import model_schema
@@ -81,7 +84,11 @@ class _WebBackendConfiguration[NativeOptionsT](DomainRestrictions):
 
     @model_validator(mode="after")
     def _validate_backend_selection(self):
-        validate_web_backends(self.backends, has_native_options=self.native is not None)
+        try:
+            validate_web_backends(self.backends, has_native_options=self.native is not None)
+        except ValueError as error:
+            # This validator supplies only fixed route diagnostics, never provider IDs.
+            raise PublicInputError(str(error), "backends") from None
         return self
 
 
@@ -821,16 +828,30 @@ def _read_legacy_web(value: dict[ToolsetKey, ToolsetSelection]) -> dict[ToolsetK
     return {**value, "web": web.model_copy(update={"tools": {**web.tools, **updated}})} if updated else value
 
 
+def _configuration(model: type[BaseModel], value: JsonObject, *path: str) -> JsonObject:
+    try:
+        return model.model_validate(value).model_dump(mode="json", exclude_none=True)
+    except ValidationError as error:
+        # Dynamic catalogue models cannot infer their parent keys during validation.
+        raise ValidationError.from_exception_data(
+            model.__name__,
+            [
+                cast(InitErrorDetails, {**item, "loc": (*path, *item["loc"])})
+                for item in error.errors(include_url=False)
+            ],
+        ) from None
+
+
 def _normalize(toolset: _Toolset, selected: ToolsetSelection | None) -> ToolsetSelection:
     selected = selected or ToolsetSelection(enabled=toolset.default_enabled)
-    configuration = toolset.config.model_validate(selected.config).model_dump(mode="json", exclude_none=True)
+    configuration = _configuration(toolset.config, selected.config, toolset.key, "config")
     unknown = selected.tools.keys() - {tool.key for tool in toolset.tools}
     if unknown:
         raise ValueError(f"unknown {toolset.key} tool {sorted(unknown)[0]!r}")
     tools: dict[str, ToolSelection] = {}
     for tool in toolset.tools:
         submitted = selected.tools.get(tool.key) or ToolSelection(enabled=tool.default_enabled)
-        config = tool.config.model_validate(submitted.config).model_dump(mode="json", exclude_none=True)
+        config = _configuration(tool.config, submitted.config, toolset.key, "tools", tool.key, "config")
         tools[tool.key] = submitted.model_copy(update={"config": config})
     return ToolsetSelection(enabled=selected.enabled, config=configuration, tools=tools)
 

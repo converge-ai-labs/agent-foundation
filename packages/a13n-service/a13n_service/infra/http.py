@@ -18,7 +18,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from a13n_service.infra.errors import RETRY_AFTER, ErrorCode, ServiceError, invalid, not_found
+from a13n_service.infra.errors import RETRY_AFTER, ErrorCode, ServiceError, input_issues, invalid, not_found
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.telemetry import meter
 
@@ -271,16 +271,10 @@ async def validation_error_response(request: Request, error: Exception) -> JSONR
     if not isinstance(error, RequestValidationError):
         raise error
     # Pydantic input and custom messages can contain secrets; expose only locations and codes.
-    # A PATCH's MISSING branch adds a diagnostic and a synthetic union label, neither names an input field.
-    issues = error.errors()
-    optional_paths = {tuple(item["loc"][:-1]) for item in issues if item["type"] == "missing_sentinel_error"}
     fields: list[JsonValue] = []
     seen: set[tuple[str, str]] = set()
-    for item in issues:
-        if item["type"] == "missing_sentinel_error":
-            continue
-        location = tuple(item["loc"])
-        field = ".".join(str(part) for index, part in enumerate(location) if location[:index] not in optional_paths)
+    for location, item in input_issues(error.errors()):
+        field = ".".join(map(str, location))
         issue = (field, str(item["type"]))
         if issue not in seen:
             seen.add(issue)

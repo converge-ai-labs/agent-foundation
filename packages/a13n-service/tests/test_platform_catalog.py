@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 from a13n_service.platform_catalog import catalog
-from a13n_service.platform_tools import validate_catalog
+from a13n_service.platform_tools import argument_error, validate_catalog
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 from pydantic_ai.models import ModelRequestParameters
@@ -193,3 +193,37 @@ def test_conditional_thread_version_is_explicit_and_other_preconditions_stay_req
             tool.inputs.model_validate(arguments | extra)
     with pytest.raises(ValueError, match="precondition must be required"):
         validate_catalog([replace(tool, version_when=None)])
+
+
+def test_argument_diagnostics_bound_fields_and_hide_private_validator_text():
+    edit = next(t for t in catalog() if t.name == "update_agent_configuration")
+    with pytest.raises(ValidationError) as failure:
+        edit.parse_arguments(
+            {
+                "agent_id": "test",
+                "expected_version": "v",
+                "toolsets": {"web": {"tools": {"private_name": {}}}},
+                **{f"extra_{index}": "private value" for index in range(10)},
+            }
+        )
+    error = argument_error(failure.value)
+    assert "private" not in json.dumps(error)
+    assert len(error["fields"]) == 8
+    assert error["fields"][0]["path"] == ["toolsets"]
+    assert error["fields"][1]["type"] == "extra_forbidden"
+
+
+def test_nested_tool_configuration_has_a_public_field_path_and_limit():
+    edit = next(t for t in catalog() if t.name == "update_agent_configuration")
+    with pytest.raises(ValidationError) as failure:
+        edit.parse_arguments(
+            {
+                "agent_id": "test",
+                "expected_version": "v",
+                "toolsets": {"web": {"tools": {"search": {"config": {"max_results": 11}}}}},
+            }
+        )
+    [issue] = argument_error(failure.value)["fields"]
+    assert issue["path"] == ["toolsets", "web", "tools", "search", "config", "max_results"]
+    assert issue["type"] == "less_than_equal"
+    assert "10" in issue["message"]
