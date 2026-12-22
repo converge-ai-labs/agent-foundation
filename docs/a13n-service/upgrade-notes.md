@@ -5,6 +5,15 @@ description: Version-specific migration instructions, breaking contract cutovers
 
 Use this page when upgrading an existing Service deployment (fresh installations already start on the latest schema and contracts). Select the cutovers that apply to the source and target releases, follow the [backup and migration procedure](operations.md), and keep admission closed until data, workers and clients are compatible. Preserve unknown external-operation outcomes for reconciliation.
 
+## Upgrading to 1.0
+
+When moving from `0.x`, check both images before rollout:
+
+- **Service:** Use a `1.0.1` or later release image. Starting with `1.0.1`, the image build constrains third-party Python dependencies to the versions in the release's `uv.lock`.
+- **Docker sandbox:** New instances without an explicit image use the [Envd `1.0.0` sandbox](environments.md#docker-image-versions). Review any pinned tags or digests. Existing instances keep their image until you recreate them.
+
+Read the sections below for features you use. For example, check [model pricing](#model-pricing-cutover) before scheduling downtime and [webhook signatures](#webhook-signatures) before switching receivers.
+
 ## Model pricing cutover
 
 When upgrading to a build with Model pricing modes (database revision `b684f589e53b`), use a maintenance window. Close admission, drain active runs, and stop every old `all`, `control`, and `worker` process. Run the target build's migration once, then start only target-build replicas. Old writers cannot create Models on the new schema, and some pricing updates fail.

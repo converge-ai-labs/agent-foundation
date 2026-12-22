@@ -93,4 +93,4 @@ Explore full multi-file reference applications in the repository's [`examples/`]
 
 ## Versioning and specifications
 
-These guides track the `main` branch and use the repository lockfile in quickstart examples. `a13n-harness` and `a13n-stream-protocol` always release together at the exact same version. Deep architectural contracts live in [`spec/a13n-harness/`](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec/a13n-harness).
+These guides track the `main` branch. The quickstart installs the published Harness package from PyPI. Runnable examples under `examples/` use their own lockfiles. `a13n-harness` and `a13n-stream-protocol` always release together at the exact same version. Deep architectural contracts live in [`spec/a13n-harness/`](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec/a13n-harness).

@@ -93,4 +93,4 @@ Im Verzeichnis [`examples/`](https://github.com/converge-ai-labs/agent-foundatio
 
 ## Versionierung und Spezifikationen
 
-Diese Anleitungen orientieren sich am Branch `main`. Die Beispiele im Schnellstart verwenden die Lockdatei des Repositorys. `a13n-harness` und `a13n-stream-protocol` erscheinen immer gemeinsam mit exakt derselben Versionsnummer. Die detaillierten Architekturvorgaben findest du unter [`spec/a13n-harness/`](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec/a13n-harness).
+Diese Anleitungen orientieren sich am Branch `main`. Im Schnellstart installierst du das veröffentlichte Harness-Paket von PyPI. Die ausführbaren Beispiele unter `examples/` verwenden jeweils eine eigene Lockdatei. `a13n-harness` und `a13n-stream-protocol` erscheinen immer gemeinsam mit exakt derselben Versionsnummer. Die detaillierten Architekturvorgaben findest du unter [`spec/a13n-harness/`](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec/a13n-harness).

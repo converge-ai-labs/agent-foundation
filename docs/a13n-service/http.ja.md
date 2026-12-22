@@ -22,7 +22,7 @@ curl -i "${A13N_SERVICE_URL%/}/api/v1/agents" -H "Authorization: Bearer $A13N_AP
 
 ## 同時更新の制御
 
-リソースを変更するには、強い ETag（`"{id}:{version}"`）による楽観的ロックが必要です。
+条件付きの書き込みでは、他のユーザーによる変更を上書きしないように `If-Match` を使います。
 
 1. `GET` でリソースを取得し、レスポンスの `ETag` ヘッダーの値を引用符ごとコピーします。
 2. `PATCH`、`PUT`、`DELETE` で `If-Match: "<id>:<version>"` を送信します。省略すると `428 precondition_required`、値が古い場合は `412 precondition_failed` が返ります。古い場合は、再試行する前にリソースを取得し直してください。
@@ -35,7 +35,9 @@ curl -i -X PATCH "${A13N_SERVICE_URL%/}/api/v1/agents/ap_example" \
   -d '{"description": "Answers billing questions"}'
 ```
 
-スレッドの受信箱を編集する場合や、実行環境やメモリのマウントを変更する場合は、**スレッドの** ETag を使います。
+スレッドの受信箱を編集する場合や、実行環境やメモリのマウントを変更する場合は、**スレッドの** ETag を使います。モデルの ETag には、ID の代わりにモデルのキーを使います。
+
+メモリ、Memory Space、スタンドアロンメモリの整理ポリシーの各ビューは `Cache-Control: no-store` を返します。設定を変更する際は各ビューの `ETag` を使います。ファイルの使用量やスケジューラーの進捗はタグが変わらなくても更新されるため、必要なときに最新のビューを取得してください。
 
 ## 冪等なリクエスト
 

@@ -13,7 +13,7 @@ Console でエージェントのメニューを開き、**Connect to app** を�
 
 ## SDK を使う
 
-次の例を `call_agent.py` として保存し、`uv run --python 3.13 --with 'a13n==0.9.0' call_agent.py` を実行します。TypeScript、Go、Rust については、[SDK のクイックスタート](sdks.md#choose-a-client)を参照してください。
+次の例を `call_agent.py` として保存し、`uv run --python 3.13 --with 'a13n==1.0.0' call_agent.py` を実行します。TypeScript、Go、Rust については、[SDK のクイックスタート](sdks.md#choose-a-client)を参照してください。
 
 ```python title="call_agent.py"
 import asyncio

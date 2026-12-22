@@ -20,8 +20,8 @@ El campo `usage_at_seal` registra el uso al finalizar la ejecución. Los informe
 Configura un [backend de trazas](configuration.md#logs-metrics-and-traces) y abre **Traces** en Console para investigar una ejecución lenta, costosa o fallida. Cada intento exporta los spans de Harness, incluidos los de los agentes secundarios que se ejecutan en línea. Sin un backend, las consultas de trazas devuelven `503 unavailable`.
 
 1. Selecciona un intervalo de tiempo.
-2. Filtra por ejecución, hilo, sesión o atributos del span raíz. Abre **Agent and Skills** para acotar la búsqueda por el ID de agente registrado y por los nombres exactos de las Skills disponibles o consultadas. Las condiciones también se aplican al ordenar la búsqueda y al consultar las páginas siguientes.
-3. Aplica límites de duración en segundos o de costo en USD y ordena por **Duration**, **Cost** o **Started**.
+2. Filtra por ejecución, hilo, sesión o atributos del span raíz. Abre **Agente y habilidades** para acotar la búsqueda por el ID de agente registrado y por los nombres exactos de las Skills disponibles o consultadas. Las condiciones también se aplican al ordenar la búsqueda y al consultar las páginas siguientes. En **Metadatos**, escribe el nombre de un atributo del span raíz, como `run.label.order_id`, o elige una sugerencia de la página actual. Puedes buscar por una clave aunque no aparezca en esa página.
+3. Aplica límites de duración en segundos o de costo en USD y ordena por **Duración**, **Costo** o **Iniciado**.
 4. Abre una traza e inspecciona los spans y la evidencia pertinente.
 
 Por ejemplo, con una duración mínima de `60`, un costo mínimo de `0.01` y un orden de costo descendente, encuentras las trazas registradas que duraron al menos un minuto y costaron al menos $0.01. Los límites son inclusivos. El costo de una traza suma los costos registrados en sus spans. Si falta un costo, se desconoce su valor. Los totales de las trazas se calculan por separado de la contabilidad de las ejecuciones de Service.

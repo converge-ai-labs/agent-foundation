@@ -13,7 +13,7 @@ Für den Live-Sprachmodus verwendest du die [Realtime API (Alpha)](realtime.md).
 
 ## Mit einem SDK einsteigen
 
-Speichere das Beispiel als `call_agent.py` und führe `uv run --python 3.13 --with 'a13n==0.9.0' call_agent.py` aus. Beispiele für TypeScript, Go und Rust findest du im [Schnellstart für die SDKs](sdks.md#choose-a-client).
+Speichere das Beispiel als `call_agent.py` und führe `uv run --python 3.13 --with 'a13n==1.0.0' call_agent.py` aus. Beispiele für TypeScript, Go und Rust findest du im [Schnellstart für die SDKs](sdks.md#choose-a-client).
 
 ```python title="call_agent.py"
 import asyncio

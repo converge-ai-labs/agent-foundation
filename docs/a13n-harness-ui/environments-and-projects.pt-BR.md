@@ -93,6 +93,10 @@ a13n-envd connect https://your-webui-host.example.com --host work
 
 Para definir manualmente um dispositivo HTTP ou WebSocket reverso, salve um arquivo em `devices/*.yaml` com referências a credenciais. Mantenha os tokens fora do YAML.
 
+Se um dispositivo ficar offline, a conversa pode continuar sem as Skills e o contexto opcionais desse dispositivo. As solicitações que precisam dos arquivos ou comandos dele continuam direcionadas ao mesmo dispositivo. Para voltar a usá-lo, reconecte-o e envie outra mensagem.
+
+Se o mesmo dispositivo reiniciar sem mudanças nas configurações, o próximo turno que precisar dele abrirá uma nova sessão e exibirá um aviso na conversa. Os comandos anteriores não são executados novamente de forma automática. Confira o resultado do comando original antes de tentar de novo.
+
 ### Revogue um dispositivo
 
 Abra **Configurações → Ambientes → Dispositivos** e clique em **Revogar** para invalidar imediatamente a credencial do dispositivo. A revogação impede novas conexões. Esquecer a configuração local remove o registro salvo e preserva os arquivos remotos.
