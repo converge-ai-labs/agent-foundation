@@ -117,8 +117,9 @@ async def test_global_guidance_is_escaped_bounded_reference_only(guidance, expec
 
 @pytest.mark.anyio
 @pytest.mark.usefixtures("migrated_databases")
-@pytest.mark.parametrize("rename", [False, True])
-async def test_async_first_title_and_explicit_regeneration(tmp_path, monkeypatch, rename, caplog):
+@pytest.mark.parametrize("edit", ["none", "rename", "delete"])
+async def test_async_first_title_and_explicit_regeneration(tmp_path, monkeypatch, edit, caplog):
+    rename = edit == "rename"
     root = _write_configuration(tmp_path)
     model_id = "model-title" if rename else "model-primary"
     if rename:
@@ -163,10 +164,15 @@ async def test_async_first_title_and_explicit_regeneration(tmp_path, monkeypatch
                     expected_version=thread.metadata_version, patch=ThreadMetadataPatch(title="My title")
                 ),
             )
+        elif edit == "delete":
+            await app.delete_thread(thread_id=thread_id, expected_version=thread.metadata_version)
         release.set()
         with fail_after(5):
             await settled.wait()
         assert not any(record.message == "Root operation callback failed" for record in caplog.records)
+        if edit == "delete":
+            assert await app._store.threads.get(thread_id) is None
+            return
         receipt = await app.submit_thread(thread_id=thread_id, prompt="Second topic")
         assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
         assert await app.suggest_chat_title(thread_id) == "Generated title"

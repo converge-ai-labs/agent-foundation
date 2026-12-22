@@ -1213,9 +1213,9 @@ class HarnessUiApp:
                         patch=ThreadMetadataPatch(title=title),
                     ),
                 )
-            except StoreConflictError as exc:
-                # A newer metadata edit wins over the first submission's automatic title.
-                if exc.code != "thread_metadata_conflict":
+            except HarnessUiError as exc:
+                # A later edit or deletion wins over the first submission's automatic title.
+                if exc.code not in {"thread_metadata_conflict", "thread_missing"}:
                     raise
 
     async def _transcribe_subscription(
