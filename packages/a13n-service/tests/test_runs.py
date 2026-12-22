@@ -880,17 +880,12 @@ async def test_the_agent_composer_reads_where_its_arguments_do_not_fit(
             {"group": "agents", "tool": "create_agent", "arguments": {"name": "Greeter", **config}},
             call_id="call_create",
         )
+        scripted_model.say("That model does not fit")
         started = await runs_kit.start_thread(service, composer, "make a greeter")
         await (await runs_kit.attempt(service, runtime=runtime))
-        waiting = await runs_kit.sealed(service, started["run"]["id"])
-        scripted_model.say("That model does not fit")
-        [approval] = waiting["pending"]["approvals"]
-        approve = {"approvals": {approval["tool_call_id"]: {"action": "approve"}}, "calls": {}}
-        resumed = await service.client.post(
-            f"{service.api}/runs/{waiting['id']}/resume", json=approve, headers={"idempotency-key": "approve-1"}
-        )
-        await (await runs_kit.attempt(service, runtime=runtime))
-        assert (await runs_kit.sealed(service, resumed.json()["id"]))["status"] == "completed"
+        run = await runs_kit.sealed(service, started["run"]["id"])
+        assert run["status"] == "completed"
+        assert run["pending"] is None
         requests = [await scripted_model.request() for _ in range(2)]
         [failure] = [
             json.loads(message["content"])["error"] for message in requests[1]["messages"] if message["role"] == "tool"
@@ -898,7 +893,13 @@ async def test_the_agent_composer_reads_where_its_arguments_do_not_fit(
         # The direct tool field and classified reason, never the submitted value.
         result = json.loads(failure)
         assert result["error"]["code"] == "invalid_argument"
-        assert result["error"]["fields"] == [{"path": ["model"], "type": "string_pattern_mismatch"}]
+        assert result["error"]["fields"] == [
+            {
+                "path": ["model"],
+                "type": "string_pattern_mismatch",
+                "message": "Check the value against the field definition.",
+            }
+        ]
         assert "Bad Model" not in failure
 
 
