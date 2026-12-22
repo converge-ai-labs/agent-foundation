@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import { Checkbox } from "a13n-ui";
 import {
   SettingsRow,
-  SettingsSection,
+  SettingsDisclosure,
   SettingsToggle,
 } from "../shell/settings";
 import { useRootConfiguration } from "./root-configuration";
@@ -81,7 +81,10 @@ export function ToolSearchFields({
   const set = (next: Search) =>
     onChange(updateDocument(source, ["tool_search"], next));
   return (
-    <SettingsSection title={t("Tool search")}>
+    <SettingsDisclosure
+      label={t("Tool search")}
+      customized={enabled || Object.keys(groups).length > 0}
+    >
       <SettingsToggle
         label={t("Search tools on demand")}
         checked={enabled}
@@ -143,6 +146,6 @@ export function ToolSearchFields({
           )}
         </>
       )}
-    </SettingsSection>
+    </SettingsDisclosure>
   );
 }

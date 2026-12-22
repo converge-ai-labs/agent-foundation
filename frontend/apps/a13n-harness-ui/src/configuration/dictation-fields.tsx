@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from "../shell/settings";
 import { useQuery } from "@tanstack/react-query";
 import { Input } from "a13n-ui";
 import { useTranslation } from "../i18n";
@@ -9,13 +10,14 @@ import { useSelectors, useTransport } from "../transport/context";
 import { result } from "../transport/client";
 import { readDocument, updateDocument } from "./documents";
 import { ResourceChoice } from "./resource-choice";
-import layout from "./settings.module.css";
 
 export function DictationFields({
   source,
   onChange,
+  onCommit = onChange,
 }: {
   source: string;
+  onCommit?: (source: string) => void;
   onChange: (source: string) => void;
 }) {
   const { t } = useTranslation();
@@ -35,7 +37,7 @@ export function DictationFields({
     let next = source;
     for (const [path, value] of values)
       next = updateDocument(next, ["dictation", ...path], value);
-    onChange(next);
+    onCommit(next);
   }
   const account = get(["codex", "account"]);
   const group = get(["codex", "group"]);
@@ -112,8 +114,13 @@ export function DictationFields({
         </>
       )}
       {(codex || !!get(["model"])) && (
-        <details className={layout.groupDisclosure}>
-          <summary>{t("Advanced dictation settings")}</summary>
+        <SettingsDisclosure
+          label={t("Advanced dictation settings")}
+          customized={
+            (get(["context_words"]) ?? 2000) !== 2000 ||
+            !!get(["codex", "model"])
+          }
+        >
           <div>
             {codex && (
               <>
@@ -149,9 +156,6 @@ export function DictationFields({
             <SettingsRow
               label={t("Context words on each side")}
               controlId="dictation-context-words"
-              description={t(
-                "Prioritize text around the cursor, then nearby conversation.",
-              )}
             >
               <Input
                 id="dictation-context-words"
@@ -162,12 +166,14 @@ export function DictationFields({
                 onChange={(e) => {
                   const n = Number(e.target.value);
                   if (Number.isInteger(n) && n >= 0 && n <= 10000)
-                    patch([[["context_words"], n]]);
+                    onChange(
+                      updateDocument(source, ["dictation", "context_words"], n),
+                    );
                 }}
               />
             </SettingsRow>
           </div>
-        </details>
+        </SettingsDisclosure>
       )}
     </SettingsSection>
   );

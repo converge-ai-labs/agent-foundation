@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { AppearanceProvider } from "../appearance/react";
 import { AppearanceStore } from "../appearance/store";
 import { AppearanceSettings } from "./appearance";
+import { LanguageProvider } from "../i18n/language";
 import { i18n } from "../i18n";
 afterEach(() => {
   cleanup();
@@ -22,9 +23,14 @@ it("edits independent sizes, resets them, and reports persistence failure", asyn
   const store = new AppearanceStore(window);
   render(
     <AppearanceProvider store={store}>
-      <AppearanceSettings />
+      <LanguageProvider>
+        <AppearanceSettings />
+      </LanguageProvider>
     </AppearanceProvider>,
   );
+  const disclosure = screen.getByText("Typography & terminal");
+  expect(disclosure.closest("details")?.open).toBe(false);
+  await userEvent.click(disclosure);
   const code = () =>
     screen.getByRole<HTMLInputElement>("spinbutton", { name: "Code" });
   expect(code().closest('[data-slot="quantity-control"]')?.textContent).toBe(
@@ -32,6 +38,9 @@ it("edits independent sizes, resets them, and reports persistence failure", asyn
   );
   fireEvent.input(code(), { target: { value: "18" } });
   expect(store.getSnapshot().appearance.sizes.code).toBe(18);
+  await userEvent.click(disclosure);
+  expect(screen.getByText("Customized")).toBeTruthy();
+  await userEvent.click(disclosure);
   expect(
     (
       screen.getByRole("spinbutton", {

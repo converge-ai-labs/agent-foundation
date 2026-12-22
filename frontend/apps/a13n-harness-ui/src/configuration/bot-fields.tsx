@@ -20,11 +20,13 @@ import styles from "../shell/workbench.module.css";
 export function BotFields({
   source,
   onChange,
+  onEdit,
   setup = false,
   showHeading = true,
 }: {
   source: string;
   onChange: (source: string, key: string, value: unknown) => void;
+  onEdit?: (source: string) => void;
   setup?: boolean;
   showHeading?: boolean;
 }) {
@@ -246,7 +248,17 @@ export function BotFields({
                 required
                 validValuesOnly
                 onValueChange={(seconds) => {
-                  if (seconds !== undefined) set("interval_seconds", seconds);
+                  if (seconds !== undefined) {
+                    if (onEdit)
+                      onEdit(
+                        updateDocument(
+                          source,
+                          ["webui", "bot", "interval_seconds"],
+                          seconds,
+                        ),
+                      );
+                    else set("interval_seconds", seconds);
+                  }
                 }}
               />
             </SettingsRow>

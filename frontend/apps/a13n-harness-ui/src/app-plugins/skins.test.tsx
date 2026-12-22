@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { a13nLogoUrl } from "a13n-ui";
 import { AppearanceProvider } from "../appearance/react";
 import { appearanceStore } from "../appearance/store";
+import { LanguageProvider } from "../i18n/language";
 import { AppearanceSettings } from "../configuration/appearance";
 import { TransportContext } from "../transport/context";
 import type { Schema, Transport } from "../transport/client";
@@ -210,7 +211,9 @@ it("loads pure-skin plugins without JS modules, swaps stylesheets atomically, an
             <AppPluginsProvider markModuleLoaded={markModuleLoaded}>
               <AppSkinProvider>
                 <Probe />
-                <AppearanceSettings />
+                <LanguageProvider>
+                  <AppearanceSettings />
+                </LanguageProvider>
               </AppSkinProvider>
             </AppPluginsProvider>
           </MemoryRouter>

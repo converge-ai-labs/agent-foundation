@@ -257,7 +257,7 @@ it("saves execution defaults through the source owner without preparing envd", a
       .getByRole("link", { name: /Manage local runtime/ })
       .getAttribute("href"),
   ).toBe("/settings/environments?tab=runtime");
-  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   await screen.findByText("Saved", { exact: true });
   expect(content).toContain("environment-envd");
   expect(content).toContain("# Keep this comment");
@@ -273,7 +273,7 @@ it("saves Host desktop capability without launching or changing execution defaul
   });
   await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
   await userEvent.click(toggle);
-  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   await screen.findByText("Saved", { exact: true });
   expect(content).toContain("computer_use: true");
   expect(content).toContain("environment-native");

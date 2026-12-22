@@ -12,6 +12,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { parse } from "yaml";
 import { ModelsPage } from "./models";
+import { ApiError } from "../transport/client";
 import { i18n } from "../i18n";
 import { DraftContext, DraftStore } from "./drafts";
 
@@ -117,8 +118,16 @@ function setup(dirty = false, entry = "/settings/models?tab=defaults") {
   return { user: userEvent.setup(), drafts };
 }
 
-it("selects compatible defaults including document, preserves root fields, saves and clears", async () => {
+it("queues compatible media choices behind the in-flight revision and preserves other root fields", async () => {
   const { user } = setup();
+  const publish = state.put.getMockImplementation()!;
+  let accept!: () => void;
+  state.put.mockImplementationOnce(async (...args) => {
+    await new Promise<void>((resolve) => {
+      accept = resolve;
+    });
+    return publish(...args);
+  });
   const image = await screen.findByRole("combobox", {
     name: "Image understanding",
   });
@@ -133,15 +142,14 @@ it("selects compatible defaults including document, preserves root fields, saves
   await user.click(image);
   expect(screen.queryByRole("option", { name: "Text" })).toBeNull();
   await user.click(await screen.findByRole("option", { name: "Vision" }));
+  await screen.findByText("Saving…");
   await user.click(doc);
   await user.click(await screen.findByRole("option", { name: "Vision" }));
-  expect(state.put).not.toHaveBeenCalled();
-  expect(screen.queryByRole("button", { name: "Check settings" })).toBeNull();
-  const actions = screen.getByRole("region", {
-    name: "Configuration actions",
-  });
-  await user.click(within(actions).getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(state.put).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  expect(state.put).toHaveBeenCalledOnce();
+  accept();
+  await waitFor(() => expect(state.put).toHaveBeenCalledTimes(2));
+  expect(state.put.mock.calls[1][1].body.expected_source_digest).toBe("two");
   expect(parse(state.content)).toEqual({
     schema_version: "1",
     max_goal_iterations: 17,
@@ -151,8 +159,7 @@ it("selects compatible defaults including document, preserves root fields, saves
   await user.click(
     await screen.findByRole("option", { name: "Not configured" }),
   );
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(state.put).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(state.put).toHaveBeenCalledTimes(3));
   expect(parse(state.content).media_understanding.image).toBeNull();
   expect(parse(state.content).media_understanding.document).toBe(
     "model-vision",
@@ -164,7 +171,6 @@ it("retains media edits and shows save failures beside the shared actions", asyn
   await user.click(
     await screen.findByRole("combobox", { name: "Image understanding" }),
   );
-  await user.click(await screen.findByRole("option", { name: "Vision" }));
   let rejectSave!: (error: Error) => void;
   state.put.mockImplementationOnce(
     () =>
@@ -172,19 +178,46 @@ it("retains media edits and shows save failures beside the shared actions", asyn
         rejectSave = reject;
       }),
   );
-  const actions = screen.getByRole("region", {
+  await user.click(await screen.findByRole("option", { name: "Vision" }));
+  await screen.findByText("Saving…");
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  rejectSave(new ApiError("Model configuration is invalid.", 422));
+  const actions = await screen.findByRole("region", {
     name: "Configuration actions",
   });
-  await user.click(within(actions).getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(state.put).toHaveBeenCalledTimes(1));
   expect(
-    within(actions)
-      .getByRole("button", { name: "Discard" })
-      .hasAttribute("disabled"),
-  ).toBe(true);
-  rejectSave(new Error("Model configuration is invalid."));
-  expect(
-    await within(actions).findByText("Model configuration is invalid."),
+    within(actions).getByText("Model configuration is invalid."),
   ).toBeTruthy();
+  await user.click(
+    screen.getByRole("combobox", { name: "Document understanding" }),
+  );
+  await user.click(await screen.findByRole("option", { name: "Vision" }));
+  expect(state.put).toHaveBeenCalledOnce();
   expect(drafts.get("custom.yaml")?.content).toContain("model-vision");
+});
+
+it("stops automatic publishing after a conflict and only overwrites the refreshed revision on request", async () => {
+  const { user, drafts } = setup();
+  state.put.mockImplementationOnce(async () => {
+    state.digest = "external";
+    throw new ApiError("Changed externally", 409);
+  });
+  await user.click(
+    await screen.findByRole("combobox", { name: "Image understanding" }),
+  );
+  await user.click(await screen.findByRole("option", { name: "Vision" }));
+  await screen.findByRole("button", { name: "Reload saved" });
+  await user.click(
+    screen.getByRole("combobox", { name: "Document understanding" }),
+  );
+  await user.click(await screen.findByRole("option", { name: "Vision" }));
+  expect(state.put).toHaveBeenCalledOnce();
+  expect(parse(drafts.get("custom.yaml")!.content).media_understanding).toEqual(
+    { image: "model-vision", document: "model-vision" },
+  );
+  await user.click(await screen.findByRole("button", { name: "Overwrite" }));
+  await waitFor(() => expect(state.put).toHaveBeenCalledTimes(2));
+  expect(state.put.mock.calls[1][1].body.expected_source_digest).toBe(
+    "external",
+  );
 });

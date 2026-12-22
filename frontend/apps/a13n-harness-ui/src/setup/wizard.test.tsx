@@ -573,7 +573,9 @@ it("never persists credentials embedded in an endpoint, even before backend vali
     target: { value: "fake-test-key" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Save API key" }));
-  fireEvent.click(await screen.findByText("Base URL", { selector: "summary" }));
+  fireEvent.click(
+    await screen.findByText("Base URL", { selector: "summary > span" }),
+  );
   const input = await screen.findByLabelText("Base URL");
   for (const url of [
     "https://user:embedded-secret@example.com/v1",

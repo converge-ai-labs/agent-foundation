@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from "../shell/settings";
 import { useTranslation } from "../i18n";
 import { DeviceSetupGuide } from "./device-setup-guide";
 import {
@@ -26,8 +27,6 @@ import {
 } from "./device-browser-preference";
 import { connectCommand } from "./device-command";
 import { copyText } from "../platform";
-import layout from "../shell/workbench.module.css";
-import settingsLayout from "./settings.module.css";
 import styles from "./connect-device.module.css";
 
 const channelOptions = Object.entries(browserChannels).map(
@@ -172,8 +171,7 @@ function ConnectDeviceSteps({
                   options={channelOptions}
                 />
               )}
-              <details className={settingsLayout.groupDisclosure}>
-                <summary>{t("Advanced")}</summary>
+              <SettingsDisclosure label={t("Advanced")} customized={desktop}>
                 <div>
                   <SettingsToggle
                     label={t("Desktop access")}
@@ -184,7 +182,7 @@ function ConnectDeviceSteps({
                     onCheckedChange={setDesktop}
                   />
                 </div>
-              </details>
+              </SettingsDisclosure>
             </SettingsSection>
             <div className={styles.commandBlock}>
               <div className={styles.commandHeader}>
@@ -212,13 +210,12 @@ function ConnectDeviceSteps({
             <ErrorNotice error={copy.error} />
             <div className={styles.links}>
               <DeviceSetupGuide />
-              <details className={layout.details}>
-                <summary>{t("Connect manually")}</summary>
+              <SettingsDisclosure label={t("Connect manually")}>
                 <NewResourceButton
                   kind="device"
                   label={t("Configure manually")}
                 />
-              </details>
+              </SettingsDisclosure>
             </div>
           </section>
           <section className={styles.step}>

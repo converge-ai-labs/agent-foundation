@@ -1,4 +1,12 @@
 {
+  "Customized": "已自定义",
+  "Typography & terminal": "字号与终端",
+  "Local folders": "本地文件夹",
+  "Uses an extra model request after each reply.": "每次回复后额外请求一次模型。",
+  "Uses one extra model request per chat.": "每个对话额外请求一次模型。",
+  "Use a reference from Accounts & keys, not the key itself.": "填写「账号与密钥」中的引用，勿填写密钥本身。",
+  "Reuse saved keys in Accounts & keys.": "可在「账号与密钥」中复用已保存的密钥。",
+  "Chats → Voice": "对话 → 声音",
   "Chat retention": "聊天保留",
   "Pinned or starred chats, open Needs you items, active shares, unsent drafts, and active work are protected.": "已置顶或加星标的聊天、未处理的「需要你」收件箱事项、有效的共享、未发送的草稿和进行中的工作均受保护。",
   "Archive inactive chats after": "闲置聊天的归档期限",

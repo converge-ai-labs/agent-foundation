@@ -16,6 +16,9 @@ import {
   PopoverTrigger,
 } from "a13n-ui";
 import {
+  CaretLeft,
+  CaretRight,
+  Plugs,
   GitBranch,
   SlidersHorizontal,
   Target,
@@ -44,6 +47,7 @@ export function TaskOptions({
   coordinator,
   coordinatorEnabled = false,
   environment,
+  connections,
   context,
 }: {
   triggerRef?: Ref<HTMLButtonElement>;
@@ -53,77 +57,114 @@ export function TaskOptions({
   coordinator?: ReactNode;
   coordinatorEnabled?: boolean;
   environment?: ReactNode;
+  connections?: ReactNode;
   context?: ReactNode;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const [showConnections, setShowConnections] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const onDialogOpenChange = useCallback((next: boolean) => {
     if (next) setDialogOpen(true);
     else setOpen(false);
   }, []);
-  const content = (
-    <>
-      <PopoverTitle className={styles.srOnly}>{t("Chat options")}</PopoverTitle>
-      <div className={styles.optionList}>
-        <label
-          className={styles.optionRow}
-          aria-label={t("Goal")}
-          title={
-            goalHint ??
-            t(
-              "Keep working until the goal is done or the follow-up limit is reached.",
-            )
-          }
-        >
-          <Target aria-hidden />
-          <span>{t("Goal")}</span>
-          {goal}
-        </label>
-        {coordinator && (
-          <label
-            className={styles.optionRow}
-            aria-label={t("Coordinate agents")}
-            title={t(
-              "Plan and delegate work to agents. Can't be turned off after sending.",
-            )}
+  const content =
+    showConnections && connections ? (
+      <div className={styles.connections}>
+        <div className={styles.header}>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t("Back")}
+            onClick={() => setShowConnections(false)}
           >
-            <TreeStructure aria-hidden />
-            <span>{t("Coordinate agents")}</span>
-            {coordinator}
-          </label>
-        )}
-        {coordinator && coordinatorEnabled && (
-          <p className={styles.optionHint}>
-            {t("Agent coordination stays on after sending.")}
-          </p>
-        )}
-        {worktree && (
-          <label
-            className={styles.optionRow}
-            aria-label={t("Worktree")}
-            title={t("Work in an isolated Git worktree for this task.")}
-          >
-            <GitBranch aria-hidden />
-            <span>{t("Worktree")}</span>
-            {worktree}
-          </label>
-        )}
-        {(environment || context) && (
-          <div className={styles.optionActions}>
-            {environment}
-            {context}
-          </div>
-        )}
+            <CaretLeft />
+          </Button>
+          <PopoverTitle className={styles.title}>
+            {t("Connections")}
+          </PopoverTitle>
+        </div>
+        {connections}
       </div>
-    </>
-  );
+    ) : (
+      <>
+        <PopoverTitle className={styles.srOnly}>
+          {t("Chat options")}
+        </PopoverTitle>
+        <div className={styles.optionList}>
+          <label
+            className={styles.optionRow}
+            aria-label={t("Goal")}
+            title={
+              goalHint ??
+              t(
+                "Keep working until the goal is done or the follow-up limit is reached.",
+              )
+            }
+          >
+            <Target aria-hidden />
+            <span>{t("Goal")}</span>
+            {goal}
+          </label>
+          {coordinator && (
+            <label
+              className={styles.optionRow}
+              aria-label={t("Coordinate agents")}
+              title={t(
+                "Plan and delegate work to agents. Can't be turned off after sending.",
+              )}
+            >
+              <TreeStructure aria-hidden />
+              <span>{t("Coordinate agents")}</span>
+              {coordinator}
+            </label>
+          )}
+          {coordinator && coordinatorEnabled && (
+            <p className={styles.optionHint}>
+              {t("Agent coordination stays on after sending.")}
+            </p>
+          )}
+          {worktree && (
+            <label
+              className={styles.optionRow}
+              aria-label={t("Worktree")}
+              title={t("Work in an isolated Git worktree for this task.")}
+            >
+              <GitBranch aria-hidden />
+              <span>{t("Worktree")}</span>
+              {worktree}
+            </label>
+          )}
+          {(environment || connections || context) && (
+            <div className={styles.optionActions}>
+              {environment}
+              {connections && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className={styles.optionAction}
+                  onClick={() => setShowConnections(true)}
+                >
+                  <Plugs aria-hidden />
+                  <span>{t("Connections")}</span>
+                  <CaretRight aria-hidden />
+                </Button>
+              )}
+              {context}
+            </div>
+          )}
+        </div>
+      </>
+    );
   const trigger = <Button ref={triggerRef} variant="ghost" size="icon-sm" />;
   return (
     <Popover
       open={open}
       onOpenChange={(next) => {
-        if (next) setDialogOpen(false);
+        if (next) {
+          setDialogOpen(false);
+          setShowConnections(false);
+        }
         setOpen(next);
       }}
     >
@@ -138,6 +179,7 @@ export function TaskOptions({
         side="top"
         align="end"
         sideOffset={6}
+        data-page={showConnections ? "connections" : undefined}
         data-dialog-open={dialogOpen || undefined}
         className={`${styles.popup} ${styles.taskPopup}`}
       >

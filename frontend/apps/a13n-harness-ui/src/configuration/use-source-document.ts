@@ -46,6 +46,7 @@ export function useSourceDocument(
   isNew: boolean,
   backFor: (kind: string) => string,
   localEdits: boolean,
+  embedded: boolean,
 ) {
   const { client } = useTransport();
   const queries = useQueryClient();
@@ -94,7 +95,14 @@ export function useSourceDocument(
   );
   const back = backFor(kind);
   const writable = isNew || source.data?.writable;
-  const update = (next: SourceDraft) => {
+  const update = (next: SourceDraft, discrete = false) => {
+    const current = drafts.get(path);
+    // A root file is published as a whole. Never sweep an existing manual draft
+    // (including YAML edited on another page) into a switch or picker update.
+    next = {
+      ...next,
+      autoSave: discrete && (!isDirty(current) || !!current.autoSave),
+    };
     drafts.set(path, next);
     setDraft(next);
     setNotice("");
@@ -164,6 +172,7 @@ export function useSourceDocument(
         const next: SourceDraft = {
           ...current,
           base: submitted,
+          autoSave: !!current.autoSave && current.content !== submitted,
           digest: publication.source_digest,
           replacement: false,
         };
@@ -273,6 +282,34 @@ export function useSourceDocument(
     });
     save.mutate({ content, expectedDigest });
   };
+  const autoSaving =
+    embedded &&
+    source.data?.resource_kind === "root" &&
+    !!draft?.autoSave &&
+    !!draft.digest &&
+    !isNew &&
+    canEdit &&
+    !localEdits &&
+    !conflict &&
+    !saveError &&
+    !validate.error;
+  useEffect(() => {
+    if (
+      !autoSaving ||
+      !dirty ||
+      pending ||
+      drafts.get(path) !== draft ||
+      getSourcePublishState(drafts, path)?.pending
+    )
+      return;
+    // A later change made during a PUT waits here for its accepted digest.
+    submit(true, () => true);
+  }, [autoSaving, dirty, pending, draft, drafts, path]);
+  useEffect(() => {
+    if (notice !== "Saved") return;
+    const timer = window.setTimeout(() => setNotice(""), 2000);
+    return () => window.clearTimeout(timer);
+  }, [notice, path]);
   const discard = async (reload: boolean) => {
     const saved = reload ? await source.refetch() : null;
     if (saved?.isError) return false;
@@ -307,6 +344,7 @@ export function useSourceDocument(
     overwriteDigest,
     notice,
     saving,
+    autoSaving,
     saveError,
     update,
     validate,

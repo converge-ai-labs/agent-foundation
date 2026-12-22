@@ -103,7 +103,6 @@ function ModelsPageContent() {
     <div className={layout.collectionPage}>
       <PageHeader
         title={t("Models")}
-        description={t("Choose the models your agents can use.")}
         actions={
           selectedTab === "models" ? (
             <AddModelButton

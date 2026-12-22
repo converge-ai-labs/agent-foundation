@@ -67,6 +67,7 @@ it("keeps dirty selections on external changes and requires review before versio
     { wrapper },
   );
   fireEvent.click(screen.getByText("Change settings for the next run"));
+  fireEvent.click(await screen.findByRole("button", { name: /^MCP servers:/ }));
   const checkbox = await screen.findByRole("checkbox", { name: "Tools" });
   fireEvent.click(checkbox);
   view.rerender(
@@ -226,13 +227,14 @@ it("disables selection editing during the submitted versioned write", async () =
     wrapper,
   });
   fireEvent.click(screen.getByText("Change settings for the next run"));
+  fireEvent.click(await screen.findByRole("button", { name: /^MCP servers:/ }));
   fireEvent.click(await screen.findByRole("checkbox", { name: "A" }));
   fireEvent.click(screen.getByRole("button", { name: "Save for next run" }));
   await waitFor(() => expect(PATCH).toHaveBeenCalledOnce());
-  const blockedChoice = screen.getByRole("checkbox", { name: "B" });
-  expect(blockedChoice.getAttribute("aria-disabled")).toBe("true");
+  const blockedChoice = screen.getByRole("button", { name: /^MCP servers:/ });
+  expect(blockedChoice.matches(":disabled")).toBe(true);
   fireEvent.click(blockedChoice);
-  expect(blockedChoice.getAttribute("aria-checked")).toBe("false");
+  expect(screen.queryByRole("checkbox", { name: "B" })).toBeNull();
   expect(
     screen.getByRole("combobox", { name: "Agent" }).matches(":disabled"),
   ).toBe(true);

@@ -1,3 +1,4 @@
+import { LanguageChoice } from "../i18n/language";
 import { useId } from "react";
 import { Button, UnitInput } from "a13n-ui";
 import {
@@ -23,6 +24,7 @@ import {
 import { useTranslation } from "../i18n";
 import {
   SettingsChoice,
+  SettingsDisclosure,
   SettingsRow,
   SettingsSection,
 } from "../shell/settings";
@@ -220,7 +222,8 @@ export function AppearanceSettings() {
 
   return (
     <div className={styles.page}>
-      <SettingsSection title={t("Theme")}>
+      <SettingsSection title={t("Appearance")}>
+        <LanguageChoice settingsRow />
         <SettingsChoice
           label={t("Theme")}
           description={
@@ -252,7 +255,6 @@ export function AppearanceSettings() {
           <>
             <SettingsChoice
               label={t("Light theme")}
-              description={t("Used when your system is in light mode.")}
               value={appearance.systemLightTheme}
               onValueChange={(value) => {
                 clearBypass();
@@ -262,7 +264,6 @@ export function AppearanceSettings() {
             />
             <SettingsChoice
               label={t("Dark theme")}
-              description={t("Used when your system is in dark mode.")}
               value={appearance.systemDarkTheme}
               onValueChange={(value) => {
                 clearBypass();
@@ -272,24 +273,81 @@ export function AppearanceSettings() {
             />
           </>
         )}
-        <SettingsChoice
-          label={t("Terminal theme")}
-          value={appearance.terminalTheme}
-          onValueChange={(value) =>
-            store.setTerminalTheme(value as TerminalThemeSelection)
+        <SettingsDisclosure
+          label={t("Typography & terminal")}
+          customized={
+            appearance.terminalTheme !== "system" ||
+            regions.some(
+              (region) =>
+                appearance.sizes[region] !== sizeRules[region].default,
+            )
           }
-          options={terminalThemeOptions}
-        />
-      </SettingsSection>
-      <SettingsSection
-        title={t("Text sizes")}
-        description={t(
-          "Adjust each area independently. System fonts stay unchanged.",
-        )}
-      >
-        {regions.map((region) => (
-          <SizeControl key={region} region={region} />
-        ))}
+        >
+          <SettingsChoice
+            label={t("Terminal theme")}
+            value={appearance.terminalTheme}
+            onValueChange={(value) =>
+              store.setTerminalTheme(value as TerminalThemeSelection)
+            }
+            options={terminalThemeOptions}
+          />
+          {regions.map((region) => (
+            <SizeControl key={region} region={region} />
+          ))}
+          <section
+            aria-label={t("Appearance preview")}
+            className={styles.previewSection}
+          >
+            <h2>{t("Preview")}</h2>
+            <div className={styles.preview}>
+              <div className={styles.previewNav}>
+                <div className={navigation.row}>
+                  <FolderSimple size={16} />
+                  {t("My project")}
+                </div>
+                <div className={`${navigation.row} ${styles.selected}`}>
+                  <ChatCircle size={16} />
+                  {t("A new idea")}
+                </div>
+              </div>
+              <div className={styles.previewBody}>
+                <div className={markdown.markdown}>
+                  <h3>{t("Make room for your ideas")}</h3>
+                  <p>
+                    {t("Read, write and explore at a size that feels right.")}
+                  </p>
+                  <pre>
+                    <code>{'const greeting = "Hello, 世界";'}</code>
+                  </pre>
+                </div>
+                <div
+                  className={styles.previewTerminal}
+                  data-terminal-theme={terminalDark ? "dark" : "light"}
+                  data-terminal-skin={terminalSkin ?? undefined}
+                >
+                  <span aria-hidden="true">$ </span>echo "Hello, 世界"
+                </div>
+                <div className={styles.previewComposer}>
+                  {t("What would you like to work on?")}
+                </div>
+                <div className={styles.previewMetadata}>
+                  {t("Ready when you are")}
+                </div>
+              </div>
+            </div>
+          </section>
+          <div>
+            <Button
+              variant="outline"
+              onClick={() => {
+                clearBypass();
+                store.reset();
+              }}
+            >
+              {t("Reset appearance")}
+            </Button>
+          </div>
+        </SettingsDisclosure>
       </SettingsSection>
       {saveFailed && (
         <p role="status" className={styles.saveError}>
@@ -298,57 +356,6 @@ export function AppearanceSettings() {
           )}
         </p>
       )}
-      <section
-        aria-label={t("Appearance preview")}
-        className={styles.previewSection}
-      >
-        <h2>{t("Preview")}</h2>
-        <div className={styles.preview}>
-          <div className={styles.previewNav}>
-            <div className={navigation.row}>
-              <FolderSimple size={16} />
-              {t("My project")}
-            </div>
-            <div className={`${navigation.row} ${styles.selected}`}>
-              <ChatCircle size={16} />
-              {t("A new idea")}
-            </div>
-          </div>
-          <div className={styles.previewBody}>
-            <div className={markdown.markdown}>
-              <h3>{t("Make room for your ideas")}</h3>
-              <p>{t("Read, write and explore at a size that feels right.")}</p>
-              <pre>
-                <code>{'const greeting = "Hello, 世界";'}</code>
-              </pre>
-            </div>
-            <div
-              className={styles.previewTerminal}
-              data-terminal-theme={terminalDark ? "dark" : "light"}
-              data-terminal-skin={terminalSkin ?? undefined}
-            >
-              <span aria-hidden="true">$ </span>echo "Hello, 世界"
-            </div>
-            <div className={styles.previewComposer}>
-              {t("What would you like to work on?")}
-            </div>
-            <div className={styles.previewMetadata}>
-              {t("Ready when you are")}
-            </div>
-          </div>
-        </div>
-      </section>
-      <div>
-        <Button
-          variant="outline"
-          onClick={() => {
-            clearBypass();
-            store.reset();
-          }}
-        >
-          {t("Reset appearance")}
-        </Button>
-      </div>
     </div>
   );
 }

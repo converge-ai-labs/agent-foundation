@@ -132,7 +132,7 @@ export function DeviceFields({
           })
         }
         description={t(
-          "Enter a key reference, not the key itself. Manage saved keys in Accounts & API keys.",
+          "Use a reference from Accounts & keys, not the key itself.",
         )}
       />
     </SettingsSection>

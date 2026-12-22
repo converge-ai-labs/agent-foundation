@@ -395,6 +395,7 @@ export function Composer({
   onReviewOutcome,
   controls,
   leadingControls,
+  connections,
   secondaryAction,
   renderHeader,
   threadId,
@@ -467,6 +468,7 @@ export function Composer({
   onReviewOutcome?: () => void;
   controls?: () => ReactNode;
   leadingControls?: ReactNode;
+  connections?: ReactNode;
   secondaryAction?: ReactNode;
   renderHeader?: (identity: ReactNode) => ReactNode;
 }) {
@@ -2030,6 +2032,7 @@ export function Composer({
                   ) : undefined
                 }
                 environment={leadingControls}
+                connections={connections}
                 context={
                   !local && (
                     <ClearContext

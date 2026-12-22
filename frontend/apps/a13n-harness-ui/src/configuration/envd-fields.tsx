@@ -185,7 +185,11 @@ export function ExecutionDefaultsFields({
   );
 }
 
-export function EnvdConfigurationFields({ source, onChange }: FieldsProps) {
+export function EnvdConfigurationFields({
+  source,
+  onChange,
+  onCommit = onChange,
+}: FieldsProps & { onCommit?: (source: string) => void }) {
   const { t } = useTranslation();
   const runtime = useEnvdStatus();
   const document = readDocument(source);
@@ -215,7 +219,9 @@ export function EnvdConfigurationFields({ source, onChange }: FieldsProps) {
       });
     for (const [key, value] of Object.entries(changes))
       next = updateDocument(next, ["envd", key], value);
-    onChange(next);
+    ("computer_use" in changes || changes.executable === null
+      ? onCommit
+      : onChange)(next);
   };
   return (
     <>

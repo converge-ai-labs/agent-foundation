@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router";
 import { CaretDown } from "@phosphor-icons/react";
 import {
@@ -18,9 +18,14 @@ import styles from "./selection.module.css";
 
 export type InheritedSelection =
   | { state: "loading" | "unavailable" }
-  | { state: "resolved"; ids: readonly string[]; agent?: string };
+  | {
+      state: "resolved";
+      ids: readonly string[];
+      agent?: string;
+      summary?: "default";
+    };
 
-type ResourceOption = { value: string; label: string };
+type ResourceOption = { value: string; label: string; detail?: ReactNode };
 
 export function ResourceMultiSelect({
   label,
@@ -31,6 +36,7 @@ export function ResourceMultiSelect({
   allowInherit = true,
   configureTo,
   loading = false,
+  disabled = false,
 }: {
   label: string;
   value: string[] | null | undefined;
@@ -40,6 +46,7 @@ export function ResourceMultiSelect({
   allowInherit?: boolean;
   configureTo: string;
   loading?: boolean;
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -55,7 +62,7 @@ export function ResourceMultiSelect({
   const mode = open && editingEmpty && !value?.length ? "custom" : savedMode;
   const inheritedIds = inherited?.state === "resolved" ? inherited.ids : [];
   const selected = mode === "default" ? inheritedIds : (value ?? []);
-  const choices = [
+  const choices: ResourceOption[] = [
     ...options,
     ...selected
       .filter((item) => !options.some(({ value }) => value === item))
@@ -81,12 +88,14 @@ export function ResourceMultiSelect({
   const summary =
     savedMode === "default"
       ? inherited?.state === "resolved"
-        ? inherited.agent
-          ? t("Inherited from {{agent}}: {{items}}", {
-              agent: inherited.agent,
-              items,
-            })
-          : t("Global default: {{items}}", { items })
+        ? inherited.summary === "default"
+          ? t("Default ({{name}})", { name: items })
+          : inherited.agent
+            ? t("Inherited from {{agent}}: {{items}}", {
+                agent: inherited.agent,
+                items,
+              })
+            : t("Global default: {{items}}", { items })
         : inherited?.state === "loading"
           ? t("Loading defaults…")
           : t("Defaults unavailable")
@@ -107,6 +116,7 @@ export function ResourceMultiSelect({
       >
         <PopoverTrigger
           id={id}
+          disabled={disabled}
           render={
             <Button
               variant="ghost"
@@ -124,7 +134,7 @@ export function ResourceMultiSelect({
           className={styles.popup}
           aria-label={t("{{label}} resources", { label })}
         >
-          <div className={styles.picker}>
+          <fieldset disabled={disabled} className={styles.picker}>
             <SegmentedControl
               className={styles.modes}
               label={t("Selection mode")}
@@ -165,26 +175,31 @@ export function ResourceMultiSelect({
             ) : (
               <ScrollArea autoHeight className={styles.list}>
                 {visible.map((option) => (
-                  <label key={option.value} className={styles.option}>
-                    <Checkbox
-                      checked={selected.includes(option.value)}
-                      onCheckedChange={(checked) => {
-                        const next = checked
-                          ? [...selected, option.value]
-                          : selected.filter((item) => item !== option.value);
-                        setEditingEmpty(next.length === 0);
-                        onChange(next);
-                      }}
-                    />
-                    <span>{option.label}</span>
-                    {mode === "default" && selected.includes(option.value) && (
-                      <small>{t("Inherited")}</small>
-                    )}
-                  </label>
+                  <div key={option.value} className={styles.option}>
+                    <label>
+                      <Checkbox
+                        disabled={disabled}
+                        checked={selected.includes(option.value)}
+                        onCheckedChange={(checked) => {
+                          const next = checked
+                            ? [...selected, option.value]
+                            : selected.filter((item) => item !== option.value);
+                          setEditingEmpty(next.length === 0);
+                          onChange(next);
+                        }}
+                      />
+                      <span>{option.label}</span>
+                      {mode === "default" &&
+                        selected.includes(option.value) && (
+                          <small>{t("Inherited")}</small>
+                        )}
+                    </label>
+                    {option.detail && <small>{option.detail}</small>}
+                  </div>
                 ))}
               </ScrollArea>
             )}
-          </div>
+          </fieldset>
         </PopoverPopup>
       </Popover>
     </SettingsRow>

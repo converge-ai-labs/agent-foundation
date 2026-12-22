@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from "../shell/settings";
 import { WebOptions } from "./web-options";
 import { useTranslation } from "react-i18next";
 import { ToolSearchFields } from "./tool-search";
@@ -8,7 +9,6 @@ import {
   SettingsSection,
   SettingsToggle,
 } from "../shell/settings";
-import layout from "./settings.module.css";
 import type { ReactNode } from "react";
 import {
   ArrowCounterClockwise,
@@ -236,144 +236,150 @@ export function AgentFields({
           {connections}
         </SettingsSection>
       )}
-      <ToolSearchFields source={source} onChange={onChange} />
-      <SettingsSection variant="grouped" title={t("Delegation")}>
-        {children.map((item, index) => {
-          const childModelId = item.agent
-            ? selectors.data?.agents.find(
-                (agent) => agent.agent_id === item.agent,
-              )?.model_id
-            : undefined;
-          const allowed =
-            root.configuration?.agent_creation?.allowed_models ??
-            root.configuration?.subagents?.dynamic?.allowed_models ??
-            [];
-          const excluded = Boolean(
-            root.configuration &&
-            childModelId &&
-            childModelId !== raw.model &&
-            !allowed.includes(childModelId),
-          );
-          const model = selectors.data?.models?.find(
-            (model) => model.model_id === childModelId,
-          );
-          return (
-            <SettingsRow
-              key={index}
-              label={item.agent ? agentName(item.agent) : item.markdown!}
-              description={
-                item.agent ? (
-                  <span className="grid gap-1">
-                    <ModelIdentity
-                      model={model}
-                      name={
-                        model?.name ?? childModelId ?? t("No model selected")
-                      }
-                    />
-                    {excluded && (
-                      <span className="flex items-start gap-1">
-                        <WarningIcon
-                          className="mt-0.5 size-3.5 shrink-0 text-[var(--a13n-warning)]"
-                          aria-hidden="true"
-                        />
-                        <span>
-                          {t(
-                            "This model is outside the allowed list. This subagent can run only when the chat uses that model.",
-                          )}{" "}
-                          <Link
-                            className="underline"
-                            to="/settings/agents?tab=policies"
-                          >
-                            {t("Manage allowed models")}
-                          </Link>
-                        </span>
-                      </span>
-                    )}
-                  </span>
-                ) : (
-                  t("Markdown - inherits this Agent's model")
-                )
-              }
-            >
-              <Button
-                variant="ghost"
-                aria-label={t("Remove subagent {{name}}", {
-                  name: item.agent ?? item.markdown,
-                })}
-                onClick={() => remove("subagents", index)}
-              >
-                <Trash aria-hidden="true" />
-                {t("Remove")}
-              </Button>
-            </SettingsRow>
-          );
-        })}
-        <ResourceChoice
-          loading={sources.isPending}
-          label={t("Add subagent")}
-          value=""
-          onValueChange={(child) => {
-            if (child) {
-              const [kind, id] = child.split(":");
-              add("subagents", { [kind]: id });
-            }
-          }}
-          options={[
-            {
-              value: "",
-              label: t("Choose subagent"),
-            },
-            ...(sources.data?.sources ?? [])
-              .filter(
-                (item) =>
-                  item.resource_kind === "agent" ||
-                  item.resource_kind === "subagent",
-              )
-              .flatMap((item) =>
-                item.resource_ids
-                  .filter(
-                    (id) =>
-                      id !== raw.id &&
-                      !children.some(
-                        (child) => (child.agent ?? child.markdown) === id,
-                      ),
-                  )
-                  .map((id) => ({
-                    value: `${item.resource_kind === "agent" ? "agent" : "markdown"}:${id}`,
-                    label:
-                      item.resource_kind === "agent"
-                        ? t("Agent - {{name}}", { name: agentName(id) })
-                        : `Markdown - ${id}`,
-                  })),
-              ),
-          ]}
-        />
-        {root.configuration && (
-          <div className={styles.sectionNote}>
-            <h3>{t("Instance roles")}</h3>
-            {!!root.configuration.subagents?.include?.length && (
-              <p>{root.configuration.subagents.include.join(", ")}</p>
-            )}
-            <small>
-              {t("Appended when this Agent runs as a root.")}{" "}
-              <Link
-                to="/settings/agents?tab=policies"
-                className="underline underline-offset-2"
-              >
-                {t("Manage instance roles")}
-              </Link>
-            </small>
-          </div>
-        )}
-        {root.error && (
-          <div className={styles.sectionNote}>
-            <ErrorNotice error={root.error} />
-          </div>
-        )}
-      </SettingsSection>
       <SettingsSection title={t("Advanced tools")}>
-        <details className={layout.groupDisclosure}>
-          <summary>{t("Tool restrictions")}</summary>
+        <ToolSearchFields source={source} onChange={onChange} />
+        <SettingsDisclosure
+          label={t("Delegation")}
+          customized={children.length > 0}
+          defaultOpen={children.length > 0}
+        >
+          {children.map((item, index) => {
+            const childModelId = item.agent
+              ? selectors.data?.agents.find(
+                  (agent) => agent.agent_id === item.agent,
+                )?.model_id
+              : undefined;
+            const allowed =
+              root.configuration?.agent_creation?.allowed_models ??
+              root.configuration?.subagents?.dynamic?.allowed_models ??
+              [];
+            const excluded = Boolean(
+              root.configuration &&
+              childModelId &&
+              childModelId !== raw.model &&
+              !allowed.includes(childModelId),
+            );
+            const model = selectors.data?.models?.find(
+              (model) => model.model_id === childModelId,
+            );
+            return (
+              <SettingsRow
+                key={index}
+                label={item.agent ? agentName(item.agent) : item.markdown!}
+                description={
+                  item.agent ? (
+                    <span className="grid gap-1">
+                      <ModelIdentity
+                        model={model}
+                        name={
+                          model?.name ?? childModelId ?? t("No model selected")
+                        }
+                      />
+                      {excluded && (
+                        <span className="flex items-start gap-1">
+                          <WarningIcon
+                            className="mt-0.5 size-3.5 shrink-0 text-[var(--a13n-warning)]"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {t(
+                              "This model is outside the allowed list. This subagent can run only when the chat uses that model.",
+                            )}{" "}
+                            <Link
+                              className="underline"
+                              to="/settings/agents?tab=policies"
+                            >
+                              {t("Manage allowed models")}
+                            </Link>
+                          </span>
+                        </span>
+                      )}
+                    </span>
+                  ) : (
+                    t("Markdown - inherits this Agent's model")
+                  )
+                }
+              >
+                <Button
+                  variant="ghost"
+                  aria-label={t("Remove subagent {{name}}", {
+                    name: item.agent ?? item.markdown,
+                  })}
+                  onClick={() => remove("subagents", index)}
+                >
+                  <Trash aria-hidden="true" />
+                  {t("Remove")}
+                </Button>
+              </SettingsRow>
+            );
+          })}
+          <ResourceChoice
+            loading={sources.isPending}
+            label={t("Add subagent")}
+            value=""
+            onValueChange={(child) => {
+              if (child) {
+                const [kind, id] = child.split(":");
+                add("subagents", { [kind]: id });
+              }
+            }}
+            options={[
+              {
+                value: "",
+                label: t("Choose subagent"),
+              },
+              ...(sources.data?.sources ?? [])
+                .filter(
+                  (item) =>
+                    item.resource_kind === "agent" ||
+                    item.resource_kind === "subagent",
+                )
+                .flatMap((item) =>
+                  item.resource_ids
+                    .filter(
+                      (id) =>
+                        id !== raw.id &&
+                        !children.some(
+                          (child) => (child.agent ?? child.markdown) === id,
+                        ),
+                    )
+                    .map((id) => ({
+                      value: `${item.resource_kind === "agent" ? "agent" : "markdown"}:${id}`,
+                      label:
+                        item.resource_kind === "agent"
+                          ? t("Agent - {{name}}", { name: agentName(id) })
+                          : `Markdown - ${id}`,
+                    })),
+                ),
+            ]}
+          />
+          {root.configuration && (
+            <div className={styles.sectionNote}>
+              <h3>{t("Instance roles")}</h3>
+              {!!root.configuration.subagents?.include?.length && (
+                <p>{root.configuration.subagents.include.join(", ")}</p>
+              )}
+              <small>
+                {t("Appended when this Agent runs as a root.")}{" "}
+                <Link
+                  to="/settings/agents?tab=policies"
+                  className="underline underline-offset-2"
+                >
+                  {t("Manage instance roles")}
+                </Link>
+              </small>
+            </div>
+          )}
+          {root.error && (
+            <div className={styles.sectionNote}>
+              <ErrorNotice error={root.error} />
+            </div>
+          )}
+        </SettingsDisclosure>
+        <SettingsDisclosure
+          label={t("Tool restrictions")}
+          customized={Array.isArray(raw.tools)}
+        >
           <div className={styles.stack}>
             <SettingsToggle
               label={t("Restrict tool names")}
@@ -420,9 +426,11 @@ export function AgentFields({
               </FormField>
             )}
           </div>
-        </details>
-        <details className={layout.groupDisclosure}>
-          <summary>{t("Saved tool groups")}</summary>
+        </SettingsDisclosure>
+        <SettingsDisclosure
+          label={t("Saved tool groups")}
+          customized={!!proxy.data?.sources.some((item) => item.group)}
+        >
           <div className={styles.stack}>
             <p>{t("Shows saved groups. Edit them in YAML.")}</p>
             {!accepted ? (
@@ -443,7 +451,7 @@ export function AgentFields({
               </>
             )}
           </div>
-        </details>
+        </SettingsDisclosure>
       </SettingsSection>
     </>
   );

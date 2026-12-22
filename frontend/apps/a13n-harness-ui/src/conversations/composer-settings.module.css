@@ -619,3 +619,17 @@
     transition: none;
   }
 }
+
+.taskPopup[data-page="connections"] {
+  width: min(360px, calc(100vw - 24px));
+}
+.connections {
+  padding: 4px 12px;
+}
+.connections .header {
+  margin-inline: -8px;
+  padding-inline: 0;
+}
+.connections > [data-slot="settings-row"] {
+  border-top: 1px solid var(--a13n-border-soft);
+}

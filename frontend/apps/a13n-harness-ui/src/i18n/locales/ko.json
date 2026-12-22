@@ -1,4 +1,12 @@
 {
+  "Customized": "사용자 지정됨",
+  "Typography & terminal": "글꼴 및 터미널",
+  "Local folders": "로컬 폴더",
+  "Uses an extra model request after each reply.": "응답 후마다 모델에 한 번 더 요청합니다.",
+  "Uses one extra model request per chat.": "채팅마다 모델에 한 번 더 요청합니다.",
+  "Use a reference from Accounts & keys, not the key itself.": "키 자체가 아닌 계정 및 키의 참조를 입력하세요.",
+  "Reuse saved keys in Accounts & keys.": "계정 및 키에서 저장된 키를 다시 사용할 수 있습니다.",
+  "Chats → Voice": "대화 → 음성",
   "Chat retention": "채팅 보관 정책",
   "Pinned or starred chats, open Needs you items, active shares, unsent drafts, and active work are protected.": "고정하거나 별표를 붙인 채팅, 처리되지 않은 확인 요청, 활성 공유, 보내지 않은 초안 및 진행 중인 작업은 보호됩니다.",
   "Archive inactive chats after": "비활성 채팅을 보관하기까지의 기간",

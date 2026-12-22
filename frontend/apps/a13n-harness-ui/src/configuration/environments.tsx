@@ -7,7 +7,11 @@ import { useTransport } from "../transport/context";
 import { result } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
 import { useTranslation } from "../i18n";
-import { SettingsChoice as ChoiceField, SettingsRow } from "../shell/settings";
+import {
+  SettingsChoice as ChoiceField,
+  SettingsRow,
+  SettingsSection,
+} from "../shell/settings";
 import styles from "./environments.module.css";
 
 import type { Schema } from "../transport/client";
@@ -106,10 +110,7 @@ export function EnvironmentsEditor({
           {t("Working directories unavailable")}
         </p>
       )}
-      <section
-        className={styles.localEnvironment}
-        aria-label={t("Local environment")}
-      >
+      <SettingsSection title={t("Local")}>
         <LocalFolders
           roots={roots}
           allowEmpty={
@@ -199,7 +200,7 @@ export function EnvironmentsEditor({
             </Button>
           </div>
         )}
-      </section>
+      </SettingsSection>
       <EnvironmentBindings
         bindings={bindings}
         localRoots={roots}

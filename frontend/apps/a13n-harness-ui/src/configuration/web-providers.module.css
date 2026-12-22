@@ -182,17 +182,6 @@
   min-height: 36px;
   padding-block: 6px;
 }
-.nativeOptions {
-  display: grid;
-  gap: 6px;
-}
-.nativeOptions > summary {
-  width: fit-content;
-  color: var(--a13n-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
 .nativeOptionsBody {
   display: grid;
   gap: 4px;

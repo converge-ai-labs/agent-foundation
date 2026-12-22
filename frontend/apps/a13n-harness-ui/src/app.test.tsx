@@ -2342,18 +2342,28 @@ it("shares the root draft across Voice and Defaults and summarizes pending secti
   const live = await screen.findByRole("switch", { name: "Live" });
   expect(screen.queryByRole("combobox", { name: "Codex model" })).toBeNull();
   await user.click(live);
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  await user.click(screen.getByText("Live instructions"));
+  const instructions = screen.getByRole("textbox", {
+    name: "Live instructions",
+  });
+  fireEvent.compositionStart(instructions);
+  await user.type(instructions, "Speak slowly");
+  fireEvent.compositionEnd(instructions);
+  await user.tab();
   expect(screen.getByRole("combobox", { name: "Codex model" })).toBeTruthy();
   await user.click(screen.getByRole("link", { name: "Defaults" }));
   await user.click(await screen.findByRole("combobox", { name: "Runtime" }));
   await user.click(await screen.findByRole("option", { name: "envd" }));
-  expect(writes).toEqual([]);
+  expect(writes).toHaveLength(1);
   expect(
     screen.getByText(/Unsaved: .*Defaults.*Voice|Unsaved: .*Voice.*Defaults/),
   ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(writes).toHaveLength(1));
+  await waitFor(() => expect(writes).toHaveLength(2));
   expect(parse(content)).toMatchObject({
-    live: { enabled: true },
+    live: { enabled: true, instructions: "Speak slowly" },
     defaults: { environment_profile: "environment-envd" },
   });
   expect(content).toContain("# Preserve me");

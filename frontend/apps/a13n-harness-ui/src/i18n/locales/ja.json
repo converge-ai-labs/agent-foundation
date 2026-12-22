@@ -1,4 +1,12 @@
 {
+  "Customized": "カスタマイズ済み",
+  "Typography & terminal": "文字サイズとターミナル",
+  "Local folders": "ローカルフォルダー",
+  "Uses an extra model request after each reply.": "返信ごとにモデルへ追加で 1 回リクエストします。",
+  "Uses one extra model request per chat.": "チャットごとにモデルへ追加で 1 回リクエストします。",
+  "Use a reference from Accounts & keys, not the key itself.": "キー自体ではなく「アカウントとキー」の参照を入力します。",
+  "Reuse saved keys in Accounts & keys.": "保存済みのキーは「アカウントとキー」で再利用できます。",
+  "Chats → Voice": "チャット → 音声",
   "Chat retention": "チャットの保持",
   "Pinned or starred chats, open Needs you items, active shares, unsent drafts, and active work are protected.": "ピン留めやスター付きのチャット、未対応の要対応項目、有効な共有、未送信の下書き、進行中の作業は保護されます。",
   "Archive inactive chats after": "非アクティブなチャットをアーカイブするまでの日数",

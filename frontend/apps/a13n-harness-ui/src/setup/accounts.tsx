@@ -682,12 +682,7 @@ export function AccountsPage() {
   });
   return (
     <div className={accountStyles.page}>
-      <PageHeader
-        title={t("Accounts & keys")}
-        description={t(
-          "Connect subscription accounts, account groups, and API keys for models, devices, and web providers.",
-        )}
-      />
+      <PageHeader title={t("Accounts & keys")} />
       <SettingsTabBar
         section={settingsTabSections.accounts}
         activeTab={tab}

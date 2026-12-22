@@ -1,3 +1,4 @@
+import { ConnectionFields } from "./connection-fields";
 import { useConnectivity } from "../shell/connection";
 import { useWorktreeMode } from "../native/thread-links";
 import { AcpQuotaPanel, useAcpQuotaAlert } from "../configuration/acp-usage";
@@ -1084,6 +1085,17 @@ function NewConversation({
                     <Trash aria-hidden="true" />
                   </Button>
                 )
+              }
+              connections={
+                <ConnectionFields
+                  creation
+                  value={defaults}
+                  inherited={effective}
+                  acp={!!acpAgent}
+                  agentId={effective?.agent_source.id}
+                  disabled={choicesDisabled || preview.isPending}
+                  onChange={change}
+                />
               }
               leadingControls={
                 <RunEnvironments

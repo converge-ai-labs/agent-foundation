@@ -2572,10 +2572,6 @@ div:has(+ .execution) > .assistantMessage {
   color: var(--a13n-secondary);
 }
 
-.connectionSelections {
-  display: grid;
-  gap: 8px;
-}
 .inspection > [data-slot="tabs-content"] > .form > section > .settingsHint {
   margin: 0 0 16px;
 }

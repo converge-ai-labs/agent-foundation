@@ -229,6 +229,8 @@ function attributeRootPath(path: string[]): RootKeyAttribution {
   if (top === "envd") {
     return {
       section: "Local runtime",
+      restartSection:
+        second === "monitoring_interval_seconds" ? "Local runtime" : undefined,
       navPath: "/settings/environments",
     };
   }
@@ -293,7 +295,9 @@ function collectChangedPaths(
     const limit =
       nextPrefix[0] === "app_plugins" && nextPrefix[1] === "surfaces"
         ? 3
-        : nextPrefix[0] === "webui" || nextPrefix[0] === "tools"
+        : nextPrefix[0] === "webui" ||
+            nextPrefix[0] === "tools" ||
+            nextPrefix[0] === "envd"
           ? 2
           : 1;
     collectChangedPaths(baseObj[key], draftObj[key], nextPrefix, out, limit);

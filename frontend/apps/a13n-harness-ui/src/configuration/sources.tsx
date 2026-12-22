@@ -603,6 +603,7 @@ export function SourceDocument({
     overwriteDigest,
     notice,
     saving,
+    autoSaving,
     saveError,
     update,
     validate,
@@ -615,6 +616,7 @@ export function SourceDocument({
     isNew,
     (kind) => backFor(kind || directory?.value || "")[0],
     invalidQuantity || folderEdited,
+    embedded,
   );
   const sourceInfo = source.data;
   const draftDocument = readDocument(draft?.content ?? "");
@@ -818,6 +820,20 @@ export function SourceDocument({
     : notice
       ? t(notice)
       : "";
+  const showActions =
+    canEdit && ((!autoSaving && localEdits) || isNew || !!documentError);
+  const feedback = embedded &&
+    canEdit &&
+    !showActions &&
+    (saving || notice === "Saved") && (
+      <span
+        className={`${editorStyles.status} ${layout.feedback}`}
+        role="status"
+        data-saved={!saving || undefined}
+      >
+        {saving ? t("Saving…") : t("Saved")}
+      </span>
+    );
   const saveActions = canEdit && (
     <>
       {status && (
@@ -958,6 +974,19 @@ export function SourceDocument({
       </Button>
     </div>
   );
+  const changeField = (content: string) => update({ ...draft!, content });
+  const commitChoice = (content: string) =>
+    update(
+      { ...draft!, content },
+      embedded &&
+        !isNew &&
+        sourceInfo?.resource_kind === "root" &&
+        !conflict &&
+        !documentError &&
+        !invalidInput() &&
+        group !== "apps" &&
+        section !== "browser",
+    );
   const structuredFields =
     draft &&
     (draftDocument ? (
@@ -979,27 +1008,29 @@ export function SourceDocument({
         {section === "browser" ? (
           <BrowserConfigurationFields
             source={draft!.content}
-            onChange={(content) => update({ ...draft!, content })}
+            onChange={changeField}
           />
         ) : section === "envd" ? (
           <EnvdConfigurationFields
+            onCommit={commitChoice}
             source={draft!.content}
-            onChange={(content) => update({ ...draft!, content })}
+            onChange={changeField}
           />
         ) : section === "execution" ? (
           <ExecutionDefaultsFields
             source={draft!.content}
-            onChange={(content) => update({ ...draft!, content })}
+            onChange={commitChoice}
           />
         ) : mediaOnly ? (
           <MediaUnderstandingFields
             title={t("Media models")}
             description={t("Used when your main model can't read this media.")}
             source={draft!.content}
-            onChange={(content) => update({ ...draft!, content })}
+            onChange={changeField}
           />
         ) : (
           <ResourceFields
+            onCommit={commitChoice}
             group={group}
             isRoot={kind === "root"}
             sourcePath={path}
@@ -1030,7 +1061,7 @@ export function SourceDocument({
             }
             connectionsOnly={section === "connections"}
             source={draft!.content}
-            onChange={(content) => update({ ...draft!, content })}
+            onChange={changeField}
           />
         )}
       </div>
@@ -1188,24 +1219,14 @@ export function SourceDocument({
           />
         </Panel>
       )}
-      {useHeaderActions &&
-        canEdit &&
-        (localEdits || isNew || !!documentError) && (
-          <SettingsHeaderActions active>{saveActions}</SettingsHeaderActions>
-        )}
-      {useHeaderActions &&
-        canEdit &&
-        !localEdits &&
-        !isNew &&
-        !documentError &&
-        notice && (
-          <SettingsHeaderActions>
-            <span className={editorStyles.status} role="status">
-              {t(notice)}
-            </span>
-          </SettingsHeaderActions>
-        )}
-      {actionsDocked && canEdit && (localEdits || isNew || !!documentError) && (
+      {useHeaderActions && (showActions || feedback) ? (
+        <SettingsHeaderActions active={showActions}>
+          {showActions ? saveActions : feedback}
+        </SettingsHeaderActions>
+      ) : (
+        feedback
+      )}
+      {actionsDocked && showActions && (
         <SettingsSaveDock>
           {!!documentError && (
             <div className={editorStyles.dockError}>
@@ -1214,9 +1235,6 @@ export function SourceDocument({
           )}
           {saveActions}
         </SettingsSaveDock>
-      )}
-      {embedded && !useHeaderActions && !dirty && !documentError && notice && (
-        <p role="status">{t(notice)}</p>
       )}
       <ModalFrame
         open={deleting}
