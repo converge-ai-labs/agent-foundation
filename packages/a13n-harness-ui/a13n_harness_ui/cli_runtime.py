@@ -410,7 +410,7 @@ async def _run_management(app: HarnessUiApp, request: CliRequest) -> int:
                         displayed = True
                         continue
                     callback_url = await asyncio.to_thread(
-                        click.prompt, "Paste the complete callback URL", hide_input=True
+                        lambda: click.prompt("Paste the complete callback URL", hide_input=True)
                     )
                     try:
                         await app.submit_login_callback(status.session_id, callback_url)

@@ -19,7 +19,7 @@ from a13n_harness.errors import DefinitionError
 
 if TYPE_CHECKING:
     from fastmcp import Client
-    from fastmcp.skills import Skill, SkillResource
+    from fastmcp.skills import MCPSkill, SkillResource
 
     from a13n_harness.mcp import MCPServer
 
@@ -72,7 +72,7 @@ def _resource_path(uri: str, root: str) -> str:
     return relative
 
 
-def _bind_skill(skill: Skill, source_id: str, client: Client[Any]) -> _MCPSkill | None:
+def _bind_skill(skill: MCPSkill, source_id: str, client: Client[Any]) -> _MCPSkill | None:
     if skill.resources == "dynamic":
         return None
     if len(skill.resources) > _MAX_SKILL_RESOURCES or sum(r.size for r in skill.resources) > MAX_MCP_SKILL_BYTES:

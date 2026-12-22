@@ -22,8 +22,8 @@ dependencies = [
     "botocore>=1.43.3,<1.43.57",
     "cryptography>=45,<51",
     "filelock>=3.18,<4",
-    "fastmcp-slim[client]>=4.1.5,<4.2",
-    "mcp>=2,<2.4",
+    "fastmcp-slim[client]>=4.1.5,<4.3",
+    "mcp>=2,<2.5",
     "google-auth>=2.40,<3",
     "google-genai>=1.0,<3",
     "openai>=3.50,<4",
@@ -51,9 +51,9 @@ dependencies = [
 boxd = ["boxd>=0.3.1,<0.4"]
 docker = ["docker>=7.2,<7.3"]
 e2b = [
-    "e2b>=2.46.4,<2.47",
+    "e2b>=2.46.4,<2.69",
 ]
-modal = ["modal>=1.5.5,<1.7"]
+modal = ["modal>=1.5.5,<1.8"]
 kubernetes = [
     "kubernetes-asyncio>=34.3,<34.4",
 ]
@@ -65,7 +65,7 @@ Repository = "https://github.com/converge-ai-labs/agent-foundation"
 
 [dependency-groups]
 test = [
-    "fastmcp>=4.1.5,<5",
+    "fastmcp>=4.1.5,<4.3",
     "pytest>=9,<10",
 ]
 

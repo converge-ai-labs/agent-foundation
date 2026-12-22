@@ -612,6 +612,88 @@ jobs:
           assert 'file:///dist/a13n_service-' in (service.read_text('direct_url.json') or '')
           PY
 
+  unlocked-dependencies:
+    name: Smoke-test Service with unlocked dependencies
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-suffix: unlocked-service
+
+      - name: Install Service with published dependencies
+        run: |
+          # Apply the release dependency pins; resolve the install from package metadata, not uv.lock.
+          python scripts/prepare-release-version.py a13n-service 0.0.1
+          env_path="$RUNNER_TEMP/service-unlocked"
+          uv venv --python 3.13 "$env_path"
+          uv pip install --no-sources --python "$env_path/bin/python" --editable ./packages/a13n-service
+          "$env_path/bin/a13n-service" --help
+
+      - name: Check the PostgreSQL clock with a pending update
+        env:
+          DATABASE_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
+        run: |
+          "$RUNNER_TEMP/service-unlocked/bin/python" -I - <<'PY'
+          import asyncio
+          import os
+
+          from a13n_service.infra.db import Base, Storage, now, transaction
+          from sqlalchemy import select
+          from sqlalchemy.orm import Mapped, mapped_column
+
+          class SmokeRow(Base):
+              __tablename__ = "dependency_smoke"
+              id: Mapped[int] = mapped_column(primary_key=True)
+              name: Mapped[str]
+
+          async def main():
+              storage = Storage(os.environ["DATABASE_URL"])
+              try:
+                  async with storage.engine.begin() as connection:
+                      await connection.run_sync(SmokeRow.__table__.create)
+                  async with transaction(storage) as session:
+                      row = SmokeRow(id=1, name="original")
+                      session.add(row)
+                      await session.flush()
+                      row.name = "updated"
+                      await now(session)
+                      connection = await session.connection()
+                      name = select(SmokeRow.name).where(SmokeRow.id == 1)
+                      assert await connection.scalar(name) == "original", "Clock read flushed the pending update"
+                  async with transaction(storage) as session:
+                      assert await session.scalar(name) == "updated", "Update did not durably commit"
+              finally:
+                  await storage.close()
+
+          asyncio.run(main())
+          PY
+
   python:
     name: a13n Service Python
     needs: [changes, validation]

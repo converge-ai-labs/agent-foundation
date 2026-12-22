@@ -54,8 +54,7 @@
               {
                 "type": "null"
               }
-            ],
-            "title": "Description"
+            ]
           },
           "expected_version": {
             "description": "The exact original id:version from the resource read.",
@@ -64,8 +63,7 @@
             "type": "string"
           },
           "name": {
-            "$ref": "#/$defs/Name",
-            "title": "Name"
+            "$ref": "#/$defs/Name"
           }
         },
         "required": [

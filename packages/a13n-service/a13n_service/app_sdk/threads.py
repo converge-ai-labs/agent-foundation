@@ -259,7 +259,7 @@ class RunOutput:
     thread_id: str
     status: RunStatus
     sealed_at: datetime | None
-    output: JsonValue | None
+    output: "JsonValue | None"
     output_text: str | None
     failure: Failure | None
     wait_reason: WaitReason | None
