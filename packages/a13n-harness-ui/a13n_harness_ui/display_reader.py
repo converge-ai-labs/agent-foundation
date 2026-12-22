@@ -727,16 +727,6 @@ class DisplayReader:
                 if field_reads < 0:
                     break
             projected = await self._project(scope, page, raw)
-            value = None
-            if (
-                raw.kind != "observation"
-                or projected.content.get("redacted") is True
-                or projected.content.get("type") == "QUESTION_RECEIPT"
-                or (not live_telemetry(raw) and raw.content.get("type") not in ("RUN_STARTED", "RUN_FINISHED"))
-            ):
-                value = compact_work(projected)
-            elif item is not None and ordinal == target:
-                value = projected.model_copy(update={"content": {}, "content_refs": {}})
 
             index = bisect_right(page_turns, ordinal, key=lambda turn: turn.input_ordinal)
             turn = page_turns[index - 1] if index else None
@@ -763,11 +753,67 @@ class DisplayReader:
                     else None,
                 }
             )
+            envelope_bytes = len(candidate.model_dump_json().encode())
+            turn_bytes = (len(turn.model_dump_json().encode()) + bool(turns)) if turn is not None else 0
+
+            if (
+                projected.kind == "text_message"
+                and projected.content.get("role") == "assistant"
+                and not projected.content.get("redacted")
+                and not projected.content.get("subagentRunId")
+                and not projected.content.get("acpSessionId")
+                and projected.content.get("input_media") is None
+                and (text_ref := projected.content_refs.get("text")) is not None
+                and not text_ref.truncated
+                and text_ref.size_bytes <= max_bytes
+                and (
+                    text_edge := next(
+                        (
+                            entry
+                            for entry in page.fields.get(raw.id, ())
+                            if entry.field == "text" and entry.purpose == "value"
+                        ),
+                        None,
+                    )
+                )
+                is not None
+            ):
+                if items and envelope_bytes + entries_bytes + turn_bytes + text_ref.size_bytes > max_bytes:
+                    break
+                if scope.guest:
+                    if field_reads < 1:
+                        if items:
+                            break
+                        text_edge = None
+                    else:
+                        field_reads -= 1
+                if text_edge is not None:
+                    hydrated = await read_value(objects, text_edge, text_ref)
+                    if isinstance(hydrated, str):
+                        projected = projected.model_copy(
+                            update={
+                                "content": {**projected.content, "text": hydrated},
+                                "content_refs": {
+                                    key: entry for key, entry in projected.content_refs.items() if key != "text"
+                                },
+                            }
+                        )
+
+            value = None
+            if (
+                raw.kind != "observation"
+                or projected.content.get("redacted") is True
+                or projected.content.get("type") == "QUESTION_RECEIPT"
+                or (not live_telemetry(raw) and raw.content.get("type") not in ("RUN_STARTED", "RUN_FINISHED"))
+            ):
+                value = compact_work(projected)
+            elif item is not None and ordinal == target:
+                value = projected.model_copy(update={"content": {}, "content_refs": {}})
+
             # Account for the envelope, both cursors, and separators in the two arrays.
-            added = (len(value.model_dump_json().encode()) + bool(items)) if value is not None else 0
-            if turn is not None:
-                added += len(turn.model_dump_json().encode()) + bool(turns)
-            total = len(candidate.model_dump_json().encode()) + entries_bytes + added
+            item_bytes = (len(value.model_dump_json().encode()) + bool(items)) if value is not None else 0
+            added = item_bytes + turn_bytes
+            total = envelope_bytes + entries_bytes + added
             if items and total > max_bytes:
                 break
             envelope = candidate

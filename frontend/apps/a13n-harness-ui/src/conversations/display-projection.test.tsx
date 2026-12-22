@@ -78,7 +78,7 @@ function transcript(page: Schema<"TranscriptPage">, guest = false) {
   );
 }
 
-it("reads and copies complete long user and assistant messages only on demand from loaded items", async () => {
+it("auto-loads externalized assistant replies while keeping long user inputs on demand", async () => {
   const input = "Question " + "input ".repeat(3500) + "end of user input";
   const reply = "Answer " + "output ".repeat(3500) + "end of assistant reply";
   const raw = [
@@ -136,15 +136,19 @@ it("reads and copies complete long user and assistant messages only on demand fr
       .closest("[data-reading-anchor]") as HTMLElement,
   );
   const replyRow = within(
-    screen
-      .getByText("Answer preview")
-      .closest("[data-reading-anchor]") as HTMLElement,
+    (await screen.findByText(/end of assistant reply/)).closest(
+      "[data-reading-anchor]",
+    ) as HTMLElement,
   );
-  expect(reads).toHaveLength(0);
+  expect(
+    replyRow.queryByRole("button", { name: "Show full message" }),
+  ).toBeNull();
+  expect(replyRow.queryByRole("button", { name: "Show less" })).toBeNull();
+  expect(reads.map((url) => url.pathname)).toEqual([
+    "/api/threads/chat/display/items/reply/content/text",
+  ]);
   fireEvent.click(replyRow.getByRole("button", { name: "Copy message" }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(reply.trim()));
-  fireEvent.click(replyRow.getByRole("button", { name: "Show full message" }));
-  await replyRow.findByText(/end of assistant reply/);
   fireEvent.click(inputRow.getByRole("button", { name: "Show full message" }));
   await inputRow.findByText(/end of user input/);
   fireEvent.click(inputRow.getByRole("button", { name: "Copy message" }));
@@ -161,9 +165,7 @@ it("reads and copies complete long user and assistant messages only on demand fr
       { continuation_id: "checkpoint-one", ordinal: "1", ref_id: "ref-input" },
     ],
   ]);
-  const disclosure = replyRow.getByRole("button", { name: "Show less" });
   view.rerender(renderAt("checkpoint-two"));
-  expect(replyRow.getByRole("button", { name: "Show less" })).toBe(disclosure);
   expect(replyRow.getByText(/end of assistant reply/)).toBeTruthy();
   expect(screen.queryByText("Loading message…")).toBeNull();
   expect(reads).toHaveLength(2);
@@ -652,25 +654,27 @@ it("keeps the saved child thought separate from the child reply and hydrates bot
   const card = container.querySelector<HTMLDetailsElement>(
     `[data-acp-session-id='${scopedId}']`,
   )!;
-  card.open = true;
   const peer = within(card);
-  expect(peer.getByText("Child reply preview")).toBeTruthy();
+  expect(reads).toHaveLength(0);
+  await userEvent.click(peer.getByText("Peer session"));
+  await peer.findByText(/end of child reply/);
+  expect(peer.queryByRole("button", { name: "Show full message" })).toBeNull();
   expect(peer.queryByText("Root reply")).toBeNull();
   expect(
     screen.queryByText("Native child output must not become root prose"),
   ).toBeNull();
   expect(peer.queryByRole("button", { name: "Copy message" })).toBeNull();
-  expect(reads).toHaveLength(0);
+  expect(reads.map((url) => url.pathname)).toEqual([
+    "/api/threads/chat/display/items/reply/content/text",
+  ]);
   await userEvent.click(peer.getByText("Thought"));
   const thoughtRegion = within(
     await peer.findByRole("region", { name: "Thought content" }),
   );
   await thoughtRegion.findByText(/end of child reasoning/);
   expect(thoughtRegion.queryByText("Child reply preview")).toBeNull();
-  fireEvent.click(peer.getByRole("button", { name: "Show full message" }));
-  await peer.findByText(/end of child reply/);
   expect(reads.map((url) => url.pathname)).toEqual([
-    "/api/threads/chat/display/items/thought/content/text",
     "/api/threads/chat/display/items/reply/content/text",
+    "/api/threads/chat/display/items/thought/content/text",
   ]);
 });
