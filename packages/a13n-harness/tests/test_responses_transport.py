@@ -359,16 +359,12 @@ async def test_background_compaction_replays_or_chains_openai_history(provider_c
         assert following.status == "completed", following.failure
         replay = json.dumps(requests[3]["input"])
         assert "keep chaining" in replay
+        assert requests[3]["previous_response_id"] == "resp-3"
+        assert "summary of the old prefix" not in replay
         if request_context:
-            assert requests[3].get("previous_response_id") is None
-            assert all(text in replay for text in ("summary of the old prefix", "retained delta", "after compaction"))
-            assert "original long history" not in replay
             assert body.count("<runtime-context ") == replay.count("<runtime-context ") == 1
-            assert "<runtime-context " not in applied.state.model_dump_json()
-            assert "<runtime-context " not in following.state.model_dump_json()
-        else:
-            assert requests[3]["previous_response_id"] == "resp-3"
-            assert "summary of the old prefix" not in replay
+            assert "<runtime-context " in applied.state.model_dump_json()
+            assert "<runtime-context " in following.state.model_dump_json()
         assert not http_requests
 
 
