@@ -297,7 +297,11 @@ it.each([false, true])(
     await act(() => vi.advanceTimersByTimeAsync(8000));
     expect(reads()).toBe(active ? 2 : 1);
     if (!active) {
-      await act(() => vi.advanceTimersByTimeAsync(52_000));
+      get.mockRejectedValueOnce(new Error("Device offline"));
+      await act(() => vi.advanceTimersByTimeAsync(22_000));
+      expect(reads()).toBe(2);
+      // A failed status read should not switch an idle chat to active polling.
+      await act(() => vi.advanceTimersByTimeAsync(8000));
       expect(reads()).toBe(2);
     }
     await userEvent

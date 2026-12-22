@@ -81,8 +81,8 @@ function OwnerDeviceBrowsers({
       ),
     refetchInterval: ({ state }) => {
       if (open) return 2000;
-      if (state.error) return 8000;
       if (
+        !state.error &&
         state.data?.some(({ phase }) =>
           [
             "preparing",
@@ -94,7 +94,7 @@ function OwnerDeviceBrowsers({
         )
       )
         return 2000;
-      return active ? 8000 : 60_000;
+      return active ? 8000 : 30_000;
     },
   });
   function changeOpen(next: boolean) {
