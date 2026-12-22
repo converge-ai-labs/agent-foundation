@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
@@ -53,6 +52,7 @@ from a13n_harness.tools.tool_search import (
     validate_proxy_target,
 )
 from a13n_harness.toolsets._instructions import tool_instruction
+from a13n_harness.toolsets._schema_discovery import SchemaView, json_bytes, schema_nodes
 from a13n_harness.toolsets.codeact import (
     CodeActPolicyToolset,
     CodeActToolPolicy,
@@ -218,9 +218,9 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
             name=self.config.describe_name,
             function_schema=_cached_method_function_schema(self._describe, {"name": self.config.describe_name}),
             description=(
-                "Get one tool's complete current argument schema and instructions without executing it. "
-                "Supply its exact group and local tool name; prior discovery is not required. "
-                f"Then use {self.config.call_name} with matching arguments."
+                "Inspect inputs by exact group and local tool name. Auto returns small schemas in full or a field "
+                "summary. Repeat with path copied from expand or variants for nested details before calling "
+                f"{self.config.call_name}. Never guess hidden arguments."
             ),
             metadata={PROXY_CONTROL_KEY: "describe", PROXY_GROUPS_KEY: self.groups},
         )
@@ -247,7 +247,7 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
             description=(
                 "List all available Tool Search tools, optionally within a group, without keyword filtering. "
                 "Follow next_offset until null to retrieve the complete current directory. "
-                f"Use {self.config.describe_name} for full schemas or request detail='full'."
+                f"Use {self.config.describe_name} to inspect inputs or request detail='full'."
             ),
             metadata={PROXY_CONTROL_KEY: "list", PROXY_GROUPS_KEY: self.groups},
         )
@@ -375,7 +375,7 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
             if exact and len(matches) == 1 and offset == 0:
                 entry = await proxy_discovery_entry(ctx, matches[0])
                 expanded = {"detail": "full", "tools": [entry], "total": 1, "next_offset": None}
-                if _json_bytes(expanded) <= min(_AUTO_EXPAND_BYTES, self.config.max_search_bytes):
+                if json_bytes(expanded) <= min(_AUTO_EXPAND_BYTES, self.config.max_search_bytes):
                     return expanded
             detail = "summary"
         if limit is None:
@@ -387,7 +387,7 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
             entries.append(entry)
             next_offset = index + 1
             result["next_offset"] = next_offset if next_offset < len(matches) else None
-            if _json_bytes(result) > self.config.max_search_bytes:
+            if json_bytes(result) > self.config.max_search_bytes:
                 entries.pop()
                 if not entries:
                     raise _entry_too_large(prepared, detail)
@@ -425,7 +425,7 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
         for index, entry in enumerate(entries[offset : offset + self.config.max_results], offset):
             page.append(entry)
             result["next_offset"] = index + 1 if index + 1 < len(entries) else None
-            if _json_bytes(result) > self.config.max_search_bytes:
+            if json_bytes(result) > self.config.max_search_bytes:
                 page.pop()
                 if not page:
                     raise ToolFailed(f"Group {entry['group']!r} exceeds the discovery byte budget.")
@@ -438,6 +438,18 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
         ctx: RunContext[AgentContext],
         group: Annotated[str, Field(description="Exact current group.")],
         tool: Annotated[str, Field(description="Exact local tool name, not its grouped canonical name.")],
+        detail: Annotated[
+            Literal["auto", "summary", "full"],
+            Field(description="Full requires the selected schema to fit the response budget."),
+        ] = "auto",
+        path: Annotated[
+            str | None,
+            Field(
+                min_length=1,
+                max_length=2048,
+                description="Input field path, e.g. options.max_usage. Omit for the whole tool.",
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         tools = active_proxy_tools(ctx)
         try:
@@ -445,9 +457,43 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
         except ProxyLookupUnavailableError as exc:
             return _unavailable(exc.field)
         prepared = tools[name]
-        result = {"detail": "full", "tool": await proxy_discovery_entry(ctx, prepared)}
-        if _json_bytes(result) > self.config.max_search_bytes:
-            raise _entry_too_large(prepared, "full")
+        budget = self.config.max_search_bytes
+        view = SchemaView(prepared.tool_def.parameters_json_schema)
+        try:
+            selected = view.select(path)
+        except ValueError:
+            raise ToolFailed("Unknown input path. Request summary and copy a field, expand or variant path.") from None
+
+        if detail != "summary":
+            if path is None:
+                entry = await proxy_discovery_entry(ctx, prepared)
+            else:
+                try:
+                    fragment = view.fragment(selected)
+                except ValueError:
+                    raise ToolFailed(
+                        "This field references an unavailable definition. Inspect its parent schema."
+                    ) from None
+                entry = {"group": group, "tool": tool, "path": path, "parameters_json_schema": fragment}
+            result = {"detail": "full", "tool": entry}
+            if json_bytes(result) <= (budget if detail == "full" else min(_AUTO_EXPAND_BYTES, budget)):
+                return result
+            if detail == "full":
+                raise _entry_too_large(prepared, "full")
+
+        summary = _summary_entry(prepared)
+        if path is not None:
+            summary = {"group": group, "tool": tool, "path": path}
+        else:
+            # Preserve usage and safety notes when a single tool's description is affordable.
+            description = " ".join((prepared.tool_def.description or "").split())
+            if len(description.encode()) <= min(768, budget // 4):
+                summary["description"] = description
+        result = {"detail": "summary", "tool": summary}
+        overview = view.overview(selected, path or "", budget - json_bytes(result))
+        summary.update(overview)
+        if json_bytes(result) > budget:
+            raise _entry_too_large(prepared, "summary")
         return result
 
     async def _call(
@@ -568,40 +614,12 @@ def _parameter_search_text(schema: dict[str, Any]) -> tuple[str, str]:
     """Read input property names/descriptions at physical schema nodes, without resolving refs."""
     names: list[str] = []
     descriptions: list[str] = []
-    pending = [schema]
-    while pending:
-        node = pending.pop()
+    for node in schema_nodes(schema):
+        if isinstance(node.get("properties"), dict):
+            names.extend(node["properties"])
         description = node.get("description")
         if isinstance(description, str):
             descriptions.append(description)
-        for key in ("properties", "patternProperties", "$defs", "definitions", "dependentSchemas"):
-            children = node.get(key)
-            if isinstance(children, dict):
-                if key == "properties":
-                    names.extend(children)
-                pending.extend(child for child in children.values() if isinstance(child, dict))
-        for key in (
-            "items",
-            "additionalItems",
-            "additionalProperties",
-            "contains",
-            "propertyNames",
-            "unevaluatedItems",
-            "unevaluatedProperties",
-            "not",
-            "if",
-            "then",
-            "else",
-            "allOf",
-            "anyOf",
-            "oneOf",
-            "prefixItems",
-        ):
-            child = node.get(key)
-            if isinstance(child, dict):
-                pending.append(child)
-            elif isinstance(child, list):
-                pending.extend(item for item in child if isinstance(item, dict))
     return " ".join(names), " ".join(descriptions)
 
 
@@ -619,16 +637,12 @@ def _summary_entry(tool: ToolsetTool[AgentContext]) -> dict[str, Any]:
     }
 
 
-def _json_bytes(value: dict[str, Any]) -> int:
-    return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
-
-
 def _entry_too_large(tool: ToolsetTool[AgentContext], detail: str) -> ToolFailed:
     member = proxy_membership(tool.tool_def)
     assert member is not None
     return ToolFailed(
         f"The complete {detail} entry for {member.group}/{member.tool} exceeds the discovery response budget. "
-        "Ask the Host to expose this tool directly or reduce its definition; no partial schema was returned."
+        "Request a summary or describe a narrower input path; no partial schema was returned."
     )
 
 

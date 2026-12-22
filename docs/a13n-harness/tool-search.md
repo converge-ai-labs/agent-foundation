@@ -34,9 +34,13 @@ At runtime, the Model follows a three-step path (or `detail="full"` in one call)
 | Control tool                      | Purpose                                                                      |
 | --------------------------------- | ---------------------------------------------------------------------------- |
 | `discover_tools`                  | Keyword search (`detail="auto"`, `"summary"`, or `"full"`; optional `group`) |
-| `describe_tool`                   | Load a candidate's full JSON schema and source Toolset instructions          |
+| `describe_tool`                   | Inspect a tool's inputs or load one field's JSON Schema                      |
 | `call_tool`                       | Invoke `(group, tool, arguments)` through normal validation and permissions  |
 | `list_tool_groups` / `list_tools` | Browse available domains and paginate member tools (`next_offset`)           |
+
+Call `describe_tool(group="crm", tool="lookup")` with the exact identity. The default `detail="auto"` returns small definitions in full. For large inputs, read `required` and `fields`, then pass an `expand` or `variants` value as `path` to inspect that part. A known path such as `options.max_usage` works directly. Use `detail="summary"` for an overview or `detail="full"` for the exact schema within the byte limit.
+
+To guide the overview, set `json_schema_extra={"x-a13n-discovery": "expand"}` on a Pydantic object field to prioritize its children, or use `"collapse"` to show a path. Omit the setting for automatic selection. These hints affect only the overview.
 
 Grouping changes schema discovery only—calls still pass through normal validation, [managed tool permissions](managed-tools.md#select-tool-permissions), approvals, and [client-tool feedback](client-tools.md). To make grouped tools callable inside `CodeAct`, wrap the underlying source in `CodeActPolicyToolset` (see [CodeAct](delegation-and-codeact.md#codeact)).
 

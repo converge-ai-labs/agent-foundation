@@ -1,17 +1,17 @@
 <best-practices>
-Use `{search_name}` to find operations, `{describe_name}` to read a complete definition, and `{call_name}` to execute one.
+Use `{search_name}` to find operations, `{describe_name}` to inspect inputs, and `{call_name}` to execute one.
 
 Use `{groups_name}` to find domains and `{list_name}` to enumerate their tools without keyword filtering.
 
 A summary is not a calling contract.
 
-Read the complete `parameters_json_schema` and `instructions`, then call `{call_name}(group=..., tool=..., arguments=...)`.
+For large tools, repeat `{describe_name}` with `path` copied from `expand` or `variants` for the fields you need. Read the returned schemas and instructions, then call `{call_name}(group=..., tool=..., arguments=...)`.
 
 On timeout, cancellation, or uncertain failure, inspect the outcome before retrying a mutation.
 
 Calls are not transactions and do not roll back earlier effects.
 
-Unless a complete current definition is already known, call `{describe_name}(group=..., tool=...)` with the returned exact identity.
+Unless the current inputs are already known, call `{describe_name}(group=..., tool=...)` with the returned exact identity.
 
 On unavailable tools or schema errors, refresh the definition.
 

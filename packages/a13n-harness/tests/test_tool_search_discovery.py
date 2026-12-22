@@ -169,25 +169,27 @@ async def test_summary_uses_full_description_for_search_without_reading_source_g
 
 
 @pytest.mark.parametrize("budget", [1024, 32768])
-async def test_auto_expansion_budget_counts_complete_utf8_response(budget):
-    import a13n_harness.toolsets.tool_search as search
+@pytest.mark.parametrize("control", ["discover_tools", "describe_tool"])
+async def test_auto_expansion_budget_counts_complete_utf8_response(budget, control):
+    def request(name):
+        return (control, {"query": name} if control == "discover_tools" else {"group": "crm", "tool": name})
 
     config = ProxyToolSearchConfig(max_search_bytes=budget)
     threshold = min(8192, budget)
     _, results = await _run(
         (_group(Tool(_operation, name="large", description="多" * 3000), config=config),),
-        [("discover_tools", {"query": "large"})],
+        [request("large")],
     )
     assert results[0].content["detail"] == "summary"
     _, baseline = await _run(
         (_group(Tool(_operation, name="small", description="x"), config=config),),
-        [("discover_tools", {"query": "small"})],
+        [request("small")],
     )
-    size = search._json_bytes(baseline[0].content)
+    size = len(json.dumps(baseline[0].content, ensure_ascii=False).encode())
     for extra, expected in [(threshold - size, "full"), (threshold - size + 1, "summary")]:
         _, results = await _run(
             (_group(Tool(_operation, name="small", description="x" * (extra + 1)), config=config),),
-            [("discover_tools", {"query": "small"})],
+            [request("small")],
         )
         assert results[0].content["detail"] == expected
 
@@ -232,7 +234,7 @@ async def test_byte_limited_pages_follow_next_offset_without_losing_entries(deta
     assert pages[6]["tools"] == [] and pages[6]["next_offset"] is None
 
 
-async def test_explicit_full_and_describe_fail_for_oversized_definitions_but_summary_survives():
+async def test_auto_describe_summarizes_oversized_definitions_and_explicit_full_still_fails():
     _, results = await _run(
         (
             _group(
@@ -243,11 +245,15 @@ async def test_explicit_full_and_describe_fail_for_oversized_definitions_but_sum
         [
             ("discover_tools", {"query": "giant"}),
             ("discover_tools", {"query": "giant", "detail": "full"}),
+            ("describe_tool", {"group": "crm", "tool": "giant", "detail": "full"}),
             ("describe_tool", {"group": "crm", "tool": "giant"}),
         ],
     )
     assert results[0].content["detail"] == "summary"
-    for result in results[1:]:
+    assert results[-1].content["detail"] == "summary"
+    assert results[-1].content["tool"]["fields"] == {"value": "integer"}
+    assert len(json.dumps(results[-1].content, ensure_ascii=False).encode()) <= 1024
+    for result in results[1:3]:
         assert result.outcome == "failed"
         assert "no partial schema" in result.content
 
@@ -536,3 +542,64 @@ def test_config_preserves_existing_positional_arguments():
         config.max_search_bytes,
         config.describe_name,
     ) == ("find", "invoke", 20, 4096, "describe_tool")
+
+
+async def test_description_paths_follow_prepared_refs_and_overrides_without_mutating_the_tool():
+    schema = {
+        "type": "object",
+        "properties": {
+            "options": {"anyOf": [{"$ref": "#/$defs/Options"}, {"type": "null"}]},
+            "items": {"type": "array", "items": {"$ref": "#/$defs/Item"}},
+            "named": {"type": "object", "additionalProperties": {"$ref": "#/$defs/Item"}},
+            "choice": {"oneOf": [{"$ref": "#/$defs/A"}, {"$ref": "#/$defs/B"}]},
+        },
+        "$defs": {
+            "Options": {
+                "type": "object",
+                "properties": {
+                    "small": {
+                        "type": "object",
+                        "x-a13n-discovery": "collapse",
+                        "properties": {"id": {"type": "string"}},
+                    },
+                    "large": {
+                        "type": "object",
+                        "x-a13n-discovery": "expand",
+                        "properties": {"count": {"type": "integer", "minimum": 1, "description": "x" * 600}},
+                    },
+                },
+            },
+            "Item": {
+                "type": "object",
+                "properties": {"next": {"$ref": "#/$defs/Item"}, "value": {"$ref": "#/$defs/Value"}},
+            },
+            "Value": {"type": "string"},
+            "A": {"type": "object", "properties": {"type": {"const": "alpha"}}},
+            "B": {"type": "object", "properties": {"type": {"const": "beta"}}},
+        },
+    }
+
+    async def prepare(ctx, definition):
+        return replace(definition, parameters_json_schema=schema)
+
+    identity = {"group": "crm", "tool": "inspect_fields"}
+    paths = ["options.small", "items[]", "named.*", "choice[type=beta].type", "options.large.count", "private.secret"]
+    _, results = await _run(
+        (_group(Tool(_operation, name="inspect_fields", prepare=prepare)),),
+        [("describe_tool", {**identity, "detail": "summary"})]
+        + [("describe_tool", {**identity, "path": path}) for path in paths]
+        + [("describe_tool", identity)],
+    )
+    fields = results[0].content["tool"]["fields"]
+    assert fields["options"]["fields"]["large"]["fields"] == {"count": "integer 1.."}
+    assert fields["options"]["fields"]["small"]["expand"] == "options.small"
+    assert fields["items"]["expand"] == "items[]"
+    assert fields["named"]["expand"] == "named.*"
+    assert fields["choice"]["variants"] == ["choice[type=alpha]", "choice[type=beta]"]
+    assert "id" in results[1].content["tool"]["parameters_json_schema"]["properties"]
+    for result in results[2:4]:
+        assert set(result.content["tool"]["parameters_json_schema"]["$defs"]) == {"Item", "Value"}
+    assert results[4].content["tool"]["parameters_json_schema"] == {"const": "beta"}
+    assert results[5].content["tool"]["parameters_json_schema"]["minimum"] == 1
+    assert results[6].outcome == "failed" and "private.secret" not in results[6].content
+    assert results[7].content["tool"]["parameters_json_schema"] == schema

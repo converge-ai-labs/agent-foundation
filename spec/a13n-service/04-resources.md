@@ -137,6 +137,8 @@ Files, Terminal and Computer select disjoint tool names from the same Environmen
 
 Harness supplies fixed `discover_tools`, `describe_tool`, `call_tool`, `list_tools`, and `list_tool_groups` controls. Selected tools always execute through the proxy; discovery never changes their model-facing schemas. `config.mode` is omitted or `proxy`. Harness owns discovery, full-list pagination, history restoration, and local invocation.
 
+[Grouped ToolSearch discovery](../a13n-harness/07-tool-execution.md#grouped-toolsearch-discovery) supports field descriptions for large platform inputs. Schedule descriptions prioritize `options.max_usage` and leave `options.overrides` available by path. Agent toolset configuration can contain deployment-specific keys. Use `get_toolset_definition` to inspect their constraints.
+
 Connection allowlists, original tool permission identities, Host credentials, caller headers, and per-call dispatch checks remain in force. Platform discovery groups select disjoint tool names from one platform MCP session. Platform tools retain their original read/write permissions. Plugins and local capabilities are constructed once. Group membership does not enable an unavailable optional capability. Ungrouped connections and local tools remain direct, and `client_tools` retain their flat external-call and resume contract.
 
 The plan belongs to the immutable Agent revision. Each inline or async child uses its own revision's plan. A Run override replaces the whole `tool_search` block; omission or null keeps the revision's block, and `groups: {}` disables grouping. Configurations without `tool_search` retain their existing serialized shape and direct behavior.

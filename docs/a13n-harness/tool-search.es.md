@@ -31,12 +31,16 @@ proxy = ToolSearchCapability(
 
 Durante la ejecución, el modelo sigue tres pasos, o usa `detail="full"` para obtener el detalle en una sola llamada:
 
-| Herramienta de control            | Finalidad                                                                                           |
-| --------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `discover_tools`                  | Buscar por palabras clave (`detail="auto"`, `"summary"` o `"full"`; `group` opcional)               |
-| `describe_tool`                   | Cargar el esquema JSON completo de una candidata y las instrucciones de su conjunto de herramientas |
-| `call_tool`                       | Invocar `(group, tool, arguments)` con la validación y los permisos habituales                      |
-| `list_tool_groups` / `list_tools` | Explorar los dominios y paginar las herramientas de cada grupo (`next_offset`)                      |
+| Herramienta de control            | Finalidad                                                                             |
+| --------------------------------- | ------------------------------------------------------------------------------------- |
+| `discover_tools`                  | Buscar por palabras clave (`detail="auto"`, `"summary"` o `"full"`; `group` opcional) |
+| `describe_tool`                   | Consultar los parámetros o el esquema JSON de un campo                                |
+| `call_tool`                       | Invocar `(group, tool, arguments)` con la validación y los permisos habituales        |
+| `list_tool_groups` / `list_tools` | Explorar los dominios y paginar las herramientas de cada grupo (`next_offset`)        |
+
+Llama a `describe_tool(group="crm", tool="lookup")` con el nombre exacto. El valor predeterminado `detail="auto"` devuelve completas las definiciones pequeñas. Para entradas grandes, lee `required` y `fields` y pasa una ruta de `expand` o `variants` como `path`. Puedes usar directamente una ruta conocida como `options.max_usage`. Usa `detail="summary"` para ver el resumen o `detail="full"` para obtener el esquema completo dentro del límite de bytes.
+
+En un campo de objeto de Pydantic, `json_schema_extra={"x-a13n-discovery": "expand"}` da prioridad a los subcampos y `"collapse"` muestra una ruta. Si omites el ajuste, la selección es automática. Solo afecta al resumen.
 
 Agrupar solo modifica cómo se descubren los esquemas. Las llamadas siguen sujetas a validación, [permisos de herramientas gestionadas](managed-tools.md#select-tool-permissions), aprobaciones y [respuestas de herramientas de cliente](client-tools.md). Para poder invocar las herramientas agrupadas desde `CodeAct`, envuelve el origen en `CodeActPolicyToolset` (consulta [CodeAct](delegation-and-codeact.md#codeact)).
 

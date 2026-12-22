@@ -34,9 +34,13 @@ Zur Laufzeit folgt das Model drei Schritten oder nutzt `detail="full"` in einem 
 | Steuerungs-Tool                   | Zweck                                                                                   |
 | --------------------------------- | --------------------------------------------------------------------------------------- |
 | `discover_tools`                  | Stichwortsuche (`detail="auto"`, `"summary"` oder `"full"`; optional `group`)           |
-| `describe_tool`                   | Vollständiges JSON-Schema eines Kandidaten und Anweisungen des Quell-Toolsets laden     |
+| `describe_tool`                   | Eingaben oder das JSON-Schema eines Felds anzeigen                                      |
 | `call_tool`                       | `(group, tool, arguments)` mit regulärer Validierung und Berechtigungsprüfung aufrufen  |
 | `list_tool_groups` / `list_tools` | Verfügbare Domänen durchsuchen und Tools der Gruppe seitenweise abrufen (`next_offset`) |
+
+Rufen Sie `describe_tool(group="crm", tool="lookup")` mit dem genauen Namen auf. Der Standard `detail="auto"` liefert kleine Definitionen vollständig. Lesen Sie bei großen Eingaben `required` und `fields`. Übergeben Sie einen Pfad aus `expand` oder `variants` als `path`. Bekannte Pfade wie `options.max_usage` funktionieren direkt. `detail="summary"` liefert die Übersicht und `detail="full"` das vollständige Schema innerhalb des Bytelimits.
+
+Mit `json_schema_extra={"x-a13n-discovery": "expand"}` bevorzugt die Übersicht die Unterfelder eines Pydantic-Objektfelds. `"collapse"` zeigt einen Pfad an. Ohne Angabe erfolgt die Auswahl automatisch. Dies betrifft nur die Übersicht.
 
 Die Gruppierung ändert nur die Suche nach Schemata. Aufrufe durchlaufen die normale Validierung, [verwaltete Tool-Berechtigungen](managed-tools.md#select-tool-permissions), Freigaben und [Rückmeldungen von Client-Tools](client-tools.md). Kapsle die zugrundeliegende Quelle in `CodeActPolicyToolset`, um gruppierte Tools in `CodeAct` aufzurufen (siehe [CodeAct](delegation-and-codeact.md#codeact)).
 

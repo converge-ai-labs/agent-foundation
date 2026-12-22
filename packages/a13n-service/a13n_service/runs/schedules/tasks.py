@@ -34,8 +34,8 @@ class TaskOptions(BaseModel):
     labels: Labels = Field(default_factory=dict)
     configuration: RunConfiguration | None = None
     execution: ExecutionOverride | None = None
-    max_usage: UsageLimit | None = None
-    overrides: AgentOverride | None = None
+    max_usage: UsageLimit | None = Field(default=None, json_schema_extra={"x-a13n-discovery": "expand"})
+    overrides: AgentOverride | None = Field(default=None, json_schema_extra={"x-a13n-discovery": "collapse"})
 
 
 class TaskChanges(BaseModel):

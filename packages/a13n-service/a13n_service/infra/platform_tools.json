@@ -15,7 +15,7 @@
     "effect": "write",
     "group": "agents",
     "key": "create_agent",
-    "summary": "Create an Agent and its complete initial configuration atomically.\n\nModel and instructions are direct fields; advanced capabilities are optional."
+    "summary": "Create an Agent and its complete initial configuration atomically.\n\nModel and instructions are direct fields; advanced capabilities are optional.\nCheck tool-specific config with get_toolset_definition before setting toolsets."
   },
   {
     "effect": "write",
@@ -81,7 +81,7 @@
     "effect": "write",
     "group": "agents",
     "key": "update_agent_configuration",
-    "summary": "Publish only specified configuration changes against the version read.\n\nOmitted fields preserve the base revision, including exact Skill pins. Supplied\ncollections and structured sections replace those sections whole. Null only\nclears nullable fields. Related changes validate and publish atomically.\nThe default revision is the base unless a historical base is explicitly named.\nSupplying base_revision_id requires an explicit make_default choice; otherwise\nmake_default defaults to true."
+    "summary": "Publish only specified configuration changes against the version read.\nCheck tool-specific config with get_toolset_definition before setting toolsets.\n\nOmitted fields preserve the base revision, including exact Skill pins. Supplied\ncollections and structured sections replace those sections whole. Null only\nclears nullable fields. Related changes validate and publish atomically.\nThe default revision is the base unless a historical base is explicitly named.\nSupplying base_revision_id requires an explicit make_default choice; otherwise\nmake_default defaults to true."
   },
   {
     "effect": "write",
@@ -93,7 +93,7 @@
     "effect": "read",
     "group": "agents",
     "key": "validate_agent_configuration",
-    "summary": "Check whether a revision would accept this configuration without storing it.\n\nField errors report paths relative to `config`. A selection above the deployment limit returns `invalid_skill_policy`."
+    "summary": "Check whether a revision would accept this configuration without storing it.\nCheck tool-specific config with get_toolset_definition before setting toolsets.\n\nField errors report paths relative to `config`. A selection above the deployment limit returns `invalid_skill_policy`."
   },
   {
     "effect": "write",

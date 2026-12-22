@@ -56,6 +56,7 @@ async def create_agent(ctx: ToolContext, *, body: AgentCreation) -> Agent:
     """Create an Agent and its complete initial configuration atomically.
 
     Model and instructions are direct fields; advanced capabilities are optional.
+    Check tool-specific config with get_toolset_definition before setting toolsets.
     """
     config = AgentConfig.model_validate(body.model_dump(exclude={"name", "description", "labels"}))
     return await service.create_agent(
@@ -71,6 +72,7 @@ async def create_agent(ctx: ToolContext, *, body: AgentCreation) -> Agent:
 
 async def validate_agent_configuration(ctx: ToolContext, *, body: AgentValidate) -> None:
     """Check whether a revision would accept this configuration without storing it.
+    Check tool-specific config with get_toolset_definition before setting toolsets.
 
     Field errors report paths relative to `config`. A selection above the deployment limit returns `invalid_skill_policy`.
     """
@@ -179,6 +181,7 @@ async def update_agent_configuration(
     note: Annotated[str | None, Field(max_length=2048)] = None,
 ) -> service.ConfigurationChange:
     """Publish only specified configuration changes against the version read.
+    Check tool-specific config with get_toolset_definition before setting toolsets.
 
     Omitted fields preserve the base revision, including exact Skill pins. Supplied
     collections and structured sections replace those sections whole. Null only
