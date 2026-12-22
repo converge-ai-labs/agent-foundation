@@ -93,4 +93,4 @@ Découvrez les applications de référence, composées de plusieurs fichiers, da
 
 ## Versions et spécifications
 
-Ces guides suivent la branche `main`. Les exemples du démarrage rapide utilisent le fichier de verrouillage du dépôt. `a13n-harness` et `a13n-stream-protocol` sont toujours publiés ensemble, avec le même numéro de version. Pour les contrats d’architecture détaillés, consultez [`spec/a13n-harness/`](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec/a13n-harness).
+Ces guides suivent la branche `main`. Le guide de démarrage rapide vous invite à installer le paquet Harness publié sur PyPI. Chaque exemple exécutable sous `examples/` utilise son propre fichier de verrouillage. `a13n-harness` et `a13n-stream-protocol` sont toujours publiés ensemble, avec le même numéro de version. Pour les contrats d’architecture détaillés, consultez [`spec/a13n-harness/`](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec/a13n-harness).

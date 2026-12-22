@@ -22,7 +22,7 @@ Les clients qui utilisent des cookies de connexion dans un navigateur (`/api/v1/
 
 ## Contrôle de la concurrence
 
-Toute modification de ressource nécessite un verrouillage optimiste avec un ETag fort (`"{id}:{version}"`) :
+Utilisez `If-Match` lors des écritures conditionnelles pour éviter d’écraser les modifications d’un autre client :
 
 1. Lisez la ressource avec `GET` et copiez l’en-tête de réponse `ETag`, guillemets compris.
 2. Envoyez `If-Match: "<id>:<version>"` avec `PATCH`, `PUT` ou `DELETE`. Si l’en-tête est absent, l’API renvoie `428 precondition_required` ; si l’ETag est périmé, elle renvoie `412 precondition_failed`. Dans ce second cas, relisez la ressource avant de réessayer :
@@ -35,7 +35,9 @@ curl -i -X PATCH "${A13N_SERVICE_URL%/}/api/v1/agents/ap_example" \
   -d '{"description": "Answers billing questions"}'
 ```
 
-Pour modifier la boîte de réception du fil ou les montages d’environnements et de mémoires, utilisez l’ETag **du fil**.
+Pour modifier la boîte de réception du fil ou les montages d’environnements et de mémoires, utilisez l’ETag **du fil**. L’ETag d’un modèle contient sa clé à la place de son identifiant.
+
+Les vues des mémoires, des Memory Spaces et des politiques d’organisation des mémoires autonomes renvoient `Cache-Control: no-store`. Utilisez l’`ETag` de la réponse pour modifier la configuration. L’utilisation des fichiers et la progression du planificateur peuvent évoluer sans que l’ETag change. Relisez la vue lorsque vous avez besoin de ces valeurs.
 
 ## Requêtes idempotentes
 

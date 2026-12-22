@@ -8,13 +8,26 @@ Build and run your first **Harness** agent offline with zero API keys, then exte
 
 ## Requirements
 
-Install Python 3.13+, Git, and [`uv`](https://docs.astral.sh/uv/), then sync the workspace:
+With Python 3.13 or later, install Harness from PyPI in your [`uv`](https://docs.astral.sh/uv/) project or an active virtual environment:
 
-```bash
-git clone https://github.com/converge-ai-labs/agent-foundation.git
-cd agent-foundation
-uv sync --locked --package a13n-harness
+```bash tab="uv"
+uv add a13n-harness
 ```
+
+```bash tab="pip"
+pip install a13n-harness
+```
+
+If you installed with pip, use `python app.py` in place of `uv run python app.py` below.
+
+> [!NOTE]
+> To work from source, clone the repository with Git and sync the workspace:
+>
+> ```bash
+> git clone https://github.com/converge-ai-labs/agent-foundation.git
+> cd agent-foundation
+> uv sync --locked --package a13n-harness
+> ```
 
 ## Run an offline Agent and continue a Thread
 

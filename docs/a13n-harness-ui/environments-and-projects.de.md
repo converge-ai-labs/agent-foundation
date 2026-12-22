@@ -93,6 +93,10 @@ a13n-envd connect https://your-webui-host.example.com --host work
 
 Für manuell definierte HTTP- oder Reverse-WebSocket-Geräte legst du eine Datei unter `devices/*.yaml` an. Verwende darin Referenzen auf Zugangsdaten und keine Tokens im Klartext.
 
+Geht ein Gerät offline, kann der Chat ohne die optionalen Skills und Kontextdaten des Geräts weiterlaufen. Anfragen, die Dateien oder Befehle auf dem Gerät benötigen, richten sich weiterhin an dieses Gerät. Verbinde es erneut und sende eine weitere Nachricht, um es wieder zu nutzen.
+
+Wenn dasselbe Gerät mit unveränderten Einstellungen neu gestartet wurde, öffnet der nächste Turn, der das Gerät benötigt, eine neue Session. Im Chat erscheint ein Hinweis. Frühere Befehle werden nicht automatisch erneut ausgeführt. Prüfe vor einem erneuten Versuch, was der ursprüngliche Befehl bewirkt hat.
+
 ### Einem Gerät den Zugriff entziehen
 
 Öffne **Settings → Environments → Devices** und klicke auf **Revoke**, um die Zugangsdaten des Geräts sofort ungültig zu machen. Dadurch werden neue Verbindungen unterbunden. Beim Entfernen der lokalen Konfiguration verschwindet der gespeicherte Eintrag, die entfernten Dateien bleiben unverändert.

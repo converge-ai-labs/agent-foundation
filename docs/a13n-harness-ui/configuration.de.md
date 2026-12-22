@@ -100,7 +100,7 @@ Die instanzweiten Inbox-Optionen (`inbox.enabled` und `inbox.auto_mark_read`, be
 
 Öffne **Settings → Chats → Context & follow-ups** und aktiviere **Suggest follow-ups**. Nach einer Antwort kann im leeren Eingabefeld ein Vorschlag erscheinen. Mit Tab übernimmst du ihn, mit Escape blendest du ihn aus. Ob du ihn sendest, entscheidest du selbst.
 
-Native Chats verwenden das Modell und den Kontext der letzten Antwort. Wähle für ACP-Chats ein **ACP follow-up model**. Harness UI sendet diesem Modell einen kurzen Chat-Ausschnitt, verfügbare Anweisungen sowie gekürzte Auszüge und Dateinamen aus den Speicherdateien. Aktiviere **Suggest follow-ups in Coordinator workers**, wenn du auch in Worker-Chats Vorschläge möchtest. Die Einstellungen entsprechen `input_prediction.enabled`, `input_prediction.model` und `input_prediction.include_workers` in `a13n-harness-ui.yaml`.
+Native Chats verwenden das Modell und den Kontext der letzten Antwort. Wähle für ACP-Chats ein **ACP follow-up model**. Harness UI sendet dem Modell einen kurzen Gesprächsausschnitt, eine Übersicht zum Thread und seinen Aufgaben sowie ausgewählte Auszüge aus dem aktivierten Speicher. Enthält das Gespräch keinen von der Person geschriebenen Text, erhält das Modell zur Sprachwahl zusätzlich einen kurzen Auszug aus den globalen Anweisungen. Aktiviere **Suggest follow-ups in Coordinator workers**, wenn du auch in Worker-Chats Vorschläge möchtest. Die Einstellungen entsprechen `input_prediction.enabled`, `input_prediction.model` und `input_prediction.include_workers` in `a13n-harness-ui.yaml`.
 
 ## Chat-Titel
 

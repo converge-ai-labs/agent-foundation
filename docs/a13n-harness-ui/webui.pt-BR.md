@@ -151,8 +151,10 @@ Por padrão, ver a saída salva mais recente numa conversa em foco, enviar uma m
 ## Compartilhe uma thread ou projeto
 
 1. Clique em **Compartilhar** na thread ou no menu do projeto e escolha o escopo **Thread** ou **Projeto**.
-2. Selecione **Somente leitura** ou **Enviar mensagens** e defina a validade (1 hora, 1 dia ou 7 dias).
+2. Selecione **Somente visualização** ou **Enviar mensagens** e escolha a validade do link: **1 hora**, **1 dia** (padrão), **7 dias** ou **Nunca expira**. Um link sem prazo de validade funciona enquanto a thread ou o projeto compartilhado estiver disponível e o link não for revogado.
 3. Clique em **Criar link** e **Copiar link**. O segredo aparece uma única vez. Para gerenciar ou revogar links, use **Gerenciar links**.
+
+Se vários processos da WebUI compartilharem um diretório de dados, atualize e reinicie todos os que atendem às solicitações de compartilhamento antes de criar o primeiro link com **Nunca expira**. Versões anteriores não conseguem listar nem abrir esses links. Durante a atualização, os links existentes e os novos com prazo de validade continuam funcionando.
 
 > [!IMPORTANT]
 > Compartilhe links de **Enviar mensagens** apenas com pessoas de confiança. As mensagens delas rodam com as ferramentas do agente e as permissões do ambiente configurado. Convidados não podem alterar configurações, aprovar ferramentas nem usar os painéis nativos de arquivos e terminal.

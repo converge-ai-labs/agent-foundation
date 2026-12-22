@@ -341,6 +341,7 @@ class RootRunCoordinator:
         continuation_id: str | None,
         outcome: RootRunOutcome,
         account: MainAccountSelection | None,
+        quiet_followup_from: str | None,
     ) -> None:
         assert outcome.post_run is not None
         try:
@@ -353,6 +354,7 @@ class RootRunCoordinator:
                             "continuation_id": continuation_id,
                             "execution_id": execution_id,
                             "quiet_completion": outcome.quiet_completion,
+                            "quiet_followup_from": quiet_followup_from,
                         },
                     )
         except Exception as exc:
@@ -1719,6 +1721,16 @@ class RootRunCoordinator:
                 and outcome.post_run is not None
             ):
                 reference = outcome.continuation.reference
+                previous = admission.thread
+                quiet_followup_from = (
+                    previous.continuation.logical_digest
+                    if outcome.quiet_completion
+                    and operation.schedule_origin is None
+                    and thread_id != BOT_THREAD_ID
+                    and previous.completion is not None
+                    and previous.continuation is not None
+                    else None
+                )
                 scope = self._predictions[thread_id] = CancelScope()
                 self._task_group.start_soon(
                     self._run_post_run,
@@ -1728,6 +1740,7 @@ class RootRunCoordinator:
                     reference.logical_digest if reference is not None else None,
                     outcome,
                     operation.main_account,
+                    quiet_followup_from,
                 )
             if operation.strict_inputs is not None:
                 operation.strict_inputs.close(uncertain=outcome is None or outcome.continuation.status != "selected")

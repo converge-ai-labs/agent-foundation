@@ -19,6 +19,7 @@ from a13n_harness.acp import (
     AcpSessionSetup,
     LocalStdioTransport,
     acp_host_tool_turn_id,
+    acp_wrapped_host_tool,
 )
 from a13n_harness.capabilities.memory import (
     FILE_MEMORY_CAPABILITY_ID,
@@ -1288,6 +1289,20 @@ async def test_acp_callback_errors_preserve_codes_with_descriptive_messages(tmp_
     assert (oversized.value.code, oversized.value.data) == (-32602, {"code": "acp_file_too_large"})
 
 
+def test_acp_wrapped_host_tool_requires_an_explicit_host_envelope():
+    name = "call_mcp_tool"
+    raw = {"ServerName": "harness-host", "ToolName": "mcp__harness-host__run_code"}
+    args = {"code": "await load()"}
+    assert acp_wrapped_host_tool(name, {**raw, "Arguments": args}) == ("run_code", args)
+    assert acp_wrapped_host_tool(name, raw) == ("run_code", {})
+    assert acp_wrapped_host_tool(name, {**raw, "Arguments": None}) == ("run_code", None)
+    assert acp_wrapped_host_tool(name, {**raw, "ServerName": "other"}) is None
+    assert acp_wrapped_host_tool(name, {"ServerName": "harness-host"}) is None
+    assert acp_wrapped_host_tool(name, {**raw, "ToolName": ""}) is None
+    assert acp_wrapped_host_tool("other", raw) is None
+    assert acp_wrapped_host_tool(name, None) is None
+
+
 @pytest.mark.parametrize("http", [True, False], ids=["http", "stdio"])
 async def test_acp_codeact_browser_mcp_restores_values_and_anchors_diagnostics(tmp_path, http):
     import json
@@ -1320,14 +1335,17 @@ async def test_acp_codeact_browser_mcp_restores_values_and_anchors_diagnostics(t
 
     transport = local(tmp_path, "ui", *(("use-http",) if http else ()))
     async with asyncio.timeout(15), AcpSessionRuntime.open(transport, host_tools=bridge) as acp:
-        for call_id, code in [
+        for call_id, wrapper, code in [
             (
                 "claude-1",
+                None,
                 'await browser_navigate(url="https://example.test")\n'
                 'await browser_observe()\nawait store(key="reference", value={"ok": True})\nawait browser_screenshot()',
             ),
-            ("claude-2", 'state = await load(key="reference")\nawait forget(key="reference")\nstate'),
-            ("x" * 300, "await load()"),
+            ("claude-2", None, 'state = await load(key="reference")\nawait forget(key="reference")\nstate'),
+            ("x" * 300, None, "await load()"),
+            ("agy-1", "start", "await load()"),
+            ("agy-2", "progress", "await load()"),
         ]:
             async with executable.stream(
                 "native fixture", bindings=RunBindings.embedded(), previous_state=state
@@ -1338,7 +1356,7 @@ async def test_acp_codeact_browser_mcp_restores_values_and_anchors_diagnostics(t
                         await acp.open_session(setup(tmp_path), discovery=scope)
                     reply = []
                     prompt = "codeact-mcp:" + json.dumps(
-                        {"name": "run_code", "arguments": {"code": code}, "call_id": call_id}
+                        {"name": "run_code", "arguments": {"code": code}, "call_id": call_id, "wrapper": wrapper}
                     )
                     await acp.prompt(
                         [schema.TextContentBlock(text=prompt)],

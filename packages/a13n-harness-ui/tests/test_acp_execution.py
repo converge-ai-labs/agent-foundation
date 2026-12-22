@@ -4075,7 +4075,7 @@ async def test_acp_finish_silently_does_not_hide_followup_work(tmp_path: Path) -
     config = _ui_peer_config(tmp_path, "quiet-steer")
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
     async with asyncio.timeout(30), open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
-        for followup in ("steering", "peer_tool", "goal", "queued"):
+        for followup in ("steering", "peer_tool", "wrapped", "goal", "queued"):
             if followup == "queued":
                 _ui_peer_config(tmp_path, "no-steering", f"steer-gate={gate}")
                 await app.reload_configuration()
@@ -4085,6 +4085,7 @@ async def test_acp_finish_silently_does_not_hide_followup_work(tmp_path: Path) -
                     "steering": "quiet-wait-steer",
                     "queued": "quiet-wait-steer",
                     "peer_tool": "quiet-then-peer-tool",
+                    "wrapped": "quiet-wrapped",
                     "goal": "quiet-goal",
                 }[followup]
                 if followup == "goal":
@@ -4134,6 +4135,10 @@ async def test_acp_finish_silently_does_not_hide_followup_work(tmp_path: Path) -
                     if part.tool_call_id == "host-finish-while-pending" and part.kind == "tool_result"
                 )
                 assert "Handle the pending input before finishing this turn." in str(denied.value)
+            elif followup == "wrapped":
+                assert text_deltas == ["Reply after other."]
+                assert outcome.outcome.execution.output == text_deltas[0]
+                assert [part.text for part in parts if part.kind == "assistant"] == text_deltas
             elif followup == "peer_tool":
                 assert text_deltas == ["Peer tool produced a new result."]
                 assert outcome.outcome.execution.output == text_deltas[0]

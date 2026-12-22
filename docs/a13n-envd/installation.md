@@ -74,8 +74,8 @@ Stop running `a13n-envd` daemons using that binary first so worker spawns never 
 a13n-envd update --check
 a13n-envd update
 # Pin a specific client-matched version, reinstall, or switch flavors:
-a13n-envd update --version 0.12.1
-a13n-envd update --version 0.12.1 --variant slim
+a13n-envd update --version 1.0.0
+a13n-envd update --version 1.0.0 --variant slim
 ```
 
 After updating on macOS, follow [Restore macOS permissions](computer-use.md#restore-macos-permissions-after-an-upgrade) if Screen Recording or Accessibility prompts reappear. For containerized workloads, see the [Sandbox image](sandbox.md) (`<version>`, `<version>-vm`, `<version>-slim-vm`, `<version>-desktop-vm`), [Daemon configuration](configuration.md), and [Execution boundaries](isolation.md).

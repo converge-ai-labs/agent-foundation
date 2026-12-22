@@ -356,6 +356,7 @@ from a13n_harness_ui.model_authoring import (
 )
 from a13n_harness_ui.model_catalog import ModelCatalog, ModelCatalogSnapshot
 from a13n_harness_ui.model_presets import API_PROVIDERS
+from a13n_harness_ui.model_prompt_cache import apply_prompt_cache_defaults
 from a13n_harness_ui.model_providers import AccountContext, ModelProviderPlugin
 from a13n_harness_ui.model_providers.credentials import PluginAccountStore, PluginCredentialSource
 from a13n_harness_ui.model_providers.google_ai_plan import (
@@ -1038,6 +1039,7 @@ class HarnessUiApp:
             and thread.continuation.logical_digest == continuation_id
             and await self._root_runs.active(thread_id) is None
             and not self._prediction_blocked_by_workers(thread_id, continuation_id)
+            and (self._thread_tools is None or not await self._thread_tools.has_pending_followups(thread_id))
         )
 
     async def _predict_acp_input(self, context: PluginPostRunContext) -> str | None:
@@ -1059,24 +1061,17 @@ class HarnessUiApp:
             sender_roles[owner] = "Coordinator"
         elif coordinator:
             sender_roles = dict.fromkeys(await self._store.threads.coordinator_worker_ids(thread.thread_id), "Worker")
-        conversation = await conversation_reference(
-            self._projections.leading_title_entries(thread.thread_id),
-            await self._projections.title_entries(thread.thread_id),
-            sender_roles=sender_roles,
-        )
-        if not conversation.strip():
+        continuation_id = thread.continuation.logical_digest if thread.continuation else None
+        if continuation_id is None or context.metadata.get("continuation_id") != continuation_id:
+            return None
+        quiet = context.metadata.get("quiet_completion") is True
+        async with self._projections.prediction_entries(
+            thread, continuation_id=continuation_id, quiet=quiet
+        ) as entries:
+            conversation = await conversation_reference(*entries, sender_roles=sender_roles, quiet_completion=quiet)
+        if not conversation.text:
             return None
         work = await self._work.snapshot(thread.thread_id, ("tasks",))
-        project_guidance = ""
-        if self._host_files.enabled and (
-            root := default_local_root(
-                configuration.local_roots,
-                configuration.default_environment,
-                reserved=(binding.alias for binding in configuration.environment_bindings),
-            )
-        ):
-            with move_on_after(_DICTATION_REFERENCE_SECONDS):
-                _, project_guidance = await local_workspace_reference(Path(root))
         memory = ""
         if self._configuration_path is not None and source.document.memory.enabled:
             memory = await memory_reference(self._configuration_path.parent, project_id)
@@ -1088,16 +1083,16 @@ class HarnessUiApp:
                 role,
                 work,
             ),
-            guidance=_global_guidance(source),
-            project_guidance=project_guidance,
+            guidance=_global_guidance(source) if not conversation.has_user_text else "",
             memory=memory,
         )
         recipe = AgentCompositionResolver(self._catalog).model_recipe(source.models[model_id], source)
+        cache_settings = apply_prompt_cache_defaults(recipe.route, {}, source.document.auto_prompt_cache)
         recipe = recipe.model_copy(
             update={
-                "settings": {},
+                "settings": cache_settings,
                 "thinking_override": None,
-                "automatic_cache_keys": (),
+                "automatic_cache_keys": tuple(cache_settings),
                 "model_characteristics": None,
             }
         )
@@ -1108,30 +1103,51 @@ class HarnessUiApp:
             subscription_sources=self._subscription_sources,
             configuration=source.document.run_configuration,
         )
-        model = await resolver.resolve(key, thread_id=thread.thread_id, prediction="standalone", notify_selection=False)
+        affinity_scope = f"input-prediction:{project_id or 'global'}"
+        model = await resolver.resolve(key, thread_id=affinity_scope, prediction="standalone", notify_selection=False)
         cost = await to_thread.run_sync(resolver.pricing, None)
         if isinstance(reporter := context.usage_reporter, ThreadUsageReporter):
             context = replace(
                 context, usage_reporter=replace(reporter, configured={**reporter.configured, key: recipe})
             )
-        if (continuation := thread.continuation) is not None and self._prediction_blocked_by_workers(
-            thread.thread_id, continuation.logical_digest
-        ):
+        if self._prediction_blocked_by_workers(thread.thread_id, continuation_id):
             return None
-        return await predict_standalone(context, model, key, cost, reference)
+        openai_route = recipe.route.partition(":")[0] in {"openai", "openai-responses", "openai-chat"}
+        return await predict_standalone(
+            context,
+            model,
+            key,
+            cost,
+            reference,
+            cache_settings,
+            openai_affinity_scope=affinity_scope if openai_route else None,
+        )
 
     async def _publish_input_prediction(
-        self, thread_id: str, continuation_id: str, execution_id: str, text: str, kind: PredictionSource
-    ) -> None:
+        self,
+        thread_id: str,
+        continuation_id: str,
+        execution_id: str,
+        text: str | None,
+        kind: PredictionSource,
+        *,
+        previous_continuation_id: str | None = None,
+    ) -> bool:
         async with self._root_runs.require_inactive(thread_id, clear_interaction=False):
             if not await self._prediction_eligible(thread_id, continuation_id, execution_id, kind):
-                return
+                return False
             async with self._shared_drafts_lock:
                 draft = await self._load_shared_draft(thread_id)
+                if text is None:
+                    cached = draft.prediction
+                    if cached is None or cached.continuation_id != previous_continuation_id:
+                        return False
+                    text = cached.text
                 await draft.set_prediction(
                     CachedInputPrediction(continuation_id=continuation_id, text=text),
                     admit=lambda: not self._prediction_blocked_by_workers(thread_id, continuation_id),
                 )
+                return True
 
     async def _utility_model(
         self, source: LoadedHarnessUiConfiguration, model_id: str, thread_id: str
@@ -6867,10 +6883,20 @@ async def open_harness_ui_app(
                 assert app is not None
                 return await app._predict_acp_input(context)
 
+            async def carry_prediction(
+                thread_id: str, continuation_id: str, execution_id: str, previous: str, kind: PredictionSource
+            ) -> bool:
+                assert app is not None
+                return await app._publish_input_prediction(
+                    thread_id, continuation_id, execution_id, None, kind, previous_continuation_id=previous
+                )
+
             root_executor = RootRunExecutor(
                 acp_inputs=mcp_inputs,
                 unattended=unattended,
-                input_prediction=InputPredictionPlugin(prediction_eligible, publish_prediction, predict_acp)
+                input_prediction=InputPredictionPlugin(
+                    prediction_eligible, publish_prediction, predict_acp, carry_prediction
+                )
                 if host_mode == "webui"
                 else None,
                 browsers=browsers,

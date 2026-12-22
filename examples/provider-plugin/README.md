@@ -6,7 +6,7 @@ This independent package depends on Harness and Pydantic. It exports an immutabl
 
 ## Compatibility
 
-This example targets Harness 0.10 and declares the fixed `ProviderManifest(api_version=1)`. Its local development dependency resolves the checkout's source version `0.0.0`; it is not a published compatibility range. Before publishing a standalone plugin, remove the local `[tool.uv.sources]` entries and declare `a13n-harness>=0.10.0,<0.11.0`.
+This example targets Harness 1.x and declares `ProviderManifest(api_version=1)`. Local development resolves the checkout's source version `0.0.0`. Before publishing a standalone plugin, remove the local `[tool.uv.sources]` entries and declare the Harness versions you support, for example `a13n-harness>=1.0.0,<2.0.0`.
 
 The Host owns target creation, destruction, and recovery policy. The `connector_factory` returns an execution connector and remains inert. Harness middleware uses a separate entry-point group and configuration `schema_version="1"`.
 

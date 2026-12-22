@@ -239,10 +239,12 @@ it("shows the Host client prerequisite and prevents enabling the unavailable Dev
   expect(
     await screen.findByText(/Update a13n-envd-client on the Harness Host/),
   ).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Copy command" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Copy browser option" }),
+  ).toBeNull();
 });
 
-it("shows copyable setup steps from the keyboard and refreshes support on recheck", async () => {
+it("copies only the browser option for an existing device and refreshes support on recheck", async () => {
   browserStatus = {
     ...browserStatus,
     browser_supported: false,
@@ -255,10 +257,11 @@ it("shows copyable setup steps from the keyboard and refreshes support on rechec
   });
   help.focus();
   await user.keyboard("{Enter}");
-  await user.click(await screen.findByRole("button", { name: "Copy command" }));
-  expect(await navigator.clipboard.readText()).toBe(
-    `a13n-envd connect --browser auto '${window.location.origin}'`,
+  await user.click(
+    await screen.findByRole("button", { name: "Copy browser option" }),
   );
+  expect(await navigator.clipboard.readText()).toBe("--browser auto");
+  expect(screen.queryByText(/a13n-envd connect/)).toBeNull();
   await user.click(
     screen.getByRole("button", { name: "Copy remote debugging address" }),
   );
@@ -302,7 +305,9 @@ it("blocks HTTP browser control even without a reverse carrier", async () => {
   expect(
     toggle.disabled || toggle.getAttribute("aria-disabled") === "true",
   ).toBe(true);
-  expect(screen.queryByRole("button", { name: "Copy command" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Copy browser option" }),
+  ).toBeNull();
 });
 
 it("selects an explicit Device directory and preserves it when reopening", async () => {

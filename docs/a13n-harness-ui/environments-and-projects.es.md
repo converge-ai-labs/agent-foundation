@@ -93,6 +93,10 @@ a13n-envd connect https://your-webui-host.example.com --host work
 
 Para definir manualmente Dispositivos HTTP o con WebSocket inverso, guarda un archivo `devices/*.yaml` con referencias a las credenciales. Mantén los tokens fuera del archivo.
 
+Si un Dispositivo se desconecta, el chat puede continuar sin las Skills ni el contexto opcionales de ese Dispositivo. Las solicitudes que necesitan sus archivos o comandos siguen dirigidas al mismo Dispositivo. Para volver a usarlo, conéctalo de nuevo y envía otro mensaje.
+
+Si el mismo Dispositivo se reinició sin cambios de configuración, el siguiente turno que lo necesite abrirá una nueva Sesión y mostrará un aviso en el chat. Los comandos anteriores no se vuelven a ejecutar automáticamente. Comprueba el resultado del comando original antes de reintentarlo.
+
 ### Revocar un Dispositivo
 
 Abre **Settings → Environments → Devices** y pulsa **Revoke** para invalidar de inmediato la credencial de un Dispositivo e impedir nuevas conexiones. Si olvidas la configuración local, solo se elimina la entrada guardada. Los archivos remotos se conservan.
