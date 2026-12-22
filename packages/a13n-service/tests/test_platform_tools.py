@@ -325,45 +325,63 @@ async def test_new_grants_do_not_widen_accepted_run(service, scripted_model, run
         assert result["error"]["code"] == "forbidden"
 
 
-async def test_large_platform_inputs_can_be_inspected_before_a_write(service, scripted_model, runs_kit):
+async def test_composer_inspects_large_inputs_and_sensitive_field_names(service, scripted_model, runs_kit):
     await runs_kit.pause_sweeps(service)
+    await runs_kit.create_model(service, scripted_model)
+    response = await service.client.post(f"{service.api}/agent-composer")
+    assert response.status_code == 200, response.text
     groups = {
         "agents": ["create_agent", "validate_agent_configuration", "update_agent_configuration"],
         "schedules": ["create_schedule", "update_schedule"],
         "environment_templates": ["create_environment_template", "update_environment_template"],
+        "egress_credentials": ["get_egress_credential"],
+        "connections": ["create_connection"],
     }
-    agent = await runs_kit.create_agent(
-        service, scripted_model, toolsets={group: {} for group in groups}, tool_search={"automatic": {}}
-    )
+    fragments = {"agents": "ToolsetSelection", "environment_templates": "DockerRecipe"}
+    scripted_model.call("list_tool_groups", {}, call_id="groups")
     for group, names in groups.items():
         for name in names:
-            scripted_model.call("describe_tool", {"group": group, "tool": name}, call_id=name)
-    scripted_model.call(
-        "describe_tool",
-        {"group": "schedules", "tool": "update_schedule", "path": "options.max_usage"},
-        call_id="limit",
-    )
+            identity = {"group": group, "tool": name}
+            scripted_model.call("describe_tool", identity, call_id=name)
+            if group in fragments:
+                pointer = f"/parameters_json_schema/$defs/{fragments[group]}"
+                scripted_model.call("describe_tool", {**identity, "pointer": pointer}, call_id=f"part-{name}")
     scripted_model.say("Done")
     async with runs_kit.platform_runtime(service) as runtime:
-        submitted = await runs_kit.start_thread(service, agent, "Inspect configuration options")
+        submitted = await runs_kit.start_thread(service, response.json(), "Inspect configuration options")
         await (await runs_kit.attempt(service, runtime=runtime))
         assert (await runs_kit.get_run(service, submitted["run"]["id"]))["status"] == "completed"
-    requests = [scripted_model.requests.get_nowait() for _ in range(sum(map(len, groups.values())) + 2)]
-    replies = {m["tool_call_id"]: json.loads(m["content"]) for m in requests[-1]["messages"] if m["role"] == "tool"}
-    for names in groups.values():
-        for name in names:
-            assert replies[name]["detail"] == "summary"
-            assert replies[name]["tool"]["required"]
+    request = scripted_model.requests.get_nowait()
+    while not scripted_model.requests.empty():
+        request = scripted_model.requests.get_nowait()
+    replies = {m["tool_call_id"]: json.loads(m["content"]) for m in request["messages"] if m["role"] == "tool"}
+    assert replies["groups"]["next_offset"] is None
+    assert {g["group"] for g in replies["groups"]["groups"]} == set(PLATFORM_GROUPS) - {"execution_control"}
+    for group in fragments:
+        for name in groups[group]:
+            assert replies[name]["detail"] == "index"
+            items = {item["pointer"]: item for item in replies[name]["items"]}
+            assert "value" not in items["/parameters_json_schema/$defs"]
+            assert items["/parameters_json_schema/required"]["value"]
+            properties = items["/parameters_json_schema/properties"]["value"]
+            part = replies[f"part-{name}"]
+            assert part["detail"] == "fragment"
+            if group == "environment_templates":
+                assert properties["recipe"]["discriminator"]["mapping"]["docker"] == "#/$defs/DockerRecipeInput"
+                assert "execution" in part["value"]["properties"]
+            else:
+                assert ("config" if name == "validate_agent_configuration" else "toolsets") in properties
+                assert "tools" in part["value"]["properties"]
     for name in groups["schedules"]:
-        options = replies[name]["tool"]["fields"]["options"]["fields"]
-        assert options["max_usage"]["required"] == ["requests"]
-        assert options["overrides"]["expand"] == "options.overrides"
-    for name in groups["environment_templates"]:
-        assert "recipe[type=docker]" in replies[name]["tool"]["fields"]["recipe"]["variants"]
-    assert "toolsets" in replies["validate_agent_configuration"]["tool"]["fields"]["config"]["fields"]
-    fragment = replies["limit"]["tool"]["parameters_json_schema"]
-    assert set(fragment["$defs"]) == {"UsageLimit"}
-    assert fragment["$defs"]["UsageLimit"]["properties"]["requests"]["maximum"] == 10000
+        assert replies[name]["detail"] == "full"
+        definitions = replies[name]["tool"]["parameters_json_schema"]["$defs"]
+        assert "overrides" not in definitions["TaskOptions"]["properties"]
+        assert definitions["UsageLimit"]["properties"]["requests"]["maximum"] == 10000
+    credential = replies["get_egress_credential"]["tool"]["parameters_json_schema"]
+    assert credential["properties"]["credential_id"]["type"] == "string"
+    oauth = replies["create_connection"]["tool"]["parameters_json_schema"]["$defs"]["OAuthSettings"]["properties"]
+    assert oauth["grant_type"]["$ref"] == "#/$defs/OAuthGrant"
+    assert oauth["token_endpoint_auth_method"]["$ref"] == "#/$defs/ClientAuthentication"
 
 
 async def test_platform_catalog_is_cached_across_steps_and_handoff_but_not_runs(

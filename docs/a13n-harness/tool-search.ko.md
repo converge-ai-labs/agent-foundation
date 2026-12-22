@@ -29,18 +29,18 @@ proxy = ToolSearchCapability(
 )
 ```
 
-실행 시 모델은 세 단계로 도구를 사용합니다. `detail="full"`을 지정하면 검색과 상세 조회를 한 호출로 합칠 수 있습니다.
+모델은 도구를 검색하고 정의를 확인한 뒤 호출합니다. 정의가 응답에 들어가면 `discover_tools(query="customer_name", detail="full")`로 처음 두 단계를 한 번에 처리할 수 있습니다.
 
 | 제어 도구                         | 용도                                                                                      |
 | --------------------------------- | ----------------------------------------------------------------------------------------- |
 | `discover_tools`                  | 키워드로 검색합니다(`detail="auto"`, `"summary"`, `"full"` 중 하나, `group`은 선택 사항). |
-| `describe_tool`                   | 도구 입력 또는 개별 필드의 JSON 스키마 확인                                               |
+| `describe_tool`                   | 도구 정의를 확인하거나 JSON 포인터로 값 읽기                                              |
 | `call_tool`                       | 일반 검증과 권한 확인을 거쳐 `(group, tool, arguments)`를 호출합니다.                     |
 | `list_tool_groups` / `list_tools` | 사용 가능한 도메인을 둘러보고 도구 목록을 페이지 단위로 조회합니다(`next_offset`).        |
 
-정확한 이름으로 `describe_tool(group="crm", tool="lookup")`을 호출합니다. 기본값인 `detail="auto"`는 작은 정의를 전체로 반환합니다. 입력이 크면 `required`와 `fields`를 확인한 후 `expand` 또는 `variants`의 경로를 `path`로 전달합니다. `options.max_usage`처럼 이미 아는 경로는 바로 지정할 수 있습니다. 요약은 `detail="summary"`, 바이트 제한 내의 전체 스키마는 `detail="full"`을 사용합니다.
+`describe_tool(group="crm", tool="customer_name")`을 호출하면 전체 정의(`full`)를 받습니다. 응답이 `max_search_bytes` 또는 20,000자를 초과하면 `index`에 각 항목의 `pointer`가 표시되고 공간이 충분하면 전체 `value`도 포함됩니다. 다음 호출에 `pointer="/parameters_json_schema/properties/customer_id"`처럼 포인터를 넣으면 해당 값(`fragment`)을 읽을 수 있습니다.
 
-Pydantic 객체 필드에 `json_schema_extra={"x-a13n-discovery": "expand"}`를 지정하면 하위 필드를 우선 표시하고, `"collapse"`를 지정하면 경로를 표시합니다. 생략하면 자동으로 선택합니다. 이 설정은 요약에만 적용됩니다.
+RFC 6901 포인터는 도구 정의의 루트에서 시작합니다. `/instructions`와 `/return_schema`는 직접 읽을 수 있습니다. 입력 스키마의 `#/$defs/Options` 참조는 `/parameters_json_schema/$defs/Options`에서 확인합니다. `index`나 긴 문자열(`text`)은 같은 포인터로 `next_offset`을 `offset`에 전달해 `next_offset`이 null이 될 때까지 읽습니다.
 
 그룹화는 스키마를 찾는 방법만 바꿉니다. 실제 호출에는 기존 검증, [관리형 도구 권한](managed-tools.md#select-tool-permissions), 승인, [클라이언트 도구 피드백](client-tools.md)이 그대로 적용됩니다. `CodeAct` 안에서 그룹 도구를 호출할 수 있게 하려면 원본 소스를 `CodeActPolicyToolset`으로 감싸세요([CodeAct](delegation-and-codeact.md#codeact) 참고).
 

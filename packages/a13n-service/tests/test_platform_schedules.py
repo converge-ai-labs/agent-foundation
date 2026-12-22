@@ -30,6 +30,12 @@ def test_task_contract_requires_versions_and_owns_invocation():
     assert {"instructions", "agent_id", "schedule", "idempotency_key"} <= set(creation["required"])
     for name in ("update_schedule", "enable_schedule", "pause_schedule", "archive_schedule", "dispatch_schedule"):
         assert "expected_version" in contracts[name].inputs.model_json_schema()["required"]
+    for name in ("create_schedule", "update_schedule"):
+        with pytest.raises(ValidationError) as rejected:
+            contracts[name].parse_arguments({"options": {"overrides": {"model": "other"}}})
+        assert any(
+            e["loc"] == ("options", "overrides") and e["type"] == "extra_forbidden" for e in rejected.value.errors()
+        )
     with pytest.raises(ValidationError):
         TaskChanges(instructions=None)
     with pytest.raises(ValidationError):
@@ -54,15 +60,26 @@ async def test_task_edits_and_dispatch_keep_input_options_and_snapshot(service, 
     assert created.state == "paused"
     replay = await tools.create_schedule(ctx, **args)
     assert replay.id == created.id and replay.version == created.version
+    # The management API can save overrides which a platform edit cannot submit.
+    invocation = created.invocation.model_dump(mode="json")
+    invocation["options"]["overrides"] = {"instructions": "Answer briefly"}
+    saved = await service.client.patch(
+        f"{service.api}/schedules/{created.id}",
+        json={"invocation": invocation},
+        headers={"If-Match": etag(created.id, created.version)},
+    )
+    assert saved.status_code == 200, saved.text
     changed = await tools.update_schedule(
         ctx,
         schedule_id=created.id,
-        expected_version=etag(created.id, created.version),
-        body=TaskChanges(instructions="Summarize and verify"),
+        expected_version=etag(created.id, saved.json()["version"]),
+        body=TaskChanges(instructions="Summarize and verify", options=TaskOptions(max_usage={"requests": 6})),
     )
     assert changed.invocation.payload.text() == "Summarize and verify"
     assert changed.invocation.payload.content[1] == created.invocation.payload.content[1]
-    assert changed.invocation.options == created.invocation.options
+    assert changed.invocation.options.max_usage.requests == 6
+    assert changed.invocation.options.labels == created.invocation.options.labels
+    assert changed.invocation.options.overrides.instructions == "Answer briefly"
     with pytest.raises(ServiceError) as stale:
         await tools.update_schedule(
             ctx,

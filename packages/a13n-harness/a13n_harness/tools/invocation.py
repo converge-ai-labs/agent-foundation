@@ -72,8 +72,8 @@ from a13n_harness.tools.identity import identify_tool, tool_identity
 from a13n_harness.tools.metadata import (
     HARNESS_TOOL_METADATA_KEY,
     RECOVERY_RETRY_SAFE_METADATA_KEY,
+    UNMANAGED_OUTPUT_POLICY,
     HarnessToolMetadata,
-    ToolOutputPolicy,
     normalize_harness_tool_metadata,
 )
 from a13n_harness.tools.permission_gate import check_permission, gate_tool, permission_mode, tool_annotation_risk
@@ -81,13 +81,6 @@ from a13n_harness.tools.permission_gate import check_permission, gate_tool, perm
 TOOL_EXECUTION_BOUNDARY_CAPABILITY_ID = "a13n.tool-execution-boundary"
 logger = get_logger(__name__)
 MAX_ARGUMENT_BYTES = 64 * 1024
-_UNMANAGED_OUTPUT_POLICY = ToolOutputPolicy(
-    max_inline_bytes=256 * 1024,
-    max_output_bytes=4 * 1024 * 1024,
-    overflow="truncate",
-    redact=True,
-)
-
 _JSON_OBJECT_ADAPTER = TypeAdapter(dict[str, JsonValue])
 _INVOCATION_SCOPE: contextvars.ContextVar[InvocationScope | None] = contextvars.ContextVar(
     "a13n_harness_invocation_scope",
@@ -567,7 +560,7 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
                 result = await self._call_observed(name, tool_args, ctx, tool)
                 return await _apply_result_policy(
                     result,
-                    _UNMANAGED_OUTPUT_POLICY,
+                    UNMANAGED_OUTPUT_POLICY,
                     context=ctx.deps,
                     reject_non_json=False,
                 )

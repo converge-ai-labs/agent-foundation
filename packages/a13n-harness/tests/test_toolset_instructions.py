@@ -396,7 +396,7 @@ def test_normal_operation_rules_remain_inline_without_duplicate_reference_text()
         ),
         (
             "tool_search",
-            "For large tools, repeat `{describe_name}` with `path` copied from `expand` or `variants` for the fields you need.",
+            "For large tools, copy an item's `pointer` into `{describe_name}` to inspect its value. Follow `next_offset` with the same pointer.",
         ),
         ("tool_search", "On unavailable tools or schema errors, refresh the definition."),
         ("tool_search", "When CodeAct is present, await these same functions with keyword arguments."),

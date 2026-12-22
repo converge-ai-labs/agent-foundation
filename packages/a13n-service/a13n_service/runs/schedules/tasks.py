@@ -9,7 +9,6 @@ from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import ObjectId
 from a13n_service.infra.labels import Labels
 from a13n_service.resources.agents import stored
-from a13n_service.resources.agents.schemas import AgentOverride
 from a13n_service.resources.memories.schemas import MemoryMounts
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schedules import queries, service
@@ -34,8 +33,7 @@ class TaskOptions(BaseModel):
     labels: Labels = Field(default_factory=dict)
     configuration: RunConfiguration | None = None
     execution: ExecutionOverride | None = None
-    max_usage: UsageLimit | None = Field(default=None, json_schema_extra={"x-a13n-discovery": "expand"})
-    overrides: AgentOverride | None = Field(default=None, json_schema_extra={"x-a13n-discovery": "collapse"})
+    max_usage: UsageLimit | None = None
 
 
 class TaskChanges(BaseModel):

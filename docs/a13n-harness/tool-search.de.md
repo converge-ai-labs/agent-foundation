@@ -29,18 +29,18 @@ proxy = ToolSearchCapability(
 )
 ```
 
-Zur Laufzeit folgt das Model drei Schritten oder nutzt `detail="full"` in einem einzigen Aufruf:
+Das Modell sucht das Werkzeug, liest seine Definition und ruft es auf. Passt die Definition in die Antwort, verbindet `discover_tools(query="customer_name", detail="full")` die ersten beiden Schritte:
 
 | Steuerungs-Tool                   | Zweck                                                                                   |
 | --------------------------------- | --------------------------------------------------------------------------------------- |
 | `discover_tools`                  | Stichwortsuche (`detail="auto"`, `"summary"` oder `"full"`; optional `group`)           |
-| `describe_tool`                   | Eingaben oder das JSON-Schema eines Felds anzeigen                                      |
+| `describe_tool`                   | Definition oder einzelnen JSON-Wert über einen Zeiger abrufen                           |
 | `call_tool`                       | `(group, tool, arguments)` mit regulärer Validierung und Berechtigungsprüfung aufrufen  |
 | `list_tool_groups` / `list_tools` | Verfügbare Domänen durchsuchen und Tools der Gruppe seitenweise abrufen (`next_offset`) |
 
-Rufen Sie `describe_tool(group="crm", tool="lookup")` mit dem genauen Namen auf. Der Standard `detail="auto"` liefert kleine Definitionen vollständig. Lesen Sie bei großen Eingaben `required` und `fields`. Übergeben Sie einen Pfad aus `expand` oder `variants` als `path`. Bekannte Pfade wie `options.max_usage` funktionieren direkt. `detail="summary"` liefert die Übersicht und `detail="full"` das vollständige Schema innerhalb des Bytelimits.
+`describe_tool(group="crm", tool="customer_name")` liefert die vollständige Definition (`full`). Überschreitet die Antwort `max_search_bytes` oder 20.000 Zeichen, enthält der `index` für jedes Element einen `pointer` und nach Möglichkeit den gesamten `value`. Übergeben Sie zum Beispiel `pointer="/parameters_json_schema/properties/customer_id"` im nächsten Aufruf, um diesen Wert als `fragment` zu lesen.
 
-Mit `json_schema_extra={"x-a13n-discovery": "expand"}` bevorzugt die Übersicht die Unterfelder eines Pydantic-Objektfelds. `"collapse"` zeigt einen Pfad an. Ohne Angabe erfolgt die Auswahl automatisch. Dies betrifft nur die Übersicht.
+JSON-Zeiger nach RFC 6901 beginnen am Werkzeugeintrag. Lesen Sie `/instructions` oder `/return_schema` direkt. Einen lokalen Eingabeverweis wie `#/$defs/Options` finden Sie unter `/parameters_json_schema/$defs/Options`. Bei einem `index` oder langem `text` übergeben Sie für denselben Zeiger `next_offset` als `offset`, bis `next_offset` null ist.
 
 Die Gruppierung ändert nur die Suche nach Schemata. Aufrufe durchlaufen die normale Validierung, [verwaltete Tool-Berechtigungen](managed-tools.md#select-tool-permissions), Freigaben und [Rückmeldungen von Client-Tools](client-tools.md). Kapsle die zugrundeliegende Quelle in `CodeActPolicyToolset`, um gruppierte Tools in `CodeAct` aufzurufen (siehe [CodeAct](delegation-and-codeact.md#codeact)).
 

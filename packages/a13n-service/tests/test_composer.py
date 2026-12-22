@@ -15,7 +15,10 @@ pytestmark = pytest.mark.anyio
 
 
 def test_composer_defaults_to_automatic_proxy_discovery() -> None:
-    assert configuration("model").model_dump(mode="json", exclude_defaults=True)["tool_search"] == {"automatic": {}}
+    assert configuration("model").model_dump(mode="json", exclude_defaults=True)["tool_search"] == {
+        "automatic": {},
+        "config": {"max_results": 16},
+    }
 
 
 @pytest.mark.parametrize(

@@ -63,6 +63,14 @@ class ToolOutputPolicy(BaseModel):
         return value
 
 
+UNMANAGED_OUTPUT_POLICY = ToolOutputPolicy(
+    max_inline_bytes=256 * 1024,
+    max_output_bytes=4 * 1024 * 1024,
+    overflow="truncate",
+    redact=True,
+)
+
+
 @dataclass(frozen=True, slots=True)
 class HarnessToolMetadata:
     """Trusted semantics that opt one native function tool into managed dispatch."""

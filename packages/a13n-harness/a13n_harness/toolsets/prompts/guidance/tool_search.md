@@ -5,7 +5,7 @@ Use `{groups_name}` to find domains and `{list_name}` to enumerate their tools w
 
 A summary is not a calling contract.
 
-For large tools, repeat `{describe_name}` with `path` copied from `expand` or `variants` for the fields you need. Read the returned schemas and instructions, then call `{call_name}(group=..., tool=..., arguments=...)`.
+For large tools, copy an item's `pointer` into `{describe_name}` to inspect its value. Follow `next_offset` with the same pointer. Read the returned schemas and instructions, then call `{call_name}(group=..., tool=..., arguments=...)`.
 
 On timeout, cancellation, or uncertain failure, inspect the outcome before retrying a mutation.
 
@@ -22,7 +22,7 @@ When CodeAct is present, await these same functions with keyword arguments. Only
 <best-practices>
 Search with short operation keywords: any word can match the tool name, description, group identifier, or input parameter names and descriptions. Exact local or `group__tool` names rank first without hiding other candidates, followed by distinct keyword coverage and field relevance. Select a group when known; omit it when unsure. An empty query browses. `detail="auto"` returns summaries except when the entire candidate set is one exact match whose complete definition is small, at offset 0. Use `summary` to browse cheaply or `full` to request complete definitions explicitly.
 
-Check the returned `detail`. If you already know the identity, describe it directly without searching.
+Check `detail`. Describe a known identity directly. `full` contains the complete tool. `index` lists child pointers and includes `value` when it fits. `fragment` returns a selected JSON value; `text` pages a long string by character offset. Pointers start at the tool entry. For example, inspect `/parameters_json_schema/properties/options`; follow `#/$defs/Options` at `/parameters_json_schema/$defs/Options`. Check `/instructions` and `/return_schema` as needed.
 
 Supply required fields and respect enums, nested objects, and omission versus null. Reuse known current schemas. A discovered business name is not a top-level callable.
 

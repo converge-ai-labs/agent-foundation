@@ -29,18 +29,18 @@ proxy = ToolSearchCapability(
 )
 ```
 
-运行时模型遵循标准三步路径（或直接使用 `detail="full"` 一步获取完整定义）：
+模型先搜索工具，再查看定义，最后调用工具。定义较小时，`discover_tools(query="customer_name", detail="full")` 可合并前两步：
 
 | 控制工具                          | 用途                                                                 |
 | --------------------------------- | -------------------------------------------------------------------- |
 | `discover_tools`                  | 关键词搜索（`detail="auto"`、`"summary"` 或 `"full"`；可选 `group`） |
-| `describe_tool`                   | 查看工具参数概览或读取单个字段的 JSON Schema                         |
+| `describe_tool`                   | 查看工具定义，或用 JSON 指针读取指定内容                             |
 | `call_tool`                       | 按 `(group, tool, arguments)` 调用目标工具并执行正常校验与权限检查   |
 | `list_tool_groups` / `list_tools` | 浏览可用领域并按 `next_offset` 分页枚举成员工具                      |
 
-确定工具名后，可以直接调用 `describe_tool(group="crm", tool="lookup")`。默认的 `detail="auto"` 会完整返回较小的定义。参数较多时，先看 `required` 和 `fields`，再把 `expand` 或 `variants` 中的路径传给 `path` 查看细节。已知路径时可以直接传 `options.max_usage`。用 `detail="summary"` 只看概览，用 `detail="full"` 获取字节上限内的完整定义。
+调用 `describe_tool(group="crm", tool="customer_name")` 可获取完整定义（`full`）。如果结果超过 `max_search_bytes` 或 20,000 个字符，工具会返回索引（`index`），列出每个子项的 `pointer`，并尽量附上完整的 `value`。再次调用时传入索引中的指针，例如 `pointer="/parameters_json_schema/properties/customer_id"`，即可读取该字段的定义（`fragment`）。
 
-默认由系统决定展开哪些字段。如果希望优先展示某个对象的子字段，可以在 Pydantic 字段上设置 `json_schema_extra={"x-a13n-discovery": "expand"}`。设为 `"collapse"` 时会显示查询路径。这些设置仅影响概览。
+RFC 6901 指针从工具定义的根节点开始。可直接读取 `/instructions` 或 `/return_schema`。如果输入参数引用了 `#/$defs/Options`，请读取 `/parameters_json_schema/$defs/Options`。索引或长文本（`text`）有多页时，保持指针不变，把 `next_offset` 作为下一次调用的 `offset`，直到 `next_offset` 为 null。
 
 分组仅改变 Schema 发现方式——调用仍完整经过参数校验、[受管工具权限](managed-tools.md#select-tool-permissions)、人工审批与[客户端工具反馈](client-tools.md)。如需在 `CodeAct` 中调用分组工具，请用 `CodeActPolicyToolset` 包装底层工具源（见 [CodeAct](delegation-and-codeact.md#codeact)）。
 

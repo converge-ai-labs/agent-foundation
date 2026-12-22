@@ -29,18 +29,18 @@ proxy = ToolSearchCapability(
 )
 ```
 
-At runtime, the Model follows a three-step path (or `detail="full"` in one call):
+The Model can search, inspect a definition, then call the tool. `discover_tools(detail="full", query="customer_name")` combines the first two steps when the definition fits:
 
 | Control tool                      | Purpose                                                                      |
 | --------------------------------- | ---------------------------------------------------------------------------- |
 | `discover_tools`                  | Keyword search (`detail="auto"`, `"summary"`, or `"full"`; optional `group`) |
-| `describe_tool`                   | Inspect a tool's inputs or load one field's JSON Schema                      |
+| `describe_tool`                   | Inspect the definition or select a JSON value by pointer                     |
 | `call_tool`                       | Invoke `(group, tool, arguments)` through normal validation and permissions  |
 | `list_tool_groups` / `list_tools` | Browse available domains and paginate member tools (`next_offset`)           |
 
-Call `describe_tool(group="crm", tool="lookup")` with the exact identity. The default `detail="auto"` returns small definitions in full. For large inputs, read `required` and `fields`, then pass an `expand` or `variants` value as `path` to inspect that part. A known path such as `options.max_usage` works directly. Use `detail="summary"` for an overview or `detail="full"` for the exact schema within the byte limit.
+Call `describe_tool(group="crm", tool="customer_name")` to read the complete definition (`full`). If it exceeds `max_search_bytes` or 20,000 characters, `index` lists each child’s `pointer` and includes its `value` when it fits. Copy a pointer into the same call, for example `pointer="/parameters_json_schema/properties/customer_id"`, to read the selected value (`fragment`).
 
-To guide the overview, set `json_schema_extra={"x-a13n-discovery": "expand"}` on a Pydantic object field to prioritize its children, or use `"collapse"` to show a path. Omit the setting for automatic selection. These hints affect only the overview.
+RFC 6901 pointers start at the tool entry. Read `/instructions` or `/return_schema` directly. For a local input reference like `#/$defs/Options`, request `/parameters_json_schema/$defs/Options`. For an `index` or a long string (`text`), pass `next_offset` as `offset` with the same pointer until `next_offset` is null.
 
 Grouping changes schema discovery only—calls still pass through normal validation, [managed tool permissions](managed-tools.md#select-tool-permissions), approvals, and [client-tool feedback](client-tools.md). To make grouped tools callable inside `CodeAct`, wrap the underlying source in `CodeActPolicyToolset` (see [CodeAct](delegation-and-codeact.md#codeact)).
 
