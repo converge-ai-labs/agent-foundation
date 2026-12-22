@@ -8,10 +8,6 @@ import pytest
 from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.providers.environment.e2b.connection import close_sandbox, open_sandbox
 from e2b import AsyncSandbox
-from e2b.api.client.models.sandbox_detail import SandboxDetail
-from e2b.api.client.models.sandbox_lifecycle import SandboxLifecycle
-from e2b.api.client.models.sandbox_on_timeout import SandboxOnTimeout
-from e2b.api.client.models.sandbox_state import SandboxState
 from e2b.api.client_async import AsyncApiClient
 from e2b.connection_config import ApiParams
 
@@ -21,20 +17,22 @@ pytestmark = pytest.mark.anyio
 @pytest.mark.parametrize("case", ["running", "paused", "auto_resume", "missing_token", "absent"])
 async def test_read_only_attachment_preserves_secure_token_and_rejects_unsafe_targets(monkeypatch, case):
     now = datetime.now(UTC)
-    detail = SandboxDetail(
-        template_id="template-test",
-        sandbox_id="sandbox-test",
-        client_id="client-test",
-        started_at=now,
-        end_at=now + timedelta(hours=1),
-        envd_version="0.6.2",
-        cpu_count=2,
-        memory_mb=512,
-        disk_size_mb=512,
-        state=SandboxState.PAUSED if case == "paused" else SandboxState.RUNNING,
-        envd_access_token="" if case == "missing_token" else "execution-token",
-        lifecycle=SandboxLifecycle(auto_resume=case == "auto_resume", on_timeout=SandboxOnTimeout.KILL),
-    )
+    detail = {
+        "templateID": "template-test",
+        "sandboxID": "sandbox-test",
+        "clientID": "client-test",
+        "startedAt": now.isoformat(),
+        "endAt": (now + timedelta(hours=1)).isoformat(),
+        "envdVersion": "0.6.2",
+        "cpuCount": 2,
+        "memoryMB": 512,
+        "diskSizeMB": 512,
+        "state": "paused" if case == "paused" else "running",
+        "pausedRetentionSeconds": None,
+        "expiresAt": None,
+        "envdAccessToken": "" if case == "missing_token" else "execution-token",
+        "lifecycle": {"autoResume": case == "auto_resume", "onTimeout": "kill"},
+    }
     calls = []
 
     def request(request):
@@ -43,7 +41,7 @@ async def test_read_only_attachment_preserves_secure_token_and_rejects_unsafe_ta
         return (
             httpx.Response(404, json={"code": 404, "message": "not found"})
             if case == "absent"
-            else httpx.Response(200, json=detail.to_dict())
+            else httpx.Response(200, json=detail)
         )
 
     def client(config):

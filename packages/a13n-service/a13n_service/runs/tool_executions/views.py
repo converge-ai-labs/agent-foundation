@@ -2,7 +2,7 @@
 
 import json
 from datetime import datetime
-from typing import Literal
+from typing import Literal, cast
 
 from a13n_harness.tool_execution import ExternalExecutionKind, ToolExecutionRecord
 from a13n_harness.tool_execution_payload import ToolExecutionPayload as Payload
@@ -260,7 +260,7 @@ async def observe(
             execution=execution,
             source="live",
             shell=ShellPreview(
-                status=ProcessStatusProjection(**cached.status.model_dump()),
+                status=cast(ProcessStatusProjection, cached.status.model_dump()),
                 stdout=_stream_preview(cached.stdout),
                 stderr=_stream_preview(cached.stderr),
             ),

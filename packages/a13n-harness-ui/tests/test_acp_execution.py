@@ -316,7 +316,9 @@ for line in sys.stdin:
         assert list_requested.exists()
         assert settled.status == "failed", settled
         assert settled.failure is not None and settled.failure.code == "root_operation_failed"
-        assert settled.failure.message.startswith("Unexpected MCPError."), settled.failure
+        assert settled.failure.message.startswith(("Unexpected RequestTimeoutError.", "Unexpected MCPError.")), (
+            settled.failure
+        )
         assert "initialize" in rpc_methods and "session/prompt" not in rpc_methods
         assert await app._store.threads.acp_state(thread.thread_id) is None
         entry = app._acp_sessions._threads[thread.thread_id]

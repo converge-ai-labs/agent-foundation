@@ -721,7 +721,7 @@ class RunView(BaseModel):
     # attempt list can hold more.
     attempts: int
     max_attempts: int
-    output: JsonValue | None
+    output: "JsonValue | None"
     failure: Failure | None
     usage_at_seal: dict[str, JsonValue] | None
     labels: dict[str, str]
