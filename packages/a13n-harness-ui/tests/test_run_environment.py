@@ -91,8 +91,10 @@ async def test_run_environment_override_is_captured_without_changing_thread(tmp_
 def browser_runtime(monkeypatch):
     from unittest.mock import AsyncMock, Mock
 
+    import a13n_harness_ui.browser as browser_module
     from a13n_harness.capabilities.browser.cdp import Chromium
     from a13n_harness_ui.browser import HostBrowsers
+    from a13n_harness_ui.browser_setup import BrowserExecutable, BrowserSetup
 
     runtime = Chromium(Mock())
     runtime.close = AsyncMock()
@@ -100,6 +102,18 @@ def browser_runtime(monkeypatch):
     async def launch(host):
         host.runtime = runtime
 
+    monkeypatch.setattr(
+        browser_module,
+        "require_browser",
+        AsyncMock(
+            return_value=BrowserSetup(
+                platform="macos",
+                supported=True,
+                ready=True,
+                browser=BrowserExecutable(name="Chrome", path="/Applications/Chrome", source="custom"),
+            )
+        ),
+    )
     monkeypatch.setattr(HostBrowsers, "launch", launch)
     return runtime
 
@@ -629,17 +643,22 @@ async def test_management_publication_is_independent_from_sessions_and_rejects_s
 async def test_run_completes_without_waiting_for_browser(tmp_path, monkeypatch, browser_runtime, blocked):
     import asyncio
 
-    from a13n_harness_ui.browser import HostBrowsers
+    import a13n_harness_ui.browser as browser_module
     from a13n_harness_ui.browser_context import BrowserContextCapability
+    from a13n_harness_ui.browser_setup import BrowserExecutable, BrowserSetup
 
     entered, release = asyncio.Event(), asyncio.Event()
     captured = []
 
-    async def launch(host):
-        # A connected CDP runtime is not ready until initialization finishes.
-        host.runtime = browser_runtime
+    async def slow_require(*_args, **_kwargs):
         entered.set()
         await release.wait()
+        return BrowserSetup(
+            platform="macos",
+            supported=True,
+            ready=True,
+            browser=BrowserExecutable(name="Chrome", path="/Applications/Chrome", source="custom"),
+        )
 
     class Reconstructor(_CompletedReconstructor):
         def reconstruct(self, composition, *, root_capabilities=(), **kwargs):
@@ -647,7 +666,7 @@ async def test_run_completes_without_waiting_for_browser(tmp_path, monkeypatch, 
             return super().reconstruct(composition, root_capabilities=root_capabilities, **kwargs)
 
     if blocked == "startup":
-        monkeypatch.setattr(HostBrowsers, "launch", launch)
+        monkeypatch.setattr(browser_module, "require_browser", slow_require)
     async with open_harness_ui_app(
         _settings(tmp_path / "state"),
         configuration_path=_write_configuration(tmp_path),
@@ -676,8 +695,9 @@ async def test_run_completes_without_waiting_for_browser(tmp_path, monkeypatch, 
                 assert context.backend is None and "starting" in context.unavailable
                 assert context.get_toolset() is None
                 release.set()
-                await host.prepare()
-                assert host.runtime_state().status == "ready"
+                async with asyncio.timeout(5):
+                    while host.runtime_state().status != "ready":
+                        await asyncio.sleep(0.01)
                 assert context.backend is None  # Recovery cannot mutate an admitted Run.
                 receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Try the next Run")
                 assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed

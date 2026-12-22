@@ -1715,3 +1715,134 @@ async def test_wayland_takeover_succeeds_when_dialog_blocks_window_title_lookup(
     assert not browsers.runtime.pages
     browsers.runtime.activate.assert_awaited_once()
     browsers.clear_lease()
+
+
+async def test_local_auto_startup_stays_lazy_until_first_browser_use(tmp_path, monkeypatch):
+    from a13n_harness_ui import browser as module
+    from a13n_harness_ui.browser_context import BrowserContextCapability
+    from a13n_harness_ui.browser_setup import BrowserExecutable, BrowserSetup
+
+    preparation = BrowserSetup(
+        platform="macos",
+        supported=True,
+        ready=True,
+        browser=BrowserExecutable(name="Chrome", path="/Applications/Chrome", source="system"),
+    )
+    require = AsyncMock(return_value=preparation)
+    monkeypatch.setattr(module, "require_browser", require)
+    host = HostBrowsers(root=tmp_path, available=True, authorize=AsyncMock())
+    runtime = Chromium(Mock())
+    runtime.close = AsyncMock()
+    page = Page("lazy-target", "lazy-session")
+    runtime.pages[page.target] = page
+    runtime.send = AsyncMock(return_value={"targetInfos": [{"type": "page", "targetId": page.target}]})
+    runtime.create = AsyncMock(return_value=page)
+
+    async def observe(target_page, query=None):
+        target_page.requires_observation = False
+        return BrowserObservation("", "", ())
+
+    runtime.observe = AsyncMock(side_effect=observe)
+    runtime.navigate = AsyncMock(return_value="Navigated")
+    runtime.viewport = AsyncMock(return_value=BrowserSize(width=1280, height=720))
+
+    async def launch() -> None:
+        host.runtime = runtime
+        host.runtime_failed = False
+
+    host.launch = AsyncMock(side_effect=launch)
+    host.focus = AsyncMock()
+    host.layout = AsyncMock()
+
+    await host.prepare_startup()
+    require.assert_awaited_once()
+    host.launch.assert_not_awaited()
+    assert host.runtime_state().status == "ready"
+    assert host.state("thread-lazy").status == "enabled"
+
+    binding = await host.admit("thread-lazy")
+    assert binding is not None
+    host.launch.assert_not_awaited()
+
+    backend = host.backend("thread-lazy", binding)
+    context = BrowserContextCapability(backend)
+    assert await context.availability() is True
+    assert await backend.tabs("list") == ()
+    host.launch.assert_not_awaited()
+
+    await backend.navigate("https://example.com")
+    host.launch.assert_awaited_once()
+    runtime.create.assert_awaited_once()
+    runtime.navigate.assert_awaited_once()
+
+
+async def test_reclaim_local_profile_cleans_stale_locks_and_only_verified_orphans(tmp_path, monkeypatch):
+    import socket
+
+    from a13n_harness_ui import browser_drivers as drivers
+
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "SingletonLock").symlink_to(f"{socket.gethostname()}-999991")
+    (profile / "SingletonCookie").write_text("cookie")
+    (profile / "SingletonSocket").write_text("socket")
+    monkeypatch.setattr(drivers, "_process_alive", lambda pid: False)
+
+    await drivers.reclaim_local_profile(profile)
+    for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+        assert not (profile / name).exists()
+
+    # A live process that does NOT own this exact --user-data-dir must never be killed.
+    (profile / "SingletonLock").symlink_to(f"{socket.gethostname()}-42424")
+    terminate_pid = AsyncMock()
+    monkeypatch.setattr(drivers, "_process_alive", lambda pid: pid == 42424)
+    monkeypatch.setattr(drivers, "_process_owns_profile", AsyncMock(return_value=False))
+    monkeypatch.setattr(drivers, "_terminate_pid", terminate_pid)
+    await drivers.reclaim_local_profile(profile)
+    terminate_pid.assert_not_awaited()
+    assert (profile / "SingletonLock").is_symlink()
+
+    # A verified orphaned Harness browser owning this profile is terminated and its lock removed.
+    alive = {42424}
+
+    async def kill_orphan(pid: int) -> None:
+        alive.discard(pid)
+
+    monkeypatch.setattr(drivers, "_process_alive", lambda pid: pid in alive)
+    monkeypatch.setattr(drivers, "_process_owns_profile", AsyncMock(return_value=True))
+    monkeypatch.setattr(drivers, "_terminate_pid", AsyncMock(side_effect=kill_orphan))
+    await drivers.reclaim_local_profile(profile)
+    assert 42424 not in alive
+    assert not (profile / "SingletonLock").exists()
+
+
+async def test_keepalive_close_cleans_up_local_chromium_process(browsers):
+    browsers.keepalive = "keepalive-target"
+    browsers.process = Mock(returncode=None, wait=AsyncMock(return_value=0))
+    browsers.close_runtime = AsyncMock()
+    browsers.page_closed("keepalive-target")
+    assert browsers.runtime_failed
+    assert browsers._cleanup_task is not None
+    await browsers._cleanup_task
+    browsers.close_runtime.assert_awaited_once()
+
+
+async def test_chromium_exit_code_zero_reports_profile_lock_conflict(tmp_path, monkeypatch):
+    import a13n_harness_ui.browser as module
+    from a13n_harness_ui.browser_setup import BrowserExecutable, BrowserSetup
+
+    host = HostBrowsers(root=tmp_path, available=True, authorize=AsyncMock())
+    desktop = AsyncMock()
+    desktop.env = {}
+    desktop.chromium_arguments = ()
+    preparation = BrowserSetup(
+        platform="macos",
+        supported=True,
+        ready=True,
+        browser=BrowserExecutable(name="Chrome", path="/Applications/Chrome", source="custom"),
+    )
+    monkeypatch.setattr(module, "require_browser", AsyncMock(return_value=preparation))
+    monkeypatch.setattr(module, "MacDesktop", Mock(return_value=desktop))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=Mock(pid=12345, returncode=0)))
+    with pytest.raises(RuntimeError, match="code 0"):
+        await host.launch()
