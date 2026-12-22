@@ -1,13 +1,11 @@
 """Bounded checkpoint collection from durable roots and two age observations."""
 
 import asyncio
-from collections import deque
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
-from itertools import batched
 from pathlib import Path
 from stat import S_ISREG
 from time import monotonic, time
@@ -27,11 +25,12 @@ from .continuations import ContinuationDisplayV2, ContinuationPayload, DisplayPa
 from .contracts import ReferencedContinuation, StoredChildCheckpoint
 from .database import DatabaseSessions, short_session
 from .display_index import DisplayIndex, live_sidecars
-from .display_pages import DisplayContent, DisplayPage
+from .display_pages import DisplayPage
 from .models import ChildExecutionRecord, PlannedRestartRecord, ScheduleOccurrenceRecord, ThreadRecord
 from .objects import OBJECT_GRACE_SECONDS, ImmutableObjectStore, ObjectKind, ObjectRef
 
 _SWEEP_SECONDS = 30
+_BATCH_SIZE = 64
 
 # Unlink outer manifests before their payload families. Within the display
 # chain, visit newer files first without opening any unreachable object.
@@ -44,7 +43,12 @@ _MANAGED = (
     ObjectKind.display_page,
     ObjectKind.display_content,
 )
-_LEAVES = {ObjectKind.continuation_state, ObjectKind.thread_initial_state, ObjectKind.run_composition}
+_LEAVES = {
+    ObjectKind.continuation_state,
+    ObjectKind.thread_initial_state,
+    ObjectKind.run_composition,
+    ObjectKind.display_content,
+}
 _OBSERVATIONS = TypeAdapter(dict[str, tuple[int, FiniteFloat]])
 
 
@@ -62,12 +66,46 @@ class SweepResult:
     verified_reads: int = 0
     cache_hits: int = 0
     reclaimed: int = 0
+    failure: str | None = None
 
 
-def _snapshot_refs(rows: tuple[Any, ...]) -> Iterator[ObjectRef]:
+@dataclass(slots=True)
+class _Mark:
+    candidates: dict[ObjectRef, int] = field(default_factory=dict)
+    verified: set[ObjectRef] = field(default_factory=set)
+    reads: int = 0
+    hits: int = 0
+    eligible: list[tuple[ObjectRef, int]] | None = None
+    roots: int = 0
+    reclaimed: int = 0
+
+    def report(self) -> SweepResult:
+        return SweepResult(
+            roots=self.roots,
+            reachable=len(self.verified),
+            candidates=len(self.candidates),
+            verified_reads=self.reads,
+            cache_hits=self.hits,
+            reclaimed=self.reclaimed,
+        )
+
+
+def _failure(stage: str, exc: Exception) -> str:
+    detail = type(exc).__name__
+    if isinstance(exc, ObjectIntegrityError):
+        detail += f" code={exc.code}"
+    elif isinstance(exc, OSError):
+        detail += f" errno={exc.errno}"
+    return f"stage={stage} error={detail}"
+
+
+def _snapshot_refs(rows: tuple[Any, ...], *, include_sidecars: bool = True) -> Iterator[ObjectRef]:
     initial, selected, completion, children, outcomes, occurrences, restart, sidecars = rows
-    for digest, _, _ in sidecars:
-        yield ObjectRef(object_kind=ObjectKind.continuation_display, object_schema_version="1", logical_digest=digest)
+    if include_sidecars:
+        for digest, _, _ in sidecars:
+            yield ObjectRef(
+                object_kind=ObjectKind.continuation_display, object_schema_version="1", logical_digest=digest
+            )
     for kind, pairs in (
         (ObjectKind.thread_initial_state, initial),
         (ObjectKind.continuation, selected),
@@ -189,40 +227,52 @@ class CheckpointPruner:
         # Sample before reading the snapshot: a concurrent commit must invalidate
         # the next check, even if the current read did not yet see it.
         current = await self._roots()
-        if current != snapshot:
-            return current
+        changed = current != snapshot
+        if changed:
+            checked.clear()
         checked[driver] = stamp
-        return None
+        return current if changed else None
 
-    def _mark(self, roots: set[ObjectRef], known: set[ObjectRef] | None = None) -> tuple[set[ObjectRef], int, int]:
-        reachable = set() if known is None else known
-        queue = deque(roots - reachable)
-        reachable.update(queue)
-        cache = {} if known is None else self._edges
-        hits = reads = 0
-        while queue:
-            ref = queue.popleft()
-            path = self._objects._path_for(ref)
-            info = path.stat(follow_symlinks=False)
-            if not S_ISREG(info.st_mode):
-                raise ValueError("Checkpoint reference is not a regular file")
-            if ref.object_kind in _LEAVES:
+    def _mark(self, roots: set[ObjectRef], mark: _Mark) -> dict[ObjectRef, str]:
+        # Retain every observed reference, but share a traversal with other
+        # roots only after all of its dependencies have verified.
+        failures = {}
+        cache = self._edges if mark.roots else {}
+        mark.roots = len(roots)
+        for root in roots:
+            if root in mark.verified:
                 continue
-            identity = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-            old = self._edges.get(ref)
-            if old is not None and old[0] == identity:
-                children = old[1]
-                hits += 1
-            else:
-                children = self._read_edges(ref)
-                reads += 1
-            cache[ref] = identity, children
-            for child in children:
-                if child not in reachable:
-                    reachable.add(child)
-                    queue.append(child)
+            seen = {root}
+            pending = [root]
+            while pending:
+                ref = pending.pop()
+                mark.candidates.pop(ref, None)
+                try:
+                    info = self._objects._path_for(ref).stat(follow_symlinks=False)
+                    if not S_ISREG(info.st_mode):
+                        raise ValueError("Checkpoint reference is not a regular file")
+                    if ref.object_kind in _LEAVES:
+                        continue
+                    identity = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                    old = self._edges.get(ref)
+                    if old is not None and old[0] == identity:
+                        children = old[1]
+                        mark.hits += 1
+                    else:
+                        children = self._read_edges(ref)
+                        mark.reads += 1
+                    cache[ref] = identity, children
+                except (OSError, ValueError, ObjectIntegrityError) as exc:
+                    failures[root] = f"{_failure('mark', exc)} root={root.object_kind} object={ref.object_kind}"
+                    continue
+                for child in children:
+                    if child not in mark.verified and child not in seen:
+                        seen.add(child)
+                        pending.append(child)
+            if root not in failures:
+                mark.verified.update(seen)
         self._edges = cache
-        return reachable, reads, hits
+        return failures
 
     def _read_edges(self, ref: ObjectRef) -> tuple[ObjectRef, ...]:
         read = self._objects._read_model
@@ -252,9 +302,6 @@ class CheckpointPruner:
                 if isinstance(display, ContinuationDisplayV2):
                     return display.dependencies()
                 previous = display.archive.prefix
-            case ObjectKind.display_content:
-                read(ref, DisplayContent, None)
-                return ()
             case ObjectKind.display_page:
                 return read(ref, DisplayPage, None).dependencies()
             case ObjectKind.display_segment:
@@ -264,8 +311,8 @@ class CheckpointPruner:
                 raise ValueError("Unknown checkpoint edge kind")
         return () if previous is None else (_require(previous, ObjectKind.display_segment),)
 
-    def _old_files(self, cutoff: float) -> list[tuple[ObjectRef, int]]:
-        files = []
+    def _old_files(self, cutoff: float) -> dict[ObjectRef, int]:
+        files = {}
         for kind in _MANAGED:
             aged = []
             for ref in self._objects.reference_entries(kind):
@@ -274,17 +321,17 @@ class CheckpointPruner:
                         info = self._objects._path_for(ref).stat(follow_symlinks=False)
                         if S_ISREG(info.st_mode) and info.st_mtime < cutoff:
                             aged.append((info.st_mtime_ns, ref.logical_digest, ref))
-            files.extend((ref, stamp) for stamp, _, ref in sorted(aged, key=lambda item: item[:2], reverse=True))
+            files.update((ref, stamp) for stamp, _, ref in sorted(aged, key=lambda item: item[:2], reverse=True))
         return files
 
-    def _observe(self, candidates: list[tuple[ObjectRef, int]], now: float) -> list[tuple[ObjectRef, int]]:
+    def _observe(self, candidates: dict[ObjectRef, int], now: float) -> list[tuple[ObjectRef, int]]:
         try:
             old = _OBSERVATIONS.validate_json(self._ledger.read_bytes())
         except (FileNotFoundError, ValueError):
             old = {}
         entries = {}
         eligible = []
-        for ref, stamp in candidates:
+        for ref, stamp in candidates.items():
             key = _edge_key(ref)
             prior = old.get(key)
             if prior is not None and prior[0] == stamp and 0 < prior[1] <= now:
@@ -303,28 +350,33 @@ class CheckpointPruner:
                 stage.unlink(missing_ok=True)
         return eligible
 
-    def _observe_root_change(
-        self,
-        current: tuple[Any, ...],
-        reachable: set[ObjectRef],
-        candidates: list[tuple[ObjectRef, int]],
-        now: float,
-        report: SweepResult,
-    ) -> SweepResult:
-        # Follow only newly reachable edges, including shared payloads whose mtime did not change.
-        try:
-            self._mark(set(_snapshot_refs(current)), reachable)
-        except (OSError, ValueError, ObjectIntegrityError):
-            # An unverifiable graph cannot establish which observations remain valid.
-            self._observe([], now)
-            return replace(report, status="incomplete")
-        self._observe([item for item in candidates if item[0] not in reachable], now)
-        return replace(report, status="roots_changed")
+    def _advance(self, roots: set[ObjectRef], mark: _Mark, now: float) -> dict[ObjectRef, str]:
+        previous = len(mark.candidates)
+        failures = self._mark(roots, mark)
+        if mark.eligible is None:
+            if not failures:
+                mark.eligible = self._observe(mark.candidates, now)
+        elif len(mark.candidates) != previous:
+            # A refresh can only withdraw candidates. Never promote a first
+            # observation to an eligible file within the same pass.
+            self._observe(mark.candidates, now)
+        return failures
+
+    async def _revoke_sidecars(self, snapshot: tuple[Any, ...], failures: dict[ObjectRef, str]) -> None:
+        index = DisplayIndex(self._sessions)
+        broken = {ref.logical_digest for ref in failures}
+        for digest, thread_id, source_id in snapshot[-1]:
+            if digest in broken:
+                await index.revoke_sidecar(thread_id, source_id, digest)
 
     async def prune(self, *, limit: int | None = None) -> int:
         result = await self.sweep(limit=limit)
         if result.status == "incomplete":
-            get_logger(__name__).warning("Checkpoint collection incomplete; totals unavailable")
+            get_logger(__name__).warning(
+                "Checkpoint collection incomplete: %s; %d reclaimed in completed batches",
+                result.failure,
+                result.reclaimed,
+            )
         else:
             get_logger(__name__).info(
                 "Checkpoint collection: %s, %d candidates, %d reclaimed",
@@ -342,72 +394,74 @@ class CheckpointPruner:
                 return await self._collect(limit, dry_run=dry_run)
         except Timeout:
             return SweepResult(status="busy")
-        except (OSError, ValueError, ObjectIntegrityError):
-            return SweepResult(status="incomplete")
+        except (OSError, ValueError, ObjectIntegrityError) as exc:
+            return SweepResult(status="incomplete", failure=_failure("lock", exc))
 
     async def _collect(self, limit: int | None, *, dry_run: bool) -> SweepResult:
-        now = self._clock()
-        cutoff = now - OBJECT_GRACE_SECONDS
-        old = await to_thread.run_sync(self._old_files, cutoff)
-        if not old and not dry_run:
-            await _mutate(self._observe, [], now)
-            return SweepResult()
-        snapshot = await self._roots()
-        roots = set(_snapshot_refs(snapshot))
+        mark = _Mark()
+        stage = "scan"
         try:
-            reachable, reads, hits = await to_thread.run_sync(self._mark, roots)
-        except (OSError, ValueError, ObjectIntegrityError):
-            sidecars = snapshot[-1]
-            if dry_run or not sidecars:
-                raise
-            # The durable graph must verify independently before a broken
-            # disposable sidecar is blamed for a failed mark.
-            await to_thread.run_sync(self._mark, set(_snapshot_refs((*snapshot[:-1], ()))))
-            index = DisplayIndex(self._sessions)
-            for digest, thread_id, source_id in sidecars:
-                ref = ObjectRef(
-                    object_kind=ObjectKind.continuation_display, object_schema_version="1", logical_digest=digest
-                )
-                try:
-                    await to_thread.run_sync(self._mark, {ref})
-                except (OSError, ValueError, ObjectIntegrityError):
-                    await index.revoke_sidecar(thread_id, source_id, digest)
-            return SweepResult(status="roots_changed")
-        candidates = [item for item in old if item[0] not in reachable]
-        report = SweepResult(
-            roots=len(roots),
-            reachable=len(reachable),
-            candidates=len(candidates),
-            verified_reads=reads,
-            cache_hits=hits,
-        )
-        if dry_run:
-            return report
-        eligible = await _mutate(self._observe, candidates, now)
-        if not eligible:
-            if candidates and (current := await self._roots()) != snapshot:
-                return await _mutate(self._observe_root_change, current, reachable, candidates, now, report)
-            return report
-        if limit is None:
-            limit = len(eligible)
-        deadline = monotonic() + _SWEEP_SECONDS
-        reclaimed = 0
-        checked: dict[object, tuple[int, int]] = {}
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="checkpoint-unlink") as helper:
-            for batch in batched(eligible[:limit], 64, strict=False):
-                if monotonic() >= deadline:
-                    return replace(report, status="bounded", reclaimed=reclaimed)
-                if (current := await self._changed_snapshot(snapshot, checked)) is not None:
-                    return await _mutate(
-                        self._observe_root_change,
-                        current,
-                        reachable,
-                        candidates,
-                        now,
-                        replace(report, reclaimed=reclaimed),
+            now = self._clock()
+            cutoff = now - OBJECT_GRACE_SECONDS
+            mark.candidates = await to_thread.run_sync(self._old_files, cutoff)
+            if not mark.candidates and not dry_run:
+                stage = "ledger"
+                await _mutate(self._observe, {}, now)
+                return SweepResult()
+            stage = "roots"
+            snapshot = await self._roots()
+            roots = set(_snapshot_refs(snapshot))
+            if dry_run:
+                failures = await to_thread.run_sync(self._mark, roots, mark)
+                if failures:
+                    return SweepResult(status="incomplete", failure=next(iter(failures.values())))
+                return mark.report()
+
+            stage = "ledger"
+            failures = await _mutate(self._advance, roots, mark, now)
+            checked: dict[object, tuple[int, int]] = {}
+            offset = 0
+            deadline = monotonic() + _SWEEP_SECONDS
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="checkpoint-unlink") as helper:
+                while monotonic() < deadline:
+                    stage = "roots"
+                    current = await self._changed_snapshot(snapshot, checked)
+                    if failures:
+                        # Same-Run selection can immediately unlink the old checkpoint.
+                        # Only failures still rooted in SQLite block the next batch.
+                        durable = _snapshot_refs(current or snapshot, include_sidecars=False)
+                        failure = next((failures[root] for root in durable if root in failures), None)
+                        if failure is not None:
+                            if mark.eligible is not None:
+                                # A new unreadable parent could hide any candidate.
+                                stage = "ledger"
+                                await _mutate(self._observe, {}, now)
+                            return replace(mark.report(), status="incomplete", failure=failure)
+                        if current is None:
+                            stage = "sidecar"
+                            await self._revoke_sidecars(snapshot, failures)
+                            return replace(mark.report(), status="roots_changed")
+                    if current is not None:
+                        snapshot = current
+                        roots = set(_snapshot_refs(snapshot))
+                        stage = "ledger"
+                        failures = await _mutate(self._advance, roots, mark, now)
+                        continue
+                    eligible = mark.eligible
+                    assert eligible is not None
+                    end = len(eligible) if limit is None else min(len(eligible), limit)
+                    batch = tuple(
+                        item for item in eligible[offset : min(end, offset + _BATCH_SIZE)] if item[0] in mark.candidates
                     )
-                removed = await _mutate(self._objects.remove_gc_batch, batch, cutoff, helper)
-                if removed is None:
-                    return replace(report, status="busy", reclaimed=reclaimed)
-                reclaimed += removed
-        return replace(report, status="bounded" if len(eligible) > limit else "complete", reclaimed=reclaimed)
+                    if batch:
+                        stage = "unlink"
+                        removed = await _mutate(self._objects.remove_gc_batch, batch, cutoff, helper)
+                        if removed is None:
+                            return replace(mark.report(), status="busy")
+                        mark.reclaimed += removed
+                    offset += _BATCH_SIZE
+                    if offset >= end:
+                        return replace(mark.report(), status="bounded") if end < len(eligible) else mark.report()
+            return replace(mark.report(), status="bounded")
+        except (OSError, ValueError, ObjectIntegrityError) as exc:
+            return replace(mark.report(), status="incomplete", failure=_failure(stage, exc))
