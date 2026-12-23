@@ -277,7 +277,7 @@ Las tablas se generan a partir de `Settings`. Si modificas esas definiciones, vu
 | `provisioning.cloudflare.enabled`  | `A13N_PROVISIONING__CLOUDFLARE` (campo JSON `enabled`)  | booleano              | default=false                                                                                                                                                                          |
 | `provisioning.cloudflare.wrangler` | `A13N_PROVISIONING__CLOUDFLARE` (campo JSON `wrangler`) | cadena                | format="path"; default="/usr/local/bin/wrangler"                                                                                                                                       |
 | `provisioning.cloudflare.regctl`   | `A13N_PROVISIONING__CLOUDFLARE` (campo JSON `regctl`)   | cadena                | format="path"; default="/usr/local/bin/regctl"                                                                                                                                         |
-| `provisioning.cloudflare.image`    | `A13N_PROVISIONING__CLOUDFLARE` (campo JSON `image`)    | cadena                | `pattern="^ghcr\\.io/converge-ai-labs/a13n-sandbox(@sha256:[0-9a-f]{64}\|:[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?-slim)$"`; default="ghcr.io/converge-ai-labs/a13n-sandbox:1.0.0-slim" |
+| `provisioning.cloudflare.image`    | `A13N_PROVISIONING__CLOUDFLARE` (campo JSON `image`)    | cadena                | `pattern="^ghcr\\.io/converge-ai-labs/a13n-sandbox(@sha256:[0-9a-f]{64}\|:[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?-slim)$"`; default="ghcr.io/converge-ai-labs/a13n-sandbox:1.1.0-slim" |
 
 ## `memory`
 

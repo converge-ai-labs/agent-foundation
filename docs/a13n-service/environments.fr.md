@@ -81,7 +81,7 @@ Si vous omettez `recipe.image`, Service utilise la version validée de son image
 
 | Version de Service                                                    | Tag par défaut |
 | --------------------------------------------------------------------- | -------------- |
-| Stable ou RC                                                          | `1.0.0`        |
+| Stable ou RC                                                          | `1.1.0`        |
 | Depuis les sources (`0.0.0`, y compris avec suffixe local) ou `.devN` | `dev`          |
 
 Pour épingler une autre image, indiquez son tag ou son empreinte. Contrôlez le téléchargement avec `pull_policy` (`if_missing` ou `never`). Les instances existantes conservent l’image résolue jusqu’à leur recréation.

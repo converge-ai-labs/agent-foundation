@@ -81,7 +81,7 @@ Ohne `recipe.image` verwendet Service das geprüfte Image `ghcr.io/converge-ai-l
 
 | Service-Build                                               | Standard-Tag |
 | ----------------------------------------------------------- | ------------ |
-| Stabil oder RC                                              | `1.0.0`      |
+| Stabil oder RC                                              | `1.1.0`      |
 | Quellcode (`0.0.0`, auch mit lokalen Suffixen) oder `.devN` | `dev`        |
 
 Lege ein anderes Image mit einem expliziten Tag oder Digest fest und steuere mit `pull_policy` (`if_missing` oder `never`), ob es heruntergeladen wird. Bestehende Instanzen behalten das aufgelöste Image, bis sie neu angelegt werden.

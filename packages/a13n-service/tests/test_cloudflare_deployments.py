@@ -439,7 +439,15 @@ async def test_pre_migration_deployment_without_worker_digest_can_resume(managed
 
 @pytest.mark.parametrize(
     "uploaded_version,available",
-    [(None, True), ("0.8.5", True), ("0.12.0", True), ("0.12.1", True), ("1.0.0", True), ("1.1.0", False)],
+    [
+        (None, True),
+        ("0.8.5", True),
+        ("0.12.0", True),
+        ("0.12.1", True),
+        ("1.0.0", True),
+        ("1.1.0", True),
+        ("1.2.0", False),
+    ],
 )
 async def test_envd_upgrade_compares_the_uploaded_version_only_when_known(service, uploaded_version, available):
     runtime = service.runtime
