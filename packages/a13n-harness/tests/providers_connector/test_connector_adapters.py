@@ -446,7 +446,7 @@ async def test_completion_followup_read_preserves_effect_evidence(response, code
     assert raised.value.outcome_unknown is unknown
 
 
-async def test_composio_details_are_bounded_parallel_and_keep_catalog_order():
+async def test_composio_details_are_bounded_parallel_and_return_name_order():
     import anyio
 
     active = 0
@@ -491,7 +491,7 @@ async def test_composio_details_are_bounded_parallel_and_keep_catalog_order():
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
         page = await _composio(http).tool_catalog("github").discover_tools(cursor=None)
     assert 2 <= peak <= 32
-    assert [item.key for item in page.items] == names
+    assert [item.key for item in page.items] == sorted(names)
 
 
 async def test_composio_directory_definitions_avoid_redundant_detail_requests():

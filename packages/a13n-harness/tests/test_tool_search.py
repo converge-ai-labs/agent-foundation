@@ -761,6 +761,24 @@ async def test_proxy_surface_returns_static_tool_search_guidance() -> None:
     assert guidance.dynamic is False
 
 
+async def test_direct_proxy_surface_preserves_source_instruction_identity() -> None:
+    source = FunctionToolset[AgentContext](
+        id="origin", instructions=InstructionPart(content="Source guidance", name="guide", on_change="append")
+    )
+    surface = ToolSearchSurfaceToolset(source, ProxyToolSearchConfig(), frozenset({"crm"}))
+    ctx = RunContext(
+        deps=cast(AgentContext, SimpleNamespace(toolset_instructions=True)), model=TestModel(), usage=RunUsage()
+    )
+
+    parts = await surface.get_instructions(ctx)
+
+    assert isinstance(parts, list)
+    (part,) = parts
+    assert isinstance(part, InstructionPart)
+    assert str(part.id) == "toolset:origin:guide"
+    assert part.on_change == "append"
+
+
 async def test_proxy_guidance_is_in_the_openai_responses_cache_prefix() -> None:
     import httpx2
     from pydantic_ai.models.openai import OpenAIResponsesModel, OpenAIResponsesModelSettings

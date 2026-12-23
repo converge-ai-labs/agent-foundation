@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from collections.abc import AsyncIterable, Awaitable, Callable, Generator, Mapping
+from collections.abc import AsyncIterable, Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import AsyncExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -30,10 +30,11 @@ from pydantic_ai.exceptions import (
     ToolFailed,
     ToolRetryError,
 )
-from pydantic_ai.messages import DeferredToolResultsEvent, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import DeferredToolResultsEvent, InstructionPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolDefinition, ToolDenied
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool, WrapperToolset
+from pydantic_ai.toolsets._capability_owned import CapabilityOwnedToolset
 
 from a13n_harness._json import (
     dump_json_bytes,
@@ -380,6 +381,21 @@ class ToolExecutionBoundaryCapability(AbstractCapability[AgentContext]):
             raise
 
 
+class _SilentInstructionsToolset(WrapperToolset[AgentContext]):
+    async def get_instructions(self, ctx: RunContext[AgentContext]) -> None:
+        return None
+
+
+def _silence_owned_instructions(toolset: AbstractToolset[AgentContext]) -> None:
+    def visit(source: AbstractToolset[AgentContext]) -> None:
+        if isinstance(source, CapabilityOwnedToolset) and not isinstance(source.wrapped, _SilentInstructionsToolset):
+            # Pydantic AI creates ownership wrappers for each run. Lowered and
+            # deferred instruction collection reads their live child directly.
+            source.wrapped = _SilentInstructionsToolset(source.wrapped)
+
+    toolset.apply(visit)
+
+
 @dataclass
 class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
     """Normalize definitions, authorize managed calls, and bound function results."""
@@ -391,7 +407,16 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
         wrapped = self.wrapped
         if ctx.deps.tool_execution is not None and ctx.deps._tool_executions.enabled:
             wrapped = retain_dynamic_toolsets(wrapped)
+        if not ctx.deps.toolset_instructions:
+            _silence_owned_instructions(wrapped)
         return replace(self, wrapped=await wrapped.for_run(ctx), _context=ctx.deps, _scope=None)
+
+    async def get_instructions(
+        self, ctx: RunContext[AgentContext]
+    ) -> str | InstructionPart | Sequence[str | InstructionPart] | None:
+        if not ctx.deps.toolset_instructions:
+            return None
+        return await super().get_instructions(ctx)
 
     async def __aenter__(self) -> Self:
         if self._context is None or self._context.tool_execution is None or not self._context._tool_executions.enabled:

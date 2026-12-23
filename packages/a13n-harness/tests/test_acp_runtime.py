@@ -1171,6 +1171,27 @@ async def test_acp_device_scope_and_inline_permissions(reviewer_context, tmp_pat
         await context._close_run_cleanups()
 
 
+@pytest.mark.parametrize("authority", ["operator", "user", "none"])
+async def test_acp_bridge_keeps_skipped_mcp_startup_notice(authority, reviewer_context: AgentContext) -> None:
+    from a13n_harness.mcp import MCPServer
+
+    async def prepare(_ctx):
+        async def factory():
+            raise RuntimeError("private startup diagnostic")
+
+        return factory
+
+    server = MCPServer(id="missing", prepare=prepare, on_error="skip").with_authority(authority)
+    bridge = AcpHostToolBridge([server])
+    ctx = RunContext(deps=reviewer_context, model=TestModel(), usage=RunUsage())
+
+    async with bridge.prepare(ctx) as scope:
+        assert not await scope.tool_names()
+        (notice,) = await scope.instructions()
+        assert notice.startswith("MCP server missing is unavailable.")
+        assert "private startup diagnostic" not in notice
+
+
 async def test_acp_bridge_compacts_and_dispatches_original_name() -> None:
     from a13n_harness.tools import MAX_ACP_EXPORT_TOOL_NAME_LENGTH, compact_tool_name
 

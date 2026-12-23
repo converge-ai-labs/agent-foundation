@@ -33,6 +33,7 @@ from pydantic_ai.capabilities import MCP, AbstractCapability
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.native_tools import MCPServerTool
 from pydantic_ai.toolsets import WrapperToolset
 from pydantic_ai.usage import RunUsage
 
@@ -344,7 +345,8 @@ async def test_contextual_mcp_builds_and_reuses_one_fresh_upstream_capability_pe
     assert set(first_deps._capabilities) == {"a13n.mcp.context.context-server"}
     assert isinstance(first, MCP)
     assert first._effective_authority == authority
-    native = first.get_native_tools()[0]
+    (native,) = first.get_native_tools()
+    assert isinstance(native, MCPServerTool)
     assert native.headers == {"X-Static": "static", "X-Run": "run-1"}
     assert native.allowed_tools == ["search"]
 
@@ -402,6 +404,120 @@ async def test_contextual_mcp_replacement_is_reextracted_by_pydantic_ai() -> Non
     result = await agent.run("test", deps=cast(AgentContext, _MCPContextDeps()))
 
     assert result.output == "done"
+
+
+@pytest.mark.anyio
+async def test_contextual_mcp_sends_fresh_headers_on_openai_responses() -> None:
+    import httpx2
+    from pydantic_ai.models.openai import OpenAIResponsesModel
+    from pydantic_ai.providers.openai import OpenAIProvider
+
+    from .test_responses_transport import events
+
+    sent_headers = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        (server,) = [tool for tool in json.loads(request.content)["tools"] if tool["type"] == "mcp"]
+        sent_headers.append(server["headers"])
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content="".join(f"data: {json.dumps(event)}\n\n" for event in events()),
+        )
+
+    capability = ContextualMCP(
+        "https://mcp.example.com/mcp",
+        id="context-server",
+        headers_factory=lambda context: {"X-Run": context.run_id},
+        headers={"X-Static": "static"},
+        native=True,
+        local=False,
+    )
+    run_ids = []
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+        model = OpenAIResponsesModel("gpt-6.2-sol", provider=OpenAIProvider(api_key="test", http_client=client))
+        executable = HarnessBuilder().build(AgentSpec(), model=model, output_type=str, capabilities=(capability,))
+        for _ in range(2):
+            result = await executable.run("test", bindings=RunBindings.embedded())
+            assert result.output_or_raise() == "OK"
+            run_ids.append(result.run_id)
+
+    assert len(set(run_ids)) == 2
+    assert sent_headers == [{"X-Static": "static", "X-Run": run_id} for run_id in run_ids]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("routed", [False, True])
+async def test_contextual_mcp_rejects_unsupported_native_headers_on_anthropic(routed) -> None:
+    import httpx2
+    from pydantic_ai.models.anthropic import AnthropicModel
+    from pydantic_ai.models.test import TestModel
+    from pydantic_ai.providers.anthropic import AnthropicProvider
+
+    capability = ContextualMCP(
+        "https://mcp.example.com/mcp",
+        id="context-server",
+        headers_factory=lambda _: {"X-Run": "scoped-value"},
+        native=True,
+        local=False,
+    )
+
+    def unexpected_request(_request):
+        pytest.fail("Unsupported MCP headers must be rejected before provider dispatch")
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(unexpected_request)) as client:
+        model = AnthropicModel("claude-sonnet-4-6", provider=AnthropicProvider(api_key="test", http_client=client))
+
+        class RouteToAnthropic(AbstractCapability[AgentContext]):
+            async def before_model_request(self, ctx, request_context):
+                return replace(request_context, model=model)
+
+        agent = PydanticAgent(
+            TestModel() if routed else model,
+            deps_type=AgentContext,
+            capabilities=(capability, RouteToAnthropic()) if routed else (capability,),
+        )
+        with pytest.raises(RunError, match="native MCP adapter does not support custom headers") as error:
+            await agent.run("test", deps=_run_context(_MCPContextDeps()).deps)
+    assert error.value.code == "mcp_configuration_unsupported"
+    assert "scoped-value" not in str(error.value)
+
+
+@pytest.mark.anyio
+async def test_contextual_mcp_keeps_local_fallback_on_anthropic() -> None:
+    from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
+    from pydantic_ai.models.anthropic import AnthropicModel
+    from pydantic_ai.providers.anthropic import AnthropicProvider
+    from pydantic_ai.tools import ToolDefinition
+
+    capability = ContextualMCP(
+        "https://mcp.example.com/mcp",
+        id="context-server",
+        headers_factory=lambda _: {"X-Run": "scoped-value"},
+        native=True,
+        local=True,
+    )
+    model = AnthropicModel("claude-sonnet-4-6", provider=AnthropicProvider(api_key="test"))
+    ctx = replace(_run_context(_MCPContextDeps()), model=model)
+    active = await capability.for_run(ctx)
+    (native,) = active.get_native_tools()
+    assert isinstance(native, MCPServerTool)
+    local_tool = ToolDefinition(name="lookup", unless_native=native.unique_id)
+    request = ModelRequestContext(
+        model=model,
+        messages=[],
+        model_settings=None,
+        model_request_parameters=ModelRequestParameters(native_tools=[native], function_tools=[local_tool]),
+    )
+
+    prepared = await active.prepare_model_request(ctx, request)
+    _, wire = model.prepare_request(None, prepared.model_request_parameters)
+
+    assert not wire.native_tools
+    assert [tool.name for tool in wire.function_tools] == ["lookup"]
+    assert isinstance(active, MCP)
+    assert isinstance(active.local, MCPToolset)
+    assert active.local.client.transport.headers == {"X-Run": "scoped-value"}
 
 
 @pytest.mark.anyio
