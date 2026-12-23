@@ -173,7 +173,7 @@ class HarnessUiMCP(MCPServer):
             init_timeout=init_timeout,
             timeout=mcp_runtime_connections.DEFAULT_REQUEST_TIMEOUT_SECONDS,
         )
-        return MCPToolset(client, id=self._recipe.server_id)
+        return MCPToolset(client, id=self._recipe.server_id, include_instructions=True)
 
 
 async def recover_mcp_task(

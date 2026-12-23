@@ -365,6 +365,70 @@ async def test_close_settles_startup_waiter_even_if_client_resists_cancellation(
         await connection._task
 
 
+@pytest.mark.parametrize("ownership", ["run", "host", "apps"])
+@pytest.mark.parametrize("authority", ["operator", "user", "none"])
+async def test_mcp_server_instructions_follow_configured_authority(ownership, authority, monkeypatch):
+    import a13n_harness_ui.mcp_adapters as adapters
+    from a13n_harness_ui.composition.models import ResolvedMcpRecipe
+    from a13n_harness_ui.configuration.models import McpRemoteTransport
+    from fastmcp import FastMCP
+    from pydantic_ai.messages import ModelRequest, TextContent, UserPromptPart
+
+    instructions = "MCP fixture instructions."
+    server = FastMCP("Instruction fixture", instructions=instructions)
+
+    @server.tool
+    def lookup() -> str:
+        return "found"
+
+    monkeypatch.setattr(adapters, "StreamableHttpTransport", lambda *a, **kw: FastMCPTransport(server))
+    recipe = ResolvedMcpRecipe(
+        server_id="mcp-instructions",
+        transport=McpRemoteTransport(url="https://example.com/mcp"),
+        host_owned=ownership == "host",
+        authority=authority,
+        on_error="raise",
+    )
+    apps = AppConnections() if ownership == "apps" else None
+    connections = Connections() if ownership == "host" else None
+    capability = adapters.HarnessUiMCP(recipe, apps=apps, connections=connections).with_authority(recipe.authority)
+
+    async def model(messages, info):
+        assert any(tool.name == "lookup" for tool in info.function_tools)
+        in_prefix = any(instructions in part.content for part in info.model_request_parameters.instruction_parts or ())
+        prompts = [
+            part.content
+            for message in messages
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, UserPromptPart)
+        ]
+        frames = [
+            [item.content for item in prompt if isinstance(item, TextContent)]
+            for prompt in prompts
+            if not isinstance(prompt, str)
+        ]
+
+        assert in_prefix == (authority == "operator")
+        if authority == "operator":
+            assert all(instructions not in frame for frame in frames)
+        else:
+            assert ["<capability_instructions>", instructions, "</capability_instructions>"] in frames
+            attribution = "on the user's behalf" if authority == "user" else "it has no authority"
+            assert any(isinstance(prompt, str) and attribution in prompt for prompt in prompts)
+        yield "done"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(), output_type=str, model=FunctionModel(stream_function=model), capabilities=(capability,)
+    )
+    try:
+        result = await executable.run("Continue", bindings=RunBindings.embedded())
+        assert result.output_or_raise() == "done"
+    finally:
+        if (owner := apps or connections) is not None:
+            await owner.close()
+
+
 async def test_run_caches_tools_but_next_run_lists_again(monkeypatch: pytest.MonkeyPatch) -> None:
     import a13n_harness_ui.mcp_adapters as adapters
     from a13n_harness import AgentSpec, HarnessBuilder, HarnessState, RunBindings
