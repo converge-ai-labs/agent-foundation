@@ -136,9 +136,9 @@ def seed(root):
                 else "---\nname: duplicate\ndescription: Duplicate precedence.\n---\n"
             )
     for lines in (100, 200, 500, 1000):
-        (root / f"lines-{lines}").write_text(("x" * 79 + "\n") * lines)
-    (root / "multibyte").write_text(("中" * 79 + "\n") * 1000)
-    (root / "long").write_text(("中" * 8000 + "\n") * 100)
+        (root / f"lines-{lines}").write_text(("x" * 79 + "\n") * lines, encoding="utf-8", newline="\n")
+    (root / "multibyte").write_text(("中" * 79 + "\n") * 1000, encoding="utf-8", newline="\n")
+    (root / "long").write_text(("中" * 8000 + "\n") * 100, encoding="utf-8", newline="\n")
     for shape, width, depth in (("shallow", 3, 1), ("wide", 32, 1), ("nested", 3, 3)):
         tree = root / shape
         tree.mkdir()
