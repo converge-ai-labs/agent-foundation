@@ -77,9 +77,13 @@ GPT-6.2 Sol et GPT-6 Luna ont traité un avoir après contestation, un déploiem
 
 Chaque modèle a exécuté chaque processus une fois par condition. Avec 100 outils, la politique de routage était compacte ; avec 500, nous avons ajouté 80 réglages facultatifs et davantage d’outils. Les deux points de terminaison ont accepté 500 fonctions exposées et même 4 097 petites fonctions de test. Avec 8 192 fonctions à un champ, Sol a renvoyé HTTP 400 et Luna 500. Luna a accepté 10 001 fonctions plus courtes sans paramètres. Nous n’avons pas identifié de plafond numérique commun à toutes les charges.
 
-Les 64 exécutions ont réussi, avec 192/192 écritures correctes, zéro changement invalide enregistré, zéro événement `ModelRetry` et zéro erreur de schéma. À 500 outils, Grouped Proxy a réduit le total moyen de tokens par rapport à Exposed de 88,3 % pour Sol et de 87,5 % pour Luna. Les deux modèles ont lu l’index, demandé `RoutingRule` et appliqué la répartition autorisée de 15 % du trafic avec un contrôle de latence. Avec Native Deferred, le grand schéma est intervenu à cette étape et l’entrée de Sol est passée de 31 203 à 38 780 tokens.
+Nous avons exécuté les 64 cas initiaux sur `388064a09`. Dans la comparaison ci-dessous, seules les huit exécutions de Grouped Proxy sur Sol ont été remplacées par les mesures sur `5d9a83f83`, le correctif intégré par la [PR #2528](https://github.com/converge-ai-labs/agent-foundation/pull/2528). Les 56 autres résultats restent inchangés.
 
-![Total moyen de tokens, entrée hors cache, taux de succès du cache et écritures correctes pour les deux modèles et tailles.](workflow-cost.svg "Figure 3. Dynamic a consommé le moins de tokens aux deux tailles. À 500 outils, Grouped Proxy a nécessité en moyenne 18,25 requêtes par exécution sur chaque modèle, contre sept pour Native Deferred.")
+Les 64 exécutions ont réussi, avec 192/192 écritures correctes, zéro changement invalide enregistré, zéro événement `ModelRetry` et zéro erreur de schéma. À 500 outils, Grouped Proxy a réduit le total moyen de tokens par rapport à Exposed de 88,6 % pour Sol et de 87,5 % pour Luna. Sur Sol, le proxy a aussi réduit l’entrée hors cache de 74,5 % par rapport à Exposed et de 54,9 % par rapport à Native Deferred.
+
+Les deux modèles ont lu l’index, demandé `RoutingRule` et appliqué la répartition autorisée de 15 % du trafic avec un contrôle de latence. Avec Native Deferred, le grand schéma est intervenu à cette étape et l’entrée de Sol est passée de 31 203 à 38 780 tokens.
+
+![Total moyen de tokens, entrée hors cache, taux de succès du cache et écritures correctes pour les deux modèles et tailles.](workflow-cost.svg "Figure 3. Dynamic a consommé le moins de tokens aux deux tailles. À 500 outils, Grouped Proxy a nécessité en moyenne 18 requêtes sur Sol et 18,25 sur Luna. Native Deferred en a utilisé sept sur chaque modèle.")
 
 <details>
 <summary>Moyennes par exécution sur les quatre processus</summary>
@@ -89,7 +93,7 @@ Les 64 exécutions ont réussi, avec 192/192 écritures correctes, zéro changem
 | 100    | Sol    | Exposed         | 17 977,25 |  127 997,5 |  122 637,5 |      5 360 | 375,75 | 128 373,25 |        95,81 % |
 | 100    | Sol    | Native Deferred |     6 767 |     55 944 |  50 175,75 |   5 768,25 |    488 |     56 432 |        89,69 % |
 | 100    | Sol    | Dynamic         |       386 |     37 578 |     36 236 |      1 342 |    465 |     38 043 |        96,43 % |
-| 100    | Sol    | Grouped Proxy   |  1 635,75 |  64 698,25 |     47 155 |  17 543,25 |  655,5 |  65 353,75 |        72,88 % |
+| 100    | Sol    | Grouped Proxy   |  1 636,75 |  70 692,75 |     64 669 |   6 023,75 | 684,75 |   71 377,5 |        91,48 % |
 | 100    | Luna   | Exposed         | 17 975,25 |  128 140,5 | 122 656,75 |   5 483,75 | 383,25 | 128 523,75 |        95,72 % |
 | 100    | Luna   | Native Deferred |  6 781,75 |     56 285 |  49 534,25 |   6 750,75 |    566 |     56 851 |        88,01 % |
 | 100    | Luna   | Dynamic         |       376 |  37 742,25 |     36 322 |   1 420,25 |    563 |  38 305,25 |        96,24 % |
@@ -97,7 +101,7 @@ Les 64 exécutions ont réussi, avec 192/192 écritures correctes, zéro changem
 | 500    | Sol    | Exposed         | 96 269,25 |  676 041,5 |  650 949,5 |     25 092 |    366 |  676 407,5 |        96,29 % |
 | 500    | Sol    | Native Deferred | 30 369,25 |  228 230,5 | 214 041,75 |  14 188,75 | 491,25 | 228 721,75 |        93,78 % |
 | 500    | Sol    | Dynamic         |    389,25 |  75 606,25 |  74 179,25 |      1 427 |    475 |  76 081,25 |        98,11 % |
-| 500    | Sol    | Grouped Proxy   |   1 635,5 |  78 283,75 |   59 240,5 |  19 043,25 | 692,75 |   78 976,5 |        75,67 % |
+| 500    | Sol    | Grouped Proxy   |  1 635,25 |  76 717,75 |   70 323,5 |   6 394,25 | 688,75 |   77 406,5 |        91,67 % |
 | 500    | Luna   | Exposed         | 96 265,75 |  676 126,5 |    651 112 |   25 014,5 | 378,75 | 676 505,25 |        96,30 % |
 | 500    | Luna   | Native Deferred | 30 386,75 | 228 667,25 | 215 273,25 |     13 394 | 581,25 |  229 248,5 |        94,14 % |
 | 500    | Luna   | Dynamic         |     379,5 |   79 291,5 |  77 669,75 |   1 621,75 | 588,25 |  79 879,75 |        97,95 % |
@@ -108,7 +112,7 @@ Les 64 exécutions ont réussi, avec 192/192 écritures correctes, zéro changem
 | 100    | Sol    | Exposed         |        7 |      6 |   23,824 |
 | 100    | Sol    | Native Deferred |        7 |     12 | 27,69625 |
 | 100    | Sol    | Dynamic         |    11,25 |  10,25 | 27,54025 |
-| 100    | Sol    | Grouped Proxy   |    17,25 |  16,25 | 33,62875 |
+| 100    | Sol    | Grouped Proxy   |    17,75 |  16,75 |    34,81 |
 | 100    | Luna   | Exposed         |        7 |      6 |   31,625 |
 | 100    | Luna   | Native Deferred |        7 |     12 | 46,63375 |
 | 100    | Luna   | Dynamic         |       10 |      9 |   35,806 |
@@ -116,7 +120,7 @@ Les 64 exécutions ont réussi, avec 192/192 écritures correctes, zéro changem
 | 500    | Sol    | Exposed         |        7 |      6 |  34,2525 |
 | 500    | Sol    | Native Deferred |        7 |     12 | 36,61925 |
 | 500    | Sol    | Dynamic         |    11,25 |  10,25 | 27,86325 |
-| 500    | Sol    | Grouped Proxy   |    18,25 |  17,25 | 38,36925 |
+| 500    | Sol    | Grouped Proxy   |       18 |     17 |    37,06 |
 | 500    | Luna   | Exposed         |        7 |      6 | 41,15825 |
 | 500    | Luna   | Native Deferred |        7 |     12 |  62,8035 |
 | 500    | Luna   | Dynamic         |     11,5 |   10,5 | 44,73825 |
@@ -132,7 +136,7 @@ Les 64 exécutions ont réussi, avec 192/192 écritures correctes, zéro changem
 | 100    | Sol    | Exposed         |   71 909 |   511 990 |   490 550 |     21 440 |  1 503 |   513 493 |        95,81 % |
 | 100    | Sol    | Native Deferred |   27 068 |   223 776 |   200 703 |     23 073 |  1 952 |   225 728 |        89,69 % |
 | 100    | Sol    | Dynamic         |    1 544 |   150 312 |   144 944 |      5 368 |  1 860 |   152 172 |        96,43 % |
-| 100    | Sol    | Grouped Proxy   |    6 543 |   258 793 |   188 620 |     70 173 |  2 622 |   261 415 |        72,88 % |
+| 100    | Sol    | Grouped Proxy   |    6 547 |   282 771 |   258 676 |     24 095 |  2 739 |   285 510 |        91,48 % |
 | 100    | Luna   | Exposed         |   71 901 |   512 562 |   490 627 |     21 935 |  1 533 |   514 095 |        95,72 % |
 | 100    | Luna   | Native Deferred |   27 127 |   225 140 |   198 137 |     27 003 |  2 264 |   227 404 |        88,01 % |
 | 100    | Luna   | Dynamic         |    1 504 |   150 969 |   145 288 |      5 681 |  2 252 |   153 221 |        96,24 % |
@@ -140,7 +144,7 @@ Les 64 exécutions ont réussi, avec 192/192 écritures correctes, zéro changem
 | 500    | Sol    | Exposed         |  385 077 | 2 704 166 | 2 603 798 |    100 368 |  1 464 | 2 705 630 |        96,29 % |
 | 500    | Sol    | Native Deferred |  121 477 |   912 922 |   856 167 |     56 755 |  1 965 |   914 887 |        93,78 % |
 | 500    | Sol    | Dynamic         |    1 557 |   302 425 |   296 717 |      5 708 |  1 900 |   304 325 |        98,11 % |
-| 500    | Sol    | Grouped Proxy   |    6 542 |   313 135 |   236 962 |     76 173 |  2 771 |   315 906 |        75,67 % |
+| 500    | Sol    | Grouped Proxy   |    6 541 |   306 871 |   281 294 |     25 577 |  2 755 |   309 626 |        91,67 % |
 | 500    | Luna   | Exposed         |  385 063 | 2 704 506 | 2 604 448 |    100 058 |  1 515 | 2 706 021 |        96,30 % |
 | 500    | Luna   | Native Deferred |  121 547 |   914 669 |   861 093 |     53 576 |  2 325 |   916 994 |        94,14 % |
 | 500    | Luna   | Dynamic         |    1 518 |   317 166 |   310 679 |      6 487 |  2 353 |   319 519 |        97,95 % |
@@ -151,7 +155,7 @@ Les 64 exécutions ont réussi, avec 192/192 écritures correctes, zéro changem
 | 100    | Sol    | Exposed         |       28 |     24 |   95,296 |       4/4 |     12/12 |
 | 100    | Sol    | Native Deferred |       28 |     48 |  110,785 |       4/4 |     12/12 |
 | 100    | Sol    | Dynamic         |       45 |     41 |  110,161 |       4/4 |     12/12 |
-| 100    | Sol    | Grouped Proxy   |       69 |     65 |  134,515 |       4/4 |     12/12 |
+| 100    | Sol    | Grouped Proxy   |       71 |     67 |  139,221 |       4/4 |     12/12 |
 | 100    | Luna   | Exposed         |       28 |     24 |    126,5 |       4/4 |     12/12 |
 | 100    | Luna   | Native Deferred |       28 |     48 |  186,535 |       4/4 |     12/12 |
 | 100    | Luna   | Dynamic         |       40 |     36 |  143,224 |       4/4 |     12/12 |
@@ -159,7 +163,7 @@ Les 64 exécutions ont réussi, avec 192/192 écritures correctes, zéro changem
 | 500    | Sol    | Exposed         |       28 |     24 |   137,01 |       4/4 |     12/12 |
 | 500    | Sol    | Native Deferred |       28 |     48 |  146,477 |       4/4 |     12/12 |
 | 500    | Sol    | Dynamic         |       45 |     41 |  111,453 |       4/4 |     12/12 |
-| 500    | Sol    | Grouped Proxy   |       73 |     69 |  153,477 |       4/4 |     12/12 |
+| 500    | Sol    | Grouped Proxy   |       72 |     68 |  148,249 |       4/4 |     12/12 |
 | 500    | Luna   | Exposed         |       28 |     24 |  164,633 |       4/4 |     12/12 |
 | 500    | Luna   | Native Deferred |       28 |     48 |  251,214 |       4/4 |     12/12 |
 | 500    | Luna   | Dynamic         |       46 |     42 |  178,953 |       4/4 |     12/12 |
@@ -171,8 +175,22 @@ L’entrée initiale est celle de la première requête. Le total additionne ent
 
 ## Une liste stable ne garantit pas la réutilisation du cache
 
-Pendant le changement de routage de Sol, Dynamic est passé de 20 à 30 entrées. La réponse suivante indiquait 13 032 tokens en cache sur 13 153 en entrée. À 500 outils, Dynamic a atteint 98,11 % sur Sol et 97,95 % sur Luna. Grouped Proxy a toujours envoyé les cinq mêmes définitions et atteint 75,67 % et 91,40 %. Une modification du tableau ne suffit pas à expliquer les échecs du cache sur cette route.
+Le premier indice était l’écart entre deux modèles utilisant les mêmes cinq fonctions. Lors des mesures initiales à 100 et 500 outils, Grouped Proxy a atteint 72,88 % et 75,67 % de succès du cache sur Sol, laissant 17,5k et 19,0k tokens d’entrée hors cache par exécution. Luna a atteint 91,1 %–91,4 %.
 
-À 100 outils, Sol a consommé 65,4k tokens au total avec le proxy contre 128,4k en exposition directe, mais l’entrée hors cache est passée de 5,4k à 17,5k. À 500, le proxy a pris en moyenne 38,4 s sur Sol et 61,3 s sur Luna, contre 27,9 s et 44,7 s pour Dynamic. Les tours supplémentaires ont servi à chercher et à examiner les définitions, pas à corriger les arguments.
+Nous avons soustrait de l’entrée de la requête précédente les tokens lus en cache par la requête courante. À partir de la troisième, `prev_input - curr_cache` valait **exactement 677 tokens sur 126/126 requêtes**. La deuxième requête n’a jamais bénéficié du cache (0/8).
+
+La méthode `get_instructions()` de `ToolSearchSurfaceToolset` renvoyait les instructions fixes de `tool_search` sous la forme d’une simple `str`. Pydantic AI traitait ces 670 tokens comme du contenu dynamique. Avec le réglage suivant du profil de Sol, ils restaient dans le champ de premier niveau `instructions`. Le préfixe d’entrée pouvant être mis en cache dès la première requête comptait alors moins de 1 024 tokens :
+
+```python
+OpenAIModelProfile(
+    openai_responses_stable_instructions_as_input=True,
+)
+```
+
+La [PR #2528](https://github.com/converge-ai-labs/agent-foundation/pull/2528) a marqué les instructions comme statiques avec `InstructionPart(..., dynamic=False)`. Le même texte a rejoint le message système initial. Lors des nouvelles mesures, la deuxième requête a bénéficié du cache dans 8/8 cas. L’écart était de **3 tokens sur 135/135 requêtes** après la première. Les taux de Sol sont passés à 91,48 % et 91,67 %, réduisant l’entrée hors cache de 65,7 % et 66,4 %. À 100 outils, deux tours supplémentaires de `discover_tools` ont fait passer le total moyen de 65,4k à 71,4k tokens. À 500 outils, il est passé de 79,0k à 77,4k.
+
+La liste des fonctions seule prédit mal la réutilisation du cache. Quand le tableau `tools` de Dynamic est passé de 20 à 30 entrées pendant le changement de routage sur Sol, la requête suivante a récupéré 13 032 de ses 13 153 tokens d’entrée dans le cache. Sur les deux tailles, Dynamic a atteint 96,4 %–98,1 % sur Sol et 96,24 %–97,95 % sur Luna, avec le minimum d’entrée hors cache : 1,3k–1,6k par exécution.
+
+À 500 outils, Dynamic a nécessité en moyenne 11,25 requêtes sur Sol et 11,5 sur Luna, contre 18 et 18,25 pour Grouped Proxy. Les allers-retours supplémentaires ont servi à chercher les outils et à examiner les définitions, notamment la branche de `$defs` nécessaire au changement de routage.
 
 [Grouped ToolSearch](/docs/fr/a13n-harness/tool-search/) convient lorsque le catalogue transmis au fournisseur doit rester petit ou que le modèle n’a besoin que d’une branche d’un grand schéma. Si le fournisseur peut chercher et renvoyer un appel typé dans une seule réponse, comparez les allers-retours et l’entrée hors cache en plus du total de tokens.

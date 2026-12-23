@@ -49,10 +49,10 @@
   <path class="pf" d="M24 307H696"/>
   <rect class="band" x="24" y="307" width="672" height="56" rx="3"/>
   <text class="pt ink" x="25" y="340" text-anchor="start" style="font-size:14px">Grouped Proxy</text>
-  <path class="pa thick" d="M171 325h17.3"/>
-  <text class="pt acc" x="198.3" y="329" text-anchor="start" style="font-size:13px">65.4k</text>
-  <text class="pt acc" x="486" y="329" text-anchor="end" style="font-size:13px">17.5k</text>
-  <text class="pt acc" x="584" y="329" text-anchor="end" style="font-size:13px">72.9%</text>
+  <path class="pa thick" d="M171 325h18.8"/>
+  <text class="pt acc" x="199.8" y="329" text-anchor="start" style="font-size:13px">71.4k</text>
+  <text class="pt acc" x="486" y="329" text-anchor="end" style="font-size:13px">6.0k</text>
+  <text class="pt acc" x="584" y="329" text-anchor="end" style="font-size:13px">91.5%</text>
   <text class="pt acc" x="696" y="329" text-anchor="end" style="font-size:13px">12/12</text>
   <path class="pl thick dash" d="M171 346h18.1"/>
   <text class="pt ink" x="199.1" y="350" text-anchor="start" style="font-size:13px">68.6k</text>
@@ -104,10 +104,10 @@
   <path class="pf" d="M24 583H696"/>
   <rect class="band" x="24" y="583" width="672" height="56" rx="3"/>
   <text class="pt ink" x="25" y="616" text-anchor="start" style="font-size:14px">Grouped Proxy</text>
-  <path class="pa thick" d="M171 601h20.8"/>
-  <text class="pt acc" x="201.8" y="605" text-anchor="start" style="font-size:13px">79.0k</text>
-  <text class="pt acc" x="486" y="605" text-anchor="end" style="font-size:13px">19.0k</text>
-  <text class="pt acc" x="584" y="605" text-anchor="end" style="font-size:13px">75.7%</text>
+  <path class="pa thick" d="M171 601h20.4"/>
+  <text class="pt acc" x="201.4" y="605" text-anchor="start" style="font-size:13px">77.4k</text>
+  <text class="pt acc" x="486" y="605" text-anchor="end" style="font-size:13px">6.4k</text>
+  <text class="pt acc" x="584" y="605" text-anchor="end" style="font-size:13px">91.7%</text>
   <text class="pt acc" x="696" y="605" text-anchor="end" style="font-size:13px">12/12</text>
   <path class="pl thick dash" d="M171 622h22.4"/>
   <text class="pt ink" x="203.4" y="626" text-anchor="start" style="font-size:13px">84.8k</text>

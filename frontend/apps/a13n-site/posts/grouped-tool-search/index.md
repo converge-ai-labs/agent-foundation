@@ -77,9 +77,13 @@ GPT-6.2 Sol and GPT-6 Luna handled a disputed credit, a canary release, settleme
 
 Each model ran each workflow once per condition. The 100-tool tier used a compact routing policy; 500 added 80 optional overrides and more tools. Both endpoints accepted 500 exposed functions and even 4,097 small test functions. At 8,192, the one-field probes returned HTTP 400 on Sol and 500 on Luna. Luna accepted 10,001 shorter, parameterless functions. We found no single count limit across payloads.
 
-All 64 runs passed, with 192/192 correct writes, zero invalid commits, zero `ModelRetry` events and zero schema errors. At 500 tools, Grouped Proxy cut mean total tokens versus Exposed by 88.3% on Sol and 87.5% on Luna. Both models read the index, requested `RoutingRule` and applied the authorized 15% traffic split with a latency gate. With Native Deferred, the routing step pulled in the large schema: Sol’s input rose from 31,203 to 38,780 tokens on that step.
+We ran all 64 cases on `388064a09`. The comparison below replaces only the eight Sol Grouped Proxy runs with repeats on `5d9a83f83`, the fix merged in [PR #2528](https://github.com/converge-ai-labs/agent-foundation/pull/2528). The other 56 results are unchanged.
 
-![Mean total tokens, uncached input, cache hit rates and correct writes for both models and both catalog sizes.](workflow-cost.svg "Figure 3. Dynamic used the fewest total tokens at both sizes. With 500 tools, Grouped Proxy averaged 18.25 model requests on each model, versus seven for Native Deferred.")
+All 64 runs passed, with 192/192 correct writes, zero invalid commits, zero `ModelRetry` events and zero schema errors. At 500 tools, Grouped Proxy cut mean total tokens versus Exposed by 88.6% on Sol and 87.5% on Luna. On Sol, the proxy also used 74.5% less uncached input than Exposed and 54.9% less than Native Deferred.
+
+Both models read the index, requested `RoutingRule` and applied the authorized 15% traffic split with a latency gate. With Native Deferred, the routing step pulled in the large schema: Sol’s input rose from 31,203 to 38,780 tokens on that step.
+
+![Mean total tokens, uncached input, cache hit rates and correct writes for both models and both catalog sizes.](workflow-cost.svg "Figure 3. Dynamic used the fewest total tokens at both sizes. At 500 tools, Grouped Proxy averaged 18 requests on Sol and 18.25 on Luna. Native Deferred took seven on each.")
 
 <details>
 <summary>Per-run means across four workflows</summary>
@@ -89,7 +93,7 @@ All 64 runs passed, with 192/192 correct writes, zero invalid commits, zero `Mod
 | 100   | Sol   | Exposed         | 17,977.25 |  127,997.5 |  122,637.5 |     5,360 | 375.75 | 128,373.25 |   95.81% |
 | 100   | Sol   | Native Deferred |     6,767 |     55,944 |  50,175.75 |  5,768.25 |    488 |     56,432 |   89.69% |
 | 100   | Sol   | Dynamic         |       386 |     37,578 |     36,236 |     1,342 |    465 |     38,043 |   96.43% |
-| 100   | Sol   | Grouped Proxy   |  1,635.75 |  64,698.25 |     47,155 | 17,543.25 |  655.5 |  65,353.75 |   72.88% |
+| 100   | Sol   | Grouped Proxy   |  1,636.75 |  70,692.75 |     64,669 |  6,023.75 | 684.75 |   71,377.5 |   91.48% |
 | 100   | Luna  | Exposed         | 17,975.25 |  128,140.5 | 122,656.75 |  5,483.75 | 383.25 | 128,523.75 |   95.72% |
 | 100   | Luna  | Native Deferred |  6,781.75 |     56,285 |  49,534.25 |  6,750.75 |    566 |     56,851 |   88.01% |
 | 100   | Luna  | Dynamic         |       376 |  37,742.25 |     36,322 |  1,420.25 |    563 |  38,305.25 |   96.24% |
@@ -97,7 +101,7 @@ All 64 runs passed, with 192/192 correct writes, zero invalid commits, zero `Mod
 | 500   | Sol   | Exposed         | 96,269.25 |  676,041.5 |  650,949.5 |    25,092 |    366 |  676,407.5 |   96.29% |
 | 500   | Sol   | Native Deferred | 30,369.25 |  228,230.5 | 214,041.75 | 14,188.75 | 491.25 | 228,721.75 |   93.78% |
 | 500   | Sol   | Dynamic         |    389.25 |  75,606.25 |  74,179.25 |     1,427 |    475 |  76,081.25 |   98.11% |
-| 500   | Sol   | Grouped Proxy   |   1,635.5 |  78,283.75 |   59,240.5 | 19,043.25 | 692.75 |   78,976.5 |   75.67% |
+| 500   | Sol   | Grouped Proxy   |  1,635.25 |  76,717.75 |   70,323.5 |  6,394.25 | 688.75 |   77,406.5 |   91.67% |
 | 500   | Luna  | Exposed         | 96,265.75 |  676,126.5 |    651,112 |  25,014.5 | 378.75 | 676,505.25 |   96.30% |
 | 500   | Luna  | Native Deferred | 30,386.75 | 228,667.25 | 215,273.25 |    13,394 | 581.25 |  229,248.5 |   94.14% |
 | 500   | Luna  | Dynamic         |     379.5 |   79,291.5 |  77,669.75 |  1,621.75 | 588.25 |  79,879.75 |   97.95% |
@@ -108,7 +112,7 @@ All 64 runs passed, with 192/192 correct writes, zero invalid commits, zero `Mod
 | 100   | Sol   | Exposed         |        7 |     6 |   23.824 |
 | 100   | Sol   | Native Deferred |        7 |    12 | 27.69625 |
 | 100   | Sol   | Dynamic         |    11.25 | 10.25 | 27.54025 |
-| 100   | Sol   | Grouped Proxy   |    17.25 | 16.25 | 33.62875 |
+| 100   | Sol   | Grouped Proxy   |    17.75 | 16.75 |    34.81 |
 | 100   | Luna  | Exposed         |        7 |     6 |   31.625 |
 | 100   | Luna  | Native Deferred |        7 |    12 | 46.63375 |
 | 100   | Luna  | Dynamic         |       10 |     9 |   35.806 |
@@ -116,7 +120,7 @@ All 64 runs passed, with 192/192 correct writes, zero invalid commits, zero `Mod
 | 500   | Sol   | Exposed         |        7 |     6 |  34.2525 |
 | 500   | Sol   | Native Deferred |        7 |    12 | 36.61925 |
 | 500   | Sol   | Dynamic         |    11.25 | 10.25 | 27.86325 |
-| 500   | Sol   | Grouped Proxy   |    18.25 | 17.25 | 38.36925 |
+| 500   | Sol   | Grouped Proxy   |       18 |    17 |    37.06 |
 | 500   | Luna  | Exposed         |        7 |     6 | 41.15825 |
 | 500   | Luna  | Native Deferred |        7 |    12 |  62.8035 |
 | 500   | Luna  | Dynamic         |     11.5 |  10.5 | 44.73825 |
@@ -132,7 +136,7 @@ All 64 runs passed, with 192/192 correct writes, zero invalid commits, zero `Mod
 | 100   | Sol   | Exposed         |  71,909 |   511,990 |   490,550 |   21,440 |  1,503 |   513,493 |   95.81% |
 | 100   | Sol   | Native Deferred |  27,068 |   223,776 |   200,703 |   23,073 |  1,952 |   225,728 |   89.69% |
 | 100   | Sol   | Dynamic         |   1,544 |   150,312 |   144,944 |    5,368 |  1,860 |   152,172 |   96.43% |
-| 100   | Sol   | Grouped Proxy   |   6,543 |   258,793 |   188,620 |   70,173 |  2,622 |   261,415 |   72.88% |
+| 100   | Sol   | Grouped Proxy   |   6,547 |   282,771 |   258,676 |   24,095 |  2,739 |   285,510 |   91.48% |
 | 100   | Luna  | Exposed         |  71,901 |   512,562 |   490,627 |   21,935 |  1,533 |   514,095 |   95.72% |
 | 100   | Luna  | Native Deferred |  27,127 |   225,140 |   198,137 |   27,003 |  2,264 |   227,404 |   88.01% |
 | 100   | Luna  | Dynamic         |   1,504 |   150,969 |   145,288 |    5,681 |  2,252 |   153,221 |   96.24% |
@@ -140,7 +144,7 @@ All 64 runs passed, with 192/192 correct writes, zero invalid commits, zero `Mod
 | 500   | Sol   | Exposed         | 385,077 | 2,704,166 | 2,603,798 |  100,368 |  1,464 | 2,705,630 |   96.29% |
 | 500   | Sol   | Native Deferred | 121,477 |   912,922 |   856,167 |   56,755 |  1,965 |   914,887 |   93.78% |
 | 500   | Sol   | Dynamic         |   1,557 |   302,425 |   296,717 |    5,708 |  1,900 |   304,325 |   98.11% |
-| 500   | Sol   | Grouped Proxy   |   6,542 |   313,135 |   236,962 |   76,173 |  2,771 |   315,906 |   75.67% |
+| 500   | Sol   | Grouped Proxy   |   6,541 |   306,871 |   281,294 |   25,577 |  2,755 |   309,626 |   91.67% |
 | 500   | Luna  | Exposed         | 385,063 | 2,704,506 | 2,604,448 |  100,058 |  1,515 | 2,706,021 |   96.30% |
 | 500   | Luna  | Native Deferred | 121,547 |   914,669 |   861,093 |   53,576 |  2,325 |   916,994 |   94.14% |
 | 500   | Luna  | Dynamic         |   1,518 |   317,166 |   310,679 |    6,487 |  2,353 |   319,519 |   97.95% |
@@ -151,7 +155,7 @@ All 64 runs passed, with 192/192 correct writes, zero invalid commits, zero `Mod
 | 100   | Sol   | Exposed         |       28 |    24 |  95.296 |  4/4 |  12/12 |
 | 100   | Sol   | Native Deferred |       28 |    48 | 110.785 |  4/4 |  12/12 |
 | 100   | Sol   | Dynamic         |       45 |    41 | 110.161 |  4/4 |  12/12 |
-| 100   | Sol   | Grouped Proxy   |       69 |    65 | 134.515 |  4/4 |  12/12 |
+| 100   | Sol   | Grouped Proxy   |       71 |    67 | 139.221 |  4/4 |  12/12 |
 | 100   | Luna  | Exposed         |       28 |    24 |   126.5 |  4/4 |  12/12 |
 | 100   | Luna  | Native Deferred |       28 |    48 | 186.535 |  4/4 |  12/12 |
 | 100   | Luna  | Dynamic         |       40 |    36 | 143.224 |  4/4 |  12/12 |
@@ -159,7 +163,7 @@ All 64 runs passed, with 192/192 correct writes, zero invalid commits, zero `Mod
 | 500   | Sol   | Exposed         |       28 |    24 |  137.01 |  4/4 |  12/12 |
 | 500   | Sol   | Native Deferred |       28 |    48 | 146.477 |  4/4 |  12/12 |
 | 500   | Sol   | Dynamic         |       45 |    41 | 111.453 |  4/4 |  12/12 |
-| 500   | Sol   | Grouped Proxy   |       73 |    69 | 153.477 |  4/4 |  12/12 |
+| 500   | Sol   | Grouped Proxy   |       72 |    68 | 148.249 |  4/4 |  12/12 |
 | 500   | Luna  | Exposed         |       28 |    24 | 164.633 |  4/4 |  12/12 |
 | 500   | Luna  | Native Deferred |       28 |    48 | 251.214 |  4/4 |  12/12 |
 | 500   | Luna  | Dynamic         |       46 |    42 | 178.953 |  4/4 |  12/12 |
@@ -171,8 +175,22 @@ First is first-request input. Total is input plus output; uncached input subtrac
 
 ## A stable list does not guarantee a cache hit
 
-In Sol’s routing run, Dynamic grew from 20 to 30 entries. The next response reported 13,032 cached tokens out of 13,153 input tokens. Across the 500-tool runs, Dynamic reached 98.11% on Sol and 97.95% on Luna. Grouped Proxy sent exactly the same five definitions every time and reached 75.67% and 91.40%. A changed array alone cannot explain cache misses on this route.
+The first clue was a gap between models using the same five functions. In the original 100- and 500-tool runs, Grouped Proxy hit 72.88% and 75.67% on Sol, leaving 17.5k and 19.0k uncached input tokens per run. Luna hit 91.1%–91.4%.
 
-At 100 tools, Sol used 65.4k total tokens with the proxy versus 128.4k exposed, yet uncached input rose from 5.4k to 17.5k. At 500, the proxy averaged 38.4 s on Sol and 61.3 s on Luna, versus 27.9 s and 44.7 s for Dynamic. The models spent the extra turns searching and inspecting, not fixing arguments.
+We subtracted each request’s cache reads from the previous request’s input. Starting with request 3, `prev_input - curr_cache` was **677 tokens on 126/126 requests**. Request 2 missed the cache in all eight runs (0/8).
+
+`ToolSearchSurfaceToolset` returned its fixed `tool_search` guidance from `get_instructions()` as a bare `str`. Pydantic AI treated those 670 tokens as dynamic. With this setting in Sol’s profile, they stayed in top-level `instructions`, leaving the first request’s cacheable input prefix below 1,024 tokens:
+
+```python
+OpenAIModelProfile(
+    openai_responses_stable_instructions_as_input=True,
+)
+```
+
+[PR #2528](https://github.com/converge-ai-labs/agent-foundation/pull/2528) marked the guidance as `InstructionPart(..., dynamic=False)`. The same text moved into the leading system message. Request 2 hit the cache in 8/8 reruns. The gap was **3 tokens on 135/135 requests** after the first. Sol’s hit rates rose to 91.48% and 91.67%, cutting uncached input by 65.7% and 66.4%. At 100 tools, two extra `discover_tools` turns pushed mean total tokens from 65.4k to 71.4k. At 500, the mean fell from 79.0k to 77.4k.
+
+Dynamic showed why the function list alone is a poor predictor of cache reuse. In Sol’s routing run, the `tools` array grew from 20 to 30 entries. The next request reused 13,032 of its 13,153 input tokens. Across the two sizes, Dynamic hit 96.4%–98.1% on Sol and 96.24%–97.95% on Luna, with the lowest uncached input at 1.3k–1.6k per run.
+
+At 500 tools, Dynamic averaged 11.25 requests on Sol and 11.5 on Luna, against 18 and 18.25 for Grouped Proxy. The extra trips went to finding tools and inspecting definitions, including the specific `$defs` branch needed for the routing change.
 
 Use [Grouped ToolSearch](/docs/a13n-harness/tool-search/) when the provider-facing catalog must stay small or the model needs just one branch of a large schema. When the provider can search and return a typed call in one response, compare round trips and uncached input alongside total tokens.
