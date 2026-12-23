@@ -80,7 +80,7 @@ class Peer:
         self.opens.append((expected_slot, tunnel_token, continuity_key))
         if self.error:
             raise self.error
-        retained = expected_slot if self.state.phase == "prepared" else "first"
+        retained = None if self.state.phase == "prepared" else "first"
         self.state = self.state.model_copy(update={"retained_slot": retained, "phase": "opening", "reason": None})
         pending = await self.browsers.claim("device", "digest", tunnel_token)
         assert pending is not None and pending.slot == expected_slot
@@ -314,3 +314,13 @@ async def test_carrier_loss_during_inspection_does_not_cancel_tool_caller(recove
     await browsers.disconnected(peer.carrier)
     with pytest.raises(BrowserError, match="interrupted"):
         await caller
+
+
+async def test_browser_without_root_sessions_remains_usable_but_cannot_resume(recovery):
+    browsers, _ = recovery
+    peer = Peer(browsers)
+    await peer.start()
+    peer.state = peer.state.model_copy(update={"phase": "connected", "retained_slot": None})
+    assert (await browsers.describe("device")).phase == "connected"
+    await browsers.disconnected(peer.carrier)
+    assert not browsers.snapshot("device").auto_reconnect

@@ -151,7 +151,7 @@ class BrowserPeer:
                     "phase": self.phase,
                     "channel": "chrome",
                 }
-                if self.retained_slot:
+                if self.retained_slot and (self.phase != "opening" or self.slot != self.retained_slot):
                     result["retained_slot"] = self.retained_slot
                 if self.reason:
                     result["reason"] = self.reason
@@ -166,6 +166,8 @@ class BrowserPeer:
             call = json.loads(message)
             match call["method"]:
                 case "Target.getBrowserContexts":
+                    if self.retained_slot:
+                        self.phase = "connected"
                     result = {"browserContextIds": []}
                 case "Browser.getVersion":
                     result = {"product": call["params"]["payload"]}

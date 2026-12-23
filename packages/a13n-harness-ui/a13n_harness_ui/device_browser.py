@@ -406,6 +406,9 @@ class DeviceBrowsers:
                     if carrier.task is None and not carrier.command.locked() and previous is carrier.state:
                         carrier.state = state
                         owner = carrier.owner
+                        if state.phase == BrowserPhase.CONNECTED and owner.key and _retained(state) is None:
+                            # Chrome can decline the root session while CDP itself remains usable.
+                            owner.key = None
                         if state.phase in _TERMINAL and state.reason and owner.intent != "owner_stopped":
                             if owner.key and (state.reason not in _RETRYABLE or _retained(state) != owner.retained):
                                 owner.failed(state.reason, BrowserPhase(state.phase))
@@ -631,7 +634,9 @@ class DeviceBrowsers:
                     opened = await connection.browser_open_resumable_cdp(
                         state.slot, tunnel_token=token, continuity_key=key
                     )
-                    if _retained(opened) != (carrier.owner.retained or state.slot):
+                    # Initial opening precedes root-session attachment. Only a resume
+                    # must already name the original retained socket at this point.
+                    if state.phase == BrowserPhase.DISCONNECTED and _retained(opened) != carrier.owner.retained:
                         raise EIPProtocolError("Device browser authorization changed.")
                 else:
                     opened = await carrier.connection.browser_open_cdp(state.slot, tunnel_token=token)
@@ -647,7 +652,10 @@ class DeviceBrowsers:
             carrier.ready_since = self._clock()
             owner = carrier.owner
             owner.intent = "wanted"
-            owner.key, owner.retained = key, _retained(opened) if key else None
+            owner.key = key
+            # The prepared slot is the candidate local ID. Recovery requires an
+            # affirmative match in the daemon's disconnected snapshot.
+            owner.retained = (owner.retained or state.slot) if key else None
             owner.terminal = owner.reason = None
             return chromium
         finally:
