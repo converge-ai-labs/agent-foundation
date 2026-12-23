@@ -609,6 +609,17 @@ for line in sys.stdin.buffer:
             text("Regular bracketed reply.")
             send(id=ident, result={"stopReason": "end_turn"})
             continue
+        if MODE == "ui" and message in {"quiet-background-completion", "quiet-background-followup"}:
+            update("tool_call", toolCallId="background", title="Run command", name="run_command", status="in_progress")
+            text("\n\n[FINISH_SILENTLY")
+            update("tool_call_update", toolCallId="background", status="completed", rawOutput="done")
+            text("]\n")
+            if message == "quiet-background-followup":
+                update("agent_thought_chunk", content={"type": "text", "text": "Check the result."})
+                update("tool_call", toolCallId="check-result", title="Check result", status="completed")
+                text("The background command finished.")
+            send(id=ident, result={"stopReason": "end_turn"})
+            continue
         if MODE == "ui" and message in {"quiet-wait-steer", "quiet-then-peer-tool", "quiet-goal"}:
             assert all(entry["name"] != "finish_silently" for entry in mcp("tools/list")["tools"])
             if message == "quiet-goal":

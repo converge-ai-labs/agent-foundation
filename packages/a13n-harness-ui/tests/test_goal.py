@@ -42,11 +42,23 @@ def _text(messages: list[ModelMessage]) -> str:
 
 @pytest.mark.parametrize(
     ("output", "expected"),
-    [("Done\n [GOAL_COMPLETE] \n", True), ("Use [GOAL_COMPLETE] later", False), ("```\n[GOAL_COMPLETE]\n```", True)],
+    [
+        ("Done\n [GOAL_COMPLETE] \n", True),
+        ("Use [GOAL_COMPLETE] later", False),
+        ("```text\n\n[GOAL_COMPLETE]\n\n```", True),
+        ("```text\n[GOAL_COMPLETE]\nExample text\n```", False),
+        ("    [GOAL_COMPLETE]\n", False),
+    ],
 )
-def test_completion_marker_preserves_reference_line_semantics(output, expected):
+def test_goal_markers_follow_standalone_markdown_rules(output, expected):
     assert has_completion_marker(output) is expected
     assert has_blocked_marker(output.replace("COMPLETE", "BLOCKED")) is expected
+
+
+def test_goal_markers_are_detected_independently():
+    output = "[GOAL_BLOCKED]\n~~~\n[GOAL_COMPLETE]\n~~~"
+    assert has_blocked_marker(output)
+    assert has_completion_marker(output)
 
 
 def test_audit_prompts_escape_objective_and_preserve_verification_scope():

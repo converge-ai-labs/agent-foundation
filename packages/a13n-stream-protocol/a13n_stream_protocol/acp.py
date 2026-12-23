@@ -330,6 +330,10 @@ class AcpRunStream:
             tool.metadata["hostTool"] = True
             self._event("CUSTOM", name="a13n.acp.tool", value={"toolCallId": call_id, **tool.metadata})
 
+    def has_tool(self, call_id: str) -> bool:
+        """Return whether the call has already appeared in this stream."""
+        return call_id in self._tools or call_id in self._completed
+
     def _tool(
         self,
         update: schema.ToolCallStart | schema.ToolCallProgress,
@@ -337,10 +341,11 @@ class AcpRunStream:
         fallback_name: str | None,
         display: dict[str, Any] | None,
     ) -> None:
-        self._close_message()
         call_id = update.tool_call_id
+        new = not self.has_tool(call_id)
+        if new:
+            self._close_message()
         completed = call_id in self._completed
-        new = not completed and call_id not in self._tools
         tool = _Tool() if completed else self._tools.setdefault(call_id, _Tool())
         values = update.model_dump(mode="json", by_alias=True, exclude_none=True)
         tool.metadata.update({key: values[key] for key in ("title", "kind", "status") if key in values})

@@ -270,9 +270,9 @@ def _host_framing(available_tools: frozenset[str], *, devices: bool = False) -> 
     if "post_to_inbox" in available_tools:
         hints.append("Use harness-host post_to_inbox for cross-chat alerts about results, milestones, or decisions.")
     hints.append(
-        f"When a prompt needs no new user-facing reply (outside Goal mode, with no pending input), "
-        f"end the turn with only {FINISH_SILENTLY_MARKER} on its own line instead of calling a tool "
-        "or writing explanatory text."
+        f"Use {FINISH_SILENTLY_MARKER} on its own line only to end the entire Host prompt without a user-facing "
+        "reply, outside Goal mode and with no pending input. For intermediate waits on your own background tools, "
+        "use the peer's wait or result mechanism and continue the prompt."
     )
     return "## Harness UI Host\n\n" + " ".join(hints)
 
@@ -1716,12 +1716,11 @@ class AcpTurn(AbstractHarnessPlugin):
                         update,
                         (
                             schema.ToolCallStart,
-                            schema.ToolCallProgress,
                             schema.AgentThoughtChunk,
                             schema.SessionUpdateCompactionUpdate,
                             schema.SessionUpdateCompactionSummaryChunk,
                         ),
-                    ):
+                    ) or (isinstance(update, schema.ToolCallProgress) and not transcript.has_tool(update.tool_call_id)):
                         for chunk in quiet_buffer.consume_on_non_text():
                             root_tools.update(transcript, chunk)
                     if isinstance(update, schema.SessionUpdateCompactionUpdate) and update.status == "completed":
