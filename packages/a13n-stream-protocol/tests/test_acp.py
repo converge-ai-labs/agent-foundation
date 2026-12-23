@@ -90,6 +90,31 @@ def test_acp_projection_owns_tool_cards_and_ignores_hidden_echoes():
     assert stream.final_text == "answer"
 
 
+@pytest.mark.parametrize("boundary", ["open_tool", "completed_tool", "duplicate_start", "new_start", "new_progress"])
+def test_acp_only_new_tools_split_assistant_text(boundary):
+    events = []
+    stream = AcpRunStream("thread-test", "run-test", events.append)
+    tracked = boundary in {"open_tool", "completed_tool", "duplicate_start"}
+    if tracked:
+        stream.update(schema.ToolCallStart(tool_call_id="call", title="Background command", status="in_progress"))
+    if boundary == "completed_tool":
+        stream.update(schema.ToolCallProgress(tool_call_id="call", status="completed"))
+
+    stream.update(schema.AgentMessageChunk(content=schema.TextContentBlock(text="first ")))
+    if boundary in {"duplicate_start", "new_start"}:
+        stream.update(schema.ToolCallStart(tool_call_id="call", title="New command"))
+    else:
+        stream.update(schema.ToolCallProgress(tool_call_id="call", status="completed", raw_output="done"))
+    stream.update(schema.AgentMessageChunk(content=schema.TextContentBlock(text="second")))
+    stream.finish()
+
+    fold = DisplayFold("run-test")
+    fold.fold(events)
+    assert [item.content["text"] for item in fold.export().items if item.kind == "text_message"] == (
+        ["first second"] if tracked else ["first ", "second"]
+    )
+
+
 def test_acp_projects_sdk_usage_cost_notice_and_scoped_child_updates():
     root_events, child_events = [], []
     root = AcpRunStream("thread-test", "run-test", root_events.append)

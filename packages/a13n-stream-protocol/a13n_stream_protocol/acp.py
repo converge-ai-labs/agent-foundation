@@ -143,6 +143,14 @@ class AcpRunStream:
             self._event(f"{kind}_START", messageId=message_id, role=role)
         self._event(f"{kind}_CONTENT", messageId=self._message[1], delta=text)
 
+    def closes_text_segment(self, update: AcpUpdate) -> bool:
+        """Whether this non-assistant update is a boundary for active text."""
+        if isinstance(update, schema.ToolCallStart | schema.ToolCallProgress):
+            return not self.has_tool(update.tool_call_id)
+        if isinstance(update, schema.AgentThoughtChunk):
+            return isinstance(update.content, schema.TextContentBlock) and bool(update.content.text)
+        return isinstance(update, schema.SessionUpdateCompactionUpdate | schema.SessionUpdateCompactionSummaryChunk)
+
     def update(
         self,
         update: AcpUpdate,
@@ -154,6 +162,14 @@ class AcpRunStream:
         if self._finished:
             return
         self.start()
+        closes_segment = self.closes_text_segment(update)
+        if isinstance(update, schema.AgentThoughtChunk):
+            # _chunk closes active text without splitting consecutive thought chunks.
+            if closes_segment and isinstance(update.content, schema.TextContentBlock):
+                self._chunk("REASONING_MESSAGE", update.content.text, update.message_id)
+            return
+        if closes_segment:
+            self._close_message()
         if isinstance(update, schema.AgentMessageChunk) and isinstance(update.content, schema.TextContentBlock):
             if update.content.text:
                 if (
@@ -185,10 +201,8 @@ class AcpRunStream:
                                 },
                             },
                         )
-        elif isinstance(update, schema.AgentThoughtChunk) and isinstance(update.content, schema.TextContentBlock):
-            self._chunk("REASONING_MESSAGE", update.content.text, update.message_id)
         elif isinstance(update, schema.ToolCallStart | schema.ToolCallProgress):
-            self._tool(update, fallback_name=fallback_tool_name, display=tool_display)
+            self._tool(update, new=closes_segment, fallback_name=fallback_tool_name, display=tool_display)
         elif isinstance(update, schema.AgentPlanUpdate | schema.AgentPlanContentUpdate | schema.AgentPlanRemovedUpdate):
             self._plan(update)
         elif isinstance(update, schema.UsageUpdate):
@@ -303,7 +317,6 @@ class AcpRunStream:
         self._event("CUSTOM", name="a13n.acp.compaction", value=payload)
 
     def _compaction_update(self, update: schema.SessionUpdateCompactionUpdate) -> None:
-        self._close_message()
         state = self._compactions.setdefault(update.compaction_id, _Compaction())
         state.status = update.status
         if "summary" in update.model_fields_set:
@@ -316,7 +329,6 @@ class AcpRunStream:
             self._event("CUSTOM", name="a13n.acp.usage", value={"cleared": True})
 
     def _compaction_chunk(self, update: schema.SessionUpdateCompactionSummaryChunk) -> None:
-        self._close_message()
         state = self._compactions.setdefault(update.compaction_id, _Compaction())
         text = _content_block_text(update.content)
         if text:
@@ -330,17 +342,20 @@ class AcpRunStream:
             tool.metadata["hostTool"] = True
             self._event("CUSTOM", name="a13n.acp.tool", value={"toolCallId": call_id, **tool.metadata})
 
+    def has_tool(self, call_id: str) -> bool:
+        """Return whether the call has already appeared in this stream."""
+        return call_id in self._tools or call_id in self._completed
+
     def _tool(
         self,
         update: schema.ToolCallStart | schema.ToolCallProgress,
         *,
+        new: bool,
         fallback_name: str | None,
         display: dict[str, Any] | None,
     ) -> None:
-        self._close_message()
         call_id = update.tool_call_id
         completed = call_id in self._completed
-        new = not completed and call_id not in self._tools
         tool = _Tool() if completed else self._tools.setdefault(call_id, _Tool())
         values = update.model_dump(mode="json", by_alias=True, exclude_none=True)
         tool.metadata.update({key: values[key] for key in ("title", "kind", "status") if key in values})

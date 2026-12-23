@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any, Literal
 
 from a13n_harness.acp import acp_wrapped_host_tool
@@ -152,80 +152,73 @@ def _removed_before(position: int, removed: Sequence[tuple[int, int]]) -> int:
     return total
 
 
-def strip_control_markers_with_ranges(
-    text: str, *, streaming: bool = False
-) -> tuple[str, GoalMarkerKind | None, tuple[tuple[int, int], ...]]:
-    """Strip standalone control markers and return removed character ranges for citation remapping."""
-    if not text:
-        return "", None, ()
-    lines = text.splitlines(keepends=True)
-    offsets: list[tuple[int, int]] = []
-    cursor = 0
-    for line in lines:
-        offsets.append((cursor, cursor + len(line)))
-        cursor += len(line)
-
-    kept_indices: list[int] = []
-    goal_marker: GoalMarkerKind | None = None
-    removed = False
+def _standalone_marker_spans(lines: list[str], *, streaming: bool = False) -> Iterator[tuple[int, int, str | None]]:
+    """Yield half-open line spans, with None for a pending streaming marker."""
     in_fence: tuple[str, int] | None = None
     index = 0
-
-    def record(marker: str) -> None:
-        nonlocal goal_marker
-        if marker == GOAL_BLOCKED_MARKER:
-            goal_marker = "blocked"
-        elif marker == GOAL_COMPLETE_MARKER and goal_marker != "blocked":
-            goal_marker = "complete"
-
     while index < len(lines):
         line = lines[index]
         if in_fence is not None:
-            kept_indices.append(index)
             if _fence_close(line, in_fence[0], in_fence[1]):
                 in_fence = None
             index += 1
             continue
         if _is_indented_code(line):
-            kept_indices.append(index)
             index += 1
             continue
         match = _FENCE_OPEN_RE.match(line.rstrip("\r\n"))
         if match is not None:
             fence, info = match.group(1), match.group(2)
-            matched = _match_single_marker_fence(lines, index, fence[0], len(fence), info_string=info)
-            if matched is not None:
-                record(matched[0])
-                removed = True
-                index = matched[1]
+            if matched := _match_single_marker_fence(lines, index, fence[0], len(fence), info_string=info):
+                marker, end = matched
+                yield index, end, marker
+                index = end
                 continue
             in_fence = (fence[0], len(fence))
-            kept_indices.append(index)
             index += 1
             continue
         stripped = line.strip()
         is_unterminated_last = streaming and index == len(lines) - 1 and not line.endswith(("\n", "\r"))
         if stripped in _CONTROL_MARKERS:
-            if is_unterminated_last:
-                # Wait for line termination or stream completion before locking in a Goal badge.
-                removed = True
-                index += 1
-                continue
-            record(stripped)
-            removed = True
-            index += 1
-            continue
-        if is_unterminated_last:
+            # Wait for line termination or stream completion before locking in a Goal badge.
+            yield index, index + 1, None if is_unterminated_last else stripped
+        elif is_unterminated_last:
             tail = line.lstrip()
             if tail and any(marker.startswith(tail) and len(tail) < len(marker) for marker in _CONTROL_MARKERS):
-                removed = True
-                index += 1
-                continue
-        kept_indices.append(index)
+                yield index, index + 1, None
         index += 1
 
-    if not removed:
-        return text, goal_marker, ()
+
+def has_standalone_marker(text: str, marker: str) -> bool:
+    """Check for one specific control marker independently of other markers."""
+    return any(found == marker for _, _, found in _standalone_marker_spans(text.splitlines(keepends=True)))
+
+
+def strip_control_markers_with_ranges(
+    text: str, *, streaming: bool = False
+) -> tuple[str, GoalMarkerKind | None, tuple[tuple[int, int], ...]]:
+    """Strip standalone control markers and return removed character ranges for citation remapping."""
+    lines = text.splitlines(keepends=True)
+    kept_indices: list[int] = []
+    goal_marker: GoalMarkerKind | None = None
+    previous_end = 0
+    for start, end, marker in _standalone_marker_spans(lines, streaming=streaming):
+        kept_indices.extend(range(previous_end, start))
+        previous_end = end
+        if marker == GOAL_BLOCKED_MARKER:
+            goal_marker = "blocked"
+        elif marker == GOAL_COMPLETE_MARKER and goal_marker != "blocked":
+            goal_marker = "complete"
+
+    if not previous_end:
+        return text, None, ()
+    kept_indices.extend(range(previous_end, len(lines)))
+
+    offsets: list[tuple[int, int]] = []
+    cursor = 0
+    for line in lines:
+        offsets.append((cursor, cursor + len(line)))
+        cursor += len(line)
 
     while kept_indices and not lines[kept_indices[-1]].strip():
         kept_indices.pop()

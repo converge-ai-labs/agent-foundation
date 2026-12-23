@@ -270,9 +270,9 @@ def _host_framing(available_tools: frozenset[str], *, devices: bool = False) -> 
     if "post_to_inbox" in available_tools:
         hints.append("Use harness-host post_to_inbox for cross-chat alerts about results, milestones, or decisions.")
     hints.append(
-        f"When a prompt needs no new user-facing reply (outside Goal mode, with no pending input), "
-        f"end the turn with only {FINISH_SILENTLY_MARKER} on its own line instead of calling a tool "
-        "or writing explanatory text."
+        f"Use {FINISH_SILENTLY_MARKER} on its own line only to end the entire Host prompt without a user-facing "
+        "reply, outside Goal mode and with no pending input. For intermediate waits on your own background tools, "
+        "use the peer's wait or result mechanism and continue the prompt."
     )
     return "## Harness UI Host\n\n" + " ".join(hints)
 
@@ -351,10 +351,11 @@ class _QuietMarkerBuffer:
         self.reset()
         return flushed
 
-    def finish_prompt(self, *, allow_silent: bool) -> tuple[bool, list[schema.AgentMessageChunk]]:
+    def finish_prompt(self) -> tuple[bool, list[schema.AgentMessageChunk]]:
+        """Report whether the final segment was consumed as a quiet marker."""
         if self._chunks and is_quiet_completion_marker(self._text):
             self.reset()
-            return allow_silent, []
+            return True, []
         flushed = self._flush()
         self.reset()
         return False, flushed
@@ -1673,6 +1674,14 @@ class AcpTurn(AbstractHarnessPlugin):
                 root_tools = PeerToolDisplay()
                 negotiated_profile = profile_enabled(runtime)
                 quiet_buffer = _QuietMarkerBuffer()
+                goal_candidate_valid = False
+
+                def project_reply_chunks(chunks: Sequence[schema.AgentMessageChunk]) -> None:
+                    nonlocal goal_candidate_valid
+                    for chunk in chunks:
+                        root_tools.update(transcript, chunk)
+                        if isinstance(chunk.content, schema.TextContentBlock) and chunk.content.text:
+                            goal_candidate_valid = True
 
                 def observe_coverage(payload: object) -> bool:
                     coverage = usage_coverage(payload, turn.session.peer_usage_coverage)
@@ -1696,6 +1705,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         await publish()
 
                 async def observe(update: AcpUpdate) -> None:
+                    nonlocal goal_candidate_valid
                     await display.wait_for_input()
                     if (
                         runtime.prompt_offered
@@ -1707,23 +1717,13 @@ class AcpTurn(AbstractHarnessPlugin):
                         await display.wait_for_deferred()
                     if isinstance(update, schema.AgentMessageChunk):
                         chunks = quiet_buffer.accept(update, steering_in_flight=bool(self._native_steers))
-                        for chunk in chunks:
-                            root_tools.update(transcript, chunk)
+                        project_reply_chunks(chunks)
                         if chunks:
                             await publish()
                         return
-                    if isinstance(
-                        update,
-                        (
-                            schema.ToolCallStart,
-                            schema.ToolCallProgress,
-                            schema.AgentThoughtChunk,
-                            schema.SessionUpdateCompactionUpdate,
-                            schema.SessionUpdateCompactionSummaryChunk,
-                        ),
-                    ):
-                        for chunk in quiet_buffer.consume_on_non_text():
-                            root_tools.update(transcript, chunk)
+                    if transcript.closes_text_segment(update):
+                        project_reply_chunks(quiet_buffer.consume_on_non_text())
+                        goal_candidate_valid = False
                     if isinstance(update, schema.SessionUpdateCompactionUpdate) and update.status == "completed":
                         turn.session = turn.session.model_copy(update={"context_window": None})
                         if turn.session.peer_usage_coverage is not None:
@@ -1792,12 +1792,13 @@ class AcpTurn(AbstractHarnessPlugin):
                         await context.events.emit(event)
 
                 async def record_steer(steer: _AcpSteer) -> None:
+                    nonlocal goal_candidate_valid
                     turn.native_accepted = True
                     self.silent_exit = False
-                    for chunk in quiet_buffer.consume_on_non_text():
-                        root_tools.update(transcript, chunk)
+                    project_reply_chunks(quiet_buffer.consume_on_non_text())
                     record_reply()
                     transcript.split_reply()
+                    goal_candidate_valid = False
                     retain_steer(steer)
                     await display.wait_for_input()
                     ready = display.input_ready = Event()
@@ -1837,6 +1838,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     epilogue: tuple[str, ...],
                     continuing: bool,
                 ) -> schema.PromptResponse:
+                    nonlocal goal_candidate_valid
                     steers = self._pending_steers if continuing else []
                     # Undispatched completion offers remain in the durable tool store for recovery.
                     automatic_input = completion_input and not continuing
@@ -1849,6 +1851,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         quiet_buffer.reset()
                         record_reply()
                         transcript.reset_reply()
+                        goal_candidate_valid = False
                     if automatic_input:
                         completion_requests.append((len(messages), retained_user_items))
                     leading_steers: list[_AcpSteer] = []
@@ -2071,12 +2074,11 @@ class AcpTurn(AbstractHarnessPlugin):
                             and not self._native_steers
                             and response.stop_reason != "cancelled"
                         )
-                        silent, flushed = quiet_buffer.finish_prompt(allow_silent=allow_silent)
-                        for chunk in flushed:
-                            root_tools.update(transcript, chunk)
+                        consumed_quiet, flushed = quiet_buffer.finish_prompt()
+                        project_reply_chunks(flushed)
                         if flushed:
                             await publish()
-                        self.silent_exit = silent
+                        self.silent_exit = consumed_quiet and allow_silent
                         continuation: list[str] = []
                         if (
                             not self._stop_requested
@@ -2085,7 +2087,8 @@ class AcpTurn(AbstractHarnessPlugin):
                             and response.stop_reason != "cancelled"
                             and self.goal is not None
                         ):
-                            await self.goal.after_reply(run_context, transcript.last_text, continuation.append)
+                            reply = transcript.last_text if goal_candidate_valid and not consumed_quiet else ""
+                            await self.goal.after_reply(run_context, reply, continuation.append)
                         if self._stop_requested or turn.restart_paused:
                             self._accepting_steer = False
                             return schema.PromptResponse(stop_reason="cancelled")

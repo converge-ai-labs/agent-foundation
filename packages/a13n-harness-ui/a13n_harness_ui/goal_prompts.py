@@ -6,11 +6,12 @@ from a13n_harness_ui.control_markers import (
 from a13n_harness_ui.control_markers import (
     GOAL_COMPLETE_MARKER as GOAL_COMPLETE_MARKER,
 )
+from a13n_harness_ui.control_markers import has_standalone_marker
 
 
 def has_blocked_marker(output: str) -> bool:
     """Recognize an explicit external blocker without claiming completion."""
-    return any(line.strip() == GOAL_BLOCKED_MARKER for line in output.splitlines())
+    return has_standalone_marker(output, GOAL_BLOCKED_MARKER)
 
 
 _BLOCKED_GUIDANCE = (
@@ -24,12 +25,8 @@ _BLOCKED_GUIDANCE = (
 
 
 def has_completion_marker(output: str) -> bool:
-    """Check if output contains the completion marker as a standalone line.
-
-    The marker must appear on its own line while ignoring surrounding whitespace,
-    which avoids false positives when the model mentions the marker in prose.
-    """
-    return any(line.strip() == GOAL_COMPLETE_MARKER for line in output.splitlines())
+    """Recognize an explicit claim of completion."""
+    return has_standalone_marker(output, GOAL_COMPLETE_MARKER)
 
 
 def _escape_xml_text(input_text: str) -> str:
