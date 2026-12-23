@@ -9,7 +9,7 @@ can be chosen or loaded on demand through Tool Search; direct model exposure sta
 """
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from a13n_harness import AgentContext, DefinitionError
@@ -60,6 +60,15 @@ class ToolDispatch:
 type DispatchCheck = Callable[[ToolDispatch], Awaitable[None]]
 
 
+def _ordered_schema(value: Any) -> Any:
+    """Canonicalize remote JSON objects without reordering arrays or mutating cached catalogs."""
+    if isinstance(value, dict):
+        return {key: _ordered_schema(value[key]) for key in sorted(value)}
+    if isinstance(value, list):
+        return [_ordered_schema(item) for item in value]
+    return value
+
+
 @dataclass
 class CheckedToolset(WrapperToolset[AgentContext]):
     connection_id: str
@@ -79,7 +88,16 @@ class CheckedToolset(WrapperToolset[AgentContext]):
                 f"Connection {self.connection_id} exposes more than {self.max_tools} tools; {guidance}",
                 code="connection_tools_exceeded",
             )
-        return tools
+        # Stabilize each connection before prefixing and discovery, preserving the Agent's source order.
+        ordered = {}
+        for name, tool in sorted(tools.items()):
+            definition = replace(
+                tool.tool_def,
+                parameters_json_schema=_ordered_schema(tool.tool_def.parameters_json_schema),
+                return_schema=_ordered_schema(tool.tool_def.return_schema),
+            )
+            ordered[name] = replace(tool, tool_def=definition)
+        return ordered
 
     async def call_tool(
         self, name: str, tool_args: dict[str, Any], ctx: RunContext[AgentContext], tool: ToolsetTool[AgentContext]

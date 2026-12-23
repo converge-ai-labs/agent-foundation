@@ -925,6 +925,7 @@ class _Attempt:
                     self.plan.mounts,
                     stack,
                     recovery,
+                    self.boundaries,
                 )
             yield host
 
