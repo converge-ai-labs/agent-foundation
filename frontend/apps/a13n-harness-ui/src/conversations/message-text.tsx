@@ -27,7 +27,11 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { HtmlPreviewEnabled } from "a13n-ui/html-code-preview";
 import { StreamingCode } from "./syntax-code";
-import { MarkdownPre, MarkdownTable } from "./markdown-block";
+import {
+  MarkdownInlineCode,
+  MarkdownPre,
+  MarkdownTable,
+} from "./markdown-block";
 import styles from "./markdown.module.css";
 import {
   headingAnchor,
@@ -213,6 +217,7 @@ function MarkdownSpan({
 const components: Components & { "a13n-citation": typeof CitationMark } = {
   "a13n-citation": CitationMark,
   a: ({ node: _node, ...props }) => <MarkdownLink {...props} />,
+  code: MarkdownInlineCode,
   img: ({ node: _node, ...props }) => <MarkdownImage {...props} />,
   pre: MarkdownPre,
   table: MarkdownTable,

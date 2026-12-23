@@ -770,3 +770,66 @@ it("upgrades nearby blocks one per frame without replacing selected or unmounted
     vi.useRealTimers();
   }
 });
+
+it("shows diagram kind kicker and floating toolbar on rendered Mermaid diagrams", async () => {
+  vi.mocked(renderDiagram).mockResolvedValue({
+    src: "data:image/svg+xml,diagram",
+    width: 1800,
+    height: 360,
+  });
+  const view = render(
+    <MessageText text={"```mermaid\nsequenceDiagram\nA->>B: ping\n```"} />,
+  );
+  const image = (await screen.findByAltText(
+    "Mermaid diagram",
+  )) as HTMLImageElement;
+  expect(view.container.textContent).toContain("Sequence");
+  expect(image.style.minWidth).toBe("900px");
+  expect(screen.getByRole("button", { name: "Source" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Expand" })).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Copy diagram source" }),
+  ).toBeTruthy();
+});
+
+it("hides default text labels on plain fenced blocks while preserving explicit language kickers", () => {
+  const view = render(
+    <MessageText
+      text={[
+        "```\nplain snippet\n```",
+        "```text\nalso plain\n```",
+        "```typescript\nconst ok = true;\n```",
+      ].join("\n\n")}
+    />,
+  );
+  expect(view.container.textContent).not.toContain("text");
+  expect(view.container.textContent).toContain("typescript");
+  expect(screen.getAllByRole("button", { name: "Copy code" })).toHaveLength(3);
+});
+
+it("balances prose-heavy Markdown tables and adds slash wrap points inside table code", () => {
+  const proseTable = [
+    "| Layer | Source file | Status | Responsibility |",
+    "| :--- | :--- | :--- | :--- |",
+    "| Gateway | `packages/a13n-harness/src/webui/routes.py:42-98` | Active | Validates session tokens, routes SSE streams, and normalizes reconnect cursors |",
+  ].join("\n");
+  const compactTable = [
+    "| Scenario | Expected behavior | Result |",
+    "| :--- | :--- | :--- |",
+    "| Double click | One order created | Passed |",
+  ].join("\n");
+
+  const view = render(
+    <MessageText text={`${proseTable}\n\n${compactTable}`} />,
+  );
+  const tables = view.container.querySelectorAll("table");
+  expect(tables).toHaveLength(2);
+  expect(tables[0].querySelectorAll("colgroup col")).toHaveLength(4);
+  expect(tables[1].querySelector("colgroup")).toBeNull();
+
+  const pathCode = tables[0].querySelector("td code")!;
+  expect(pathCode.textContent).toBe(
+    "packages/a13n-harness/src/webui/routes.py:42-98",
+  );
+  expect(pathCode.querySelectorAll("wbr").length).toBe(4);
+});

@@ -5,6 +5,7 @@ import {
   type FrameReply,
   type FrameRequest,
 } from "./mermaid-protocol";
+import { buildMermaidTheme, refineDiagramSvg } from "./mermaid-style";
 
 // The HTML asset is also addressable by URL. Only an opaque-origin frame
 // embedded by the app may accept user diagrams.
@@ -21,16 +22,7 @@ if (window.origin === "null" && parent !== window) {
       )
         return;
       const { id, source, dark, themeVariables } = event.data;
-      const overrides = themeVariables
-        ? Object.fromEntries(
-            Object.entries(themeVariables).filter(
-              ([key, value]) =>
-                key !== "fontFamily" &&
-                typeof value === "string" &&
-                value.trim().length > 0,
-            ),
-          )
-        : undefined;
+      const theme = buildMermaidTheme(dark, themeVariables);
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: "strict",
@@ -38,22 +30,26 @@ if (window.origin === "null" && parent !== window) {
         maxTextSize,
         maxEdges,
         theme: "base",
+        look: "classic",
         htmlLabels: true,
-        flowchart: { curve: "basis", padding: 18 },
-        fontFamily:
-          themeVariables?.fontFamily?.trim() || "system-ui, sans-serif",
-        themeVariables: {
-          darkMode: dark,
-          fontSize: "14px",
-          primaryColor: dark ? "#27272a" : "#f4f4f5",
-          primaryTextColor: dark ? "#e4e4e7" : "#27272a",
-          primaryBorderColor: dark ? "#71717a" : "#a1a1aa",
-          lineColor: dark ? "#a1a1aa" : "#71717a",
-          secondaryColor: dark ? "#243044" : "#eff6ff",
-          tertiaryColor: dark ? "#202024" : "#fafafa",
-          background: dark ? "#18181b" : "#ffffff",
-          ...overrides,
+        flowchart: {
+          curve: "basis",
+          nodeSpacing: 30,
+          rankSpacing: 44,
+          padding: 12,
+          wrappingWidth: 220,
+          subGraphTitleMargin: { top: 10, bottom: 12 },
         },
+        sequence: {
+          actorMargin: 44,
+          messageMargin: 36,
+          boxMargin: 12,
+          noteMargin: 12,
+          useMaxWidth: false,
+        },
+        fontFamily: theme.fontFamily,
+        themeVariables: theme.themeVariables,
+        themeCSS: theme.themeCSS,
       });
       const host = document.createElement("div");
       document.body.append(host);
@@ -64,9 +60,9 @@ if (window.origin === "null" && parent !== window) {
         // legal. Serialize the inert SVG as XML for the parent's image URL.
         const markup = document.createElement("template");
         markup.innerHTML = svg;
-        const image = new XMLSerializer().serializeToString(
-          markup.content.firstElementChild!,
-        );
+        const svgRoot = markup.content.firstElementChild!;
+        refineDiagramSvg(svgRoot, theme.palette.dotFill);
+        const image = new XMLSerializer().serializeToString(svgRoot);
         reply({ kind: "mermaid-result", id, svg: image });
       } catch (error) {
         const reason =
