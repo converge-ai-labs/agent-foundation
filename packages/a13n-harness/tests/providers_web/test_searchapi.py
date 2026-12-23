@@ -239,6 +239,8 @@ async def test_search_reports_upstream_failures_without_their_text(payload: obje
         [],
         {},
         {"search_metadata": "Success"},
+        {"search_metadata": {}},
+        {"search_metadata": {"id": "search_1"}},
         SUCCESS | {"organic_results": None},
         SUCCESS | {"organic_results": {}},
         SUCCESS | {"organic_results": ["https://example.com/"]},

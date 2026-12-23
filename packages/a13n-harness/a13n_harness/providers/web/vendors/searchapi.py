@@ -85,7 +85,8 @@ def _organic_rows(payload: object) -> list[dict[str, object]]:
         return []
     if error:
         raise WebProviderError("web_search_failed")
-    if "organic_results" not in payload and isinstance(metadata, dict):
+    # Without a stated success, a missing list is a malformed response, so a fallback backend can run.
+    if "organic_results" not in payload and isinstance(metadata, dict) and metadata.get("status") == "Success":
         return []
     rows = payload.get("organic_results")
     # Check the whole list here: dropping unusable links first would hide a malformed response.
