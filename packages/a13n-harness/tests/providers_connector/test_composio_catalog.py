@@ -7,6 +7,7 @@ import pytest
 from a13n_harness.providers.connector.composio.catalog import (
     AuthConfiguration,
     ComposioCatalog,
+    ComposioToolCatalog,
     connector_metadata,
 )
 from a13n_harness.providers.connector.contracts import ConnectorProviderError
@@ -132,6 +133,62 @@ def test_hosted_composio_rejects_user_configuration():
     assert ComposioConfiguration.model_validate({}).model_dump() == {}
     with pytest.raises(ValidationError):
         ComposioConfiguration.model_validate({"endpoint": "custom"})
+
+
+@pytest.mark.anyio
+async def test_tool_page_normalizes_remote_tool_and_schema_property_order():
+    version = "20260903_01"
+
+    def entry(slug, keys):
+        schema = {
+            "type": "object",
+            "properties": {key: {"type": "string"} for key in keys},
+            "required": ["z", "a"],
+            "$defs": {
+                "nested": {
+                    "anyOf": [
+                        {"properties": {key: {"type": "integer"} for key in keys}},
+                        {"type": "null"},
+                    ]
+                }
+            },
+        }
+        return {
+            "slug": slug,
+            "toolkit": {"slug": "github"},
+            "version": version,
+            "input_parameters": schema,
+            "output_parameters": schema,
+        }
+
+    items = [entry("GITHUB_Z", ("z", "a")), entry("GITHUB_A", ("z", "a"))]
+
+    def respond(request):
+        assert request.url.path == "/api/v3.1/tools"
+        return httpx2.Response(200, json={"items": items})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        catalog = ComposioToolCatalog(
+            ConnectorHttpClient(http, AllowEndpoint(), response_max_bytes=65536),
+            "secret",
+            "github",
+            provider_version=version,
+        )
+        first = await catalog.discover_tools(cursor=None)
+        items = [entry("GITHUB_A", ("a", "z")), entry("GITHUB_Z", ("a", "z"))]
+        second = await catalog.discover_tools(cursor=None)
+
+    # dict equality ignores order; compare the serialized definitions.
+    assert [tool.key for tool in first.items] == ["GITHUB_A", "GITHUB_Z"]
+    assert json.dumps([(tool.input_schema, tool.output_schema) for tool in first.items]) == json.dumps(
+        [(tool.input_schema, tool.output_schema) for tool in second.items]
+    )
+    for schema in (first.items[0].input_schema, first.items[0].output_schema):
+        assert list(schema["properties"]) == ["a", "z"]
+        assert schema["required"] == ["z", "a"]
+        variants = schema["$defs"]["nested"]["anyOf"]
+        assert list(variants[0]["properties"]) == ["a", "z"]
+        assert variants[1] == {"type": "null"}
 
 
 @pytest.mark.anyio

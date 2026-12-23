@@ -14,10 +14,12 @@ from a13n_harness.capabilities import (
     HandoffCapability,
     HandoffConfiguration,
 )
+from fastmcp import FastMCP
 from pydantic_ai.agent.spec import AgentSpec as PydanticAgentSpec
-from pydantic_ai.capabilities import Capability
-from pydantic_ai.messages import ModelMessage
-from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.capabilities import MCP, Capability
+from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
+from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.toolsets import FunctionToolset
 
 pytestmark = pytest.mark.anyio
 
@@ -60,6 +62,57 @@ async def test_read_only_memories_omit_write_guidance() -> None:
     assert "<recall>" in instructions
     for write_details in ("<writes>", "<update>", "<write-recovery>", "read_conflict", "write_unconfirmed"):
         assert write_details not in instructions
+
+
+@pytest.mark.parametrize("authority", ["operator", "user", "none"])
+@pytest.mark.parametrize("deferred", [False, True])
+async def test_run_switch_gates_native_toolset_instructions_before_attribution(authority, deferred) -> None:
+    server = FastMCP("source", instructions="remote MCP guidance")
+
+    @server.tool
+    def lookup() -> str:
+        return "found"
+
+    source = FunctionToolset(instructions="local toolset guidance")
+
+    @source.tool_plain
+    def local_tool() -> str:
+        return "local"
+
+    captured: list[str] = []
+    loaded = False
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        nonlocal loaded
+        inventory = {tool.name for tool in info.function_tools}
+        if deferred and not loaded:
+            assert "load_capability" in inventory
+            loaded = True
+            yield {0: DeltaToolCall(name="load_capability", json_args='{"id":"source"}', tool_call_id="load")}
+            return
+        assert {"local_tool", "lookup"} <= inventory
+        captured.append((info.instructions or "") + ModelMessagesTypeAdapter.dump_json(messages).decode())
+        yield "done"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(instructions="explicit agent guidance"),
+        output_type=str,
+        model=FunctionModel(stream_function=stream),
+        capabilities=(
+            Capability(instructions="explicit capability guidance", toolsets=[source]),
+            MCP(id="source", local=server, defer_loading=deferred).with_authority(authority),
+        ),
+    )
+    # Use the same executable in both directions to detect mutations of shared sources.
+    for enabled in (False, True):
+        loaded = False
+        result = await executable.run("inspect", bindings=RunBindings.embedded(toolset_instructions=enabled))
+        assert result.output_or_raise() == "done"
+        prompt = captured[-1]
+        assert "explicit agent guidance" in prompt
+        assert "explicit capability guidance" in prompt
+        assert ("local toolset guidance" in prompt) is enabled
+        assert ("remote MCP guidance" in prompt) is enabled
 
 
 async def _capture_instructions(
