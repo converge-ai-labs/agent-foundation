@@ -4068,7 +4068,12 @@ async def test_acp_active_steer_uses_one_resident_session(tmp_path: Path, monkey
 
 @pytest.mark.parametrize(
     ("prompt", "expected"),
-    [("quiet-background-completion", None), ("quiet-background-followup", "The background command finished.")],
+    [
+        ("quiet-background-completion", None),
+        ("quiet-background-followup", "The background command finished."),
+        ("quiet-background-duplicate-start", None),
+        ("quiet-background-empty-thought", None),
+    ],
 )
 async def test_acp_background_tool_completion_preserves_quiet_marker(tmp_path: Path, prompt: str, expected: str | None):
     from a13n_harness_ui.app import open_harness_ui_app
@@ -4093,12 +4098,43 @@ async def test_acp_background_tool_completion_preserves_quiet_marker(tmp_path: P
         assert outcome.status is RootOperationStatus.completed, outcome.failure
         assert outcome.outcome is not None
         assert outcome.outcome.execution.output == expected
+        detail = (await app.get_thread(thread.thread_id)).thread
+        assert detail.unread is (expected is not None)
+        assert (detail.completion is not None) is (expected is not None)
         expected_text = [expected] if expected is not None else []
         assert deltas == expected_text
         saved = await app.get_thread_transcript(thread_id=thread.thread_id)
         assert [
             part.text for entry in saved.entries for part in entry.parts if part.kind == "assistant"
         ] == expected_text
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected_iteration", "expected_reply"),
+    [
+        ("goal-complete-then-tool", 1, "Verified requested result."),
+        ("goal-blocked-then-tool", 1, "Verified requested result."),
+        ("goal-background-progress", 0, "Initial result."),
+    ],
+)
+async def test_acp_goal_checks_reply_after_new_work_but_not_tracked_progress(
+    tmp_path: Path, prompt: str, expected_iteration: int, expected_reply: str
+) -> None:
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+    from a13n_harness_ui.surfaces import RootOperationStatus
+
+    config = _ui_peer_config(tmp_path, "quiet-steer")
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with asyncio.timeout(30), open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        thread = await app.create_thread()
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt, mode="goal")
+        outcome = await app.wait_root_operation(receipt.receipt_id)
+        assert outcome.status is RootOperationStatus.completed, outcome.failure
+        assert outcome.goal is not None and outcome.goal.status == "verified"
+        assert outcome.goal.iteration == expected_iteration
+        assert outcome.outcome is not None
+        assert outcome.outcome.execution.output == f"{expected_reply}\n[GOAL_COMPLETE]"
 
 
 async def test_acp_finish_silently_does_not_hide_followup_work(tmp_path: Path) -> None:
