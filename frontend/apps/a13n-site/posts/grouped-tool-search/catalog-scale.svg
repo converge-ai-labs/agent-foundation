@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 526">
+  <text class="pt ink" x="24" y="34" style="font-size:20px">Tool definitions on the wire</text>
+  <text class="pt" x="24" y="59" style="font-size:13px">Compact JSON · one 51,290 B schema at every size</text>
+  <path class="pf" d="M24 78H696M110 116V310M253 116V310M396 116V310M539 116V310"/>
+  <g class="pt" style="font-size:12px">
+    <text x="24" y="102">TOOLS</text><text x="110" y="102">EXPOSED · LINEAR SCALE</text><text x="696" y="102" text-anchor="end">BYTES</text>
+  </g>
+  <g class="pt ink" text-anchor="end" style="font-size:14px">
+    <text x="85" y="137">50</text><text x="85" y="169">100</text><text x="85" y="201">250</text><text x="85" y="233">500</text><text x="85" y="265">1,000</text><text x="85" y="297">2,000</text>
+    <text x="696" y="137">114,346</text><text x="696" y="169">179,040</text><text x="696" y="201">373,026</text><text x="696" y="233">695,641</text><text x="696" y="265">1,343,609</text><text x="696" y="297">2,636,795</text>
+  </g>
+  <path class="pl thick" d="M110 132h18.6M110 164h29.1M110 196h60.7M110 228h113.2M110 260h218.6M110 292h429"/>
+  <rect class="band" x="24" y="318" width="672" height="43" rx="3"/>
+  <text class="pt acc" x="40" y="345" style="font-size:15px">Grouped Proxy · 5 controls at every size</text>
+  <text class="pt acc" x="680" y="345" text-anchor="end" style="font-size:15px">4,212 B</text>
+  <text class="pt ink" x="24" y="403" style="font-size:18px">Inspect one routing rule</text>
+  <text class="pt" x="696" y="403" text-anchor="end" style="font-size:13px">500 tools · describe_tool</text>
+  <path class="pf" d="M24 419H696"/>
+  <g class="pt" style="font-size:13px">
+    <text x="24" y="445">Input schema</text><text x="259" y="445">Root index</text><text x="488" y="445">$defs/RoutingRule</text>
+  </g>
+  <path class="pa thin" d="M167 473H230M223 468L230 473L223 478M392 473H458M451 468L458 473L451 478"/>
+  <text class="pt ink" x="24" y="480" style="font-size:21px">51,290 B</text>
+  <text class="pt acc" x="259" y="480" style="font-size:21px">5,742 B</text>
+  <text class="pt acc" x="488" y="480" style="font-size:21px">786 B</text>
+  <g class="pt" style="font-size:13px">
+    <text x="24" y="504">46,361 B in $defs</text><text x="259" y="504">4.85 ms</text><text x="488" y="504">3.71 ms</text>
+  </g>
+</svg>

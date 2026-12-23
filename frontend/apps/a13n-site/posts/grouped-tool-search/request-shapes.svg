@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 478">
+  <text class="pt ink" x="24" y="33" style="font-size:20px">Where the schema travels</text>
+  <text class="pt" x="24" y="59" style="font-size:13px">100 tools · three requests sampled from each Sol dispute run</text>
+  <path class="pf" d="M24 77H696M24 114H696M24 176H696M24 238H696M24 300H696M24 363H696"/>
+  <g class="pt" text-anchor="middle" style="font-size:13px">
+    <text x="262" y="100">FIRST</text><text x="433" y="100">NEXT</text><text x="610" y="100">LAST</text>
+  </g>
+  <g class="pt ink" style="font-size:14px">
+    <text x="24" y="141">Exposed</text><text x="24" y="203">Native Deferred</text><text x="24" y="265">Dynamic</text><text class="pt acc" x="24" y="327" style="font-size:14px">Grouped Proxy</text>
+  </g>
+  <g class="pt" style="font-size:12px">
+    <text x="24" y="160">Full definitions</text><text x="24" y="222">Server search</text><text x="24" y="284">Local fallback</text><text x="24" y="346">Schemas in results</text>
+  </g>
+  <path class="pf dash" d="M335 145H360M506 145H537M335 207H360M506 207H537M335 269H360M506 269H537M335 331H360M506 331H537"/>
+  <path class="ff" d="M189 126h146v38H189zM360 126h146v38H360zM537 126h146v38H537zM189 188h146v38H189zM360 188h146v38H360zM537 188h146v38H537z"/>
+  <path class="pl" d="M189 250h146v38H189zM360 250h146v38H360zM537 250h146v38H537z"/>
+  <path class="band" d="M189 312h146v38H189zM360 312h146v38H360zM537 312h146v38H537z"/>
+  <g class="pt ink" text-anchor="middle" style="font-size:13px">
+    <text x="262" y="150">100 functions</text><text x="433" y="150">100 functions</text><text x="610" y="150">100 functions</text>
+    <text x="262" y="212">100 deferred + 1</text><text x="433" y="212">100 deferred + 1</text><text x="610" y="212">100 deferred + 1</text>
+    <text x="262" y="274">1 search</text><text x="433" y="274">1 + 10 loaded</text><text x="610" y="274">1 + 20 loaded</text>
+  </g>
+  <g class="pt acc" text-anchor="middle" style="font-size:14px">
+    <text x="262" y="336">5 controls</text><text x="433" y="336">5 controls</text><text x="610" y="336">5 controls</text>
+  </g>
+  <path class="pa thin" d="M433 350V388M428 381L433 388L438 381"/>
+  <text class="pt acc" x="449" y="382" style="font-size:13px">call_tool</text>
+  <rect class="pa thin" x="24" y="388" width="672" height="68" rx="3"/>
+  <text class="pt ink" x="42" y="416" style="font-size:16px">ToolManager</text>
+  <text class="pt" x="42" y="439" style="font-size:13px">All four paths share validation, Skill JIT preflight, policy and dispatch.</text>
+</svg>
