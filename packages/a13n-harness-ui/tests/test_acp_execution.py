@@ -4114,10 +4114,12 @@ async def test_acp_background_tool_completion_preserves_quiet_marker(tmp_path: P
     [
         ("goal-complete-then-tool", 1, "Verified requested result."),
         ("goal-blocked-then-tool", 1, "Verified requested result."),
+        ("goal-complete-then-quiet", 1, "Verified requested result."),
+        ("goal-blocked-then-quiet", 1, "Verified requested result."),
         ("goal-background-progress", 0, "Initial result."),
     ],
 )
-async def test_acp_goal_checks_reply_after_new_work_but_not_tracked_progress(
+async def test_acp_goal_checks_only_the_final_reply_segment(
     tmp_path: Path, prompt: str, expected_iteration: int, expected_reply: str
 ) -> None:
     from a13n_harness_ui.app import open_harness_ui_app

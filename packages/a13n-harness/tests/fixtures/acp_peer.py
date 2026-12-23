@@ -632,6 +632,8 @@ for line in sys.stdin.buffer:
         if MODE == "ui" and message in {
             "goal-complete-then-tool",
             "goal-blocked-then-tool",
+            "goal-complete-then-quiet",
+            "goal-blocked-then-quiet",
             "goal-background-progress",
         }:
             if message == "goal-background-progress":
@@ -639,9 +641,16 @@ for line in sys.stdin.buffer:
                 text("Initial result.\n[GOAL_COMPLETE]")
                 update("tool_call_update", toolCallId="background", status="completed", rawOutput="done")
             else:
-                text("[GOAL_BLOCKED]" if message == "goal-blocked-then-tool" else "[GOAL_COMPLETE]")
-                update("tool_call", toolCallId="check-result", title="Check result", status="failed")
-                text("[FINISH_SILENTLY]")
+                marker = "[GOAL_BLOCKED]" if message.startswith("goal-blocked-") else "[GOAL_COMPLETE]"
+                if message.endswith("-quiet"):
+                    update("agent_message_chunk", messageId="goal", content={"type": "text", "text": marker})
+                    update(
+                        "agent_message_chunk", messageId="quiet", content={"type": "text", "text": "[FINISH_SILENTLY]"}
+                    )
+                else:
+                    text(marker)
+                    update("tool_call", toolCallId="check-result", title="Check result", status="failed")
+                    text("[FINISH_SILENTLY]")
             send(id=ident, result={"stopReason": "end_turn"})
             continue
         if MODE == "ui" and message in {"quiet-wait-steer", "quiet-then-peer-tool", "quiet-goal"}:

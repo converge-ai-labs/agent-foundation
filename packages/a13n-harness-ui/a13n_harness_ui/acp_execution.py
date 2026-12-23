@@ -351,10 +351,11 @@ class _QuietMarkerBuffer:
         self.reset()
         return flushed
 
-    def finish_prompt(self, *, allow_silent: bool) -> tuple[bool, list[schema.AgentMessageChunk]]:
+    def finish_prompt(self) -> tuple[bool, list[schema.AgentMessageChunk]]:
+        """Report whether the final segment was consumed as a quiet marker."""
         if self._chunks and is_quiet_completion_marker(self._text):
             self.reset()
-            return allow_silent, []
+            return True, []
         flushed = self._flush()
         self.reset()
         return False, flushed
@@ -2073,11 +2074,11 @@ class AcpTurn(AbstractHarnessPlugin):
                             and not self._native_steers
                             and response.stop_reason != "cancelled"
                         )
-                        silent, flushed = quiet_buffer.finish_prompt(allow_silent=allow_silent)
+                        consumed_quiet, flushed = quiet_buffer.finish_prompt()
                         project_reply_chunks(flushed)
                         if flushed:
                             await publish()
-                        self.silent_exit = silent
+                        self.silent_exit = consumed_quiet and allow_silent
                         continuation: list[str] = []
                         if (
                             not self._stop_requested
@@ -2086,7 +2087,7 @@ class AcpTurn(AbstractHarnessPlugin):
                             and response.stop_reason != "cancelled"
                             and self.goal is not None
                         ):
-                            reply = transcript.last_text if goal_candidate_valid else ""
+                            reply = transcript.last_text if goal_candidate_valid and not consumed_quiet else ""
                             await self.goal.after_reply(run_context, reply, continuation.append)
                         if self._stop_requested or turn.restart_paused:
                             self._accepting_steer = False
