@@ -309,6 +309,8 @@ it.each([false, true])(
       .click(screen.getByRole("button", { name: "Device Browser" }));
     expect(reads()).toBe(3);
     await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(reads()).toBe(3);
+    await act(() => vi.advanceTimersByTimeAsync(6000));
     expect(reads()).toBe(4);
   },
 );
@@ -321,4 +323,74 @@ it("keeps checking approval with the popover closed", async () => {
   expect(
     get.mock.calls.filter(([route]) => route.endsWith("/device-browsers")),
   ).toHaveLength(2);
+});
+
+it("resumes an approved session without retrying preparation", async () => {
+  const { post } = mount(undefined, {
+    ...studio,
+    device_id: workshop.device_id,
+    phase: "disconnected",
+    reason: "timeout",
+    resumable: true,
+  });
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", { name: /Device Browser/ }),
+  );
+  const row = within(await screen.findByRole("region", { name: "Workshop" }));
+  expect(
+    row.getByText(/timed out.*without another browser prompt/),
+  ).toBeTruthy();
+  expect(row.queryByRole("button", { name: "Retry" })).toBeNull();
+  await user.click(row.getByRole("button", { name: "Reconnect" }));
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      "/api/devices/{device_id}/browser/prepare",
+      {
+        params: { path: { device_id: workshop.device_id } },
+        body: { action: "reconnect" },
+      },
+    ),
+  );
+});
+
+it("cancels reconnect offline and refreshes on focus and network return", async () => {
+  const { get, post } = mount(
+    undefined,
+    {
+      ...workshop,
+      online: false,
+      browser_supported: false,
+      reason: "device_offline",
+      phase: "disconnected",
+      auto_reconnect: true,
+    },
+    false,
+    { ...studio, phase: "disconnected", reason: "local_closed" },
+  );
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", { name: "Device Browser" }),
+  );
+  const row = within(await screen.findByRole("region", { name: "Workshop" }));
+  expect(row.getByText(/Waiting for device…/)).toBeTruthy();
+  expect(
+    screen.getByText(/closed on the device.*approve remote debugging again/),
+  ).toBeTruthy();
+  for (const event of ["focus", "online"]) {
+    get.mockClear();
+    await act(async () => {
+      window.dispatchEvent(new Event(event));
+    });
+    expect(
+      get.mock.calls.some(([route]) => route.endsWith("/device-browsers")),
+    ).toBe(true);
+  }
+  await user.click(row.getByRole("button", { name: "Cancel reconnect" }));
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith("/api/devices/{device_id}/browser/stop", {
+      params: { path: { device_id: workshop.device_id } },
+      body: { action: "disconnect" },
+    }),
+  );
 });

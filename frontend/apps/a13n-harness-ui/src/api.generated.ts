@@ -7166,6 +7166,21 @@ export interface components {
             online: boolean;
             /** Browser Supported */
             browser_supported: boolean;
+            /**
+             * Resumable
+             * @default false
+             */
+            resumable?: boolean;
+            /**
+             * Auto Reconnect
+             * @default false
+             */
+            auto_reconnect?: boolean;
+            /**
+             * Disconnect Pending
+             * @default false
+             */
+            disconnect_pending?: boolean;
             policy?: components["schemas"]["BrowserPolicy"] | null;
             channel?: components["schemas"]["BrowserChannel"] | null;
             mode?: components["schemas"]["BrowserMode"] | null;
@@ -14315,7 +14330,7 @@ export interface components {
              * @default prepare
              * @enum {string}
              */
-            action?: "prepare" | "retry" | "switch";
+            action?: "prepare" | "retry" | "switch" | "reconnect";
             mode?: components["schemas"]["BrowserMode"] | null;
         };
         /**

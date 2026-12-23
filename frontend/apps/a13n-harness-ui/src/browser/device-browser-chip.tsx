@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Globe } from "@phosphor-icons/react";
@@ -16,7 +16,12 @@ import { copyText } from "../platform";
 import { ErrorNotice } from "../shell/ui";
 import { result, type Schema } from "../transport/client";
 import { useGuestAccess, useTransport } from "../transport/context";
-import { deviceBrowserIssue, remoteDebuggingUrl } from "./device-status";
+import {
+  browserTransition,
+  browserRecovery,
+  deviceBrowserIssue,
+  remoteDebuggingUrl,
+} from "./device-status";
 import styles from "./device-browser-chip.module.css";
 
 type Status = Schema<"DeviceBrowserStatus">;
@@ -80,23 +85,22 @@ function OwnerDeviceBrowsers({
         }),
       ),
     refetchInterval: ({ state }) => {
-      if (open) return 2000;
-      if (
-        !state.error &&
-        state.data?.some(({ phase }) =>
-          [
-            "preparing",
-            "awaiting_approval",
-            "launching",
-            "opening",
-            "stopping",
-          ].includes(phase),
-        )
-      )
-        return 2000;
-      return active ? 8000 : 30_000;
+      if (!state.error && state.data?.some(browserTransition)) return 2000;
+      if (state.data?.every((item) => !item.online))
+        return open ? 8000 : 30_000;
+      return open || active ? 8000 : 30_000;
     },
   });
+  const { refetch } = browsers;
+  useEffect(() => {
+    const refresh = () => void refetch({ cancelRefetch: false });
+    window.addEventListener("focus", refresh);
+    window.addEventListener("online", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", refresh);
+    };
+  }, [refetch]);
   function changeOpen(next: boolean) {
     setOpen(next);
     if (next) void browsers.refetch({ cancelRefetch: false });
@@ -113,6 +117,12 @@ function OwnerDeviceBrowsers({
   const deviceName = (id: string) =>
     devices.data?.find((device) => device.id === id)?.name ?? id;
   const connected = browsers.data?.some(({ phase }) => phase === "connected");
+  const recovering = browsers.data?.some((item) => item.auto_reconnect);
+  const recoveryLabel = browsers.data?.some(
+    (item) => item.auto_reconnect && item.online,
+  )
+    ? t("Reconnecting…")
+    : t("Waiting for device…");
   return (
     <Popover open={open} onOpenChange={changeOpen} triggerId={triggerId}>
       <PopoverTrigger
@@ -123,16 +133,31 @@ function OwnerDeviceBrowsers({
             ? t("Device Browser: approval needed")
             : t("Device Browser")
         }
+        aria-description={
+          approvalNeeded
+            ? undefined
+            : recovering
+              ? recoveryLabel
+              : connected
+                ? t("Connected")
+                : undefined
+        }
         render={<Button type="button" size="sm" variant="outline" />}
       >
         <Globe aria-hidden />
         <span>{t("Device Browser")}</span>
-        {(approvalNeeded || connected) && (
-          <i
-            className={approvalNeeded ? styles.attention : styles.connected}
-            aria-hidden
-          />
-        )}
+        <i
+          aria-hidden
+          className={
+            approvalNeeded
+              ? styles.attention
+              : recovering
+                ? styles.recovering
+                : connected
+                  ? styles.connected
+                  : styles.quiet
+          }
+        />
       </PopoverTrigger>
       {noticeHost &&
         approvalNeeded &&
@@ -248,6 +273,12 @@ function DeviceBrowserRow({
     failed: t("Failed"),
   };
   const phase = status?.phase;
+  const recovering = status?.auto_reconnect;
+  const progress = recovering
+    ? status.online
+      ? t("Reconnecting…")
+      : t("Waiting for device…")
+    : null;
   const issue = deviceBrowserIssue(status, t);
   const actionable =
     status?.online && status.browser_supported && status.policy !== "off";
@@ -278,13 +309,17 @@ function DeviceBrowserRow({
     !fallback &&
     (status.reason === "no_endpoint" || status.reason === "no_listener");
   const debuggingUrl = remoteDebuggingUrl(status?.channel);
+  const recovery =
+    status && !issue && !debuggingUnavailable && !fallback
+      ? browserRecovery(status, t)
+      : null;
   return (
     <section className={styles.device} aria-label={name}>
       <div className={styles.identity}>
         <h3 title={name}>{name}</h3>
         {isDefault && <span className={styles.badge}>{t("Default")}</span>}
       </div>
-      <p className={styles.meta}>
+      <p className={styles.meta} role="status">
         {status
           ? [
               status.reason === "transport_unsupported"
@@ -292,7 +327,7 @@ function DeviceBrowserRow({
                 : status.online
                   ? t("Online")
                   : t("Offline"),
-              issue?.label ?? phases[status.phase],
+              issue?.label ?? progress ?? phases[status.phase],
               status.mode === "attach"
                 ? t("Attach")
                 : status.mode === "managed"
@@ -304,6 +339,20 @@ function DeviceBrowserRow({
               .join(" · ")
           : t("Status unavailable")}
       </p>
+      {recovery && <p className={styles.recovery}>{recovery}</p>}
+      {recovering && (
+        <div className={styles.actions}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={command.isPending}
+            onClick={() => command.mutate({ action: "disconnect" })}
+          >
+            {t("Cancel reconnect")}
+          </Button>
+        </div>
+      )}
       {issue?.guidance && (
         <div className={styles.guidance}>
           <p>{issue.guidance}</p>
@@ -357,7 +406,8 @@ function DeviceBrowserRow({
           )}
         </div>
       )}
-      {actionable &&
+      {!recovering &&
+        actionable &&
         (phase === "idle" || terminal || running || canStop || canSwitch) && (
           <>
             <div className={styles.actions}>
@@ -378,9 +428,13 @@ function DeviceBrowserRow({
                   size="sm"
                   variant="outline"
                   disabled={command.isPending}
-                  onClick={() => command.mutate({ action: "retry" })}
+                  onClick={() =>
+                    command.mutate({
+                      action: status.resumable ? "reconnect" : "retry",
+                    })
+                  }
                 >
-                  {t("Retry")}
+                  {status.resumable ? t("Reconnect") : t("Retry")}
                 </Button>
               )}
               {canSwitch &&
@@ -398,7 +452,7 @@ function DeviceBrowserRow({
                       : t("Switch to Managed")}
                   </Button>
                 ))}
-              {running && (
+              {(running || status.resumable) && (
                 <Button
                   type="button"
                   size="sm"
@@ -421,7 +475,7 @@ function DeviceBrowserRow({
                 </Button>
               )}
             </div>
-            {(running || canStop || canSwitch) && (
+            {(running || status.resumable || canStop || canSwitch) && (
               <p className={styles.meta}>
                 {t(
                   "Switching modes, disconnecting, or stopping affects all chats sharing this Device browser.",

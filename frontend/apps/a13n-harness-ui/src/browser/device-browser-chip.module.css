@@ -4,11 +4,22 @@
 }
 
 .attention,
+.recovering,
+.quiet,
 .connected {
+  flex-shrink: 0;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--a13n-warning);
+}
+
+.quiet {
+  background: transparent;
+}
+
+.recovering {
+  background: var(--a13n-info);
 }
 
 .connected {
@@ -103,6 +114,15 @@
 .meta {
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-sm);
+}
+
+.recovery {
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.actions {
+  margin-block: 2px;
 }
 
 .guidance {

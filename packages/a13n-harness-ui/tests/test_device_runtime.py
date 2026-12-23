@@ -627,8 +627,13 @@ async def test_optional_remote_is_offline_then_recovers_on_the_same_device(tmp_p
             ]
 
         expected = [("build", "unavailable"), ("build", "session_replaced")]
-        recent = await app.get_thread_conversation(thread_id=thread.thread_id)
-        assert notices(recent.entries) == expected
+        # Recovery spans several turns, beyond the recent conversation window.
+        page = await app.get_thread_transcript(thread_id=thread.thread_id)
+        entries = list(page.entries)
+        while page.next_cursor:
+            page = await app.get_thread_transcript(thread_id=thread.thread_id, cursor=page.next_cursor)
+            entries.extend(page.entries)
+        assert notices(entries) == expected
 
 
 @requires_envd
