@@ -5,7 +5,8 @@ import json
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 from weakref import WeakKeyDictionary
 
 import pytest
@@ -19,15 +20,18 @@ from a13n_harness.capabilities import (
     ToolSearchSelection,
 )
 from a13n_harness.tools import metadata as tool_metadata
+from a13n_harness.tools.tool_search import PROXY_MEMBERSHIP_KEY, ToolSearchMembership
 from a13n_harness.toolsets import CodeActPolicyToolset, CodeActToolPolicy
+from a13n_harness.toolsets.tool_search import ToolSearchSurfaceToolset
 from pydantic_ai import RunContext, Tool, ToolDefinition, ToolReturn, _function_schema
 from pydantic_ai.capabilities import AbstractCapability, Capability, ToolSearch
-from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import InstructionPart, ModelMessage, ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.models.test import TestModel
 from pydantic_ai.profiles import ModelProfile
 from pydantic_ai.tool_manager import ToolManager
 from pydantic_ai.toolsets import FunctionToolset
-from pydantic_ai.usage import UsageLimits
+from pydantic_ai.usage import RunUsage, UsageLimits
 
 pytestmark = pytest.mark.anyio
 
@@ -731,6 +735,72 @@ async def test_proxy_run_program_reads_source_and_dispatches_through_current_man
     assert returns[-1].content == 42
     assert calls == [21]
     assert result.usage.tool_calls == 3
+
+
+async def test_proxy_surface_returns_static_tool_search_guidance() -> None:
+    def lookup() -> str:
+        return "customer"
+
+    source = FunctionToolset[AgentContext](
+        [Tool(lookup, metadata={PROXY_MEMBERSHIP_KEY: ToolSearchMembership("crm", "CRM operations", "lookup")})]
+    )
+    surface = ToolSearchSurfaceToolset(source, ProxyToolSearchConfig(), frozenset({"crm"}))
+    ctx = RunContext(
+        deps=cast(AgentContext, SimpleNamespace(toolset_instructions=True, instruction_reference_root=None)),
+        model=TestModel(),
+        usage=RunUsage(),
+    )
+    await ToolManager(surface).for_run_step(ctx)
+
+    parts = await surface.get_instructions(ctx)
+
+    assert isinstance(parts, list)
+    (guidance,) = parts
+    assert isinstance(guidance, InstructionPart)
+    assert "<tool-name>tool_search</tool-name>" in guidance.content
+    assert guidance.dynamic is False
+
+
+async def test_proxy_guidance_is_in_the_openai_responses_cache_prefix() -> None:
+    import httpx2
+    from pydantic_ai.models.openai import OpenAIResponsesModel, OpenAIResponsesModelSettings
+    from pydantic_ai.profiles.openai import OpenAIModelProfile
+    from pydantic_ai.providers.openai import OpenAIProvider
+
+    from .test_responses_transport import events
+
+    def lookup() -> str:
+        return "customer"
+
+    requests: list[dict[str, Any]] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        requests.append(json.loads(request.content))
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content="".join(f"data: {json.dumps(event)}\n\n" for event in events()),
+        )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+        model = OpenAIResponsesModel(
+            "gpt-6.2-sol",
+            provider=OpenAIProvider(api_key="test", http_client=client),
+            profile=OpenAIModelProfile(openai_responses_stable_instructions_as_input=True),
+            settings=OpenAIResponsesModelSettings(cache=True),
+        )
+        executable = HarnessBuilder().build(AgentSpec(), model=model, output_type=str, capabilities=(_group(lookup),))
+        result = await executable.run("test", bindings=RunBindings.embedded())
+
+    assert result.output_or_raise() == "OK"
+    (request,) = requests
+    marker = "<tool-name>tool_search</tool-name>"
+    assert marker not in request.get("instructions", "")
+    system_message = request["input"][0]
+    assert system_message["role"] == "system"
+    (guidance,) = system_message["content"]
+    assert marker in guidance["text"]
+    assert guidance["prompt_cache_breakpoint"] == {"mode": "explicit"}
 
 
 @pytest.mark.parametrize("reference_root", [None, "/release-guidance"])
