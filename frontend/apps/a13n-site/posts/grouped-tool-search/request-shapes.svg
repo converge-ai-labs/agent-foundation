@@ -27,5 +27,5 @@
   <text class="pt acc" x="449" y="382" style="font-size:13px">call_tool</text>
   <rect class="pa thin" x="24" y="388" width="672" height="68" rx="3"/>
   <text class="pt ink" x="42" y="416" style="font-size:16px">ToolManager</text>
-  <text class="pt" x="42" y="439" style="font-size:13px">All four paths validate and dispatch the same prepared target.</text>
+  <text class="pt" x="42" y="439" style="font-size:13px">All four paths share validation, Skill JIT preflight, policy and dispatch.</text>
 </svg>

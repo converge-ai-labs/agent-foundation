@@ -8,11 +8,11 @@ authors:
     avatar: https://avatars.githubusercontent.com/u/43375501?u=fc30be3ffc549b9c2ceb82590c9e2782eeaeaeef&v=4&s=80
 ---
 
-Um agente precisa conseguir encontrar qualquer ferramenta disponível. Só precisa do esquema completo dos parâmetros da operação que vai chamar. O a13n mantém o diretório no `ToolManager` e envia cinco funções ao modelo. Cada novo esquema chega no resultado de uma ferramenta, sem alterar um único byte da lista de funções.
+O diretório de ferramentas pode crescer sem alongar o prefixo do prompt. O Grouped ToolSearch mantém todas as operações disponíveis no `ToolManager` e envia cinco controles fixos em `tools`. Os esquemas que o modelo solicita chegam nos resultados das ferramentas. A lista de funções permanece idêntica byte a byte.
 
 ## Por onde passa o esquema
 
-A posição das definições afeta o cache do prompt. Acrescentar um resultado ao final preserva o prefixo que pode ser reutilizado. Editar a lista de funções pode alterar esse prefixo. O reaproveitamento efetivo depende do provedor. Rastreamos as requisições à API Responses do [a13n em 388064a09](https://github.com/converge-ai-labs/agent-foundation/tree/388064a09b55124160143e6cf57dac1d74dfb4f2) com Pydantic AI 2.82.0 e identificamos quatro caminhos:
+Acrescentar um resultado ao fim da conversa preserva o prefixo. O efeito de alterar `tools` sobre o reaproveitamento do cache depende do provedor. Com o Pydantic AI 2.82.0, rastreamos quatro formas de enviar definições pela API Responses:
 
 - **Exposed** declara todas as funções de início. O modelo pode chamar qualquer uma imediatamente.
 - **Native Deferred** usa `ToolSearch()` e `defer_loading=True`. Com esses perfis, o adaptador enviou todas as definições marcadas para carregamento adiado, além de `tool_search` no servidor. Uma única resposta pode conter tanto a busca do servidor quanto a chamada de função que o cliente vai executar.
@@ -25,7 +25,7 @@ A posição das definições afeta o cache do prompt. Acrescentar um resultado a
 
 `list_tool_groups` retorna domínios, descrições e quantidades. `list_tools` lista os membros por página na ordem dos nomes canônicos. `discover_tools` filtra pelo grupo opcional e prioriza nomes exatos, depois o número de palavras-chave distintas encontradas e a relevância nos nomes, descrições, IDs de grupos e campos de entrada. Uma busca por `post_credit` também pode encontrar `post_variance`. Com `limit=1`, a segunda linha fica oculta, mas o segundo candidato continua lá.
 
-`auto` expande a definição na primeira página quando há um único candidato, o nome corresponde exatamente e a resposta cabe em 8 KiB e no limite configurado. Nos outros casos o modelo recebe resumos. `full` retorna definições completas e falha se a primeira não couber. Os limites padrão são 32 KiB e 20.000 caracteres. [#1081](https://github.com/converge-ai-labs/agent-foundation/pull/1081) introduziu os grupos, [#1158](https://github.com/converge-ai-labs/agent-foundation/pull/1158) a descoberta progressiva e [#2198](https://github.com/converge-ai-labs/agent-foundation/pull/2198) reduziu a construção de esquemas.
+`auto` expande a definição na primeira página quando há um único candidato, o nome corresponde exatamente e a resposta cabe em 8 KiB e no limite configurado. Nos outros casos o modelo recebe resumos. `full` retorna definições completas e falha se a primeira não couber. Os limites padrão são 32 KiB e 20.000 caracteres.
 
 Para definições grandes demais, `describe_tool` retorna um `index` com ponteiros para os filhos. A política de roteamento do teste fazia referência a `#/$defs/RoutingRule`. O ponteiro RFC 6901 parte da entrada da ferramenta:
 
@@ -37,13 +37,34 @@ Para definições grandes demais, `describe_tool` retorna um `index` com ponteir
 }
 ```
 
-O resultado é um `fragment`; strings longas são paginadas como `text`. Para avançar, passe `next_offset` com o mesmo ponteiro. O Harness mascara literais sensíveis **antes** da seleção: apontar diretamente para `default` ou `example` do campo fictício `api_token` retornou `[REDACTED]`. O filtro percorre os nós físicos do esquema e avalia o destino de `$ref` pelo próprio nome. Veja [#2519](https://github.com/converge-ai-labs/agent-foundation/pull/2519) e [#2522](https://github.com/converge-ai-labs/agent-foundation/pull/2522).
+O resultado é um `fragment`; strings longas são paginadas como `text`. Para avançar, passe `next_offset` com o mesmo ponteiro. O Harness mascara literais sensíveis **antes** da seleção: apontar diretamente para `default` ou `example` do campo fictício `api_token` retornou `[REDACTED]`. O filtro percorre os nós físicos do esquema e avalia o destino de `$ref` pelo próprio nome.
 
 ## Um único ponto de execução
 
-`call_tool` resolve o grupo e o nome local atuais e encaminha a chamada para `ToolManager.handle_call()`. A ferramenta preparada mantém a validação, as permissões, as aprovações e o limite de tentativas. `ContextualMCP` continua vinculando novos cabeçalhos a cada execução. O CodeAct aplica sua própria política de elegibilidade e chega ao mesmo destino. O agrupamento economiza espaço no prompt, mas preparar as fontes ainda leva tempo.
+`call_tool(group, tool, arguments)` identifica o membro no grupo atual e encaminha a chamada para `ToolManager.handle_call()`. A ferramenta de destino mantém sua validação de argumentos, permissões, aprovações e limite de tentativas. O CodeAct verifica a elegibilidade separadamente e usa o mesmo caminho de execução.
 
-Na transferência ou compactação do contexto, o Harness [preserva](https://github.com/converge-ai-labs/agent-foundation/pull/1128) o nome e a identidade da fonte de até 32 ferramentas chamadas recentemente. Só buscar não conta. Ele verifica novamente a disponibilidade e reconstrói as definições completas a partir do diretório atual com um orçamento de contexto de 64 KiB. Uma definição grande pode ocupar o espaço de várias pequenas.
+Um `ContextualMCP` agrupado usa execução local e resolve os cabeçalhos uma vez por execução. Se o adaptador de MCP nativo omitir cabeçalhos personalizados obrigatórios, o Harness usa a execução local quando habilitada ou rejeita a configuração. O Service ordena nomes de ferramentas e chaves dos objetos do esquema em cada conexão remota e preserva a ordem das fontes e dos elementos dos arrays.
+
+Na transferência ou compactação do contexto, o Harness preserva o nome e a identidade da fonte de até 32 ferramentas chamadas recentemente. Só buscar não conta. Ele verifica novamente a disponibilidade e reconstrói as definições completas a partir do diretório atual com um orçamento de contexto de 64 KiB. Uma definição grande pode ocupar o espaço de várias pequenas.
+
+## Combinar ToolSearch com injeção de skills sob demanda
+
+O esquema define quais argumentos a ferramenta aceita. O procedimento indica quais valores usar. Ao agrupar uma fonte inteira, os esquemas e as instruções do conjunto de ferramentas chegam na descoberta. Com a [injeção de skills sob demanda](/blog/pt-BR/just-in-time-skill-injection/), `untriggered` exclui do catálogo inicial as skills com gatilhos. Os dois catálogos podem chegar a milhares de entradas sem acrescentar uma descrição por item à primeira requisição.
+
+O procedimento de roteamento pode declarar este gatilho no cabeçalho de `SKILL.md`:
+
+```yaml
+triggers:
+  - tool_group: config
+```
+
+Consultar um grupo ou inspecionar `RoutingRule` não aciona a revisão do procedimento do destino. Chamar `apply_routing_policy` aciona. Depois da validação nativa dos argumentos e antes da análise de políticas, da aprovação e da execução, o Harness verifica o `tool_id` canônico do destino e lê o grupo em `proxy_membership`. No Service, a regra `tool` com `mcp/<connection_id>/*` independe do prefixo exibido e do uso do proxy. A regra `tool_group` identifica o mesmo grupo nas chamadas diretas, encaminhadas e via CodeAct.
+
+Se o modelo não vê o procedimento completo e verificado, o ponto de controle retorna `code: skill_review_required` e `executed: false`. A operação não é executada nem consome uma nova tentativa. Quando só uma skill corresponde e o `SKILL.md` cabe no resultado e no limite de bytes (8 KiB por padrão), `reject_and_inline` inclui o texto completo. O modelo pode ajustar a divisão de tráfego e repetir `call_tool` sem outra leitura de arquivo.
+
+Separar `config` de `site-release` restringe a busca e em geral associa um ou dois procedimentos a cada chamada. Vincular dezenas de skills ao mesmo grupo impede a entrega direta do texto e pode exigir várias rodadas: por padrão cada ponto de controle lista até 8 documentos.
+
+Se a aprovação adiada alterar os argumentos com `override_args`, o Harness verifica se o destino encaminhado aciona novas skills. Após a compactação, o esquema pode ser reconstruído e a revisão voltar a ser solicitada se o texto verificado tiver saído do contexto visível.
 
 ## Mesmo com tamanho fixo, a busca percorre o diretório
 
@@ -77,9 +98,9 @@ O GPT-6.2 Sol e o GPT-6 Luna processaram um crédito por cobrança contestada, u
 
 Cada modelo executou cada fluxo uma vez por condição. Com 100 ferramentas usamos uma política compacta; com 500 acrescentamos 80 opções de configuração e mais ferramentas. Os dois endpoints aceitaram 500 funções expostas e também 4.097 funções pequenas de teste. Com 8.192 funções de um campo, o Sol retornou HTTP 400 e o Luna 500. O Luna aceitou 10.001 funções mais curtas sem parâmetros. Não encontramos um limite de quantidade comum a todas as cargas.
 
-Executamos os 64 casos originais em `388064a09`. Na comparação abaixo, substituímos apenas as oito execuções de Grouped Proxy no Sol pelas medições em `5d9a83f83`, correção incorporada pelo [PR #2528](https://github.com/converge-ai-labs/agent-foundation/pull/2528). Os outros 56 resultados permanecem os mesmos.
+Medimos a descoberta de ferramentas sem ativar a revisão de skills. As tabelas reúnem 56 execuções em `388064a09` e as 8 do Sol com Grouped Proxy em `5d9a83f83`.
 
-As 64 execuções passaram, com 192/192 gravações corretas, zero alterações inválidas confirmadas, zero eventos `ModelRetry` e zero erros de esquema. Com 500 ferramentas, Grouped Proxy reduziu o total médio de tokens em relação a Exposed em 88,6% no Sol e 87,5% no Luna. No Sol, o proxy também reduziu a entrada sem cache em 74,5% em relação a Exposed e em 54,9% em relação a Native Deferred.
+As 64 execuções passaram, com 192/192 gravações corretas, zero alterações inválidas confirmadas, zero eventos `ModelRetry` e zero erros de esquema.
 
 Ambos leram o índice, solicitaram `RoutingRule` e aplicaram a divisão autorizada de 15% do tráfego com uma verificação de latência. Em Native Deferred, o esquema grande entrou nessa etapa e a entrada do Sol passou de 31.203 para 38.780 tokens.
 
@@ -173,24 +194,18 @@ Ambos leram o índice, solicitaram `RoutingRule` e aplicaram a divisão autoriza
 
 A entrada inicial corresponde à primeira requisição. O total soma entrada e saída; a entrada sem cache desconta as leituras de cache. A taxa de acertos divide as leituras acumuladas pela entrada acumulada. As chamadas incluem buscas do servidor e controles acionados pelo modelo; cada `call_tool` conta uma vez. Medimos a execução do Harness com até quatro fluxos simultâneos. O cache era compartilhado: três das quatro execuções do Luna com 500 ferramentas expostas começaram com 95.872 tokens em cache cada uma.
 
-## Lista estável não garante acerto de cache
+## Escolher entre proxy e descoberta adiada
 
-A primeira pista foi a diferença entre dois modelos que usavam as mesmas cinco funções. Nas medições originais com 100 e 500 ferramentas, Grouped Proxy atingiu 72,88% e 75,67% de acertos no Sol, com 17,5k e 19,0k tokens de entrada sem cache por execução. No Luna, a taxa ficou entre 91,1% e 91,4%.
+Com 500 ferramentas, o Grouped Proxy fez mais requisições, mas consumiu menos tokens que o Exposed e o Native Deferred. As reduções usam as médias por fluxo.
 
-Subtraímos da entrada da requisição anterior as leituras de cache da requisição atual. A partir da terceira, `prev_input - curr_cache` deu **exatamente 677 tokens em 126/126 requisições**. A segunda requisição não teve nenhum acerto nas oito execuções (0/8).
+| Grouped Proxy com 500 ferramentas |   Sol |  Luna |
+| --------------------------------- | ----: | ----: |
+| Total vs. Exposed                 | 88,6% | 87,5% |
+| Total vs. Native Deferred         | 66,2% | 63,0% |
+| Sem cache vs. Exposed             | 74,5% | 71,1% |
+| Sem cache vs. Native Deferred     | 54,9% | 46,1% |
+| Acertos do proxy                  | 91,7% | 91,4% |
 
-O método `get_instructions()` de `ToolSearchSurfaceToolset` retornava as instruções fixas de `tool_search` como uma simples `str`. O Pydantic AI tratava esses 670 tokens como conteúdo dinâmico. Com a configuração abaixo no perfil do Sol, eles ficavam em `instructions` no nível superior e o prefixo de entrada que podia entrar no cache da primeira requisição ficava abaixo de 1.024 tokens:
+O Dynamic usou menos tokens no total (76,1 mil no Sol e 79,9 mil no Luna) e menos entrada sem cache (1,4 mil e 1,6 mil), com taxas de acerto de 98,1% e 98,0%. No fluxo de roteamento do Sol, `tools` passou de 20 para 30 entradas e a requisição seguinte ainda reaproveitou 13.032 dos 13.153 tokens de entrada. O Dynamic fez em média 11,25 e 11,5 requisições, contra 18 e 18,25 do Grouped Proxy.
 
-```python
-OpenAIModelProfile(
-    openai_responses_stable_instructions_as_input=True,
-)
-```
-
-O [PR #2528](https://github.com/converge-ai-labs/agent-foundation/pull/2528) marcou as instruções como estáticas com `InstructionPart(..., dynamic=False)`. O mesmo texto passou para a mensagem de sistema inicial. Na nova medição, a segunda requisição teve acertos em 8/8 execuções. A diferença foi de **3 tokens em 135/135 requisições** após a primeira. As taxas do Sol subiram para 91,48% e 91,67% e a entrada sem cache caiu 65,7% e 66,4%. Com 100 ferramentas, dois turnos extras de `discover_tools` elevaram o total médio de 65,4k para 71,4k tokens. Com 500, a média caiu de 79,0k para 77,4k.
-
-É difícil prever o reaproveitamento do cache só pela lista de funções. Na mudança de roteamento com o Sol, o array `tools` de Dynamic passou de 20 para 30 entradas e a requisição seguinte teve 13.032 dos 13.153 tokens de entrada em cache. Nos dois tamanhos, Dynamic alcançou 96,4%–98,1% no Sol e 96,24%–97,95% no Luna, com a menor entrada sem cache: 1,3k–1,6k por execução.
-
-Com 500 ferramentas, Dynamic teve em média 11,25 requisições no Sol e 11,5 no Luna, contra 18 e 18,25 com Grouped Proxy. As idas e voltas extras serviram para encontrar ferramentas e inspecionar definições, inclusive o ramo de `$defs` necessário para a mudança de roteamento.
-
-Use [Grouped ToolSearch](/docs/pt-BR/a13n-harness/tool-search/) quando o catálogo enviado ao provedor precisar ser pequeno ou o modelo só precisar de um ramo de um esquema grande. Se o provedor puder buscar e retornar uma chamada tipada na mesma resposta, compare as idas e voltas e a entrada sem cache além do total de tokens.
+Escolha o [Grouped ToolSearch](/docs/pt-BR/a13n-harness/tool-search/) para manter fixa a lista enviada ao provedor, ler trechos de um `$defs` grande ou vincular procedimentos a regras `tool_group` específicas. Quando a busca nativa devolve uma chamada tipada na mesma resposta ou a carga dinâmica de esquemas pequenos reaproveita bem o cache, compare as idas e voltas, a entrada sem cache e o total de tokens no provedor de destino.

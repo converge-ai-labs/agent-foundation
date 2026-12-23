@@ -8,11 +8,11 @@ authors:
     avatar: https://avatars.githubusercontent.com/u/43375501?u=fc30be3ffc549b9c2ceb82590c9e2782eeaeaeef&v=4&s=80
 ---
 
-An agent needs a way to find every available tool. It needs the full parameter schema only for the operation it is about to call. a13n keeps the directory in `ToolManager` and sends five functions to the model. A newly discovered schema goes into a tool result, leaving the function list byte-for-byte unchanged.
+The tool directory can grow independently of the prompt prefix. Grouped ToolSearch keeps every available operation in `ToolManager` and puts five fixed controls in `tools`. The model asks for the schemas it needs. They arrive in tool results, leaving the function list byte-for-byte unchanged.
 
 ## Where the schema travels
 
-The location of a definition matters for prompt caching. Appending a result keeps the existing prefix eligible for reuse. Editing the function list can change that prefix. Actual reuse depends on the provider. We traced the Responses requests from [a13n at 388064a09](https://github.com/converge-ai-labs/agent-foundation/tree/388064a09b55124160143e6cf57dac1d74dfb4f2) with Pydantic AI 2.82.0 and found four distinct paths:
+Appending a tool result preserves the existing prefix. Changing `tools` can affect cache reuse, depending on the provider. With Pydantic AI 2.82.0, we traced four ways to send definitions through the Responses API:
 
 - **Exposed** declares every function up front. The model can call any of them immediately.
 - **Native Deferred** uses `ToolSearch()` and `defer_loading=True`. With these model profiles, the adapter sent every definition marked deferred plus a server-side `tool_search`. A single response can contain both the server search and a function call for the client to execute.
@@ -25,7 +25,7 @@ The location of a definition matters for prompt caching. Appending a result keep
 
 `list_tool_groups` returns domains, descriptions and counts. `list_tools` pages through their members in canonical name order. `discover_tools` filters by optional group, then ranks exact names first, followed by distinct keyword coverage and relevance across names, descriptions, group IDs and input fields. A query for `post_credit` can also match `post_variance`. Setting `limit=1` hides the second row, not the second candidate.
 
-`auto` expands a sole exact match on the first page if the whole response fits 8 KiB and the configured budget. Otherwise the model gets summaries. `full` returns whole definitions or fails if the first one cannot fit. The default ceiling is 32 KiB and 20,000 characters. [#1081](https://github.com/converge-ai-labs/agent-foundation/pull/1081) introduced grouping, [#1158](https://github.com/converge-ai-labs/agent-foundation/pull/1158) progressive discovery and [#2198](https://github.com/converge-ai-labs/agent-foundation/pull/2198) reduced schema construction.
+`auto` expands a sole exact match on the first page if the whole response fits 8 KiB and the configured budget. Otherwise the model gets summaries. `full` returns whole definitions or fails if the first one cannot fit. The default ceiling is 32 KiB and 20,000 characters.
 
 For an oversized definition, `describe_tool` returns an `index` with child pointers. The routing policy in our test referred to `#/$defs/RoutingRule`. The corresponding RFC 6901 pointer starts at the tool entry:
 
@@ -37,13 +37,34 @@ For an oversized definition, `describe_tool` returns an `index` with child point
 }
 ```
 
-The result is a `fragment`; a long string pages as `text`. Follow `next_offset` with the same pointer. Harness redacts sensitive literals **before** selection: pointing directly at the synthetic `api_token` field’s `default` or `example` returned `[REDACTED]`. The redactor walks physical schema nodes; a `$ref` target is checked under its own name. See [#2519](https://github.com/converge-ai-labs/agent-foundation/pull/2519) and [#2522](https://github.com/converge-ai-labs/agent-foundation/pull/2522).
+The result is a `fragment`; a long string pages as `text`. Follow `next_offset` with the same pointer. Harness redacts sensitive literals **before** selection: pointing directly at the synthetic `api_token` field’s `default` or `example` returned `[REDACTED]`. The redactor walks physical schema nodes; a `$ref` target is checked under its own name.
 
 ## One execution boundary
 
-`call_tool` resolves the current group and local name, then forwards to `ToolManager.handle_call()`. The prepared target keeps its validation, permissions, approvals and retry budget. `ContextualMCP` still binds fresh headers per run. CodeAct needs its own eligibility policy and reaches the same target. Grouping saves prompt space; it still costs time to prepare the sources.
+`call_tool(group, tool, arguments)` resolves the current member and forwards the call to `ToolManager.handle_call()`. The prepared target keeps its argument validation, permissions, approvals and retry budget. CodeAct checks eligibility separately, then uses the same dispatch path.
 
-Across handoff or compaction, Harness [retains](https://github.com/converge-ai-labs/agent-foundation/pull/1128) up to 32 recently called tools by name and source identity. A search alone never qualifies. It rechecks availability and rebuilds complete definitions from the current directory under a 64 KiB context budget. A large definition can displace several small ones.
+A grouped `ContextualMCP` uses local execution and resolves headers once per run. For native MCP, if the provider adapter drops required custom headers, Harness selects local execution when enabled or rejects the configuration. Service sorts tool names and schema object keys within each remote connection, preserving source order and array order.
+
+Across handoff or compaction, Harness retains up to 32 recently called tools by name and source identity. A search alone never qualifies. It rechecks availability and rebuilds complete definitions from the current directory under a 64 KiB context budget. A large definition can displace several small ones.
+
+## Pairing ToolSearch with just-in-time skills
+
+A schema describes which arguments a tool accepts. A runbook describes which values to use. Grouping an entire source defers its schemas and toolset instructions to discovery. With [just-in-time skill injection](/blog/just-in-time-skill-injection/), `untriggered` keeps skills with triggers out of the initial catalog. Both directories can grow to thousands of entries without adding a description per entry to the first request.
+
+A routing runbook can declare this trigger in its `SKILL.md` front matter:
+
+```yaml
+triggers:
+  - tool_group: config
+```
+
+Browsing a group or inspecting `RoutingRule` never invokes the target’s review gate. Calling `apply_routing_policy` does. After native argument validation and before policy review, approval or execution, Harness checks the prepared target’s canonical `tool_id` and reads its group from `proxy_membership`. A `tool` rule such as `mcp/<connection_id>/*` in Service survives display prefixes and proxy wrapping. A `tool_group` rule matches the group on direct, forwarded and CodeAct calls alike.
+
+If the model cannot see the full verified procedure, the gate returns `code: skill_review_required` and `executed: false`. The target has not run, and the pause consumes no tool retry. When exactly one skill matches and its `SKILL.md` fits the result and byte limits (8 KiB by default), `reject_and_inline` includes it in the checkpoint. The model can revise the traffic split and reissue `call_tool` without a file read.
+
+Separate groups such as `config` and `site-release` narrow the search and typically match one or two runbooks per call. A catch-all group can match dozens, so none can be inlined. Each checkpoint lists up to eight read targets by default, which can mean several rounds of review.
+
+When an approver changes arguments with `override_args`, Harness rechecks the forwarded target for new matches. After compaction, a rebuilt schema makes the tool discoverable again. If the verified runbook text left the visible context, the next matching call can pause again.
 
 ## A fixed payload still costs a scan
 
@@ -77,9 +98,9 @@ GPT-6.2 Sol and GPT-6 Luna handled a disputed credit, a canary release, settleme
 
 Each model ran each workflow once per condition. The 100-tool tier used a compact routing policy; 500 added 80 optional overrides and more tools. Both endpoints accepted 500 exposed functions and even 4,097 small test functions. At 8,192, the one-field probes returned HTTP 400 on Sol and 500 on Luna. Luna accepted 10,001 shorter, parameterless functions. We found no single count limit across payloads.
 
-We ran all 64 cases on `388064a09`. The comparison below replaces only the eight Sol Grouped Proxy runs with repeats on `5d9a83f83`, the fix merged in [PR #2528](https://github.com/converge-ai-labs/agent-foundation/pull/2528). The other 56 results are unchanged.
+We measured tool discovery without enabling skill review. The tables combine 56 runs on `388064a09` and eight Sol Grouped Proxy runs on `5d9a83f83`.
 
-All 64 runs passed, with 192/192 correct writes, zero invalid commits, zero `ModelRetry` events and zero schema errors. At 500 tools, Grouped Proxy cut mean total tokens versus Exposed by 88.6% on Sol and 87.5% on Luna. On Sol, the proxy also used 74.5% less uncached input than Exposed and 54.9% less than Native Deferred.
+All 64 runs passed, with 192/192 correct writes, zero invalid commits, zero `ModelRetry` events and zero schema errors.
 
 Both models read the index, requested `RoutingRule` and applied the authorized 15% traffic split with a latency gate. With Native Deferred, the routing step pulled in the large schema: Sol’s input rose from 31,203 to 38,780 tokens on that step.
 
@@ -173,24 +194,18 @@ Both models read the index, requested `RoutingRule` and applied the authorized 1
 
 First is first-request input. Total is input plus output; uncached input subtracts cache reads. Hit rate divides summed cache reads by summed input. Calls include server searches and model-issued controls, counting each `call_tool` once. Timing covers the Harness run with up to four runs in flight. Caches were shared: three of four Luna runs with 500 exposed tools started with 95,872 cached tokens each.
 
-## A stable list does not guarantee a cache hit
+## Choosing between proxy and deferred discovery
 
-The first clue was a gap between models using the same five functions. In the original 100- and 500-tool runs, Grouped Proxy hit 72.88% and 75.67% on Sol, leaving 17.5k and 19.0k uncached input tokens per run. Luna hit 91.1%–91.4%.
+At 500 tools, Grouped Proxy used more requests but fewer tokens than both Exposed and Native Deferred. The reductions below compare per-workflow means.
 
-We subtracted each request’s cache reads from the previous request’s input. Starting with request 3, `prev_input - curr_cache` was **677 tokens on 126/126 requests**. Request 2 missed the cache in all eight runs (0/8).
+| Grouped Proxy at 500 tools                  |   Sol |  Luna |
+| ------------------------------------------- | ----: | ----: |
+| Total token reduction vs Exposed            | 88.6% | 87.5% |
+| Total token reduction vs Native Deferred    | 66.2% | 63.0% |
+| Uncached input reduction vs Exposed         | 74.5% | 71.1% |
+| Uncached input reduction vs Native Deferred | 54.9% | 46.1% |
+| Proxy hit rate                              | 91.7% | 91.4% |
 
-`ToolSearchSurfaceToolset` returned its fixed `tool_search` guidance from `get_instructions()` as a bare `str`. Pydantic AI treated those 670 tokens as dynamic. With this setting in Sol’s profile, they stayed in top-level `instructions`, leaving the first request’s cacheable input prefix below 1,024 tokens:
+Dynamic used the fewest total tokens (76.1k on Sol, 79.9k on Luna) and the least uncached input (1.4k and 1.6k). Cache hit rates reached 98.1% and 98.0%. In Sol’s routing workflow, `tools` grew from 20 to 30 entries and the next request still reused 13,032 of 13,153 input tokens. Dynamic averaged 11.25 and 11.5 requests, versus 18 and 18.25 for Grouped Proxy.
 
-```python
-OpenAIModelProfile(
-    openai_responses_stable_instructions_as_input=True,
-)
-```
-
-[PR #2528](https://github.com/converge-ai-labs/agent-foundation/pull/2528) marked the guidance as `InstructionPart(..., dynamic=False)`. The same text moved into the leading system message. Request 2 hit the cache in 8/8 reruns. The gap was **3 tokens on 135/135 requests** after the first. Sol’s hit rates rose to 91.48% and 91.67%, cutting uncached input by 65.7% and 66.4%. At 100 tools, two extra `discover_tools` turns pushed mean total tokens from 65.4k to 71.4k. At 500, the mean fell from 79.0k to 77.4k.
-
-Dynamic showed why the function list alone is a poor predictor of cache reuse. In Sol’s routing run, the `tools` array grew from 20 to 30 entries. The next request reused 13,032 of its 13,153 input tokens. Across the two sizes, Dynamic hit 96.4%–98.1% on Sol and 96.24%–97.95% on Luna, with the lowest uncached input at 1.3k–1.6k per run.
-
-At 500 tools, Dynamic averaged 11.25 requests on Sol and 11.5 on Luna, against 18 and 18.25 for Grouped Proxy. The extra trips went to finding tools and inspecting definitions, including the specific `$defs` branch needed for the routing change.
-
-Use [Grouped ToolSearch](/docs/a13n-harness/tool-search/) when the provider-facing catalog must stay small or the model needs just one branch of a large schema. When the provider can search and return a typed call in one response, compare round trips and uncached input alongside total tokens.
+Choose [Grouped ToolSearch](/docs/a13n-harness/tool-search/) for a fixed provider-facing list, selective reads of oversized `$defs` or narrow `tool_group` rules tied to runbooks. When native search can return a typed call in one response, or small schemas load dynamically with high cache reuse, compare round trips, uncached input and total tokens on the target provider.

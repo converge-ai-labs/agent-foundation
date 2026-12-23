@@ -8,11 +8,11 @@ authors:
     avatar: https://avatars.githubusercontent.com/u/43375501?u=fc30be3ffc549b9c2ceb82590c9e2782eeaeaeef&v=4&s=80
 ---
 
-Agent 需要能找到所有可用工具，但到调用某项操作时才需要它的完整参数定义。a13n 把目录留在 `ToolManager`，只把五个函数发给模型。新发现的 schema 随工具结果返回，函数列表一个字节都不用改。
+工具目录可以扩展，提示词前缀不必跟着变长。Grouped ToolSearch 把所有可用操作留在 `ToolManager`，在 `tools` 里只放五个固定的控制函数。模型按需查询 schema，定义随工具结果返回，函数列表一个字节都不用改。
 
 ## Schema 在哪里传递
 
-工具定义放在哪里，会影响提示词缓存。追加工具结果保留了可复用的前缀，修改函数列表则可能改变前缀。实际复用了多少由提供商决定。我们追踪了 [a13n 388064a09](https://github.com/converge-ai-labs/agent-foundation/tree/388064a09b55124160143e6cf57dac1d74dfb4f2) 搭配 Pydantic AI 2.82.0 发出的 Responses 请求，比较了四条路径：
+追加工具结果可以保留已有前缀。修改 `tools` 会不会影响缓存复用，取决于提供商。我们在 Pydantic AI 2.82.0 上追踪了 Responses API 传递工具定义的四条路径：
 
 - **Exposed** 一开始就声明所有函数，模型可以直接调用。
 - **Native Deferred** 使用 `ToolSearch()` 和 `defer_loading=True`。在这两个模型的配置下，适配器发送全部定义，逐个标为延迟加载，并启用服务端的 `tool_search`。同一条响应里可以既有服务端搜索，也有交给客户端执行的函数调用。
@@ -25,7 +25,7 @@ Agent 需要能找到所有可用工具，但到调用某项操作时才需要�
 
 `list_tool_groups` 返回业务域、说明和工具数。`list_tools` 按规范名称排序，分页列出成员。`discover_tools` 可先按组过滤，再把精确名称排在最前，之后依次比较不同关键词的覆盖数，以及名称、说明、组 ID 和输入字段的相关性。搜索 `post_credit` 也可能匹配 `post_variance`。`limit=1` 隐藏了第二行，候选项仍有多个。
 
-只有整个候选集里恰好有一个结果且名称精确匹配，完整响应也能同时装进 8 KiB 和配置预算，`auto` 才会在首页展开定义。否则模型拿到摘要。`full` 只返回完整定义，第一条就装不下时直接报错。默认上限是 32 KiB 和 20,000 个字符。[#1081](https://github.com/converge-ai-labs/agent-foundation/pull/1081) 引入分组，[#1158](https://github.com/converge-ai-labs/agent-foundation/pull/1158) 增加渐进式发现，[#2198](https://github.com/converge-ai-labs/agent-foundation/pull/2198) 减少了构建 schema 的次数。
+只有整个候选集里恰好有一个结果且名称精确匹配，完整响应也能同时装进 8 KiB 和配置预算，`auto` 才会在首页展开定义。否则模型拿到摘要。`full` 只返回完整定义，第一条就装不下时直接报错。默认上限是 32 KiB 和 20,000 个字符。
 
 定义太大时，`describe_tool` 返回带子项指针的 `index`。测试里的路由策略引用了 `#/$defs/RoutingRule`。对应的 RFC 6901 指针从工具条目开始：
 
@@ -37,13 +37,34 @@ Agent 需要能找到所有可用工具，但到调用某项操作时才需要�
 }
 ```
 
-选中该规则返回 `fragment`；长字符串则以 `text` 分页。翻页时沿用同一个指针，再传 `next_offset`。Harness 在选择片段**之前**就对敏感字面量脱敏：直接指向模拟字段 `api_token` 的 `default` 或 `example`，结果都是 `[REDACTED]`。脱敏器遍历 schema 的实际节点，按 `$ref` 目标自己的名称判断敏感性。见 [#2519](https://github.com/converge-ai-labs/agent-foundation/pull/2519) 和 [#2522](https://github.com/converge-ai-labs/agent-foundation/pull/2522)。
+选中该规则返回 `fragment`；长字符串则以 `text` 分页。翻页时沿用同一个指针，再传 `next_offset`。Harness 在选择片段**之前**就对敏感字面量脱敏：直接指向模拟字段 `api_token` 的 `default` 或 `example`，结果都是 `[REDACTED]`。脱敏器遍历 schema 的实际节点，按 `$ref` 目标自己的名称判断敏感性。
 
 ## 共用一个执行边界
 
-`call_tool` 按当前组和本地名称解析目标，再交给 `ToolManager.handle_call()`。目标工具保留原有的校验、权限、审批和重试预算。`ContextualMCP` 仍在每次运行时绑定新的请求头。CodeAct 有独立的准入策略，调用的是同一个目标。分组节省提示词空间，工具源的准备工作照常进行。
+`call_tool(group, tool, arguments)` 从当前目录解析组内成员，再把调用转给 `ToolManager.handle_call()`。参数校验、权限、审批和重试预算都沿用目标工具的设置。CodeAct 单独判断哪些工具可调用，随后走同一条执行路径。
 
-交接或压缩上下文时，Harness 按名称和来源标识[保留](https://github.com/converge-ai-labs/agent-foundation/pull/1128)最近调用过的最多 32 个工具。只搜索过的不计入。Harness 重新检查可用性，在 64 KiB 上下文预算内从当前目录重建完整定义。一个大定义可能挤掉好几个小定义。
+分组后的 `ContextualMCP` 走本地执行，每次运行解析一次请求头。对于原生 MCP，如果提供商适配器会丢弃必需的自定义请求头，Harness 会在本地执行已启用时回退到本地，否则拒绝该配置。Service 在每个远程连接内对工具名和 schema 对象的键排序，保留工具源和数组元素的顺序。
+
+交接或压缩上下文时，Harness 按名称和来源标识保留最近调用过的最多 32 个工具。只搜索过的不计入。Harness 重新检查可用性，在 64 KiB 上下文预算内从当前目录重建完整定义。一个大定义可能挤掉好几个小定义。
+
+## ToolSearch 与按需技能注入
+
+Schema 说明工具接受哪些参数，操作规程说明该填什么值。将整个工具源分组后，模型在发现工具时才会拿到 schema 和工具集指令。配合 [按需技能注入](/blog/zh-CN/just-in-time-skill-injection/)，`untriggered` 会把带触发规则的 Skill 移出初始目录。两个目录都能扩展到上千项，首个请求无需逐条携带描述。
+
+例如，在路由规程的 `SKILL.md` 文件头中声明：
+
+```yaml
+triggers:
+  - tool_group: config
+```
+
+浏览分组或查看 `RoutingRule` 不会触发目标工具的规程检查，调用 `apply_routing_policy` 才会。原生参数校验通过后、策略审查、人工审批和执行之前，Harness 用目标的规范 `tool_id` 匹配 `tool` 规则，并从 `proxy_membership` 读取组名。Service 中的 `mcp/<connection_id>/*` 不受显示前缀和代理封装影响。直接调用、代理转发和 CodeAct 调用都按同一组名匹配 `tool_group`。
+
+如果模型当前看不到经过核验的完整规程，检查点会返回 `code: skill_review_required` 和 `executed: false`。目标工具尚未执行，也不消耗重试次数。恰好匹配一个 Skill，且 `SKILL.md` 能装进结果和字节预算（默认 8 KiB）时，`reject_and_inline` 会直接附上全文。模型可以改好流量比例，再次发起 `call_tool`，省去一次读文件的调用。
+
+把 `config` 和 `site-release` 分开，既能缩小搜索范围，也能让每次调用通常只关联一两份规程。把几十个 Skill 都绑到一个大组，会失去内联交付的机会，还可能超过每个检查点默认列出 8 个读取目标的上限，需要多轮审阅。
+
+延迟审批通过 `override_args` 改写参数时，Harness 会重新检查转发目标是否命中了新的规程。上下文压缩后，重建的 schema 能让模型继续使用工具；如果经过核验的规程正文已离开可见上下文，下次匹配的调用可能再次暂停，等待审阅。
 
 ## 传输量固定，搜索仍要扫描目录
 
@@ -77,9 +98,9 @@ GPT-6.2 Sol 和 GPT-6 Luna 分别处理争议款项入账、金丝雀发布、�
 
 每个模型在每种条件下各跑一遍每条工作流。100 个工具时使用精简路由策略；500 个工具时增加了 80 项可选覆盖配置和更多工具。两个端点都接受了 500 个直接暴露的函数，也都接受了 4,097 个小型测试函数。用单字段函数探测到 8,192 个时，Sol 返回 HTTP 400，Luna 返回 HTTP 500。换成更短的无参函数，Luna 接受了 10,001 个。不同载荷下没有测出统一的数量上限。
 
-最初的 64 次运行都使用 `388064a09`。下文对比中，只有 Sol 的 8 次 Grouped Proxy 运行替换为在 `5d9a83f83` 上复测的结果。该修复已随 [PR #2528](https://github.com/converge-ai-labs/agent-foundation/pull/2528) 合入，其余 56 次数据不变。
+工作流只测工具发现，未启用规程检查。表中 56 次运行使用 `388064a09`，Sol 的 8 次 Grouped Proxy 运行使用 `5d9a83f83`。
 
-64 次运行全部通过，192/192 项写入正确，无效提交、`ModelRetry` 和 schema 错误均为零。500 个工具时，Grouped Proxy 相比 Exposed 的平均总 token 数在 Sol 上下降了 88.6%，在 Luna 上下降了 87.5%。在 Sol 上，代理的未缓存输入比 Exposed 少 74.5%，比 Native Deferred 少 54.9%。
+64 次运行全部通过，192/192 项写入正确，无效提交、`ModelRetry` 和 schema 错误均为零。
 
 两个模型都先读索引，再请求 `RoutingRule`，按授权分配 15% 的流量，并以延迟为放行条件。Native Deferred 在路由步骤引入了大 schema，Sol 的输入从 31,203 增至 38,780 个 token。
 
@@ -173,24 +194,18 @@ GPT-6.2 Sol 和 GPT-6 Luna 分别处理争议款项入账、金丝雀发布、�
 
 首轮指第一次模型请求的输入量。总量为输入加输出；未缓存输入为输入减去缓存读取量。命中率用缓存读取总量除以输入总量。调用数包括服务端搜索和模型发出的控制调用，每个 `call_tool` 只计一次。计时覆盖整个 Harness 运行，最多四次并发。缓存可跨运行复用：Luna 直接暴露 500 个工具的四次运行中，有三次首轮就各命中 95,872 个 token。
 
-## 列表稳定不保证命中缓存
+## 如何在代理与延迟发现之间选择
 
-最先引起我们注意的是，同样五个函数，两个模型的缓存命中率却差了一截。最初的 100 和 500 个工具测试中，Sol 使用 Grouped Proxy 的命中率分别为 72.88% 和 75.67%，每次运行仍有 17.5k 和 19.0k 个输入 token 未命中。Luna 的命中率则为 91.1%–91.4%。
+500 个工具时，Grouped Proxy 比 Exposed 和 Native Deferred 都多发了请求，但消耗的 token 更少。下表按每条工作流的平均用量计算降幅。
 
-我们用上一次请求的输入量减去本次的缓存读取量。从第 3 次请求起，`prev_input - curr_cache` 在 **126/126 次请求中都恰好是 677 个 token**。8 次运行的第 2 次请求都没命中缓存（0/8）。
+| 500 个工具下的 Grouped Proxy    |   Sol |  Luna |
+| ------------------------------- | ----: | ----: |
+| 总量比 Exposed 少               | 88.6% | 87.5% |
+| 总量比 Native Deferred 少       | 66.2% | 63.0% |
+| 未缓存输入比 Exposed 少         | 74.5% | 71.1% |
+| 未缓存输入比 Native Deferred 少 | 54.9% | 46.1% |
+| 代理命中率                      | 91.7% | 91.4% |
 
-`ToolSearchSurfaceToolset` 的 `get_instructions()` 把固定的 `tool_search` 指令作为普通 `str` 返回。Pydantic AI 将这 670 个 token 当成了动态内容。在 Sol 的以下配置下，这段文字留在顶层 `instructions`，首轮可缓存的输入前缀因此不足 1,024 个 token：
+Dynamic 的总 token 最少（Sol 76.1k、Luna 79.9k），未缓存输入也最少（1.4k、1.6k），缓存命中率分别为 98.1% 和 98.0%。在 Sol 的路由工作流中，`tools` 从 20 项增至 30 项，下一次请求的 13,153 个输入 token 仍有 13,032 个命中缓存。Dynamic 平均请求 11.25 次和 11.5 次，Grouped Proxy 则是 18 次和 18.25 次。
 
-```python
-OpenAIModelProfile(
-    openai_responses_stable_instructions_as_input=True,
-)
-```
-
-[PR #2528](https://github.com/converge-ai-labs/agent-foundation/pull/2528) 用 `InstructionPart(..., dynamic=False)` 将这段指令标为静态。文字没变，位置移到了开头的系统消息。复测时，第 2 次请求全部命中（8/8），首轮之后的 **135/135 次请求差值都只有 3 个 token**。Sol 的命中率升至 91.48% 和 91.67%，未缓存输入分别下降 65.7% 和 66.4%。100 个工具时，复测多了两轮 `discover_tools`，平均总量从 65.4k 升至 71.4k；500 个工具时则从 79.0k 降至 77.4k。
-
-只看函数列表，很难预测缓存能复用多少。Sol 处理路由变更时，Dynamic 的 `tools` 数组从 20 项增至 30 项，下一次请求的 13,153 个输入 token 仍有 13,032 个命中缓存。在两种规模下，Dynamic 的命中率在 Sol 上为 96.4%–98.1%，在 Luna 上为 96.24%–97.95%，每次运行未缓存输入最低，只有 1.3k–1.6k。
-
-500 个工具时，Dynamic 在 Sol 和 Luna 上平均分别请求 11.25 和 11.5 次，Grouped Proxy 则是 18 和 18.25 次。额外轮次用在查找工具和检查定义上，包括读取路由变更所需的那条 `$defs` 分支。
-
-如果需要限制发给提供商的目录大小，或模型只用得到大型 schema 的一个分支，可以用 [Grouped ToolSearch](/docs/zh-CN/a13n-harness/tool-search/)。如果提供商能在一次响应里完成搜索并给出带参数类型约束的调用，就要把请求往返次数、未缓存输入和总 token 数放在一起比较。
+需要固定发给提供商的工具列表、按指针读取超大 `$defs` 的局部定义，或用细分的 `tool_group` 绑定操作规程时，选 [Grouped ToolSearch](/docs/zh-CN/a13n-harness/tool-search/)。如果原生搜索能在一次响应中给出带类型的调用，或小型 schema 动态加载时仍有很高的缓存命中率，就在目标提供商上同时比较往返次数、未缓存输入和总 token 数。
