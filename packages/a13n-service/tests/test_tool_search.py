@@ -821,8 +821,10 @@ async def test_checked_toolset_enforces_discovery_max_tools_ceiling() -> None:
 
     from a13n_harness import AgentContext, DefinitionError
     from a13n_service.providers.tools import DISCOVERY_MAX_TOOLS, CheckedToolset
+    from pydantic import TypeAdapter
     from pydantic_ai import RunContext
     from pydantic_ai.models.test import TestModel
+    from pydantic_ai.tools import ToolDefinition
     from pydantic_ai.toolsets import AbstractToolset, ToolsetTool
     from pydantic_ai.usage import RunUsage
 
@@ -835,7 +837,13 @@ async def test_checked_toolset_enforces_discovery_max_tools_ceiling() -> None:
             return CONNECTION
 
         async def get_tools(self, ctx: RunContext[AgentContext]) -> dict[str, ToolsetTool[AgentContext]]:
-            return {f"tool_{index}": Mock(spec=ToolsetTool) for index in range(self._count)}
+            validator = TypeAdapter(dict[str, Any]).validator
+            return {
+                name: ToolsetTool(
+                    toolset=self, tool_def=ToolDefinition(name=name), max_retries=0, args_validator=validator
+                )
+                for name in (f"tool_{index}" for index in range(self._count))
+            }
 
         async def call_tool(self, name, tool_args, ctx, tool):
             return None
