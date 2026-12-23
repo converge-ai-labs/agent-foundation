@@ -54,6 +54,10 @@ JetBrains AI Assistant에서 `~/.jetbrains/acp.json`으로 클라이언트를 �
 2. `session/new`에 워크스페이스의 절대 `cwd`를 전달하거나, `session/resume`에 기존 세션 ID와 저장된 첫 번째 로컬 루트를 전달합니다. 재개에 실패하면 새 세션을 만들지 않고 오류를 반환합니다.
 3. `session/prompt`를 보내고 응답을 기다리는 동안 실시간 `session/update` 알림을 처리합니다. 활성 턴을 중지하려면 `session/cancel`을 사용합니다. 스트리밍 텍스트를 최종 답변으로 사용하기 전에는 프롬프트의 종료 결과를 기다립니다.
 
+`auth/status`로 로컬 인증 정보를 확인하고 `session/options`로 모델 설정을 미리 봅니다. `session/new`, `session/load`, `session/resume`, `session/fork`를 호출할 때 `cwd`와 함께 `additionalDirectories`에 추가 디렉터리 전체 목록을 보냅니다. 목록을 생략하면 `cwd`만 사용합니다. `configOptions`에서는 모델을 먼저 선택하세요. 텍스트 지침을 추가하려면 `systemPrompt`에 `mode: "append"`를 지정합니다. 세션을 다시 열 때 이 설정을 다시 보내세요. 프롬프트에 이미지, 오디오, 내장 리소스를 포함할 수 있습니다. Harness UI는 리소스 링크를 직접 열지 않습니다.
+
+`session/status`는 `open` 또는 `saved`를 반환합니다. `session/load`는 텍스트와 도구 호출을 재생하며 `session/resume`은 재생을 건너뜁니다. `session/fork`는 같은 `cwd`에 독립 사본을 엽니다. `session/set_title`로 제목을 변경합니다. `session/close`는 진행 중인 턴을 중지하고 Thread를 유지합니다. `session/archive`는 기본 목록에서도 숨깁니다. `session/list`에 `archived: "only"`를 지정해 찾은 다음 `session/unarchive`로 복원합니다. `session/delete`는 Thread를 영구 삭제합니다.
+
 무인 모드에서는 외부 입력이 필요하거나 유효 권한이 `ask` 또는 `deny`인 도구를 숨깁니다. 설정한 MCP 도구와 그 밖의 비대화형 도구에는 일반 권한이 적용됩니다. 허용된 경우 셸을 사용할 수 있지만 검토 과정에서 사람의 승인이 필요한 명령은 해당 도구 호출에서 실패합니다. 스레드에 보류 중인 결정이 저장되어 있으면 대화형 인터페이스(TUI 또는 WebUI)에서 해결하기 전에는 실행을 수락하지 않습니다. 화면 없이 프롬프트를 한 번 실행하려면 항상 무인 모드로 동작하는 [`a13n-harness-ui run`](command-reference.md#run)을 사용합니다.
 
 ## a13n 프로필 사용
@@ -89,9 +93,11 @@ JetBrains AI Assistant에서 `~/.jetbrains/acp.json`으로 클라이언트를 �
 
 입력을 식별하면서 실행 방향을 조정하려면 프롬프트 `_meta`의 프로필 네임스페이스에 새 `turnId`와 블록별 `inputIds`를 지정합니다. `_a13n/input_accepted`는 입력이 기본 요청에 반영됐음을 확인합니다. `_a13n/steer`에 `sessionId`, `turnId`, `inputId`, `text`를 전달해 열린 턴을 지정합니다. 연결이 끊겼거나 `delivery: "unknown"`을 받으면 방향 조정 입력을 다시 보내지 않습니다. 성공 시 최종 메시지를 확인할 수 있으면 프롬프트 결과의 프로필 메타데이터에 `finalMessage`로 확정된 답변을 표시합니다.
 
-### 세션 범위의 stdio MCP 서버 전달
+### 세션 범위의 MCP 서버 전달
 
-`session/new` 또는 `session/resume`의 `mcpServers`에 stdio MCP 항목을 전달합니다. 연결 범위의 항목이므로 재연결한 뒤 다시 보내야 합니다. `--unattended` 모드에서는 같은 요청의 `_meta["dev.a13n.harness-ui"]` 아래에 사람의 개입 없이 시작하도록 신뢰하는 클라이언트 제공 stdio 명령을 나열합니다. 이 선언은 서버 시작만 허용합니다. 각 도구 호출은 설정된 권한을 따르며 MCP 서버는 elicitation을 통해 사용자 입력을 요청할 수 없습니다.
+세션을 열 때마다 신뢰할 수 있는 stdio, Streamable HTTP 또는 SSE 서버를 `mcpServers`에 지정합니다. 원격 서버에는 HTTPS를 사용하세요. 루프백 주소는 인증 헤더가 있는 HTTP도 지원합니다. 서버는 Run 중 필요할 때 시작합니다.
+
+**`--unattended`에서 `unattendedSafeMcpServers`를 생략하면 전달한 모든 서버의 시작이 허용됩니다.** 모두 차단하려면 `[]`를 보내세요. 범위를 제한하려면 아래 예시처럼 허용할 이름만 나열하세요. 도구 권한은 그대로 적용되며 사용자 입력 요청은 비활성화됩니다. 제외한 서버는 `omittedMcpServers`에서 확인합니다.
 
 ```json
 {
@@ -108,7 +114,7 @@ JetBrains AI Assistant에서 `~/.jetbrains/acp.json`으로 클라이언트를 �
 }
 ```
 
-무인 모드에서 선언하지 않은 항목은 시작하지 않으며 `_meta["dev.a13n.harness-ui"].omittedMcpServers`(`[{"name": "...", "reason": "unattended_safety_not_declared"}]`)에 표시됩니다.
+`_meta["dev.a13n.harness-ui"].omittedMcpServers`: `[{"name": "...", "reason": "unattended_safety_not_declared"}]`
 
 프로젝트, 스레드, 수신함은 별도의 [WebUI 관리 MCP 엔드포인트](http-api.md#manage-projects-threads-and-inbox-over-mcp)로 관리합니다.
 

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal, Self, get_args, get_origin
 from unicodedata import category
-from urllib.parse import unquote_plus, urlsplit
+from urllib.parse import SplitResult, unquote_plus, urlsplit
 
 from a13n_harness import RunConfiguration, ToolExecutionConfig
 from a13n_harness.capabilities.browser.discovery import parse_cdp_url, validate_cdp_header
@@ -1127,6 +1127,19 @@ class McpOAuthConfiguration(StrictModel):
     scope: str | None = Field(default=None, max_length=4096)
 
 
+def parse_mcp_url(url: str) -> SplitResult:
+    """Keep credentials out of URLs and plaintext connections on loopback."""
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("MCP URL must be a credential-free HTTP(S) URL")
+    query_names = {unquote_plus(part.split("=", 1)[0]).lower() for part in parsed.query.split("&") if part}
+    if query_names & _SECRET_FIELD_NAMES:
+        raise ValueError("MCP URL query parameters must not contain credentials")
+    if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        raise ValueError("plain HTTP MCP is limited to loopback URLs")
+    return parsed
+
+
 class McpRemoteTransport(StrictModel):
     url: str = Field(min_length=1, max_length=2048)
     init_timeout_seconds: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
@@ -1135,16 +1148,10 @@ class McpRemoteTransport(StrictModel):
 
     @model_validator(mode="after")
     def _safe_remote(self) -> Self:
-        parsed = urlsplit(self.url)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
-            raise ValueError("MCP URL must be a credential-free HTTP(S) URL")
-        query_names = {unquote_plus(part.split("=", 1)[0]).lower() for part in parsed.query.split("&") if part}
-        if query_names & _SECRET_FIELD_NAMES:
-            raise ValueError("MCP URL query parameters must not contain credentials")
-        loopback = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+        parsed = parse_mcp_url(self.url)
         if self.oauth is not None and any(name.lower() == "authorization" for name in self.headers):
             raise ValueError("managed MCP OAuth cannot be combined with an Authorization header")
-        if parsed.scheme == "http" and (not loopback or self.headers or self.oauth is not None):
+        if parsed.scheme == "http" and (self.headers or self.oauth is not None):
             raise ValueError("plain HTTP MCP is limited to header-free loopback URLs")
         return self
 

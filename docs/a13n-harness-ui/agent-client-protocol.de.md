@@ -54,6 +54,10 @@ Starte `a13n-harness-ui acp --unattended` mit Pipes für `stdin` und `stdout`, s
 2. Rufe `session/new` mit einem absoluten Workspace-Pfad als `cwd` auf oder verwende `session/resume` mit einer vorhandenen Sitzungs-ID und dem ersten gespeicherten lokalen Wurzelverzeichnis dieser Sitzung. Schlägt die Wiederaufnahme fehl, gibt der Aufruf einen Fehler zurück und legt keine neue Sitzung an.
 3. Sende `session/prompt`. Verfolge bis zur Antwort die laufenden `session/update`-Meldungen und nutze `session/cancel`, um einen aktiven Gesprächsschritt abzubrechen. Warte auf das abschließende Prompt-Ergebnis, bevor du gestreamten Text als endgültige Antwort behandelst.
 
+Prüfe lokale Anmeldedaten mit `auth/status` und die Modelloptionen mit `session/options`. Sende bei `session/new`, `session/load`, `session/resume` und `session/fork` neben `cwd` die vollständige Liste `additionalDirectories`. Ohne Liste gilt nur `cwd`. Wähle in `configOptions` zuerst das Modell. Ergänze Textanweisungen über `systemPrompt` mit `mode: "append"`. Sende diese Einstellungen beim erneuten Öffnen wieder mit. Prompts können Bilder, Audio und eingebettete Ressourcen enthalten. Harness UI ruft keine Ressourcenlinks ab.
+
+`session/status` meldet `open` oder `saved`. `session/load` spielt Text und Werkzeugaufrufe erneut ab, `session/resume` überspringt die Wiedergabe. `session/fork` öffnet eine unabhängige Kopie unter demselben `cwd`. Ändere den Titel mit `session/set_title`. `session/close` stoppt den laufenden Turn und behält den Thread. `session/archive` blendet ihn zusätzlich aus der Standardliste aus. Nutze `session/list` mit `archived: "only"` und dann `session/unarchive` zur Wiederherstellung. `session/delete` löscht den Thread endgültig.
+
 Der unbeaufsichtigte Modus blendet Tools aus, die externe Eingaben benötigen oder für die effektiv `ask` oder `deny` gilt. Konfigurierte MCP-Tools und andere nicht interaktive Tools bleiben mit ihren üblichen Berechtigungen verfügbar. Shell-Aufrufe sind im erlaubten Umfang möglich. Ergibt die Prüfung eines Shell-Befehls, dass ein Mensch ihn freigeben muss, schlägt der Tool-Aufruf fehl. Ein Thread mit offener gespeicherter Entscheidung lässt sich erst starten, nachdem du die Entscheidung in TUI oder WebUI getroffen hast. Für einen einzelnen Prompt ohne Oberfläche verwende [`a13n-harness-ui run`](command-reference.md#run). Der Befehl läuft immer unbeaufsichtigt.
 
 ## Das a13n-Profil nutzen
@@ -89,9 +93,11 @@ Zeige mit `usage_update` das aktuelle Kontextfenster und die bekannten kumuliert
 
 Gib für Steering mit eindeutigen IDs im Namensraum des Profils innerhalb von `_meta` des Prompts eine neue `turnId` sowie `inputIds` pro Block an. `_a13n/input_accepted` bestätigt, dass eine Eingabe in die Hauptanfrage aufgenommen wurde. `_a13n/steer` adressiert den offenen Gesprächsschritt mit `sessionId`, `turnId`, `inputId` und `text`. Sende eine Steering-Eingabe nach einem Verbindungsabbruch oder `delivery: "unknown"` nicht erneut. Bei Erfolg nennen die Profilmetadaten des Prompt-Ergebnisses die festgeschriebene Antwort als `finalMessage`, sofern verfügbar.
 
-### Sitzungsgebundene stdio-MCP-Server übergeben
+### Sitzungsgebundene MCP-Server übergeben
 
-Übermittle stdio-MCP-Einträge in `mcpServers` bei `session/new` oder `session/resume`. Die Einträge gelten nur für die jeweilige Verbindung; sende sie nach einem Neuaufbau erneut. Führe im Modus `--unattended` unter `_meta["dev.a13n.harness-ui"]` in derselben Anfrage die vom Client gelieferten stdio-Befehle auf, die du ohne menschliche Aufsicht starten lässt. Die Deklaration erlaubt den Start. Jeder Tool-Aufruf unterliegt weiterhin den konfigurierten Berechtigungen. MCP-Server können keine Nutzereingaben per Elicitation anfordern:
+Übergib beim Öffnen in `mcpServers` vertrauenswürdige Server für stdio, Streamable HTTP oder SSE. Verwende HTTPS für entfernte Server. Loopback unterstützt HTTP mit Autorisierungsheadern. Die Server starten bei Bedarf während eines Runs.
+
+**Ohne `unattendedSafeMcpServers` dürfen bei `--unattended` alle übergebenen Server starten.** Mit `[]` sperrst du alle. Liste wie im Beispiel die Namen der erlaubten Server auf, um die Auswahl einzuschränken. Werkzeugberechtigungen bleiben wirksam, menschliche Eingaben sind deaktiviert. `omittedMcpServers` nennt die ausgelassenen Server:
 
 ```json
 {
@@ -108,7 +114,7 @@ Gib für Steering mit eindeutigen IDs im Namensraum des Profils innerhalb von `_
 }
 ```
 
-Nicht deklarierte Einträge werden im unbeaufsichtigten Modus nicht gestartet und erscheinen unter `_meta["dev.a13n.harness-ui"].omittedMcpServers` (`[{"name": "...", "reason": "unattended_safety_not_declared"}]`).
+`_meta["dev.a13n.harness-ui"].omittedMcpServers`: `[{"name": "...", "reason": "unattended_safety_not_declared"}]`
 
 Verwende für die Verwaltung von Projects, Threads und Inbox den separaten [MCP-Verwaltungsendpunkt der WebUI](http-api.md#manage-projects-threads-and-inbox-over-mcp).
 

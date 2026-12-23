@@ -213,14 +213,11 @@ async def _in_process_agent(
     path: Path, tmp_path: Path, monkeypatch, *, unattended: bool = False, model_factory=None, initialize: bool = True
 ):
     """Run the real App and SDK dispatch without the CLI's global stdio setup."""
-    from typing import cast
 
     from a13n_harness_ui.acp_server import AcpAgent
-    from a13n_harness_ui.acp_stdio import _SessionSetupObserver
+    from a13n_harness_ui.acp_stdio import agent_connection
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.settings_loader import load_harness_ui_settings
-    from acp import Agent
-    from acp.agent import AgentSideConnection
 
     def default_model(name, **kwargs):
         return _model(name, workspace=tmp_path)
@@ -236,13 +233,7 @@ async def _in_process_agent(
                 source.settings, configuration_path=source.path, unattended=unattended
             ) as app:
                 agent = AcpAgent(app, unattended=unattended)
-                connection = AgentSideConnection(
-                    cast(Agent, agent),
-                    server_writer,
-                    server_reader,
-                    listening=False,
-                    observers=[_SessionSetupObserver(agent)],
-                )
+                connection = agent_connection(agent, server_writer, server_reader)
                 info = asyncio.create_task(agent.watch_session_info())
                 try:
                     await connection.listen()

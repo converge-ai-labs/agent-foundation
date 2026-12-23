@@ -54,6 +54,10 @@ JetBrains AI Assistant では、カスタム ACP エージェントを追加し�
 2. ワークスペースの絶対パスを `cwd` に指定して `session/new` を呼び出すか、既存のセッション ID と先頭に保存されたローカルルートを指定して `session/resume` を呼び出します。再開に失敗した場合はエラーを返し、新しいセッションは作成しません。
 3. `session/prompt` を送信します。応答を待ちながら `session/update` の通知を受け取り、実行中のターンを止めるには `session/cancel` を使います。ストリーミングされたテキストを最終回答として扱う前に、プロンプトへの最終結果を待ってください。
 
+`auth/status` でローカルの認証情報を、`session/options` でモデルの設定項目を確認します。`session/new`、`session/load`、`session/resume`、`session/fork` では、`cwd` とともに追加ディレクトリの全一覧を `additionalDirectories` に指定します。省略すると `cwd` のみを使用します。`configOptions` では最初にモデルを選択します。テキスト指示を追加するには `systemPrompt` に `mode: "append"` を指定します。セッションを開き直す際はこれらの設定を再送してください。プロンプトには画像、音声、埋め込みリソースを含められます。Harness UI はリンク先のリソースを取得しません。
+
+`session/status` は `open` または `saved` を返します。`session/load` はテキストとツール呼び出しを再生し、`session/resume` は再生せずに再開します。`session/fork` は同じ `cwd` で独立したコピーを開きます。タイトルは `session/set_title` で変更できます。`session/close` は現在のターンを停止して Thread を保持します。`session/archive` はさらに既定の一覧から非表示にします。`session/list` に `archived: "only"` を指定して探し、`session/unarchive` で復元します。`session/delete` は Thread を完全に削除します。
+
 無人モードでは、外部入力が必要なツールや、有効な権限が `ask` または `deny` のツールは公開されません。設定済みの MCP ツールなど、非対話のツールは通常の権限に従って使えます。Shell は権限で許可されていれば利用できますが、人によるレビューが必要と判定されたコマンドの呼び出しは失敗します。保留中の選択が保存されたスレッドでは、TUI または WebUI で解決するまで実行を開始できません。単発のヘッドレス実行には、常に無人で実行される [`a13n-harness-ui run`](command-reference.md#run) を使ってください。
 
 ## a13n プロファイルを使う
@@ -89,9 +93,11 @@ JetBrains AI Assistant では、カスタム ACP エージェントを追加し�
 
 ID を使って追加指示を送るには、プロンプトの `_meta` のプロファイル名前空間に、新しい `turnId` とブロックごとの `inputIds` を指定します。`_a13n/input_accepted` は、入力が主リクエストに取り込まれたことを示します。`_a13n/steer` は `sessionId`、`turnId`、`inputId`、`text` で実行中のターンを指定します。接続が切れた場合や `delivery: "unknown"` の場合は、同じ追加指示を再送しないでください。成功時は、プロンプト結果のプロファイルメタデータに、確定した回答を示す `finalMessage` が利用可能な場合に含まれます。
 
-### セッション限定の stdio MCP サーバーを渡す
+### セッション限定の MCP サーバーを渡す
 
-`session/new` または `session/resume` の `mcpServers` に stdio の MCP エントリーを渡します。この指定は接続単位なので、再接続後は改めて送る必要があります。`--unattended` モードでは、クライアントが渡す stdio コマンドのうち、無人で起動しても信頼できるものを同じリクエストの `_meta["dev.a13n.harness-ui"]` に列挙します。この宣言で許可されるのは起動のみです。各ツールの呼び出しには設定済みの権限が適用され、MCP サーバーは elicitation を通じてユーザーに入力を求めることはできません。
+セッションを開くたびに、信頼できる stdio、Streamable HTTP、SSE のサーバーを `mcpServers` に指定します。リモートには HTTPS を使用します。ループバックでは認証ヘッダー付きの HTTP も利用できます。サーバーは Run で必要になった時点で起動します。
+
+**`--unattended` で `unattendedSafeMcpServers` を省略すると、指定したすべてのサーバーが起動可能になります。** すべて禁止するには `[]` を渡します。制限する場合は次の例のように許可する名前を列挙します。ツールの権限は引き続き適用され、ユーザーへの入力要求は無効です。除外されたサーバーは `omittedMcpServers` で確認できます。
 
 ```json
 {
@@ -108,7 +114,7 @@ ID を使って追加指示を送るには、プロンプトの `_meta` のプ�
 }
 ```
 
-無人モードで宣言されていないエントリーは起動せず、`_meta["dev.a13n.harness-ui"].omittedMcpServers`（`[{"name": "...", "reason": "unattended_safety_not_declared"}]`）で報告されます。
+`_meta["dev.a13n.harness-ui"].omittedMcpServers`: `[{"name": "...", "reason": "unattended_safety_not_declared"}]`
 
 Project、スレッド、Inbox の管理には、別途 [WebUI の管理用 MCP エンドポイント](http-api.md#manage-projects-threads-and-inbox-over-mcp)を利用してください。
 

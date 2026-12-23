@@ -11,7 +11,7 @@ from uuid import uuid4
 from a13n_harness import HarnessState
 from a13n_harness.capabilities.steering import steering_input_ids, without_input
 from a13n_harness.content import request_parts
-from pydantic_ai.messages import ModelMessage, ModelRequest, TextContent
+from pydantic_ai.messages import ModelMessage, ModelRequest
 
 InputDelivery = Literal["accepted", "not_delivered", "unknown"]
 
@@ -32,20 +32,20 @@ class StrictRootInputs:
 
     def __init__(self, accepted: Callable[[str], None]) -> None:
         self._accepted = accepted
-        self._prompts: dict[str, str | None] = {}
+        self._prompt_source: str | None = None
+        self._prompts: dict[int, str] = {}
+        self._prompt_ids: set[str] = set()
         self.steers: dict[str, InputOffer] = {}
         self.closed = False
 
-    def prompt(self, parts: Sequence[tuple[str, str]]) -> tuple[TextContent, ...]:
-        result = []
-        for input_id, text in parts:
-            token = f"input-{uuid4().hex}"
-            self._prompts[input_id] = token
-            result.append(TextContent(text, metadata={"source_id": token}))
-        return tuple(result)
+    def prompt(self, ids: Sequence[str]) -> str:
+        self._prompt_source = f"input-{uuid4().hex}"
+        self._prompts = dict(enumerate(ids))
+        self._prompt_ids = set(ids)
+        return self._prompt_source
 
     def offer(self, input_id: str) -> InputOffer | None:
-        if self.closed or input_id in self._prompts or len(self.steers) >= 256:
+        if self.closed or input_id in self._prompt_ids or len(self.steers) >= 256:
             return None
         offer = self.steers.get(input_id)
         if offer is None:
@@ -80,15 +80,17 @@ class StrictRootInputs:
     def commit(
         self, state: HarnessState, steers: Sequence[str], *, messages: Sequence[ModelMessage] | None = None
     ) -> None:
-        pending = {token: input_id for input_id, token in self._prompts.items() if token is not None}
-        if pending:
+        if self._prompts:
             for message in state.message_history if messages is None else messages:
                 if isinstance(message, ModelRequest):
                     for _, items in request_parts(message):
                         for item in items or ():
-                            source_id = item.metadata.source_id
-                            if source_id is not None and (input_id := pending.pop(source_id, None)) is not None:
-                                self._prompts[input_id] = None
+                            if item.metadata.source_id != self._prompt_source:
+                                continue
+                            # An image has both a caption and a binary item at the same composer index.
+                            namespace = (item.metadata.model_extra or {}).get("harness_ui", {})
+                            index = namespace.get("composer", {}).get("index")
+                            if isinstance(index, int) and (input_id := self._prompts.pop(index, None)) is not None:
                                 self._accepted(input_id)
         for input_id in steers:
             self.steers[input_id].settle("accepted")

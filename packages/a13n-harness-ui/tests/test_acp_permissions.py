@@ -479,7 +479,7 @@ def test_session_mcp_uses_wire_names_and_process_environment_keys(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_unattended_session_mcp_is_explicit_ephemeral_and_reported(tmp_path, monkeypatch, caplog):
+async def test_unattended_session_mcp_is_ephemeral_and_allowlist_narrows_it(tmp_path, monkeypatch, caplog):
     path = await _seed(tmp_path, monkeypatch)
     agent = next((path.parent / "agents").glob("*.yaml"))
     agent.write_text(
@@ -596,7 +596,14 @@ async def test_unattended_session_mcp_is_explicit_ephemeral_and_reported(tmp_pat
     assert "unattended_safety_not_declared" in caplog.text and "skipped" in caplog.text
     started.unlink()
     async with _in_process_agent(path, tmp_path, monkeypatch, unattended=True) as rpc:
-        await rpc.send("session/resume", id=2, sessionId=session_id, cwd=str(tmp_path), mcpServers=entries)
+        await rpc.send(
+            "session/resume",
+            id=2,
+            sessionId=session_id,
+            cwd=str(tmp_path),
+            mcpServers=entries,
+            _meta={PROFILE: {"version": 2, "unattendedSafeMcpServers": []}},
+        )
         reply, _ = await rpc.response(2)
         assert reply["result"]["_meta"][PROFILE]["omittedMcpServers"] == [
             {"name": entry["name"], "reason": "unattended_safety_not_declared"} for entry in entries
@@ -608,5 +615,16 @@ async def test_unattended_session_mcp_is_explicit_ephemeral_and_reported(tmp_pat
         reply, frames = await rpc.response(3)
         assert reply.get("result", {}).get("stopReason") == "end_turn", reply
         assert not any(frame.get("params", {}).get("update", {}).get("name") == "opted_opt_echo" for frame in frames)
-    assert not started.exists() and not skipped.exists()
+        assert not started.exists() and not skipped.exists()
+        await rpc.send("session/new", id=6, cwd=str(tmp_path), mcpServers=[entries[0]])
+        reply, _ = await rpc.response(6)
+        assert not started.exists() and "_meta" not in reply["result"]
+        await rpc.send(
+            "session/prompt",
+            id=7,
+            sessionId=reply["result"]["sessionId"],
+            prompt=[{"type": "text", "text": "show tools"}],
+        )
+        reply, _ = await rpc.response(7)
+        assert reply["result"]["_meta"][PROFILE]["finalOutput"] == "MCP worked" and started.exists()
     assert all(b"transient-token" not in file.read_bytes() for file in (tmp_path / "data").rglob("*") if file.is_file())

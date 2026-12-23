@@ -11,6 +11,7 @@ from acp.schema import AvailableCommand, AvailableCommandInput, TextContentBlock
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from a13n_harness_ui.app import HarnessUiApp
+from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
 from a13n_harness_ui.interactive.usage import UsageScope, thread_usage_text
 from a13n_harness_ui.model_thinking import describe_thinking
 from a13n_harness_ui.saved_output_models import SavedOutputTarget, SavedToolOutputTarget
@@ -231,12 +232,14 @@ class AcpInspection:
         app: HarnessUiApp,
         session_id: str,
         *,
+        environment: EnvironmentSelectionPatch,
         servers: tuple[SessionMcpServer, ...],
         omitted_servers: list[dict[str, Any]],
         tool_exclusions: dict[str, str] | None,
     ) -> None:
         self.app = app
         self.session_id = session_id
+        self.environment = environment
         self.servers = servers
         self.omitted_servers = omitted_servers
         self.tool_exclusions = tool_exclusions
@@ -262,7 +265,11 @@ class AcpInspection:
                         ],
                     }
                 )
-        skills = await app.skill_catalog(thread_id=session_id) if inspection.next_model_id is not None else None
+        skills = (
+            await app.skill_catalog(thread_id=session_id, environment=self.environment)
+            if inspection.next_model_id is not None
+            else None
+        )
         captured = inspection.captured
         return {
             "defaultModel": inspection.next_model_id,
@@ -372,7 +379,9 @@ class AcpInspection:
             case "work":
                 return (await app.thread_work(thread_id=session_id, include=("tasks", "notes"))).model_dump(mode="json")
             case "config":
-                return (await app.inspect_thread_configuration(session_id)).model_dump(mode="json")
+                config = (await app.inspect_thread_configuration(session_id)).model_dump(mode="json")
+                config["session_environment"] = self.environment.model_dump(mode="json", exclude_unset=True)
+                return config
             case "inventory":
                 return await self.inventory()
             case "subagents":

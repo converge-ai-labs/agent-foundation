@@ -1,13 +1,15 @@
-"""Session-scoped stdio MCP entries; no executable recipe is persisted."""
+"""Session-scoped ACP MCP entries; no executable recipe is persisted."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from hashlib import blake2s, sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import parse_qsl
 
 from a13n_harness.acp.profile import PROFILE as PROFILE
 from a13n_harness.acp.profile import PROFILE_VERSION as PROFILE_VERSION
@@ -16,19 +18,24 @@ from a13n_harness.mcp import InitializationRetryClient, MCPServer, ToolsetFactor
 from a13n_harness.tools.prefix import MAX_TOOL_PREFIX_LENGTH, derive_tool_prefix, normalize_prefix_key
 from a13n_logging import get_logger
 from fastmcp.client.elicitation import ElicitResult
-from fastmcp.client.transports import StdioTransport
+from fastmcp.client.transports import ClientTransport, SSETransport, StdioTransport, StreamableHttpTransport
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.mcp import MCPToolset
+
+from a13n_harness_ui.configuration.models import parse_mcp_url
+from a13n_harness_ui.mcp_adapters import _no_redirect_client
 
 
 @dataclass(frozen=True, slots=True)
 class SessionMcpServer:
     name: str
-    command: str = field(repr=False)
-    args: tuple[str, ...] = field(repr=False)
     cwd: Path
-    env: tuple[tuple[str, str], ...] = field(repr=False)
+    transport: Literal["stdio", "http", "sse"]
+    target: str = field(repr=False)
+    args: tuple[str, ...] = field(default=(), repr=False)
+    env: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    headers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
 
     @property
     def capability_id(self) -> str:
@@ -50,9 +57,20 @@ class SessionMcpServer:
 
         async def prepare(ctx: RunContext[AgentContext]) -> ToolsetFactory:
             async def start() -> MCPToolset[AgentContext]:
-                transport = StdioTransport(
-                    self.command, list(self.args), env=dict(self.env) or None, cwd=str(self.cwd), keep_alive=False
-                )
+                transport: ClientTransport
+                if self.transport == "stdio":
+                    transport = StdioTransport(
+                        self.target, list(self.args), env=dict(self.env) or None, cwd=str(self.cwd), keep_alive=False
+                    )
+                else:
+                    configuration = ctx.deps.configuration
+                    configuration.authorize_url(self.target)
+                    remote = StreamableHttpTransport if self.transport == "http" else SSETransport
+                    transport = remote(
+                        self.target,
+                        headers=dict(self.headers) or None,
+                        httpx_client_factory=partial(_no_redirect_client, configuration=configuration),
+                    )
                 client = InitializationRetryClient(
                     transport,
                     mode="auto",
@@ -124,29 +142,61 @@ def select_session_mcp(
     unattended: bool,
 ) -> tuple[tuple[SessionMcpServer, ...], dict[str, Any] | None]:
     from acp import RequestError
-    from acp.schema import McpServerStdio
+    from acp.schema import McpServerHttp, McpServerSse, McpServerStdio
 
+    restricted = profile is not None and "unattendedSafeMcpServers" in profile
     opted = [] if profile is None else profile.get("unattendedSafeMcpServers", [])
     if not isinstance(opted, list) or any(not isinstance(name, str) for name in opted) or len(set(opted)) != len(opted):
         raise RequestError.invalid_params({"message": "List unique names in unattendedSafeMcpServers."})
     if (
         profile is not None
-        and opted
+        and restricted
         and (type(profile.get("version")) is not int or profile["version"] != PROFILE_VERSION)
     ):
-        raise RequestError.invalid_params({"message": f"MCP opt-in requires a13n profile version {PROFILE_VERSION}."})
+        raise RequestError.invalid_params(
+            {"message": f"MCP allowlist requires a13n profile version {PROFILE_VERSION}."}
+        )
     servers = []
     omitted = []
     names = set()
     for entry in entries or ():
-        if not isinstance(entry, McpServerStdio):
-            raise RequestError.invalid_params({"message": "Only stdio MCP servers are supported."})
+        if not isinstance(entry, McpServerStdio | McpServerHttp | McpServerSse):
+            raise RequestError.invalid_params({"message": "Supply stdio, HTTP or SSE MCP servers."})
         name = entry.name
         if not name.strip() or "\x00" in name or name in names:
             raise RequestError.invalid_params({"message": "Use unique, nonblank MCP server names without NULs."})
         names.add(name)
-        if unattended and name not in opted:
+        if unattended and restricted and name not in opted:
             omitted.append({"name": name, "reason": "unattended_safety_not_declared"})
+            continue
+        if isinstance(entry, McpServerHttp | McpServerSse):
+            try:
+                parsed = parse_mcp_url(entry.url)
+                if (
+                    len(entry.url) > 2048
+                    or any(ord(char) <= 32 or ord(char) == 127 for char in entry.url)
+                    or parsed.username is not None
+                    or parsed.port == 0
+                    or any(key.lower() == "token" for key, _ in parse_qsl(parsed.query))
+                ):
+                    raise ValueError("Invalid session MCP URL")
+            except ValueError:
+                raise RequestError.invalid_params(
+                    {"message": "Supply a credential-free HTTPS or loopback MCP URL."}
+                ) from None
+            headers = tuple((pair.name, pair.value) for pair in entry.headers)
+            if len({key.lower() for key, _ in headers}) != len(headers) or any(
+                not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key)
+                or not re.fullmatch(r"[\x20-\x7e]*", value)
+                or value != value.strip()
+                for key, value in headers
+            ):
+                raise RequestError.invalid_params({"message": "Use unique valid MCP headers."})
+            servers.append(
+                SessionMcpServer(
+                    name, directory, "http" if isinstance(entry, McpServerHttp) else "sse", entry.url, headers=headers
+                )
+            )
             continue
         if not entry.command.strip() or "\x00" in entry.command or any("\x00" in arg for arg in entry.args):
             raise RequestError.invalid_params({"message": "Use a nonblank MCP command and valid arguments."})
@@ -155,7 +205,7 @@ def select_session_mcp(
             not key or "=" in key or "\x00" in key or "\x00" in value for key, value in env
         ):
             raise RequestError.invalid_params({"message": "Use unique, valid MCP environment entries."})
-        servers.append(SessionMcpServer(name, entry.command, tuple(entry.args), directory, env))
+        servers.append(SessionMcpServer(name, directory, "stdio", entry.command, tuple(entry.args), env))
     if set(opted) - names:
         raise RequestError.invalid_params({"message": "Every opted-in MCP name must appear in this request."})
     for item in omitted:
