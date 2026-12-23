@@ -3,6 +3,7 @@ use std::{error::Error, sync::Arc};
 mod accessibility;
 mod browser;
 mod capacity;
+mod clock;
 mod computer;
 mod config;
 mod connect;
@@ -25,6 +26,7 @@ mod execution;
 mod filesystem;
 mod health;
 mod http;
+mod keep_awake;
 mod monitoring;
 mod operation;
 mod process;
@@ -211,13 +213,11 @@ pub fn run_from_environment() -> Result<(), Box<dyn Error + Send + Sync>> {
         arguments.retain(|value| value != "--launcher");
         connect::launcher::enable()?;
     }
-    if arguments.as_slice() == [std::ffi::OsString::from("--help")]
-        || arguments.as_slice()
-            == [
-                std::ffi::OsString::from("connect"),
-                std::ffi::OsString::from("--help"),
-            ]
-    {
+    if arguments.as_slice() == ["connect", "--help"] {
+        println!("{}", connect::HELP);
+        return Ok(());
+    }
+    if arguments.as_slice() == ["--help"] {
         println!("{}", connect::HELP);
         println!("\n{}", daemon_supervisor::HELP);
         println!("\nConnect to Service: a13n-envd connect-service --help");
@@ -321,6 +321,7 @@ async fn serve(config: config::Config) -> Result<(), Box<dyn Error + Send + Sync
     let daemon = Arc::new(daemon::Daemon::new(&config)?);
     let listener = health::bind(&config.health).await?;
     let monitoring = daemon.start_monitoring()?;
+    let power = daemon.activity.start(daemon.clone());
     let carrier = async {
         match &config.transport {
             config::TransportConfig::Stdio => stdio::serve(daemon.clone(), &config).await,
@@ -336,6 +337,9 @@ async fn serve(config: config::Config) -> Result<(), Box<dyn Error + Send + Sync
         result = carrier => result,
         result = health::serve(listener) => result,
     };
+    if let Some(power) = power {
+        power.shutdown().await;
+    }
     daemon.shutdown_browser().await;
     if let Some(monitoring) = monitoring {
         monitoring.shutdown().await;

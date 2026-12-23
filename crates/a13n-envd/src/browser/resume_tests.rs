@@ -33,7 +33,13 @@ impl Peers {
         };
         let time = Arc::new(Mutex::new(Sample::default()));
         let clock = time.clone();
-        let mut browser = Supervisor::new(config, "device".into(), 1).unwrap();
+        let mut browser = Supervisor::new(
+            config,
+            crate::keep_awake::Activity::new(crate::config::KeepAwakeMode::Active),
+            "device".into(),
+            1,
+        )
+        .unwrap();
         browser.clock = Box::new(move || Ok(*clock.lock().unwrap()));
         let browser = Arc::new(browser);
         let target = Arc::new(Target {
@@ -49,9 +55,9 @@ impl Peers {
         browser
             .prepare(owner, &browser.describe().slot, None)
             .unwrap();
-        let chrome = accept_async(listener.accept().await.unwrap().0)
-            .await
-            .unwrap();
+        let socket = listener.accept().await.unwrap().0;
+        assert_eq!(browser.activity.snapshot().0, 1);
+        let chrome = accept_async(socket).await.unwrap();
         // Drop the listener: no further local approval or dial is possible.
         let peers = Self {
             browser,
@@ -61,6 +67,7 @@ impl Peers {
             time,
         };
         peers.phase(Phase::Prepared).await;
+        assert_eq!(peers.browser.activity.snapshot().0, 0);
         peers
     }
 
@@ -117,6 +124,7 @@ impl Peers {
         assert_eq!(opening.slot, state.slot);
         assert_eq!(opening.retained_slot, state.retained_slot);
         let attach = self.request().await;
+        assert_eq!(self.browser.activity.snapshot().0, 1);
         assert_eq!(attach["method"], "Target.attachToBrowserTarget");
         assert!(attach["id"].as_i64().unwrap() < 0);
         let response = match root {
@@ -143,6 +151,7 @@ impl Peers {
         .await
         .unwrap();
         self.phase(Phase::Connected).await;
+        assert_eq!(self.browser.activity.snapshot().0, 0);
         host
     }
 

@@ -49,6 +49,7 @@ Options:
   --execution-gid GID           Native primary group (paired with UID)
   --allow-sudo BOOL             Permit native privilege gains (default: true)
   --egress-mode MODE            Network: inherit, deny, or controlled
+  --keep-awake MODE             Request idle sleep prevention during work: active (default) or off
   --browser MODE                off (default), auto, attach, or managed
   --browser-channel CHANNEL     chrome (default), chrome-beta, chrome-dev, chrome-canary, chromium, edge, or brave
   --browser-executable PATH     Absolute executable override for managed launch
@@ -121,6 +122,7 @@ impl Arguments {
                 | "--execution-gid"
                 | "--egress-mode"
                 | "--computer-use"
+                | "--keep-awake"
                 | "--browser"
                 | "--browser-channel"
                 | "--browser-executable"
@@ -749,8 +751,10 @@ mod tests {
     }
 
     #[test]
-    fn connect_forwards_operator_cdp_url_to_daemon_startup() {
+    fn connect_forwards_operator_options_to_daemon_startup() {
         let options = [
+            "--keep-awake",
+            "off",
             "--browser",
             "attach",
             "--browser-cdp-url",

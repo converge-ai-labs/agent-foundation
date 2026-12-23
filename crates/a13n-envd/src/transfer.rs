@@ -262,10 +262,35 @@ pub(crate) fn reset_status(error: TransferError) -> DataResetStatus {
 }
 
 impl TransferRegistry {
-    /// Admitted nonterminal transfers; pre-admission reservations are excluded.
-    pub(crate) fn active_count(&self) -> Option<u64> {
+    /// Metrics include pending handles. Power follows the attached data route, even
+    /// while a screen stream is suppressing unchanged frames.
+    pub(crate) fn resources(&self) -> Option<(u64, Option<bool>)> {
         let state = self.inner.state.try_lock().ok()?;
-        Some((state.records.len() - state.terminal_access.len()) as u64)
+        let count = (state.records.len() - state.terminal_access.len()) as u64;
+        let mut active = Some(false);
+        for (handle, record) in &state.records {
+            if state.terminal_access.contains_key(handle) {
+                continue;
+            }
+            let attached = match record {
+                TransferRecord::Reader(reader) => reader.try_lock().ok().map(|reader| {
+                    matches!(
+                        reader.phase,
+                        ReaderPhase::Streaming | ReaderPhase::AwaitingAck
+                    )
+                }),
+                TransferRecord::Writer(writer) => writer
+                    .try_lock()
+                    .ok()
+                    .map(|writer| writer.phase == WriterPhase::Receiving),
+            };
+            match attached {
+                Some(true) => return Some((count, Some(true))),
+                None => active = None,
+                Some(false) => {}
+            }
+        }
+        Some((count, active))
     }
 
     pub(crate) fn new(
@@ -2368,7 +2393,22 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(transfers.resources(), Some((1, Some(false))));
+        transfers
+            .handle_frame(DataFrame {
+                session_id: "session-test".into(),
+                kind: DataFrameKind::Attach,
+                handle: reader.0.clone(),
+                offset: 0,
+                payload: Vec::new(),
+                reset_status: None,
+            })
+            .await
+            .unwrap();
+        // An attached stream needs no captured frame or outstanding credit.
+        assert_eq!(transfers.resources(), Some((1, Some(true))));
         transfers.close_screen_stream(&reader).await.unwrap();
+        assert_eq!(transfers.resources(), Some((0, Some(false))));
     }
 
     #[cfg(not(all(
@@ -3334,6 +3374,7 @@ mod tests {
             )
             .await
             .expect("opens writer after denied open released quota");
+        assert_eq!(transfers.resources(), Some((1, Some(false))));
         transfers
             .handle_frame(DataFrame {
                 session_id: "session-test".to_owned(),
@@ -3349,6 +3390,7 @@ mod tests {
             outbound.recv().await.expect("attached frame").kind,
             DataFrameKind::Attached
         );
+        assert_eq!(transfers.resources(), Some((1, Some(true))));
         let content = b"writer-content";
         transfers
             .handle_frame(DataFrame {
@@ -3372,6 +3414,7 @@ mod tests {
             })
             .await
             .expect("seals writer");
+        assert_eq!(transfers.resources(), Some((1, Some(false))));
         assert_eq!(
             outbound.recv().await.expect("chunk credit").kind,
             DataFrameKind::Credit

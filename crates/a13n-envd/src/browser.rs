@@ -43,6 +43,7 @@ const CLAIM_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_SOCKET_GRACE: Duration = Duration::from_millis(250);
 
 pub(crate) struct Supervisor {
+    activity: crate::keep_awake::Activity,
     config: BrowserConfig,
     inner: Mutex<Inner>,
     clock: Box<Clock>,
@@ -110,6 +111,7 @@ pub(crate) struct Owner<'a> {
 impl Supervisor {
     pub(crate) fn new(
         config: BrowserConfig,
+        activity: crate::keep_awake::Activity,
         device_id: String,
         generation: u64,
     ) -> io::Result<Self> {
@@ -133,6 +135,7 @@ impl Supervisor {
                 shutdown: false,
             }),
             config,
+            activity,
             clock: Box::new(clock::now),
         })
     }
@@ -410,6 +413,7 @@ impl Supervisor {
         claimed: oneshot::Receiver<Claim>,
         mut stopped: watch::Receiver<bool>,
     ) -> (Phase, Reason) {
+        let preparing = self.activity.lease();
         let prepared = tokio::select! {
             result = self.prepare_local(slot, mode, fallback) => result,
             _ = wait_for_stop(&mut stopped) => return (Phase::Disconnected, Reason::LocalClosed),
@@ -418,6 +422,7 @@ impl Supervisor {
             Ok(socket) => socket,
             Err(reason) => return (Phase::Failed, reason),
         };
+        drop(preparing);
         let deadline = Instant::now() + CLAIM_TIMEOUT;
         if !self.transition(slot, |inner| {
             inner.state.phase = Phase::Prepared;
@@ -454,6 +459,7 @@ impl Supervisor {
                 mut lost,
                 started,
             } = self.wait_claim(local, claimed, deadline, hold).await?;
+            let opening = self.activity.lease();
             let mut epoch = if started.is_some() {
                 let attached = Epoch::attach(local, base, &self.clock).await?;
                 if attached.is_none() {
@@ -497,7 +503,9 @@ impl Supervisor {
                         return Err(Reason::LocalClosed);
                     }
                     hold = None;
+                    drop(opening);
                     tunnel::Relay {
+                        activity: &self.activity,
                         epoch: epoch.as_mut(),
                         clock: &self.clock,
                         last_remote: &mut last_remote,
@@ -507,7 +515,10 @@ impl Supervisor {
                     .await
                 }
                 // The Host has no committed continuity key until the first tunnel opens.
-                Err(reason) if epoch.is_some() && hold.is_some() && transient(reason) => reason,
+                Err(reason) if epoch.is_some() && hold.is_some() && transient(reason) => {
+                    drop(opening);
+                    reason
+                }
                 Err(reason) => return Ok((Phase::Failed, reason)),
             };
             let Some(epoch) = epoch else {
@@ -800,7 +811,9 @@ mod tests {
             mode: Policy::Managed,
             ..BrowserConfig::default()
         };
-        let browser = Arc::new(Supervisor::new(config, "device-test".to_owned(), 1).unwrap());
+        let browser = Arc::new(
+            Supervisor::new(config, Default::default(), "device-test".to_owned(), 1).unwrap(),
+        );
         let target = Arc::new(Target {
             endpoint: "ws://127.0.0.1:10/connect".to_owned(),
             connector: Connector::Plain,

@@ -216,6 +216,7 @@ The native accessibility reads below use `active_only` replay. Native mutations 
 | ------------------------------ | ------------------------------ | --------------------------------- | --------------------------------- | ------------------- |
 | `browser.describe`             | `browser_describe`             | `BrowserDescribeParams`           | `BrowserState`                    | `ledger_external`   |
 | `browser.open_cdp`             | `browser_open_cdp`             | `BrowserOpenCdpParams`            | `BrowserState`                    | `ledger_external`   |
+| `browser.open_resumable_cdp`   | `browser_open_resumable_cdp`   | `BrowserOpenResumableCdpParams`   | `BrowserState`                    | `ledger_external`   |
 | `browser.prepare`              | `browser_prepare`              | `BrowserPrepareParams`            | `BrowserState`                    | `ledger_external`   |
 | `browser.stop`                 | `browser_stop`                 | `BrowserStopParams`               | `BrowserState`                    | `ledger_external`   |
 | `computer.a11y_describe`       | `computer_a11y_describe`       | `ComputerA11yDescribeParams`      | `AccessibilityDescription`        | `active_only`       |

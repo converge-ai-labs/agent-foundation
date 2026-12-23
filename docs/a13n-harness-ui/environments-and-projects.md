@@ -93,6 +93,8 @@ Connect another computer via Envd so Agents can work on remote files and command
 | Browser control           | `--browser auto` tries an existing browser, then a separate profile if no listener is available. Select **Browser channel** for another browser. See [Device browser](host-browser.md#device-browser). |
 | Advanced → Desktop access | `--computer-use true` allows desktop observation and input. Grant desktop permissions on the Device. Screenshots can reach the model and conversation history.                                         |
 
+To let the computer sleep normally during remote work, add `--keep-awake off` to the command. See [idle sleep during remote work](../a13n-envd/configuration.md#idle-sleep-during-remote-work).
+
 **Reconnect:** Run the same command after a restart, including the environment variables and access options. Envd reuses saved credentials. After a Device restart, check the outcome of earlier commands before retrying them. The next Run can open a fresh Session.
 
 **Multiple Hosts:** Run a separate process for each Host. Use `--instance` for a distinct Device identity and `--host` to name the saved connection. For example, reconnect to the first Host with `a13n-envd connect work --instance office`.

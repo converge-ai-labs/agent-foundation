@@ -244,7 +244,9 @@ impl Daemon {
         session.descriptor.available_methods = ready.available_methods.clone();
         session.descriptor.shell_profiles = ready.shell_profiles.clone();
         session.descriptor.execution_features = ready.execution_features.clone();
-        runtime.client.attach(carrier.outbound.clone());
+        runtime
+            .client
+            .attach(carrier.outbound.clone(), self.activity.clone());
         #[cfg(target_os = "linux")]
         if controlled {
             session.descriptor.egress =
@@ -322,12 +324,15 @@ impl Session {
     pub(super) async fn relay(
         &self,
         carrier: &Carrier,
+        activity: &crate::keep_awake::Activity,
         request: &JsonRpcRequest,
         deadline: Instant,
     ) -> Result<CarrierResponse, EIPError> {
         let remote = self.remote.as_ref().expect("Session worker");
         if request.method == "session.attach" {
-            remote.client.attach(carrier.outbound.clone());
+            remote
+                .client
+                .attach(carrier.outbound.clone(), activity.clone());
         }
         let environment = if matches!(request.method.as_str(), "process.start" | "shell.exec") {
             remote
@@ -422,13 +427,14 @@ impl Session {
 mod tests {
     use super::*;
 
-    #[test]
-    fn defaults_reserve_capacity_for_four_idle_isolated_workers() {
+    #[tokio::test]
+    async fn defaults_reserve_capacity_for_four_idle_isolated_workers() {
         let device = Daemon::with_generation(&Config::for_test("worker-capacity"), 1).unwrap();
         let mut reservations: Vec<_> = (0..4)
             .map(|_| device.reserve_worker().expect("idle worker reservation"))
             .collect();
         assert!(device.reserve_worker().is_none());
+        assert_eq!(device.work_active().await, Some(false));
         drop(reservations.pop());
         assert!(device.reserve_worker().is_some());
     }

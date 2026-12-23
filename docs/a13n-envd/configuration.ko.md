@@ -121,6 +121,14 @@ HTTPS를 사용하려면 `A13N_ENVD_HTTP_PLAINTEXT_SCOPE`를 해제하고 `A13N_
 
 재시작해도 디바이스 ID, 워크스페이스 파일, 자격 증명은 유지됩니다. 데몬은 새 세대로 시작하므로 클라이언트가 새 세션을 열어야 합니다.
 
+### 원격 작업 중 자동 절전
+
+`connect`와 `connect-service`는 기본적으로 `--keep-awake active`를 사용합니다. Envd는 모든 작업이 끝나고 마지막 작업 요청 후 5분이 지날 때까지 유휴 상태로 인한 절전 모드 전환을 막도록 OS에 요청합니다. 유휴 연결이나 연결 유지 신호는 이 시간을 연장하지 않습니다. 장시간 실행되는 작업이나 연결된 화면 스트림은 화면이 바뀌지 않아도 배터리를 소모할 수 있습니다.
+
+기존 절전 설정을 유지하려면 `a13n-envd connect work --keep-awake off`를 실행하세요. 독립 실행형 데몬의 기본값은 `off`입니다. `--keep-awake active`로 켜거나 환경 변수 `A13N_ENVD_KEEP_AWAKE` 또는 JSON 필드 `keep_awake`로 설정할 수 있습니다.
+
+화면은 계속 꺼지거나 잠길 수 있으며 잠금 상태에서는 데스크톱 제어가 제한될 수 있습니다. 수동 절전, 덮개 닫기, 배터리 부족 또는 OS 정책으로 컴퓨터가 절전 모드로 전환될 수 있습니다. Linux에서는 GNOME, KDE 또는 systemd-logind의 지원이 필요합니다. Linux 관리형 브로커에서는 OS가 전원을 관리합니다.
+
 ## 기동 계정과 sudo
 
 Linux에서 Envd는 기본적으로 데몬을 시작한 사용자로 실행됩니다. root에서 미리 준비한 비root 계정으로 전환하려면 `execution.uid`와 `execution.gid`(또는 `A13N_ENVD_EXECUTION_UID`와 `A13N_ENVD_EXECUTION_GID`)를 둘 다 설정합니다.
@@ -149,6 +157,7 @@ Envd는 호스트 또는 컨테이너의 CPU, 메모리, 디스크 지표를 표
 | `device_id`                                  | 고정된 디바이스 ID(기본값은 설치 상태 디렉터리 기준)                                              |
 | `default_working_directory`                  | 세션의 초기 작업 디렉터리(기본값은 데몬을 시작한 디렉터리)                                        |
 | `directory_discovery`                        | `true` — 세션을 열기 전에 제한된 범위에서 디렉터리 탐색 허용                                      |
+| `keep_awake`                                 | `off` / `active`                                                                                  |
 | `idle_timeout_ms` / `max_lifetime_ms`        | 세션의 기본 유휴 제한 시간(`3600000`ms)과 최대 수명                                               |
 | `vm_startup_timeout_ms`                      | `120000`ms — VM이 기동을 마치고 세션을 받아들일 때까지 허용하는 시간                              |
 | `execution.uid`, `execution.gid`             | 선택 설정으로, Linux UID와 GID를 쌍으로 지정                                                      |

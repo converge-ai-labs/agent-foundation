@@ -211,7 +211,7 @@ fn environment_overrides_file_and_cli_overrides_environment() {
     fs::write(
         &config,
         json!({
-            "device_id":"device-file", "name":"File", "description":"Retained file description",
+            "keep_awake":"off", "device_id":"device-file", "name":"File", "description":"Retained file description",
             "directory_discovery":false, "idle_timeout_ms":60000, "max_lifetime_ms":120000
         })
         .to_string(),
@@ -224,10 +224,11 @@ fn environment_overrides_file_and_cli_overrides_environment() {
             .arg(&config)
             .env(
                 "A13N_ENVD_CONFIG_JSON",
-                json!({"device_id":"device-json", "name":"JSON", "idle_timeout_ms":90000})
+                json!({"keep_awake":"active", "device_id":"device-json", "name":"JSON", "idle_timeout_ms":90000})
                     .to_string(),
             )
             .env("A13N_ENVD_DEVICE_ID", "device-env")
+            .env("A13N_ENVD_KEEP_AWAKE", "off")
             .env("A13N_ENVD_NAME", "Environment")
             .env("A13N_ENVD_DIRECTORY_DISCOVERY", "1");
         command
@@ -238,10 +239,18 @@ fn environment_overrides_file_and_cli_overrides_environment() {
     assert_eq!(descriptor["description"], "Retained file description");
     assert_eq!(descriptor["directory_discovery"], true);
     let mut command = layered();
-    command.args(["--device-id", "device-cli", "--name", "CLI"]);
+    command.args([
+        "--device-id",
+        "device-cli",
+        "--name",
+        "CLI",
+        "--keep-awake",
+        "active",
+    ]);
     let descriptor = fixture.initialize(command);
     assert_eq!(descriptor["device_id"], "device-cli");
     assert_eq!(descriptor["display_name"], "CLI");
+    assert!(descriptor.get("keep_awake").is_none());
 }
 
 #[test]
@@ -285,6 +294,8 @@ fn malformed_environment_configuration_is_not_silently_ignored() {
     let fixture = Fixture::new();
     for (name, value) in [
         ("A13N_ENVD_CONFIG_JSON", "[]"),
+        ("A13N_ENVD_KEEP_AWAKE", "always"),
+        ("A13N_ENVD_CONFIG_JSON", r#"{"keep_awake":true}"#),
         (
             "A13N_ENVD_CONFIG_JSON",
             r#"{"execution":{"allow_sudoo":false}}"#,

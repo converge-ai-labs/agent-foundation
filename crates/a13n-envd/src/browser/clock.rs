@@ -5,18 +5,7 @@ use super::Reason;
 
 pub(super) type Clock = dyn Fn() -> Result<Sample, Reason> + Send + Sync;
 
-#[derive(Clone, Copy, Default)]
-pub(super) struct Sample {
-    pub awake: Duration,
-    pub elapsed: Duration,
-}
-
-impl Sample {
-    pub fn suspended_since(self, previous: Self) -> bool {
-        self.elapsed.saturating_sub(previous.elapsed)
-            > self.awake.saturating_sub(previous.awake) + Duration::from_secs(20)
-    }
-}
+pub(super) use crate::clock::Sample;
 
 #[derive(Clone, Copy)]
 pub(super) struct Hold {
@@ -63,21 +52,7 @@ pub(super) fn now() -> Result<Sample, Reason> {
 
 #[cfg(windows)]
 pub(super) fn now() -> Result<Sample, Reason> {
-    use windows_sys::Win32::System::WindowsProgramming::{
-        QueryInterruptTime, QueryUnbiasedInterruptTime,
-    };
-    let (mut awake, mut elapsed) = (0, 0);
-    // SAFETY: each output points to an initialized u64. Both clocks return 100 ns ticks.
-    unsafe {
-        if QueryUnbiasedInterruptTime(&mut awake) == 0 {
-            return Err(Reason::LocalClosed);
-        }
-        QueryInterruptTime(&mut elapsed);
-    }
-    Ok(Sample {
-        awake: Duration::from_nanos(awake * 100),
-        elapsed: Duration::from_nanos(elapsed * 100),
-    })
+    Sample::windows().ok_or(Reason::LocalClosed)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]

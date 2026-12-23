@@ -91,6 +91,8 @@ a13n-envd connect https://your-webui-host.example.com --host work
 2. Öffne die ausgegebene Freigabe-URL in der WebUI und bestätige den Prüfcode.
 3. Binde das freigegebene Gerät unter **Project settings → Environments** oder **Conversation details → Configuration** an. Wähle ein Arbeitsverzeichnis und lege die zulässigen Operationen fest.
 
+Ergänze den Befehl um `--keep-awake off`, um das normale Energiesparverhalten beizubehalten. Siehe [automatischer Ruhezustand bei Remote-Arbeit](../a13n-envd/configuration.md#idle-sleep-during-remote-work).
+
 Für manuell definierte HTTP- oder Reverse-WebSocket-Geräte legst du eine Datei unter `devices/*.yaml` an. Verwende darin Referenzen auf Zugangsdaten und keine Tokens im Klartext.
 
 Geht ein Gerät offline, kann der Chat ohne die optionalen Skills und Kontextdaten des Geräts weiterlaufen. Anfragen, die Dateien oder Befehle auf dem Gerät benötigen, richten sich weiterhin an dieses Gerät. Verbinde es erneut und sende eine weitere Nachricht, um es wieder zu nutzen.

@@ -348,6 +348,10 @@ impl OperationLedger {
         }
     }
 
+    pub(crate) fn work_active(&self) -> Option<bool> {
+        Some(self.inner.state.try_lock().ok()?.owned != 0)
+    }
+
     pub(crate) async fn wait_until_owned_idle(&self) {
         loop {
             let notified = self.inner.owned_idle.notified();
@@ -2135,6 +2139,7 @@ mod tests {
             Ok(())
         });
         terminal_rx.await.expect("terminal evidence is visible");
+        assert_eq!(ledger.work_active(), Some(true));
         std::thread::sleep(std::time::Duration::from_millis(5));
 
         let next_context = EIPCallContext {
@@ -2153,6 +2158,7 @@ mod tests {
         release_tx.send(()).expect("release owned mutation");
         assert!(matches!(owned.await, Ok(Some(Ok(())))));
         ledger.wait_until_owned_idle().await;
+        assert_eq!(ledger.work_active(), Some(false));
         assert!(matches!(
             ledger
                 .begin("file.write_text", &next_context, &next_params)

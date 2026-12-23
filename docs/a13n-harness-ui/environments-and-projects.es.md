@@ -91,6 +91,8 @@ a13n-envd connect https://your-webui-host.example.com --host work
 2. Abre en la WebUI la URL de aprobación que aparece y aprueba el código de verificación.
 3. En **Project settings → Environments** (o **Conversation details → Configuration**), vincula el Dispositivo aprobado, elige un directorio de trabajo y configura las operaciones permitidas.
 
+Para mantener la suspensión habitual durante el trabajo remoto, añade `--keep-awake off` al comando. Consulta [suspensión automática](../a13n-envd/configuration.md#idle-sleep-during-remote-work).
+
 Para definir manualmente Dispositivos HTTP o con WebSocket inverso, guarda un archivo `devices/*.yaml` con referencias a las credenciales. Mantén los tokens fuera del archivo.
 
 Si un Dispositivo se desconecta, el chat puede continuar sin las Skills ni el contexto opcionales de ese Dispositivo. Las solicitudes que necesitan sus archivos o comandos siguen dirigidas al mismo Dispositivo. Para volver a usarlo, conéctalo de nuevo y envía otro mensaje.
