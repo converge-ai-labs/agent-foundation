@@ -96,11 +96,11 @@ The operator supplies a fixed normalized `ws`/`wss` endpoint, protected credenti
 
 The first text message is device initialize. A finite handshake deadline applies even when no Run is waiting. Until handshake success, no session operations or binary frames are admitted. Afterward each text message is one device/session control envelope and each binary message one profile-1 frame. Fragmentation is allowed within the aggregate message bound. Session-specific policy/limits cannot mutate sibling coordinators.
 
-One accepted device attachment remains online across Run boundaries. Session close does not close the socket even when no Sessions remain. WebSocket ping/pong and idle device presence do not maintain Session ownership.
+One accepted device attachment remains online across Run boundaries. Session close does not close the socket even when no Sessions remain. WebSocket ping/pong and idle device presence do not maintain Session ownership. Envd sends a Ping every 20 seconds and fences each 64 KiB batch of binary data with a matching Pong. The Pong deadline is 20 seconds; individual writes have a 10-second deadline.
 
 Carrier loss detaches its Sessions and destroys incomplete transfers without changing their idle or maximum-lifetime deadlines. Envd reconnects with capped jittered backoff and performs a fresh Device handshake. The same Host can explicitly reattach its existing Sessions before expiry with a newer owner epoch, or open fresh ones. Reattachment preserves the original working directory/resources, but never restores pending response delivery, resumes transfers or replays operations. Expired or closed Sessions cannot be attached.
 
-Missing/malformed token, upgrade 401/403, invalid TLS/hostname, endpoint policy, redirect or incompatible subprotocol/framing is generation-fatal under the daemon contract. Transient DNS/connect/unavailability/liveness failures are reconnectable. Backoff resets only after a stable connection interval, not after each brief upgrade.
+Missing/malformed token, upgrade 401/403, invalid TLS/hostname, endpoint policy, redirect or incompatible subprotocol/framing is generation-fatal under the daemon contract. Transient DNS/connect/unavailability/liveness failures are reconnectable. A `1013` close before initialization can indicate an attachment collision. Envd retries these closes with 1–3 seconds of jitter for up to 45 seconds before returning to capped exponential backoff. Backoff resets only after a stable connection interval.
 
 ### Service enrollment command
 

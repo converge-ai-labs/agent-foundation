@@ -1719,6 +1719,18 @@ class BrowserOpenCdpParams(EIPModel):
         return [(None, "[REDACTED]")]
 
 
+class BrowserOpenResumableCdpParams(EIPModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+    expected_device_id: Identifier
+    expected_generation: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
+    expected_slot: Identifier
+    tunnel_token: Annotated[StrictStr, Field(min_length=1, max_length=256)]
+    continuity_key: Annotated[StrictStr, Field(min_length=1, max_length=256)]
+
+    def __repr_args__(self) -> list[tuple[None, str]]:
+        return [(None, "[REDACTED]")]
+
+
 class BrowserPrepareParams(EIPModel):
     expected_device_id: Identifier
     expected_generation: Annotated[StrictInt, Field(ge=1, le=18446744073709551615)]
@@ -1736,6 +1748,7 @@ class BrowserState(EIPResponseModel):
     reason: BrowserReason | None = None
     channel: BrowserChannel
     browser_name: Annotated[StrictStr, Field(max_length=256)] | None = None
+    retained_slot: Identifier | None = None
 
 
 class BrowserStopParams(EIPModel):
@@ -4658,6 +4671,7 @@ AtspiTextRangeTextSelectionAdd.model_rebuild()
 AtspiValue.model_rebuild()
 BrowserDescribeParams.model_rebuild()
 BrowserOpenCdpParams.model_rebuild()
+BrowserOpenResumableCdpParams.model_rebuild()
 BrowserPrepareParams.model_rebuild()
 BrowserState.model_rebuild()
 BrowserStopParams.model_rebuild()
@@ -5152,6 +5166,7 @@ __all__ = [
     "BrowserDescribeParams",
     "BrowserMode",
     "BrowserOpenCdpParams",
+    "BrowserOpenResumableCdpParams",
     "BrowserPhase",
     "BrowserPolicy",
     "BrowserPrepareParams",

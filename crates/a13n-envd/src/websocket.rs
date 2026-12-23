@@ -19,7 +19,7 @@ use tokio_tungstenite::{
         Error as WebSocketError, Message,
         client::IntoClientRequest,
         http::{HeaderValue, StatusCode, header},
-        protocol::WebSocketConfig,
+        protocol::{WebSocketConfig, frame::coding::CloseCode},
     },
 };
 
@@ -35,7 +35,9 @@ const EIP_SUBPROTOCOL: &str = "eip.v1";
 const MAX_CREDENTIAL_BYTES: usize = 8 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(20);
-const PONG_TIMEOUT: Duration = Duration::from_secs(10);
+const PONG_TIMEOUT: Duration = Duration::from_secs(20);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const COLLISION_WINDOW: Duration = Duration::from_secs(45);
 const RECONNECT_BASE: Duration = Duration::from_millis(250);
 const RECONNECT_CAP: Duration = Duration::from_secs(30);
 const STABILITY_INTERVAL: Duration = Duration::from_secs(60);
@@ -122,7 +124,7 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static> C
                     &mut sink,
                     Message::Ping(nonce.into()),
                     &mut stop,
-                    PONG_TIMEOUT,
+                    WRITE_TIMEOUT,
                 )
                 .await
                 .map(|()| Sent::Ping),
@@ -193,6 +195,7 @@ impl Heartbeat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConnectionFailure {
     Transient,
+    Collision,
     Fatal(&'static str),
 }
 
@@ -225,6 +228,7 @@ pub(crate) async fn serve(
     });
 
     let mut backoff = RECONNECT_BASE;
+    let mut collision_since = None;
     let result = loop {
         if *shutdown.borrow() {
             break Ok(());
@@ -257,6 +261,7 @@ pub(crate) async fn serve(
         };
         drop(credential);
 
+        let mut collision = false;
         match connected {
             Ok(None) => break Ok(()),
             Ok(Some(socket)) => {
@@ -270,6 +275,7 @@ pub(crate) async fn serve(
                 )
                 .await
                 {
+                    Err(ConnectionFailure::Collision) => collision = true,
                     Ok(()) | Err(ConnectionFailure::Transient) => {
                         if started.elapsed() >= STABILITY_INTERVAL {
                             backoff = RECONNECT_BASE;
@@ -280,15 +286,19 @@ pub(crate) async fn serve(
                     }
                 }
             }
-            Err(ConnectionFailure::Transient) => {}
+            Err(ConnectionFailure::Transient | ConnectionFailure::Collision) => {}
             Err(ConnectionFailure::Fatal(class)) => {
                 break Err(io::Error::new(io::ErrorKind::InvalidData, class));
             }
         }
 
         crate::connect::launcher::emit("reconnecting", serde_json::json!({}));
-        let delay = full_jitter(backoff);
-        backoff = backoff.saturating_mul(2).min(RECONNECT_CAP);
+        let delay = reconnect_delay(
+            &mut backoff,
+            &mut collision_since,
+            collision,
+            Instant::now(),
+        );
         let mut reconnect_shutdown = shutdown.clone();
         tokio::select! {
             _ = tokio::time::sleep(delay) => {}
@@ -300,6 +310,10 @@ pub(crate) async fn serve(
         }
     };
 
+    if result.is_err() {
+        // A fatal reconnect (including 401/403) revokes retention before Session drain.
+        daemon.revoke_browser();
+    }
     signal_task.abort();
     let _ = signal_task.await;
     maintenance_task.abort();
@@ -414,6 +428,9 @@ async fn receive_initialize_message<S: tokio::io::AsyncRead + tokio::io::AsyncWr
                 .await
                 .map_err(|_| ConnectionFailure::Transient)?,
             Some(Ok(Message::Pong(_))) => {}
+            Some(Ok(Message::Close(Some(frame)))) if frame.code == CloseCode::Again => {
+                return Err(ConnectionFailure::Collision);
+            }
             Some(Ok(Message::Close(_))) | None => return Err(ConnectionFailure::Transient),
             Some(Ok(Message::Frame(_))) => {
                 return Err(ConnectionFailure::Fatal("unexpected raw WebSocket frame"));
@@ -800,7 +817,7 @@ async fn send_control<S: Sink<Message, Error = WebSocketError> + Unpin>(
         socket,
         Message::Text(payload.into()),
         shutdown,
-        PONG_TIMEOUT,
+        WRITE_TIMEOUT,
     )
     .await?;
     if let Some(handoff) = handoff {
@@ -821,7 +838,7 @@ async fn send_data<S: Sink<Message, Error = WebSocketError> + Unpin>(
         socket,
         Message::Binary(payload.into()),
         shutdown,
-        PONG_TIMEOUT,
+        WRITE_TIMEOUT,
     )
     .await
 }
@@ -1002,6 +1019,22 @@ fn classify_session_error(error: &WebSocketError) -> ConnectionFailure {
     }
 }
 
+fn reconnect_delay(
+    backoff: &mut Duration,
+    collision_since: &mut Option<Instant>,
+    collision: bool,
+    now: Instant,
+) -> Duration {
+    if !collision {
+        *collision_since = None;
+    } else if now.duration_since(*collision_since.get_or_insert(now)) < COLLISION_WINDOW {
+        return Duration::from_secs(1) + full_jitter(Duration::from_secs(2));
+    }
+    let delay = full_jitter(*backoff);
+    *backoff = backoff.saturating_mul(2).min(RECONNECT_CAP);
+    delay
+}
+
 fn full_jitter(cap: Duration) -> Duration {
     let random = u64::from_le_bytes(random_bytes());
     let cap_millis = u64::try_from(cap.as_millis()).unwrap_or(u64::MAX);
@@ -1022,6 +1055,43 @@ mod tests {
 
     use super::{RECONNECT_CAP, classify_connect_error, classify_session_error, full_jitter};
     use tokio_tungstenite::tungstenite::{Error, error::ProtocolError, http::Response};
+
+    #[tokio::test]
+    async fn pre_initialize_collision_has_a_bounded_retry_window() {
+        use super::*;
+        use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role};
+        let (client, server) = tokio::io::duplex(128);
+        let mut peer = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        let mut socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        peer.close(Some(CloseFrame {
+            code: CloseCode::Again,
+            reason: "".into(),
+        }))
+        .await
+        .unwrap();
+        assert_eq!(
+            receive_initialize_message(&mut socket, 1024).await,
+            Err(ConnectionFailure::Collision)
+        );
+        let start = Instant::now();
+        let mut since = None;
+        let mut backoff = RECONNECT_BASE;
+        for seconds in [0, 15, 44] {
+            let delay = reconnect_delay(
+                &mut backoff,
+                &mut since,
+                true,
+                start + Duration::from_secs(seconds),
+            );
+            assert!((Duration::from_secs(1)..=Duration::from_secs(3)).contains(&delay));
+            assert_eq!(backoff, RECONNECT_BASE);
+        }
+        assert!(
+            reconnect_delay(&mut backoff, &mut since, true, start + COLLISION_WINDOW)
+                <= RECONNECT_BASE
+        );
+        assert_eq!(backoff, RECONNECT_BASE * 2);
+    }
 
     #[tokio::test]
     async fn stalled_socket_sends_observe_shutdown_and_deadline() {
@@ -1371,7 +1441,7 @@ mod tests {
             peer.next().await.unwrap().unwrap(),
             Message::Ping(nonce.into())
         );
-        tokio::time::advance(Duration::from_secs(8)).await;
+        tokio::time::advance(PONG_TIMEOUT - Duration::from_secs(2)).await;
         gate.block();
         writer.start(Outbound::Data(DataFrame {
             session_id: "s".into(),

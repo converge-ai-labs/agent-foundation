@@ -6,6 +6,7 @@ from typing import Protocol
 from .methods import (
     BROWSER_DESCRIBE,
     BROWSER_OPEN_CDP,
+    BROWSER_OPEN_RESUMABLE_CDP,
     BROWSER_PREPARE,
     BROWSER_STOP,
     COMPUTER_A11Y_DESCRIBE,
@@ -166,6 +167,7 @@ from .models import (
     AccessibilityTree,
     BrowserDescribeParams,
     BrowserOpenCdpParams,
+    BrowserOpenResumableCdpParams,
     BrowserPrepareParams,
     BrowserState,
     BrowserStopParams,
@@ -384,6 +386,9 @@ class EIPClient:
 
     async def browser_open_cdp(self, params: BrowserOpenCdpParams) -> BrowserState:
         return await self._requester.request(BROWSER_OPEN_CDP, params)
+
+    async def browser_open_resumable_cdp(self, params: BrowserOpenResumableCdpParams) -> BrowserState:
+        return await self._requester.request(BROWSER_OPEN_RESUMABLE_CDP, params)
 
     async def browser_prepare(self, params: BrowserPrepareParams) -> BrowserState:
         return await self._requester.request(BROWSER_PREPARE, params)

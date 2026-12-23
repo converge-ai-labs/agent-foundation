@@ -3997,6 +3997,48 @@
       "title": "BrowserOpenCdpParams",
       "type": "object"
     },
+    "BrowserOpenResumableCdpParams": {
+      "additionalProperties": false,
+      "properties": {
+        "continuity_key": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Continuity Key",
+          "type": "string"
+        },
+        "expected_device_id": {
+          "minLength": 1,
+          "title": "Expected Device Id",
+          "type": "string"
+        },
+        "expected_generation": {
+          "maximum": 18446744073709551615,
+          "minimum": 1,
+          "title": "Expected Generation",
+          "type": "integer"
+        },
+        "expected_slot": {
+          "minLength": 1,
+          "title": "Expected Slot",
+          "type": "string"
+        },
+        "tunnel_token": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Tunnel Token",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_device_id",
+        "expected_generation",
+        "expected_slot",
+        "tunnel_token",
+        "continuity_key"
+      ],
+      "title": "BrowserOpenResumableCdpParams",
+      "type": "object"
+    },
     "BrowserPhase": {
       "enum": [
         "idle",
@@ -4147,6 +4189,19 @@
             }
           ],
           "default": null
+        },
+        "retained_slot": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retained Slot"
         },
         "slot": {
           "minLength": 1,

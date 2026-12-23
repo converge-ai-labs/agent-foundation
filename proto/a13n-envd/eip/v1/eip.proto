@@ -357,6 +357,9 @@ service EnvironmentInteractionProtocol {
   rpc BrowserOpenCdp(BrowserOpenCdpParams) returns (BrowserState) {
     option (eip_method) = { jsonrpc_method: "browser.open_cdp" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE device_scoped: true };
   }
+  rpc BrowserOpenResumableCdp(BrowserOpenResumableCdpParams) returns (BrowserState) {
+    option (eip_method) = { jsonrpc_method: "browser.open_resumable_cdp" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE device_scoped: true };
+  }
   rpc BrowserStop(BrowserStopParams) returns (BrowserState) {
     option (eip_method) = { jsonrpc_method: "browser.stop" kind: METHOD_KIND_REQUEST_RESPONSE replay_class: REPLAY_CLASS_LEDGER_EXTERNAL introduced_major: 1 introduced_minor: 0 error_family: ERROR_FAMILY_RESOURCE device_scoped: true };
   }

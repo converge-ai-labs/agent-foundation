@@ -481,6 +481,9 @@ impl Daemon {
         outbound: mpsc::Sender<eip::DataFrame>,
         browser_target: Option<Arc<crate::browser::Target>>,
     ) -> Arc<Carrier> {
+        if let (Some(browser), Some(target)) = (&self.browser, &browser_target) {
+            browser.check_target(Some(target));
+        }
         Arc::new(Carrier {
             browser_target,
             id: self.next_carrier.fetch_add(1, Ordering::Relaxed),
@@ -498,6 +501,12 @@ impl Daemon {
             && let Some(slot) = browser.carrier_lost(carrier.id)
         {
             let _ = slot.await;
+        }
+    }
+
+    pub(crate) fn revoke_browser(&self) {
+        if let Some(browser) = &self.browser {
+            browser.check_target(None);
         }
     }
 
@@ -1564,7 +1573,21 @@ impl EipDeviceHandler for DeviceRequest<'_> {
     ) -> Result<eip::BrowserState, EIPError> {
         let (browser, owner) =
             self.browser(&params.expected_device_id, params.expected_generation)?;
-        browser.open_cdp(owner, &params.expected_slot, &params.tunnel_token)
+        browser.open_cdp(owner, &params.expected_slot, &params.tunnel_token, None)
+    }
+
+    async fn browser_open_resumable_cdp(
+        &self,
+        params: eip::BrowserOpenResumableCdpParams,
+    ) -> Result<eip::BrowserState, EIPError> {
+        let (browser, owner) =
+            self.browser(&params.expected_device_id, params.expected_generation)?;
+        browser.open_cdp(
+            owner,
+            &params.expected_slot,
+            &params.tunnel_token,
+            Some(&params.continuity_key),
+        )
     }
 
     async fn browser_stop(
@@ -6245,6 +6268,10 @@ mod tests {
             (
                 "browser.open_cdp",
                 json!({"expected_slot": "bs-test", "tunnel_token": "mock-token"}),
+            ),
+            (
+                "browser.open_resumable_cdp",
+                json!({"expected_slot": "bs-test", "tunnel_token": "mock-token", "continuity_key": "mock-key"}),
             ),
             (
                 "browser.stop",
