@@ -90,23 +90,23 @@ def tool_kind(name: str, tool_id: str | None = None) -> ToolKind:
             return "other"
 
 
-def client_path(value: object, cwd: Path | None) -> str | None:
-    if cwd is None or not isinstance(value, str) or len(value) > 4096 or "\x00" in value:
+def client_path(value: object, roots: tuple[Path, ...]) -> str | None:
+    if not roots or not isinstance(value, str) or len(value) > 4096 or "\x00" in value:
         return None
     path = Path(value)
-    # A cwd is provided only for the captured direct-local workspace.
+    # Resolve relative paths from cwd; only captured direct-local roots are client-visible.
     try:
-        resolved = (cwd / path).resolve()
+        resolved = (roots[0] / path).resolve()
     except (OSError, RuntimeError, ValueError):
         return None
-    return str(resolved) if resolved.is_relative_to(cwd) else None
+    return str(resolved) if any(resolved.is_relative_to(root) for root in roots) else None
 
 
 @dataclass(slots=True)
 class AcpTool:
     call_id: str
     name: str
-    cwd: Path | None
+    roots: tuple[Path, ...]
     tool_id: str | None = None
     display_id: str | None = None
     started_at: datetime | None = None
@@ -154,7 +154,7 @@ class AcpTool:
                 self.add_location(value.get(key), line=value.get("offset") if key in {"file_path", "path"} else None)
 
     def add_location(self, path_value: Any, *, line: Any = None) -> None:
-        if len(self.locations) >= 8 or (path := client_path(path_value, self.cwd)) is None:
+        if len(self.locations) >= 8 or (path := client_path(path_value, self.roots)) is None:
             return
         line = line if type(line) is int and line > 0 else None
         candidate = ToolCallLocation(path=path, line=line)
@@ -167,7 +167,7 @@ class AcpTool:
         if not isinstance(before, str) or not isinstance(after, str):
             self.truncated = True
             return
-        if (path := client_path(value.get("file_path"), self.cwd)) is None:
+        if (path := client_path(value.get("file_path"), self.roots)) is None:
             return
         if json_size([before, after]) > _INLINE_BYTES:
             self.truncated = True

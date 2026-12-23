@@ -1834,11 +1834,9 @@ class HarnessUiApp:
             "next_offset": end if end < len(value.text) else None,
         }
 
-    async def cwd_session_model_configured(self, directory: Path) -> bool:
-        """Check the default session's model selection before allocating a Project or Thread."""
-        source = await self.current_configuration()
-        if source is None:
-            return False
+    @staticmethod
+    def cwd_session_model(source: LoadedHarnessUiConfiguration, directory: Path) -> str | None:
+        """Resolve native session defaults without allocating a Project or Thread."""
         project_id = _cwd_project_id(source, str(directory))
         try:
             selection = resolve_thread_configuration(
@@ -1847,8 +1845,12 @@ class HarnessUiApp:
         except ThreadError as exc:
             if exc.code != "thread_agent_missing":
                 raise
-            return False
-        return source.agents[selection.agent_source.id].model is not None
+            return None
+        return selection.default_model_id or source.agents[selection.agent_source.id].model
+
+    async def cwd_session_model_configured(self, directory: Path) -> bool:
+        source = await self.current_configuration()
+        return source is not None and self.cwd_session_model(source, directory) is not None
 
     async def ensure_cwd_project(self, directory: Path) -> str:
         """Select or create an ordinary Project without retargeting saved Threads.
@@ -2188,10 +2190,14 @@ class HarnessUiApp:
         async with self._operation():
             await self._thread_links.unlink(thread_id, kind, target)
 
-    async def fork_thread(self, thread_id: str) -> ThreadSummary:
+    async def fork_thread(
+        self, thread_id: str, *, local_roots: tuple[str, ...] | None = None, default_environment: str | None = None
+    ) -> ThreadSummary:
         """Copy an independent ordinary Thread without admitting a Run."""
         async with self._operation():
-            thread = await self._threads.fork(thread_id, files=self._thread_files)
+            thread = await self._threads.fork(
+                thread_id, files=self._thread_files, local_roots=local_roots, default_environment=default_environment
+            )
             await self._summary_hub.publish(kind="thread", thread_id=thread.thread_id)
             return await self._projections.get_thread(thread.thread_id)
 
@@ -2362,16 +2368,14 @@ class HarnessUiApp:
                 origin = "active_operation"
                 captured = await self.inspect_operation_configuration(active.receipt.receipt_id)
             elif thread.continuation is not None:
-                origin = "selected_continuation"
-                continuation_id = thread.continuation.logical_digest
                 saved = await context_header(self._store, thread)
                 assert saved.run_composition is not None
                 value = await self._store.objects.read_model(saved.run_composition, ResolvedRunComposition)
-                if value.thread_id != thread_id:
-                    raise AppStateError(
-                        "Captured configuration belongs to another Thread.", code="thread_continuation_incompatible"
-                    )
-                captured = captured_configuration(saved.run_composition.logical_digest, value)
+                # Forks retain the source composition as provenance, but have no capture of their own yet.
+                if value.thread_id == thread_id:
+                    origin = "selected_continuation"
+                    continuation_id = thread.continuation.logical_digest
+                    captured = captured_configuration(saved.run_composition.logical_digest, value)
             controls_error = None
             if source is not None:
                 try:

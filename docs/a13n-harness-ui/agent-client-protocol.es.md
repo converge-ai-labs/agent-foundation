@@ -54,6 +54,10 @@ Inicia `a13n-harness-ui acp --unattended` con tuberías para `stdin` y `stdout`,
 2. Llama a `session/new` con la ruta absoluta `cwd` del espacio de trabajo, o a `session/resume` con el ID de la sesión existente y su primera raíz local guardada. Si la reanudación falla, obtienes un error y no se crea otra sesión.
 3. Envía `session/prompt` y sigue las notificaciones `session/update` en vivo mientras esperas la respuesta. Usa `session/cancel` para detener un turno en curso. El resultado final de la solicitud confirma la respuesta definitiva.
 
+Consulta las credenciales locales con `auth/status` y los controles del modelo con `session/options`. En `session/new`, `session/load`, `session/resume` y `session/fork`, envía la lista completa `additionalDirectories` junto con `cwd`. Si la omites, solo se usa `cwd`. Selecciona primero el modelo en `configOptions`. Para añadir instrucciones de texto, usa `systemPrompt` con `mode: "append"`. Reenvía estos ajustes al volver a abrir la sesión. Los mensajes admiten imágenes, audio y recursos incrustados. Harness UI no descarga los enlaces a recursos.
+
+`session/status` indica `open` o `saved`. `session/load` reproduce el texto y las llamadas a herramientas; `session/resume` omite la reproducción. `session/fork` abre una copia independiente en el mismo `cwd`. Usa `session/set_title` para cambiar el título. `session/close` detiene el turno actual y conserva el Thread. `session/archive` también lo oculta de la lista predeterminada. Usa `session/list` con `archived: "only"` y luego `session/unarchive` para restaurarlo. `session/delete` elimina el Thread de forma permanente.
+
 El modo desatendido oculta las herramientas que requieren intervención externa o cuyo permiso efectivo es `ask` o `deny`. Las herramientas MCP configuradas y las demás herramientas no interactivas conservan sus permisos. El shell sigue disponible donde está permitido, y falla cualquier llamada cuyo comando requiera aprobación humana tras la revisión. Para volver a usar un Hilo con una decisión pendiente guardada, resuelve primero la decisión desde la TUI o la WebUI. Si solo necesitas enviar un mensaje sin interfaz, usa [`a13n-harness-ui run`](command-reference.md#run), que siempre funciona en modo desatendido.
 
 ## Usar el perfil de a13n
@@ -89,9 +93,11 @@ Usa `usage_update` para mostrar la ventana de contexto actual y el costo acumula
 
 Para orientar un turno con identificadores, pasa un nuevo `turnId` y un `inputIds` por bloque en el espacio de nombres del perfil dentro de `_meta`. `_a13n/input_accepted` confirma que una entrada se incorporó a la solicitud principal. `_a13n/steer` se dirige al turno abierto con `sessionId`, `turnId`, `inputId` y `text`. Evita reenviar la entrada si se pierde la conexión o si recibes `delivery: "unknown"`. Si la solicitud finaliza correctamente, sus metadatos de perfil identifican la respuesta guardada con `finalMessage` cuando está disponible.
 
-### Conectar servidores MCP por stdio en una sesión
+### Conectar servidores MCP para una sesión
 
-Incluye las entradas MCP por stdio en `mcpServers` de `session/new` o `session/resume`. Las entradas se limitan a la conexión actual; vuelve a enviarlas al reconectar. En modo `--unattended`, declara en `_meta["dev.a13n.harness-ui"]` de esa misma solicitud los comandos stdio del cliente que pueden iniciarse sin intervención humana. La declaración autoriza el inicio del proceso. Cada llamada conserva sus permisos y los servidores MCP no pueden solicitar datos al usuario mediante el mecanismo de elicitation:
+Cada vez que abras una sesión, envía en `mcpServers` servidores de confianza por stdio, Streamable HTTP o SSE. Usa HTTPS para los servidores remotos. Las direcciones de bucle local admiten HTTP con cabeceras de autorización. Los servidores se inician bajo demanda durante un Run.
+
+**Con `--unattended`, si omites `unattendedSafeMcpServers`, todos los servidores enviados pueden iniciarse.** Usa `[]` para bloquearlos todos o indica los nombres permitidos como en el ejemplo. Se mantienen los permisos de las herramientas y no se solicita intervención humana. Consulta los servidores excluidos en `omittedMcpServers`:
 
 ```json
 {
@@ -108,7 +114,7 @@ Incluye las entradas MCP por stdio en `mcpServers` de `session/new` o `session/r
 }
 ```
 
-En modo desatendido, el proceso omite las entradas sin declarar y las enumera en `_meta["dev.a13n.harness-ui"].omittedMcpServers` (`[{"name": "...", "reason": "unattended_safety_not_declared"}]`).
+`_meta["dev.a13n.harness-ui"].omittedMcpServers`: `[{"name": "...", "reason": "unattended_safety_not_declared"}]`
 
 Para administrar Proyectos, Hilos y la bandeja de entrada, usa por separado el [endpoint MCP de administración de WebUI](http-api.md#manage-projects-threads-and-inbox-over-mcp).
 

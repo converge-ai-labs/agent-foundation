@@ -54,6 +54,10 @@ description: 在 Zed 或 JetBrains 中使用 Harness UI 的 ACP v1 Agent，或�
 2. 传入工作区绝对路径 `cwd` 调用 `session/new`，或传入已保存的会话 ID 及其首个本地根目录调用 `session/resume`（恢复失败直接返回错误，不会新建会话）。
 3. 发送 `session/prompt`，在等待响应期间监听 `session/update` 实时更新，并通过 `session/cancel` 中止当前轮次。待收到终止响应后再确认最终答案。
 
+用 `auth/status` 检查本地凭据，用 `session/options` 预览模型选项。调用 `session/new`、`session/load`、`session/resume` 或 `session/fork` 时，在 `cwd` 之外用 `additionalDirectories` 列出本次要用的全部附加目录；省略时只使用 `cwd`。`configOptions` 按顺序生效，请先选择模型。要追加文本指令，在 `systemPrompt` 中指定 `mode: "append"`。重新打开会话时请再次传入这些设置。提示可包含图片、音频和内嵌资源。内容由客户端提供，Harness UI 不会访问资源链接。
+
+用 `session/status` 查看会话是已打开（`open`）还是仅保存在本地（`saved`）。`session/load` 会回放文本和工具调用，`session/resume` 跳过回放。`session/fork` 在同一 `cwd` 下打开独立副本，`session/set_title` 可修改标题。`session/close` 停止当前轮次并保留 Thread。`session/archive` 还会将它从默认列表中隐藏。用 `session/list` 的 `archived: "only"` 查找已归档会话，再调用 `session/unarchive` 恢复。`session/delete` 会永久删除 Thread。
+
 无人值守模式会隐藏需要外部输入的工具，以及生效权限为 `ask` 或 `deny` 的工具。已配置的 MCP 工具和其他非交互式工具仍遵循常规权限。配置允许时仍可使用 Shell，若某条命令在审查后需要人工审批，该次工具调用会失败。已有待处理决定的 Thread 无法进入无人值守运行，请先在交互界面（TUI 或 WebUI）中处理。只需执行单条无头提示时，请使用始终以无人值守模式运行的 [`a13n-harness-ui run`](command-reference.md#run)。
 
 ## 使用 a13n 扩展
@@ -89,9 +93,11 @@ description: 在 Zed 或 JetBrains 中使用 Harness UI 的 ACP v1 Agent，或�
 
 需要追踪中途引导时，在提示的 `_meta` 扩展命名空间中为每轮提供新 `turnId`，并为每个内容块提供 `inputIds`。`_a13n/input_accepted` 表明输入已进入主模型请求；调用 `_a13n/steer` 时用 `sessionId`、`turnId`、`inputId` 和 `text` 指定正在运行的轮次。断线或返回 `delivery: "unknown"` 时，不要重发引导输入。提示成功后，如已提交最终回答，扩展元数据会通过 `finalMessage` 标明它的位置。
 
-### 传入会话级 stdio MCP 服务
+### 传入会话级 MCP 服务
 
-可在 `session/new` 或 `session/resume` 的 `mcpServers` 中传入 stdio MCP 配置（仅在当前连接有效，重连后需重新传入）。在 `--unattended` 模式下，请在同一请求的 `_meta["dev.a13n.harness-ui"]` 中列出你信任且允许无人值守启动的 stdio 服务。此声明仅允许启动服务。工具调用仍遵循配置的权限，MCP 服务也不能通过 elicitation 向用户请求输入：
+每次打开会话时，在 `mcpServers` 中传入可信的 stdio、Streamable HTTP 或 SSE 服务。远程服务使用 HTTPS，本机回环地址也支持带认证头的 HTTP。服务在 Run 中按需启动。
+
+**使用 `--unattended` 时，省略 `unattendedSafeMcpServers` 会允许启动客户端传入的全部服务。** 如需全部禁用，请显式传入 `[]`。如需限制范围，请按下例列出允许启动的服务名。工具权限仍然生效，无人值守时服务无法请求人工输入。可通过 `omittedMcpServers` 查看跳过的服务：
 
 ```json
 {
@@ -108,7 +114,7 @@ description: 在 Zed 或 JetBrains 中使用 Harness UI 的 ACP v1 Agent，或�
 }
 ```
 
-无人值守模式下未声明的服务不会启动，并在响应的 `_meta["dev.a13n.harness-ui"].omittedMcpServers` 中报告（`[{"name": "...", "reason": "unattended_safety_not_declared"}]`）。
+`_meta["dev.a13n.harness-ui"].omittedMcpServers`: `[{"name": "...", "reason": "unattended_safety_not_declared"}]`
 
 如需管理 Project、Thread 与 Inbox，请单独使用 [WebUI 管理 MCP 端点](http-api.md#manage-projects-threads-and-inbox-over-mcp)。
 

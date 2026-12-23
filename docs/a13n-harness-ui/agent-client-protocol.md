@@ -54,6 +54,10 @@ Spawn `a13n-harness-ui acp --unattended` with pipes for `stdin` and `stdout`, at
 2. Call `session/new` with an absolute workspace `cwd`, or `session/resume` with an existing session ID and its first saved local root (resume failures return an error without creating a new session).
 3. Send `session/prompt`, follow live `session/update` notifications while awaiting the response, and use `session/cancel` to stop an active turn. Wait for the terminal prompt result before treating streamed text as the final answer.
 
+Use `auth/status` to check local credentials and `session/options` to preview Model controls. On `session/new`, `session/load`, `session/resume`, or `session/fork`, send the complete `additionalDirectories` list alongside `cwd`. Omitting it selects only `cwd`. Send `configOptions` in order, with the Model first, and use `systemPrompt` with `mode: "append"` for text instructions. Resend these settings when reopening. Prompts accept images, audio and embedded resources. The client supplies the content; Harness UI does not fetch resource links.
+
+Use `session/status` to distinguish `open` from `saved`. `session/load` replays saved text and tool calls; `session/resume` skips replay. `session/fork` opens an independent copy at the same `cwd`. Rename it with `session/set_title`. `session/close` stops the current turn and keeps the Thread. `session/archive` also hides it from the default list. Use `session/list` with `archived: "only"`, then `session/unarchive` to restore it. `session/delete` permanently removes the Thread.
+
 Unattended mode hides tools that need external input or have an effective `ask` or `deny` permission. Configured MCP tools and other non-interactive tools remain available under their usual permissions. Shell remains available where permitted, and any Shell command whose review requires human approval fails that tool call. A Thread with a saved pending decision blocks admission until you resolve it in an interactive surface (TUI or WebUI). For a single headless prompt, use [`a13n-harness-ui run`](command-reference.md#run), which always runs unattended.
 
 ## Use the a13n profile
@@ -89,9 +93,11 @@ Use `usage_update` to render the current context window and known cumulative USD
 
 For identified steering, supply a fresh `turnId` and per-block `inputIds` under the profile namespace in prompt `_meta`. `_a13n/input_accepted` confirms that an input entered the primary request; `_a13n/steer` addresses the open turn with `sessionId`, `turnId`, `inputId`, and `text`. Do not replay a steering input after a connection loss or `delivery: "unknown"`. On success, the prompt result's profile metadata identifies the committed answer with `finalMessage` when available.
 
-### Pass session-scoped stdio MCP servers
+### Pass session-scoped MCP servers
 
-Pass stdio MCP entries in `mcpServers` on `session/new` or `session/resume` (they are connection-local and must be sent again after reconnecting). In `--unattended` mode, list the client-supplied stdio commands you trust to start without a person under `_meta["dev.a13n.harness-ui"]` in the same request. This declaration only permits launch. Each tool call still follows the configured permissions, and MCP servers cannot ask the user for input through elicitation:
+Send trusted stdio, Streamable HTTP or SSE entries in `mcpServers` each time you open a session. Use HTTPS for remote servers. Loopback servers can use HTTP with authorization headers. Servers start on demand for a Run.
+
+**With `--unattended`, omitting `unattendedSafeMcpServers` allows every supplied server to start.** To block all client-supplied servers, send `[]`. To allow only selected servers, list their names as shown below. Tool permissions still apply, and unattended servers cannot request human input. Check `omittedMcpServers` for excluded entries:
 
 ```json
 {
@@ -108,7 +114,7 @@ Pass stdio MCP entries in `mcpServers` on `session/new` or `session/resume` (the
 }
 ```
 
-Undeclared entries in unattended mode do not launch and are reported in `_meta["dev.a13n.harness-ui"].omittedMcpServers` (`[{"name": "...", "reason": "unattended_safety_not_declared"}]`).
+`_meta["dev.a13n.harness-ui"].omittedMcpServers`: `[{"name": "...", "reason": "unattended_safety_not_declared"}]`
 
 Use the [WebUI management MCP endpoint](http-api.md#manage-projects-threads-and-inbox-over-mcp) separately for Project, Thread, and Inbox management.
 

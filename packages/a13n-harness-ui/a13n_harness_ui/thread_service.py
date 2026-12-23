@@ -726,6 +726,8 @@ class ThreadService:
         thread_id: str,
         *,
         files: ThreadFiles,
+        local_roots: tuple[str, ...] | None = None,
+        default_environment: str | None = None,
         branch: BranchRequest | None = None,
         active: MessageBranchSource | None = None,
     ) -> Thread:
@@ -734,6 +736,19 @@ class ThreadService:
             source = await self._fork_source(thread_id)
             if source.app_id is not None:
                 raise ThreadError("App Threads cannot be copied.", code="thread_fork_unsupported")
+            target = source.configuration
+            if local_roots is not None:
+                generation = await self._required_configuration()
+                effective = await self.effective_configuration(source, generation=generation)
+                target = ThreadConfiguration.model_validate(
+                    {
+                        **effective.model_dump(),
+                        "working_directory_mode": "custom",
+                        "local_roots": local_roots,
+                        "default_environment": default_environment,
+                    }
+                )
+                _validate_configuration(generation, target, root=True)
             branch_source = active.thread if active else source
             ref = branch_source.continuation or branch_source.initial_state
             if branch and self._source_id(ref) != branch.expected_continuation_id:
@@ -804,6 +819,7 @@ class ThreadService:
             async with files.fork(thread_id, state.thread_id, attachments=attachments):
                 copied = await self._store.threads.fork(
                     source=source,
+                    target_configuration=target,
                     excerpt=excerpt,
                     historical=active is not None,
                     thread_id=state.thread_id,

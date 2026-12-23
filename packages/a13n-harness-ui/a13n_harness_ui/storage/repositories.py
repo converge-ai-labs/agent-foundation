@@ -842,6 +842,7 @@ class ThreadRepository:
         self,
         *,
         source: Thread,
+        target_configuration: ThreadConfiguration | None = None,
         thread_id: str,
         initial_state: ObjectRef,
         excerpt: ConversationExcerpt,
@@ -928,7 +929,7 @@ class ThreadRepository:
             record.search_text = _search_text(record)
             session.add(record)
             session.flush()
-            copied_configuration = source.configuration.model_copy(update={"version": 1})
+            copied_configuration = (target_configuration or source.configuration).model_copy(update={"version": 1})
             session.add(_configuration_record(thread_id, copied_configuration))
             links = session.scalars(select(ThreadLinkRecord).where(ThreadLinkRecord.thread_id == source.thread_id))
             session.add_all(

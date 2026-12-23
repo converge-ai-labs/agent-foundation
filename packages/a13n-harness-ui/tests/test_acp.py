@@ -255,6 +255,7 @@ async def test_acp_rejects_nonordinary_resume_and_dangling_model(tmp_path):
     from types import SimpleNamespace
     from typing import cast
 
+    from a13n_harness_ui.acp_options import ModelOptions
     from a13n_harness_ui.acp_server import AcpAgent
     from a13n_harness_ui.app import HarnessUiApp
     from a13n_harness_ui.surfaces import RunModelOverrides
@@ -276,9 +277,6 @@ async def test_acp_rejects_nonordinary_resume_and_dangling_model(tmp_path):
         async def current_configuration(self):
             return SimpleNamespace(models={"available": SimpleNamespace(name="Available")})
 
-        async def inspect_thread_configuration(self, thread_id):
-            return SimpleNamespace(next_model_id="removed")
-
     agent = AcpAgent(cast(HarnessUiApp, App()))
     await agent.initialize(1)
     with pytest.raises(RequestError) as error:
@@ -289,8 +287,9 @@ async def test_acp_rejects_nonordinary_resume_and_dangling_model(tmp_path):
     with pytest.raises(RequestError) as error:
         await agent.resume_session("session", str(tmp_path))
     assert error.value.code == -32602
-    agent.model_overrides["session"] = RunModelOverrides(model_id="also-removed")
-    (model_option,) = await agent._options("session")
+    (model_option,) = ModelOptions(await agent.app.current_configuration(), "removed").render(
+        RunModelOverrides(model_id="also-removed")
+    )
     assert model_option.current_value == "default"
     assert model_option.current_value in {option.value for option in model_option.options}
 

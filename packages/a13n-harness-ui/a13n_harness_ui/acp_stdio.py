@@ -220,7 +220,7 @@ class _SessionSetupObserver:
             return None
         request_id = frame["id"]
         if event.direction is StreamDirection.INCOMING:
-            if frame.get("method") == "session/new":
+            if frame.get("method") in {"session/new", "session/fork"}:
                 self.pending[request_id] = None
             elif frame.get("method") in {"session/resume", "session/load"} and isinstance(
                 params := frame.get("params"), dict
@@ -240,6 +240,19 @@ class _SessionSetupObserver:
         return None
 
 
+def agent_connection(
+    agent: AcpAgent, writer: asyncio.StreamWriter, reader: asyncio.StreamReader
+) -> AgentSideConnection:
+    return AgentSideConnection(
+        cast(Agent, agent),
+        writer,
+        reader,
+        listening=False,
+        use_unstable_protocol=True,
+        observers=[_SessionSetupObserver(agent)],
+    )
+
+
 async def serve(app_factory: AbstractAsyncContextManager[HarnessUiApp], *, unattended: bool = False) -> None:
     """Keep even subprocess and extension diagnostics away from the protocol descriptor."""
     sys.stdout.flush()
@@ -252,14 +265,7 @@ async def serve(app_factory: AbstractAsyncContextManager[HarnessUiApp], *, unatt
                     try:
                         async with app_factory as app:
                             agent = AcpAgent(app, unattended=unattended)
-                            # Own the listen/close boundary without changing SDK routing.
-                            connection = AgentSideConnection(
-                                cast(Agent, agent),
-                                writer,
-                                reader,
-                                listening=False,
-                                observers=[_SessionSetupObserver(agent)],
-                            )
+                            connection = agent_connection(agent, writer, reader)
                             session_info = asyncio.create_task(agent.watch_session_info())
                             try:
                                 await _listen(connection, wait_disconnected())
