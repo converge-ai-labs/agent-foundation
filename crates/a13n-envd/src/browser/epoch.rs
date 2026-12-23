@@ -77,12 +77,11 @@ impl Epoch {
     pub fn command(&mut self, text: &str) -> Result<String, Reason> {
         let mut message: Envelope<'_> = decode(text)?;
         let id: i32 = decode(message.get("id").ok_or(Reason::ProtocolError)?.get())?;
-        let wire = self
-            .base
-            .checked_add(id)
-            .filter(|&v| v > self.high)
-            .ok_or(Reason::ProtocolError)?;
-        self.high = wire;
+        if id <= 0 {
+            return Err(Reason::ProtocolError);
+        }
+        let wire = self.base.checked_add(id).ok_or(Reason::ProtocolError)?;
+        self.high = self.high.max(wire);
         let shifted = to_raw_value(&wire).unwrap();
         message.insert("id".into(), &shifted);
         let root;
@@ -243,11 +242,32 @@ mod tests {
             decode::<serde_json::Value>(&page).unwrap()["sessionId"],
             "P"
         );
-        assert_eq!(epoch.command(r#"{"id":2}"#), Err(Reason::ProtocolError));
-        assert_eq!(
-            epoch.command(r#"{"id":2147483647}"#),
-            Err(Reason::ProtocolError)
-        );
+    }
+
+    #[test]
+    fn out_of_order_commands_keep_the_maximum_wire_id_as_the_next_fence() {
+        let mut epoch = Epoch::new("B1".into(), 41);
+        for id in [2, 1] {
+            let command = epoch
+                .command(&json!({"id":id,"method":"Target.getTargets"}).to_string())
+                .unwrap();
+            assert_eq!(
+                decode::<serde_json::Value>(&command).unwrap()["id"],
+                41 + id
+            );
+        }
+        assert_eq!(epoch.high, 43);
+        for id in [0, -1, i32::MAX] {
+            assert_eq!(
+                epoch.command(&json!({"id":id}).to_string()),
+                Err(Reason::ProtocolError)
+            );
+        }
+        let mut next = Epoch::new("B2".into(), epoch.high);
+        next.command(r#"{"id":1,"method":"Target.getTargets"}"#)
+            .unwrap();
+        assert_eq!(next.incoming(r#"{"id":43,"result":{}}"#).unwrap(), None);
+        assert!(next.incoming(r#"{"id":44,"result":{}}"#).unwrap().is_some());
     }
 
     #[test]

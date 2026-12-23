@@ -2,10 +2,13 @@
 use super::*;
 use futures_util::SinkExt;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{
     Connector, accept_async, accept_hdr_async,
-    tungstenite::handshake::server::{Request, Response},
+    tungstenite::{
+        handshake::server::{ErrorResponse, Request, Response},
+        http::StatusCode,
+    },
 };
 
 struct Peers {
@@ -100,7 +103,7 @@ impl Peers {
             .unwrap();
     }
 
-    async fn open(&mut self, carrier: u64, root: Option<&str>) -> local::Socket {
+    async fn begin_open(&mut self, carrier: u64, root: Option<&str>) -> TcpStream {
         let state = self.browser.describe();
         let opening = self
             .browser
@@ -121,7 +124,11 @@ impl Peers {
             None => json!({"id":attach["id"],"error":{"code":-32601}}),
         };
         self.reply(response).await;
-        let (socket, _) = self.host.accept().await.unwrap();
+        self.host.accept().await.unwrap().0
+    }
+
+    async fn open(&mut self, carrier: u64, root: Option<&str>) -> local::Socket {
+        let socket = self.begin_open(carrier, root).await;
         #[allow(
             clippy::result_large_err,
             reason = "tungstenite handshake callback signature"
@@ -139,6 +146,34 @@ impl Peers {
         host
     }
 
+    async fn reject_upgrade(&mut self, root: &str, status: StatusCode) {
+        let socket = self.begin_open(1, Some(root)).await;
+        #[allow(
+            clippy::result_large_err,
+            reason = "tungstenite handshake callback signature"
+        )]
+        let result = accept_hdr_async(socket, |_: &Request, _: Response| {
+            let mut rejection = ErrorResponse::new(None);
+            *rejection.status_mut() = status;
+            Err(rejection)
+        })
+        .await;
+        assert!(result.is_err());
+    }
+
+    async fn hold(&mut self) -> BrowserState {
+        let mut host = self.open(1, Some("B1")).await;
+        host.close(None).await.unwrap();
+        self.detach("B1").await
+    }
+
+    async fn assert_failed(&mut self, reason: Reason) {
+        assert!(self.chrome.next().await.unwrap().unwrap().is_close());
+        let failed = self.phase(Phase::Failed).await;
+        assert_eq!(failed.reason, Some(reason));
+        assert!(failed.retained_slot.is_none());
+    }
+
     async fn detach(&mut self, root: &str) -> BrowserState {
         let request = self.request().await;
         assert_eq!(request["method"], "Target.detachFromTarget");
@@ -149,6 +184,87 @@ impl Peers {
         self.reply(json!({"id":request["id"],"result":{}})).await;
         self.phase(Phase::Disconnected).await
     }
+}
+
+#[tokio::test]
+async fn missing_or_wrong_upgrade_subprotocol_terminates_retention() {
+    timeout(Duration::from_secs(8), async {
+        for protocol in [None, Some("eip.v1")] {
+            let mut peers = Peers::prepared().await;
+            peers.hold().await;
+            let socket = peers.begin_open(1, Some("B2")).await;
+            #[allow(
+                clippy::result_large_err,
+                reason = "tungstenite handshake callback signature"
+            )]
+            let _host = accept_hdr_async(socket, |_: &Request, mut response: Response| {
+                if let Some(protocol) = protocol {
+                    response
+                        .headers_mut()
+                        .insert("sec-websocket-protocol", HeaderValue::from_static(protocol));
+                }
+                Ok(response)
+            })
+            .await
+            .unwrap();
+            peers.assert_failed(Reason::ProtocolError).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn initial_upgrade_failure_and_unauthorized_resume_close_chrome() {
+    timeout(Duration::from_secs(8), async {
+        let mut initial = Peers::prepared().await;
+        initial
+            .reject_upgrade("B1", StatusCode::SERVICE_UNAVAILABLE)
+            .await;
+        initial.assert_failed(Reason::TunnelFailed).await;
+
+        let mut resume = Peers::prepared().await;
+        resume.hold().await;
+        resume.reject_upgrade("B2", StatusCode::FORBIDDEN).await;
+        resume.assert_failed(Reason::Unauthorized).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn transient_resume_failure_keeps_the_original_hold_deadlines() {
+    timeout(Duration::from_secs(8), async {
+        for (awake, elapsed) in [(300, 3600), (240, 12 * 3600)] {
+            let mut peers = Peers::prepared().await;
+            let held = peers.hold().await;
+            *peers.time.lock().unwrap() = Sample {
+                awake: Duration::from_secs(200),
+                elapsed: Duration::from_secs(3000),
+            };
+            peers
+                .reject_upgrade("B2", StatusCode::SERVICE_UNAVAILABLE)
+                .await;
+            let retry = peers.detach("B2").await;
+            assert_eq!(retry.reason, Some(Reason::TunnelFailed));
+            assert_ne!(retry.slot, held.slot);
+            assert!(retry.retained_slot.is_some());
+            assert_eq!(retry.retained_slot, held.retained_slot);
+            *peers.time.lock().unwrap() = Sample {
+                awake: Duration::from_secs(awake),
+                elapsed: Duration::from_secs(elapsed),
+            };
+            assert!(
+                peers
+                    .browser
+                    .open_cdp(peers.owner(1), &retry.slot, "ticket", Some("continuity"))
+                    .is_err()
+            );
+            peers.browser.shutdown().await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -266,9 +382,7 @@ async fn rotated_credentials_or_expired_hold_prevent_reclaim() {
     timeout(Duration::from_secs(8), async {
         for cause in ["expiry", "rotation", "revocation"] {
             let mut peers = Peers::prepared().await;
-            let mut host = peers.open(1, Some("B1")).await;
-            host.close(None).await.unwrap();
-            let held = peers.detach("B1").await;
+            let held = peers.hold().await;
             if cause == "rotation" {
                 peers.browser.check_target(Some(&Target {
                     endpoint: peers.target.endpoint.clone(),

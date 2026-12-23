@@ -506,16 +506,14 @@ impl Supervisor {
                     .run(host, local)
                     .await
                 }
-                Err(reason) if epoch.is_none() => return Ok((Phase::Failed, reason)),
-                Err(reason) => reason,
+                // The Host has no committed continuity key until the first tunnel opens.
+                Err(reason) if epoch.is_some() && hold.is_some() && transient(reason) => reason,
+                Err(reason) => return Ok((Phase::Failed, reason)),
             };
             let Some(epoch) = epoch else {
                 return Err(reason);
             };
-            if !matches!(
-                reason,
-                Reason::TunnelClosed | Reason::TunnelFailed | Reason::CarrierLost | Reason::Timeout
-            ) {
+            if !transient(reason) {
                 return Err(reason);
             }
             {
@@ -776,6 +774,13 @@ async fn wait_for_stop(stopped: &mut watch::Receiver<bool>) {
 
 fn conflict(message: &'static str) -> EIPError {
     protocol_error(ErrorType::Conflict, message)
+}
+
+fn transient(reason: Reason) -> bool {
+    matches!(
+        reason,
+        Reason::TunnelClosed | Reason::TunnelFailed | Reason::CarrierLost | Reason::Timeout
+    )
 }
 
 fn fresh_slot() -> io::Result<String> {

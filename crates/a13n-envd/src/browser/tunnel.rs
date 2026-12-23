@@ -212,6 +212,8 @@ pub(super) async fn open(target: &Target, token: HeaderValue) -> Result<HostSock
         Ok(Err(Error::Http(response))) if matches!(response.status().as_u16(), 401 | 403) => {
             return Err(Reason::Unauthorized);
         }
+        // Tungstenite validates the selected subprotocol before returning the response.
+        Ok(Err(error @ Error::Protocol(_))) => return Err(read_error(error, End::FAILED).reason),
         Ok(Err(_)) => return Err(Reason::TunnelFailed),
         Err(_) => return Err(Reason::Timeout),
     };
