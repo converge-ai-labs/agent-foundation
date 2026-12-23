@@ -78,6 +78,10 @@ def _descriptor(policy):
 @dataclass
 class BrowserPeer:
     policy: str = "auto"
+    resumable: bool = False
+    retained_slot: str | None = None
+    continuity_key: str | None = field(default=None, repr=False)
+    reason: str | None = None
     phase: str = "idle"
     mode: str | None = None
     generation: int = 1
@@ -93,7 +97,10 @@ class BrowserPeer:
             method = call["method"]
             self.commands.append(method)
             if method == "initialize":
-                result = {"server": {"name": "a13n-envd", "version": "0"}, "descriptor": _descriptor(self.policy)}
+                descriptor = _descriptor(self.policy)
+                if self.resumable:
+                    descriptor["available_methods"].append("browser.open_resumable_cdp")
+                result = {"server": {"name": "a13n-envd", "version": "0"}, "descriptor": descriptor}
             else:
                 assert call["params"]["expected_generation"] == 1
                 assert call["params"]["expected_device_id"] == _NATIVE
@@ -118,12 +125,20 @@ class BrowserPeer:
                     self.mode = mode or ("managed" if self.policy == "managed" else "attach")
                     self.slot = "slot-prepared"
                     self.phase = "prepared"
-                elif method == "browser.open_cdp":
+                elif method in ("browser.open_cdp", "browser.open_resumable_cdp"):
                     assert call["params"]["expected_slot"] == self.slot
+                    if method == "browser.open_resumable_cdp":
+                        key = call["params"]["continuity_key"]
+                        if self.retained_slot:
+                            assert self.continuity_key == key
+                        else:
+                            self.retained_slot, self.continuity_key = self.slot, key
+                        self.reason = None
                     self.phase = "opening"
                     self.token.set_result(call["params"]["tunnel_token"])
                 elif method == "browser.stop":
                     assert call["params"]["expected_slot"] == self.slot
+                    self.retained_slot = None
                     self.phase = "stopped" if call["params"]["action"] == "stop" else "disconnected"
                 else:
                     assert method == "browser.describe"
@@ -136,6 +151,10 @@ class BrowserPeer:
                     "phase": self.phase,
                     "channel": "chrome",
                 }
+                if self.retained_slot:
+                    result["retained_slot"] = self.retained_slot
+                if self.reason:
+                    result["reason"] = self.reason
             await socket.send(json.dumps({"jsonrpc": "2.0", "id": call["id"], "result": result}))
 
     async def cdp(self, socket: ClientConnection):
@@ -187,7 +206,7 @@ async def attached_peer(app, path, peer):
 
 
 @asynccontextmanager
-async def attached_browser(tmp_path, *, credential_ref=False, policy="auto"):
+async def attached_browser(tmp_path, *, credential_ref=False, policy="auto", resumable=False):
     if credential_ref:
         store = ApiKeyStore(tmp_path / "data/auth.json")
         await store.put(ApiKeyInput.model_validate({"credential_ref": _CREDENTIAL_REF, "key": _CREDENTIAL}))
@@ -197,7 +216,7 @@ async def attached_browser(tmp_path, *, credential_ref=False, policy="auto"):
     recipe = resource("websocket", "").model_copy(update={"authentication": auth})
     async with app_listener(tmp_path, recipe) as (app, http, ws):
         path = ws + f"/api/devices/{_DEVICE}/connect"
-        peer = BrowserPeer(policy=policy)
+        peer = BrowserPeer(policy=policy, resumable=resumable)
         async with attached_peer(app, path, peer) as socket:
             yield app, http, path, socket, peer
 
@@ -474,3 +493,48 @@ async def test_legacy_client_keeps_eip_online_without_device_browser_support(tmp
                 assert peer.commands == ["initialize"]
     finally:
         _browser_client_available.cache_clear()
+
+
+async def test_duplicate_carrier_is_retryable_and_legacy_sdk_can_open_on_new_daemon(tmp_path, monkeypatch):
+    from a13n_envd_client import EIPDeviceConnection
+
+    monkeypatch.delattr(EIPDeviceConnection, "browser_open_resumable_cdp", raising=False)
+    async with attached_browser(tmp_path, resumable=True) as (app, _, path, _, peer):
+        async with connect(
+            path,
+            subprotocols=[Subprotocol("eip.v1")],
+            additional_headers={"Authorization": f"Bearer {_CREDENTIAL}"},
+            proxy=None,
+        ) as duplicate:
+            await asyncio.wait_for(duplicate.wait_closed(), 5)
+            assert duplicate.close_code == 1013
+        await app.prepare_device_browser(_DEVICE, DeviceBrowserPrepare())
+        async with opened_peer_tunnel(path, peer):
+            binding = app._devices.browsers.binding(_DEVICE, "thread")
+            assert (await binding.backend.tabs("list"))[0].target == "user-tab"
+            assert peer.commands.count("browser.open_cdp") == 1
+
+
+async def test_installed_sdk_negotiates_recovery_on_the_webui_listener(tmp_path):
+    from a13n_envd_client import EIPDeviceConnection
+
+    async with attached_browser(tmp_path, resumable=True) as (app, _, path, _, peer):
+        browsers = app._devices.browsers
+        await app.prepare_device_browser(_DEVICE, DeviceBrowserPrepare())
+        async with opened_peer_tunnel(path, peer) as tunnel:
+            first = browsers.binding(_DEVICE, "used").backend
+            assert (await first.tabs("list"))[0].target == "user-tab"
+            unused = browsers.binding(_DEVICE, "unused").backend
+            peer.slot, peer.phase, peer.reason = "rotated", "disconnected", "timeout"
+            peer.token = asyncio.get_running_loop().create_future()
+            await tunnel.close()
+        if not hasattr(EIPDeviceConnection, "browser_open_resumable_cdp"):
+            await eventually(lambda: browsers.snapshot(_DEVICE).reason == "timeout")
+            assert not browsers.snapshot(_DEVICE).auto_reconnect and not peer.token.done()
+            return
+        async with opened_peer_tunnel(path, peer):
+            assert (await unused.tabs("list"))[0].target == "user-tab"
+            assert peer.commands.count("browser.open_resumable_cdp") == 2
+            assert peer.commands.count("browser.prepare") == 1 and "browser.stop" not in peer.commands
+            with pytest.raises(BrowserError, match="Start a new Run"):
+                await first.tabs("list")

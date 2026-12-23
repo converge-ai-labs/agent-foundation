@@ -21289,6 +21289,21 @@
             "type": "boolean",
             "title": "Browser Supported"
           },
+          "resumable": {
+            "type": "boolean",
+            "title": "Resumable",
+            "default": false
+          },
+          "auto_reconnect": {
+            "type": "boolean",
+            "title": "Auto Reconnect",
+            "default": false
+          },
+          "disconnect_pending": {
+            "type": "boolean",
+            "title": "Disconnect Pending",
+            "default": false
+          },
           "policy": {
             "anyOf": [
               {
@@ -41071,7 +41086,8 @@
             "enum": [
               "prepare",
               "retry",
-              "switch"
+              "switch",
+              "reconnect"
             ],
             "title": "Action",
             "type": "string"

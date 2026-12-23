@@ -10,12 +10,18 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
-from functools import cache, partial
+from functools import cache
 from importlib.util import find_spec
 from time import monotonic
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
-from a13n_envd_client import EIPClientError, EIPDeviceConnection
+from a13n_envd_client import (
+    EIPClientError,
+    EIPDeviceConnection,
+    EIPHttpAdmissionError,
+    EIPMethodError,
+    EIPProtocolError,
+)
 from a13n_envd_client.eip.v1 import models as envd_models
 from a13n_harness.capabilities.browser import BrowserBinding, BrowserError, BrowserQuery
 from a13n_harness.capabilities.browser.cdp import Chromium
@@ -87,6 +93,9 @@ class DeviceBrowserStatus(SurfaceModel):
     device_id: str
     online: bool
     browser_supported: bool
+    resumable: bool = False
+    auto_reconnect: bool = False
+    disconnect_pending: bool = False
     policy: BrowserPolicy | None = None
     channel: BrowserChannel | None = None
     mode: BrowserMode | None = None
@@ -101,7 +110,7 @@ class DeviceBrowserStatus(SurfaceModel):
 
 
 class DeviceBrowserPrepare(SurfaceModel):
-    action: Literal["prepare", "retry", "switch"] = "prepare"
+    action: Literal["prepare", "retry", "switch", "reconnect"] = "prepare"
     mode: BrowserMode | None = None
 
 
@@ -113,12 +122,97 @@ class DeviceBrowserError(HarnessUiError, BrowserError):
     pass
 
 
+@runtime_checkable
+class _ResumableConnection(Protocol):
+    async def browser_open_resumable_cdp(
+        self, expected_slot: str, *, tunnel_token: str, continuity_key: str
+    ) -> BrowserState: ...
+
+
+@runtime_checkable
+class _RetainedState(Protocol):
+    @property
+    def retained_slot(self) -> str | None: ...
+
+
+def _retained(state: BrowserState | None) -> str | None:
+    return state.retained_slot if isinstance(state, _RetainedState) else None
+
+
+_RETRYABLE = {None, "carrier_lost", "tunnel_closed", "timeout", "tunnel_failed"}
+_CLOSE_REASONS = {
+    1002: "protocol_error",
+    1007: "invalid_utf8",
+    1008: "unauthorized",
+    1009: "message_too_large",
+    1011: "tunnel_failed",
+    1013: "tunnel_failed",
+    4401: "unauthorized",
+    4403: "unauthorized",
+}
+
+
+def _failure_reason(error: Exception, default: str) -> str:
+    if isinstance(error, EIPHttpAdmissionError) and error.status_code in (401, 403):
+        return "unauthorized"
+    if isinstance(error, EIPMethodError):
+        if error.error.data.error_type in ("denied", "not_found_or_denied"):
+            return "unauthorized"
+        if error.error.data.error_type in ("protocol_incompatible", "stale_generation"):
+            return "protocol_error"
+    if isinstance(error, EIPProtocolError):
+        return "protocol_error"
+    return "timeout" if isinstance(error, TimeoutError) else default
+
+
+@dataclass(frozen=True, slots=True)
+class _Identity:
+    device_id: str
+    revision: str
+    digest: str = field(repr=False)
+    native_id: str
+    generation: int
+
+
+@dataclass(slots=True, repr=False)
+class _Owner:
+    identity: _Identity
+    epoch: int = 0
+    intent: Literal["cold", "wanted", "owner_stopped", "needs_owner"] = "cold"
+    mode: BrowserMode | None = None
+    key: str | None = None
+    retained: str | None = None
+    terminal: BrowserPhase | None = None
+    reason: str | None = None
+    disconnect_pending: bool = False
+
+    def release(self, *, stopped: bool = False) -> None:
+        self.epoch += 1
+        self.intent = "owner_stopped" if stopped else "needs_owner"
+        self.key = self.retained = None
+        self.terminal = BrowserPhase.DISCONNECTED
+        self.reason = None
+        self.disconnect_pending = stopped
+
+    def failed(self, reason: str | None, phase: BrowserPhase = BrowserPhase.FAILED) -> None:
+        self.release()
+        self.terminal = phase if phase in _TERMINAL else BrowserPhase.FAILED
+        self.reason = reason
+
+
 @dataclass(slots=True, eq=False)
 class DeviceBrowserCarrier:
     device_id: str
     credential_digest: str = field(repr=False)
     connection: EIPDeviceConnection
     live: Callable[[], bool]
+    revision: str = ""
+    owner: _Owner = field(init=False, repr=False)
+    stopping: bool = False
+    inspecting: bool = False
+    attempts: int = 0
+    started: float = 0
+    ready_since: float = 0
     state: BrowserState | None = None
     pending: PendingTunnel | None = None
     transport: CdpTunnelTransport | None = None
@@ -126,6 +220,13 @@ class DeviceBrowserCarrier:
     scopes: dict[str, CdpBrowserBackend] = field(default_factory=dict)
     task: asyncio.Task[Chromium | None] | None = None
     command: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    @property
+    def resumable(self) -> bool:
+        return (
+            "browser.open_resumable_cdp" in self.connection.descriptor.available_methods
+            and _resumable_client_available()
+        )
 
     @property
     def advertises_browser(self) -> bool:
@@ -148,11 +249,18 @@ class PendingTunnel:
 
 
 class DeviceBrowsers:
-    def __init__(self, *, clock: Callable[[], float] = monotonic) -> None:
+    def __init__(
+        self, *, clock: Callable[[], float] = monotonic, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+    ) -> None:
         self._clock = clock
+        self._sleep = sleep
         self._carriers: dict[str, DeviceBrowserCarrier] = {}
-        self._blocked: dict[str, tuple[BrowserPhase, str | None]] = {}
-        self._requested_modes: dict[str, BrowserMode] = {}
+        self._owners: dict[str, _Owner] = {}
+
+    def invalidate(self, device_id: str, *, digest: str | None = None) -> None:
+        owner = self._owners.get(device_id)
+        if owner is not None and owner.identity.digest != digest:
+            owner.failed("unauthorized")
 
     def connected(self, carrier: DeviceBrowserCarrier) -> bool:
         return self._carriers.get(carrier.device_id) is carrier and carrier.live() and not carrier.connection.is_closed
@@ -162,16 +270,35 @@ class DeviceBrowsers:
         return carrier if carrier is not None and self.connected(carrier) else None
 
     async def attach(self, carrier: DeviceBrowserCarrier) -> None:
-        previous = self._carriers.get(carrier.device_id)
-        self._carriers[carrier.device_id] = carrier
+        device_id = carrier.device_id
+        previous = self._carriers.get(device_id)
         if previous is not None:
             await self.disconnected(previous)
+        descriptor = carrier.connection.descriptor
+        identity = _Identity(
+            device_id, carrier.revision, carrier.credential_digest, descriptor.device_id, descriptor.generation
+        )
+        owner = self._owners.get(device_id)
+        if owner is None:
+            owner = _Owner(identity)
+        elif owner.identity != identity:
+            owner = _Owner(identity, epoch=owner.epoch)
+            owner.failed("device_changed", BrowserPhase.DISCONNECTED)
+        elif owner.intent == "wanted" and not (carrier.supported and carrier.resumable and owner.key):
+            owner.failed("carrier_lost", BrowserPhase.DISCONNECTED)
+        self._owners[device_id] = carrier.owner = owner
+        self._carriers[device_id] = carrier
+        if carrier.supported and (carrier.resumable or owner.disconnect_pending):
+            self._schedule(carrier)
 
     async def disconnected(self, carrier: DeviceBrowserCarrier) -> None:
         if self._carriers.get(carrier.device_id) is carrier:
             del self._carriers[carrier.device_id]
-        if carrier.task is not None or carrier.chromium is not None or carrier.pending is not None:
-            self._blocked[carrier.device_id] = (BrowserPhase.DISCONNECTED, "carrier_lost")
+            owner = carrier.owner
+            if owner.intent == "wanted" and owner.key:
+                owner.reason = "carrier_lost"
+            elif owner.intent == "wanted" or (owner.intent == "cold" and carrier.task and not carrier.inspecting):
+                owner.failed("carrier_lost", BrowserPhase.DISCONNECTED)
         await self._retire(carrier)
 
     async def close(self) -> None:
@@ -190,6 +317,7 @@ class DeviceBrowsers:
         if cancel and task is not None and task is not asyncio.current_task():
             task.cancel()
             carrier.task = None
+            carrier.inspecting = False
         if chromium is not None:
             await chromium.close()
         elif transport is not None:
@@ -207,23 +335,40 @@ class DeviceBrowsers:
         carrier = self.carrier(device_id) if carrier is None else carrier
         online = carrier is not None and self.connected(carrier)
         state = carrier.state if carrier is not None else None
-        blocked = self._blocked.get(device_id)
+        owner = self._owners.get(device_id)
         phase = BrowserPhase(state.phase) if state is not None else BrowserPhase.IDLE
-        reason = state.reason if state is not None else None
+        reason: str | None = state.reason if state is not None else None
         supported = bool(online and carrier is not None and carrier.supported)
-        if not online:
+        auto = False
+        resumable = False
+        if not online or carrier is None:
             phase, reason = BrowserPhase.DISCONNECTED, "device_offline"
-        elif carrier is not None and not carrier.advertises_browser:
+            auto = bool(owner and owner.intent == "wanted" and owner.key)
+        elif not carrier.advertises_browser:
             reason = "browser_disabled"
-        elif blocked is not None:
-            phase, reason = blocked
-        elif carrier is not None and carrier.task is not None and phase in {BrowserPhase.IDLE, *_TERMINAL}:
-            phase, reason = BrowserPhase.PREPARING, None
-        elif carrier is not None and carrier.chromium is not None:
-            if carrier.chromium.connected:
-                phase = BrowserPhase.CONNECTED
-            else:
-                phase, reason = BrowserPhase.DISCONNECTED, "tunnel_closed"
+        elif carrier.stopping:
+            phase, reason = BrowserPhase.STOPPING, None
+        elif carrier.chromium is not None and carrier.chromium.connected:
+            phase = BrowserPhase.CONNECTED
+            if reason not in ("no_endpoint", "no_listener"):
+                reason = None
+        elif owner is not None and owner.intent == "wanted" and owner.key:
+            phase, reason = BrowserPhase.DISCONNECTED, owner.reason
+            auto = carrier.task is not None
+        elif carrier.task is not None and not carrier.inspecting:
+            if phase not in _PREPARING:
+                phase = BrowserPhase.OPENING if carrier.pending else BrowserPhase.PREPARING
+            reason = None
+        elif owner is not None and owner.terminal is not None:
+            phase, reason = owner.terminal, owner.reason
+        elif phase in {BrowserPhase.CONNECTED, BrowserPhase.OPENING, BrowserPhase.STOPPING, *_PREPARING}:
+            phase, reason = BrowserPhase.DISCONNECTED, reason or "tunnel_closed"
+        if online and owner is not None and owner.key and state is not None:
+            resumable = (
+                state.phase == BrowserPhase.DISCONNECTED
+                and _retained(state) == owner.retained
+                and state.reason in _RETRYABLE
+            )
         guidance = None
         if phase == BrowserPhase.AWAITING_APPROVAL:
             guidance = "Approve the remote debugging prompt in Chrome on the Device."
@@ -236,6 +381,9 @@ class DeviceBrowsers:
             device_id=device_id,
             online=online,
             browser_supported=supported,
+            resumable=resumable,
+            auto_reconnect=auto,
+            disconnect_pending=bool(owner and owner.disconnect_pending),
             policy=BrowserPolicy(state.policy) if state is not None else None,
             channel=BrowserChannel(state.channel) if state is not None and state.channel is not None else None,
             mode=BrowserMode(state.mode) if state is not None and state.mode is not None else None,
@@ -251,11 +399,18 @@ class DeviceBrowsers:
             # Preparation already polls the same resource. Do not overwrite its
             # newer state with a concurrent UI read.
             task = carrier.task
-            if task is None:
+            if task is None and not carrier.command.locked():
                 with suppress(EIPClientError, TimeoutError, DeviceBrowserError):
+                    previous = carrier.state
                     state = await self._describe(carrier)
-                    if carrier.task is None and not carrier.command.locked():
+                    if carrier.task is None and not carrier.command.locked() and previous is carrier.state:
                         carrier.state = state
+                        owner = carrier.owner
+                        if state.phase in _TERMINAL and state.reason and owner.intent != "owner_stopped":
+                            if owner.key and (state.reason not in _RETRYABLE or _retained(state) != owner.retained):
+                                owner.failed(state.reason, BrowserPhase(state.phase))
+                            elif owner.reason in _RETRYABLE:
+                                owner.reason = state.reason
         return self.snapshot(device_id)
 
     def binding(self, device_id: str, thread_id: str) -> BrowserBinding | None:
@@ -290,6 +445,16 @@ class DeviceBrowsers:
             )
         carrier = self._require_carrier(device_id)
         async with carrier.command:
+            if command.action == "reconnect":
+                if not self.snapshot(device_id).resumable:
+                    raise DeviceBrowserError(
+                        "No approved Device browser session to reconnect.", code="device_browser_retry"
+                    )
+                if carrier.task is None:
+                    carrier.attempts = 0
+                    carrier.owner.intent = "wanted"
+                    self._schedule(carrier)
+                return self.snapshot(device_id)
             if command.mode is not None:
                 try:
                     state = await self._describe(carrier)
@@ -302,62 +467,89 @@ class DeviceBrowsers:
                         f"Device browser policy {state.policy} does not allow {command.mode} mode.",
                         code="device_browser_mode_invalid",
                     )
-            if command.action == "switch" or (command.action == "retry" and device_id in self._blocked):
+            if command.action == "switch" or (command.action == "retry" and carrier.owner.terminal is not None):
                 await self._stop_locked(carrier, BrowserStopAction.DISCONNECT)
             await self._start(carrier, explicit=command.action != "prepare", mode=command.mode)
         return self.snapshot(device_id, carrier)
 
     async def stop(self, device_id: str, action: BrowserStopAction) -> DeviceBrowserStatus:
+        owner = self._owners.get(device_id)
+        if self.carrier(device_id) is None and action == BrowserStopAction.DISCONNECT and owner and owner.key:
+            owner.release(stopped=True)
+            return self.snapshot(device_id)
         carrier = self._require_carrier(device_id)
         async with carrier.command:
             await self._stop_locked(carrier, action)
-        return self.snapshot(device_id, carrier)
+        return self.snapshot(device_id)
 
     async def _stop_locked(self, carrier: DeviceBrowserCarrier, action: BrowserStopAction) -> None:
         self._check_live(carrier)
-        expected = BrowserPhase.STOPPED if action == BrowserStopAction.STOP else BrowserPhase.DISCONNECTED
-        self._blocked[carrier.device_id] = (BrowserPhase.STOPPING, None)
-        await self._retire(carrier)
+        owner = carrier.owner
+        closing = carrier.resumable and (carrier.transport is not None or carrier.pending is not None)
+        owner.release(stopped=True)
+        carrier.stopping = True
         try:
+            await self._retire(carrier)
             async with asyncio.timeout(15):
-                state = await self._describe(carrier)
-                if state.phase != BrowserPhase.STOPPING:
-                    state = await carrier.connection.browser_stop(
-                        state.slot, action=envd_models.BrowserStopAction(action)
-                    )
-                while state.phase == BrowserPhase.STOPPING:
-                    carrier.state = state
-                    await asyncio.sleep(0.5)
-                    state = await self._describe(carrier)
-                carrier.state = state
-        except (EIPClientError, TimeoutError):
+                state = await self._settled(carrier, closing=closing)
+                state = await self._stop_remote(carrier, state, action)
+                owner.terminal, owner.reason = BrowserPhase(state.phase), state.reason
+                owner.disconnect_pending = False
+        except (BrowserError, EIPClientError, TimeoutError):
             if self.connected(carrier):
-                self._blocked[carrier.device_id] = (BrowserPhase.FAILED, "stop_failed")
+                owner.disconnect_pending = False
+                owner.terminal, owner.reason = BrowserPhase.FAILED, "stop_failed"
             raise DeviceBrowserError(
                 "Device browser stop did not complete.", code="device_browser_stop_failed"
             ) from None
-        self._check_live(carrier)
-        self._blocked[carrier.device_id] = (BrowserPhase(state.phase), state.reason)
-        if state.phase != expected:
-            raise DeviceBrowserError("Device browser stop did not complete.", code="device_browser_stop_failed")
+        finally:
+            carrier.stopping = False
+
+    async def _settled(self, carrier: DeviceBrowserCarrier, *, closing: bool) -> BrowserState:
+        state = carrier.state = await self._describe(carrier)
+        for _ in range(8):
+            if state.phase != BrowserPhase.STOPPING and not (
+                closing and state.phase in (BrowserPhase.CONNECTED, BrowserPhase.OPENING)
+            ):
+                return state
+            await self._sleep(0.5)
+            state = carrier.state = await self._describe(carrier)
+        return state
+
+    async def _stop_remote(
+        self, carrier: DeviceBrowserCarrier, state: BrowserState, action: BrowserStopAction
+    ) -> BrowserState:
+        expected = BrowserPhase.STOPPED if action == BrowserStopAction.STOP else BrowserPhase.DISCONNECTED
+        if state.phase != BrowserPhase.STOPPING:
+            state = await carrier.connection.browser_stop(state.slot, action=envd_models.BrowserStopAction(action))
+            self._check_live(carrier)
+        while state.phase == BrowserPhase.STOPPING:
+            await self._sleep(0.5)
+            state = await self._describe(carrier)
+        carrier.state = state
+        if state.phase != expected or _retained(state):
+            raise BrowserError("Device browser stop did not complete.")
+        return state
 
     async def _start(
         self, carrier: DeviceBrowserCarrier, *, explicit: bool = False, mode: BrowserMode | None = None
     ) -> asyncio.Task[Chromium | None] | None:
+        if carrier.inspecting and carrier.task is not None:
+            await _join(carrier.task)
         self._check_live(carrier)
+        if carrier.task is not None:
+            return carrier.task
         if carrier.chromium is not None:
             if carrier.chromium.connected:
                 return None
-            self._blocked[carrier.device_id] = (BrowserPhase.DISCONNECTED, "tunnel_closed")
-            await self._retire(carrier)
-            self._check_live(carrier)
-        if carrier.task is not None:
-            return carrier.task
-        if not explicit and carrier.device_id in self._blocked:
+            raise DeviceBrowserError("Device browser tunnel is closing.", code="device_browser_retry")
+        owner = carrier.owner
+        if not explicit and owner.intent != "cold":
             raise DeviceBrowserError(
                 f"Device browser needs owner recovery. {_RECOVERY_HINT}", code="device_browser_retry"
             )
-        self._blocked.pop(carrier.device_id, None)
+        owner.intent = "cold"
+        owner.terminal = owner.reason = None
         task = asyncio.create_task(
             self._prepare(carrier, mode, explicit=explicit),
             name="harness-ui-device-browser-prepare",
@@ -369,20 +561,20 @@ class DeviceBrowsers:
         self, carrier: DeviceBrowserCarrier, mode: BrowserMode | None, *, explicit: bool
     ) -> Chromium | None:
         failure_reason = "prepare_failed"
-        device_id = carrier.device_id
+        owner = carrier.owner
         try:
             async with asyncio.timeout(150):
                 state = carrier.state = await self._describe(carrier)
                 if state.phase in _TERMINAL and not explicit:
-                    self._blocked[device_id] = (BrowserPhase(state.phase), state.reason)
+                    owner.failed(state.reason, BrowserPhase(state.phase))
                     return None
                 if mode is None:
-                    mode = self._requested_modes.get(device_id)
+                    mode = owner.mode
                     if mode is not None and not _allows_mode(state.policy, mode):
-                        self._requested_modes.pop(device_id)
+                        owner.mode = None
                         mode = None
                 elif not _allows_mode(state.policy, mode):
-                    self._blocked[device_id] = (BrowserPhase.FAILED, "mode_disallowed")
+                    owner.failed("mode_disallowed")
                     return None
                 state = await carrier.connection.browser_prepare(
                     state.slot, mode=None if mode is None else envd_models.BrowserMode(mode)
@@ -390,35 +582,33 @@ class DeviceBrowsers:
                 self._check_live(carrier)
                 carrier.state = state
                 if mode is not None:
-                    self._requested_modes[device_id] = mode
+                    owner.mode = mode
                 slot = state.slot
                 delay = 0.5
                 while state.phase in _PREPARING:
-                    await asyncio.sleep(delay)
+                    await self._sleep(delay)
                     delay = min(delay * 2, 2)
                     state = await self._describe(carrier)
                     if state.slot != slot:
                         raise BrowserError("Device browser preparation changed slots.")
                     carrier.state = state
                 if state.phase != BrowserPhase.PREPARED:
-                    self._blocked[device_id] = (BrowserPhase(state.phase), state.reason)
+                    owner.failed(state.reason or "prepare_failed", BrowserPhase(state.phase))
                     return None
                 failure_reason = "tunnel_failed"
-                chromium = await self._open(carrier, state)
-                carrier.chromium = chromium
-                self._check_live(carrier)
-                return chromium
+                carrier.attempts = 0
+                return await self._open(carrier, state, secrets.token_urlsafe(32) if carrier.resumable else None)
         except (BrowserError, EIPClientError, TimeoutError) as error:
             if self.connected(carrier):
-                reason = "timeout" if isinstance(error, TimeoutError) else failure_reason
-                self._blocked[device_id] = (BrowserPhase.FAILED, reason)
+                reason = _failure_reason(error, owner.reason or failure_reason)
+                owner.failed(reason)
             await self._retire(carrier, cancel=False)
             return None
         finally:
             if carrier.task is asyncio.current_task():
                 carrier.task = None
 
-    async def _open(self, carrier: DeviceBrowserCarrier, state: BrowserState) -> Chromium:
+    async def _open(self, carrier: DeviceBrowserCarrier, state: BrowserState, key: str | None) -> Chromium:
         self._check_live(carrier)
         # token_urlsafe(32) is unpadded base64url over 32 random bytes. Keep only
         # the digest in the pending registry; the plaintext goes to Envd once.
@@ -434,12 +624,32 @@ class DeviceBrowsers:
         carrier.pending = pending
         try:
             async with asyncio.timeout(15):
-                opened = await carrier.connection.browser_open_cdp(state.slot, tunnel_token=token)
+                if key is not None:
+                    connection = carrier.connection
+                    if not isinstance(connection, _ResumableConnection):
+                        raise BrowserError("Resumable Device browser client unavailable.")
+                    opened = await connection.browser_open_resumable_cdp(
+                        state.slot, tunnel_token=token, continuity_key=key
+                    )
+                    if _retained(opened) != (carrier.owner.retained or state.slot):
+                        raise EIPProtocolError("Device browser authorization changed.")
+                else:
+                    opened = await carrier.connection.browser_open_cdp(state.slot, tunnel_token=token)
                 if opened.slot != state.slot or opened.phase != BrowserPhase.OPENING:
-                    raise BrowserError("Device changed the browser slot while opening the tunnel.")
+                    raise EIPProtocolError("Device changed the browser slot while opening the tunnel.")
                 carrier.state = opened
                 transport = await pending.accepted
-            return await Chromium.from_transport(transport, verify_browser=True, discover_targets=True)
+            chromium = await Chromium.from_transport(transport, verify_browser=True, discover_targets=True)
+            if not self.connected(carrier) or carrier.pending is not pending or not chromium.connected:
+                await chromium.close()
+                raise BrowserError("Device browser tunnel closed.")
+            carrier.chromium = chromium
+            carrier.ready_since = self._clock()
+            owner = carrier.owner
+            owner.intent = "wanted"
+            owner.key, owner.retained = key, _retained(opened) if key else None
+            owner.terminal = owner.reason = None
+            return chromium
         finally:
             if carrier.pending is pending:
                 carrier.pending = None
@@ -493,27 +703,116 @@ class DeviceBrowsers:
         pending.accepted.set_result(transport)
         return True
 
-    async def tunnel_closed(self, pending: PendingTunnel, transport: CdpTunnelTransport) -> None:
+    async def tunnel_closed(
+        self, pending: PendingTunnel, transport: CdpTunnelTransport, code: int | None = None
+    ) -> None:
         carrier = pending.carrier
-        if carrier.transport is transport:
-            if self.connected(carrier):
-                self._blocked[carrier.device_id] = (BrowserPhase.DISCONNECTED, "tunnel_closed")
-            await self._retire(carrier)
+        if carrier.transport is not transport or not self.connected(carrier):
+            return
+        owner = carrier.owner
+        reason = _CLOSE_REASONS.get(code or transport.close_code or 1006, "tunnel_closed")
+        if carrier.task is not None:
+            # The in-flight handshake owns its failure and cleanup.
+            owner.reason = reason
+            return
+        if not owner.key or reason not in _RETRYABLE:
+            owner.failed(reason, BrowserPhase.DISCONNECTED)
+        else:
+            owner.reason = reason
+        if self._clock() - carrier.ready_since >= 60:
+            carrier.attempts = 0
+        self._schedule(carrier)
+        await self._retire(carrier, cancel=False)
 
-    async def scope(self, carrier: DeviceBrowserCarrier, thread_id: str) -> CdpBrowserBackend:
+    def _schedule(self, carrier: DeviceBrowserCarrier) -> None:
+        carrier.inspecting = carrier.owner.intent != "wanted"
+        carrier.task = asyncio.create_task(
+            self._reconcile(carrier, carrier.owner.epoch), name="harness-ui-device-browser-reconcile"
+        )
+
+    async def _reconcile(self, carrier: DeviceBrowserCarrier, epoch: int) -> Chromium | None:
+        owner = carrier.owner
+        try:
+            if carrier.inspecting:
+                async with asyncio.timeout(15):
+                    state = await self._settled(carrier, closing=carrier.resumable)
+                    if owner.epoch != epoch:
+                        return None
+                    if _retained(state) and _retained(state) != owner.retained:
+                        await self._stop_remote(carrier, state, BrowserStopAction.DISCONNECT)
+                        if owner.intent == "cold":
+                            owner.failed("carrier_lost", BrowserPhase.DISCONNECTED)
+                    elif state.reason and owner.reason in _RETRYABLE and owner.intent != "owner_stopped":
+                        owner.reason = state.reason
+                    owner.disconnect_pending = False
+                return None
+            if not carrier.attempts:
+                carrier.started = self._clock()
+            async with asyncio.timeout(max(0, carrier.started + 60 - self._clock())):
+                for delay in (0, 0.5, 1, 2, 4, 8)[carrier.attempts :]:
+                    if delay:
+                        await self._sleep(delay * (0.9 + secrets.randbelow(201) / 1000))
+                    if self._clock() - carrier.started >= 60 or owner.epoch != epoch:
+                        break
+                    carrier.attempts += 1
+                    try:
+                        state = await self._settled(carrier, closing=True)
+                        if owner.epoch != epoch or owner.key is None:
+                            return None
+                        if state.reason not in _RETRYABLE:
+                            owner.failed(state.reason, BrowserPhase(state.phase))
+                            return None
+                        if state.phase in (BrowserPhase.CONNECTED, BrowserPhase.STOPPING, BrowserPhase.OPENING):
+                            continue
+                        if state.phase != BrowserPhase.DISCONNECTED or _retained(state) != owner.retained:
+                            owner.failed(state.reason or owner.reason, BrowserPhase.DISCONNECTED)
+                            if _retained(state):
+                                await self._stop_remote(carrier, state, BrowserStopAction.DISCONNECT)
+                            return None
+                        owner.reason = state.reason or owner.reason
+                        return await self._open(carrier, state, owner.key)
+                    except (EIPClientError, BrowserError, TimeoutError) as error:
+                        if owner.epoch != epoch:
+                            return None
+                        owner.reason = _failure_reason(error, owner.reason or "tunnel_failed")
+                        if owner.reason not in _RETRYABLE:
+                            owner.failed(owner.reason)
+                        await self._retire(carrier, cancel=False)
+                        if not self.connected(carrier) or owner.epoch != epoch:
+                            return None
+        except (EIPClientError, BrowserError, TimeoutError) as error:
+            if self.connected(carrier) and owner.epoch == epoch:
+                reason = _failure_reason(error, "tunnel_failed")
+                if reason not in _RETRYABLE:
+                    owner.failed(reason)
+                elif owner.intent == "wanted":
+                    owner.reason = reason
+                await self._retire(carrier, cancel=False)
+        finally:
+            if carrier.task is asyncio.current_task():
+                if (
+                    self.connected(carrier)
+                    and owner.intent == "wanted"
+                    and carrier.chromium is None
+                    and owner.epoch == epoch
+                ):
+                    owner.intent = "needs_owner"
+                    owner.terminal = BrowserPhase.DISCONNECTED
+                carrier.inspecting = False
+                carrier.task = None
+        return None
+
+    async def scope(
+        self, carrier: DeviceBrowserCarrier, thread_id: str, current: Callable[[], bool]
+    ) -> CdpBrowserBackend:
         def check() -> None:
             self._check_live(carrier)
 
-        check()
         async with carrier.command:
+            if not current():
+                raise BrowserError(_STALE_BINDING)
             task = await self._start(carrier)
-        try:
-            chromium = carrier.chromium if task is None else await asyncio.shield(task)
-        except asyncio.CancelledError:
-            caller = asyncio.current_task()
-            if task is not None and task.cancelled() and (caller is None or not caller.cancelling()):
-                raise BrowserError(f"Device browser preparation was interrupted. {_RECOVERY_HINT}") from None
-            raise
+        chromium = carrier.chromium if task is None else await _join(task)
         check()
         if chromium is None or carrier.chromium is not chromium or not chromium.connected:
             status = self.snapshot(carrier.device_id, carrier)
@@ -523,6 +822,22 @@ class DeviceBrowsers:
                 chromium, tab_access="global", tab_placement="target_only", fallback_selection=False, check_access=check
             )
         return carrier.scopes[thread_id]
+
+
+async def _join(task: asyncio.Task[Chromium | None]) -> Chromium | None:
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        caller = asyncio.current_task()
+        if task.cancelled() and (caller is None or not caller.cancelling()):
+            raise DeviceBrowserError(
+                f"Device browser preparation was interrupted. {_RECOVERY_HINT}", code="device_browser_retry"
+            ) from None
+        raise
+
+
+def _resumable_client_available() -> bool:
+    return hasattr(EIPDeviceConnection, "browser_open_resumable_cdp")
 
 
 @cache
@@ -601,14 +916,38 @@ class _LazyBrowserBackend:
 
 class DeviceBrowserBackend(_LazyBrowserBackend):
     def __init__(self, browsers: DeviceBrowsers, carrier: DeviceBrowserCarrier, thread_id: str) -> None:
-        super().__init__(partial(browsers.scope, carrier, thread_id))
+        super().__init__(self._open)
         self._browsers = browsers
         self._carrier = carrier
         self._thread_id = thread_id
+        self._epoch = carrier.owner.epoch
+        self._retained = carrier.owner.retained
+        self._opening = 0
+
+    async def _open(self) -> CdpBrowserBackend:
+        self._opening += 1
+        try:
+            return await self._browsers.scope(self._carrier, self._thread_id, self._current)
+        finally:
+            self._opening -= 1
 
     def _current(self) -> bool:
         carrier = self._carrier
         scope = self._selected_scope
+        if self._retained is not None and (
+            carrier.owner.retained != self._retained or carrier.owner.epoch != self._epoch
+        ):
+            return False
+        if scope is None and not self._opening and not self._browsers.connected(carrier):
+            current = self._browsers.carrier(carrier.device_id)
+            if (
+                current is None
+                or current.owner is not carrier.owner
+                or current.owner.epoch != self._epoch
+                or not current.supported
+            ):
+                return False
+            self._carrier = carrier = current
         return self._browsers.connected(carrier) and (
             scope is None or (carrier.scopes.get(self._thread_id) is scope and scope.browser.connected)
         )

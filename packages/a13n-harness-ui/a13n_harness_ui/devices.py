@@ -234,7 +234,7 @@ class DeviceConnections:
         if connections in self._browser_carriers:
             # Keep this reservation through teardown after the SDK has released
             # its own slot. Every admitted EIP carrier gets its own observer.
-            await connection.close(code=1008, reason="Device carrier already active")
+            await connection.close(code=1013, reason="Device carrier already active")
             return
         self._browser_carriers[connections] = None
         serving = asyncio.create_task(attachment.attach(connection), name="harness-ui-device-carrier")
@@ -254,6 +254,7 @@ class DeviceConnections:
                             attachment.credential_digest,
                             device,
                             lambda: not serving.done() and self._browser_registration_live(attachment),
+                            revision=attachment.revision,
                         )
                         self._browser_carriers[connections] = carrier
                         await self.browsers.attach(carrier)
@@ -269,7 +270,12 @@ class DeviceConnections:
                 await asyncio.gather(observing, serving, return_exceptions=True)
 
     async def synchronize_registrations(self, resources: Iterable[DeviceResource]) -> None:
+        previous = self._browser_registrations
         self._browser_registrations = {resource.id: resource for resource in resources}
+        for device_id, old in previous.items():
+            resource = self._browser_registrations.get(device_id)
+            if resource is None or self._browser_revision(resource) != self._browser_revision(old):
+                self.browsers.invalidate(device_id)
         for carrier in tuple(self._browser_carriers.values()):
             if carrier is not None and not carrier.live():
                 await self.browsers.disconnected(carrier)
@@ -308,6 +314,10 @@ class DeviceConnections:
         digest = hashlib.sha256(token.encode()).hexdigest() if token is not None else None
         version, _ = self._browser_credential_versions.get(reference, (0, None))
         self._browser_credential_versions[reference] = (version + 1, digest)
+        for resource in self._browser_registrations.values():
+            auth = resource.authentication
+            if not isinstance(auth, PairedDeviceAuthentication) and auth.credential_ref == reference:
+                self.browsers.invalidate(resource.id, digest=digest)
         affected = tuple(
             carrier
             for carrier in self._browser_carriers.values()
@@ -326,6 +336,7 @@ class DeviceConnections:
             raise TypeError("Paired Device resource required")
         digest = authentication.credential_digest
         self._revoked.add(digest)
+        self.browsers.invalidate(resource.id)
         for carrier in tuple(self._browser_carriers.values()):
             if carrier is not None and carrier.credential_digest == digest:
                 await self.browsers.disconnected(carrier)

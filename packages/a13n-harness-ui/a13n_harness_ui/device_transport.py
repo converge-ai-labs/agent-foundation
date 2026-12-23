@@ -17,19 +17,28 @@ class DeviceWebSocket:
     def __init__(self, socket: WebSocket) -> None:
         self._socket = socket
         self._closed = Event()
+        self.close_code: int | None = None
 
     def cdp_transport(self) -> CdpTunnelTransport:
-        from a13n_envd_client.browser import CdpTunnelTransport
+        from a13n_envd_client.browser import CdpTunnelError, CdpTunnelTransport
 
         async def receive() -> str | bytes | None:
             try:
                 return await self.recv()
             except EOFError:
+                if self.close_code is not None:
+                    raise CdpTunnelError(self.close_code, "Device browser tunnel disconnected") from None
                 return None
+
+        async def send(message: bytes) -> None:
+            try:
+                await self.send(message)
+            except EOFError:
+                raise CdpTunnelError(self.close_code or 1006, "Device browser tunnel disconnected") from None
 
         # The WebUI uses Uvicorn's websockets-sansio: ASGI close writes the
         # close frame and closes the TCP transport without a peer round trip.
-        return CdpTunnelTransport(receive=receive, send_bytes=self.send, close_socket=self.close)
+        return CdpTunnelTransport(receive=receive, send_bytes=send, close_socket=self.close)
 
     async def send(self, message: str | bytes) -> None:
         try:
@@ -38,6 +47,8 @@ class DeviceWebSocket:
             else:
                 await self._socket.send_bytes(message)
         except (WebSocketDisconnect, OSError) as error:
+            if isinstance(error, WebSocketDisconnect):
+                self.close_code = error.code
             self._closed.set()
             raise EOFError("Device disconnected") from error
 
@@ -45,9 +56,12 @@ class DeviceWebSocket:
         try:
             message = await self._socket.receive()
         except (WebSocketDisconnect, OSError) as error:
+            if isinstance(error, WebSocketDisconnect):
+                self.close_code = error.code
             self._closed.set()
             raise EOFError("Device disconnected") from error
         if message["type"] == "websocket.disconnect":
+            self.close_code = message.get("code")
             self._closed.set()
             raise EOFError("Device disconnected")
         value = message.get("text") if message.get("text") is not None else message.get("bytes")

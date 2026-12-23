@@ -5680,7 +5680,7 @@ class HarnessUiApp:
                 await socket.wait_closed()
             finally:
                 with CancelScope(shield=True):
-                    await browsers.tunnel_closed(pending, transport)
+                    await browsers.tunnel_closed(pending, transport, socket.close_code)
                     await transport.close()
 
     async def device_browser_status(self, device_id: str) -> DeviceBrowserStatus:
