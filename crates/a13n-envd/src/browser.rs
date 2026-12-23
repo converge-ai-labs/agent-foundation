@@ -1,5 +1,9 @@
-//! Device-owned browser slot. Only the carrier that started a slot can open it.
+//! Device-owned browser connection with a fresh slot fence for each remote epoch.
+mod clock;
+mod epoch;
 mod local;
+#[cfg(test)]
+mod resume_tests;
 pub(crate) use local::CdpUrl;
 mod tunnel;
 
@@ -12,11 +16,14 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{SinkExt, StreamExt};
+use clock::{Clock, Hold, Sample};
+use epoch::Epoch;
+use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
 use tokio::{
     sync::{oneshot, watch},
     task::{AbortHandle, JoinHandle},
-    time::{Instant, timeout, timeout_at},
+    time::{Instant, timeout},
 };
 use tokio_tungstenite::tungstenite::{Message, http::HeaderValue};
 
@@ -38,6 +45,7 @@ const STOP_SOCKET_GRACE: Duration = Duration::from_millis(250);
 pub(crate) struct Supervisor {
     config: BrowserConfig,
     inner: Mutex<Inner>,
+    clock: Box<Clock>,
 }
 
 struct Inner {
@@ -49,11 +57,37 @@ struct Inner {
 }
 
 struct Active {
-    carrier: u64,
-    claim: Option<oneshot::Sender<HeaderValue>>,
+    local_id: String,
+    carrier: Option<u64>,
+    claim: Option<oneshot::Sender<Claim>>,
     claim_until: Option<Instant>,
+    binding: Option<Binding>,
+    hold: Option<Hold>,
+    lost: Option<watch::Sender<bool>>,
     stop: watch::Sender<bool>,
     task: JoinHandle<()>,
+}
+
+struct Claim {
+    target: Arc<Target>,
+    token: HeaderValue,
+    lost: watch::Receiver<bool>,
+    started: Option<Sample>,
+}
+
+// A Supervisor belongs to one immutable Device generation. Only digests and
+// the configured endpoint survive between claims, never the original headers.
+struct Binding {
+    endpoint: String,
+    credential: [u8; 32],
+    key: [u8; 32],
+}
+
+impl Binding {
+    fn matches(&self, target: &Target) -> bool {
+        self.endpoint == target.endpoint
+            && self.credential == <[u8; 32]>::from(Sha256::digest(target.authorization.as_bytes()))
+    }
 }
 
 struct Stopping {
@@ -91,6 +125,7 @@ impl Supervisor {
                     reason: None,
                     channel: config.channel,
                     browser_name: None,
+                    retained_slot: None,
                 },
                 active: None,
                 stopping: None,
@@ -98,6 +133,7 @@ impl Supervisor {
                 shutdown: false,
             }),
             config,
+            clock: Box::new(clock::now),
         })
     }
 
@@ -150,16 +186,19 @@ impl Supervisor {
         let (claim, claimed) = oneshot::channel();
         let (stop, stopped) = watch::channel(false);
         let supervisor = self.clone();
-        let target = owner.target.clone();
         let fallback = self.config.mode == Policy::Auto && requested.is_none();
         inner.active = Some(Active {
-            carrier: owner.carrier,
+            local_id: slot.clone(),
+            carrier: Some(owner.carrier),
+            binding: None,
+            hold: None,
+            lost: None,
             claim: Some(claim),
             claim_until: None,
             stop,
             task: tokio::spawn(async move {
                 let outcome = supervisor
-                    .run_slot(&slot, mode, fallback, &target, claimed, stopped)
+                    .run_slot(&slot, mode, fallback, claimed, stopped)
                     .await;
                 supervisor.finish(&slot, outcome);
             }),
@@ -172,30 +211,76 @@ impl Supervisor {
         owner: Owner<'_>,
         expected_slot: &str,
         token: &str,
+        continuity_key: Option<&str>,
     ) -> Result<BrowserState, EIPError> {
         let mut inner = self.lock();
         inner.admit(&owner, expected_slot)?;
-        if inner.state.phase != Phase::Prepared {
-            return Err(conflict("browser slot is not prepared"));
-        }
         let token = tunnel::token(token).ok_or_else(|| {
             protocol_error(ErrorType::InvalidParams, "invalid browser tunnel token")
         })?;
-        let claim = inner
+        let key = continuity_key
+            .map(|key| {
+                tunnel::token(key).ok_or_else(|| {
+                    protocol_error(ErrorType::InvalidParams, "invalid browser continuity key")
+                })?;
+                Ok::<[u8; 32], EIPError>(Sha256::digest(key.as_bytes()).into())
+            })
+            .transpose()?;
+        let started = key
+            .map(|_| (self.clock)())
+            .transpose()
+            .map_err(|_| conflict("browser clock unavailable"))?;
+        let phase = inner.state.phase;
+        let active = inner
             .active
             .as_mut()
-            .filter(|active| {
-                active
-                    .claim_until
-                    .is_some_and(|deadline| Instant::now() < deadline)
-            })
-            .and_then(|active| active.claim.take())
+            .ok_or_else(|| conflict("browser slot is not prepared"))?;
+        match phase {
+            Phase::Prepared if active.claim_until.is_some_and(|end| Instant::now() < end) => {
+                active.binding = key.map(|key| Binding {
+                    endpoint: owner.target.endpoint.clone(),
+                    credential: Sha256::digest(owner.target.authorization.as_bytes()).into(),
+                    key,
+                });
+            }
+            Phase::Disconnected
+                if active.binding.as_ref().is_some_and(|binding| {
+                    binding.matches(owner.target) && Some(binding.key) == key
+                }) && active
+                    .hold
+                    .zip(started)
+                    .is_some_and(|(hold, now)| !hold.expired(now)) => {}
+            _ => return Err(conflict("browser slot is not claimable")),
+        }
+        let (lost, receiver) = watch::channel(false);
+        let claim = active
+            .claim
+            .take()
             .ok_or_else(|| conflict("browser slot has already been claimed"))?;
         claim
-            .send(token)
+            .send(Claim {
+                target: owner.target.clone(),
+                token,
+                lost: receiver,
+                started,
+            })
             .map_err(|_| conflict("browser slot is no longer claimable"))?;
+        active.lost = Some(lost);
+        active.carrier = Some(owner.carrier);
         inner.state.phase = Phase::Opening;
+        if phase == Phase::Disconnected {
+            inner.state.reason = None;
+        }
         Ok(inner.state.clone())
+    }
+
+    pub(crate) fn check_target(&self, target: Option<&Target>) {
+        let mut inner = self.lock();
+        if let Some(binding) = inner.active.as_ref().and_then(|a| a.binding.as_ref())
+            && target.is_none_or(|target| !binding.matches(target))
+        {
+            inner.abort(Reason::Unauthorized);
+        }
     }
 
     pub(crate) fn stop(
@@ -206,6 +291,7 @@ impl Supervisor {
     ) -> Result<BrowserState, EIPError> {
         let mut inner = self.lock();
         inner.admit(&owner, expected_slot)?;
+        inner.state.retained_slot = None;
         let active = inner.active.take();
         let managed = if action == Action::Stop {
             inner.managed.take()
@@ -223,18 +309,23 @@ impl Supervisor {
             return Ok(inner.state.clone());
         }
         inner.state.phase = Phase::Stopping;
-        let cancel_slot = active.as_ref().map(|active| active.task.abort_handle());
+        let cancel_slot = active.as_ref().map(|active| {
+            active.stop.send_replace(true);
+            if let Some(lost) = &active.lost {
+                lost.send_replace(true);
+            }
+            active.task.abort_handle()
+        });
         let supervisor = self.clone();
         inner.stopping = Some(Stopping {
             carrier: owner.carrier,
             cancel_slot,
             task: tokio::spawn(async move {
-                if let Some(mut active) = active {
-                    active.stop.send_replace(true);
-                    if timeout(STOP_SOCKET_GRACE, &mut active.task).await.is_err() {
-                        active.task.abort();
-                        let _ = active.task.await;
-                    }
+                if let Some(mut active) = active
+                    && timeout(STOP_SOCKET_GRACE, &mut active.task).await.is_err()
+                {
+                    active.task.abort();
+                    let _ = active.task.await;
                 }
                 let ok = match managed {
                     Some(managed) => managed.stop().await,
@@ -257,16 +348,12 @@ impl Supervisor {
         {
             active.abort();
         }
-        if inner
+        let active = inner
             .active
             .as_ref()
-            .is_some_and(|active| active.carrier == carrier)
-        {
-            let active = inner.active.take().expect("matching active carrier");
-            active.task.abort();
-            inner.state.phase = Phase::Disconnected;
-            inner.state.reason = Some(Reason::CarrierLost);
-            return Some(active.task);
+            .filter(|a| a.carrier == Some(carrier))?;
+        if active.binding.is_none() || inner.fence(Reason::CarrierLost).is_err() {
+            return Some(inner.abort(Reason::CarrierLost));
         }
         None
     }
@@ -275,6 +362,7 @@ impl Supervisor {
         let (active, stopping, managed) = {
             let mut inner = self.lock();
             inner.shutdown = true;
+            inner.state.retained_slot = None;
             (
                 inner.active.take(),
                 inner.stopping.take(),
@@ -296,9 +384,9 @@ impl Supervisor {
         }
     }
 
-    fn transition(&self, slot: &str, update: impl FnOnce(&mut Inner)) -> bool {
+    fn transition(&self, local_id: &str, update: impl FnOnce(&mut Inner)) -> bool {
         let mut inner = self.lock();
-        if inner.state.slot != slot || inner.active.is_none() {
+        if inner.active.as_ref().is_none_or(|a| a.local_id != local_id) {
             return false;
         }
         update(&mut inner);
@@ -309,6 +397,7 @@ impl Supervisor {
         self.transition(slot, |inner| {
             inner.state.phase = phase;
             inner.state.reason = Some(reason);
+            inner.state.retained_slot = None;
             inner.active.take();
         });
     }
@@ -318,8 +407,7 @@ impl Supervisor {
         slot: &str,
         mode: Mode,
         fallback: bool,
-        target: &Target,
-        mut claimed: oneshot::Receiver<HeaderValue>,
+        claimed: oneshot::Receiver<Claim>,
         mut stopped: watch::Receiver<bool>,
     ) -> (Phase, Reason) {
         let prepared = tokio::select! {
@@ -341,44 +429,157 @@ impl Supervisor {
         }) {
             return (Phase::Disconnected, Reason::LocalClosed);
         }
-        let token = loop {
+        let result = tokio::select! {
+            biased;
+            _ = wait_for_stop(&mut stopped) => Err(Reason::LocalClosed),
+            result = self.serve_local(slot, &mut local, claimed, deadline) => result,
+        };
+        let _ = timeout(STOP_SOCKET_GRACE, local.close(None)).await;
+        result.unwrap_or_else(|reason| (Phase::Disconnected, reason))
+    }
+
+    async fn serve_local(
+        &self,
+        local_id: &str,
+        local: &mut local::Socket,
+        mut claimed: oneshot::Receiver<Claim>,
+        deadline: Instant,
+    ) -> Result<(Phase, Reason), Reason> {
+        let mut base = 0;
+        let mut hold = None;
+        loop {
+            let Claim {
+                token,
+                target,
+                mut lost,
+                started,
+            } = self.wait_claim(local, claimed, deadline, hold).await?;
+            let mut epoch = if started.is_some() {
+                let attached = Epoch::attach(local, base, &self.clock).await?;
+                if attached.is_none() {
+                    if hold.is_some() {
+                        return Err(Reason::ProtocolError);
+                    }
+                    // An older browser rejected the session command. Use the same
+                    // approved socket once as an ordinary tunnel; never redial it.
+                    self.transition(local_id, |inner| {
+                        inner.active.as_mut().unwrap().binding = None
+                    });
+                }
+                attached
+            } else {
+                None
+            };
+            let mut last_remote = started.unwrap_or_default();
+            let host = tokio::select! {
+                biased;
+                _ = wait_for_stop(&mut lost) => Err(Reason::CarrierLost),
+                result = tunnel::open(&target, token) => result,
+            };
+            drop(target);
+            let reason = match host {
+                Ok(host) => {
+                    if epoch.is_some() {
+                        let now = (self.clock)()?;
+                        if now.suspended_since(last_remote)
+                            || hold.is_some_and(|bounds: Hold| bounds.expired(now))
+                        {
+                            return Err(Reason::Timeout);
+                        }
+                        last_remote = now;
+                    }
+                    if !self.transition(local_id, |inner| {
+                        if inner.state.phase == Phase::Opening {
+                            inner.state.phase = Phase::Connected;
+                            inner.state.retained_slot = epoch.as_ref().map(|_| local_id.to_owned());
+                        }
+                    }) {
+                        return Err(Reason::LocalClosed);
+                    }
+                    hold = None;
+                    tunnel::Relay {
+                        epoch: epoch.as_mut(),
+                        clock: &self.clock,
+                        last_remote: &mut last_remote,
+                        lost,
+                    }
+                    .run(host, local)
+                    .await
+                }
+                Err(reason) if epoch.is_none() => return Ok((Phase::Failed, reason)),
+                Err(reason) => reason,
+            };
+            let Some(epoch) = epoch else {
+                return Err(reason);
+            };
+            if !matches!(
+                reason,
+                Reason::TunnelClosed | Reason::TunnelFailed | Reason::CarrierLost | Reason::Timeout
+            ) {
+                return Err(reason);
+            }
+            {
+                let mut inner = self.lock();
+                if inner.active.as_ref().is_none_or(|a| a.local_id != local_id) {
+                    return Err(Reason::LocalClosed);
+                }
+                inner.fence(reason)?;
+            }
+            epoch.detach(local, &self.clock).await?;
+            base = epoch.high;
+            let now = (self.clock)()?;
+            // Failed upgrades do not extend either deadline.
+            let bounds = *hold.get_or_insert(Hold {
+                detached: now.awake,
+                last_remote: last_remote.elapsed,
+            });
+            if bounds.expired(now) {
+                return Err(Reason::Timeout);
+            }
+            let (claim, receiver) = oneshot::channel();
+            if !self.transition(local_id, |inner| {
+                let active = inner.active.as_mut().unwrap();
+                active.claim = Some(claim);
+                active.hold = Some(bounds);
+                inner.state.phase = Phase::Disconnected;
+                inner.state.retained_slot = Some(local_id.to_owned());
+            }) {
+                return Err(Reason::LocalClosed);
+            }
+            claimed = receiver;
+        }
+    }
+
+    async fn wait_claim(
+        &self,
+        local: &mut local::Socket,
+        mut claimed: oneshot::Receiver<Claim>,
+        deadline: Instant,
+        hold: Option<Hold>,
+    ) -> Result<Claim, Reason> {
+        loop {
+            // Re-sample the suspend-inclusive clock after wake even on platforms
+            // whose timer queue pauses during sleep.
+            let wake = if let Some(bounds) = hold {
+                if bounds.expired((self.clock)()?) {
+                    return Err(Reason::Timeout);
+                }
+                Instant::now() + Duration::from_secs(1)
+            } else {
+                deadline
+            };
             tokio::select! {
                 biased;
-                _ = wait_for_stop(&mut stopped) => {
-                    let _ = timeout(STOP_SOCKET_GRACE, local.close(None)).await;
-                    return (Phase::Disconnected, Reason::LocalClosed);
-                }
-                token = &mut claimed => match token {
-                    Ok(token) => break token,
-                    Err(_) => return (Phase::Disconnected, Reason::LocalClosed),
-                },
-                _ = tokio::time::sleep_until(deadline) => {
-                    let _ = timeout(STOP_SOCKET_GRACE, local.close(None)).await;
-                    return (Phase::Disconnected, Reason::Unclaimed);
+                result = &mut claimed => return result.map_err(|_| Reason::LocalClosed),
+                _ = tokio::time::sleep_until(wake) => {
+                    if hold.is_none() { return Err(Reason::Unclaimed); }
                 }
                 received = local.next() => match received {
-                    Some(Ok(Message::Ping(_))) => {
-                        if !matches!(timeout_at(deadline, local.flush()).await, Ok(Ok(()))) {
-                            return (Phase::Disconnected, Reason::LocalClosed);
-                        }
-                    }
-                    Some(Ok(Message::Text(_) | Message::Pong(_))) => {},
-                    _ => return (Phase::Disconnected, Reason::LocalClosed),
+                    Some(Ok(Message::Text(_) | Message::Ping(_) | Message::Pong(_))) => (),
+                    _ => return Err(Reason::LocalClosed),
                 },
             }
-        };
-        let host = tokio::select! {
-            result = tunnel::open(target, token) => match result {
-                Ok(host) => host,
-                Err(reason) => return (Phase::Failed, reason),
-            },
-            _ = wait_for_stop(&mut stopped) => return (Phase::Disconnected, Reason::LocalClosed),
-        };
-        if !self.transition(slot, |inner| inner.state.phase = Phase::Connected) {
-            return (Phase::Disconnected, Reason::LocalClosed);
         }
-        let reason = tunnel::relay(host, local, stopped).await;
-        (Phase::Disconnected, reason)
     }
 
     async fn prepare_local(
@@ -522,6 +723,32 @@ impl Supervisor {
 
 #[allow(clippy::result_large_err, reason = "generated protocol error contract")]
 impl Inner {
+    // Tunnel loss and EIP loss can race. Publish the new fence once, before
+    // another carrier can observe or mutate the disconnected epoch.
+    fn fence(&mut self, reason: Reason) -> Result<(), Reason> {
+        let active = self.active.as_mut().expect("active browser connection");
+        if active.carrier.is_some() {
+            self.state.slot = fresh_slot().map_err(|_| Reason::LocalClosed)?;
+            self.state.phase = Phase::Stopping;
+            self.state.reason = Some(reason);
+            self.state.retained_slot = None;
+            active.carrier = None;
+            if let Some(lost) = active.lost.take() {
+                lost.send_replace(true);
+            }
+        }
+        Ok(())
+    }
+
+    fn abort(&mut self, reason: Reason) -> JoinHandle<()> {
+        let active = self.active.take().expect("active browser connection");
+        active.task.abort();
+        self.state.phase = Phase::Disconnected;
+        self.state.reason = Some(reason);
+        self.state.retained_slot = None;
+        active.task
+    }
+
     fn admit(&self, owner: &Owner<'_>, expected_slot: &str) -> Result<(), EIPError> {
         if self.shutdown || owner.closed.load(Ordering::Acquire) {
             return Err(protocol_error(ErrorType::NotReady, "carrier is closed"));
@@ -535,7 +762,7 @@ impl Inner {
         if self
             .active
             .as_ref()
-            .is_some_and(|active| active.carrier != owner.carrier)
+            .is_some_and(|active| active.carrier.is_some_and(|id| id != owner.carrier))
         {
             return Err(conflict("browser slot belongs to a different carrier"));
         }
@@ -592,7 +819,7 @@ mod tests {
         assert_eq!(reused.slot, prepared.slot);
         assert_eq!(
             browser
-                .open_cdp(owner(), &prepared.slot, "mock-token")
+                .open_cdp(owner(), &prepared.slot, "mock-token", None)
                 .unwrap_err()
                 .data
                 .error_type,

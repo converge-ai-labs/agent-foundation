@@ -14,6 +14,7 @@ from .models import (
     AdmissionClass,
     BrowserDescribeParams,
     BrowserOpenCdpParams,
+    BrowserOpenResumableCdpParams,
     BrowserPrepareParams,
     BrowserState,
     BrowserStopParams,
@@ -257,6 +258,20 @@ BROWSER_OPEN_CDP = MethodSpec(
     transfer_action=None,
     transfer_direction=None,
     params_type=BrowserOpenCdpParams,
+    result_type=BrowserState,
+    device_scoped=True,
+    admission=AdmissionClass.ORDINARY,
+)
+
+BROWSER_OPEN_RESUMABLE_CDP = MethodSpec(
+    name="browser.open_resumable_cdp",
+    kind="request_response",
+    replay_class="ledger_external",
+    introduced="1.0",
+    error_family="resource",
+    transfer_action=None,
+    transfer_direction=None,
+    params_type=BrowserOpenResumableCdpParams,
     result_type=BrowserState,
     device_scoped=True,
     admission=AdmissionClass.ORDINARY,
@@ -2366,6 +2381,7 @@ METHODS = MappingProxyType(
     {
         BROWSER_DESCRIBE.name: BROWSER_DESCRIBE,
         BROWSER_OPEN_CDP.name: BROWSER_OPEN_CDP,
+        BROWSER_OPEN_RESUMABLE_CDP.name: BROWSER_OPEN_RESUMABLE_CDP,
         BROWSER_PREPARE.name: BROWSER_PREPARE,
         BROWSER_STOP.name: BROWSER_STOP,
         COMPUTER_A11Y_DESCRIBE.name: COMPUTER_A11Y_DESCRIBE,

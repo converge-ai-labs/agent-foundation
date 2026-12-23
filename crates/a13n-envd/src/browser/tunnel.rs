@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use futures_util::{Sink, SinkExt, StreamExt, future::BoxFuture};
 use tokio::{
     net::TcpStream,
     sync::{Mutex, watch},
@@ -16,13 +16,17 @@ use tokio::{
 use tokio_tungstenite::{
     Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config,
     tungstenite::{
-        Error, Message,
+        Error, Message, Utf8Bytes,
         http::{HeaderValue, header},
         protocol::{CloseFrame, WebSocketConfig, frame::coding::CloseCode},
     },
 };
 
-use super::local;
+use super::{
+    clock::{Clock, Sample},
+    epoch::Epoch,
+    local,
+};
 use crate::{config::ReverseWebSocketConfig, eip::BrowserReason as Reason};
 
 const SUBPROTOCOL: &str = "a13n.cdp.v1";
@@ -35,7 +39,7 @@ const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const ASSEMBLY_TIMEOUT: Duration = Duration::from_secs(30);
 const PING_INTERVAL: Duration = Duration::from_secs(20);
-const PONG_TIMEOUT: Duration = Duration::from_secs(10);
+const PONG_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, PartialEq, Eq)]
 struct End {
@@ -44,6 +48,18 @@ struct End {
 }
 
 impl End {
+    fn epoch_error(reason: Reason) -> Self {
+        match reason {
+            Reason::LocalClosed => Self::LOCAL_CLOSED,
+            Reason::MessageTooLarge => Self::SIZE,
+            _ => Self::PROTOCOL,
+        }
+    }
+
+    const CARRIER_LOST: Self = Self {
+        code: CloseCode::Normal,
+        reason: Reason::CarrierLost,
+    };
     const PROTOCOL: Self = Self {
         code: CloseCode::Protocol,
         reason: Reason::ProtocolError,
@@ -163,7 +179,7 @@ impl Target {
 
 pub(super) fn token(value: &str) -> Option<HeaderValue> {
     // HeaderValue alone accepts whitespace and obsolete non-ASCII bytes.
-    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
+    if !(1..=256).contains(&value.len()) || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
         return None;
     }
     let mut header = HeaderValue::from_str(value).ok()?;
@@ -213,123 +229,159 @@ pub(super) async fn open(target: &Target, token: HeaderValue) -> Result<HostSock
     Ok(socket)
 }
 
-pub(super) async fn relay(
-    host: HostSocket,
-    local: local::Socket,
-    mut stop: watch::Receiver<bool>,
-) -> Reason {
-    let (host_out, host_in) = host.split();
-    let (local_out, local_in) = local.split();
-    let host_out = Mutex::new(host_out);
-    let local_out = Mutex::new(local_out);
-    let expected = AtomicU64::new(0);
-    let (pong, observed) = watch::channel(0);
-    let end = tokio::select! {
-        end = host_to_local(host_in, &host_out, &local_out, &expected, pong) => end,
-        end = local_to_host(local_in, &local_out, &host_out) => end,
-        end = heartbeat(&host_out, &expected, observed) => end,
-        _ = stop.wait_for(|stopped| *stopped) => End::TUNNEL_CLOSED,
-    };
-    // Both forwarding futures have stopped. Close each plane independently.
-    let (mut host_out, mut local_out) = (host_out.into_inner(), local_out.into_inner());
-    tokio::join!(
-        close(&mut host_out, end.code),
-        close(&mut local_out, CloseCode::Normal)
-    );
-    end.reason
+pub(super) struct Relay<'a> {
+    pub epoch: Option<&'a mut Epoch>,
+    pub clock: &'a Clock,
+    pub last_remote: &'a mut Sample,
+    pub lost: watch::Receiver<bool>,
 }
 
-async fn host_to_local(
-    mut incoming: impl Stream<Item = Result<Message, Error>> + Unpin,
-    host: &Mutex<impl Sink<Message, Error = Error> + Unpin>,
-    local: &Mutex<impl Sink<Message, Error = Error> + Unpin>,
-    expected: &AtomicU64,
-    pong: watch::Sender<u64>,
-) -> End {
-    let mut assembly = Assembly::default();
-    loop {
-        let incoming = match assembly.deadline {
-            Some(deadline) => match timeout_at(deadline, incoming.next()).await {
-                Ok(message) => message,
-                Err(_) => return End::TIMEOUT,
-            },
-            None => incoming.next().await,
-        };
-        let operation = match incoming {
-            Some(Ok(Message::Binary(frame))) => match assembly.chunk(&frame) {
-                Ok(Some(text)) => send(local, Message::text(text)).await,
-                Ok(None) => Ok(()),
-                Err(end) => return end,
-            },
-            Some(Ok(Message::Pong(bytes))) => {
-                if let Ok(value) = <[u8; 8]>::try_from(bytes.as_ref()) {
-                    let value = u64::from_be_bytes(value);
-                    if value != 0 && value == expected.load(Ordering::Relaxed) {
-                        pong.send_replace(value);
-                    }
-                }
-                Ok(())
-            }
-            Some(Ok(Message::Ping(_))) => match assembly.deadline {
-                Some(deadline) => timeout_at(deadline, flush(host))
-                    .await
-                    .unwrap_or(Err(End::TIMEOUT)),
-                None => flush(host).await,
-            },
-            Some(Ok(Message::Close(frame))) => {
-                if let Some(frame) = frame {
-                    return match frame.code {
-                        CloseCode::Policy => End::UNAUTHORIZED,
-                        CloseCode::Normal | CloseCode::Away => End::TUNNEL_CLOSED,
-                        CloseCode::Protocol => End::PROTOCOL,
-                        CloseCode::Size => End::SIZE,
-                        CloseCode::Invalid => End::UTF8,
-                        _ => End::FAILED,
-                    };
-                }
-                return End::TUNNEL_CLOSED;
-            }
-            None => return End::TUNNEL_CLOSED,
-            Some(Ok(_)) | Some(Err(Error::Protocol(_) | Error::Capacity(_) | Error::Utf8(_))) => {
-                return End::PROTOCOL;
-            }
-            Some(Err(_)) => return End::FAILED,
-        };
-        if let Err(end) = operation {
-            return end;
+impl Relay<'_> {
+    fn verified(&mut self) -> Result<(), End> {
+        if *self.lost.borrow() {
+            return Err(End::CARRIER_LOST);
         }
+        if self.epoch.is_some() {
+            let now = (self.clock)().map_err(|_| End::LOCAL_CLOSED)?;
+            if now.suspended_since(*self.last_remote) {
+                return Err(End::TIMEOUT);
+            }
+            *self.last_remote = now;
+        }
+        Ok(())
+    }
+
+    fn local_frame(
+        &mut self,
+        frame: Option<Result<Message, Error>>,
+    ) -> Result<Option<Utf8Bytes>, End> {
+        match frame {
+            Some(Ok(Message::Text(text))) => match &mut self.epoch {
+                Some(epoch) => epoch
+                    .incoming(&text)
+                    .map(|text| text.map(Into::into))
+                    .map_err(End::epoch_error),
+                None => Ok(Some(text)),
+            },
+            // Tungstenite flushes automatic Pong on the next read or write.
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => Ok(None),
+            Some(Ok(Message::Close(_))) | None => Err(End::LOCAL_CLOSED),
+            Some(Err(error)) => Err(read_error(error, End::LOCAL_CLOSED)),
+            Some(Ok(_)) => Err(End::PROTOCOL),
+        }
+    }
+
+    fn host_frame(
+        &mut self,
+        frame: Option<Result<Message, Error>>,
+        assembly: &mut Assembly,
+        expected: u64,
+        pong: &watch::Sender<u64>,
+    ) -> Result<Option<Message>, End> {
+        match frame {
+            Some(Ok(Message::Binary(frame))) => {
+                let Some(text) = assembly.chunk(&frame)? else {
+                    return Ok(None);
+                };
+                let text = match &mut self.epoch {
+                    Some(epoch) => epoch.command(&text).map_err(End::epoch_error)?,
+                    None => text,
+                };
+                self.verified()?;
+                Ok(Some(Message::text(text)))
+            }
+            Some(Ok(Message::Pong(bytes))) => {
+                if expected != 0 && bytes.as_ref() == expected.to_be_bytes() {
+                    self.verified()?;
+                    pong.send_replace(expected);
+                }
+                Ok(None)
+            }
+            Some(Ok(Message::Ping(_))) => Ok(None),
+            Some(Ok(Message::Close(frame))) => Err(match frame.map(|f| f.code) {
+                Some(CloseCode::Policy) => End::UNAUTHORIZED,
+                Some(CloseCode::Normal | CloseCode::Away) | None => End::TUNNEL_CLOSED,
+                Some(CloseCode::Protocol) => End::PROTOCOL,
+                Some(CloseCode::Size) => End::SIZE,
+                Some(CloseCode::Invalid) => End::UTF8,
+                _ => End::FAILED,
+            }),
+            None => Err(End::TUNNEL_CLOSED),
+            Some(Err(error)) => Err(read_error(error, End::FAILED)),
+            Some(Ok(_)) => Err(End::PROTOCOL),
+        }
+    }
+
+    pub async fn run(&mut self, host: HostSocket, local: &mut local::Socket) -> Reason {
+        let (host_out, mut host_in) = host.split();
+        let host_out = Mutex::new(host_out);
+        let expected = AtomicU64::new(0);
+        let (pong, observed) = watch::channel(0);
+        let mut assembly = Assembly::default();
+        let end = {
+            let pulse = heartbeat(&host_out, &expected, observed);
+            tokio::pin!(pulse);
+            // One response may be in flight. Keep reading host traffic during large
+            // sends, but apply backpressure to Chrome until the response completes.
+            let mut sending: Option<BoxFuture<'_, Result<(), End>>> = None;
+            loop {
+                tokio::select! {
+                    _ = super::wait_for_stop(&mut self.lost) => break End::CARRIER_LOST,
+                    end = &mut pulse => break end,
+                    _ = async { tokio::time::sleep_until(assembly.deadline.unwrap()).await }, if assembly.deadline.is_some() => break End::TIMEOUT,
+                    result = async { sending.as_mut().unwrap().await }, if sending.is_some() => {
+                        if let Err(end) = result { break end; }
+                        sending = None;
+                    }
+                    frame = local.next(), if sending.is_none() => match self.local_frame(frame) {
+                        Ok(Some(text)) => {
+                            let sink = &host_out;
+                            sending = Some(Box::pin(async move { send_cdp(sink, &text).await }));
+                        }
+                        Ok(None) => (),
+                        Err(end) => break end,
+                    },
+                    frame = host_in.next() => match self.host_frame(frame, &mut assembly, expected.load(Ordering::Relaxed), &pong) {
+                        Ok(Some(message)) => {
+                            // Never abandon a partial local write and reuse the sink.
+                            if let Err(end) = write_local(local, message).await { break end; }
+                        }
+                        Ok(None) => (),
+                        Err(end) => break end,
+                    },
+                }
+            }
+        };
+        let _ = timeout(
+            super::STOP_SOCKET_GRACE,
+            close(&mut host_out.into_inner(), end.code),
+        )
+        .await;
+        end.reason
     }
 }
 
-async fn local_to_host(
-    mut incoming: impl Stream<Item = Result<Message, Error>> + Unpin,
-    local: &Mutex<impl Sink<Message, Error = Error> + Unpin>,
-    host: &Mutex<impl Sink<Message, Error = Error> + Unpin>,
-) -> End {
-    loop {
-        match incoming.next().await {
-            Some(Ok(Message::Text(message))) => {
-                if let Err(end) = send_cdp(host, message.as_str()).await {
-                    return end;
-                }
-            }
-            Some(Ok(Message::Ping(_))) => {
-                if let Err(end) = flush(local).await {
-                    return end;
-                }
-            }
-            Some(Ok(Message::Pong(_))) => {}
-            Some(Ok(Message::Close(_))) | None => return End::LOCAL_CLOSED,
-            Some(Ok(_)) | Some(Err(Error::Protocol(_))) => return End::PROTOCOL,
-            Some(Err(Error::Utf8(_))) => return End::UTF8,
-            Some(Err(Error::Capacity(_))) => return End::SIZE,
-            Some(Err(_)) => {
-                return End {
-                    code: CloseCode::Error,
-                    reason: Reason::LocalClosed,
-                };
-            }
-        }
+async fn write_local(
+    sink: &mut (impl Sink<Message, Error = Error> + Unpin),
+    message: Message,
+) -> Result<(), End> {
+    match timeout(WRITE_TIMEOUT, sink.send(message)).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(End {
+            code: CloseCode::Error,
+            reason: Reason::LocalClosed,
+        }),
+    }
+}
+
+fn read_error(error: Error, failure: End) -> End {
+    use tokio_tungstenite::tungstenite::error::ProtocolError;
+    match error {
+        Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => failure,
+        Error::Protocol(_) => End::PROTOCOL,
+        Error::Utf8(_) => End::UTF8,
+        Error::Capacity(_) => End::SIZE,
+        _ => failure,
     }
 }
 
@@ -393,13 +445,6 @@ async fn send_before(
         .map_err(|_| End::FAILED)
 }
 
-async fn flush(sink: &Mutex<impl Sink<Message, Error = Error> + Unpin>) -> Result<(), End> {
-    timeout(WRITE_TIMEOUT, async { sink.lock().await.flush().await })
-        .await
-        .map_err(|_| End::TIMEOUT)?
-        .map_err(|_| End::FAILED)
-}
-
 async fn close(sink: &mut (impl Sink<Message, Error = Error> + Unpin), code: CloseCode) {
     let _ = timeout(WRITE_TIMEOUT, async {
         let _ = sink
@@ -447,6 +492,27 @@ mod tests {
         assert_eq!(result, Err(End::TIMEOUT));
         assert_eq!(Instant::now() - started, ASSEMBLY_TIMEOUT);
         assert_eq!(delivered.get(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_local_writes_and_remote_resets_have_distinct_outcomes() {
+        use tokio_tungstenite::tungstenite::error::ProtocolError;
+        let reset = || Error::Protocol(ProtocolError::ResetWithoutClosingHandshake);
+        assert_eq!(
+            read_error(reset(), End::FAILED).reason,
+            Reason::TunnelFailed
+        );
+        assert_eq!(
+            read_error(reset(), End::LOCAL_CLOSED).reason,
+            Reason::LocalClosed
+        );
+        let mut sink = futures_util::sink::unfold((), |(), _: Message| {
+            Box::pin(std::future::pending::<Result<(), Error>>())
+        });
+        let error = write_local(&mut sink, Message::text("{}"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.reason, Reason::LocalClosed);
     }
 
     #[test]

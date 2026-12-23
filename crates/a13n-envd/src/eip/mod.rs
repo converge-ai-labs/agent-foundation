@@ -219,7 +219,7 @@ mod tests {
         assert_eq!(EIP_PROTOCOL_VERSION, "1.0");
         assert_eq!((EIP_PROTOCOL_MAJOR, EIP_PROTOCOL_MINOR), (1, 0));
         assert_eq!(EIP_PROTO_PACKAGE, "a13n.agent_envd.eip.v1");
-        assert_eq!(METHODS.len(), 152);
+        assert_eq!(METHODS.len(), 153);
         assert!(
             METHODS
                 .iter()
@@ -249,6 +249,7 @@ mod tests {
             vec![
                 "browser.describe",
                 "browser.open_cdp",
+                "browser.open_resumable_cdp",
                 "browser.prepare",
                 "browser.stop",
                 "device.describe",

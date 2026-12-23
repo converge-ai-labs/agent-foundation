@@ -14,6 +14,7 @@ from a13n_envd_client.eip.v1 import (
     BrowserDescribeParams,
     BrowserMode,
     BrowserOpenCdpParams,
+    BrowserOpenResumableCdpParams,
     BrowserPrepareParams,
     BrowserState,
     BrowserStopAction,
@@ -194,18 +195,31 @@ class EIPDeviceConnection:
     async def browser_open_cdp(self, expected_slot: str, *, tunnel_token: str) -> BrowserState:
         """Claim the prepared local socket and request the outbound CDP tunnel."""
         self._require_browser_method("browser.open_cdp")
-        if (
-            not isinstance(tunnel_token, str)
-            or not 1 <= len(tunnel_token) <= 256
-            or not all(33 <= ord(character) <= 126 for character in tunnel_token)
-        ):
-            raise ValueError("invalid browser tunnel token")
+        _validate_browser_secret(tunnel_token, "tunnel token")
         result = await self._client.browser_open_cdp(
             BrowserOpenCdpParams(
                 expected_device_id=self._descriptor.device_id,
                 expected_generation=self._descriptor.generation,
                 expected_slot=expected_slot,
                 tunnel_token=tunnel_token,
+            )
+        )
+        return await self._check_browser_state(result)
+
+    async def browser_open_resumable_cdp(
+        self, expected_slot: str, *, tunnel_token: str, continuity_key: str
+    ) -> BrowserState:
+        """Open a fresh CDP epoch on the prepared or retained local socket."""
+        self._require_browser_method("browser.open_resumable_cdp")
+        _validate_browser_secret(tunnel_token, "tunnel token")
+        _validate_browser_secret(continuity_key, "continuity key")
+        result = await self._client.browser_open_resumable_cdp(
+            BrowserOpenResumableCdpParams(
+                expected_device_id=self._descriptor.device_id,
+                expected_generation=self._descriptor.generation,
+                expected_slot=expected_slot,
+                tunnel_token=tunnel_token,
+                continuity_key=continuity_key,
             )
         )
         return await self._check_browser_state(result)
@@ -873,6 +887,11 @@ def _finite_timeout_ms(timeout: float, *, name: str) -> int:
     if timeout_ms > 2**64 - 1:
         raise ValueError(f"{name} is too large")
     return timeout_ms
+
+
+def _validate_browser_secret(value: str, name: str) -> None:
+    if not isinstance(value, str) or not 1 <= len(value) <= 256 or not all(33 <= ord(char) <= 126 for char in value):
+        raise ValueError(f"invalid browser {name}")
 
 
 def _validate_methods(methods: tuple[str, ...]) -> None:

@@ -4,7 +4,7 @@ import a13n_envd_client.browser as browser
 import pytest
 from a13n_envd_client import CdpMessageDecoder, CdpTunnelError, CdpTunnelTransport, encode_cdp_message
 from a13n_envd_client.browser import CDP_MAX_FRAME_BYTES, CDP_MAX_MESSAGE_BYTES
-from a13n_envd_client.eip.v1 import BrowserOpenCdpParams, JsonRpcRequest
+from a13n_envd_client.eip.v1 import BrowserOpenCdpParams, BrowserOpenResumableCdpParams, JsonRpcRequest
 from a13n_envd_client.transport import ControlFrame
 from pydantic import ValidationError
 
@@ -180,3 +180,36 @@ def test_utf8_is_checked_after_sequence_reassembly() -> None:
     decoder = CdpMessageDecoder()
     assert decoder.feed(first) is None
     assert decoder.feed(last) == message
+
+
+def test_resumable_browser_secrets_are_redacted() -> None:
+    params = BrowserOpenResumableCdpParams(
+        expected_device_id="device",
+        expected_generation=1,
+        expected_slot="bs-id",
+        tunnel_token="test-token",
+        continuity_key="test-key",
+    )
+    request = JsonRpcRequest(jsonrpc="2.0", id=1, method="browser.open_resumable_cdp", params=params.model_dump())
+    for secret in (params.tunnel_token, params.continuity_key):
+        assert secret not in repr(params) and secret not in repr(request)
+        assert secret in request.model_dump_json()
+
+
+@pytest.mark.parametrize("code", [1008, 1013])
+def test_adapter_preserves_peer_close_code(code: int) -> None:
+    async def scenario() -> None:
+        wire: asyncio.Queue[bytes] = asyncio.Queue()
+
+        async def receive() -> bytes:
+            raise CdpTunnelError(code, "peer closed")
+
+        async def close(sent: int) -> None:
+            assert sent == code
+
+        transport = CdpTunnelTransport(receive=receive, send_bytes=wire.put, close_socket=close)
+        with pytest.raises(CdpTunnelError) as failure:
+            await transport.recv()
+        assert failure.value.close_code == transport.close_code == code
+
+    asyncio.run(scenario())

@@ -11,7 +11,7 @@ EIP_PROTOCOL_VERSION: Final = "1.0"
 EIP_PROTOCOL_MAJOR: Final = 1
 EIP_PROTOCOL_MINOR: Final = 0
 EIP_PROTO_PACKAGE: Final = "a13n.agent_envd.eip.v1"
-EIP_DESCRIPTOR_SHA256: Final = "d2b82d25c472b834e525b23f0fe2e85424e00892c5669e5484b701158a6d728e"
+EIP_DESCRIPTOR_SHA256: Final = "856a6b218ff55f1ea09888b6c300fe17b658556bcc44d9ddd362d857bafff4a0"
 
 
 def _validate_string_id(value: str) -> str:

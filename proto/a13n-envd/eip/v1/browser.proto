@@ -96,6 +96,15 @@ message BrowserOpenCdpParams {
   string tunnel_token = 4 [(eip_field).min_length = 1, (eip_field).max_length = 256];
 }
 
+message BrowserOpenResumableCdpParams {
+  option (eip_message).redacted_debug = true;
+  string expected_device_id = 1 [(eip_field).string_format = EIP_STRING_FORMAT_IDENTIFIER];
+  uint64 expected_generation = 2 [(eip_field).minimum = 1];
+  string expected_slot = 3 [(eip_field).string_format = EIP_STRING_FORMAT_IDENTIFIER];
+  string tunnel_token = 4 [(eip_field).min_length = 1, (eip_field).max_length = 256];
+  string continuity_key = 5 [(eip_field).min_length = 1, (eip_field).max_length = 256];
+}
+
 message BrowserStopParams {
   string expected_device_id = 1 [(eip_field).string_format = EIP_STRING_FORMAT_IDENTIFIER];
   uint64 expected_generation = 2 [(eip_field).minimum = 1];
@@ -113,4 +122,5 @@ message BrowserState {
   optional BrowserReason reason = 7;
   BrowserChannel channel = 8;
   optional string browser_name = 9 [(eip_field).max_length = 256];
+  optional string retained_slot = 10 [(eip_field).string_format = EIP_STRING_FORMAT_IDENTIFIER];
 }

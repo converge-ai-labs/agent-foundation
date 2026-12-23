@@ -55,7 +55,7 @@ HTTP, reverse WebSocket and stdio implement the same Session semantics. HTTP req
 
 The Host owns a shared local stdio daemon's lifetime. A standalone owner can instead own a dedicated daemon. Neither model changes Session ownership.
 
-A configured outbound Device can also [prepare and connect to a local Chromium browser](12-browser.md). Its browser slot belongs to Envd and the authenticated EIP attachment, independent of Session admission and native computer use. CDP uses a separate reverse WebSocket.
+A configured outbound Device can also [prepare and connect to a local Chromium browser](12-browser.md). Envd owns the local socket independently of Session admission and native computer use. Each authenticated EIP attachment admits its own CDP tunnel over a separate reverse WebSocket.
 
 ## Identity and Ownership
 

@@ -576,7 +576,7 @@ def test_browser_uses_one_approved_socket_and_disconnects_with_its_exact_carrier
                         assert data.close_code == 1002
                         await first_local.wait_closed()
                         ended = await observe_browser_phase(device, BrowserPhase.DISCONNECTED)
-                        assert ended.reason == BrowserReason.PROTOCOL_ERROR
+                        assert ended.reason == BrowserReason.PROTOCOL_ERROR and ended.retained_slot is None
                         second = await device.browser_prepare(ended.slot)
                         second_local = await browser_fds.get()
                         await observe_browser_phase(device, BrowserPhase.PREPARED)
@@ -591,6 +591,7 @@ def test_browser_uses_one_approved_socket_and_disconnects_with_its_exact_carrier
                         AcceptedWebSocketTransport(replacement), expected_device_id=_DEVICE_ID
                     ) as device:
                         observed = await device.browser_describe()
+                        assert observed.retained_slot is None
                         assert (observed.generation, observed.slot) == (idle.generation, second.slot)
                         assert (observed.phase, observed.reason) == (
                             BrowserPhase.DISCONNECTED,
@@ -668,5 +669,146 @@ def test_auto_selects_managed_only_without_an_endpoint_or_listener(
                     assert (failed.reason, failed.mode) == (reason, mode)
             finally:
                 await stop_daemon(process)
+
+    asyncio.run(scenario())
+
+
+def test_resume_real_chrome_across_device_reconnect(tmp_path: Path) -> None:
+    binary = a13n_envd_binary()
+    executable = os.environ.get("A13N_TEST_CHROME")
+    if not executable:
+        pytest.skip("set A13N_TEST_CHROME to run Chromium CDP integration")
+
+    async def scenario() -> None:
+        assert executable is not None
+        profile = tmp_path / "chrome-test-profile"
+        chrome = await asyncio.create_subprocess_exec(
+            executable,
+            "--headless=new",
+            f"--user-data-dir={profile}",
+            "--remote-debugging-address=127.0.0.1",
+            "--remote-debugging-port=0",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "about:blank",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            async with asyncio.timeout(20):
+                endpoint_file = profile / "DevToolsActivePort"
+                while not endpoint_file.is_file() or len(endpoint_file.read_text().splitlines()) != 2:
+                    assert chrome.returncode is None
+                    await asyncio.sleep(0.02)
+                await exercise(endpoint_file)
+        finally:
+            if chrome.returncode is None:
+                chrome.terminate()
+                await asyncio.wait_for(chrome.wait(), timeout=5)
+
+    async def exercise(endpoint_file: Path) -> None:
+        runtime, _, credential, config = prepare_config(tmp_path)
+        directory, environment = browser_home(tmp_path)
+        discovery = directory / "DevToolsActivePort"
+        discovery.write_bytes(endpoint_file.read_bytes())
+        config.write_text(json.dumps({"browser": {"mode": "attach"}}))
+        carriers: asyncio.Queue[ServerConnection] = asyncio.Queue()
+        tunnels: asyncio.Queue[ServerConnection] = asyncio.Queue()
+
+        async def route(connection: ServerConnection) -> None:
+            await (tunnels if connection.subprotocol == CDP_SUBPROTOCOL else carriers).put(connection)
+            await connection.wait_closed()
+
+        async with serve(route, "127.0.0.1", 0, subprotocols=["eip.v1", CDP_SUBPROTOCOL], compression=None) as host:
+            assert host.sockets
+            process = await start_daemon(
+                binary,
+                endpoint=f"ws://127.0.0.1:{host.sockets[0].getsockname()[1]}/eip",
+                credential_file=credential,
+                config_file=config,
+                runtime_dir=runtime,
+                extra_env=environment,
+            )
+            try:
+                local_id = ""
+                target_id = ""
+                for epoch in (1, 2):
+                    carrier = await carriers.get()
+                    async with await EIPDeviceConnection.initialize(
+                        AcceptedWebSocketTransport(carrier), expected_device_id=_DEVICE_ID
+                    ) as device:
+                        if epoch == 1:
+                            await device.browser_prepare((await device.browser_describe()).slot)
+                            current = await observe_browser_phase(device, BrowserPhase.PREPARED)
+                            local_id = current.slot
+                            discovery.unlink()  # Resuming cannot succeed by discovering the browser again.
+                            for bad in ("", "white space", "\x7f", "é", "x" * 257):
+                                with pytest.raises(ValueError, match="continuity key"):
+                                    await device.browser_open_resumable_cdp(
+                                        current.slot, tunnel_token="test", continuity_key=bad
+                                    )
+                                with pytest.raises(ValueError, match="tunnel token"):
+                                    await device.browser_open_resumable_cdp(
+                                        current.slot, tunnel_token=bad, continuity_key="test"
+                                    )
+                        else:
+                            current = await observe_browser_phase(device, BrowserPhase.DISCONNECTED)
+                            assert current.slot != local_id and current.retained_slot == local_id
+                            with pytest.raises(EIPMethodError) as rejected:
+                                await device.browser_open_resumable_cdp(
+                                    current.slot, tunnel_token="test", continuity_key="wrong"
+                                )
+                            assert rejected.value.error.data.error_type == ErrorType.CONFLICT
+                        opening = await device.browser_open_resumable_cdp(
+                            current.slot, tunnel_token=f"test-{epoch}", continuity_key="fictional-continuity-key"
+                        )
+                        assert opening.phase == BrowserPhase.OPENING and opening.slot == current.slot
+                        if epoch == 2:
+                            assert opening.retained_slot == local_id
+                        data = await tunnels.get()
+                        connected = await observe_browser_phase(device, BrowserPhase.CONNECTED)
+                        assert connected.retained_slot == local_id
+                        transport = CdpTunnelTransport(receive=data.recv, send_bytes=data.send, close_socket=data.close)
+                        target_id = await evaluate(transport, target_id)
+                        if epoch == 1:
+                            await carrier.close()
+                            await data.wait_closed()
+                        else:
+                            await transport.close()
+                            held = await observe_browser_phase(device, BrowserPhase.DISCONNECTED)
+                            assert held.retained_slot == local_id and held.slot != current.slot
+                            await device.browser_stop(held.slot, action=BrowserStopAction.STOP)
+                            assert (await observe_browser_phase(device, BrowserPhase.STOPPED)).retained_slot is None
+            finally:
+                stderr = await stop_daemon(process)
+                assert b"fictional-continuity-key" not in stderr
+
+    async def evaluate(transport: CdpTunnelTransport, target: str) -> str:
+        await transport.send(json.dumps({"id": 1, "method": "Target.getTargets"}))
+        targets = json.loads(await transport.recv())
+        assert targets["id"] == 1 and "sessionId" not in targets
+        page = next(info for info in targets["result"]["targetInfos"] if info["type"] == "page")
+        assert not page["attached"]
+        assert not target or page["targetId"] == target
+        await transport.send(
+            json.dumps(
+                {"id": 2, "method": "Target.attachToTarget", "params": {"targetId": page["targetId"], "flatten": True}}
+            )
+        )
+        attached = json.loads(await transport.recv())
+        assert attached["method"] == "Target.attachedToTarget" and "sessionId" not in attached
+        session = json.loads(await transport.recv())["result"]["sessionId"]
+        expression = "window.saved" if target else "window.saved = 42"
+        await transport.send(
+            json.dumps(
+                {"id": 3, "sessionId": session, "method": "Runtime.evaluate", "params": {"expression": expression}}
+            )
+        )
+        response = json.loads(await transport.recv())
+        assert response["sessionId"] == session and response["id"] == 3
+        assert response["result"]["result"]["value"] == 42
+        return page["targetId"]
 
     asyncio.run(scenario())
