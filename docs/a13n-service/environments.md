@@ -81,7 +81,7 @@ When `recipe.image` is omitted, Service uses its reviewed `ghcr.io/converge-ai-l
 
 | Service build                                         | Default tag |
 | ----------------------------------------------------- | ----------- |
-| Stable or RC                                          | `1.0.0`     |
+| Stable or RC                                          | `1.1.0`     |
 | Source (`0.0.0`, including local suffixes) or `.devN` | `dev`       |
 
 Set an explicit tag or digest to pin another image, and use `pull_policy` (`if_missing` or `never`) to control pulls. Existing instances keep their resolved image until recreated.
