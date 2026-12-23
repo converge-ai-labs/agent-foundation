@@ -50,6 +50,7 @@ struct TransferInner {
     before_image_publish: StdMutex<Option<Box<dyn FnOnce() + Send>>>,
     selector_ids: ShortIdAllocator,
     screen_stream_slot: Arc<Semaphore>,
+    attachments: Arc<AtomicUsize>,
     active_producers: AtomicUsize,
     producers_idle: Notify,
 }
@@ -62,6 +63,15 @@ struct TransferState {
     reservations: usize,
     route_generation: u64,
     session_closed: bool,
+}
+
+// Count data routes independently of the record locks held across disk I/O.
+struct Attachment(Arc<AtomicUsize>);
+
+impl Drop for Attachment {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 struct ProducerGuard {
@@ -113,7 +123,8 @@ struct ReaderRecord {
     start_offset: u64,
     max_bytes: u64,
     is_screen_stream: bool,
-    attached: bool,
+    was_attached: bool,
+    attachment: Option<Attachment>,
     phase: ReaderPhase,
     produced: u64,
     outstanding: VecDeque<u64>,
@@ -126,6 +137,11 @@ struct ReaderRecord {
 }
 
 impl ReaderRecord {
+    fn finish(&mut self, phase: ReaderPhase) {
+        self.phase = phase;
+        self.attachment = None;
+    }
+
     fn expired(&self, idle_ttl: Duration) -> bool {
         if self.is_screen_stream
             && self.phase == ReaderPhase::Streaming
@@ -158,6 +174,7 @@ struct WriterRecord {
     executable: Option<bool>,
     candidate: Option<StagedCandidate>,
     file: Option<tokio::fs::File>,
+    attachment: Option<Attachment>,
     phase: WriterPhase,
     transferred: u64,
     prefix_bytes: u64,
@@ -167,6 +184,13 @@ struct WriterRecord {
     max_transfer_bytes: u64,
     deadline: Instant,
     last_progress: Instant,
+}
+
+impl WriterRecord {
+    fn abort(&mut self) {
+        self.phase = WriterPhase::Aborted;
+        self.attachment = None;
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -262,10 +286,27 @@ pub(crate) fn reset_status(error: TransferError) -> DataResetStatus {
 }
 
 impl TransferRegistry {
-    /// Admitted nonterminal transfers; pre-admission reservations are excluded.
+    fn track_attachment(&self) -> Attachment {
+        self.inner.attachments.fetch_add(1, Ordering::Relaxed);
+        Attachment(self.inner.attachments.clone())
+    }
+
+    pub(crate) fn work_active(&self) -> bool {
+        self.inner.attachments.load(Ordering::Relaxed) != 0
+    }
+
+    /// Unlike attached routes, monitoring also counts pending handles.
     pub(crate) fn active_count(&self) -> Option<u64> {
         let state = self.inner.state.try_lock().ok()?;
         Some((state.records.len() - state.terminal_access.len()) as u64)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn hold_writer(&self, handle: &str) -> impl Drop {
+        let TransferRecord::Writer(record) = self.record(handle).unwrap() else {
+            panic!("expected writer");
+        };
+        record.lock_owned().await
     }
 
     pub(crate) fn new(
@@ -298,6 +339,7 @@ impl TransferRegistry {
                 before_image_publish: StdMutex::new(None),
                 selector_ids,
                 screen_stream_slot: Arc::new(Semaphore::new(1)),
+                attachments: Arc::default(),
                 active_producers: AtomicUsize::new(0),
                 producers_idle: Notify::new(),
             }),
@@ -383,7 +425,8 @@ impl TransferRegistry {
             is_screen_stream: false,
             start_offset,
             max_bytes,
-            attached: false,
+            was_attached: false,
+            attachment: None,
             phase: ReaderPhase::Open,
             produced: 0,
             outstanding: VecDeque::new(),
@@ -450,7 +493,8 @@ impl TransferRegistry {
             file: Some(ReaderSource::Bytes(std::io::Cursor::new(bytes), staging)),
             is_screen_stream: false,
             start_offset: 0,
-            attached: false,
+            was_attached: false,
+            attachment: None,
             phase: ReaderPhase::Open,
             produced: 0,
             outstanding: VecDeque::new(),
@@ -522,7 +566,8 @@ impl TransferRegistry {
             start_offset: 0,
             max_bytes: self.inner.max_transfer_bytes,
             is_screen_stream: true,
-            attached: false,
+            was_attached: false,
+            attachment: None,
             phase: ReaderPhase::Open,
             produced: 0,
             outstanding: VecDeque::new(),
@@ -552,9 +597,9 @@ impl TransferRegistry {
         if !state.is_screen_stream {
             return Err(TransferError::WrongKind);
         }
-        if !state.attached {
+        if !state.was_attached {
             // No consumer can accept a RESET, even if this open reader expired.
-            state.phase = ReaderPhase::Closed;
+            state.finish(ReaderPhase::Closed);
             state.cancellation.send_replace(true);
             let producing = state.producing.clone();
             drop(state);
@@ -588,7 +633,7 @@ impl TransferRegistry {
         if reader.expired(self.inner.idle_ttl) {
             reader.cancellation.send_replace(true);
             if !matches!(reader.phase, ReaderPhase::Reset | ReaderPhase::Closed) {
-                reader.phase = ReaderPhase::Expired;
+                reader.finish(ReaderPhase::Expired);
             }
             let handle = reader.handle.clone();
             drop(reader);
@@ -603,7 +648,7 @@ impl TransferRegistry {
             digest: reader.digest.clone().ok_or(TransferError::Internal)?,
         };
         let result = FileReaderCloseResult { completion };
-        reader.phase = ReaderPhase::Closed;
+        reader.finish(ReaderPhase::Closed);
         reader.close_result = Some(result.clone());
         drop(reader);
         self.mark_terminal(&handle.0);
@@ -719,6 +764,7 @@ impl TransferRegistry {
             executable: params.executable,
             candidate: Some(candidate),
             file: Some(writer_file),
+            attachment: None,
             phase: WriterPhase::Open,
             transferred: 0,
             prefix_bytes,
@@ -756,7 +802,7 @@ impl TransferRegistry {
             }
             WriterPhase::Aborted => (FileWriterAbortStatus::AlreadyAborted, Ok(())),
             _ => {
-                writer.phase = WriterPhase::Aborted;
+                writer.abort();
                 (
                     FileWriterAbortStatus::Aborted,
                     self.discard_writer_candidate(&mut writer),
@@ -787,7 +833,7 @@ impl TransferRegistry {
         };
         let mut writer = record.lock().await;
         if expired(writer.deadline, writer.last_progress, self.inner.idle_ttl) {
-            writer.phase = WriterPhase::Aborted;
+            writer.abort();
             let cleanup = self.discard_writer_candidate(&mut writer);
             drop(writer);
             self.mark_terminal(&params.writer.0);
@@ -799,7 +845,7 @@ impl TransferRegistry {
         }
         let digest = writer.digest.clone().ok_or(TransferError::WrongState)?;
         if params.transferred_bytes != writer.transferred || params.transfer_digest != digest {
-            writer.phase = WriterPhase::Aborted;
+            writer.abort();
             let cleanup = self.discard_writer_candidate(&mut writer);
             drop(writer);
             self.mark_terminal(&params.writer.0);
@@ -916,7 +962,7 @@ impl TransferRegistry {
                     let mut reader = reader.lock().await;
                     if reader.phase != ReaderPhase::Closed {
                         reader.cancellation.send_replace(true);
-                        reader.phase = ReaderPhase::Closed;
+                        reader.finish(ReaderPhase::Closed);
                     }
                 }
                 TransferRecord::Writer(writer) => {
@@ -927,7 +973,7 @@ impl TransferRegistry {
                         writer.phase,
                         WriterPhase::Committed | WriterPhase::UnknownOutcome
                     ) {
-                        writer.phase = WriterPhase::Aborted;
+                        writer.abort();
                         if self.discard_writer_candidate(&mut writer).is_err() {
                             cleanup_failed.insert(writer.handle.clone());
                         }
@@ -977,11 +1023,12 @@ impl TransferRegistry {
                     return Err(TransferError::Protocol);
                 }
                 if reader.expired(self.inner.idle_ttl) {
-                    reader.phase = ReaderPhase::Reset;
+                    reader.finish(ReaderPhase::Reset);
                     return Err(TransferError::Expired);
                 }
                 let file = reader.file.take().ok_or(TransferError::Internal)?;
-                reader.attached = true;
+                reader.was_attached = true;
+                reader.attachment = Some(self.track_attachment());
                 reader.phase = ReaderPhase::Streaming;
                 reader.last_progress = Instant::now();
                 let handle = reader.handle.clone();
@@ -1036,7 +1083,7 @@ impl TransferRegistry {
                 let acknowledge = !matches!(reader.phase, ReaderPhase::Reset | ReaderPhase::Closed);
                 reader.cancellation.send_replace(true);
                 if acknowledge {
-                    reader.phase = ReaderPhase::Reset;
+                    reader.finish(ReaderPhase::Reset);
                 }
                 let handle = reader.handle.clone();
                 let offset = reader.produced;
@@ -1320,7 +1367,7 @@ impl TransferRegistry {
             } else {
                 status
             };
-            reader.phase = ReaderPhase::Reset;
+            reader.finish(ReaderPhase::Reset);
             (reader.produced, status)
         };
         self.finalize_reader(record).await;
@@ -1355,11 +1402,12 @@ impl TransferRegistry {
             WriterPhase::Committing | WriterPhase::Committed | WriterPhase::UnknownOutcome
         );
         if !operation_owned && expired(writer.deadline, writer.last_progress, self.inner.idle_ttl) {
-            writer.phase = WriterPhase::Aborted;
+            writer.abort();
             return Err(TransferError::Expired);
         }
         match frame.kind {
             DataFrameKind::Attach if writer.phase == WriterPhase::Open && frame.offset == 0 => {
+                writer.attachment = Some(self.track_attachment());
                 writer.phase = WriterPhase::Receiving;
                 writer.last_progress = Instant::now();
                 let handle = writer.handle.clone();
@@ -1382,7 +1430,7 @@ impl TransferRegistry {
                     .checked_add(frame.payload.len() as u64)
                     .ok_or(TransferError::Limit)?;
                 if next > writer.max_transfer_bytes {
-                    writer.phase = WriterPhase::Aborted;
+                    writer.abort();
                     return Err(TransferError::Limit);
                 }
                 writer
@@ -1395,7 +1443,7 @@ impl TransferRegistry {
                     return Err(TransferError::Internal);
                 };
                 if file.write_all(&frame.payload).await.is_err() {
-                    writer.phase = WriterPhase::Aborted;
+                    writer.abort();
                     return Err(TransferError::Source);
                 }
                 writer.hasher.update(&frame.payload);
@@ -1427,6 +1475,7 @@ impl TransferRegistry {
                 };
                 writer.digest = Some(digest);
                 writer.phase = WriterPhase::Sealed;
+                writer.attachment = None;
                 writer.last_progress = Instant::now();
                 let handle = writer.handle.clone();
                 let offset = writer.transferred;
@@ -1443,7 +1492,7 @@ impl TransferRegistry {
             }
             DataFrameKind::Reset if operation_owned => Ok(()),
             DataFrameKind::Reset => {
-                writer.phase = WriterPhase::Aborted;
+                writer.abort();
                 self.discard_writer_candidate(&mut writer)?;
                 let handle = writer.handle.clone();
                 let offset = writer.transferred;
@@ -1545,7 +1594,7 @@ impl TransferRegistry {
                     let mut reader = reader.lock().await;
                     if reader.phase != ReaderPhase::Closed {
                         reader.cancellation.send_replace(true);
-                        reader.phase = ReaderPhase::Reset;
+                        reader.finish(ReaderPhase::Reset);
                     }
                     reader.producing.clone()
                 };
@@ -1564,7 +1613,7 @@ impl TransferRegistry {
                     ) {
                         return;
                     }
-                    writer.phase = WriterPhase::Aborted;
+                    writer.abort();
                     let _ = self.discard_writer_candidate(&mut writer);
                     writer.handle.clone()
                 };
@@ -1602,7 +1651,7 @@ impl TransferRegistry {
                             reader.cancellation.send_replace(true);
                             // The producer or a later peer RESET still owns terminal publication.
                             // Marking Reset here would silently suppress both paths.
-                            reader.phase = ReaderPhase::Expired;
+                            reader.finish(ReaderPhase::Expired);
                             Some(reader.handle.clone())
                         }
                     };
@@ -1628,7 +1677,7 @@ impl TransferRegistry {
                         {
                             None
                         } else {
-                            writer.phase = WriterPhase::Aborted;
+                            writer.abort();
                             let _ = self.discard_writer_candidate(&mut writer);
                             Some(writer.handle.clone())
                         }
@@ -2368,7 +2417,25 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(transfers.active_count(), Some(1));
+        assert!(!transfers.work_active());
+        transfers
+            .handle_frame(DataFrame {
+                session_id: "session-test".into(),
+                kind: DataFrameKind::Attach,
+                handle: reader.0.clone(),
+                offset: 0,
+                payload: Vec::new(),
+                reset_status: None,
+            })
+            .await
+            .unwrap();
+        // An attached stream needs no captured frame or outstanding credit.
+        assert_eq!(transfers.active_count(), Some(1));
+        assert!(transfers.work_active());
         transfers.close_screen_stream(&reader).await.unwrap();
+        assert_eq!(transfers.active_count(), Some(0));
+        assert!(!transfers.work_active());
     }
 
     #[cfg(not(all(
@@ -3334,6 +3401,8 @@ mod tests {
             )
             .await
             .expect("opens writer after denied open released quota");
+        assert_eq!(transfers.active_count(), Some(1));
+        assert!(!transfers.work_active());
         transfers
             .handle_frame(DataFrame {
                 session_id: "session-test".to_owned(),
@@ -3349,6 +3418,8 @@ mod tests {
             outbound.recv().await.expect("attached frame").kind,
             DataFrameKind::Attached
         );
+        assert_eq!(transfers.active_count(), Some(1));
+        assert!(transfers.work_active());
         let content = b"writer-content";
         transfers
             .handle_frame(DataFrame {
@@ -3372,6 +3443,8 @@ mod tests {
             })
             .await
             .expect("seals writer");
+        assert_eq!(transfers.active_count(), Some(1));
+        assert!(!transfers.work_active());
         assert_eq!(
             outbound.recv().await.expect("chunk credit").kind,
             DataFrameKind::Credit

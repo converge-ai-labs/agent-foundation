@@ -165,6 +165,7 @@ impl Drop for OpeningSession {
 pub(crate) struct Daemon {
     config: Config,
     descriptor: DeviceDescriptor,
+    pub(crate) activity: crate::keep_awake::Activity,
     browser: Option<Arc<crate::browser::Supervisor>>,
     monitoring: Option<Arc<crate::monitoring::State>>,
     filesystem: Arc<DeviceFilesystem>,
@@ -198,10 +199,16 @@ pub(crate) struct SessionResources {
     processes: u64,
     transfers: u64,
     retained_output_bytes: u64,
+    metrics_incomplete: bool,
+    work_active: bool,
+    work_unknown: bool,
 }
 
 impl SessionResources {
     fn add(&mut self, other: Self) {
+        self.metrics_incomplete |= other.metrics_incomplete;
+        self.work_active |= other.work_active;
+        self.work_unknown |= other.work_unknown;
         self.processes += other.processes;
         self.transfers += other.transfers;
         self.retained_output_bytes += other.retained_output_bytes;
@@ -327,6 +334,7 @@ impl Daemon {
             .map_err(|error| DaemonInitError::new(error.to_string()))?;
         let retention_quota = RetentionQuota::new(config)
             .map_err(|_| DaemonInitError::new("invalid retention limits"))?;
+        let activity = crate::keep_awake::Activity::new(config.keep_awake);
         let browser = if config.browser.mode != eip::BrowserPolicy::Off
             && matches!(
                 config.transport,
@@ -335,6 +343,7 @@ impl Daemon {
             Some(Arc::new(
                 crate::browser::Supervisor::new(
                     config.browser.clone(),
+                    activity.clone(),
                     config.device_id.clone(),
                     generation,
                 )
@@ -365,6 +374,7 @@ impl Daemon {
                 .map(crate::monitoring::State::new),
             filesystem,
             retention_quota,
+            activity,
             browser,
             capacity: DeviceCapacity::new(&config.limits),
             request_capacity: Arc::new(Semaphore::new(
@@ -413,7 +423,7 @@ impl Daemon {
         let sessions: Vec<_> = self.sessions.try_lock().ok()?.values().cloned().collect();
         let mut total = SessionResources::default();
         for session in sessions {
-            total.add(session.local_resources()?);
+            total.add(session.local_resources());
         }
         Some(total)
     }
@@ -432,7 +442,24 @@ impl Daemon {
             transfers: None,
             retained_output_bytes: None,
         };
+        let (total, complete) = Self::collect_resources(sessions).await;
+        if complete && !total.metrics_incomplete {
+            metrics.processes = Some(total.processes);
+            metrics.transfers = Some(total.transfers);
+            metrics.retained_output_bytes = Some(total.retained_output_bytes);
+        }
+        Some(metrics)
+    }
+
+    pub(crate) async fn work_active(&self) -> Option<bool> {
+        let sessions = self.sessions.try_lock().ok()?.values().cloned().collect();
+        let (total, complete) = Self::collect_resources(sessions).await;
+        (total.work_active || (complete && !total.work_unknown)).then_some(total.work_active)
+    }
+
+    async fn collect_resources(sessions: Vec<Arc<Session>>) -> (SessionResources, bool) {
         let mut total = SessionResources::default();
+        let mut complete = true;
         let mut pending = tokio::task::JoinSet::new();
         for session in sessions {
             if session.remote.is_some() {
@@ -445,31 +472,22 @@ impl Daemon {
                         .resources()
                         .await
                 });
-            } else if let Some(resources) = session.local_resources() {
-                total.add(resources);
             } else {
-                return Some(metrics);
+                total.add(session.local_resources());
             }
         }
-        // One deadline for the entire worker fleet, not one timeout per Session.
-        let complete = tokio::time::timeout(Duration::from_millis(500), async {
+        // One deadline for the entire fleet. A missing reply cannot hide other live jobs.
+        let observed = tokio::time::timeout(Duration::from_millis(500), async {
             while let Some(result) = pending.join_next().await {
                 match result {
                     Ok(Ok(Some(resources))) => total.add(resources),
-                    _ => return false,
+                    _ => complete = false,
                 }
             }
-            true
         })
-        .await
-            == Ok(true);
+        .await;
         // Dropping JoinSet cancels outstanding observation calls and removes their tickets.
-        if complete {
-            metrics.processes = Some(total.processes);
-            metrics.transfers = Some(total.transfers);
-            metrics.retained_output_bytes = Some(total.retained_output_bytes);
-        }
-        Some(metrics)
+        (total, complete && observed.is_ok())
     }
 
     pub(crate) fn carrier(&self, outbound: mpsc::Sender<eip::DataFrame>) -> Arc<Carrier> {
@@ -877,7 +895,12 @@ impl Daemon {
                 .await
                 .map_err(|_| TransferError::Protocol);
         }
-        session.transfers.handle_frame(frame).await
+        let attaching = frame.kind == eip::DataFrameKind::Attach;
+        session.transfers.handle_frame(frame).await?;
+        if attaching {
+            self.activity.attached();
+        }
+        Ok(())
     }
 
     pub(crate) async fn detach(&self, carrier: &Carrier) {
@@ -1167,18 +1190,18 @@ impl Daemon {
                 "egress.update" | "session.close" | "session.detach"
             )
         {
-            return match session
-                .relay(
-                    carrier,
-                    request,
-                    deadline.expect("Session request deadline"),
-                )
+            let deadline = deadline.expect("Session request deadline");
+            let relay = session.relay(carrier, &self.activity, request, deadline);
+            return match self
+                .activity
+                .relay(method.name, deadline.into(), relay)
                 .await
             {
                 Ok(response) => response,
                 Err(error) => error_response(error),
             };
         }
+        let _activity = self.activity.request(method.name);
         // The resource-creating handlers check typed parameters and reclaim before
         // taking the history read guard. Other methods can protect history immediately.
         let deferred = matches!(request.method.as_str(), "process.start" | "shell.exec")
@@ -1898,15 +1921,25 @@ impl Session {
         Ok(())
     }
 
-    fn local_resources(&self) -> Option<SessionResources> {
-        Some(SessionResources {
-            processes: self
-                .execution
-                .as_ref()
-                .map_or(Some(0), ExecutionManager::active_count)?,
-            transfers: self.transfers.active_count()?,
-            retained_output_bytes: self.retention.retained_bytes()?,
-        })
+    fn local_resources(&self) -> SessionResources {
+        let execution = self
+            .execution
+            .as_ref()
+            .map_or(Some((0, false)), ExecutionManager::resources);
+        let transfers = self.transfers.active_count();
+        let retained = self.retention.retained_bytes();
+        let owned = self.operations.work_active();
+        // Busy metric samplers must not hide known work, locally or in a worker reply.
+        SessionResources {
+            processes: execution.map_or(0, |(count, _)| count),
+            transfers: transfers.unwrap_or_default(),
+            retained_output_bytes: retained.unwrap_or_default(),
+            metrics_incomplete: execution.is_none() || transfers.is_none() || retained.is_none(),
+            work_active: self.transfers.work_active()
+                || execution.is_some_and(|(_, running)| running)
+                || owned == Some(true),
+            work_unknown: execution.is_none() || owned.is_none(),
+        }
     }
 }
 
@@ -7547,7 +7580,100 @@ mod tests {
                 Poll::Ready(None)
             ));
         }
+        {
+            let _busy_output = fixture.retention.hold_registry();
+            assert!(matches!(
+                std::pin::pin!(fixture.device.work_active()).poll(&mut context),
+                Poll::Ready(Some(false))
+            ));
+            let Poll::Ready(Some(metrics)) =
+                std::pin::pin!(fixture.device.resource_metrics()).poll(&mut context)
+            else {
+                panic!("session totals should remain available");
+            };
+            assert_eq!(
+                (
+                    metrics.processes,
+                    metrics.transfers,
+                    metrics.retained_output_bytes
+                ),
+                (None, None, None)
+            );
+        }
         assert_eq!(fixture.device.resource_metrics().await.unwrap().sessions, 1);
+    }
+
+    #[tokio::test]
+    async fn slow_upload_stays_active_while_the_writer_is_locked() {
+        use crate::eip::{DataFrame, DataFrameKind, FileWriterHandle};
+        let tree = TempTree::new();
+        let fixture = Fixture::new(&Config::for_test("env-test"), 8);
+        initialize(&fixture).await;
+        let opened = fixture
+            .call(
+                "file.open_writer",
+                json!({
+                    "context": {"operation_id":"slow-upload"},
+                    "path": {"path":crate::device_path::from_native(&tree.child("file")).unwrap()},
+                    "mode":"create",
+                }),
+            )
+            .await;
+        let handle = opened["result"]["writer"].as_str().unwrap().to_owned();
+        fixture
+            .transfers
+            .handle_frame(DataFrame {
+                session_id: fixture.descriptor.session_id.clone(),
+                kind: DataFrameKind::Attach,
+                handle: handle.clone(),
+                offset: 0,
+                payload: Vec::new(),
+                reset_status: None,
+            })
+            .await
+            .unwrap();
+        {
+            let _syncing = fixture.transfers.hold_writer(&handle).await;
+            assert_eq!(fixture.device.work_active().await, Some(true));
+            assert!(fixture.device.local_resources().unwrap().work_active);
+        }
+        fixture
+            .transfers
+            .abort_writer(&FileWriterHandle(handle))
+            .await
+            .unwrap();
+        assert_eq!(fixture.device.work_active().await, Some(false));
+    }
+
+    #[tokio::test]
+    async fn keep_awake_follows_admission_and_survives_carrier_loss() {
+        let mut config = Config::for_test("env-test");
+        config.keep_awake = crate::config::KeepAwakeMode::Active;
+        let fixture = Fixture::new(&config, 8);
+        let activity = &fixture.device.activity;
+        fixture.call("directory.list", json!({})).await;
+        assert_eq!(activity.snapshot(), (0, None));
+        initialize(&fixture).await;
+        let tail = activity.snapshot();
+        assert!(tail.1.is_some());
+        assert_eq!(fixture.device.work_active().await, Some(false));
+        fixture.call("session.keepalive", json!({})).await;
+        let stale = json!({"jsonrpc":"2.0", "id":1, "method":"file.stat", "eip_session":fixture.descriptor.session_id, "eip_owner_epoch":999, "params":{}});
+        fixture
+            .device
+            .handle_payload_for_carrier(&fixture.carrier, &stale.to_string())
+            .await;
+        assert_eq!(activity.snapshot(), tail);
+        let gate = fixture.history.write().await;
+        let mut business = Box::pin(fixture.call("file.stat", json!({})));
+        assert!(futures_util::poll!(&mut business).is_pending());
+        assert_eq!(activity.snapshot().0, 1);
+        drop(business);
+        drop(gate);
+        let tail = activity.snapshot();
+        assert_eq!(tail.0, 0);
+        fixture.device.detach(&fixture.carrier).await;
+        assert_eq!(activity.snapshot(), tail);
     }
 
     #[tokio::test]

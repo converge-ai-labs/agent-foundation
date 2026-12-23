@@ -68,6 +68,7 @@ impl WorkerConfig {
             launcher: false,
             health: crate::health::Options::default(),
             monitoring: None,
+            keep_awake: crate::config::KeepAwakeMode::Off,
             browser: crate::config::BrowserConfig::default(),
             computer_use: self.computer_use,
             // Permission readiness belongs to daemon startup, not Session workers.

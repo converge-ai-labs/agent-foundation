@@ -23,6 +23,22 @@ fn decode<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T, Reason> {
     serde_json::from_str(text).map_err(|_| Reason::ProtocolError)
 }
 
+fn command_id(message: &Envelope<'_>) -> Result<i32, Reason> {
+    let id: i32 = decode(message.get("id").ok_or(Reason::ProtocolError)?.get())?;
+    (id > 0).then_some(id).ok_or(Reason::ProtocolError)
+}
+
+fn has_method(message: &Envelope<'_>) -> bool {
+    message
+        .get("method")
+        .is_some_and(|method| decode::<String>(method.get()).is_ok_and(|name| !name.is_empty()))
+}
+
+pub(super) fn is_command(text: &str) -> bool {
+    decode::<Envelope<'_>>(text)
+        .is_ok_and(|message| command_id(&message).is_ok() && has_method(&message))
+}
+
 fn encode(envelope: &Envelope<'_>) -> Result<String, Reason> {
     let text = serde_json::to_string(envelope).map_err(|_| Reason::ProtocolError)?;
     if text.len() > MESSAGE_LIMIT {
@@ -74,12 +90,9 @@ impl Epoch {
         Ok(())
     }
 
-    pub fn command(&mut self, text: &str) -> Result<String, Reason> {
+    pub fn command(&mut self, text: &str) -> Result<(String, bool), Reason> {
         let mut message: Envelope<'_> = decode(text)?;
-        let id: i32 = decode(message.get("id").ok_or(Reason::ProtocolError)?.get())?;
-        if id <= 0 {
-            return Err(Reason::ProtocolError);
-        }
+        let id = command_id(&message)?;
         let wire = self.base.checked_add(id).ok_or(Reason::ProtocolError)?;
         self.high = self.high.max(wire);
         let shifted = to_raw_value(&wire).unwrap();
@@ -91,7 +104,7 @@ impl Epoch {
             root = to_raw_value(&self.root).unwrap();
             message.insert("sessionId".into(), &root);
         }
-        encode(&message)
+        Ok((encode(&message)?, has_method(&message)))
     }
 
     pub fn incoming(&mut self, text: &str) -> Result<Option<String>, Reason> {
@@ -210,11 +223,12 @@ mod tests {
             r#"{{"data":"{}","id":123456789012345678901234567890}}"#,
             "x".repeat(1_000_000)
         );
-        let text = epoch
+        let (text, active) = epoch
             .command(&format!(
                 r#"{{"id":1,"method":"Runtime.evaluate","params":{params}}}"#
             ))
             .unwrap();
+        assert!(active);
         let wire: Envelope<'_> = decode(&text).unwrap();
         assert_eq!(wire["id"].get(), "42");
         assert_eq!(wire["sessionId"].get(), r#""B2""#);
@@ -235,7 +249,7 @@ mod tests {
             decode::<serde_json::Value>(&reply).unwrap(),
             json!({"id":1,"error":{"code":-32001}})
         );
-        let page = epoch
+        let (page, _) = epoch
             .command(r#"{"id":2,"sessionId":"P","method":"Page.enable"}"#)
             .unwrap();
         assert_eq!(
@@ -245,10 +259,23 @@ mod tests {
     }
 
     #[test]
+    fn shifted_envelopes_without_a_method_are_not_activity() {
+        let mut epoch = Epoch::new("root".into(), 10);
+        for text in [
+            r#"{"id":1}"#,
+            r#"{"id":2,"method":""}"#,
+            r#"{"id":3,"method":true}"#,
+        ] {
+            let (_, active) = epoch.command(text).unwrap();
+            assert!(!active);
+        }
+    }
+
+    #[test]
     fn out_of_order_commands_keep_the_maximum_wire_id_as_the_next_fence() {
         let mut epoch = Epoch::new("B1".into(), 41);
         for id in [2, 1] {
-            let command = epoch
+            let (command, _) = epoch
                 .command(&json!({"id":id,"method":"Target.getTargets"}).to_string())
                 .unwrap();
             assert_eq!(

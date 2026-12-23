@@ -232,6 +232,7 @@ pub(super) async fn open(target: &Target, token: HeaderValue) -> Result<HostSock
 }
 
 pub(super) struct Relay<'a> {
+    pub activity: &'a crate::keep_awake::Activity,
     pub epoch: Option<&'a mut Epoch>,
     pub clock: &'a Clock,
     pub last_remote: &'a mut Sample,
@@ -285,11 +286,17 @@ impl Relay<'_> {
                 let Some(text) = assembly.chunk(&frame)? else {
                     return Ok(None);
                 };
-                let text = match &mut self.epoch {
+                let (text, command) = match &mut self.epoch {
                     Some(epoch) => epoch.command(&text).map_err(End::epoch_error)?,
-                    None => text,
+                    None => {
+                        let command = self.activity.enabled() && super::epoch::is_command(&text);
+                        (text, command)
+                    }
                 };
                 self.verified()?;
+                if command {
+                    self.activity.pulse();
+                }
                 Ok(Some(Message::text(text)))
             }
             Some(Ok(Message::Pong(bytes))) => {
@@ -463,6 +470,84 @@ async fn close(sink: &mut (impl Sink<Message, Error = Error> + Unpin), code: Clo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn only_complete_verified_host_commands_extend_activity() {
+        let activity = crate::keep_awake::Activity::new(crate::config::KeepAwakeMode::Active);
+        let (carrier, lost) = watch::channel(false);
+        let (pong, _) = watch::channel(0);
+        let mut assembly = Assembly::default();
+        let mut relay = Relay {
+            activity: &activity,
+            epoch: None,
+            clock: &super::super::clock::now,
+            last_remote: &mut Sample::default(),
+            lost,
+        };
+        relay
+            .local_frame(Some(Ok(Message::text(
+                r#"{"method":"Page.loadEventFired"}"#,
+            ))))
+            .unwrap();
+        relay
+            .host_frame(
+                Some(Ok(Message::Pong(9u64.to_be_bytes().to_vec().into()))),
+                &mut assembly,
+                9,
+                &pong,
+            )
+            .unwrap();
+        assert_eq!(*pong.borrow(), 9);
+        for text in [
+            "not-json",
+            r#"[1,"Page.enable"]"#,
+            r#"{"method":"Page.enable"}"#,
+            r#"{"id":1}"#,
+            r#"{"id":0,"method":"Page.enable"}"#,
+            r#"{"id":1,"method":""}"#,
+            r#"{"id":1,"method":42}"#,
+        ] {
+            let frame = frames(text).unwrap().next().unwrap();
+            let forwarded = relay
+                .host_frame(Some(Ok(frame)), &mut assembly, 9, &pong)
+                .unwrap();
+            assert_eq!(forwarded, Some(Message::text(text)));
+            assert_eq!(activity.snapshot(), (0, None));
+        }
+        let command = format!(
+            r#"{{"id":1,"method":"Page.enable","params":{{"value":"{}"}}}}"#,
+            "x".repeat(PAYLOAD_LIMIT)
+        );
+        let mut chunks = frames(&command).unwrap();
+        let partial = chunks.next().unwrap();
+        assert!(
+            relay
+                .host_frame(Some(Ok(partial)), &mut assembly, 9, &pong)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(activity.snapshot(), (0, None));
+        let end = chunks.next().unwrap();
+        assert!(
+            relay
+                .host_frame(Some(Ok(end)), &mut assembly, 9, &pong)
+                .unwrap()
+                .is_some()
+        );
+        let deadline = activity.snapshot().1.unwrap();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        carrier.send_replace(true);
+        let frame = frames(r#"{"id":2,"method":"Page.enable"}"#)
+            .unwrap()
+            .next()
+            .unwrap();
+        assert!(
+            relay
+                .host_frame(Some(Ok(frame)), &mut assembly, 9, &pong)
+                .is_err()
+        );
+        assert_eq!(activity.snapshot(), (0, Some(deadline)));
+    }
 
     #[test]
     fn round_trips_message_larger_than_the_ws_server_limit() {

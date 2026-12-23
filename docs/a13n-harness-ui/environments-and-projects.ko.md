@@ -91,6 +91,8 @@ a13n-envd connect https://your-webui-host.example.com --host work
 2. 출력된 승인 URL을 WebUI에서 열어 확인 코드를 승인합니다.
 3. **Project settings → Environments** 또는 **Conversation details → Configuration**에서 승인한 Device를 연결하고, 작업 디렉터리와 허용 작업을 지정합니다.
 
+원격 작업 중에도 평소처럼 절전 모드로 전환하려면 명령에 `--keep-awake off`를 추가하세요. 참고: [원격 작업 중 자동 절전](../a13n-envd/configuration.md#idle-sleep-during-remote-work).
+
 HTTP 또는 역방향 WebSocket으로 기기를 직접 정의하려면 `devices/*.yaml` 파일을 저장합니다. 여기에 토큰 원문 대신 자격 증명 참조를 사용합니다.
 
 Device가 오프라인이 되어도 해당 기기의 선택적 스킬이나 컨텍스트 없이 채팅을 계속할 수 있습니다. 해당 기기의 파일이나 명령이 필요한 요청은 계속 그 기기로 전달됩니다. 다시 사용하려면 기기를 다시 연결하고 메시지를 보내세요.

@@ -216,6 +216,7 @@ async with session.open_screen_stream(max_dimension=1280, min_interval_ms=1000) 
 | ------------------------------ | ------------------------------ | --------------------------------- | --------------------------------- | ------------------- |
 | `browser.describe`             | `browser_describe`             | `BrowserDescribeParams`           | `BrowserState`                    | `ledger_external`   |
 | `browser.open_cdp`             | `browser_open_cdp`             | `BrowserOpenCdpParams`            | `BrowserState`                    | `ledger_external`   |
+| `browser.open_resumable_cdp`   | `browser_open_resumable_cdp`   | `BrowserOpenResumableCdpParams`   | `BrowserState`                    | `ledger_external`   |
 | `browser.prepare`              | `browser_prepare`              | `BrowserPrepareParams`            | `BrowserState`                    | `ledger_external`   |
 | `browser.stop`                 | `browser_stop`                 | `BrowserStopParams`               | `BrowserState`                    | `ledger_external`   |
 | `computer.a11y_describe`       | `computer_a11y_describe`       | `ComputerA11yDescribeParams`      | `AccessibilityDescription`        | `active_only`       |

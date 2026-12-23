@@ -334,7 +334,10 @@ mod tests {
 
     #[tokio::test]
     async fn private_resource_snapshot_uses_the_worker_engine() {
-        let config = Config::for_test("device-resources");
+        let workspace = tempfile::tempdir().unwrap();
+        let mut config = Config::for_test("device-resources");
+        config.default_working_directory =
+            crate::device_path::from_native(workspace.path()).unwrap();
         let cwd = config.default_working_directory.clone();
         let system_info = crate::monitoring::system_info(&config);
         let limits = config.limits.clone();
@@ -367,8 +370,51 @@ mod tests {
         let resources = serde_json::to_value(client.resources().await.unwrap()).unwrap();
         assert_eq!(
             resources,
-            json!({"processes":0,"transfers":0,"retained_output_bytes":0})
+            json!({"processes":0,"transfers":0,"retained_output_bytes":0,"metrics_incomplete":false,"work_active":false,"work_unknown":false})
         );
+        let (send, mut frames) = mpsc::channel(8);
+        client.attach(send, Default::default());
+        let mut handle = None;
+        for (method, params) in [
+            (
+                "environment.readiness",
+                json!({"context":{"operation_id":"ready"}}),
+            ),
+            (
+                "file.open_writer",
+                json!({"context":{"operation_id":"open"},"path":{"path":crate::device_path::from_native(&workspace.path().join("file")).unwrap()}, "mode":"create"}),
+            ),
+        ] {
+            let response = client.request(json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params, "eip_session":"session-resources-1", "eip_owner_epoch":1}), Default::default()).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&response.payload).unwrap();
+            assert!(body.get("result").is_some(), "{body}");
+            handle = body["result"]["writer"].as_str().map(str::to_owned);
+            response.handoff.complete();
+        }
+        let snapshot = async || serde_json::to_value(client.resources().await.unwrap()).unwrap();
+        assert_eq!(snapshot().await["work_active"], false);
+        client
+            .data(crate::eip::DataFrame {
+                session_id: "session-resources-1".into(),
+                kind: crate::eip::DataFrameKind::Attach,
+                handle: handle.unwrap(),
+                offset: 0,
+                payload: Vec::new(),
+                reset_status: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), frames.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .kind,
+            crate::eip::DataFrameKind::Attached
+        );
+        assert_eq!(snapshot().await["work_active"], true);
+        client.detach().await.unwrap();
+        assert_eq!(snapshot().await["work_active"], false);
         assert!(
             client
                 .close_worker(crate::daemon::CloseCause::Closed)

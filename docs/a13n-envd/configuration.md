@@ -142,6 +142,14 @@ For HTTPS, unset `A13N_ENVD_HTTP_PLAINTEXT_SCOPE` and set `A13N_ENVD_HTTP_TLS_CE
 
 A restart preserves the Device ID, workspace files, and credentials, but starts a fresh generation—clients must open a new Session.
 
+### Idle sleep during remote work
+
+`connect` and `connect-service` default to `--keep-awake active`. Envd asks the OS to prevent idle sleep while work is running or until five minutes after the last work request, whichever comes later. An idle connection or keepalive does not extend this window. Long jobs and attached screen streams can drain the battery even when the picture stays still.
+
+To opt out, run `a13n-envd connect work --keep-awake off`. Standalone daemons default to `off`; use `--keep-awake active` to opt in. You can also set `A13N_ENVD_KEEP_AWAKE` or the JSON field `keep_awake`.
+
+The screen can still turn off or lock. Desktop control may stop while locked. Manual sleep, closing the lid, low battery or OS policy can suspend the computer. Linux needs a supported GNOME, KDE or systemd-logind session. The Linux managed broker leaves power management to the OS.
+
 ## Native identity and sudo
 
 On Linux, Envd runs as the launching user by default. To drop from root to a provisioned non-root account, set both `execution.uid` and `execution.gid` (or `A13N_ENVD_EXECUTION_UID` and `A13N_ENVD_EXECUTION_GID`).
@@ -170,6 +178,7 @@ Envd can sample host/container CPU, memory, and disk metrics and export them via
 | `device_id`                                  | Stable device identity (defaults to installation state directory)                  |
 | `default_working_directory`                  | Initial Session cwd (defaults to daemon startup cwd)                               |
 | `directory_discovery`                        | `true` — allows bounded directory browsing before Session open                     |
+| `keep_awake`                                 | `off` / `active`                                                                   |
 | `idle_timeout_ms` / `max_lifetime_ms`        | Default Session idle (`3600000` ms) and max lifetime                               |
 | `vm_startup_timeout_ms`                      | `120000` ms — VM startup admission budget                                          |
 | `execution.uid`, `execution.gid`             | Optional paired Linux UID/GID                                                      |

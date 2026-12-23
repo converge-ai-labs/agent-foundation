@@ -37,6 +37,7 @@ const KNOWN_ENVIRONMENT_VARIABLES: &[&str] = &[
     "A13N_ENVD_EXECUTION_GID",
     "A13N_ENVD_EGRESS_MODE",
     "A13N_ENVD_NAME",
+    "A13N_ENVD_KEEP_AWAKE",
     "A13N_ENVD_DESCRIPTION",
     "A13N_ENVD_IDLE_TIMEOUT_MS",
     "A13N_ENVD_MAX_LIFETIME_MS",
@@ -114,12 +115,30 @@ pub(crate) struct CommandConfig {
 
 use crate::execution::boundary::{Egress, Sandbox};
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum KeepAwakeMode {
+    #[default]
+    Off,
+    Active,
+}
+
+fn deserialize_keep_awake<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<KeepAwakeMode>, D::Error> {
+    use serde::de::IntoDeserializer;
+    let mode = String::deserialize(deserializer)?;
+    KeepAwakeMode::deserialize(mode.into_deserializer()).map(Some)
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileConfig {
     #[serde(default)]
     health: crate::health::Options,
     monitoring: Option<crate::monitoring::Options>,
+    #[serde(default, deserialize_with = "deserialize_keep_awake")]
+    keep_awake: Option<KeepAwakeMode>,
     #[serde(default)]
     browser: BrowserConfig,
     #[serde(default)]
@@ -334,6 +353,9 @@ pub(crate) struct Config {
     pub(crate) health: crate::health::Options,
     #[serde(default)]
     pub(crate) monitoring: Option<crate::monitoring::Options>,
+    // The re-executed Linux management broker has no desktop power authority.
+    #[serde(skip)]
+    pub(crate) keep_awake: KeepAwakeMode,
     #[serde(default)]
     pub(crate) computer_use: bool,
     #[serde(default)]
@@ -628,6 +650,11 @@ impl Config {
             launcher: false,
             health: file.health,
             monitoring: file.monitoring,
+            keep_awake: file.keep_awake.unwrap_or(if paired {
+                KeepAwakeMode::Active
+            } else {
+                KeepAwakeMode::Off
+            }),
             computer_use,
             browser: file.browser,
             computer_use_permission_timeout: Duration::from_millis(permission_timeout_ms),
@@ -662,6 +689,7 @@ impl Config {
             launcher: false,
             health: crate::health::Options::default(),
             monitoring: None,
+            keep_awake: KeepAwakeMode::Off,
             computer_use: false,
             browser: BrowserConfig::default(),
             computer_use_permission_timeout: Duration::from_secs(120),
@@ -1282,6 +1310,7 @@ struct StartupArguments {
     execution_gid: Option<u32>,
     egress_mode: Option<Egress>,
     computer_use: Option<bool>,
+    keep_awake: Option<KeepAwakeMode>,
     browser_mode: Option<BrowserPolicy>,
     browser_channel: Option<BrowserChannel>,
     browser_executable: Option<PathBuf>,
@@ -1310,6 +1339,7 @@ impl StartupArguments {
                     | "--execution-gid"
                     | "--egress-mode"
                     | "--computer-use"
+                    | "--keep-awake"
                     | "--browser"
                     | "--browser-channel"
                     | "--browser-executable"
@@ -1353,6 +1383,12 @@ impl StartupArguments {
                 "--description" => result.description = Some(value),
                 "--allow-sudo" => result.allow_sudo = Some(parse_bool(&value, &flag)?),
                 "--computer-use" => result.computer_use = Some(parse_bool(&value, &flag)?),
+                "--keep-awake" => {
+                    result.keep_awake = Some(
+                        serde_json::from_value(value.into())
+                            .map_err(|_| ConfigError::new("--keep-awake must be off or active"))?,
+                    );
+                }
                 "--browser" => {
                     result.browser_mode =
                         Some(serde_json::from_value(value.into()).map_err(|_| {
@@ -1384,6 +1420,7 @@ impl StartupArguments {
     }
 
     fn apply(self, file: &mut FileConfig) -> Result<(), ConfigError> {
+        file.keep_awake = self.keep_awake.or(file.keep_awake);
         file.computer_use = self.computer_use.or(file.computer_use);
         file.browser.mode = self.browser_mode.unwrap_or(file.browser.mode);
         file.browser.channel = self.browser_channel.unwrap_or(file.browser.channel);
@@ -1493,6 +1530,7 @@ fn apply_environment(value: &mut serde_json::Value) -> Result<(), ConfigError> {
     for (name, field) in [
         ("A13N_ENVD_DEVICE_ID", "device_id"),
         ("A13N_ENVD_NAME", "name"),
+        ("A13N_ENVD_KEEP_AWAKE", "keep_awake"),
         ("A13N_ENVD_DESCRIPTION", "description"),
         ("A13N_ENVD_STATE_DIR", "installation_state_directory"),
         (
@@ -1660,6 +1698,47 @@ impl Error for ConfigError {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn keep_awake_defaults_to_active_for_both_pairing_commands_and_accepts_overrides() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let credential_file = dir.path().join("credential");
+        fs::write(&credential_file, "test").unwrap();
+        let launch = |service, flags: Vec<std::ffi::OsString>| {
+            Config::for_connection(
+                flags,
+                ConnectionBootstrap {
+                    service,
+                    device_id: "device-test".into(),
+                    name: None,
+                    runtime_directory: dir.path().join("runtime"),
+                    transport: ReverseWebSocketConfig {
+                        endpoint: "wss://example.org".into(),
+                        credential_file: credential_file.clone(),
+                        tls_ca_file: None,
+                    },
+                },
+            )
+            .unwrap()
+            .keep_awake
+        };
+        for service in [false, true] {
+            assert_eq!(launch(service, vec![]), KeepAwakeMode::Active);
+            assert_eq!(
+                launch(service, vec!["--keep-awake".into(), "off".into()]),
+                KeepAwakeMode::Off
+            );
+        }
+        let mut file: FileConfig = serde_json::from_str(r#"{"keep_awake":"off"}"#).unwrap();
+        StartupArguments::parse(["--keep-awake".into(), "active".into()])
+            .unwrap()
+            .apply(&mut file)
+            .unwrap();
+        assert_eq!(file.keep_awake, Some(KeepAwakeMode::Active));
+        assert!(StartupArguments::parse(["--keep-awake".into(), "always".into()]).is_err());
+        assert!(parse_config_json(br#"{"keep_awake":"always"}"#, "test").is_err());
+    }
+
     #[test]
     fn installation_state_is_disjoint_and_requires_explicit_legacy_ownership() {
         use super::installation_state_path;
@@ -2015,6 +2094,9 @@ mod tests {
             r#"{"execution":{"allow_sudoo":false}}"#,
             r#"{"limits":{"max_sessions":"8"}}"#,
             r#"{"egress":{"enabled":1}}"#,
+            r#"{"keep_awake":null}"#,
+            r#"{"keep_awake":{"active":null}}"#,
+            r#"{"keep_awake":"Active"}"#,
         ] {
             assert!(super::parse_config_json(text.as_bytes(), "environment").is_err());
         }

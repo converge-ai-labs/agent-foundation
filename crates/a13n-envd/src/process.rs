@@ -175,10 +175,13 @@ struct StartReservation {
 }
 
 impl ExecutionManager {
-    /// Started command groups still consuming execution capacity, including residual cleanup.
-    pub(crate) fn active_count(&self) -> Option<u64> {
+    /// Capacity includes confined residuals; only live groups represent ongoing work.
+    pub(crate) fn resources(&self) -> Option<(u64, bool)> {
         let state = self.inner.state.try_lock().ok()?;
-        Some((state.active + state.residual_active) as u64)
+        Some((
+            (state.active + state.residual_active) as u64,
+            state.active != 0,
+        ))
     }
 
     pub(crate) fn new(
@@ -2045,7 +2048,9 @@ mod tests {
             changed: Notify::new(),
             manager: Arc::downgrade(&manager.inner),
         });
+        assert_eq!(manager.resources(), Some((0, false)));
         let mut writer = manager.admit_start(&record, &|| Ok(())).await.unwrap();
+        assert_eq!(manager.resources(), Some((1, true)));
         assert!(manager.pin_wait(&record.handle).is_ok());
         let budget = Duration::from_secs(5);
         let mut draining = std::pin::pin!(manager.drain(budget, StopReason::Shutdown));

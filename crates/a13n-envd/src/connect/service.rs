@@ -15,6 +15,7 @@ Reconnect using the saved name; the API token is no longer needed.
   --environment-id ID     Select an existing environment; never create a replacement
   --device-id ID          Override the installation identity file
   --credential-file PATH Import a device credential after explicit rotation
+  --keep-awake MODE      Request idle sleep prevention during work: active (default) or off
   --host NAME            Save this Service/workspace binding under NAME
 
 Also accepts connect options: --instance, --name, --state-dir, --ca-file,

@@ -91,6 +91,8 @@ a13n-envd connect https://your-webui-host.example.com --host work
 2. Ouvrez dans la WebUI l’URL d’approbation affichée et validez le code de vérification.
 3. Dans **Project settings → Environments** ou **Conversation details → Configuration**, rattachez l’appareil approuvé, choisissez un répertoire de travail et autorisez les opérations voulues.
 
+Pour conserver la mise en veille habituelle pendant le travail à distance, ajoutez `--keep-awake off` à la commande. Voir [mise en veille automatique](../a13n-envd/configuration.md#idle-sleep-during-remote-work).
+
 Pour définir manuellement un appareil HTTP ou WebSocket inverse, enregistrez un fichier `devices/*.yaml` avec des références aux identifiants, sans y inscrire de jetons en clair.
 
 Si un appareil se déconnecte, la conversation peut continuer sans les compétences ni le contexte facultatifs de cet appareil. Les demandes qui nécessitent ses fichiers ou ses commandes ciblent toujours le même appareil. Pour le réutiliser, reconnectez-le et envoyez un nouveau message.

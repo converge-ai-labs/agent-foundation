@@ -91,6 +91,8 @@ a13n-envd connect https://your-webui-host.example.com --host work
 2. Abra na WebUI a URL de aprovação exibida e aprove o código de verificação.
 3. Em **Configurações do projeto → Ambientes** (ou em **Detalhes da conversa → Configuração**), vincule o dispositivo aprovado, selecione um diretório de trabalho e defina as operações permitidas.
 
+Para manter a suspensão normal durante o trabalho remoto, adicione `--keep-awake off` ao comando. Consulte [suspensão automática](../a13n-envd/configuration.md#idle-sleep-during-remote-work).
+
 Para definir manualmente um dispositivo HTTP ou WebSocket reverso, salve um arquivo em `devices/*.yaml` com referências a credenciais. Mantenha os tokens fora do YAML.
 
 Se um dispositivo ficar offline, a conversa pode continuar sem as Skills e o contexto opcionais desse dispositivo. As solicitações que precisam dos arquivos ou comandos dele continuam direcionadas ao mesmo dispositivo. Para voltar a usá-lo, reconecte-o e envie outra mensagem.

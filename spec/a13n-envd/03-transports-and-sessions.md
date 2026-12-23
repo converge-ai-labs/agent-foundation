@@ -36,6 +36,18 @@ Carrier liveness, Session inactivity and operation/transfer deadlines are distin
 
 The client reports the minimum local, proxy, Device and Session response limit in each control request. Effective request, response and binary frame limits are transport state; native descriptors remain unchanged. A request that exceeds the effective byte limit fails before send without closing any Session. Initialization requires at least 128 KiB of complete binary frame capacity for a 64 KiB payload and its header/selectors.
 
+### Activity and Idle Sleep
+
+The [idle sleep policy](01-daemon-lifecycle-and-configuration.md#idle-sleep-policy) tracks work across carriers. An admitted Host operation starts the sliding window and counts as active through dispatch, including relay to an isolated worker. Examples include `session.open`, directory discovery, file reads, shell commands and desktop observations. A complete, verified Host CDP command also starts the window. Browser preparation (including approval and launch) and tunnel opening count while in progress.
+
+The following traffic leaves the window unchanged:
+
+- handshakes, carrier presence, ping/pong, Session attachment, detachment, keepalive and close;
+- Device, browser, environment and computer descriptions, readiness, metrics, `process.inspect`, `process.resolve_start` and `receipt.get`;
+- passive browser events, idle or retained browser sockets and transfer data frames.
+
+Running command groups, ongoing daemon-owned operations and attached transfers count as active even without traffic. This includes screen streams that suppress unchanged frames. Capacity reservations, pending transfer handles, retained results and confined cleanup residuals do not count. Carrier loss ends its transfer routes but preserves remaining time and any work still running on the Device. The power policy does not alter Session deadlines.
+
 ## Binary Data-Frame Profile
 
 EIP 1.0 uses binary profile 1. Stdio and WebSocket share this network-byte-order frame; HTTP transfers use raw bodies instead.

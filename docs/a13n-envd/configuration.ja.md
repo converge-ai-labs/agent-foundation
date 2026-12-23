@@ -121,6 +121,14 @@ HTTPS の場合は `A13N_ENVD_HTTP_PLAINTEXT_SCOPE` を解除し、`A13N_ENVD_HT
 
 再起動後もデバイス ID、ワークスペースのファイル、認証情報は引き継がれます。世代は新しくなるため、クライアントは新しい Session を開きます。
 
+### リモート作業中の自動スリープ
+
+`connect` と `connect-service` の既定値は `--keep-awake active` です。Envd は、すべての作業が終わり、かつ最後の作業リクエストから 5 分が経過するまで、自動スリープを抑止するよう OS に要求します。アイドル状態の接続やキープアライブでは延長されません。長時間のジョブや接続中の画面ストリームは、画面に変化がなくてもバッテリーを消費します。
+
+通常のスリープ設定を使うには `a13n-envd connect work --keep-awake off` を実行します。単独起動のデーモンの既定値は `off` です。`--keep-awake active` で有効にできます。環境変数 `A13N_ENVD_KEEP_AWAKE` または JSON フィールド `keep_awake` でも設定できます。
+
+画面の消灯やロックは通常どおりです。ロック中はデスクトップ操作が制限されることがあります。手動操作、ふたを閉じる操作、バッテリー残量の低下、OS のポリシーによってスリープする場合があります。Linux では GNOME、KDE、systemd-logind のいずれかの対応が必要です。Linux の管理ブローカーでは OS が電源を管理します。
+
 ## ネイティブ実行ユーザーと sudo
 
 Linux 上の Envd は既定で起動元のユーザーとして動作します。root で起動し、事前に用意した非 root アカウントに切り替えるには、`execution.uid` と `execution.gid`（または `A13N_ENVD_EXECUTION_UID` と `A13N_ENVD_EXECUTION_GID`）を両方指定します。
@@ -149,6 +157,7 @@ Envd はホストまたはコンテナの CPU、メモリ、ディスクのメ�
 | `device_id`                                  | 固定のデバイス識別子。既定値はインストールの状態ディレクトリに基づきます。                             |
 | `default_working_directory`                  | Session 開始時の作業ディレクトリ。既定値はデーモンの起動時の作業ディレクトリです。                     |
 | `directory_discovery`                        | `true`。Session を開く前に、制限付きでディレクトリを参照できます。                                     |
+| `keep_awake`                                 | `off` / `active`                                                                                       |
 | `idle_timeout_ms` / `max_lifetime_ms`        | Session の既定のアイドルタイムアウト（`3600000` ms）と最大有効期間です。                               |
 | `vm_startup_timeout_ms`                      | `120000` ms。VM の起動を受け入れるまでの時間上限です。                                                 |
 | `execution.uid`、`execution.gid`             | Linux の UID と GID を対で指定するオプションです。                                                     |

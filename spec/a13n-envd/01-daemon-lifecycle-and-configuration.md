@@ -32,6 +32,7 @@ Bootstrap contains only what the daemon needs to run:
 - installation identity and optional display metadata;
 - installation-state and disposable-runtime directories;
 - stdio, HTTP or reverse-WebSocket transport settings and credentials;
+- the local [idle sleep policy](#idle-sleep-policy);
 - [resource monitoring](11-resource-monitoring.md) sampling interval and observation targets, enabled by default for `connect` and opt-in for other daemon launches;
 - `default_working_directory` and `directory_discovery` (default `true`);
 - native execution UID/GID and `allow_sudo` policy;
@@ -59,6 +60,18 @@ The configured response limit reserves space for the envelope, four maximum enco
 Client-actionable bounds and lifecycle timings appear in the descriptor. Specific default sizes and collection intervals are implementation tuning, not additional wire protocols. [Resource Lifetime](09-resource-lifetime-and-reclamation.md) owns eligibility and cleanup semantics.
 
 Optional [browser control](12-browser.md#authority-and-configuration) is disabled by default and admitted only for outbound reverse WebSocket, excluding `connect-service`. Browser policy, channel, managed executable, and managed profile are local bootstrap choices.
+
+## Idle Sleep Policy
+
+`keep_awake` accepts `off` or `active` through JSON, `A13N_ENVD_KEEP_AWAKE`, or `--keep-awake`. `connect` and `connect-service` (including `connect-link`) default to `active`. Standalone launches, including supervised HTTP and reverse WebSocket, default to `off`. Session workers and the Linux managed broker run with power management off. The setting belongs to the local launch, outside saved credentials, Device descriptors and Session configuration.
+
+`off` performs no power probe. In `active` mode the outer daemon requests idle system sleep prevention during [active work](03-transports-and-sessions.md#activity-and-idle-sleep) or until 300 seconds after the most recent qualifying Host request, whichever ends later. Long work receives no additional grace period on completion. The daemon releases its request on shutdown without waiting for the window. Resource observation is independent of monitoring, with bounded tolerance for missing worker observations. Native failures produce a local warning and bounded retry rate without blocking startup or EIP dispatch.
+
+The request allows display sleep and locking. It does not grant desktop access through a lock screen. Explicit sleep, lid closure, low battery and system policy can override it.
+
+- macOS uses `PreventUserIdleSystemSleep`.
+- Windows uses `PowerRequestSystemRequired` and renews the request after detected suspension if still needed. Modern Standby on battery can limit the request to five minutes beyond the system sleep timeout.
+- Linux requests suspend inhibition from a running GNOME SessionManager or KDE PowerDevil. Without either, Envd uses a login1 `sleep` inhibitor only for a sleep-class `IdleAction`, with `block-weak` or its legacy `block` equivalent. It never requests a general idle inhibitor. Missing sd-bus, unavailable services and authorization refusals can leave the Device subject to normal idle sleep.
 
 ## Execution Identity and Native Sudo
 

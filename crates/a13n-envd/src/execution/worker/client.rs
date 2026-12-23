@@ -79,12 +79,14 @@ impl Shared {
     }
 }
 
+type TransferRoute = (mpsc::Sender<DataFrame>, crate::keep_awake::Activity);
+
 pub(crate) struct Client {
     pub ready: super::WorkerReady,
     shared: Arc<Shared>,
     next_ticket: AtomicU64,
     data: mpsc::Sender<DataFrame>,
-    route: watch::Sender<Option<mpsc::Sender<DataFrame>>>,
+    route: watch::Sender<Option<TransferRoute>>,
     tasks: JoinSet<()>,
 }
 
@@ -208,8 +210,8 @@ impl Client {
     pub fn closed(&self) -> watch::Receiver<bool> {
         self.shared.closed.subscribe()
     }
-    pub fn attach(&self, route: mpsc::Sender<DataFrame>) {
-        self.route.send_replace(Some(route));
+    pub fn attach(&self, route: mpsc::Sender<DataFrame>, activity: crate::keep_awake::Activity) {
+        self.route.send_replace(Some((route, activity)));
     }
 
     #[cfg(test)]
@@ -474,7 +476,7 @@ impl FileForwarder {
 async fn read_replies(
     reader: impl tokio::io::AsyncRead + Unpin,
     shared: Arc<Shared>,
-    mut route: watch::Receiver<Option<mpsc::Sender<DataFrame>>>,
+    mut route: watch::Receiver<Option<TransferRoute>>,
     mut forwarding: FileForwarder,
     max_control: usize,
     max_data: usize,
@@ -503,7 +505,7 @@ async fn read_replies(
                 permit.map_err(|_| broken())?.send(forwarding.cancellations.pop_front().unwrap());
                 continue;
             }
-            permit = async { destination.as_ref().unwrap().clone().reserve_owned().await },
+            permit = async { destination.as_ref().unwrap().0.clone().reserve_owned().await },
                 if destination.is_some() && !forwarding.frames.is_empty() => {
                 match permit {
                     Ok(permit) => { permit.send(forwarding.pop()); }
@@ -541,7 +543,10 @@ async fn read_replies(
                 // If its waiter vanished, PendingCall already ordered Finish.
             }
             Some(InboundFrame::Data(frame)) => {
-                if let Some(destination) = &destination {
+                if let Some((destination, activity)) = &destination {
+                    if frame.kind == crate::eip::DataFrameKind::Attached {
+                        activity.attached();
+                    }
                     forwarding.enqueue(destination, frame)?;
                 }
             }
@@ -777,7 +782,7 @@ mod tests {
             reset_status: None,
         };
         public.send(frame.clone()).await.unwrap();
-        client.attach(public);
+        client.attach(public, Default::default());
         let mut answer = Box::pin(client.request(serde_json::json!({}), Default::default()));
         let ticket = tokio::select! {
             command = command(&mut peer) => match command { Command::Request {ticket, ..} => ticket, _ => panic!("expected request") },
@@ -807,7 +812,7 @@ mod tests {
             .handoff
             .complete();
         let (public, mut new) = mpsc::channel(1);
-        client.attach(public);
+        client.attach(public, Default::default());
         // A new control round trip proves the relay observed the new route.
         let (response, ()) = tokio::join!(
             client.request(serde_json::json!({}), Default::default()),

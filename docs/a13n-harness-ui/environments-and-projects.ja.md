@@ -91,6 +91,8 @@ a13n-envd connect https://your-webui-host.example.com --host work
 2. 表示された承認 URL を WebUI で開いて、確認コードを承認します。
 3. **Project settings → Environments** または **Conversation details → Configuration** で、承認済みの Device を追加し、作業ディレクトリと許可する操作を設定します。
 
+リモート作業中も通常どおりスリープさせるには、コマンドに `--keep-awake off` を追加します。詳しくは[リモート作業中の自動スリープ](../a13n-envd/configuration.md#idle-sleep-during-remote-work)を参照してください。
+
 HTTP やリバース WebSocket の Device を手動で定義するには、`devices/*.yaml` ファイルに認証情報への参照を記述します。トークンの値は直接記述しないでください。
 
 Device がオフラインになっても、その Device のオプションのスキルやコンテキストを使わずにチャットを続けられます。ファイルやコマンドを使うリクエストの送信先は引き続きその Device です。再び使うには、Device を再接続してからメッセージを送ります。

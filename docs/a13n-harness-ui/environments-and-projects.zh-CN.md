@@ -93,6 +93,8 @@ defaults:
 | 浏览器控制      | `--browser auto` 优先连接已有浏览器；找不到调试端口时，改用独立配置。可通过「浏览器渠道」选择其他浏览器。详见[设备浏览器](host-browser.md#device-browser)。 |
 | 高级 → 桌面控制 | `--computer-use true` 允许查看和操作桌面。请在设备上授予桌面权限。截图可能会发给模型并保存到对话历史中。                                                    |
 
+如需让电脑在远程工作期间照常自动睡眠，请在命令末尾加上 `--keep-awake off`。详见[远程工作期间的自动睡眠](../a13n-envd/configuration.md#idle-sleep-during-remote-work)。
+
 **重启后重新连接：** 再次运行原命令，保留环境变量和权限参数。Envd 会复用已保存的凭据。设备重启后，下一轮运行可以新建 Envd 会话。重试之前的命令前，请先检查上次的执行结果。
 
 **连接多个主机：** 每台主机分别启动一个进程，用 `--instance` 区分设备身份，用 `--host` 给保存的连接命名。例如，重新连接第一台主机时，运行 `a13n-envd connect work --instance office`。

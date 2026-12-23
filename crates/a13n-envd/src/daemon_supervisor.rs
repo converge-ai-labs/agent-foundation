@@ -46,6 +46,8 @@ Run one foreground daemon:
 Run a foreground supervisor for HTTP or reverse WebSocket:
   a13n-envd supervise [daemon options]
 
+  --keep-awake MODE  Request idle sleep prevention during work: off (default) or active
+
 Use daemon under an external service manager; let that manager own restarts.
 Use supervise when no reliable service manager is available. It starts the same
 binary as a separate daemon child, with three lifetime replacement attempts and

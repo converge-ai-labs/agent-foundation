@@ -121,6 +121,14 @@ Pour HTTPS, retirez `A13N_ENVD_HTTP_PLAINTEXT_SCOPE` et définissez `A13N_ENVD_H
 
 Un redémarrage conserve l’identité de l’appareil, les fichiers de l’espace de travail et les identifiants, mais crée une nouvelle génération. Les clients doivent ouvrir une nouvelle Session.
 
+### Mise en veille automatique pendant le travail à distance
+
+`connect` et `connect-service` utilisent `--keep-awake active` par défaut. Envd demande au système de différer la mise en veille automatique jusqu’à la fin des tâches et au moins cinq minutes après la dernière demande de travail. Une connexion inactive ou un signal de maintien de connexion ne prolonge pas ce délai. Les tâches longues et les flux d’écran connectés peuvent décharger la batterie même si l’image reste fixe.
+
+Pour conserver la mise en veille habituelle, exécutez `a13n-envd connect work --keep-awake off`. Les démons autonomes utilisent `off` par défaut. Activez cette fonction avec `--keep-awake active`. Vous pouvez aussi définir `A13N_ENVD_KEEP_AWAKE` ou le champ JSON `keep_awake`.
+
+L’écran peut s’éteindre ou se verrouiller. Le verrouillage peut interrompre le contrôle du bureau. Une mise en veille manuelle, la fermeture du capot, une batterie faible ou les règles du système peuvent suspendre l’ordinateur. Linux nécessite la prise en charge de GNOME, KDE ou systemd-logind. Le courtier géré sous Linux laisse le système gérer l’alimentation.
+
 ## Identité native et sudo
 
 Sous Linux, Envd tourne par défaut sous le compte qui le lance. Pour abandonner les privilèges root au profit d’un compte non privilégié déjà créé, définissez à la fois `execution.uid` et `execution.gid` (ou `A13N_ENVD_EXECUTION_UID` et `A13N_ENVD_EXECUTION_GID`).
@@ -149,6 +157,7 @@ Envd peut échantillonner les métriques CPU, mémoire et disque des hôtes et d
 | `device_id`                                  | Identité stable de l’appareil (par défaut, le répertoire d’état de l’installation)                              |
 | `default_working_directory`                  | Répertoire de travail initial de la Session (par défaut, celui du démon au démarrage)                           |
 | `directory_discovery`                        | `true` : permet un parcours borné des répertoires avant l’ouverture de la Session                               |
+| `keep_awake`                                 | `off` / `active`                                                                                                |
 | `idle_timeout_ms` / `max_lifetime_ms`        | Délai d’inactivité par défaut de la Session (`3600000` ms) et durée de vie maximale                             |
 | `vm_startup_timeout_ms`                      | `120000` ms : délai d’admission au démarrage de la VM                                                           |
 | `execution.uid`, `execution.gid`             | Couple UID/GID Linux facultatif                                                                                 |

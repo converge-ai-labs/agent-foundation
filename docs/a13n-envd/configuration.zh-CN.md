@@ -143,6 +143,14 @@ a13n-envd --default-working-directory /absolute/path/to/workspace
 
 重启会保留 Device ID、工作区文件和凭据，但会开启新世代——客户端需要重新打开 Session。
 
+### 远程工作期间的自动睡眠
+
+`connect` 和 `connect-service` 默认采用 `--keep-awake active`。Envd 会请求系统暂缓因空闲而自动睡眠，直到任务全部结束，且距上次工作请求已满 5 分钟。空闲连接和心跳不会延长这段时间。长时间运行的任务或已接通的屏幕流会增加耗电量，即使画面没有变化。
+
+若要沿用系统的睡眠设置，运行 `a13n-envd connect work --keep-awake off`。独立启动的守护进程默认使用 `off`，可通过 `--keep-awake active` 启用。也可以设置环境变量 `A13N_ENVD_KEEP_AWAKE` 或 JSON 字段 `keep_awake`。
+
+屏幕仍可熄屏或锁定，锁屏后桌面控制可能不可用。手动睡眠、合盖、电量过低或系统策略仍可能让电脑进入睡眠。Linux 需要 GNOME、KDE 或 systemd-logind 提供支持。Linux 托管代理沿用系统的电源管理设置。
+
 ## 原生身份与 sudo
 
 在 Linux 上，Envd 默认以启动用户身份运行。若要从 root 降权至已预置的非 root 账号，需同时设置 `execution.uid` 与 `execution.gid`（或 `A13N_ENVD_EXECUTION_UID` 与 `A13N_ENVD_EXECUTION_GID`）。
@@ -171,6 +179,7 @@ Envd 支持采集宿主机/容器的 CPU、内存与磁盘指标，并通过 Pro
 | `device_id`                                  | 稳定设备标识（默认由安装状态目录持久化生成）                                |
 | `default_working_directory`                  | 会话初始工作目录（默认继承守护进程启动目录）                                |
 | `directory_discovery`                        | `true` —— 允许在打开会话前进行受限目录浏览                                  |
+| `keep_awake`                                 | `off` / `active`                                                            |
 | `idle_timeout_ms` / `max_lifetime_ms`        | 会话默认空闲超时（`3600000` 毫秒）与最大存活时间                            |
 | `vm_startup_timeout_ms`                      | `120000` 毫秒 —— VM 启动准入超时                                            |
 | `execution.uid`、`execution.gid`             | 可选的成对 Linux UID/GID                                                    |

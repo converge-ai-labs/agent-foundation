@@ -121,6 +121,14 @@ Para HTTPS, elimina `A13N_ENVD_HTTP_PLAINTEXT_SCOPE` y establece `A13N_ENVD_HTTP
 
 Un reinicio conserva el ID del dispositivo, los archivos del espacio de trabajo y las credenciales. Inicia una generación nueva, por lo que los clientes deben abrir otra sesión.
 
+### Suspensión automática durante el trabajo remoto
+
+`connect` y `connect-service` usan `--keep-awake active` de forma predeterminada. Envd pide al sistema que evite la suspensión por inactividad hasta que terminen las tareas y hayan pasado cinco minutos desde la última solicitud de trabajo. Una conexión inactiva o los mensajes de mantenimiento no prolongan ese plazo. Los trabajos largos y las transmisiones de pantalla conectadas pueden agotar la batería aunque la imagen no cambie.
+
+Para mantener la suspensión habitual, ejecuta `a13n-envd connect work --keep-awake off`. Los daemons independientes usan `off` de forma predeterminada. Activa la función con `--keep-awake active`. También puedes configurar `A13N_ENVD_KEEP_AWAKE` o el campo JSON `keep_awake`.
+
+La pantalla puede apagarse o bloquearse. El bloqueo puede interrumpir el control del escritorio. La suspensión manual, el cierre de la tapa, la batería baja o las directivas del sistema pueden suspender el equipo. Linux requiere compatibilidad con GNOME, KDE o systemd-logind. El intermediario administrado de Linux deja la gestión de energía en manos del sistema.
+
 ## Identidad nativa y sudo
 
 En Linux, Envd se ejecuta por defecto como el usuario que lo inicia. Para pasar de root a una cuenta sin privilegios ya aprovisionada, configura tanto `execution.uid` como `execution.gid` (o `A13N_ENVD_EXECUTION_UID` y `A13N_ENVD_EXECUTION_GID`).
@@ -149,6 +157,7 @@ Envd puede tomar muestras de métricas de CPU, memoria y disco del equipo o cont
 | `device_id`                                  | Identidad estable del dispositivo; por defecto, el directorio de estado de la instalación             |
 | `default_working_directory`                  | Directorio de trabajo inicial de la sesión; por defecto, el directorio desde el que arrancó el daemon |
 | `directory_discovery`                        | `true`: permite explorar directorios con límites antes de abrir una sesión                            |
+| `keep_awake`                                 | `off` / `active`                                                                                      |
 | `idle_timeout_ms` / `max_lifetime_ms`        | Tiempo de inactividad predeterminado de la sesión (`3600000` ms) y duración máxima                    |
 | `vm_startup_timeout_ms`                      | `120000` ms: tiempo máximo de admisión para arrancar la VM                                            |
 | `execution.uid`, `execution.gid`             | Par opcional de UID y GID en Linux                                                                    |
