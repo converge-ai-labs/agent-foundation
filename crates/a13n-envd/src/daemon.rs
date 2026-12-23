@@ -199,12 +199,14 @@ pub(crate) struct SessionResources {
     processes: u64,
     transfers: u64,
     retained_output_bytes: u64,
+    metrics_incomplete: bool,
     work_active: bool,
     work_unknown: bool,
 }
 
 impl SessionResources {
     fn add(&mut self, other: Self) {
+        self.metrics_incomplete |= other.metrics_incomplete;
         self.work_active |= other.work_active;
         self.work_unknown |= other.work_unknown;
         self.processes += other.processes;
@@ -421,7 +423,7 @@ impl Daemon {
         let sessions: Vec<_> = self.sessions.try_lock().ok()?.values().cloned().collect();
         let mut total = SessionResources::default();
         for session in sessions {
-            total.add(session.local_resources()?);
+            total.add(session.local_resources());
         }
         Some(total)
     }
@@ -441,7 +443,7 @@ impl Daemon {
             retained_output_bytes: None,
         };
         let (total, complete) = Self::collect_resources(sessions).await;
-        if complete {
+        if complete && !total.metrics_incomplete {
             metrics.processes = Some(total.processes);
             metrics.transfers = Some(total.transfers);
             metrics.retained_output_bytes = Some(total.retained_output_bytes);
@@ -470,10 +472,8 @@ impl Daemon {
                         .resources()
                         .await
                 });
-            } else if let Some(resources) = session.local_resources() {
-                total.add(resources);
             } else {
-                complete = false;
+                total.add(session.local_resources());
             }
         }
         // One deadline for the entire fleet. A missing reply cannot hide other live jobs.
@@ -1182,7 +1182,6 @@ impl Daemon {
                 }
             }
         };
-        let _activity = self.activity.request(method.name);
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if let Some(session) = &session
             && session.remote.is_some()
@@ -1191,19 +1190,18 @@ impl Daemon {
                 "egress.update" | "session.close" | "session.detach"
             )
         {
-            return match session
-                .relay(
-                    carrier,
-                    &self.activity,
-                    request,
-                    deadline.expect("Session request deadline"),
-                )
+            let deadline = deadline.expect("Session request deadline");
+            let relay = session.relay(carrier, &self.activity, request, deadline);
+            return match self
+                .activity
+                .relay(method.name, deadline.into(), relay)
                 .await
             {
                 Ok(response) => response,
                 Err(error) => error_response(error),
             };
         }
+        let _activity = self.activity.request(method.name);
         // The resource-creating handlers check typed parameters and reclaim before
         // taking the history read guard. Other methods can protect history immediately.
         let deferred = matches!(request.method.as_str(), "process.start" | "shell.exec")
@@ -1923,20 +1921,25 @@ impl Session {
         Ok(())
     }
 
-    fn local_resources(&self) -> Option<SessionResources> {
-        let (processes, running) = self
+    fn local_resources(&self) -> SessionResources {
+        let execution = self
             .execution
             .as_ref()
-            .map_or(Some((0, false)), ExecutionManager::resources)?;
-        let (transfers, streaming) = self.transfers.resources()?;
+            .map_or(Some((0, false)), ExecutionManager::resources);
+        let transfers = self.transfers.active_count();
+        let retained = self.retention.retained_bytes();
         let owned = self.operations.work_active();
-        Some(SessionResources {
-            processes,
-            transfers,
-            work_active: running || owned == Some(true) || streaming == Some(true),
-            work_unknown: owned.is_none() || streaming.is_none(),
-            retained_output_bytes: self.retention.retained_bytes()?,
-        })
+        // Busy metric samplers must not hide known work, locally or in a worker reply.
+        SessionResources {
+            processes: execution.map_or(0, |(count, _)| count),
+            transfers: transfers.unwrap_or_default(),
+            retained_output_bytes: retained.unwrap_or_default(),
+            metrics_incomplete: execution.is_none() || transfers.is_none() || retained.is_none(),
+            work_active: self.transfers.work_active()
+                || execution.is_some_and(|(_, running)| running)
+                || owned == Some(true),
+            work_unknown: execution.is_none() || owned.is_none(),
+        }
     }
 }
 
@@ -7577,7 +7580,69 @@ mod tests {
                 Poll::Ready(None)
             ));
         }
+        {
+            let _busy_output = fixture.retention.hold_registry();
+            assert!(matches!(
+                std::pin::pin!(fixture.device.work_active()).poll(&mut context),
+                Poll::Ready(Some(false))
+            ));
+            let Poll::Ready(Some(metrics)) =
+                std::pin::pin!(fixture.device.resource_metrics()).poll(&mut context)
+            else {
+                panic!("session totals should remain available");
+            };
+            assert_eq!(
+                (
+                    metrics.processes,
+                    metrics.transfers,
+                    metrics.retained_output_bytes
+                ),
+                (None, None, None)
+            );
+        }
         assert_eq!(fixture.device.resource_metrics().await.unwrap().sessions, 1);
+    }
+
+    #[tokio::test]
+    async fn slow_upload_stays_active_while_the_writer_is_locked() {
+        use crate::eip::{DataFrame, DataFrameKind, FileWriterHandle};
+        let tree = TempTree::new();
+        let fixture = Fixture::new(&Config::for_test("env-test"), 8);
+        initialize(&fixture).await;
+        let opened = fixture
+            .call(
+                "file.open_writer",
+                json!({
+                    "context": {"operation_id":"slow-upload"},
+                    "path": {"path":crate::device_path::from_native(&tree.child("file")).unwrap()},
+                    "mode":"create",
+                }),
+            )
+            .await;
+        let handle = opened["result"]["writer"].as_str().unwrap().to_owned();
+        fixture
+            .transfers
+            .handle_frame(DataFrame {
+                session_id: fixture.descriptor.session_id.clone(),
+                kind: DataFrameKind::Attach,
+                handle: handle.clone(),
+                offset: 0,
+                payload: Vec::new(),
+                reset_status: None,
+            })
+            .await
+            .unwrap();
+        {
+            let _syncing = fixture.transfers.hold_writer(&handle).await;
+            assert_eq!(fixture.device.work_active().await, Some(true));
+            assert!(fixture.device.local_resources().unwrap().work_active);
+        }
+        fixture
+            .transfers
+            .abort_writer(&FileWriterHandle(handle))
+            .await
+            .unwrap();
+        assert_eq!(fixture.device.work_active().await, Some(false));
     }
 
     #[tokio::test]

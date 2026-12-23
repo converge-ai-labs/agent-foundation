@@ -286,12 +286,17 @@ impl Relay<'_> {
                 let Some(text) = assembly.chunk(&frame)? else {
                     return Ok(None);
                 };
-                let text = match &mut self.epoch {
+                let (text, command) = match &mut self.epoch {
                     Some(epoch) => epoch.command(&text).map_err(End::epoch_error)?,
-                    None => text,
+                    None => {
+                        let command = self.activity.enabled() && super::epoch::is_command(&text);
+                        (text, command)
+                    }
                 };
                 self.verified()?;
-                self.activity.pulse();
+                if command {
+                    self.activity.pulse();
+                }
                 Ok(Some(Message::text(text)))
             }
             Some(Ok(Message::Pong(bytes))) => {
@@ -493,6 +498,22 @@ mod tests {
             )
             .unwrap();
         assert_eq!(*pong.borrow(), 9);
+        for text in [
+            "not-json",
+            r#"[1,"Page.enable"]"#,
+            r#"{"method":"Page.enable"}"#,
+            r#"{"id":1}"#,
+            r#"{"id":0,"method":"Page.enable"}"#,
+            r#"{"id":1,"method":""}"#,
+            r#"{"id":1,"method":42}"#,
+        ] {
+            let frame = frames(text).unwrap().next().unwrap();
+            let forwarded = relay
+                .host_frame(Some(Ok(frame)), &mut assembly, 9, &pong)
+                .unwrap();
+            assert_eq!(forwarded, Some(Message::text(text)));
+            assert_eq!(activity.snapshot(), (0, None));
+        }
         let command = format!(
             r#"{{"id":1,"method":"Page.enable","params":{{"value":"{}"}}}}"#,
             "x".repeat(PAYLOAD_LIMIT)

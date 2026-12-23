@@ -1,7 +1,7 @@
 //! Use only suspend-specific desktop inhibitors. A generic idle inhibitor can
 //! suppress screen locking. Keep both the desktop cookie and login1 fd local.
 use std::{
-    ffi::{CStr, c_char, c_int, c_void},
+    ffi::{CStr, CString, c_char, c_int, c_void},
     io, ptr,
     sync::OnceLock,
 };
@@ -50,6 +50,7 @@ sd_bus! {
     sd_bus_set_method_call_timeout: unsafe extern "C" fn(Handle, u64) -> c_int,
     sd_bus_call_method: unsafe extern "C" fn(Handle, Str, Str, Str, Str, *mut BusError, *mut Handle, Str, ...) -> c_int,
     sd_bus_message_read: unsafe extern "C" fn(Handle, Str, ...) -> c_int,
+    sd_bus_message_get_sender: unsafe extern "C" fn(Handle) -> Str,
     sd_bus_message_unref: unsafe extern "C" fn(Handle) -> Handle,
     sd_bus_get_property_string: unsafe extern "C" fn(Handle, Str, Str, Str, Str, *mut BusError, *mut Str) -> c_int,
     sd_bus_error_free: unsafe extern "C" fn(*mut BusError),
@@ -84,10 +85,31 @@ impl Desktop {
     }
 }
 
+// Cookies can be reused after a desktop service restart. Release only on
+// the original connection, never on a new owner of the well-known name.
+struct DesktopCookie {
+    desktop: Desktop,
+    sender: CString,
+    value: u32,
+}
+
+impl DesktopCookie {
+    fn new(desktop: Desktop, sender: Option<&CStr>, value: u32) -> io::Result<Self> {
+        let sender = sender
+            .filter(|name| name.to_bytes().starts_with(b":"))
+            .ok_or(io::ErrorKind::InvalidData)?;
+        Ok(Self {
+            desktop,
+            sender: sender.to_owned(),
+            value,
+        })
+    }
+}
+
 pub(super) struct Inhibitor {
     api: &'static Api,
     bus: Handle,
-    cookie: Option<(Desktop, u32)>,
+    cookie: Option<DesktopCookie>,
     // login1 returns a Unix fd owned by this message until unref.
     reply: Handle,
 }
@@ -185,8 +207,11 @@ impl Inhibitor {
             {
                 return Err(io::ErrorKind::InvalidData.into());
             }
+            // The reply owns the nullable sender string until unref.
+            let sender = (self.api.sd_bus_message_get_sender)(self.reply);
+            let sender = (!sender.is_null()).then(|| CStr::from_ptr(sender));
+            self.cookie = Some(DesktopCookie::new(desktop, sender, cookie)?);
         }
-        self.cookie = Some((desktop, cookie));
         Ok(())
     }
 
@@ -250,9 +275,9 @@ impl Inhibitor {
     }
 
     fn release(&mut self) -> io::Result<()> {
-        if let Some((desktop, cookie)) = self.cookie.take() {
-            let (name, path, interface) = desktop.service();
-            let method = match desktop {
+        if let Some(cookie) = self.cookie.take() {
+            let (_, path, interface) = cookie.desktop.service();
+            let method = match cookie.desktop {
                 Desktop::Gnome => c"Uninhibit",
                 Desktop::Kde => c"ReleaseInhibition",
             };
@@ -260,14 +285,14 @@ impl Inhibitor {
             check(unsafe {
                 (self.api.sd_bus_call_method)(
                     self.bus,
-                    name.as_ptr(),
+                    cookie.sender.as_ptr(),
                     path.as_ptr(),
                     interface.as_ptr(),
                     method.as_ptr(),
                     ptr::null_mut(),
                     ptr::null_mut(),
                     c"u".as_ptr(),
-                    cookie,
+                    cookie.value,
                 )
             })?;
         }
@@ -327,6 +352,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn desktop_cookie_targets_the_unique_reply_sender_only() {
+        for desktop in [Desktop::Gnome, Desktop::Kde] {
+            let original = DesktopCookie::new(desktop, Some(c":1.71"), 1).unwrap();
+            let restarted = DesktopCookie::new(desktop, Some(c":1.72"), 1).unwrap();
+            assert_eq!(original.sender.as_c_str(), c":1.71");
+            assert_ne!(original.sender, restarted.sender);
+            assert!(DesktopCookie::new(desktop, None, 1).is_err());
+            assert!(DesktopCookie::new(desktop, Some(desktop.service().0), 1).is_err());
+        }
+    }
+
+    #[test]
     fn login_inhibition_is_limited_to_idle_sleep_and_legacy_mode_errors() {
         for action in [c"ignore", c"lock", c"poweroff", c"reboot", c"unknown"] {
             assert!(!sleep_action(action));
@@ -365,7 +402,7 @@ mod tests {
             Ok(mut request) => {
                 eprintln!(
                     "acquired live inhibitor: {:?}",
-                    request.cookie.map(|(desktop, _)| desktop)
+                    request.cookie.as_ref().map(|cookie| cookie.desktop)
                 );
                 request.release().unwrap();
             }

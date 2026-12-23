@@ -123,12 +123,21 @@ pub(crate) enum KeepAwakeMode {
     Active,
 }
 
+fn deserialize_keep_awake<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<KeepAwakeMode>, D::Error> {
+    use serde::de::IntoDeserializer;
+    let mode = String::deserialize(deserializer)?;
+    KeepAwakeMode::deserialize(mode.into_deserializer()).map(Some)
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileConfig {
     #[serde(default)]
     health: crate::health::Options,
     monitoring: Option<crate::monitoring::Options>,
+    #[serde(default, deserialize_with = "deserialize_keep_awake")]
     keep_awake: Option<KeepAwakeMode>,
     #[serde(default)]
     browser: BrowserConfig,
@@ -2085,6 +2094,9 @@ mod tests {
             r#"{"execution":{"allow_sudoo":false}}"#,
             r#"{"limits":{"max_sessions":"8"}}"#,
             r#"{"egress":{"enabled":1}}"#,
+            r#"{"keep_awake":null}"#,
+            r#"{"keep_awake":{"active":null}}"#,
+            r#"{"keep_awake":"Active"}"#,
         ] {
             assert!(super::parse_config_json(text.as_bytes(), "environment").is_err());
         }

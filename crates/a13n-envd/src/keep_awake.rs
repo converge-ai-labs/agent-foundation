@@ -75,6 +75,26 @@ impl Activity {
         }
     }
 
+    // A worker mutation may still deliver a receipt after its deadline. Only
+    // expire the direct lease; native work then follows the bounded fleet probe.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub(crate) async fn relay<F: Future>(
+        &self,
+        method: &str,
+        deadline: Instant,
+        reply: F,
+    ) -> F::Output {
+        let Some(lease) = self.request(method) else {
+            return reply.await;
+        };
+        tokio::pin!(reply);
+        tokio::select! {
+            result = &mut reply => return result,
+            _ = sleep_until(deadline) => drop(lease),
+        }
+        reply.await
+    }
+
     pub(crate) fn lease(&self) -> Option<Lease<'_>> {
         self.begin(false)
     }
@@ -88,6 +108,10 @@ impl Activity {
             }
         });
         Some(Lease(sender))
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        self.0.is_some()
     }
 
     pub(crate) fn pulse(&self) {
@@ -134,6 +158,14 @@ impl Controller {
     }
 }
 
+fn acquisition_warning(error: &io::Error) -> serde_json::Value {
+    serde_json::json!({
+        "level": "warning",
+        "event": "a13n-envd.keep_awake.unavailable",
+        "error": error.to_string(),
+    })
+}
+
 async fn run<W: Future<Output = Option<bool>>, A: Future<Output = io::Result<Held>>>(
     stopped: oneshot::Receiver<()>,
     mut activity: watch::Receiver<State>,
@@ -177,7 +209,7 @@ async fn run<W: Future<Output = Option<bool>>, A: Future<Output = io::Result<Hel
                         Ok(request) => held = Some(request),
                         Err(error) => {
                             if !warned {
-                                eprintln!("a13n-envd: cannot prevent idle sleep: {error}");
+                                eprintln!("{}", acquisition_warning(&error));
                                 warned = true;
                             }
                             retry = Instant::now() + RETRY;
@@ -409,6 +441,46 @@ mod tests {
         advance(RECHECK).await;
         assert!(poll!(&mut task).is_pending());
         assert!(!fake.held());
+    }
+
+    #[test]
+    fn acquisition_warning_is_one_structured_log_line() {
+        let error = io::Error::other("denied\nby policy");
+        let line = acquisition_warning(&error).to_string();
+        assert_eq!(line.lines().count(), 1);
+        let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(event["level"], "warning");
+        assert_eq!(event["event"], "a13n-envd.keep_awake.unavailable");
+        assert_eq!(event["error"], error.to_string());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[tokio::test(start_paused = true)]
+    async fn wedged_relay_expires_only_the_lease_and_preserves_the_late_reply() {
+        let activity = Activity::new(KeepAwakeMode::Active);
+        let fake = Fake::default();
+        let (_stop, stopped) = oneshot::channel();
+        let mut controller = pin!(fake.controller(&activity, stopped, false));
+        let (send, reply) = oneshot::channel();
+        let deadline = Instant::now() + TAIL + RECHECK;
+        let mut relay = pin!(activity.relay("shell.exec", deadline, reply));
+        assert!(poll!(&mut relay).is_pending());
+        assert!(poll!(&mut controller).is_pending());
+        advance(TAIL).await;
+        assert!(poll!(&mut controller).is_pending());
+        assert_eq!(activity.snapshot().0, 1);
+        assert_eq!(fake.probes.get(), 0);
+        advance(RECHECK).await;
+        assert!(poll!(&mut relay).is_pending());
+        assert_eq!(activity.snapshot().0, 0);
+        assert!(poll!(&mut controller).is_pending());
+        assert_eq!(fake.probes.get(), 1);
+        assert!(fake.held());
+        advance(RECHECK).await;
+        assert!(poll!(&mut controller).is_pending());
+        assert!(!fake.held());
+        send.send("receipt").unwrap();
+        assert_eq!(relay.await.unwrap(), "receipt");
     }
 
     #[tokio::test(start_paused = true)]

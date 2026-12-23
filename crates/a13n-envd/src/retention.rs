@@ -655,6 +655,11 @@ impl RetentionStore {
         self.inner.quota.usage()
     }
 
+    #[cfg(test)]
+    pub(crate) fn hold_registry(&self) -> impl Drop {
+        self.objects()
+    }
+
     fn objects(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<OutputObject>>> {
         self.inner
             .objects

@@ -370,7 +370,7 @@ mod tests {
         let resources = serde_json::to_value(client.resources().await.unwrap()).unwrap();
         assert_eq!(
             resources,
-            json!({"processes":0,"transfers":0,"retained_output_bytes":0,"work_active":false,"work_unknown":false})
+            json!({"processes":0,"transfers":0,"retained_output_bytes":0,"metrics_incomplete":false,"work_active":false,"work_unknown":false})
         );
         let (send, mut frames) = mpsc::channel(8);
         client.attach(send, Default::default());
