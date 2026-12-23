@@ -250,6 +250,7 @@ async def test_carrier_lost_mid_stop_cannot_leave_stopping_cached(recovery):
         await browsers.disconnected(peer.carrier)
         raise EIPClientError()
 
+    peer.drop()
     peer.browser_stop = lose_carrier
     with pytest.raises(DeviceBrowserError):
         await browsers.stop("device", BrowserStopAction.STOP)
@@ -324,3 +325,111 @@ async def test_browser_without_root_sessions_remains_usable_but_cannot_resume(re
     assert (await browsers.describe("device")).phase == "connected"
     await browsers.disconnected(peer.carrier)
     assert not browsers.snapshot("device").auto_reconnect
+
+
+async def test_interrupted_first_scope_cannot_follow_a_later_carrier(recovery):
+    browsers, _ = recovery
+    peer = Peer(browsers)
+    await peer.start()
+    binding = browsers.binding("device", "attempted").backend
+    await browsers.disconnected(peer.carrier)
+    recovering = Peer(browsers)
+    recovering.drop("carrier_lost")
+    entered = asyncio.Event()
+
+    async def stall(*args, **kwargs):
+        entered.set()
+        await asyncio.Future()
+
+    async def disconnect():
+        await entered.wait()
+        await browsers.disconnected(recovering.carrier)
+
+    recovering.browser_open_resumable_cdp = stall
+    await browsers.attach(recovering.carrier)
+    loss = asyncio.create_task(disconnect())
+    with pytest.raises(BrowserError, match="interrupted"):
+        await binding._scope()
+    await loss
+    replacement = Peer(browsers)
+    replacement.drop("carrier_lost")
+    await browsers.attach(replacement.carrier)
+    assert await replacement.settle()
+    assert "Start a new Run" in binding.status()
+    with pytest.raises(BrowserError, match="Start a new Run"):
+        await binding._scope()
+    await browsers.close()
+
+
+@pytest.mark.parametrize("offline", [False, True])
+async def test_disconnect_waits_for_slow_detach_and_releases_rotated_slot(recovery, offline):
+    browsers, delays = recovery
+    peer = Peer(browsers)
+    await peer.start()
+    if offline:
+        await browsers.disconnected(peer.carrier)
+        assert (await browsers.stop("device", BrowserStopAction.DISCONNECT)).disconnect_pending
+        peer = Peer(browsers)
+    peer.drop("carrier_lost")
+    peer.transient = ["stopping"] * 24
+    if offline:
+        await browsers.attach(peer.carrier)
+        await peer.settle()
+    else:
+        await browsers.stop("device", BrowserStopAction.DISCONNECT)
+    assert sum(delays) == 12
+    assert peer.stops == [("rotated", "disconnect")]
+    assert not browsers.snapshot("device").disconnect_pending
+
+
+async def test_offline_disconnect_timeout_keeps_cleanup_pending(recovery):
+    browsers, _ = recovery
+    peer = Peer(browsers)
+    await peer.start()
+    await browsers.disconnected(peer.carrier)
+    await browsers.stop("device", BrowserStopAction.DISCONNECT)
+    replacement = Peer(browsers)
+    replacement.transient = ["stopping"] * 40
+    await browsers.attach(replacement.carrier)
+    await replacement.settle()
+    assert browsers.snapshot("device").disconnect_pending
+    assert not replacement.stops
+
+
+@pytest.mark.parametrize("fallback", ["no_endpoint", "no_listener"])
+async def test_managed_fallback_reason_during_close_is_not_a_recovery_failure(recovery, fallback):
+    browsers, _ = recovery
+    peer = Peer(browsers, mode="managed")
+    await peer.start()
+    peer.drop("tunnel_closed")
+    active = peer.state.model_copy(update={"phase": "connected", "reason": fallback})
+    peer.browser_describe = AsyncMock(
+        side_effect=[active] * 10 + [peer.state, peer.state.model_copy(update={"phase": "opening"})]
+    )
+    await peer.disconnect()
+    assert browsers.snapshot("device").phase == "connected"
+    assert peer.prepares == 1 and len(peer.opens) == 2 and peer.opens[0][2] == peer.opens[1][2]
+    await browsers.close()
+
+
+@pytest.mark.parametrize("retained", ["first", "unrelated"])
+async def test_failed_initial_verification_releases_only_its_own_retained_socket(recovery, monkeypatch, retained):
+    browsers, _ = recovery
+    peer = Peer(browsers)
+
+    async def fail_verification(transport, **kwargs):
+        peer.drop("tunnel_closed", retained)
+        peer.transient = ["stopping"] * 10
+        await browsers.tunnel_closed(peer.pending, transport)
+        raise BrowserError("CDP verification failed")
+
+    monkeypatch.setattr(browser.Chromium, "from_transport", fail_verification)
+    await browsers.attach(peer.carrier)
+    await browsers.prepare("device", DeviceBrowserPrepare())
+    assert await peer.settle() is None
+    if peer.carrier.task is not None:
+        await peer.settle()
+    assert peer.stops == ([("rotated", "disconnect")] if retained == "first" else [])
+    status = browsers.snapshot("device")
+    assert status.phase == "failed" and not status.auto_reconnect and not status.resumable
+    assert peer.prepares == len(peer.opens) == 1
