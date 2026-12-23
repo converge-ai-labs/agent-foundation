@@ -9,6 +9,9 @@ const urlModule = normalizePath(
 );
 const template = new URL(`./src/${fileName}`, import.meta.url);
 const entry = fileURLToPath(new URL("./src/mermaid-frame.ts", import.meta.url));
+const styleModule = fileURLToPath(
+  new URL("./src/mermaid-style.ts", import.meta.url),
+);
 
 async function buildFrame() {
   // Bundle all diagram types into one classic script. An opaque document can
@@ -51,7 +54,7 @@ export function mermaidFrame(): Plugin {
     configureServer(server) {
       devUrl = `${server.config.base}assets/${fileName}`;
       let frame: ReturnType<typeof buildFrame> | undefined;
-      const files = [entry, fileURLToPath(template)];
+      const files = [entry, styleModule, fileURLToPath(template)];
       server.watcher.add(files);
       server.watcher.on("change", (path) => {
         if (files.includes(path)) frame = undefined;
@@ -74,6 +77,7 @@ export function mermaidFrame(): Plugin {
       if (devUrl) return `export default ${JSON.stringify(devUrl)};`;
       const { html, licenses } = await buildFrame();
       this.addWatchFile(entry);
+      this.addWatchFile(styleModule);
       this.addWatchFile(fileURLToPath(template));
       this.emitFile({
         type: "asset",

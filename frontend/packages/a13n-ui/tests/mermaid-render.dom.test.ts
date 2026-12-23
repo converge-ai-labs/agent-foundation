@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { renderDiagram } from "../src/mermaid-render";
+import { parseSvgSize, renderDiagram } from "../src/mermaid-render";
+import { buildMermaidTheme, refineDiagramSvg } from "../src/mermaid-style";
 import type { FrameReply } from "../src/mermaid-protocol";
 
 function reply(frame: HTMLIFrameElement, data: FrameReply, origin = "null") {
@@ -84,4 +85,81 @@ it("queues complete diagrams in one opaque frame, ignores unrelated replies and 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("emits concrete Mermaid theme tokens without CSS variables or legacy blue edge fill", () => {
+  for (const dark of [false, true]) {
+    const theme = buildMermaidTheme(dark);
+    expect(theme.themeCSS).not.toContain("var(--");
+    expect(theme.themeVariables.secondaryColor).not.toBe("#eff6ff");
+    expect(theme.themeVariables.edgeLabelBackground).toBe(
+      theme.palette.edgeLabelBg,
+    );
+  }
+  const skinned = buildMermaidTheme(false, {
+    primaryColor: "#fefefe",
+    primaryTextColor: "#111111",
+    primaryBorderColor: "#cccccc",
+    lineColor: "#666666",
+    background: "#fafafa",
+  });
+  expect(skinned.palette.nodeFill).toBe("#fefefe");
+  expect(skinned.palette.edgeLabelBg).toBe("#fafafa");
+  expect(skinned.themeCSS).toContain("background-color: #fafafa");
+});
+
+it("refines rendered Mermaid SVG nodes, markers, and subgraph headers safely", () => {
+  const doc = new DOMParser().parseFromString(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+      <defs>
+        <marker id="arrow" markerWidth="12" markerHeight="12" viewBox="0 0 10 10"/>
+        <marker id="small" markerWidth="8" markerHeight="8" viewBox="0 0 8 8"/>
+      </defs>
+      <g class="cluster">
+        <rect x="20" y="10" width="220" height="120"/>
+        <g class="cluster-label" transform="translate(80, 18)">
+          <foreignObject width="90" height="20"><div>Runtime</div></foreignObject>
+        </g>
+      </g>
+      <g class="cluster" id="narrow">
+        <rect x="260" y="10" width="70" height="80"/>
+        <g class="cluster-label" transform="translate(270, 18)">
+          <foreignObject width="50" height="20"><div>Tiny</div></foreignObject>
+        </g>
+      </g>
+      <g class="node" filter="url(#drop-shadow)">
+        <rect x="40" y="50" width="100" height="40"/>
+      </g>
+    </svg>`,
+    "image/svg+xml",
+  );
+  const svg = doc.documentElement;
+  refineDiagramSvg(svg, "#8b95a5");
+
+  expect(svg.querySelector(".node")?.getAttribute("filter")).toBeNull();
+  expect(svg.querySelector(".node rect")?.getAttribute("rx")).toBe("10");
+  expect(svg.querySelector("#arrow")?.getAttribute("markerWidth")).toBe("8.64");
+  expect(svg.querySelector("#arrow")?.getAttribute("viewBox")).toBe(
+    "0 0 10 10",
+  );
+  expect(svg.querySelector("#small")?.getAttribute("markerWidth")).toBe("8");
+
+  const wideCluster = svg.querySelector("g.cluster")!;
+  expect(wideCluster.querySelector("rect")?.getAttribute("rx")).toBe("12");
+  expect(wideCluster.querySelector("circle.a13n-cluster-dot")).not.toBeNull();
+  expect(
+    wideCluster.querySelector("g.cluster-label")?.getAttribute("transform"),
+  ).toBe("translate(44, 18)");
+
+  const narrowCluster = svg.querySelector("#narrow")!;
+  expect(narrowCluster.querySelector("circle.a13n-cluster-dot")).toBeNull();
+  expect(
+    narrowCluster.querySelector("g.cluster-label")?.getAttribute("transform"),
+  ).toBe("translate(270, 18)");
+
+  expect(
+    parseSvgSize(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400.2 199.4"/>',
+    ),
+  ).toEqual({ width: 401, height: 200 });
 });

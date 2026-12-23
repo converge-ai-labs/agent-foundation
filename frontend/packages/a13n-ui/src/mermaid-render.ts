@@ -23,7 +23,8 @@ const failureMessages = {
 
 type FailureReason = (typeof failureMessages)[keyof typeof failureMessages];
 type DiagramResult =
-  { src: string; reason?: never } | { src?: never; reason: FailureReason };
+  | { src: string; width?: number; height?: number; reason?: never }
+  | { src?: never; width?: never; height?: never; reason: FailureReason };
 
 // Mermaid shares mutable parser and theme state. Send one job at a time.
 let queue: Promise<unknown> = Promise.resolve();
@@ -31,6 +32,29 @@ let iframe: HTMLIFrameElement | undefined;
 let serial = 0;
 let unavailableThrough = 0;
 const timeoutMs = 8_000;
+
+export function parseSvgSize(
+  svg: string,
+): { width: number; height: number } | undefined {
+  const root = new DOMParser().parseFromString(
+    svg,
+    "image/svg+xml",
+  ).documentElement;
+  const box = root
+    .getAttribute("viewBox")
+    ?.trim()
+    .split(/[\s,]+/)
+    .map(Number);
+  if (
+    root.nodeName !== "svg" ||
+    box?.length !== 4 ||
+    !box.every(Number.isFinite) ||
+    box[2] <= 0 ||
+    box[3] <= 0
+  )
+    return undefined;
+  return { width: Math.ceil(box[2]), height: Math.ceil(box[3]) };
+}
 
 // Mermaid emits width="100%" without a height, which gives an <img> a 300×150
 // default box and shrinks tall diagrams until their labels are unreadable.
@@ -108,10 +132,14 @@ function renderInFrame(
         send();
       } else if (ready && data?.kind === "mermaid-result" && data.id === id) {
         if (data.reason) finish({ reason: failureMessages[data.reason] });
-        else if (typeof data.svg === "string")
+        else if (typeof data.svg === "string") {
+          const sized = intrinsicSize(data.svg);
+          const dimensions = parseSvgSize(sized);
           finish({
-            src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(intrinsicSize(data.svg))}`,
+            src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(sized)}`,
+            ...dimensions,
           });
+        }
       }
     }
     window.addEventListener("message", receive);
