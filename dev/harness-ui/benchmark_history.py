@@ -11,9 +11,11 @@ import asyncio
 import json
 import statistics
 import tempfile
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
+from unittest.mock import patch
 
 from a13n_harness import HarnessState
 from a13n_harness_ui.display_history import (
@@ -25,7 +27,6 @@ from a13n_harness_ui.display_history import (
 from a13n_harness_ui.settings import StorageSettings
 from a13n_harness_ui.storage import Continuation, StoredContinuation, open_local_store
 from a13n_harness_ui.storage.continuations import publish_continuation, read_continuation
-from a13n_harness_ui.storage.contracts import ReferencedContinuation
 from a13n_harness_ui.storage.display import DisplayArchive, read_display, seal_display
 from a13n_harness_ui.storage.objects import ObjectKind, ObjectRef
 from a13n_stream_protocol.display import DisplayFold
@@ -50,14 +51,33 @@ async def publish(objects, value):
     return (await objects.publish_model(object_kind=ObjectKind.continuation, value=value)).ref
 
 
+async def load_checkpoint(objects, reference, mode):
+    if mode == "legacy":
+        return await objects.read_model(reference, StoredContinuation)
+    return await read_continuation(objects, reference, include_display=True)
+
+
 async def checkpoint_sizes(objects, reference, mode):
-    refs = {"manifest": reference}
-    if mode == "referenced":
-        manifest = await objects.read_model(reference, ReferencedContinuation)
-        refs["native"] = manifest.native_state
-        if manifest.display is not None:
-            refs["display"] = manifest.display
-    return {name: len((await objects.read(ref)).model_dump_json().encode()) for name, ref in refs.items()}
+    labels = {
+        ObjectKind.continuation: "manifest",
+        ObjectKind.continuation_state: "native",
+        ObjectKind.continuation_display: "display",
+    }
+    envelope_sizes = {}
+    decompress = objects._decompress_path
+
+    def count(path):
+        data = decompress(path)
+        if path not in envelope_sizes:
+            envelope_sizes[path] = (json.loads(data)["object_kind"], len(data))
+        return data
+
+    with patch.object(objects, "_decompress_path", count):
+        await load_checkpoint(objects, reference, mode)
+    sizes = Counter()
+    for kind, size in envelope_sizes.values():
+        sizes[labels.get(kind, kind)] += size
+    return sizes
 
 
 async def measure(count: int, repeats: int, single_turn: bool = False):
@@ -112,11 +132,7 @@ async def measure(count: int, repeats: int, single_turn: bool = False):
                     timer = asyncio.create_task(heartbeat())
                     await asyncio.sleep(0.01)
                     start = perf_counter()
-                    loaded = (
-                        await store.objects.read_model(reference, StoredContinuation)
-                        if mode == "legacy"
-                        else await read_continuation(store.objects, reference, include_display=True)
-                    )
+                    loaded = await load_checkpoint(store.objects, reference, mode)
                     read_seconds = perf_counter() - start
                     start = perf_counter()
                     collector = None
