@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="img" aria-label="Sixteen groups of tools connect to the model through five fixed controls. One path is active.">
+  <text class="pt ink" x="140" y="51" text-anchor="middle">16 groups</text>
+  <text class="pt acc" x="370" y="51" text-anchor="middle">5 controls</text>
+  <text class="pt ink" x="587" y="51" text-anchor="middle">model</text>
+  <path class="pf" d="M46 70H674M46 292H674"/>
+  <path class="pf dash" d="M221 117H252L298 95H325M221 159H252L298 137H325M221 201H252L298 221H325M221 243H252L298 263H325M415 95H439L489 146H513M415 137H439L489 163H513M415 221H439L489 197H513M415 263H439L489 214H513"/>
+  <path class="pl" d="M59 102h33v30H59zM102 102h33v30h-33zM145 102h33v30h-33zM188 102h33v30h-33zM59 144h33v30H59zM102 144h33v30h-33zM145 144h33v30h-33zM59 186h33v30H59zM102 186h33v30h-33zM145 186h33v30h-33zM188 186h33v30h-33zM59 228h33v30H59zM102 228h33v30h-33zM145 228h33v30h-33zM188 228h33v30h-33z"/>
+  <path class="pf" d="M66 112h19m-19 9h11M109 112h19m-19 9h13M152 112h19m-19 9h9M195 112h19m-19 9h12M66 154h19m-19 9h12M109 154h19m-19 9h9M152 154h19m-19 9h13M66 196h19m-19 9h9M109 196h19m-19 9h13M152 196h19m-19 9h15M195 196h19m-19 9h10M66 238h19m-19 9h14M109 238h19m-19 9h12M152 238h19m-19 9h10M195 238h19m-19 9h13"/>
+  <rect class="band" x="188" y="144" width="33" height="30"/>
+  <path class="pa" d="M188 144h33v30h-33zM195 154h19m-19 9h13M221 159H252L298 179H325M415 179H513"/>
+  <path class="pl" d="M325 83h90v24h-90zM325 125h90v24h-90zM325 209h90v24h-90zM325 251h90v24h-90z"/>
+  <path class="pf" d="M345 95h57M345 137h57M345 221h57M345 263h57"/>
+  <path class="fi" d="M333 92h6v6h-6zM333 134h6v6h-6zM333 218h6v6h-6zM333 260h6v6h-6z"/>
+  <rect class="band" x="325" y="167" width="90" height="24"/>
+  <path class="pa" d="M325 167h90v24h-90zM345 179h57"/>
+  <circle class="fa" cx="336" cy="179" r="3"/>
+  <rect class="pl" x="513" y="116" width="148" height="128" rx="4"/>
+  <path class="pf" d="M513 138H661M534 154H640M534 165H612M534 201H631M534 212H640M534 223H598"/>
+  <circle class="fi" cx="525" cy="127" r="2"/><circle class="ff" cx="533" cy="127" r="2"/><circle class="ff" cx="541" cy="127" r="2"/>
+  <rect class="band" x="526" y="172" width="122" height="14" rx="2"/>
+  <path class="pa thin" d="M513 179H640"/>
+  <circle class="fa" cx="513" cy="179" r="3.5"/>
+  <text class="pt" x="360" y="323" text-anchor="middle">ToolManager · current directory</text>
+</svg>

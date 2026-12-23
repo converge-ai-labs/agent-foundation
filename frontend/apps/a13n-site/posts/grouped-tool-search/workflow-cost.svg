@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 668">
+  <text class="pt ink" x="24" y="35" text-anchor="start" style="font-size:20px">Tokens per workflow</text>
+  <text class="pt" x="24" y="60" text-anchor="start" style="font-size:13px">Four runs per row · k = 1,000 tokens · bars share one linear scale</text>
+  <path class="pa thick" d="M26 84h20"/>
+  <text class="pt acc" x="56" y="89" text-anchor="start" style="font-size:13px">GPT-6.2 Sol</text>
+  <path class="pl thick dash" d="M192 84h20"/>
+  <text class="pt ink" x="222" y="89" text-anchor="start" style="font-size:13px">GPT-6 Luna</text>
+  <text class="pt ink" x="24" y="126" text-anchor="start" style="font-size:16px">100 tools</text>
+  <text class="pt" x="171" y="126" text-anchor="start" style="font-size:13px">Total</text>
+  <text class="pt" x="486" y="126" text-anchor="end" style="font-size:12px">Uncached</text>
+  <text class="pt" x="584" y="126" text-anchor="end" style="font-size:12px">Cache hit</text>
+  <text class="pt" x="696" y="126" text-anchor="end" style="font-size:12px">Writes</text>
+  <path class="pf" d="M24 139H696"/>
+  <text class="pt ink" x="25" y="172" text-anchor="start" style="font-size:14px">Exposed</text>
+  <path class="pa thick" d="M171 157h33.9"/>
+  <text class="pt acc" x="214.9" y="161" text-anchor="start" style="font-size:13px">128.4k</text>
+  <text class="pt acc" x="486" y="161" text-anchor="end" style="font-size:13px">5.4k</text>
+  <text class="pt acc" x="584" y="161" text-anchor="end" style="font-size:13px">95.8%</text>
+  <text class="pt acc" x="696" y="161" text-anchor="end" style="font-size:13px">12/12</text>
+  <path class="pl thick dash" d="M171 178h33.9"/>
+  <text class="pt ink" x="214.9" y="182" text-anchor="start" style="font-size:13px">128.5k</text>
+  <text class="pt ink" x="486" y="182" text-anchor="end" style="font-size:13px">5.5k</text>
+  <text class="pt ink" x="584" y="182" text-anchor="end" style="font-size:13px">95.7%</text>
+  <text class="pt ink" x="696" y="182" text-anchor="end" style="font-size:13px">12/12</text>
+  <path class="pf" d="M24 195H696"/>
+  <text class="pt ink" x="25" y="228" text-anchor="start" style="font-size:14px">Native Deferred</text>
+  <path class="pa thick" d="M171 213h14.9"/>
+  <text class="pt acc" x="195.9" y="217" text-anchor="start" style="font-size:13px">56.4k</text>
+  <text class="pt acc" x="486" y="217" text-anchor="end" style="font-size:13px">5.8k</text>
+  <text class="pt acc" x="584" y="217" text-anchor="end" style="font-size:13px">89.7%</text>
+  <text class="pt acc" x="696" y="217" text-anchor="end" style="font-size:13px">12/12</text>
+  <path class="pl thick dash" d="M171 234h15.0"/>
+  <text class="pt ink" x="196.0" y="238" text-anchor="start" style="font-size:13px">56.9k</text>
+  <text class="pt ink" x="486" y="238" text-anchor="end" style="font-size:13px">6.8k</text>
+  <text class="pt ink" x="584" y="238" text-anchor="end" style="font-size:13px">88.0%</text>
+  <text class="pt ink" x="696" y="238" text-anchor="end" style="font-size:13px">12/12</text>
+  <path class="pf" d="M24 251H696"/>
+  <text class="pt ink" x="25" y="284" text-anchor="start" style="font-size:14px">Dynamic</text>
+  <path class="pa thick" d="M171 269h10.0"/>
+  <text class="pt acc" x="191.0" y="273" text-anchor="start" style="font-size:13px">38.0k</text>
+  <text class="pt acc" x="486" y="273" text-anchor="end" style="font-size:13px">1.3k</text>
+  <text class="pt acc" x="584" y="273" text-anchor="end" style="font-size:13px">96.4%</text>
+  <text class="pt acc" x="696" y="273" text-anchor="end" style="font-size:13px">12/12</text>
+  <path class="pl thick dash" d="M171 290h10.1"/>
+  <text class="pt ink" x="191.1" y="294" text-anchor="start" style="font-size:13px">38.3k</text>
+  <text class="pt ink" x="486" y="294" text-anchor="end" style="font-size:13px">1.4k</text>
+  <text class="pt ink" x="584" y="294" text-anchor="end" style="font-size:13px">96.2%</text>
+  <text class="pt ink" x="696" y="294" text-anchor="end" style="font-size:13px">12/12</text>
+  <path class="pf" d="M24 307H696"/>
+  <rect class="band" x="24" y="307" width="672" height="56" rx="3"/>
+  <text class="pt ink" x="25" y="340" text-anchor="start" style="font-size:14px">Grouped Proxy</text>
+  <path class="pa thick" d="M171 325h17.3"/>
+  <text class="pt acc" x="198.3" y="329" text-anchor="start" style="font-size:13px">65.4k</text>
+  <text class="pt acc" x="486" y="329" text-anchor="end" style="font-size:13px">17.5k</text>
+  <text class="pt acc" x="584" y="329" text-anchor="end" style="font-size:13px">72.9%</text>
+  <text class="pt acc" x="696" y="329" text-anchor="end" style="font-size:13px">12/12</text>
+  <path class="pl thick dash" d="M171 346h18.1"/>
+  <text class="pt ink" x="199.1" y="350" text-anchor="start" style="font-size:13px">68.6k</text>
+  <text class="pt ink" x="486" y="350" text-anchor="end" style="font-size:13px">6.0k</text>
+  <text class="pt ink" x="584" y="350" text-anchor="end" style="font-size:13px">91.1%</text>
+  <text class="pt ink" x="696" y="350" text-anchor="end" style="font-size:13px">12/12</text>
+  <path class="pf" d="M24 363H696"/>
+  <text class="pt ink" x="24" y="402" text-anchor="start" style="font-size:16px">500 tools</text>
+  <text class="pt" x="171" y="402" text-anchor="start" style="font-size:13px">Total</text>
+  <text class="pt" x="486" y="402" text-anchor="end" style="font-size:12px">Uncached</text>
+  <text class="pt" x="584" y="402" text-anchor="end" style="font-size:12px">Cache hit</text>
+  <text class="pt" x="696" y="402" text-anchor="end" style="font-size:12px">Writes</text>
+  <path class="pf" d="M24 415H696"/>
+  <text class="pt ink" x="25" y="448" text-anchor="start" style="font-size:14px">Exposed</text>
+  <path class="pa thick" d="M171 433h178.6"/>
+  <text class="pt acc" x="359.6" y="437" text-anchor="start" style="font-size:13px">676.4k</text>
+  <text class="pt acc" x="486" y="437" text-anchor="end" style="font-size:13px">25.1k</text>
+  <text class="pt acc" x="584" y="437" text-anchor="end" style="font-size:13px">96.3%</text>
+  <text class="pt acc" x="696" y="437" text-anchor="end" style="font-size:13px">12/12</text>
+  <path class="pl thick dash" d="M171 454h178.6"/>
+  <text class="pt ink" x="359.6" y="458" text-anchor="start" style="font-size:13px">676.5k</text>
+  <text class="pt ink" x="486" y="458" text-anchor="end" style="font-size:13px">25.0k</text>
+  <text class="pt ink" x="584" y="458" text-anchor="end" style="font-size:13px">96.3%</text>
+  <text class="pt ink" x="696" y="458" text-anchor="end" style="font-size:13px">12/12</text>
+  <path class="pf" d="M24 471H696"/>
+  <text class="pt ink" x="25" y="504" text-anchor="start" style="font-size:14px">Native Deferred</text>
+  <path class="pa thick" d="M171 489h60.4"/>
+  <text class="pt acc" x="241.4" y="493" text-anchor="start" style="font-size:13px">228.7k</text>
+  <text class="pt acc" x="486" y="493" text-anchor="end" style="font-size:13px">14.2k</text>
+  <text class="pt acc" x="584" y="493" text-anchor="end" style="font-size:13px">93.8%</text>
+  <text class="pt acc" x="696" y="493" text-anchor="end" style="font-size:13px">12/12</text>
+  <path class="pl thick dash" d="M171 510h60.5"/>
+  <text class="pt ink" x="241.5" y="514" text-anchor="start" style="font-size:13px">229.2k</text>
+  <text class="pt ink" x="486" y="514" text-anchor="end" style="font-size:13px">13.4k</text>
+  <text class="pt ink" x="584" y="514" text-anchor="end" style="font-size:13px">94.1%</text>
+  <text class="pt ink" x="696" y="514" text-anchor="end" style="font-size:13px">12/12</text>
+  <path class="pf" d="M24 527H696"/>
+  <text class="pt ink" x="25" y="560" text-anchor="start" style="font-size:14px">Dynamic</text>
+  <path class="pa thick" d="M171 545h20.1"/>
+  <text class="pt acc" x="201.1" y="549" text-anchor="start" style="font-size:13px">76.1k</text>
+  <text class="pt acc" x="486" y="549" text-anchor="end" style="font-size:13px">1.4k</text>
+  <text class="pt acc" x="584" y="549" text-anchor="end" style="font-size:13px">98.1%</text>
+  <text class="pt acc" x="696" y="549" text-anchor="end" style="font-size:13px">12/12</text>
+  <path class="pl thick dash" d="M171 566h21.1"/>
+  <text class="pt ink" x="202.1" y="570" text-anchor="start" style="font-size:13px">79.9k</text>
+  <text class="pt ink" x="486" y="570" text-anchor="end" style="font-size:13px">1.6k</text>
+  <text class="pt ink" x="584" y="570" text-anchor="end" style="font-size:13px">98.0%</text>
+  <text class="pt ink" x="696" y="570" text-anchor="end" style="font-size:13px">12/12</text>
+  <path class="pf" d="M24 583H696"/>
+  <rect class="band" x="24" y="583" width="672" height="56" rx="3"/>
+  <text class="pt ink" x="25" y="616" text-anchor="start" style="font-size:14px">Grouped Proxy</text>
+  <path class="pa thick" d="M171 601h20.8"/>
+  <text class="pt acc" x="201.8" y="605" text-anchor="start" style="font-size:13px">79.0k</text>
+  <text class="pt acc" x="486" y="605" text-anchor="end" style="font-size:13px">19.0k</text>
+  <text class="pt acc" x="584" y="605" text-anchor="end" style="font-size:13px">75.7%</text>
+  <text class="pt acc" x="696" y="605" text-anchor="end" style="font-size:13px">12/12</text>
+  <path class="pl thick dash" d="M171 622h22.4"/>
+  <text class="pt ink" x="203.4" y="626" text-anchor="start" style="font-size:13px">84.8k</text>
+  <text class="pt ink" x="486" y="626" text-anchor="end" style="font-size:13px">7.2k</text>
+  <text class="pt ink" x="584" y="626" text-anchor="end" style="font-size:13px">91.4%</text>
+  <text class="pt ink" x="696" y="626" text-anchor="end" style="font-size:13px">12/12</text>
+  <path class="pf" d="M24 639H696"/>
+</svg>
