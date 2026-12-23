@@ -20,6 +20,7 @@ class HostToolset(MCPToolset[AgentContext]):
         super().__init__(
             connection.client,
             id=connection.server_id,
+            include_instructions=True,
             cache_tools=True,
             cache_resources=False,
             cache_prompts=False,

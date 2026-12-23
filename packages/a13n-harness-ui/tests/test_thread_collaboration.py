@@ -211,10 +211,13 @@ async def test_real_model_tools_discover_delegate_cross_project_and_report_to_id
         resolved[thread_id] = self._recipes[model_id].model_id
 
         async def model(messages, info):
-            instructions.append(info.instructions or "")
-            assert f"Your current Thread: {thread_id}" in (info.instructions or "")
+            text = info.instructions or ""
+            instructions.append(text)
+            assert text.index("Cross-Thread work creates independent roots.") < text.index(
+                f"Your current Thread: {thread_id}"
+            )
             expected_project = "project-main" if thread_id == origin_id else "project-other"
-            assert f"Your captured Project: {expected_project}" in (info.instructions or "")
+            assert f"Your captured Project: {expected_project}" in text
             step = steps.get(thread_id, 0)
             steps[thread_id] = step + 1
             for message in messages:

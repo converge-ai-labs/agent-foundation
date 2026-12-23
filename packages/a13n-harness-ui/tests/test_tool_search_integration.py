@@ -82,7 +82,8 @@ async def _http_mcp(server: FastMCP):
 async def test_yaml_to_run_mixed_proxy_uses_real_mcp_and_native_plugin_lifecycle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    server = FastMCP("ui-proxy")
+    instructions = "Look up documents by their exact title."
+    server = FastMCP("ui-proxy", instructions=instructions)
     calls: list[str] = []
     binds: list[str] = []
     plugin_events: list[str] = []
@@ -174,8 +175,11 @@ async def test_yaml_to_run_mixed_proxy_uses_real_mcp_and_native_plugin_lifecycle
                     "list_tools",
                     "list_tool_groups",
                 }
+                assert not any(
+                    instructions in part.content for part in info.model_request_parameters.instruction_parts or ()
+                )
                 commands = [
-                    ("discover_tools", {"query": "", "group": "knowledge"}),
+                    ("discover_tools", {"query": "", "group": "knowledge", "detail": "full"}),
                     ("call_tool", {"group": "knowledge", "tool": "lookup", "arguments": {}}),
                     ("call_tool", {"group": "knowledge", "tool": "remember", "arguments": {}}),
                     ("status", {}),
@@ -209,7 +213,10 @@ async def test_yaml_to_run_mixed_proxy_uses_real_mcp_and_native_plugin_lifecycle
             if isinstance(part, ToolReturnPart)
         ]
         assert returns[1:] == ["document", "memory", "ready"]
-        assert {item["tool"] for item in returns[0]["tools"]} == {"lookup", "remember"}
+        discovered = {item["tool"]: item for item in returns[0]["tools"]}
+        assert discovered.keys() == {"lookup", "remember"}
+        assert discovered["lookup"]["instructions"] == [instructions]
+        assert discovered["remember"]["instructions"] == []
 
 
 @pytest.mark.parametrize(("prefix", "expected"), [(True, "openviking"), ("docs", "docs")])

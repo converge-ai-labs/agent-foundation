@@ -983,22 +983,24 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         return ui_guidance(name, root)
 
     def get_instructions(self) -> str:
-        identity = f"Your current Thread: {self.source_thread_id}. "
-        if self.composition is not None:
-            identity += (
-                f"Your captured Project: {self.composition.project_id or 'No Project'}. "
-                f"Captured local roots: {list(self.composition.project_roots)!r}. "
-                "These are this Run's captured selections; no discovery call is needed to identify yourself.\n"
-            )
-        instructions = identity + self._guidance("threads")
+        # Keep shared collaboration and role guidance ahead of Thread-specific facts.
+        instructions = self._guidance("threads")
         is_coordinator = self.composition is not None and self.composition.role == "coordinator"
+        coordinator_id = self.composition.coordinator_thread_id if self.composition is not None else None
         if is_coordinator:
             instructions += "\n" + self._guidance("coordinator")
-        if self.composition is not None and self.composition.coordinator_thread_id is not None:
+        if coordinator_id is not None:
+            instructions += "\n" + self._guidance("worker")
+
+        instructions += f"\nYour current Thread: {self.source_thread_id}."
+        if self.composition is not None:
             instructions += (
-                f"\nYou are a managed worker of Coordinator {self.composition.coordinator_thread_id}. "
-                + self._guidance("worker")
+                f" Your captured Project: {self.composition.project_id or 'No Project'}. "
+                f"Captured local roots: {list(self.composition.project_roots)!r}. "
+                "These are this Run's captured selections; no discovery call is needed to identify yourself."
             )
+        if coordinator_id is not None:
+            instructions += f"\nYou are a managed worker of Coordinator {coordinator_id}."
         if self.composition is not None and self.composition.coordinator_thread_id is None:
             policy = self.composition.agent_creation
             if not self.composition.can_create_threads:
