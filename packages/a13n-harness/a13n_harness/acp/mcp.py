@@ -31,6 +31,7 @@ from pydantic_core import to_jsonable_python
 from a13n_harness._tool_execution import _ACP_EXTERNAL_CALL, _ACP_HOST_TOOL, TOOL_EXECUTION_METADATA_KEY
 from a13n_harness.capabilities.memory import FILE_MEMORY_CAPABILITY_ID, FileMemoryCapability
 from a13n_harness.context import AgentContext
+from a13n_harness.mcp import _UnavailableMCP
 from a13n_harness.model_context import (
     ModelContextBlock,
     ModelContextHistory,
@@ -68,12 +69,10 @@ class AcpHostToolScope:
 
     async def instructions(self) -> tuple[str, ...]:
         sources = self.capability.get_instructions()
-        if sources is None:
-            return ()
         if isinstance(sources, str | InstructionPart) or callable(sources):
             sources = [sources]
         texts: list[str] = []
-        for source in sources:
+        for source in sources or ():
             if callable(source):
                 value = (
                     cast(Callable[..., Any], source)(self.context)
@@ -85,6 +84,13 @@ class AcpHostToolScope:
             value = await value if isawaitable(value) else value
             if value is not None:
                 texts.append(value.content if isinstance(value, InstructionPart) else str(value))
+        # ACP has no lowered-instruction history. Forward only the Host's startup
+        # notice from lowered MCP projections, never the server's instructions.
+        texts.extend(
+            capability.startup_notice
+            for capability in self.context.capabilities.values()
+            if isinstance(capability, _UnavailableMCP) and capability._effective_authority != "operator"
+        )
         return tuple(filter(None, texts))
 
     async def prompt_context_blocks(

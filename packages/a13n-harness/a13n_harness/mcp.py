@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mappi
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from copy import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from types import MappingProxyType
 from typing import Any, Literal, Protocol, Self, cast
@@ -30,6 +30,8 @@ from pydantic_ai import RunContext
 from pydantic_ai.capabilities import MCP as NativeMCP
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.mcp import MCPToolset
+from pydantic_ai.models import Model, ModelRequestContext
+from pydantic_ai.native_tools import MCPServerTool
 from pydantic_ai.toolsets import (
     AbstractToolset,
     ApprovalRequiredToolset,
@@ -179,6 +181,44 @@ class _BoundedLocalMCP(NativeMCP[AgentContext]):
         if local is not None and self.local_prefix is not None:
             return BoundedPrefixToolset(local, self.local_prefix)
         return local
+
+    async def prepare_model_request(
+        self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        # Check the model selected for this attempt, after request-step routing.
+        native = self.native
+        if not isinstance(native, MCPServerTool) or not native.headers:
+            return request_context
+        parameters = request_context.model_request_parameters
+        tools = [
+            tool
+            for tool in parameters.native_tools
+            if not (isinstance(tool, MCPServerTool) and tool.unique_id == native.unique_id and tool.headers)
+        ]
+        if len(tools) == len(parameters.native_tools) or not _drops_native_mcp_headers(request_context.model):
+            return request_context
+        if self.local is None or self.local is False:
+            raise RunError(
+                "The model's native MCP adapter does not support custom headers; enable local MCP execution.",
+                code="mcp_configuration_unsupported",
+                details={"server_id": self.id},
+            )
+        # Upstream keeps the local functions when their native alternative is absent.
+        return replace(request_context, model_request_parameters=replace(parameters, native_tools=tools))
+
+
+def _drops_native_mcp_headers(model: Model) -> bool:
+    from pydantic_ai.models.anthropic import AnthropicModel
+    from pydantic_ai.models.fallback import FallbackModel
+    from pydantic_ai.models.wrapper import WrapperModel
+
+    if isinstance(model, WrapperModel):
+        return _drops_native_mcp_headers(model.wrapped)
+    if isinstance(model, FallbackModel):
+        return any(_drops_native_mcp_headers(candidate) for candidate in model.models)
+    # Of the locked upstream adapters that accept provider-native MCP, only
+    # Anthropic omits MCPServerTool.headers from the server declaration.
+    return isinstance(model, AnthropicModel)
 
 
 class ContextualMCP(NativeMCP[AgentContext]):
@@ -622,6 +662,11 @@ class _UnavailableMCP(NativeMCP[AgentContext]):
 
     def get_instructions(self) -> str:
         # Capability instructions survive ToolSearch deferral of Toolset guidance.
+        return self.startup_notice
+
+    @property
+    def startup_notice(self) -> str:
+        """Host-authored status with no text from the remote server or its error."""
         return (
             f"MCP server {self.id} is unavailable. "
             "Its tools are omitted for this Run. Continue with the remaining capabilities; "

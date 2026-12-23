@@ -18,7 +18,7 @@ from uuid import uuid4
 from pydantic import Field, JsonValue, ValidationError
 from pydantic_ai import DeferredToolRequests, FunctionToolset, RunContext, Tool, ToolDefinition, ToolReturn
 from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, ToolFailed, ToolRetryError, UserError
-from pydantic_ai.messages import AudioUrl, CachePoint, InstructionPart, TextContent, ToolCallPart, UserContent
+from pydantic_ai.messages import AudioUrl, CachePoint, TextContent, ToolCallPart, UserContent
 from pydantic_ai.tools import ToolDenied
 from pydantic_ai.toolsets import AbstractToolset, PrefixedToolset, ToolsetTool, WrapperToolset
 from pydantic_monty import (
@@ -341,12 +341,6 @@ class CodeActToolset(WrapperToolset[AgentContext]):
 
     async def __aexit__(self, *args: Any) -> bool | None:
         return await self.wrapped.__aexit__(*args)
-
-    async def get_instructions(
-        self,
-        ctx: RunContext[AgentContext],
-    ) -> str | InstructionPart | Sequence[str | InstructionPart] | None:
-        return await self.wrapped.get_instructions(ctx)
 
     async def get_tools(self, ctx: RunContext[AgentContext]) -> dict[str, ToolsetTool[AgentContext]]:
         allow_owned_handoff = self.allow_owned_handoff and not _ACP_HOST_TOOL.get()

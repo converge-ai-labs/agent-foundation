@@ -462,10 +462,39 @@ class ComposioToolCatalog:
         except* (ConnectorProviderError, ValueError) as failures:
             raise failures.exceptions[0] from None
         return ConnectorToolPage(
-            items=tuple(tools[key] for key in keys),
+            items=tuple(tools[key] for key in sorted(tools)),
             next_cursor=optional_string(value.get("next_cursor")),
             provider_version=version,
         )
+
+
+def _order_schema_properties(schema: JsonObject) -> JsonObject:
+    ordered = dict(schema)
+    for key, value in schema.items():
+        if key in {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"} and isinstance(
+            value, dict
+        ):
+            entries = sorted(value.items()) if key == "properties" else value.items()
+            ordered[key] = {
+                name: _order_schema_properties(child) if isinstance(child, dict) else child for name, child in entries
+            }
+        elif key in {"allOf", "anyOf", "oneOf", "prefixItems", "items"} and isinstance(value, list):
+            ordered[key] = [_order_schema_properties(child) if isinstance(child, dict) else child for child in value]
+        elif key in {
+            "additionalItems",
+            "additionalProperties",
+            "contains",
+            "else",
+            "if",
+            "items",
+            "not",
+            "propertyNames",
+            "then",
+            "unevaluatedItems",
+            "unevaluatedProperties",
+        } and isinstance(value, dict):
+            ordered[key] = _order_schema_properties(value)
+    return ordered
 
 
 def _tool(value: JsonObject) -> ConnectorTool:
@@ -475,9 +504,11 @@ def _tool(value: JsonObject) -> ConnectorTool:
         provider_version=version,
         key=key,
         description=optional_string(value.get("description"), max_length=16_384) or "",
-        input_schema=required_object(value.get("input_parameters")),
+        input_schema=_order_schema_properties(required_object(value.get("input_parameters"))),
         output_schema=(
-            corrected_output_schema(required_object(value["output_parameters"]), tool_key=key, version=version)
+            _order_schema_properties(
+                corrected_output_schema(required_object(value["output_parameters"]), tool_key=key, version=version)
+            )
             if value.get("output_parameters") is not None
             else None
         ),

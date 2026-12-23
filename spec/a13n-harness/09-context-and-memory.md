@@ -42,7 +42,7 @@ Instruction and context-middleware ordering both inherit Pydantic AI's finalized
 
 Harness `AgentSpec.toolset_instructions` is the definition-level default and defaults to `True`. `RunBindings.toolset_instructions` is an optional single-run override: `None` inherits the definition default, while `True` or `False` explicitly enables or suppresses Toolset-owned instructions for that logical run. The resolved non-optional value is published as `AgentContext.toolset_instructions` and remains fixed across internal `ModelAttempt` values.
 
-This switch applies only at the Toolset instruction boundary. It does not suppress explicit `AgentSpec.instructions`, Capability-owned feature instructions, tool descriptions or schemas, dynamic model-context projection, or tool availability. A bare native Pydantic `AgentSpec` uses the default `True`. For inline delegation, only an explicit runtime override propagates to the child binding; when the parent has no runtime override, each child uses its own definition-level default.
+The switch applies before Toolset instructions are attributed or lowered, including local MCP server instructions and instructions delivered after a deferred Capability loads. Explicit `AgentSpec.instructions`, Capability-owned feature instructions, tool descriptions and schemas, dynamic model-context projection, and tool availability remain unchanged. Provider-native MCP servers are managed by the model provider. A bare native Pydantic `AgentSpec` uses the default `True`. For inline delegation, only an explicit runtime override propagates to the child binding; when the parent has no runtime override, each child uses its own definition-level default.
 
 ### File-backed operational guidance
 

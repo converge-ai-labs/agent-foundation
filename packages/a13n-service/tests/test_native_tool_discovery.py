@@ -1,15 +1,22 @@
 """Service selects deferred tools; upstream discovery retains direct dispatch and permissions."""
 
+import json
+from unittest.mock import AsyncMock, Mock
+
 import pytest
 from a13n_harness import DeferredToolResume, RunBindings
 from a13n_harness.tools.identity import TOOL_IDENTITY_KEY, ToolIdentity
 from a13n_service.infra.ids import new_object_id
+from a13n_service.providers.tools import ToolInfo
+from a13n_service.providers.tools.connectors import connector_toolset
+from a13n_service.providers.tools.mcp import mcp_capability
 from a13n_service.resources.agents import toolsets
 from a13n_service.resources.agents.schemas import AgentConfig, AgentOverride, NativeToolSearch, apply_override
 from a13n_service.runs.agent import build
+from fastmcp import Client, FastMCP
 from pydantic import ValidationError
 from pydantic_ai import Tool
-from pydantic_ai.capabilities import Capability
+from pydantic_ai.capabilities import Capability, Toolset
 from pydantic_ai.messages import NativeToolSearchCallPart, NativeToolSearchReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.profiles import ModelProfile
@@ -19,6 +26,73 @@ from .test_agents import PLUGINS, config, resolved
 
 pytestmark = pytest.mark.anyio
 CONNECTION = new_object_id("con")
+
+
+@pytest.mark.parametrize("native", [False, True])
+async def test_remote_tool_order_is_stable_per_connection(native: bool) -> None:
+    mcp = new_object_id("con")
+    selected = config(
+        connection_tools=[{"connection_id": CONNECTION}, {"connection_id": mcp}],
+        tool_search={"mode": "native"} if native else None,
+    )
+    root = resolved(
+        new_object_id("ap"),
+        new_object_id("apr"),
+        selected,
+        connections={
+            CONNECTION: toolsets.ConnectionInfo(name="CRM", type="connector"),
+            mcp: toolsets.ConnectionInfo(name="Calendar", type="mcp"),
+        },
+    )
+    catalogs = []
+
+    async def stream(messages, info):
+        tools = [
+            tool for tool in info.model_request_parameters.function_tools if tool.name.startswith(("crm_", "cal_"))
+        ]
+        assert all(bool(tool.defer_loading) == native for tool in tools)
+        catalogs.append([(tool.name, json.dumps(tool.parameters_json_schema)) for tool in tools])
+        yield "done"
+
+    async def model_resolver(context, model_id):
+        return FunctionModel(stream_function=stream)
+
+    async def observe(names):
+        server = FastMCP("Calendar")
+
+        def action(value: str) -> str:
+            return value
+
+        for name in names:
+            server.tool(name=f"cal_{name}")(action)
+        schema = {
+            "type": "object",
+            "properties": {name: {"type": "string", "enum": ["z", "a"]} for name in names},
+        }
+        tools = [
+            ToolInfo(name=f"crm_{name}", description=name, input_schema=schema, provider_version="1") for name in names
+        ]
+        connector = connector_toolset(CONNECTION, "crm", Mock(), tools, check=AsyncMock(), timeout=5)
+        async with Client(server) as client:
+
+            async def acquire():
+                return client
+
+            async def prepare():
+                return acquire
+
+            remote = mcp_capability(mcp, prepare, tools=None, check=AsyncMock())
+            executable = build(
+                root, capabilities=lambda _: [Toolset(connector), remote], plugins=PLUGINS, instrumentation=None
+            )
+            result = await executable.run("go", bindings=RunBindings.embedded(model_resolver=model_resolver))
+            assert result.output_or_raise() == "done"
+
+    await observe(("list", "add"))
+    await observe(("add", "list"))
+    assert [name for name, _ in catalogs[0]] == ["crm_add", "crm_list", "cal_add", "cal_list"]
+    assert catalogs[0] == catalogs[1]
+    assert json.loads(catalogs[0][0][1])["properties"]["add"]["enum"] == ["z", "a"]
 
 
 def test_native_configuration_round_trip_and_override() -> None:

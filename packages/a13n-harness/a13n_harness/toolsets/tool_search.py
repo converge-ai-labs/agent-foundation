@@ -159,7 +159,7 @@ class _GroupedToolset(WrapperToolset[AgentContext]):
             owners: list[AbstractToolset[AgentContext]] = []
             self.wrapped.apply(owners.append)
             if _tool_names(ctx, tuple(owners), direct_only=True):
-                return await self.wrapped.get_instructions(ctx)
+                return await super().get_instructions(ctx)
         # Proxy source guidance is returned with discovery, not eagerly for every tool.
         return None
 
@@ -281,7 +281,7 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
     async def get_instructions(
         self, ctx: RunContext[AgentContext]
     ) -> str | InstructionPart | Sequence[str | InstructionPart] | None:
-        wrapped = await self.wrapped.get_instructions(ctx)
+        wrapped = await super().get_instructions(ctx)
         if not ctx.deps.toolset_instructions or ctx.tool_manager is None or not ctx.tool_manager.tools:
             return wrapped
         if not proxy_directory(ctx.tool_manager.tools, groups=self.groups):
