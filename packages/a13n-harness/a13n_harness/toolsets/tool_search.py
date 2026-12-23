@@ -304,12 +304,15 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
         elif wrapped is not None:
             parts.extend(wrapped)
         parts.append(
-            tool_instruction("tool_search", reference_root=_reference_root(ctx)).format(
-                search_name=self.config.search_name,
-                describe_name=self.config.describe_name,
-                call_name=self.config.call_name,
-                list_name=self.config.list_name,
-                groups_name=self.config.groups_name,
+            InstructionPart(
+                content=tool_instruction("tool_search", reference_root=_reference_root(ctx)).format(
+                    search_name=self.config.search_name,
+                    describe_name=self.config.describe_name,
+                    call_name=self.config.call_name,
+                    list_name=self.config.list_name,
+                    groups_name=self.config.groups_name,
+                ),
+                dynamic=False,
             )
         )
         return parts
