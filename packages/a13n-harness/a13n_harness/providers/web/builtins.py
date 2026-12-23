@@ -13,6 +13,7 @@ from .vendors import (
     keenable,
     parallel,
     perplexity,
+    searchapi,
     serpapi,
     sofya,
     specstream,
@@ -50,6 +51,7 @@ def built_in_web_providers() -> tuple[WebProviderDefinition, ...]:
         ("firecrawl", "Firecrawl", "https://www.firecrawl.dev/app", firecrawl.search, firecrawl.scrape),
         ("jina", "Jina", "https://jina.ai/reader/", jina.search, jina.scrape),
         ("perplexity", "Perplexity", "https://www.perplexity.ai/settings/api", perplexity.search, None),
+        ("searchapi", "SearchApi", "https://www.searchapi.io/api_tokens", searchapi.search, None),
         ("serpapi", "SerpApi", "https://serpapi.com/manage-api-key", serpapi.search, None),
         ("sofya", "Sofya", "https://sofya.co/dashboard", sofya.search, sofya.scrape),
         (
