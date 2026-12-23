@@ -452,6 +452,28 @@ def test_session_mcp_url_and_header_validation(tmp_path):
         assert error.value.code == -32602 and "transient-token" not in str(error.value)
 
 
+def test_empty_unattended_mcp_allowlist_requires_profile_version(tmp_path):
+    from a13n_harness_ui.session_mcp import select_session_mcp
+
+    with pytest.raises(RequestError) as error:
+        select_session_mcp(tmp_path, [], {"unattendedSafeMcpServers": []}, unattended=True)
+    assert error.value.code == -32602
+
+
+def test_unavailable_thinking_selection_falls_back_to_an_offered_choice():
+    from a13n_harness_ui.acp_options import ModelOptions
+    from a13n_harness_ui.model_controls import ModelControlSelection
+    from a13n_harness_ui.surfaces import RunModelOverrides
+
+    model = SimpleNamespace(route="openai-responses:gpt-5.6-sol", name="Native", settings={})
+    source = SimpleNamespace(models={"native": model})
+    selection = ModelOptions(source, "native", ModelControlSelection(thinking=True))
+    for override in (RunModelOverrides(), RunModelOverrides(thinking="max")):
+        effort = next(option for option in selection.render(override) if option.id == "thought_level")
+        assert effort.current_value == "default"
+        assert effort.current_value in {option.value for option in effort.options}
+
+
 def test_model_options_include_sticky_controls_and_model_specific_categories():
     from a13n_harness_ui.acp_options import ModelOptions
     from a13n_harness_ui.model_controls import ModelControlSelection
@@ -471,6 +493,61 @@ def test_model_options_include_sticky_controls_and_model_specific_categories():
     assert rendered["reasoning_mode"].current_value == "pro"
     alternate = {item.id: item for item in options.render(RunModelOverrides(model_id="other"))}
     assert "reasoning_mode" not in alternate and alternate["thought_level"].current_value == "high"
+
+
+@pytest.mark.anyio
+async def test_setup_publishes_title_changed_while_sending_commands(tmp_path, monkeypatch):
+    path = await _seed(tmp_path, monkeypatch)
+    source = await load_harness_ui_settings(path, data_root=tmp_path / "data")
+    entered, release = asyncio.Event(), asyncio.Event()
+    updates = []
+
+    async def send(session_id, update):
+        updates.append(update)
+        if isinstance(update, schema.AvailableCommandsUpdate):
+            entered.set()
+            await release.wait()
+
+    async with open_harness_ui_app(source.settings, configuration_path=source.path) as app, asyncio.timeout(15):
+        agent = AcpAgent(app)
+        agent.on_connect(AsyncMock(session_update=send))
+        await agent.initialize(1)
+        sid = (await agent.new_session(str(tmp_path))).session_id
+        setup = asyncio.create_task(agent.publish_session_setup(sid))
+        try:
+            await entered.wait()
+            await agent.set_session_title(sid, "new title")
+        finally:
+            release.set()
+        await setup
+        await agent._refresh_session(sid)
+        assert [item.title for item in updates if isinstance(item, schema.SessionInfoUpdate)] == ["new title"]
+
+
+@pytest.mark.anyio
+async def test_summary_before_setup_refreshes_changed_model_options(tmp_path, monkeypatch):
+    path = await _seed(tmp_path, monkeypatch)
+    source = await load_harness_ui_settings(path, data_root=tmp_path / "data")
+    async with open_harness_ui_app(source.settings, configuration_path=source.path) as app:
+        agent = AcpAgent(app)
+        client = AsyncMock()
+        agent.on_connect(client)
+        await agent.initialize(1)
+        sid = (await agent.new_session(str(tmp_path))).session_id
+        model = path.parent / "models/codex.yaml"
+        (model.parent / "other.yaml").write_text(model.read_text().replace("model-codex", "model-other"))
+        await app.reload_configuration()
+        await agent._refresh_session(sid)
+        client.session_update.assert_not_awaited()
+        await agent.publish_session_setup(sid)
+        updates = [call.args[1] for call in client.session_update.await_args_list]
+        assert [item.session_update for item in updates] == [
+            "available_commands_update",
+            "session_info_update",
+            "config_option_update",
+        ]
+        models = next(item for item in updates[-1].config_options if item.id == "model")
+        assert "model-other" in {choice.value for choice in models.options}
 
 
 @pytest.mark.anyio

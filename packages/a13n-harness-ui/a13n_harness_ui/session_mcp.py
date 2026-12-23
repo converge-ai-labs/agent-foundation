@@ -150,7 +150,7 @@ def select_session_mcp(
         raise RequestError.invalid_params({"message": "List unique names in unattendedSafeMcpServers."})
     if (
         profile is not None
-        and opted
+        and restricted
         and (type(profile.get("version")) is not int or profile["version"] != PROFILE_VERSION)
     ):
         raise RequestError.invalid_params(

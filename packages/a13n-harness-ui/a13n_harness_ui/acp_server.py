@@ -254,6 +254,7 @@ class _Session:
     override: RunModelOverrides = field(default_factory=RunModelOverrides)
     options: list[SessionConfigOptionSelect] = field(default_factory=list)
     setup: SessionInfoUpdate | None = None
+    dirty: bool = False
     title: str | None = None
     plan: dict[str, PlanEntry] = field(default_factory=dict)
     exclusions: dict[str, str] | None = None
@@ -574,6 +575,8 @@ class AcpAgent:
         with self._claim(session_id, allow_turn=True):
             thread = (await self._saved(session_id)).thread
             saved = await self._metadata(thread, ThreadMetadataPatch(title=title))
+            if (session := self.sessions.get(session_id)) is not None and session.setup is not None:
+                session.dirty = True
             assert saved.title is not None
             return SetSessionTitleResponse(title=saved.title)
 
@@ -876,16 +879,19 @@ class AcpAgent:
 
     async def publish_session_setup(self, session_id: str) -> None:
         session = self.sessions.get(session_id)
-        if self.disconnected or session is None or session.setup is None:
-            return
-        if self.slash_commands:
-            await self.client.session_update(
-                session_id, AvailableCommandsUpdate(available_commands=available_commands())
-            )
-        if self.sessions.get(session_id) is session and not self.disconnected:
-            await self.client.session_update(session_id, session.setup)
-            session.title = session.setup.title
-            session.setup = None
+        async with self._session_updates:
+            if (
+                self.disconnected
+                or session is None
+                or self.sessions.get(session_id) is not session
+                or session.setup is None
+            ):
+                return
+            if self.slash_commands:
+                await self.client.session_update(
+                    session_id, AvailableCommandsUpdate(available_commands=available_commands())
+                )
+            await self._publish_session_state(session_id, session)
 
     async def watch_session_info(self) -> None:
         while not self.disconnected:
@@ -908,26 +914,41 @@ class AcpAgent:
         return (await self.app.get_thread(session_id)).thread, await self._model_options(session_id)
 
     async def _refresh_session(self, session_id: str) -> None:
+        session = self.sessions.get(session_id)
+        if self.disconnected or session is None:
+            return
+        if session.setup is not None:
+            # Coalesce hints until the SDK has sent the setup response and commands.
+            session.dirty = True
+            return
         async with self._session_updates:
-            session = self.sessions.get(session_id)
-            if self.disconnected or session is None or session.setup is not None:
-                return
+            await self._publish_session_state(session_id, session)
+
+    async def _publish_session_state(self, session_id: str, session: _Session) -> None:
+        if self.disconnected or self.sessions.get(session_id) is not session:
+            return
+        info = session.setup
+        selection = None
+        while info is None or session.dirty:
+            session.dirty = False
             try:
                 thread, selection = await _finish_read_on_cancel(self._session_snapshot(session_id))
-                if self.disconnected or self.sessions.get(session_id) is not session:
-                    return
-                if session.title != thread.title:
-                    await self.client.session_update(
-                        session_id, SessionInfoUpdate(title=thread.title, updated_at=thread.updated_at.isoformat())
-                    )
-                    session.title = thread.title
-                options = selection.render(session.override)
-                if self.sessions.get(session_id) is session and session.options != options:
-                    await self.client.session_update(session_id, ConfigOptionUpdate(config_options=[*options]))
-                    session.options = options
             except HarnessUiError:
-                # A Thread may cease to exist while a summary hint is queued.
+                # Discard stale setup data; later summary hints must still be able to refresh.
+                session.setup = None
                 return
+            if self.disconnected or self.sessions.get(session_id) is not session:
+                return
+            info = SessionInfoUpdate(title=thread.title, updated_at=thread.updated_at.isoformat())
+        if session.setup is not None or session.title != info.title:
+            session.setup = None
+            await self.client.session_update(session_id, info)
+            session.title = info.title
+        if selection is not None and not self.disconnected and self.sessions.get(session_id) is session:
+            options = selection.render(session.override)
+            if session.options != options:
+                await self.client.session_update(session_id, ConfigOptionUpdate(config_options=[*options]))
+                session.options = options
 
     def _permission_handler(self, turn: _Turn):
         async def handle(ctx: RunContext[AgentContext], requests: DeferredToolRequests) -> DeferredToolResults:

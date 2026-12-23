@@ -64,31 +64,26 @@ class ModelOptions:
                 if selected is None:
                     selected = thinking.default_value
                 selected_name = ("on" if selected else "off") if isinstance(selected, bool) else selected
-                result.append(
-                    SessionConfigOptionSelect(
-                        id="thought_level",
-                        category="thought_level",
-                        name="Reasoning effort",
-                        current_value=selected_name or "default",
-                        options=[
-                            SessionConfigSelectOption(value=option.command, name=option.label)
-                            for option in thinking.options
-                            if option.disabled_reason is None
-                        ],
+                efforts = {
+                    option.command: option.label for option in thinking.options if option.disabled_reason is None
+                }
+                if efforts:
+                    result.append(
+                        _select_option("thought_level", "thought_level", "Reasoning effort", selected_name, efforts)
                     )
-                )
             if controls.fast.supported:
                 fast = override.fast
                 speed = ("on" if fast else "off") if isinstance(fast, bool) else fast or controls.fast.state
                 speeds = {"default": "Model default", "off": "Off", "on": "Fast"}
                 if controls.fast.ultrafast_supported:
                     speeds["ultrafast"] = "Ultrafast"
-                result.append(_select_option("fast", "Speed", speed, speeds))
+                result.append(_select_option("fast", "speed", "Speed", speed, speeds))
             if controls.reasoning_mode.supported:
                 mode = override.reasoning_mode
                 result.append(
                     _select_option(
                         "reasoning_mode",
+                        "model_config",
                         "Reasoning mode",
                         mode or controls.reasoning_mode.state,
                         {"default": "Model default", "standard": "Standard", "pro": "Pro"},
@@ -128,11 +123,15 @@ class ModelOptions:
         return override
 
 
-def _select_option(id: str, name: str, current: str, choices: dict[str, str]) -> SessionConfigOptionSelect:
+def _select_option(
+    id: str, category: str, name: str, current: str | None, choices: dict[str, str]
+) -> SessionConfigOptionSelect:
+    if current not in choices:
+        current = "default" if "default" in choices else next(iter(choices))
     return SessionConfigOptionSelect(
         id=id,
-        category="speed" if id == "fast" else "model_config",
+        category=category,
         name=name,
-        current_value=current if current in choices else "default",
+        current_value=current,
         options=[SessionConfigSelectOption(value=value, name=label) for value, label in choices.items()],
     )
