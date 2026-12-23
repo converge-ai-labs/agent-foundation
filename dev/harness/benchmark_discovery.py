@@ -20,7 +20,7 @@ import sys
 import tempfile
 import types
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from time import perf_counter
 from types import SimpleNamespace
 from typing import cast
@@ -88,7 +88,7 @@ class Meter:
         self.bytes = 0
 
 
-async def measure(rows, meter, label, operation, **dimensions):
+async def measure(rows, meter, label, operation, *, result_count=len, **dimensions):
     meter.reset()
     started = perf_counter()
     value = await operation
@@ -98,7 +98,7 @@ async def measure(rows, meter, label, operation, **dimensions):
         "seconds": perf_counter() - started,
         "rpc": dict(meter.calls),
         "response_body_bytes": meter.bytes,
-        "result_count": len(value),
+        "result_count": result_count(value),
     }
     rows.append(row)
     print(json.dumps(row), flush=True)
@@ -220,7 +220,15 @@ async def suite(rows, meter, files, root, provider, old_skills, old_context, sam
                 return await files.stat(str(selected / path) if not path.startswith("/") else path)
 
             scoped = cast(FileOperator, SimpleNamespace(list=root_list, stat=root_stat))
-            await measure(rows, meter, "guidance", context._scan_project_guidance(scoped), shape=shape, **dimensions)
+            await measure(
+                rows,
+                meter,
+                "guidance",
+                context._scan_project_guidance(scoped),
+                result_count=lambda observation: len(observation.agents_md) + len(observation.skill_directories),
+                shape=shape,
+                **dimensions,
+            )
     if "queries" in cases:
         for kind in ("glob", "search-dense", "search-sparse"):
             filters: tuple[tuple[bool, FileIgnoreMode], ...] = ((False, "none"), (True, "none"), (False, "git"))
@@ -314,7 +322,15 @@ async def main(args):
                     root=root, policy=_DirectLocalFilePolicy(2 * 1024 * 1024), execution_id="benchmark", generation="1"
                 )
                 await suite(
-                    rows, Meter(0), files, Path("/"), provider, old_skills, old_context, args.samples, args.cases
+                    rows,
+                    Meter(0),
+                    files,
+                    PurePosixPath("/"),
+                    provider,
+                    old_skills,
+                    old_context,
+                    args.samples,
+                    args.cases,
                 )
             else:
                 started = perf_counter()
