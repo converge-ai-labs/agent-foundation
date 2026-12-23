@@ -43,11 +43,7 @@ def test_acp_task_guidance_preserves_peer_session_and_option_scopes(tmp_path: Pa
     )
 
 
-def configure(tmp_path, monkeypatch, transport="resume", behavior="interrupt", shutdown_timeout_seconds=0.5):
-    from a13n_harness_ui import acp_execution
-
-    monkeypatch.setattr(acp_execution, "_STEER_CANCEL_GRACE_SECONDS", 0.6)
-    monkeypatch.setattr(acp_execution, "_NATIVE_STEER_SETTLEMENT_SECONDS", 0.6)
+def configure(tmp_path, monkeypatch, transport="resume", behavior="interrupt"):
     config = _write_configuration(tmp_path)
     journal = RestartJournal()
     args = ("acp-restart-test-peer",)
@@ -65,11 +61,8 @@ def configure(tmp_path, monkeypatch, transport="resume", behavior="interrupt", s
     folder = tmp_path / "acp_agents"
     folder.mkdir()
     (folder / "restart.yaml").write_text(resource.model_dump_json(exclude_none=True))
-    settings = HarnessUiSettings(
-        storage=StorageSettings(data_root=tmp_path / "data"),
-        shutdown_timeout_seconds=shutdown_timeout_seconds,
-        pricing_auto_update=False,
-    )
+    # Exercise the handoff with the App's normal grace budget; ACP protocol events control ordering.
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
     return settings, config, journal
 
 
@@ -117,9 +110,10 @@ async def test_acp_shutdown_reopens_session_without_repeating_user_input(tmp_pat
         )
         assert offered.accepted
         assert await app._store.restarts.get() is None  # No process-loss candidate while ACP is active.
+        assert not journal.protocol("session/cancel")  # Queued steering leaves cancellation to shutdown.
     async with open_local_store(settings.storage) as store:
         batch = await store.restarts.get()
-        assert batch is not None and batch.state == "ready"
+        assert batch is not None and batch.state == "ready", app._restart.errors
         (item,) = batch.items
         assert item.thread_id == thread.thread_id and item.cause == "graceful"
         saved = await checkpoint(store, thread.thread_id, item.checkpoint)
@@ -238,16 +232,20 @@ async def test_acp_natural_completion_during_drain_is_not_replayed(tmp_path, mon
 
 @pytest.mark.parametrize("race", [False, True])
 async def test_acp_user_stop_excludes_restart(tmp_path, monkeypatch, race):
-    settings, config, journal = configure(tmp_path, monkeypatch, shutdown_timeout_seconds=0.3)
-    watcher_entered = Event()
+    settings, config, journal = configure(tmp_path, monkeypatch)
+    watcher_entered, stop_sent = Event(), Event()
     original = AcpSessionRuntime.cancel
     if race:
 
         async def cancel(self):
             if not watcher_entered.is_set():
                 watcher_entered.set()
-                await Event().wait()  # Explicit Stop wins before the shutdown watcher can send cancel.
-            return await original(self)
+                # Hold the shutdown watcher until explicit Stop sends the wire cancellation.
+                await stop_sent.wait()
+                return False
+            sent = await original(self)
+            stop_sent.set()
+            return sent
 
         monkeypatch.setattr(AcpSessionRuntime, "cancel", cancel)
 
@@ -277,9 +275,7 @@ async def test_acp_user_stop_excludes_restart(tmp_path, monkeypatch, race):
 @pytest.mark.parametrize("case", ["unsupported", "resume-error", "options-error", "model-missing"])
 async def test_acp_restart_exclusion_or_failure_does_not_block_native_family(tmp_path, monkeypatch, case):
     unsupported = case == "unsupported"
-    settings, config, journal = configure(
-        tmp_path, monkeypatch, "none" if unsupported else "resume", case, shutdown_timeout_seconds=5
-    )
+    settings, config, journal = configure(tmp_path, monkeypatch, "none" if unsupported else "resume", case)
     native_started, native_release = Event(), Event()
     requests = 0
 
@@ -336,7 +332,7 @@ async def test_acp_restart_exclusion_or_failure_does_not_block_native_family(tmp
 
 
 async def test_acp_chained_graceful_restarts_resume_and_notify_coordinator(tmp_path, monkeypatch):
-    settings, config, journal = configure(tmp_path, monkeypatch, behavior="chained", shutdown_timeout_seconds=5)
+    settings, config, journal = configure(tmp_path, monkeypatch, behavior="chained")
     notices = []
     notified = Event()
 
