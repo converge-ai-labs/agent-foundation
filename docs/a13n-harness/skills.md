@@ -61,13 +61,13 @@ from a13n_harness.capabilities import FileSkillSource, SkillManager, SkillsCapab
 
 manager = SkillManager.default(
     additional_sources=(
-        FileSkillSource("organization", ("/environment/shared/skills",), required=True),
+        FileSkillSource("organization", ("skills",), alias="shared", required=True),
     )
 )
 capability = SkillsCapability(manager)
 ```
 
-Later sources win duplicate skill names by default (pass `SkillsPolicy(conflict="error")` to reject duplicates).
+Each source scans one mount. Here, `skills/` is relative to the working directory on `shared`. Omitting `alias` uses the default mount. Later sources win duplicate skill names by default (pass `SkillsPolicy(conflict="error")` to reject duplicates).
 
 ## Scan catalogs from Host code
 
@@ -181,12 +181,12 @@ from a13n_harness.capabilities.skills import ManifestSkillSource, SkillCatalogIt
 
 source = ManifestSkillSource(
     source_id="organization",
-    roots=("/workspace/org-skills",),
+    roots=("org-skills",),
     items=(
         SkillCatalogItem(
             name="site-release",
             description="Release the documentation site.",
-            path="/workspace/org-skills/site-release",
+            path="org-skills/site-release",
         ),
     ),
 )

@@ -6,7 +6,7 @@ description: Execute one-shot shell commands or start background processes with 
 
 Choose `environment.operations.shell` when you need a foreground result with bounded output. Choose `environment.operations.processes` when you need to observe or control a command across calls. This page uses the typed Provider APIs; Harness tools such as `shell_exec` and `shell_wait` have their own signatures.
 
-Before running a Direct Local command, allow the executable or configure a shell profile. The file-only quickstart leaves commands disabled. Commands run under your Host user account with the mapped directory as their working root; use Local Envd or Docker when you need OS-level sandboxing.
+Before running a Direct Local command, allow the executable or configure a shell profile. The file-only quickstart leaves commands disabled. Commands run under your Host user account in the selected working directory; use Local Envd or Docker when you need OS-level sandboxing.
 
 ## Execute a configured executable
 
@@ -16,7 +16,7 @@ With `a13n-harness` installed in your Python environment:
 2. Run `python command_example.py`.
 3. Expect `hello from command` and a successful exit. The program checks both the exit code and captured stdout.
 
-The program allows the resolved Python executable, maps a temporary directory to `/`, and opens one execution scope. It runs locally without an Agent, network, container, or model account:
+The program allows the resolved Python executable, uses a temporary working directory, and opens one execution scope. It runs locally without an Agent, network, container, or model account:
 
 ```python
 import asyncio
@@ -32,10 +32,11 @@ from a13n_harness.environment.retention import EnvironmentOutputPolicy
 async def main() -> None:
     (direct_local,) = select_builtin_environment_providers(("direct_local",))
     with TemporaryDirectory(prefix="a13n-command-") as temporary:
+        workspace = Path(temporary).resolve()
         executable = str(Path(sys.executable).resolve())
         connector = direct_local.execution_connector(
             {
-                "root": {"path": str(Path(temporary).resolve())},
+                "root": {"path": str(workspace)},
                 "allowed_executables": [executable],
             },
             environment_id="command-example",
@@ -50,7 +51,7 @@ async def main() -> None:
                         executable=executable,
                         arguments=("-c", "print('hello from command')"),
                     ),
-                    cwd="/",
+                    cwd=workspace.as_posix(),
                     output_policy=EnvironmentOutputPolicy(
                         max_inline_bytes=4096,
                         max_output_bytes=4096,
@@ -73,7 +74,7 @@ Follow the example's three decisions in your own program: allow the executable, 
 | Field             | Default / meaning                                                                                       |
 | ----------------- | ------------------------------------------------------------------------------------------------------- |
 | `command`         | Required `ArgvCommand` or `ShellCommand`                                                                |
-| `cwd`             | Optional logical working path in this Environment                                                       |
+| `cwd`             | Optional working directory on the target                                                                |
 | `environment`     | `CommandEnvironment(set={}, unset=())`; changes are checked against Provider policy                     |
 | `network`         | `configured`; `deny` requests network denial, and a Provider that cannot enforce it rejects the command |
 | `limits`          | `CommandLimits()` with optional wall time, stdin bytes, process count, memory, and CPU time             |

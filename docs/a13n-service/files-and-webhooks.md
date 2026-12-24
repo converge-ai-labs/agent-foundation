@@ -59,7 +59,7 @@ To retrieve or retire assets:
 
 Retirement returns `200` with the retired asset and its new `ETag`. New messages cannot attach it; its content remains readable for existing history.
 
-For agent-produced files, enable the `assets` toolset and give the agent an environment containing the file. The agent calls `publish_asset`; the returned asset records its producing run, attempt and tool call in `source`. Published files are limited by `objects.max_bytes`.
+For agent-produced files, enable the `assets` toolset and give the agent an environment containing the file. For example, the agent calls `publish_asset(alias="data", path="report.csv")` to publish from the `data` mount. The returned asset records its producing run, attempt and tool call in `source`. Published files are limited by `objects.max_bytes`.
 
 In Console Chat, download an agent-published file from the attachment in the conversation, even after reopening the run. Chat marks retired files and disables their download action.
 

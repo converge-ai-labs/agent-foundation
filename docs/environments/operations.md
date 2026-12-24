@@ -27,16 +27,16 @@ Native Files & Shell covers file, command, process, and output work. Envd provid
 
 Choose the path format for the API you call:
 
-| Provider            | File path example                                              | Meaning                             |
-| ------------------- | -------------------------------------------------------------- | ----------------------------------- |
-| Native Local or E2B | `/hello.txt`                                                   | A path within the configured root   |
-| Native Docker       | `/workspace/hello.txt`                                         | A container path                    |
-| Envd                | `/home/user/hello.txt`                                         | A Device-absolute POSIX path        |
-| Envd on Windows     | `/C:/Users/example/hello.txt` or `/UNC/server/share/hello.txt` | A Device-absolute drive or UNC path |
+| Provider                   | File path example                                          | Meaning                                     |
+| -------------------------- | ---------------------------------------------------------- | ------------------------------------------- |
+| Direct Local or native E2B | `/home/user/work/hello.txt`                                | An absolute path inside the configured root |
+| Native Docker              | `/workspace/hello.txt`                                     | A container path                            |
+| Envd                       | `/home/user/hello.txt`                                     | A Device-absolute POSIX path                |
+| Envd on Windows            | `C:/Users/example/hello.txt` or `//server/share/hello.txt` | A Device-absolute drive or UNC path         |
 
-Harness adds mount selection and relative-path resolution above these Provider APIs. Pass Provider-local paths to a low-level file operator; a Harness aggregate path is usable there only if it also satisfies that Provider's rules.
+With Harness tools, select a mount by `alias`. Relative paths start at its working directory. When calling a Provider directly, use absolute paths on the target. The Envd adapter converts Windows paths to EIP format.
 
-A mapped root selects file paths; it does not isolate an allowed command at the OS level. Envd's fixed working directory also leaves file access governed by the Device's launch Sandbox and egress mode, within the authority granted by the outer Host.
+Direct Local checks that file paths and command working directories stay inside its configured root. Commands run with the Host account’s permissions. On Envd, the Device’s launch Sandbox and egress policy also govern access.
 
 ## Environment operations and tools
 
@@ -67,7 +67,7 @@ After opening an execution, obtain `execution.operations.files` and check that i
 | `copy(source, destination, replace=False)`                             | Same-Environment copy with bytes copied                                          |
 | `remove(path, recursive=False)`                                        | Explicit recursive deletion policy                                               |
 
-For writes, choose `create` for a new file, `replace` for an existing file, `upsert` for either, or `append`. The mode is required. `copy` and `move` operate within one Environment; cross-mount copy belongs to the Host or aggregate layer.
+For writes, choose `create` for a new file, `replace` for an existing file, `upsert` for either, or `append`. The mode is required. `copy` and `move` operate within one Environment; use `BoundEnvironment.copy_files` for cross-mount copies.
 
 For a small sequence of changes, pass `FileStatOperation`, `FileMkdirOperation`, `FileWriteTextOperation`, or `FileRemoveOperation` to `batch`. One batch accepts up to 128 operations and 64 KiB of JSON in the same file scope. Batch writes support `create`, `replace`, and `upsert`; use an individual call for append. Stat and remove accept `missing_ok=True`. Execution stops at the first error, leaving completed operations in place. Inspect those effects before deciding what to do next: failure or cancellation triggers neither rollback nor replay.
 

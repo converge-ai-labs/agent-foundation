@@ -114,7 +114,7 @@ HTTPS 连接通过 `httpx2` 遵循 `HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY` 及�
 
 ## 读写二进制文件
 
-传入**设备文件系统命名空间**中的绝对路径（POSIX 如 `/work/report.txt`，Windows 如 `/C:/work/report.txt` 或 `/UNC/server/share/report.txt`）；挂载别名与聚合虚拟路径由上层 Harness Environment 层负责映射。工作目录提供默认位置，执行账号和配置的边界决定访问权限。
+传入**设备文件系统命名空间**中的绝对路径（POSIX 如 `/work/report.txt`，Windows 如 `/C:/work/report.txt` 或 `/UNC/server/share/report.txt`）；使用上层 Harness 工具时，另传 `alias` 选择挂载，Windows 路径写作 `C:/work/report.txt` 或 `//server/share/report.txt`。工作目录提供默认位置，执行账号和配置的边界决定访问权限。
 
 已有就绪会话、所需方法及文件系统访问权限时，可写入并读取文件：
 

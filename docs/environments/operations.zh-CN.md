@@ -27,16 +27,16 @@ Native Files & Shell 覆盖文件、命令、进程和输出操作。Envd 提供
 
 按所调用的 API 选择路径格式：
 
-| provider            | 文件路径示例                                                   | 含义                        |
-| ------------------- | -------------------------------------------------------------- | --------------------------- |
-| Native Local 或 E2B | `/hello.txt`                                                   | 配置根目录内的路径          |
-| Native Docker       | `/workspace/hello.txt`                                         | 容器路径                    |
-| Envd                | `/home/user/hello.txt`                                         | 设备绝对 POSIX 路径         |
-| Windows 上的 Envd   | `/C:/Users/example/hello.txt` 或 `/UNC/server/share/hello.txt` | 设备绝对盘符路径或 UNC 路径 |
+| provider                | 文件路径示例                                               | 含义                        |
+| ----------------------- | ---------------------------------------------------------- | --------------------------- |
+| Direct Local 或原生 E2B | `/home/user/work/hello.txt`                                | 配置根目录内的绝对路径      |
+| Native Docker           | `/workspace/hello.txt`                                     | 容器路径                    |
+| Envd                    | `/home/user/hello.txt`                                     | 设备绝对 POSIX 路径         |
+| Windows 上的 Envd       | `C:/Users/example/hello.txt` 或 `//server/share/hello.txt` | 设备绝对盘符路径或 UNC 路径 |
 
-Harness 在这些 provider API 之上添加挂载选择和相对路径解析。向底层文件操作接口传入 provider 本地路径；Harness 聚合路径只有同时符合该 provider 的规则时，才能直接使用。
+通过 Harness 调用工具时，用 `alias` 选择挂载，相对路径从该挂载的工作目录开始解析。直接调用 Provider 时，传入目标上的绝对路径。Windows 路径由 Envd 适配器转换为 EIP 格式。
 
-映射根目录用于定位文件，不会在 OS 层面隔离获准命令。Envd 的固定工作目录同样不限定文件访问；访问受设备启动 Sandbox 和出站网络模式约束，并处于外层 Host 授予的权限范围内。
+Direct Local 会检查文件路径和命令工作目录是否位于配置根目录下。命令能访问哪些资源取决于 Host 账号的权限。Envd 的访问范围还受 Device 启动时的沙箱和出站网络策略约束。
 
 ## 环境操作与工具
 
@@ -67,7 +67,7 @@ Harness 提供挂载名称、路由、访问上限、操作超时和状态聚合
 | `copy(source, destination, replace=False)`                             | 同一环境内复制，报告复制字节数                           |
 | `remove(path, recursive=False)`                                        | 显式递归删除策略                                         |
 
-写入时，新文件选 `create`，已有文件选 `replace`，两者皆可选 `upsert`，追加选 `append`。必须指定模式。`copy` 和 `move` 在同一环境内操作；跨挂载复制由 Host 或聚合层负责。
+写入时，新文件选 `create`，已有文件选 `replace`，两者皆可选 `upsert`，追加选 `append`。必须指定模式。`copy` 和 `move` 在同一环境内操作；跨挂载复制使用 `BoundEnvironment.copy_files`。
 
 执行一小组修改时，向 `batch` 传入 `FileStatOperation`、`FileMkdirOperation`、`FileWriteTextOperation` 或 `FileRemoveOperation`。同一文件作用域内，每批最多接受 128 项操作和 64 KiB JSON。批量写入支持 `create`、`replace` 和 `upsert`；追加使用单独调用。stat 和 remove 支持 `missing_ok=True`。执行遇到首个错误即停止，已完成的操作保留。先检查这些效果，再决定下一步：失败或取消都不会触发回滚或重放。
 

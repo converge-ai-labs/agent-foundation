@@ -69,7 +69,7 @@ Include 1–32 parts (`text`, uploaded [workspace `asset`](files-and-webhooks.md
 {"content": [{"type": "text", "text": "Summarize this report."}, {"type": "asset", "asset_id": "ast_..."}]}
 ```
 
-Service sends supported media natively when declared on the model, inlines text up to 64 KiB, or writes files to `/workspace/.a13n/attachments/` when a `workspace` environment is mounted.
+Service sends supported media natively when declared on the model and inlines text up to 64 KiB. When a file needs storage, Service writes it under `.a13n/attachments/` in the working directory of the `workspace` mount and gives the model the alias and path.
 
 ## Waits, approvals and questions
 

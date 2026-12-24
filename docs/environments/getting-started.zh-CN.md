@@ -42,8 +42,9 @@ async def main() -> None:
         async with await connector.open() as execution:
             files = execution.operations.files
             assert files is not None
-            await files.write_text("/hello.txt", "Hello from Environment", mode="upsert")
-            assert (await files.read_text("/hello.txt")).text == "Hello from Environment"
+            path = (workspace / "hello.txt").as_posix()
+            await files.write_text(path, "Hello from Environment", mode="upsert")
+            assert (await files.read_text(path)).text == "Hello from Environment"
             print("Hello from Environment")
         assert (workspace / "hello.txt").is_file()
         assert connector.state is None
@@ -55,10 +56,10 @@ asyncio.run(main())
 按三个阶段理解程序：
 
 1. `TemporaryDirectory` 创建 Host 目录。connector 描述该目录，不进行 I/O。
-2. `await connector.open()` 打开已就绪的执行。它的文件操作接口将逻辑路径 `/hello.txt` 映射到 `workspace / "hello.txt"`。
+2. `await connector.open()` 打开执行环境。读写文件时，传入工作目录下 `hello.txt` 的绝对路径。
 3. 离开异步上下文后，execution 关闭。随后的断言证明文件仍存在；外层 `TemporaryDirectory` 块退出后才删除目录。
 
-Direct Local 使用 Host 操作系统账号运行，并将逻辑路径映射到工作区目录。需要操作系统级沙箱隔离时，请继续阅读[后端选择](index.md#choose-a-backend)。
+Direct Local 使用 Host 操作系统账号运行，文件操作限定在工作区目录内。需要操作系统级沙箱隔离时，请继续阅读[后端选择](index.md#choose-a-backend)。
 
 ## 与 Harness 一起使用
 

@@ -42,8 +42,9 @@ async def main() -> None:
         async with await connector.open() as execution:
             files = execution.operations.files
             assert files is not None
-            await files.write_text("/hello.txt", "Hello from Environment", mode="upsert")
-            assert (await files.read_text("/hello.txt")).text == "Hello from Environment"
+            path = (workspace / "hello.txt").as_posix()
+            await files.write_text(path, "Hello from Environment", mode="upsert")
+            assert (await files.read_text(path)).text == "Hello from Environment"
             print("Hello from Environment")
         assert (workspace / "hello.txt").is_file()
         assert connector.state is None
@@ -55,10 +56,10 @@ asyncio.run(main())
 Read the program in three stages:
 
 1. `TemporaryDirectory` creates the Host directory. The connector describes it without performing I/O.
-2. `await connector.open()` opens a ready execution. Its file operator maps logical `/hello.txt` to `workspace / "hello.txt"`.
+2. `await connector.open()` opens the execution. Pass the absolute path of `hello.txt` inside the workspace to both file calls.
 3. Leaving the async context closes the execution. The following assertion proves the file still exists; the outer `TemporaryDirectory` block removes it afterward.
 
-Direct Local runs under the Host OS account and maps logical paths to the workspace directory. For OS-level sandbox isolation, continue to [backend selection](index.md#choose-a-backend).
+Direct Local runs under the Host OS account and confines file operations to the workspace directory. For OS-level sandbox isolation, continue to [backend selection](index.md#choose-a-backend).
 
 ## Use the connector with Harness
 

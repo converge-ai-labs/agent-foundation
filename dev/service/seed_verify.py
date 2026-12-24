@@ -244,7 +244,7 @@ def _execution(api: Api, index: dict[str, str]) -> Iterator[Check]:
         "Attachments reach the model natively, as inline text, and placed in the environment",
         media_types == {example.content_type for example in examples() if example.name in NATIVE}
         and _attached(inline, " bytes):") == {example.name for example in examples()} - {*NATIVE, *PLACED}
-        and _attached(placed, "placed in the environment at: /workspace/.a13n/attachments/") == set(PLACED),
+        and _attached(placed, "placed in the environment at: alias=workspace, path=") == set(PLACED),
     )
     writer_runs = thread_runs(index["conversation"])
     yield (

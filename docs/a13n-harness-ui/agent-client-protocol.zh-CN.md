@@ -56,6 +56,8 @@ description: 在 Zed 或 JetBrains 中使用 Harness UI 的 ACP v1 Agent，或�
 
 用 `auth/status` 检查本地凭据，用 `session/options` 预览模型选项。调用 `session/new`、`session/load`、`session/resume` 或 `session/fork` 时，在 `cwd` 之外用 `additionalDirectories` 列出本次要用的全部附加目录；省略时只使用 `cwd`。`configOptions` 按顺序生效，请先选择模型。要追加文本指令，在 `systemPrompt` 中指定 `mode: "append"`。重新打开会话时请再次传入这些设置。提示可包含图片、音频和内嵌资源。内容由客户端提供，Harness UI 不会访问资源链接。
 
+在纯本地的 Full Control 会话中，编辑器可以收到工作目录内的文件位置和差异。会话同时挂载远程设备时，Harness UI 会省略这些跳转信息，避免编辑器打开本地同名文件。
+
 用 `session/status` 查看会话是已打开（`open`）还是仅保存在本地（`saved`）。`session/load` 会回放文本和工具调用，`session/resume` 跳过回放。`session/fork` 在同一 `cwd` 下打开独立副本，`session/set_title` 可修改标题。`session/close` 停止当前轮次并保留 Thread。`session/archive` 还会将它从默认列表中隐藏。用 `session/list` 的 `archived: "only"` 查找已归档会话，再调用 `session/unarchive` 恢复。`session/delete` 会永久删除 Thread。
 
 无人值守模式会隐藏需要外部输入的工具，以及生效权限为 `ask` 或 `deny` 的工具。已配置的 MCP 工具和其他非交互式工具仍遵循常规权限。配置允许时仍可使用 Shell，若某条命令在审查后需要人工审批，该次工具调用会失败。已有待处理决定的 Thread 无法进入无人值守运行，请先在交互界面（TUI 或 WebUI）中处理。只需执行单条无头提示时，请使用始终以无人值守模式运行的 [`a13n-harness-ui run`](command-reference.md#run)。

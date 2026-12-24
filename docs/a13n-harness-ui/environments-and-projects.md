@@ -20,6 +20,8 @@ a13n-harness-ui --environment-mode sandbox
 - Use `/environment` in the TUI or **Chat options → Environments** in the WebUI composer to change the mode for upcoming turns.
 - Use `--environment-profile <id>` for a custom profile (`a13n-harness-ui environment list --format json`).
 
+When several directories or Devices contain the same file, name the target in your request, for example “Copy `reports/june.csv` from `data` to `input.csv` on `build`.” The Agent selects each mount by alias, even for absolute paths. WebUI tool cards offer **Open on host** only for files Harness UI can locate on the Host.
+
 ## Execution permissions
 
 | Built-in profile      | Runtime and authority                                                  |

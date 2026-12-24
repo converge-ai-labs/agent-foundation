@@ -32,7 +32,7 @@ Keep TLS verification enabled and use a trusted CA for private HTTPS endpoints. 
 3. For shell syntax, add a shell profile with a unique ID, absolute executable, fixed arguments if needed, and `posix` or `powershell` dialect. Enable login explicitly for a supported POSIX shell; PowerShell profiles do not support login mode.
 4. Select environment-variable access. `inherit_environment` defaults to false. An empty `allowed_environment_keys` rejects all explicit set/unset keys; list allowed keys or use `None` to allow any key.
 
-The root configuration permits writes. To expose it as a reference-only Harness mount, withhold write actions in the mount's permission ceiling. Direct Local runs under the Host account and provides no OS sandbox. It is stateless, so its connector uses `state=None`.
+By default, file operations use absolute Host paths and allow writes within `root.path`. For a read-only directory, withhold write actions in the Harness mount ceiling. For a bundled resource package, set `private_package: true` to expose its contents under `/` with read-only file access and no commands or ports. Direct Local runs under the Host account and provides no OS sandbox. It is stateless, so its connector uses `state=None`.
 
 The Provider's resource limits govern file values, concurrent processes, command wall time, and retained output. They are separate from the tools' display limits; look up their defaults in the [field reference](configuration-reference.md).
 
