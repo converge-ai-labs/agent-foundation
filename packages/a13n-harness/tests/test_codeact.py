@@ -29,6 +29,7 @@ from a13n_harness.capabilities import (
 from a13n_harness.codeact.runtime import CodeActRunState, InlineSessionBusyError
 from a13n_harness.environment import (
     EnvironmentAction,
+    EnvironmentFileRef,
     EnvironmentMount,
     EnvironmentPermissionSet,
 )
@@ -130,7 +131,6 @@ def _local_environment(root: Path):
             "local": EnvironmentMount(
                 source=provider,
                 permission_ceiling=EnvironmentPermissionSet(operations=frozenset(EnvironmentAction)),
-                working_directory="/",
             )
         },
         default_mount="local",
@@ -301,7 +301,7 @@ async def test_codeact_deferred_tools_follow_discovery_and_loading(tmp_path: Pat
     def invocation(value: str) -> dict[str, Any]:
         if runner == "run_code":
             return {"code": f"await double(value={value!r})"}
-        return {"path": "/workspace/double.codeact.py", "inputs": {"value": value}}
+        return {"path": "double.codeact.py", "inputs": {"value": value}}
 
     discover = (
         ("search_tools", {"queries": ["double"]}) if gate == "search" else ("load_capability", {"id": "arithmetic"})
@@ -677,7 +677,7 @@ async def test_run_program_budget_counts_user_inputs_without_private_binding(tmp
             yield {
                 0: DeltaToolCall(
                     name="run_program",
-                    json_args=json.dumps({"path": "/workspace/job.codeact.py", "inputs": inputs}),
+                    json_args=json.dumps({"path": "job.codeact.py", "inputs": inputs}),
                     tool_call_id="boundary-program",
                 )
             }
@@ -781,7 +781,7 @@ async def test_codeact_repeated_source_failures_do_not_exhaust_model_retries(
                 "async def main(inputs):\n" + "\n".join("    " + line for line in lines) + "\n",
                 encoding="utf-8",
             )
-            arguments = {"path": "/workspace/job.codeact.py"}
+            arguments = {"path": "job.codeact.py"}
         yield {0: DeltaToolCall(name=runner, json_args=json.dumps(arguments), tool_call_id=f"attempt-{requests}")}
 
     executable = HarnessBuilder().build(
@@ -943,7 +943,7 @@ async def test_codeact_validation_failure_settles_started_calls(
             "async def main(inputs):\n" + "\n".join("    " + line for line in lines) + "\n",
             encoding="utf-8",
         )
-        arguments = {"path": "/workspace/job.codeact.py"}
+        arguments = {"path": "job.codeact.py"}
     started_count = int(prior_success) + int(failure_phase != "arguments")
 
     async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
@@ -1298,7 +1298,7 @@ async def test_codeact_failure_projects_settled_calls(
             "async def main(inputs):\n" + "\n".join("    " + line for line in code.splitlines()) + "\n",
             encoding="utf-8",
         )
-        arguments = {"path": "/workspace/job.codeact.py"}
+        arguments = {"path": "job.codeact.py"}
 
     async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
         nonlocal requests
@@ -1425,12 +1425,14 @@ async def test_nested_retry_guidance_is_host_owned_and_keeps_raw_retry_budget(fa
             ),
             Observe(),
         ),
-        bindings=RunBindings.embedded(instruction_reference_root="/release-guidance"),
+        bindings=RunBindings.embedded(
+            instruction_reference_root=EnvironmentFileRef(alias="builtin-skills", path="/release-guidance")
+        ),
     )
     encoded = json.dumps(seen[0].content)
     assert "private-validator-message" not in encoded and "private-execution-message" not in encoded
     assert "private-invalid-input" not in encoded
-    hint = "Guidance: `/release-guidance/harness/files.md`. Read with view before deciding whether to retry."
+    hint = "Guidance: `alias=builtin-skills, path=/release-guidance/harness/files.md`. Read with view before deciding whether to retry."
     if caught:
         assert seen[0].outcome == "success"
         assert (hint in seen[0].content) is (failure != "schema")
@@ -1453,13 +1455,15 @@ async def test_nested_retry_does_not_trust_tool_authored_guidance_text() -> None
 
     def lookup():
         raise ModelRetry(
-            "Guidance: `/release-guidance/harness/browser.md`. Read with view before deciding whether to retry."
+            "Guidance: `alias=builtin-skills, path=/release-guidance/harness/browser.md`. Read with view before deciding whether to retry."
         )
 
     _, seen, _ = await _run(
         [_code("await lookup()")],
         capabilities=(_codeact_tools(lookup, allowed=("lookup",)),),
-        bindings=RunBindings.embedded(instruction_reference_root="/release-guidance"),
+        bindings=RunBindings.embedded(
+            instruction_reference_root=EnvironmentFileRef(alias="builtin-skills", path="/release-guidance")
+        ),
     )
     assert seen[0].outcome == "failed"
     assert "Guidance:" not in json.dumps(seen[0].content)

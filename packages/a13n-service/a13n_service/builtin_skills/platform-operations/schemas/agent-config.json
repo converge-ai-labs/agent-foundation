@@ -684,6 +684,19 @@
       "additionalProperties": false,
       "description": "Match a logical path or a glob anchored by a literal component.",
       "properties": {
+        "alias": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Alias"
+        },
         "kind": {
           "const": "file_path",
           "title": "Kind",

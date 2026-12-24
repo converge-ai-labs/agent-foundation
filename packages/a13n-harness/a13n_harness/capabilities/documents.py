@@ -42,7 +42,6 @@ class DocumentsCapability(AbstractCapability[AgentContext]):
         return DocumentsToolset(
             self._bind(ctx),
             self.configuration,
-            files=environment.files,
             file_scopes=environment,
         ).get_toolset()
 

@@ -66,8 +66,11 @@ async def _run_environment_demo(
 
     async def read_workspaces(context: RunPreparationContext) -> str:
         nonlocal aliases, default_text, docs_text
-        default_text = (await context.environment.files.read_text("/workspace/message.txt")).text
-        docs_text = (await context.environment.files.read_text("/environment/docs/message.txt")).text
+        env = context.environment
+        async with env.open_files(env.select_files("message.txt")) as files:
+            default_text = (await files.read_text("message.txt")).text
+        async with env.open_files(env.select_files("message.txt", alias="docs")) as files:
+            docs_text = (await files.read_text("message.txt")).text
         aliases = tuple(mount.name for mount in context.environment.snapshot.mounts)
         return "Confirm that both workspaces were read."
 

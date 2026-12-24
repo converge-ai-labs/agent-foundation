@@ -2,12 +2,12 @@
 
 import json
 from datetime import datetime
-from typing import Literal, cast
+from typing import Literal, TypedDict, cast
 
 from a13n_harness.tool_execution import ExternalExecutionKind, ToolExecutionRecord
 from a13n_harness.tool_execution_payload import ToolExecutionPayload as Payload
 from a13n_harness.toolsets.shell_observation import ShellStream
-from a13n_harness.toolsets.shell_results import ProcessStatusProjection, ShellExecSuccess
+from a13n_harness.toolsets.shell_results import ProcessStatusProjection
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -179,7 +179,24 @@ class ExecutionObservation(BaseModel):
     shell: ShellPreview | None = None
 
 
-_SHELL_RESULT = TypeAdapter(ShellExecSuccess)
+class _PreviewStream(TypedDict):
+    text: str
+    content_complete: bool
+    omitted_before_bytes: int
+    produced_bytes: int | None
+    observation_closed: bool
+
+
+class _PreviewSource(TypedDict):
+    """Read-only projection shared by current and historical Shell results."""
+
+    ok: Literal[True]
+    status: ProcessStatusProjection
+    stdout: _PreviewStream
+    stderr: _PreviewStream
+
+
+_SHELL_RESULT = TypeAdapter(_PreviewSource)
 _PREVIEW_CHARS = 8000
 
 

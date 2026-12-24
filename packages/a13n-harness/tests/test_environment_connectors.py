@@ -63,6 +63,21 @@ def bind(runtime, run="run-test"):
     return runtime.bind(thread_id="thread-test", run_id=run, instance=INSTANCE, host_refs={})
 
 
+async def _write(env, path, content, *, alias=None):
+    async with env.open_files(env.select_files(path, alias=alias)) as files:
+        return await files.write_text(path, content, mode="create")
+
+
+async def _read(env, path):
+    async with env.open_files(env.select_files(path)) as files:
+        return await files.read_text(path)
+
+
+async def _stat(env, path, *, alias=None):
+    async with env.open_files(env.select_files(path, alias=alias)) as files:
+        return await files.stat(path)
+
+
 async def test_same_source_opens_only_used_mounts_and_keeps_execution_identity(tmp_path: Path) -> None:
     connector = Connector(tmp_path)
     source = Source(connector)
@@ -71,7 +86,7 @@ async def test_same_source_opens_only_used_mounts_and_keeps_execution_identity(t
         await runtime._activate()
         assert not connector.opened
         assert source.ready_calls == 0
-        await environment.files.write_text("file.txt", "content", mode="create")
+        await _write(environment, "file.txt", "content")
         first = environment.resolve_path("file.txt", alias="first")
         assert len(connector.opened) == source.ready_calls == 1
         await environment.ensure_ready(
@@ -82,7 +97,7 @@ async def test_same_source_opens_only_used_mounts_and_keeps_execution_identity(t
         assert first.mount_id != second.mount_id
         assert first.execution_id != second.execution_id
         assert first.execution_id != first.mount_id
-        result = await environment.files.read_text("file.txt")
+        result = await _read(environment, "file.txt")
         assert result.text == "content"
     assert set(connector.closed) == {first.execution_id, second.execution_id}
     assert len(connector.closed) == 2
@@ -96,8 +111,8 @@ async def test_failed_open_is_deferred_and_does_not_affect_another_mount(tmp_pat
         await runtime._activate()
         assert not first.opened and not second.opened
         with pytest.raises(RuntimeError, match="opening failed"):
-            await environment.files.stat("/environment/second/file.txt")
-        await environment.files.write_text("/environment/first/file.txt", "ok", mode="create")
+            await _stat(environment, "file.txt", alias="second")
+        await _write(environment, "file.txt", "ok", alias="first")
         assert not first.closed
     assert first.closed == [first.opened[0].execution_id]
 
@@ -109,14 +124,14 @@ async def test_reused_execution_rejection_does_not_close_the_existing_owner(tmp_
     second = create_environment_runtime(mounts={"workspace": source}, default_mount="workspace")
     async with bind(first, "run-first") as environment:
         await first._activate()
-        await environment.files.write_text("file.txt", "ok", mode="create")
+        await _write(environment, "file.txt", "ok")
         async with bind(second, "run-second") as other:
             await second._activate()
             with pytest.raises(EnvironmentError) as failure:
-                await other.files.stat("file.txt")
+                await _stat(other, "file.txt")
             assert failure.value.code == "environment_execution_reused"
         assert not connector.closed
-        await environment.files.write_text("still-open.txt", "ok", mode="create")
+        await _write(environment, "still-open.txt", "ok")
     assert connector.closed == [connector.opened[0].execution_id]
 
 
@@ -126,11 +141,11 @@ async def test_replacement_is_inert_until_used_and_retires_old_scope(tmp_path: P
     runtime = create_environment_runtime(mounts={"workspace": source}, default_mount="workspace")
     async with bind(runtime) as environment:
         await runtime._activate()
-        await environment.files.write_text("file.txt", "ok", mode="create")
+        await _write(environment, "file.txt", "ok")
         before = environment.resolve_path(".")
         await runtime.replace("workspace", source)
         assert len(connector.opened) == 1
-        await environment.files.stat("file.txt")
+        await _stat(environment, "file.txt")
         after = environment.resolve_path(".")
         assert before.mount_id != after.mount_id
         assert before.execution_id != after.execution_id
@@ -168,9 +183,9 @@ async def test_concurrent_first_use_shares_activation_and_cancelled_waiter_does_
     (tmp_path / "file.txt").write_text("ok")
     async with bind(runtime) as environment:
         await runtime._activate()
-        one = asyncio.create_task(environment.files.read_text("file.txt"))
+        one = asyncio.create_task(_read(environment, "file.txt"))
         await started.wait()
-        two = asyncio.create_task(environment.files.read_text("file.txt"))
+        two = asyncio.create_task(_read(environment, "file.txt"))
         one.cancel()
         with pytest.raises(asyncio.CancelledError):
             await one
@@ -194,12 +209,12 @@ async def test_source_failure_is_cached_until_replacement(tmp_path: Path) -> Non
         await runtime._activate()
         for _ in range(2):
             with pytest.raises(EnvironmentActivationError) as failure:
-                await environment.files.stat("file.txt")
+                await _stat(environment, "file.txt")
             assert isinstance(failure.value.__cause__, RuntimeError)
         assert source.ready_calls == 1
         assert not source.connector.opened
         await runtime.replace("workspace", Source(source.connector))
-        await environment.files.write_text("file.txt", "recovered", mode="create")
+        await _write(environment, "file.txt", "recovered")
 
 
 async def test_bare_connector_is_rejected_by_every_public_mount_entry(tmp_path: Path) -> None:
@@ -231,7 +246,7 @@ async def test_late_open_after_replacement_is_closed_without_dispatch(tmp_path: 
     runtime = create_environment_runtime(mounts={"workspace": Source(connector)}, default_mount="workspace")
     async with bind(runtime) as environment:
         await runtime._activate()
-        write = asyncio.create_task(environment.files.write_text("old.txt", "must not dispatch", mode="create"))
+        write = asyncio.create_task(_write(environment, "old.txt", "must not dispatch"))
         await started.wait()
         await runtime.replace("workspace", Source(Connector(tmp_path)))
         with pytest.raises(EnvironmentError) as failure:
@@ -239,7 +254,7 @@ async def test_late_open_after_replacement_is_closed_without_dispatch(tmp_path: 
         assert failure.value.code == "environment_closed"
         assert connector.closed == [connector.opened[0].execution_id]
         assert not (tmp_path / "old.txt").exists()
-        await environment.files.write_text("new.txt", "ok", mode="create")
+        await _write(environment, "new.txt", "ok")
     assert len(connector.closed) == 1
 
 
@@ -260,7 +275,7 @@ async def test_run_exit_settles_activation_after_its_only_waiter_cancels(tmp_pat
     runtime = create_environment_runtime(mounts={"workspace": source}, default_mount="workspace")
     async with bind(runtime) as environment:
         await runtime._activate()
-        use = asyncio.create_task(environment.files.stat("file.txt"))
+        use = asyncio.create_task(_stat(environment, "file.txt"))
         await started.wait()
         use.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -277,8 +292,8 @@ async def test_mount_view_shares_readiness_and_pins_routes(tmp_path: Path) -> No
     source = Source(Connector(tmp_path))
     runtime = create_environment_runtime(
         mounts={
-            "local": EnvironmentMount(source=source, mount_path="/work"),
-            "device": EnvironmentMount(source=source, mount_path="/work/device"),
+            "local": EnvironmentMount(source=source),
+            "device": EnvironmentMount(source=source),
         },
         default_mount="device",
     )
@@ -288,14 +303,46 @@ async def test_mount_view_shares_readiness_and_pins_routes(tmp_path: Path) -> No
         with pytest.raises(EnvironmentError) as error:
             await local._set_default(None)
         assert error.value.code == "environment_request_invalid"
-        with pytest.raises(EnvironmentError):
-            local.resolve_path("/work/device/file.txt")
+        assert local.select_files((tmp_path / "device/file.txt").as_posix()).alias == "local"
         with pytest.raises(EnvironmentError):
             local.resolve_path(".", alias="device")
-        await local.files.write_text("file.txt", "ok", mode="create")
-        await environment.files.stat("/work/file.txt")
+        await _write(local, "file.txt", "ok")
+        await _stat(environment, "file.txt", alias="local")
         assert len(source.connector.opened) == 1
         await runtime.replace("local", source)
         assert local.snapshot.mounts == () and local.snapshot.default_mount is None
         with pytest.raises(EnvironmentError):
             local.resolve_path(".")
+
+
+async def test_unknown_target_selects_only_portable_relative_bootstrap_offsets(tmp_path: Path) -> None:
+    from a13n_harness.environment import EnvironmentMount
+
+    class LazySource(Source):
+        defer_bootstrap = True
+        bootstrap_snapshot = None
+
+        @property
+        def descriptor(self):
+            return super().descriptor.model_copy(update={"path_style": None, "working_directory": None})
+
+        def observe_bootstrap(self, key, capture):
+            pytest.fail("Selection must not register a reader")
+
+    source = LazySource(Connector(tmp_path))
+    runtime = create_environment_runtime(mounts={"device": EnvironmentMount(source=source)}, default_mount="device")
+    async with bind(runtime) as env:
+        root = env.select_files(".").resolved_path
+        child = env.select_files("./a//b").resolved_path
+        assert root.relative_path == "" and root.is_within(root)
+        assert child.relative_path == "a/b" and child.is_within(root)
+        assert child.is_within(env.select_files("a").resolved_path)
+        assert env.bootstrap_context(r".\a\b", frozenset()).path == "a/b"
+        for path in ("/file", "C:/file", "C:relative", r"C:\file", r"\file", r"\\host\share\file"):
+            assert env.select_files(path).resolved_path.relative_path is None
+            assert env.bootstrap_context(path, frozenset()) is None
+        for path in ("a/../secret", r"..\secret", r"a/..\secret"):
+            with pytest.raises(EnvironmentError) as exc:
+                env.select_files(path)
+            assert exc.value.code == "environment_request_invalid"
+        assert source.ready_calls == 0

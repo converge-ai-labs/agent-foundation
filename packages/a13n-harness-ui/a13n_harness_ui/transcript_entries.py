@@ -40,7 +40,7 @@ from a13n_harness_ui.conversation import (
 from a13n_harness_ui.errors import ThreadError
 from a13n_harness_ui.mcp_apps.models import app_references
 from a13n_harness_ui.surfaces import TranscriptEntry, TranscriptPart, TranscriptTurn
-from a13n_harness_ui.tool_evidence import applied_edit
+from a13n_harness_ui.tool_evidence import applied_edit, host_locations
 from a13n_harness_ui.tool_images import tool_image_unavailable, tool_images
 
 _MAX_JSON_BYTES = 64 * 1024
@@ -288,6 +288,7 @@ def _request_parts(part: object, content_items: list[ContentItem] | None = None)
                 tool_call_id=part.tool_call_id,
                 outcome=part.outcome,
                 applied_edit=applied_edit(part),
+                host_locations=host_locations(part),
                 tool_images=tool_images(part),
                 mcp_apps=app_references(part),
                 tool_image_unavailable=tool_image_unavailable(part),

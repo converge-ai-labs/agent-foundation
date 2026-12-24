@@ -307,11 +307,7 @@ async def test_retained_runner_keeps_discovery_until_safe_replacement(tmp_path, 
             if pending:
                 yield {1: NativeToolReturnPart("web_search", "result", tool_call_id="native")}
             name = runner
-            args = (
-                {"code": "await tool_a()\nawait tool_b()"}
-                if runner == "run_code"
-                else {"path": "/workspace/work.codeact.py"}
-            )
+            args = {"code": "await tool_a()\nawait tool_b()"} if runner == "run_code" else {"path": "work.codeact.py"}
         elif stage == 3:
             await started.wait()
             assert not restored

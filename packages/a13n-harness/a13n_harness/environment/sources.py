@@ -18,7 +18,7 @@ from a13n_harness.environment.models import (
     EnvironmentState,
 )
 
-from ._mount_path import parse_mount_path, validate_working_directory
+from ._mount_path import validate_working_directory
 from .bootstrap import BootstrapCapture, EnvironmentBootstrapSnapshot
 from .providers import EnvironmentRuntime
 
@@ -72,8 +72,6 @@ class EnvironmentMount:
     source: EnvironmentSource
     permission_ceiling: EnvironmentPermissionSet = _DEFAULT_ACTIONS
     working_directory: str | None = None
-    mount_path: str | None = None
-    provider_root: str | None = "/"
     observer: Callable[[str, EnvironmentScope, BaseException | None], None] | None = None
     # Host admission spans the native operation, including failure/cancellation.
     # It may narrow authority, never broaden the frozen permission ceiling.
@@ -88,9 +86,6 @@ class EnvironmentMount:
         if self.working_directory is None:
             object.__setattr__(self, "working_directory", self.source.descriptor.working_directory)
         validate_working_directory(self.working_directory)
-        validate_working_directory(self.provider_root)
-        if self.mount_path is not None:
-            parse_mount_path(self.mount_path)
 
 
 type EnvironmentEntry = EnvironmentSource | EnvironmentMount

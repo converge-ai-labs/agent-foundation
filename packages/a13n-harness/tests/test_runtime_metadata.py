@@ -54,6 +54,7 @@ class _PublishingCapability(AbstractCapability[AgentContext]):
 
 def _skill_path(name: str = "review") -> SkillPath:
     return SkillPath(
+        alias="workspace",
         name=name,
         source_id="external-source",
         directory=EnvironmentPath(

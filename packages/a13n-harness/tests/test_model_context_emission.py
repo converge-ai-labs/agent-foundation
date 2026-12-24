@@ -488,22 +488,27 @@ async def test_independent_file_snapshots_compare_latest_and_reemit_restored_bod
         projection = await project(replace(INPUT, history=ModelContextHistory.from_messages(history)))
         emitted.append(projection.blocks)
         history = append(history, *projection.blocks)
-    assert [item.key for item in emitted[0]] == ["files", "file:AGENTS.md", "file:guide.md", "project-guidance"]
+    assert [item.key for item in emitted[0]] == [
+        "files",
+        "file:local:AGENTS.md",
+        "file:local:guide.md",
+        "project-guidance",
+    ]
     assert not emitted[1]
-    assert [item.key for item in emitted[2]] == ["file:AGENTS.md"]
-    assert [item.key for item in emitted[3]] == ["file:AGENTS.md"]
-    assert '<file path="AGENTS.md">\nB\n</file>' in emitted[2][0].content
+    assert [item.key for item in emitted[2]] == ["file:local:AGENTS.md"]
+    assert [item.key for item in emitted[3]] == ["file:local:AGENTS.md"]
+    assert '<file alias="local" path="AGENTS.md">\nB\n</file>' in emitted[2][0].content
     assert emitted[3][0] == emitted[0][1]
     assert "sha256" not in emitted[0][0].content
     # Compaction may retain the selection while discarding an independent body.
     retained_selection = append([], emitted[0][0], emitted[0][2], emitted[0][3])
     missing = await project(replace(INPUT, history=ModelContextHistory.from_messages(retained_selection)))
-    assert [item.key for item in missing.blocks] == ["file:AGENTS.md"]
-    assert "file:AGENTS.md" in {item.key for item in (await project(INPUT)).blocks}
+    assert [item.key for item in missing.blocks] == ["file:local:AGENTS.md"]
+    assert "file:local:AGENTS.md" in {item.key for item in (await project(INPUT)).blocks}
     (tmp_path / "AGENTS.md").unlink()
     (tmp_path / "guide.md").unlink()
     projection = await project(replace(INPUT, history=ModelContextHistory.from_messages(history)))
-    assert [item.key for item in projection.blocks] == ["files", "file:AGENTS.md", "file:guide.md"]
+    assert [item.key for item in projection.blocks] == ["files", "file:local:AGENTS.md", "file:local:guide.md"]
     assert "No file context is loaded" in projection.blocks[0].content
 
 

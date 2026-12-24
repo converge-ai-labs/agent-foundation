@@ -111,13 +111,13 @@ class CodeActCapability(AbstractModelContextCapability):
             if self.config.programs:
                 snapshot = ctx.deps.environment.snapshot
                 mounts = ", ".join(
-                    f"`{mount.name}` at `{mount.mount_path or f'/environment/{mount.name}'}`"
+                    f"`{mount.name}` (cwd: `{mount.default_working_directory or 'unknown'}`)"
                     for mount in snapshot.mounts
                 )
                 default = f"`{snapshot.default_mount}`" if snapshot.default_mount is not None else "none"
                 catalog += (
                     f"\n\n`run_program` reads `.codeact.py` files from the Host Environment. "
-                    f"Default mount: {default}. Mount paths: {mounts or 'none'}."
+                    f"Default mount: {default}. Available aliases: {mounts or 'none'}."
                 )
             block = ModelContextBlock(
                 source_id=CODEACT_CATALOG_SOURCE,

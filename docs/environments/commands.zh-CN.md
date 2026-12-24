@@ -16,7 +16,7 @@ description: 在 Environment 中运行单次命令或启动长生命周期后台
 2. 运行 `python command_example.py`。
 3. 应看到 `hello from command`，且程序成功退出。程序会同时检查退出码和捕获的 stdout。
 
-程序允许解析后的 Python 可执行文件，将临时目录映射到 `/`，并打开一个执行范围。它在本地运行，无需 agent、网络、容器或模型账号：
+程序允许解析后的 Python 可执行文件，将临时目录设为工作目录，并打开一个执行范围。它在本地运行，无需 agent、网络、容器或模型账号：
 
 ```python
 import asyncio
@@ -32,10 +32,11 @@ from a13n_harness.environment.retention import EnvironmentOutputPolicy
 async def main() -> None:
     (direct_local,) = select_builtin_environment_providers(("direct_local",))
     with TemporaryDirectory(prefix="a13n-command-") as temporary:
+        workspace = Path(temporary).resolve()
         executable = str(Path(sys.executable).resolve())
         connector = direct_local.execution_connector(
             {
-                "root": {"path": str(Path(temporary).resolve())},
+                "root": {"path": str(workspace)},
                 "allowed_executables": [executable],
             },
             environment_id="command-example",
@@ -50,7 +51,7 @@ async def main() -> None:
                         executable=executable,
                         arguments=("-c", "print('hello from command')"),
                     ),
-                    cwd="/",
+                    cwd=workspace.as_posix(),
                     output_policy=EnvironmentOutputPolicy(
                         max_inline_bytes=4096,
                         max_output_bytes=4096,
@@ -73,7 +74,7 @@ asyncio.run(main())
 | 字段              | 默认值 / 含义                                                               |
 | ----------------- | --------------------------------------------------------------------------- |
 | `command`         | 必填 `ArgvCommand` 或 `ShellCommand`                                        |
-| `cwd`             | 该环境内可选的逻辑工作路径                                                  |
+| `cwd`             | 可选，目标环境中的工作目录                                                  |
 | `environment`     | `CommandEnvironment(set={}, unset=())`；修改按 provider 策略检查            |
 | `network`         | `configured`；`deny` 请求网络拒绝，无法实施网络拒绝的 provider 会拒绝该命令 |
 | `limits`          | `CommandLimits()`，可选设置墙钟时间、stdin 字节数、进程数、内存和 CPU 时间  |

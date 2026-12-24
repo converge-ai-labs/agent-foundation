@@ -874,7 +874,7 @@ async def test_worker_reclaims_idle_cache_and_releases_its_reader_pin(
         (root / ".cache" / "pins" / old).mkdir(parents=True)
         (root / ".cache" / "entries").mkdir(parents=True)
         (root / ".cache" / "entries" / old).write_text("1")
-        scripted_model.call("view", {"file_path": "/workspace/AGENTS.md"}, call_id="activate")
+        scripted_model.call("view", {"file_path": "AGENTS.md"}, call_id="activate")
         scripted_model.say("Reviewed")
         await (await runs_kit.attempt(service))
         completed = await runs_kit.get_run(service, run["id"])
@@ -897,7 +897,7 @@ async def test_run_override_switches_shared_agent_to_isolated_materialization(
             tmp_path,
             options={"overrides": {"skill_sync": {"mode": "isolated"}}},
         )
-        scripted_model.call("view", {"file_path": "/workspace/AGENTS.md"}, call_id="activate")
+        scripted_model.call("view", {"file_path": "AGENTS.md"}, call_id="activate")
         scripted_model.say("Reviewed")
         await (await runs_kit.attempt(service))
         completed = await runs_kit.get_run(service, run["id"])

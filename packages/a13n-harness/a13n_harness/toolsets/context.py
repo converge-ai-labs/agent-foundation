@@ -21,6 +21,7 @@ from a13n_harness._handoff import (
     _safe_context_error_code,
 )
 from a13n_harness.context import AgentContext
+from a13n_harness.environment.mounts import EnvironmentFileRef
 from a13n_harness.errors import DefinitionError
 from a13n_harness.events import (
     ContextOperationFailedPayload,
@@ -100,10 +101,10 @@ class HandoffToolset:
             ),
         ],
         files_to_inspect: Annotated[
-            list[str] | None,
+            list[EnvironmentFileRef] | None,
             Field(
                 default=None,
-                description="Logical file paths to remind the resumed agent to inspect; no contents are loaded.",
+                description="Environment aliases and paths to remind the resumed agent to inspect; no contents are loaded.",
             ),
         ] = None,
     ) -> str | HandoffDeferredResult:

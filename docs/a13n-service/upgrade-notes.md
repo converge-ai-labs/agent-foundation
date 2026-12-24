@@ -5,6 +5,8 @@ description: Version-specific migration instructions, breaking contract cutovers
 
 Use this page when upgrading an existing Service deployment (fresh installations already start on the latest schema and contracts). Select the cutovers that apply to the source and target releases, follow the [backup and migration procedure](operations.md), and keep admission closed until data, workers and clients are compatible. Preserve unknown external-operation outcomes for reconciliation.
 
+**Cutover to Environment aliases:** Pause schedules and new submissions, drain active Runs and pending schedule occurrences, and resolve waiting calls on the old version. Replace virtual paths in tool arguments with a mount alias and a path on that target, for example `alias="data", file_path="report.csv"`. Upgrade control and worker processes together. History stays readable. Taking over an old active checkpoint, resuming or forking an old wait, or dispatching an old pending occurrence fails with `environment_path_format_changed`.
+
 ## Upgrading to 1.0
 
 When moving from `0.x`, check both images before rollout:

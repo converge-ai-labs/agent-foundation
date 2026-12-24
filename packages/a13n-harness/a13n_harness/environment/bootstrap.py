@@ -56,7 +56,8 @@ class BootstrapContext:
     """An admitted route and its Host's observations, without opening the mount."""
 
     path: str
-    virtual_path: str
+    alias: str
+    working_directory: str | None
     deferred: bool
     snapshot: EnvironmentBootstrapSnapshot | None
     observe: Callable[[tuple[str, ...], ObservationReader], None]

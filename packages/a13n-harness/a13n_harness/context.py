@@ -18,7 +18,8 @@ from pydantic_ai.messages import ModelMessage
 from a13n_harness._tool_execution import RunToolExecutions
 from a13n_harness.codeact.state import CODEACT_STATE_ID, CODEACT_STATE_VERSION, CodeActStateOwner
 from a13n_harness.configuration import RunConfiguration
-from a13n_harness.environment._mount_path import parse_mount_path
+from a13n_harness.environment._mount_path import normalize_operation_path, parse_mount_path
+from a13n_harness.environment.mounts import EnvironmentFileRef
 from a13n_harness.identity import AgentIdentityRef, AgentInstanceContext
 from a13n_harness.input import ModelInputState
 from a13n_harness.model_calls import ModelCallCheck
@@ -175,7 +176,7 @@ class RunBindings:
     environment: EnvironmentRuntime | None = None
     model_resolver: RunModelResolver | None = None
     toolset_instructions: bool | None = None
-    instruction_reference_root: str | None = field(default=None, kw_only=True)
+    instruction_reference_root: EnvironmentFileRef | None = field(default=None, kw_only=True)
     deferred_tools_supported: bool = True
     unattended: bool = field(default=False, kw_only=True)
     capabilities: tuple[AbstractCapability[AgentContext], ...] = ()
@@ -199,10 +200,10 @@ class RunBindings:
     model_call_check: ModelCallCheck | None = None
     usage_reporter: UsageReporter | UsageDeltaReporter | None = None
     observation: HarnessObservationContext | None = None
-    tool_result_directory: str | None = None
-    shell_output_directory: str | None = None
+    tool_result_directory: EnvironmentFileRef | None = None
+    shell_output_directory: EnvironmentFileRef | None = None
     context_recovery_scope_id: str | None = None
-    retained_history_directory: str | None = None
+    retained_history_directory: EnvironmentFileRef | None = None
     state_store: StateStore | None = None
     _inherited_model_cost: AbstractModelCostCapability | None = field(
         default=None,
@@ -230,20 +231,20 @@ class RunBindings:
             raise TypeError("unattended must be a boolean")
         if not isinstance(self.deferred_tools_supported, bool):
             raise TypeError("deferred_tools_supported must be a boolean")
-        if self.tool_result_directory is not None:
-            try:
-                parse_mount_path(self.tool_result_directory)
-            except ValueError as exc:
-                raise ValueError("tool_result_directory must be a canonical absolute Environment path") from exc
-        if self.shell_output_directory is not None:
-            try:
-                parse_mount_path(self.shell_output_directory)
-            except ValueError as exc:
-                raise ValueError("shell_output_directory must be a canonical absolute Environment path") from exc
-        if self.instruction_reference_root is not None:
-            parse_mount_path(self.instruction_reference_root)
+        for directory in (
+            self.tool_result_directory,
+            self.shell_output_directory,
+            self.instruction_reference_root,
+        ):
+            if directory is not None:
+                if not isinstance(directory, EnvironmentFileRef):
+                    raise TypeError("Environment directories must identify an alias and path")
+                parse_mount_path(directory.path)
         if self.retained_history_directory is not None:
-            parse_mount_path(self.retained_history_directory)
+            if not isinstance(self.retained_history_directory, EnvironmentFileRef):
+                raise TypeError("Retained history must identify an alias and path")
+            # A lazy mount may learn its working directory only on first use.
+            normalize_operation_path(self.retained_history_directory.path)
         if self.context_recovery_scope_id is not None and not self.context_recovery_scope_id:
             raise ValueError("context_recovery_scope_id must not be empty")
         if self.toolset_instructions is not None and not isinstance(self.toolset_instructions, bool):
@@ -313,7 +314,7 @@ class RunBindings:
         environment: EnvironmentRuntime | None = None,
         model_resolver: RunModelResolver | None = None,
         toolset_instructions: bool | None = None,
-        instruction_reference_root: str | None = None,
+        instruction_reference_root: EnvironmentFileRef | None = None,
         deferred_tools_supported: bool = True,
         unattended: bool = False,
         model_context: ModelContextMiddleware | None = None,
@@ -336,10 +337,10 @@ class RunBindings:
         client_toolsets: tuple[ClientToolsetDefinition, ...] | None = None,
         metadata: Mapping[str, JsonValue] | None = None,
         observation: HarnessObservationContext | None = None,
-        tool_result_directory: str | None = None,
-        shell_output_directory: str | None = None,
+        tool_result_directory: EnvironmentFileRef | None = None,
+        shell_output_directory: EnvironmentFileRef | None = None,
         context_recovery_scope_id: str | None = None,
-        retained_history_directory: str | None = None,
+        retained_history_directory: EnvironmentFileRef | None = None,
         state_store: StateStore | None = None,
     ) -> RunBindings:
         """Create fresh trusted bindings for one embedded run."""
@@ -392,6 +393,7 @@ class SkillPath:
     name: str
     source_id: str
     directory: EnvironmentPath | DeferredFilePath
+    alias: str
     logical_path: str | None = None
 
     def __post_init__(self) -> None:
@@ -503,7 +505,7 @@ class AgentContext:
     deferred_resume: DeferredToolResume | None
     metadata: Mapping[str, JsonValue]
     _steering: SteeringBridge = field(repr=False, compare=False)
-    instruction_reference_root: str | None = field(default=None, kw_only=True)
+    instruction_reference_root: EnvironmentFileRef | None = field(default=None, kw_only=True)
     configuration: RunConfiguration = field(default_factory=RunConfiguration)
     request_context: RequestContext = field(default_factory=RequestContext, repr=False)
     deferred_tools_supported: bool = True
@@ -554,10 +556,10 @@ class AgentContext:
         repr=False,
         compare=False,
     )
-    tool_result_directory: str | None = None
-    shell_output_directory: str | None = None
+    tool_result_directory: EnvironmentFileRef | None = None
+    shell_output_directory: EnvironmentFileRef | None = None
     context_recovery_scope_id: str | None = None
-    retained_history_directory: str | None = None
+    retained_history_directory: EnvironmentFileRef | None = None
     _storage: RunStorage = field(default_factory=lambda: RunStorage(None), repr=False, compare=False)
     # The restored state's fields this Harness does not know, which every export keeps.
     _state_extensions: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
@@ -626,7 +628,7 @@ class AgentContext:
         if failures:
             raise BaseExceptionGroup("Run cleanup callbacks failed", failures)
 
-    async def _spill_tool_result(self, data: bytes, *, suffix: str) -> str | None:
+    async def _spill_tool_result(self, data: bytes, *, suffix: str) -> dict[str, str] | None:
         """Write one bounded managed result through the current Environment when possible."""
         store = self._tool_result_spill_store
         if store is None:
@@ -640,10 +642,11 @@ class AgentContext:
             from a13n_harness.tool_execution import _TOOL_EXECUTION_ARTIFACTS, ToolExecutionArtifact
 
             if (artifacts := _TOOL_EXECUTION_ARTIFACTS.get()) is not None:
-                artifacts.append(ToolExecutionArtifact(path, data, suffix))
-        return path
+                artifacts.append(ToolExecutionArtifact(path.model_dump_json(), data, suffix))
+            return path.model_dump(mode="json")
+        return None
 
-    async def _spill_shell_output(self, chunks: AsyncIterable[bytes]) -> str | None:
+    async def _spill_shell_output(self, chunks: AsyncIterable[bytes]) -> dict[str, str] | None:
         """Stream temporary Shell text without retaining a second in-memory artifact."""
         store = self._shell_output_spill_store
         if store is None:
@@ -652,7 +655,8 @@ class AgentContext:
             store = _ToolResultSpillStore(self, directory=self.shell_output_directory)
             object.__setattr__(self, "_shell_output_spill_store", store)
             self._register_run_cleanup("a13n.shell-output-spills", store.close)
-        return await store.write_stream(chunks, suffix=".txt")
+        ref = await store.write_stream(chunks, suffix=".txt")
+        return ref.model_dump(mode="json") if ref is not None else None
 
     @property
     def identity(self) -> AgentIdentityRef:

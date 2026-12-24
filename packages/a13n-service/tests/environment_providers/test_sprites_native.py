@@ -91,7 +91,7 @@ def test_sprites_native_roundtrip_and_reconstruction(tmp_path, monkeypatch):
             before = len(calls)
             first = await connector().open()
             assert all(method == "GET" for method in calls[before:])
-            await first.operations.files.write_text("/hello", "persisted", mode="upsert")
+            await first.operations.files.write_text(str(tmp_path / "hello"), "persisted", mode="upsert")
             result = await first.operations.shell.exec(
                 CommandRequest(
                     command=ShellCommand(profile_id="default", script="cat hello; printf error >&2"),
@@ -108,7 +108,7 @@ def test_sprites_native_roundtrip_and_reconstruction(tmp_path, monkeypatch):
             await first.close()
             second = await connector().open()
             assert second.execution_id != first.execution_id
-            assert (await second.operations.files.read_text("/hello")).text == "persisted"
+            assert (await second.operations.files.read_text(str(tmp_path / "hello"))).text == "persisted"
             assert second.descriptor.backing_identity == identity
             assert calls.count("POST") == 1
             await second.close()

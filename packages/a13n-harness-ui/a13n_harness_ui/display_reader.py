@@ -549,6 +549,7 @@ class DisplayReader:
             return item.model_copy(update={"content": {"redacted": True}, "content_refs": {}})
         content = _public(item).content
         # A short preview cannot identify forwarded private tools.
+        content.pop("host_locations", None)
         decision = content.copy()
         for edge in fields:
             decision[edge.field] = await read_value(self._store.objects, edge, item.content_refs.get(edge.field))

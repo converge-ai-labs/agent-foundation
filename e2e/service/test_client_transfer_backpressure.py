@@ -163,7 +163,9 @@ async def test_asset_ref_and_sibling_controls_survive_slow_reverse_link(stack, r
                     return current["environment"]["client_connection"]["state"] == "online"
 
                 await eventually(online)
-                await model.call("asset_ref", {"path": "/workspace/binary.dat"}, call_id="import", to="[import]")
+                await model.call(
+                    "asset_ref", {"alias": "workspace", "path": source.name}, call_id="import", to="[import]"
+                )
                 await model.say("imported", to="[import]")
                 receipt = await api.start(agent, "[import] Import the binary file")
 
@@ -185,7 +187,7 @@ async def test_asset_ref_and_sibling_controls_survive_slow_reverse_link(stack, r
                 for index in range(3):
                     marker = f"[control-{index}]"
                     await model.call(
-                        "view", {"file_path": "/workspace/control.txt"}, call_id=f"probe-{index}", to=marker
+                        "view", {"alias": "workspace", "file_path": probe.name}, call_id=f"probe-{index}", to=marker
                     )
                     await model.say("responsive", to=marker)
                     sibling = await api.start(agent, marker + " Read the control file")

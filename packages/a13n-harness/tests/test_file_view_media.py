@@ -14,7 +14,7 @@ import pytest
 from a13n_harness import HarnessModelCharacteristics, ModelCapability
 from a13n_harness.environment.mounts import EnvironmentPath
 from a13n_harness.environment.providers import FileScopeSelection
-from a13n_harness.environment.virtual_files import VirtualFileOperator, _PreparedFile
+from a13n_harness.environment.scoped_files import ScopedFileOperator, _PreparedFile
 from a13n_harness.filters import ImageFilterCapability
 from a13n_harness.image_formats import register_heif_opener
 from a13n_harness.metering import ModelUsageBinding
@@ -115,9 +115,9 @@ async def test_guest_media_view_reaches_understanding_at_default_limits(tmp_path
     commands = Commands(tmp_path)
     provider = Understanding(commands)
     result = await FileToolset(cast(Any, GuestFiles(commands)), media_understanding=provider).view(
-        context(), f"/media.{extension}", instructions="Describe this media."
+        context(), f"{tmp_path.as_posix()}/media.{extension}", instructions="Describe this media."
     )
-    assert result.return_value == "media understood"
+    assert result.return_value["content"] == "media understood"
     assert len(provider.requests) == 1
     assert provider.requests[0].source_bytes == data
     assert provider.requests[0].kind == kind
@@ -129,11 +129,11 @@ async def test_guest_media_view_preserves_native_delivery(tmp_path):
     commands = Commands(tmp_path)
     provider = Understanding(commands)
     result = await FileToolset(cast(Any, GuestFiles(commands)), media_understanding=provider).view(
-        context(native="image"), "/image.png", instructions="Read the label."
+        context(native="image"), (tmp_path / "image.png").as_posix(), instructions="Read the label."
     )
     assert result.content[0].data == b"image bytes"
     assert result.content[0].media_type == "image/png"
-    assert "Read the label." in result.return_value
+    assert "Read the label." in result.return_value["content"]
     assert commands.closed
     assert not provider.requests
 
@@ -152,7 +152,7 @@ async def test_oversized_media_closes_all_readers_and_mount_leases(tmp_path, rep
 
     def resolve(path):
         return FileScopeSelection(
-            path, EnvironmentPath(mount_id="mnt-test", execution_id="exec-test", path=path), "test"
+            path, EnvironmentPath(mount_id="mnt-test", execution_id="exec-test", path=path), "test", "workspace"
         )
 
     @asynccontextmanager
@@ -160,13 +160,13 @@ async def test_oversized_media_closes_all_readers_and_mount_leases(tmp_path, rep
         nonlocal active
         active += 1
         try:
-            yield _PreparedFile(selection.resolved_path, backend, lambda result: None, lambda path: path)
+            yield _PreparedFile(selection.resolved_path, backend, lambda result: None)
         finally:
             active -= 1
 
     provider = Understanding(commands)
-    toolset = FileToolset(VirtualFileOperator(resolve, prepare), media_understanding=provider)
-    result = await toolset.view(context(), "/media.mp4")
+    toolset = FileToolset(ScopedFileOperator(resolve, prepare), media_understanding=provider)
+    result = await toolset.view(context(), (tmp_path / "media.mp4").as_posix())
     assert result["error"]["code"] == "environment_too_large"
     assert commands.closed
     assert active == 0
@@ -175,8 +175,8 @@ async def test_oversized_media_closes_all_readers_and_mount_leases(tmp_path, rep
 
 @pytest.mark.parametrize("extension", ["png", "mp4", "wav"])
 async def test_media_view_respects_smaller_provider_limit(tmp_path, extension):
-    path = f"/media.{extension}"
-    (tmp_path / path.removeprefix("/")).write_bytes(b"a" * 129)
+    path = f"{tmp_path.as_posix()}/media.{extension}"
+    Path(path).write_bytes(b"a" * 129)
     commands = Commands(tmp_path, maximum=128)
     provider = Understanding(commands)
     result = await FileToolset(cast(Any, GuestFiles(commands)), media_understanding=provider).view(context(), path)
@@ -191,7 +191,7 @@ async def test_cancelled_media_view_closes_provider_reader(tmp_path):
     commands.block = True
     provider = Understanding(commands)
     toolset = FileToolset(cast(Any, GuestFiles(commands)), media_understanding=provider)
-    task = asyncio.create_task(toolset.view(context(), "/media.mp4"))
+    task = asyncio.create_task(toolset.view(context(), (tmp_path / "media.mp4").as_posix()))
     await commands.started.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -209,14 +209,14 @@ async def test_image_view_accepts_exactly_100_mib(tmp_path, native):
     commands = Commands(tmp_path)
     provider = Understanding(commands)
     result = await FileToolset(cast(Any, GuestFiles(commands)), media_understanding=provider).view(
-        context(native="image" if native else None), "/image.png"
+        context(native="image" if native else None), (tmp_path / "image.png").as_posix()
     )
     assert commands.closed
     if native:
         assert len(result.content[0].data) == maximum
         assert not provider.requests
     else:
-        assert result.return_value == "media understood"
+        assert result.return_value["content"] == "media understood"
         assert len(provider.requests[0].source_bytes) == maximum
 
 
@@ -240,7 +240,7 @@ async def test_kind_limit_rejects_metadata_or_stream_overflow(tmp_path, kind, ex
     commands.reported_size = reported_size
     provider = Understanding(commands)
     result = await FileToolset(cast(Any, GuestFiles(commands)), media_understanding=provider).view(
-        context(), f"/media.{extension}"
+        context(), f"{tmp_path.as_posix()}/media.{extension}"
     )
     assert result["error"]["code"] == "environment_too_large"
     assert commands.started.is_set() == (reported_size != "actual")
@@ -276,9 +276,11 @@ async def test_large_image_view_reaches_default_compression_before_model(tmp_pat
 
     provider = AgentMediaUnderstandingProvider(models={"image": FunctionModel(understand)})
     ctx = cast(Any, SimpleNamespace(deps=reviewer_context, tool_call_id="large-image-view"))
-    result = await FileToolset(cast(Any, GuestFiles(commands)), media_understanding=provider).view(ctx, "/image.png")
+    result = await FileToolset(cast(Any, GuestFiles(commands)), media_understanding=provider).view(
+        ctx, (tmp_path / "image.png").as_posix()
+    )
     assert not isinstance(result, dict), result
-    assert result.return_value == "large image understood"
+    assert result.return_value["content"] == "large image understood"
     assert len(calls) == 1
     assert path.read_bytes() == original
 
@@ -307,7 +309,7 @@ async def test_view_keeps_source_raster_until_the_model_attempt(
     source_content = []
 
     async def view() -> ToolReturn | BinaryContent:
-        result = await tools.view(context(native="image"), f"/{name}")
+        result = await tools.view(context(native="image"), (tmp_path / name).as_posix())
         assert isinstance(result, ToolReturn)
         (image,) = result.content
         assert isinstance(image, BinaryContent)
@@ -354,8 +356,8 @@ async def test_audio_view_routes_by_format_before_applying_native_raw_limit(tmp_
     from a13n_harness.toolsets.file_media import media_model_identity
     from pydantic_ai.profiles import ModelProfile
 
-    filename = f"/clip.{extension}"
-    (tmp_path / filename[1:]).write_bytes(b"1234567")
+    filename = f"{tmp_path.as_posix()}/clip.{extension}"
+    Path(filename).write_bytes(b"1234567")
     commands = Commands(tmp_path)
     provider = Understanding(commands)
     toolset = FileToolset(cast(Any, GuestFiles(commands)), media_understanding=provider)
@@ -376,10 +378,10 @@ async def test_audio_view_routes_by_format_before_applying_native_raw_limit(tmp_
     assert "6 source bytes" in repr(refused) and "If shell or media tools are available" in repr(refused)
     assert not provider.requests
     fallback = await toolset.view(rejected, filename)
-    assert fallback.return_value == "media understood"
+    assert fallback.return_value["content"] == "media understood"
     [request] = provider.requests
     assert request.media_type == mime and request.source_bytes == b"1234567"
     assert request.serving_model == media_model_identity(rejected.model)
-    (tmp_path / filename[1:]).write_bytes(b"123456")
+    Path(filename).write_bytes(b"123456")
     attached = await toolset.view(accepted, filename)
     assert attached.content[0].media_type == mime and attached.content[0].data == b"123456"

@@ -29,6 +29,7 @@ from pydantic_ai.models import ModelRequestContext
 
 from a13n_harness._context_history import _context_protocol_part, _first_system_parts
 from a13n_harness.content import ContentItem, project_input_content, request_parts
+from a13n_harness.environment.mounts import EnvironmentFileRef
 
 if TYPE_CHECKING:
     from a13n_harness.capabilities.context import CompactionPolicy
@@ -282,7 +283,7 @@ async def preserve_history(
     if directory is None or not reader_enabled:
         return None, "unavailable: no retained directory or enabled reader"
     try:
-        selection = await context.environment.resolve_files(directory)
+        selection = await context.environment.resolve_files(directory.path, alias=directory.alias)
         serialized = ModelMessagesTypeAdapter.dump_json(list(messages), indent=2)
         # A single huge JSON string defeats line-range readers. This is a
         # readable evidence transcript, not a resumable JSON checkpoint.
@@ -296,21 +297,23 @@ async def preserve_history(
             lines.append(line[:1000])
             lines.extend("| " + line[offset : offset + 1000] for offset in range(1000, len(line), 1000))
         data = (header + "\n".join(lines) + "\n").encode("utf-8")
-        path = f"{directory.rstrip('/')}/recovery-{token_urlsafe(9)}.txt"
+        path = f"{selection.require_resolved_path().path.rstrip('/')}/recovery-{token_urlsafe(9)}.txt"
 
         async def chunks() -> AsyncIterator[bytes]:
             for offset in range(0, len(data), 64 * 1024):
                 yield data[offset : offset + 64 * 1024]
 
         async with context.environment.open_files(selection) as files:
-            await files.mkdir(directory, parents=True, exist_ok=True)
+            await files.mkdir(directory.path, parents=True, exist_ok=True)
             await files.write_bytes_stream(path, chunks(), mode="create")
             await files.stat(path)
             await files.read_text(path, line_limit=1, max_line_length=128)
-        current = context.environment.select_files(directory)
+        current = context.environment.select_files(directory.path, alias=directory.alias)
         if current != selection:
             return None, "unavailable: retained Environment selection changed"
-        return path, "retained in Host-selected Environment storage; availability follows its lifetime"
+        return EnvironmentFileRef(
+            alias=selection.alias, path=path
+        ).model_dump_json(), "retained in Host-selected Environment storage; availability follows its lifetime"
     except Exception as exc:
         # No exception messages: file/provider errors can contain private payloads.
         return None, f"failed: {type(exc).__name__}"

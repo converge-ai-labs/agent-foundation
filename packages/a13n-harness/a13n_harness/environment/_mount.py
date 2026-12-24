@@ -26,9 +26,7 @@ class _MountRequest:
     name: str
     permission_ceiling: EnvironmentPermissionSet
     default_working_directory: str | None
-    mount_path: str | None
     mount: EnvironmentMount
-    provider_root: str | None = "/"
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +50,6 @@ class _EnteredMount:
             update={
                 "descriptor": descriptor,
                 "default_working_directory": directory,
-                "provider_root": self.configured.provider_root or directory,
                 "provider_type": self.provider.provider_key,
                 "permission_ceiling": EnvironmentPermissionSet(
                     operations=self.configured.permission_ceiling.operations & descriptor.permissions.operations
@@ -61,13 +58,6 @@ class _EnteredMount:
         )
         object.__setattr__(self, "public", public)
         object.__setattr__(self, "operations", self.provider.operations)
-
-
-@dataclass(frozen=True, slots=True)
-class _ResolvedPath:
-    entered: _EnteredMount
-    provider_path: str | None
-    mount_path: str
 
 
 type _MountKey = str

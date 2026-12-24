@@ -353,9 +353,16 @@ class ThreadDetail(SurfaceModel):
     peer_tier: str | None = None
 
 
+class HostLocation(SurfaceModel):
+    alias: str
+    path: str
+    line: int | None = None
+
+
 class AppliedEditView(SurfaceModel):
     """Observed edit content; nullable fields retain compatibility with older omitted previews."""
 
+    alias: str | None = None
     file_path: str
     before: str | None = None
     after: str | None = None
@@ -395,6 +402,7 @@ class TranscriptPart(SurfaceModel):
     outcome: Literal["success", "failed", "denied", "interrupted", "retried", "skipped"] | None = None
     provider: str | None = None
     applied_edit: AppliedEditView | None = None
+    host_locations: tuple[HostLocation, ...] = ()
     tool_images: tuple[ToolImageView, ...] = ()
     mcp_apps: tuple[AppReference, ...] = ()
     tool_image_unavailable: bool = False
@@ -1162,6 +1170,7 @@ class SkillCatalogItemView(SurfaceModel):
     name: str = Field(min_length=1, max_length=256)
     description: str = Field(min_length=1, max_length=16 * 1024)
     source_id: str = Field(min_length=1, max_length=256)
+    alias: str = Field(min_length=1)
     logical_path: str = Field(min_length=1, max_length=4096)
 
 

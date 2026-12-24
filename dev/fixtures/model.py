@@ -334,12 +334,12 @@ def workspace_step(body: dict, tools: list[dict]) -> dict | None:
     marked = max(index for index, message in enumerate(messages) if "[workspace]" in text_of(message))
     made = sum(len(message.get("tool_calls") or []) for message in messages[marked:])
     instructions = "\n".join(text_of(message) for message in messages if message.get("role") == "system")
-    skill = re.search(r"<path>([^<]+)</path>", instructions)
+    skill = re.search(r"<alias>([^<]+)</alias>\s*<path>([^<]+)</path>", instructions)
     note = "notes/review.md"
     steps = [
-        *([("view", {"file_path": skill[1] + "/SKILL.md"})] if skill else []),
-        ("write", {"file_path": f"/workspace/{note}", "content": "# Fictional review\n\n- Navigation\n- Keyboard\n"}),
-        ("shell_exec", {"command": f"wc -l {note} && head -n 1 {note}", "cwd": "/workspace"}),
+        *([("view", {"alias": skill[1], "file_path": skill[2] + "/SKILL.md"})] if skill else []),
+        ("write", {"file_path": note, "content": "# Fictional review\n\n- Navigation\n- Keyboard\n"}),
+        ("shell_exec", {"command": f"wc -l {note} && head -n 1 {note}"}),
     ]
     if made >= len(steps):
         return None

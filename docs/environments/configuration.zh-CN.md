@@ -32,7 +32,7 @@ description: 构建经过类型校验的提供方配置、环境 Recipe 与认�
 3. 需要 shell 语法时，添加 shell profile：填写唯一 ID、绝对可执行文件路径、所需固定参数，以及 `posix` 或 `powershell` 方言。支持的 POSIX shell 需显式允许登录模式；PowerShell profile 不支持登录模式。
 4. 选择环境变量访问范围。`inherit_environment` 默认为 false。空的 `allowed_environment_keys` 拒绝所有显式设置或移除的键；列出允许的键，或使用 `None` 允许任意键。
 
-根目录配置允许写入。要通过 Harness 挂载仅供参考的目录，在挂载权限上限中去掉写操作。Direct Local 以 Host 账号运行，不提供 OS 沙箱。它无状态，因此 connector 使用 `state=None`。
+默认情况下，文件操作使用 Host 上的绝对路径，允许在 `root.path` 内写入。要只读挂载普通目录，可在 Harness 挂载权限上限中去掉写操作。分发内置资源包时可设置 `private_package: true`，以 `/` 为包内根目录，仅提供只读文件操作，并禁用命令和端口。Direct Local 以 Host 账号运行，不提供 OS 沙箱。它无状态，因此 connector 使用 `state=None`。
 
 Provider 的资源限制控制文件值、并发进程、命令墙钟时间和保留输出，与工具显示限制分开。默认值见[字段参考](configuration-reference.md)。
 

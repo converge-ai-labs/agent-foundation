@@ -169,7 +169,7 @@ async def test_result_redaction_and_unavailable_spill_fallback_are_bounded() -> 
     content = returns[-1].content
     assert isinstance(content, dict)
     assert content["truncated"] is True
-    assert content["output_file_path"] is None
+    assert content["output_file"] is None
     assert content["output_bytes"] > 1024
     assert isinstance(content["result"], dict)
     assert content["result"]["hint"] == "continue"

@@ -484,11 +484,12 @@ class CodeActToolset(WrapperToolset[AgentContext]):
         inputs: Annotated[
             dict[str, JsonValue] | None, Field(description="JSON-compatible inputs for main(inputs).")
         ] = None,
+        alias: str | None = None,
     ) -> Any:
         try:
             inputs = inputs or {}
             input_size = bounded_json_size(inputs, self.config.max_output_bytes)
-            program = await load_program_source(ctx, path, max_source_bytes=self.config.max_source_bytes)
+            program = await load_program_source(ctx, path, alias=alias, max_source_bytes=self.config.max_source_bytes)
         except ProgramValidationError as exc:
             error: dict[str, Any] = {"type": type(exc).__name__, "message": str(exc), "boundary": "source"}
             if exc.line is not None:
@@ -507,6 +508,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
             program.executable_source,
             source_digest=program.source_sha256,
             source_path=program.path,
+            source_alias=program.alias,
             restart=False,
             inputs=inputs,
             input_size=input_size,
@@ -519,6 +521,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
         *,
         source_digest: str,
         source_path: str | None,
+        source_alias: str | None = None,
         restart: bool,
         inputs: dict[str, JsonValue] | None = None,
         input_size: int = 0,
@@ -557,6 +560,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
                 kind=kind,
                 source_digest=source_digest,
                 source_path=source_path,
+                source_alias=source_alias,
                 catalog_fingerprint=catalog.fingerprint,
             ),
         )

@@ -30,7 +30,9 @@ async def test_command_adapters_preserve_cancellation(background):
     descriptor = SimpleNamespace(device_id="dev-test", session_id="session-test", generation=1)
     conversions = SimpleNamespace(
         _session=SimpleNamespace(client=client, descriptor=descriptor),
-        _files=SimpleNamespace(working_directory="/work", to_eip_path=lambda path: eip.EIPPath(path=path)),
+        _files=SimpleNamespace(
+            _windows=False, working_directory="/work", to_eip_path=lambda path: eip.EIPPath(path=path)
+        ),
         _environment={},
         _windows=False,
     )

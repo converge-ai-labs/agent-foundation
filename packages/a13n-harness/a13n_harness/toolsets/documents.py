@@ -14,7 +14,6 @@ from pydantic_ai import RunContext
 from pydantic_ai.toolsets import FunctionToolset
 
 from a13n_harness.context import AgentContext
-from a13n_harness.environment._mount_path import normalize_operation_path, operation_path_parent
 from a13n_harness.environment.files import FileOperator
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.providers import FileScopeProvider
@@ -28,7 +27,7 @@ from a13n_harness.usage import ProviderUsage
 
 from ._instructions import InstructionFunctionToolset, section, tool_guidance
 from ._results import ToolFailure, environment_failure, environment_precheck_failure, tool_failure
-from ._scoped_files import ScopedFileAccess
+from ._scoped_files import ScopedFileAccess, selected_alias
 
 _DOCUMENT_GUIDANCE = tool_guidance(
     "documents",
@@ -161,6 +160,7 @@ class DocumentsConfiguration(BaseModel):
 
 
 class DocumentConversionSuccess(TypedDict):
+    alias: str
     ok: Literal[True]
     export_path: str
     markdown_path: str
@@ -181,11 +181,10 @@ class DocumentsToolset:
         converter: DocumentConverter,
         configuration: DocumentsConfiguration | None = None,
         *,
-        files: FileOperator,
+        files: FileOperator | None = None,
         file_scopes: FileScopeProvider | None = None,
     ) -> None:
         self._converter = converter
-        self._file_scopes = file_scopes
         self._file_access = ScopedFileAccess(files, file_scopes)
         self.configuration = (configuration or DocumentsConfiguration()).model_copy(deep=True)
 
@@ -225,17 +224,19 @@ class DocumentsToolset:
         page_end: Annotated[
             int | None, Field(default=None, description="Inclusive end page; -1 selects all pages")
         ] = None,
+        alias: str | None = None,
     ) -> DocumentToolResult:
         start = page_start or 1
         end = page_end if page_end is not None else start + self.configuration.default_pdf_pages - 1
-        return await self._convert(ctx, file_path, kind="pdf", page_start=start, page_end=end)
+        return await self._convert(ctx, file_path, alias=alias, kind="pdf", page_start=start, page_end=end)
 
     async def office_to_markdown(
         self,
         ctx: RunContext[AgentContext],
         file_path: Annotated[str, Field(description="Logical Environment path to an Office document or EPUB")],
+        alias: str | None = None,
     ) -> DocumentToolResult:
-        return await self._convert(ctx, file_path, kind="office", page_start=None, page_end=None)
+        return await self._convert(ctx, file_path, alias=alias, kind="office", page_start=None, page_end=None)
 
     async def _convert(
         self,
@@ -245,6 +246,7 @@ class DocumentsToolset:
         kind: DocumentKind,
         page_start: int | None,
         page_end: int | None,
+        alias: str | None = None,
     ) -> DocumentToolResult:
         converter = self._converter
         try:
@@ -253,26 +255,13 @@ class DocumentsToolset:
                 return _document_error("document_format_invalid")
             if kind == "office" and extension not in _SUPPORTED_OFFICE_EXTENSIONS:
                 return _document_error("document_format_unsupported")
-            scopes = self._file_scopes
-            source_selection = None
-            if scopes is not None:
-                try:
-                    source_selection = await scopes.resolve_files(file_path)
-                    output_selection = scopes.select_files(
-                        operation_path_parent(normalize_operation_path(file_path)) or "."
-                    )
-                    if (
-                        output_selection.resolved_path.mount_id != source_selection.resolved_path.mount_id
-                        or output_selection.observed_generation != source_selection.observed_generation
-                    ):
-                        raise EnvironmentError(
-                            "Document output parent is not on the selected source mount incarnation.",
-                            code="environment_stale_mount",
-                        )
-                except EnvironmentError as exc:
-                    return environment_precheck_failure(exc)
-            async with self._file_access.scope(file_path, selection=source_selection) as files:
+            try:
+                selection = self._file_access.select(file_path, alias)
+            except EnvironmentError as exc:
+                return environment_precheck_failure(exc)
+            async with self._file_access.scope(selection) as files:
                 metadata = await files.stat(file_path)
+                extension, stem, parent = _document_path(metadata.path)
                 if metadata.kind != "file":
                     return _document_error("document_source_invalid")
                 if metadata.size is not None and metadata.size > self.configuration.max_source_bytes:
@@ -309,7 +298,9 @@ class DocumentsToolset:
                     requested_page_start=page_start,
                     requested_page_end=page_end,
                 )
-                return await self._publish(files, stem=stem, parent=parent, kind=kind, result=result)
+                return await self._publish(
+                    files, alias=selected_alias(selection), stem=stem, parent=parent, kind=kind, result=result
+                )
         except TimeoutError:
             return _document_error("document_timeout", retry_hint="retry")
         except RunError:
@@ -327,6 +318,7 @@ class DocumentsToolset:
         self,
         files: FileOperator,
         *,
+        alias: str,
         stem: str,
         parent: str,
         kind: DocumentKind,
@@ -353,6 +345,7 @@ class DocumentsToolset:
             staging = None
             response: DocumentConversionSuccess = {
                 "ok": True,
+                "alias": alias,
                 "export_path": target,
                 "markdown_path": _join(target, f"{stem}.md"),
                 "asset_count": len(result.assets),

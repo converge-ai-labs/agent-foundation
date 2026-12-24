@@ -6,11 +6,14 @@ from dataclasses import dataclass
 
 from pydantic_ai.messages import CapabilityEvent
 
+from a13n_harness.environment.mounts import EnvironmentFileRef
+
 
 @dataclass(kw_only=True)
 class FileEditAppliedEvent(CapabilityEvent, namespace="a13n.filesystem", name="edit_applied"):
     """Actual text before and after one successful edit or atomic multi-edit."""
 
+    alias: str
     file_path: str
     before: str
     after: str
@@ -22,7 +25,7 @@ class HandoffSummaryEvent(CapabilityEvent, namespace="a13n.context", name="hando
 
     operation_id: str
     summary: str
-    files: tuple[str, ...]
+    files: tuple[EnvironmentFileRef, ...]
 
 
 @dataclass(kw_only=True)

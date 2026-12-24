@@ -27,8 +27,8 @@ class ToolOutputDisclosure(TypedDict):
     truncated: Literal[True]
     output_chars: int
     output_bytes: int
-    output_file_path: str | None
-    text_file_paths: NotRequired[dict[str, str]]
+    output_file: dict[str, str] | None
+    text_files: NotRequired[dict[str, dict[str, str]]]
     content_complete: bool
     hint: str
 
@@ -52,7 +52,7 @@ def tool_output_size(value: Mapping[str, JsonValue]) -> int:
 class ToolOutputSpill(Protocol):
     """Save disclosure bytes in a Run or retain them for later materialization."""
 
-    async def _spill_tool_result(self, data: bytes, *, suffix: str) -> str | None: ...
+    async def _spill_tool_result(self, data: bytes, *, suffix: str) -> dict[str, str] | None: ...
 
 
 async def create_tool_output_disclosure(
@@ -69,36 +69,34 @@ async def create_tool_output_disclosure(
         raise ValueError("max_spill_bytes must be positive")
     safe_value = _redacted_mapping(value)
     encoded = dump_json_bytes(safe_value)
-    output_file_path = (
-        await context._spill_tool_result(encoded, suffix=".json") if len(encoded) <= max_spill_bytes else None
-    )
+    output_file = await context._spill_tool_result(encoded, suffix=".json") if len(encoded) <= max_spill_bytes else None
     completeness = "complete" if content_complete else "fullest available"
-    if output_file_path is not None:
-        hint = f"The {completeness} {noun} is saved at output_file_path. Use view to inspect it."
+    if output_file is not None:
+        hint = f"The {completeness} {noun} is saved at output_file. Use view with its alias and path."
     else:
         hint = f"The {completeness} {noun} could not be saved. Use continuation parameters or narrow the request."
     disclosure: ToolOutputDisclosure = {
         "truncated": True,
         "output_chars": len(encoded.decode("utf-8")),
         "output_bytes": len(encoded),
-        "output_file_path": output_file_path,
+        "output_file": output_file,
         "content_complete": content_complete,
         "hint": hint,
     }
-    if output_file_path is not None:
-        text_file_paths: dict[str, str] = {}
+    if output_file is not None:
+        text_files: dict[str, dict[str, str]] = {}
         for path in text_paths:
             text = _path_value(safe_value, path)
             if isinstance(text, str) and text:
                 saved = await context._spill_tool_result(text.encode("utf-8"), suffix=".txt")
                 if saved is not None:
                     pointer = "/" + "/".join(part.replace("~", "~0").replace("/", "~1") for part in path)
-                    text_file_paths[pointer] = saved
-        if text_file_paths:
-            disclosure["text_file_paths"] = text_file_paths
+                    text_files[pointer] = saved
+        if text_files:
+            disclosure["text_files"] = text_files
             disclosure["hint"] = (
-                f"The {completeness} {noun} is saved as JSON at output_file_path. "
-                "Use view on text_file_paths for readable text with original line breaks; "
+                f"The {completeness} {noun} is saved as JSON at output_file. "
+                "Use view with each alias and path in text_files for readable text with original line breaks; "
                 "keys identify fields by JSON Pointer."
             )
     return disclosure
@@ -115,7 +113,7 @@ def continuation_disclosure(
         "truncated": True,
         "output_chars": tool_output_size(safe_value),
         "output_bytes": len(tool_output_bytes(safe_value)),
-        "output_file_path": None,
+        "output_file": None,
         "content_complete": False,
         "hint": hint,
     }

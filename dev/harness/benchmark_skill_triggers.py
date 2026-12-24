@@ -76,7 +76,7 @@ def rules_for(count: int) -> dict[str, tuple[SkillTrigger, ...]]:
             ToolTrigger(tool_id=f"mcp/source{i}/*"),
             ToolGroupTrigger(group=f"group{i}"),
             ShellCommandTrigger.command(f"cli{i} publish"),
-            FilePathTrigger(path=f"/workspace/area{i}/**"),
+            FilePathTrigger(path=f"area{i}/**"),
         )
         for i in range(count)
     }
@@ -93,8 +93,8 @@ def linear_match(
     shell_calls = tuple(_shell_calls(command)) if tool_id == "environment.shell_exec" and command is not None else ()
     paths = tuple(
         resolved
-        for path in _file_paths(tool_id, args)
-        if (resolved := _resolved_file_path(environment, path)) is not None
+        for path, alias in _file_paths(tool_id, args)
+        if (resolved := _resolved_file_path(environment, path, alias)) is not None
     )
 
     def matches(rule: SkillTrigger) -> bool:
@@ -108,7 +108,11 @@ def linear_match(
                 exe == rule.executable and parts[: len(rule.subcommands)] == rule.subcommands
                 for exe, parts in shell_calls
             )
-        if isinstance(rule, FilePathTrigger) and paths and (resolved := _resolved_file_path(environment, rule.path)):
+        if (
+            isinstance(rule, FilePathTrigger)
+            and paths
+            and (resolved := _resolved_file_path(environment, rule.path, rule.alias))
+        ):
             mount, pattern = resolved
             return any(
                 candidate_mount == mount and PurePosixPath(candidate).full_match(pattern)
@@ -144,7 +148,7 @@ def matching(environment: BoundEnvironment, repeats: int, iterations: int) -> No
             ("prefix", f"mcp/source{i}/publish", {}, None),
             ("tool_group", "tool/another/action", {}, f"group{i}"),
             ("shell_command", "environment.shell_exec", {"command": f"env CI=1 cli{i} publish --dry-run"}, None),
-            ("file_path", "filesystem.edit", {"file_path": f"/workspace/area{i}/notes.md"}, None),
+            ("file_path", "filesystem.edit", {"file_path": f"area{i}/notes.md"}, None),
         )
         for label, tool_id, args, group in cases:
             linear = partial(linear_match, rules, environment, tool_id, args, group)
@@ -165,10 +169,10 @@ async def first_request(root: str, repeats: int, delay: float) -> None:
             return await super().scan_environment(environment=environment)
 
     items = tuple(
-        SkillCatalogItem(name=name, description="Review a change.", path=f"/workspace/skills/{name}", triggers=rules)
+        SkillCatalogItem(name=name, description="Review a change.", path=f"skills/{name}", triggers=rules)
         for name, rules in rules_for(5000).items()
     )
-    source = ManifestSkillSource("benchmark", ("/workspace/skills",), items)
+    source = ManifestSkillSource("benchmark", ("skills",), items)
 
     async def measure(mode: Literal["eager", "background"]) -> float:
         first: list[float] = []

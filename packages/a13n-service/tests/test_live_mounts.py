@@ -55,7 +55,7 @@ async def test_live_mount_adds_context_and_callable_tools_on_the_next_ordinary_r
     @asynccontextmanager
     async def open_mounts(runtime, lease, principal, authority, additions, *, configuration):
         assert not in_transaction and additions == (accepted,)
-        yield {"added": replace(mount(tmp_path), mount_path="/mnt/added", operation_guard=guard)}
+        yield {"added": replace(mount(tmp_path), operation_guard=guard)}
 
     monkeypatch.setattr(live, "transaction", transaction)
     monkeypatch.setattr(live, "lock_lease", AsyncMock(return_value=(row, None, None)))
@@ -100,9 +100,9 @@ async def test_live_mount_adds_context_and_callable_tools_on_the_next_ordinary_r
                 and isinstance(part.content, str)
                 and part.content.startswith(prefix)
             ]
-            assert [item["name"] for item in contexts[-1]["mounts"]] == ["added"]
+            assert [item["alias"] for item in contexts[-1]["mounts"]] == ["added"]
             assert {"view", "write"} <= names
-            args = {"file_path": "/mnt/added/proof.txt", "content": "written"}
+            args = {"alias": "added", "file_path": "proof.txt", "content": "written"}
             yield {0: DeltaToolCall(name="write", json_args=json.dumps(args), tool_call_id="write")}
         else:
             yield "done"

@@ -194,8 +194,8 @@ async def digest(stream):
 @pytest.mark.parametrize("size", [0, SIZE])
 async def test_roundtrip_uses_one_binary_request_each_way(peer, tmp_path, size):
     assert os.geteuid() != 0  # This test's actual helper uid cannot bypass permissions.
-    await peer.files.write_bytes_stream("/binary", content(size), mode="create")
-    assert await digest(peer.files.read_bytes_stream("/binary")) == await digest(content(size))
+    await peer.files.write_bytes_stream((tmp_path / "binary").as_posix(), content(size), mode="create")
+    assert await digest(peer.files.read_bytes_stream((tmp_path / "binary").as_posix())) == await digest(content(size))
     assert len(peer.calls) == 2
     assert len(peer.controls) == 6  # resolve, stage, metadata, restore mode, publish, resolve
     assert peer.max_chunk <= CHUNK_BYTES + 128
@@ -217,6 +217,7 @@ async def test_roundtrip_uses_one_binary_request_each_way(peer, tmp_path, size):
 )
 async def test_vercel_unicode_paths_roundtrip(peer, path):
     destination = Path(peer.execution.config.root) / path.lstrip("/")
+    path = destination.as_posix()
     destination.parent.mkdir(parents=True)
     await peer.files.write_bytes_stream(path, content(256), mode="create")
     assert await peer.files.read_bytes(path) == bytes(range(256))
@@ -233,11 +234,11 @@ async def test_write_modes_keep_atomic_publication_and_permissions(peer, tmp_pat
     path.chmod(0o755)
     if mode == "create":
         with pytest.raises(EnvironmentError) as caught:
-            await peer.files.write_bytes_stream("/file", content(3), mode=mode)
+            await peer.files.write_bytes_stream((tmp_path / "file").as_posix(), content(3), mode=mode)
         assert caught.value.code == "environment_conflict"
         assert path.read_bytes() == b"old"
     else:
-        await peer.files.write_bytes_stream("/file", content(3), mode=mode)
+        await peer.files.write_bytes_stream((tmp_path / "file").as_posix(), content(3), mode=mode)
         assert path.read_bytes() == (b"old" if mode == "append" else b"") + bytes(range(3))
     assert stat.S_IMODE(path.stat().st_mode) == 0o755
     assert not list(tmp_path.glob(".a13n-*"))
@@ -249,7 +250,9 @@ async def test_upload_failure_never_publishes_or_replays_and_cleans_stage(peer, 
     peer.fail_write = failure == "transport"
     peer.block_write = failure == "cancel"
     peer.status = 500 if failure == "server" else 200
-    task = asyncio.create_task(peer.files.write_bytes_stream("/file", content(SIZE), mode="upsert"))
+    task = asyncio.create_task(
+        peer.files.write_bytes_stream((tmp_path / "file").as_posix(), content(SIZE), mode="upsert")
+    )
     if failure == "cancel":
         await asyncio.wait_for(peer.started.wait(), 5)
         task.cancel()
@@ -268,12 +271,12 @@ async def test_download_closes_without_exec_fallback(peer, tmp_path, failure):
     if failure == "limit":
         peer.execution.commands.configuration = peer.execution.config.model_copy(update={"max_file_bytes": 100})
     if failure == "early_close":
-        stream = peer.files.read_bytes_stream("/file")
+        stream = peer.files.read_bytes_stream((tmp_path / "file").as_posix())
         await anext(stream)
         assert peer.streams[0].produced == CHUNK_BYTES
         await stream.aclose()
     else:
-        task = asyncio.create_task(peer.files.read_bytes("/file"))
+        task = asyncio.create_task(peer.files.read_bytes((tmp_path / "file").as_posix()))
         if failure == "cancel":
             await asyncio.wait_for(peer.started.wait(), 5)
             task.cancel()
@@ -285,24 +288,27 @@ async def test_download_closes_without_exec_fallback(peer, tmp_path, failure):
 
 async def test_ranges_use_one_raw_download_and_close_early(peer, tmp_path):
     (tmp_path / "file").write_bytes(bytes(range(256)) * 512)
-    assert await peer.files.read_bytes("/file", offset=65530, length=20) == (bytes(range(256)) * 512)[65530:65550]
+    assert (
+        await peer.files.read_bytes((tmp_path / "file").as_posix(), offset=65530, length=20)
+        == (bytes(range(256)) * 512)[65530:65550]
+    )
     assert len(peer.calls) == 1 and len(peer.controls) == 1
     assert peer.streams[0].closed
 
 
 async def test_path_and_read_permission_checks_precede_privileged_transport(peer, tmp_path, symlink):
     with pytest.raises(EnvironmentError):
-        await peer.files.read_bytes("/../outside")
+        await peer.files.read_bytes((tmp_path / "../outside").as_posix())
     outside = tmp_path.parent / "outside"
     outside.write_bytes(b"secret")
     symlink(tmp_path / "link", outside)
     with pytest.raises(EnvironmentError):
-        await peer.files.read_bytes("/link")
+        await peer.files.read_bytes((tmp_path / "link").as_posix())
     (tmp_path / "denied").write_bytes(b"secret")
     (tmp_path / "denied").chmod(0)
     try:
         with pytest.raises(EnvironmentError) as caught:
-            await peer.files.read_bytes("/denied")
+            await peer.files.read_bytes((tmp_path / "denied").as_posix())
         assert caught.value.code == "environment_denied"
     finally:
         (tmp_path / "denied").chmod(0o600)
@@ -317,7 +323,9 @@ async def test_sprites_limit_is_explicit_and_does_not_fallback(peer, tmp_path):
         update={"max_file_bytes": 32 * 1024 * 1024}
     )
     with pytest.raises(EnvironmentError) as caught:
-        await peer.files.write_bytes_stream("/file", content(16 * 1024 * 1024 + 1), mode="create")
+        await peer.files.write_bytes_stream(
+            (tmp_path / "file").as_posix(), content(16 * 1024 * 1024 + 1), mode="create"
+        )
     assert caught.value.code == "environment_too_large"
     assert peer.calls == [] and not list(tmp_path.iterdir())
 
@@ -342,10 +350,10 @@ async def test_native_text_page_stays_within_command_output_limit(tmp_path):
 
     config = SpritesEnvironmentConfiguration(root=str(tmp_path), python=sys.executable, max_file_bytes=64 * 1024 * 1024)
     files = GuestFiles(NativeCommands(execute, config, "generation", "exec"))
-    page = await files.read_text("/file", line_limit=4097)
+    page = await files.read_text((tmp_path / "file").as_posix(), line_limit=4097)
     assert (page.lines_read, page.has_more) == (4095, True)
     assert page.text == line * 4095
-    last = await files.read_text("/file", line_offset=page.lines_read)
+    last = await files.read_text((tmp_path / "file").as_posix(), line_offset=page.lines_read)
     assert (last.text, last.lines_read, last.has_more) == (line * 2, 2, False)
 
 
@@ -389,7 +397,7 @@ async def test_request_body_memory_and_backpressure_are_bounded(kind):
 async def test_missing_provider_file_channel_is_explicit_without_replay(peer, tmp_path, status):
     peer.status = status
     with pytest.raises(EnvironmentProviderError) as caught:
-        await peer.files.write_bytes_stream("/file", content(3), mode="create")
+        await peer.files.write_bytes_stream((tmp_path / "file").as_posix(), content(3), mode="create")
     assert caught.value.category.value == "unsupported"
     assert len(peer.calls) == 1
     assert not list(tmp_path.iterdir())

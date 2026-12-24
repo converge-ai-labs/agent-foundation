@@ -717,7 +717,9 @@ async def test_retained_spill_materializes_in_later_run_after_original_cleanup(t
         await finish.wait()
         path = await ctx.deps._spill_tool_result(b"retained evidence", suffix=".txt")
         assert path is not None
-        return ToolReturn(return_value={"output_file_path": path}, content=[f"Evidence: {path}"])
+        return ToolReturn(
+            return_value={"output_file": path}, content=[f"Evidence: {json.dumps(path, separators=(',', ':'))}"]
+        )
 
     runtime = ToolExecutionRuntime()
     executable, observed = tool_agent(lookup, config=ToolExecutionConfig(mode="auto", foreground_wait_seconds=0))
@@ -728,7 +730,7 @@ async def test_retained_spill_materializes_in_later_run_after_original_cleanup(t
     finish.set()
     completed = await runtime.wait(first.thread_id, execution_id)
     assert completed.record.status == "succeeded", completed.record
-    old_path = completed.result.return_value["output_file_path"]
+    old_path = completed.result.return_value["output_file"]
     assert not list(tmp_path.rglob("tool-result-*.txt"))
     assert completed.artifacts[0].data == b"retained evidence"
 
@@ -753,13 +755,13 @@ async def test_retained_spill_materializes_in_later_run_after_original_cleanup(t
         else:
             content = returns[-1].content
             assert isinstance(content, list)
-            path = content[0]["output_file_path"]
+            path = content[0]["output_file"]
             assert content[1] == f"Tool result · lookup · execution_id={execution_id} · succeeded"
-            assert content[2] == f"Evidence: {path}"
+            assert content[2] == f"Evidence: {json.dumps(path, separators=(',', ':'))}"
             assert path != old_path
             files = list(tmp_path.rglob("tool-result-*.txt"))
             assert len(files) == 1
-            assert path.endswith(files[0].relative_to(tmp_path).as_posix())
+            assert path["path"] == files[0].as_posix()
             assert files[0].read_bytes() == b"retained evidence"
             retrieved = True
             yield "retrieved"

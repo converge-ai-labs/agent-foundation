@@ -6,8 +6,8 @@ from typing import Annotated, Self
 from a13n_envd_client.eip.v1 import DisabledSandbox, SandboxPolicy
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from a13n_harness.environment._mount_path import parse_provider_path
 from a13n_harness.environment.envd_policy import EnvdExecutionConfiguration, EnvdNetworkConfiguration
+from a13n_harness.providers.environment.eip.paths import from_eip_path, to_eip_path
 from a13n_harness.providers.environment.remote_envd.configuration import RemoteEnvdEnvironmentConfiguration
 
 _MIB = 1024 * 1024
@@ -17,13 +17,10 @@ _MAX_RESPONSE_BYTES = 16 * _MIB
 
 def local_envd_native_path(path: str) -> Path:
     """Translate a local Device EIP path to its Host-native path."""
-    if isinstance(Path(), PureWindowsPath):
-        if parse_provider_path(path).flavor != "windows":
-            raise ValueError("Local Envd Windows paths require a drive or UNC share")
-        if path[:5].upper() == "/UNC/":
-            return Path("//" + path[5:])
-        return Path(path.removeprefix("/"))
-    return Path(path)
+    native = Path(from_eip_path(path, windows=isinstance(Path(), PureWindowsPath)))
+    if not native.is_absolute():
+        raise ValueError("Local Envd paths must be absolute")
+    return native
 
 
 def local_envd_path(path: PurePath) -> str:
@@ -34,10 +31,8 @@ def local_envd_path(path: PurePath) -> str:
     if isinstance(path, PureWindowsPath):
         text = text.removeprefix("//?/")
         if text.startswith("UNC/"):
-            return "/" + text
-        if text.startswith("//"):
-            return "/UNC/" + text[2:]
-        return "/" + text
+            text = "//" + text[4:]
+        return to_eip_path(text, windows=True)
     return text
 
 

@@ -170,6 +170,7 @@ class ScheduleQuery(_Model):
 
 
 class OccurrenceSnapshot(_Model):
+    environment_paths: Literal["alias"] | None = None
     name: str
     schedule: ScheduleRule
     max_lateness_seconds: int

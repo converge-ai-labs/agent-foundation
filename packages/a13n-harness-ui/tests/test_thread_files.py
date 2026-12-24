@@ -484,15 +484,14 @@ async def test_terminal_steering_retains_uploads_and_delivers_native_images(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(("with_project", "canonical_paths"), [(False, False), (True, True)])
+@pytest.mark.parametrize("with_project", [False, True])
 async def test_root_and_child_tool_results_use_their_own_thread_scratch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_project: bool, canonical_paths: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_project: bool
 ) -> None:
     import json
 
     import yaml
     from a13n_harness.toolsets.output import create_tool_output_disclosure
-    from a13n_harness_ui.extensions.environment_adapters import NativeProjectAdapter
     from a13n_harness_ui.model_runtime import HarnessUiModelResolver
     from a13n_harness_ui.surfaces import RootOperationStatus
     from pydantic_ai.messages import ToolReturnPart
@@ -500,7 +499,6 @@ async def test_root_and_child_tool_results_use_their_own_thread_scratch(
 
     from .test_app import _write_configuration
 
-    monkeypatch.setattr(NativeProjectAdapter, "preserves_host_paths", property(lambda self: canonical_paths))
     path = _write_configuration(tmp_path, allow_agent_creation=True)
     if not with_project:
         path.write_text(path.read_text().replace("  project: project-main\n", ""))
@@ -539,21 +537,24 @@ async def test_root_and_child_tool_results_use_their_own_thread_scratch(
     async def resolve(self, context, model_id):
         deps = context.deps
         scratch = tmp_path / "data/threads" / deps.thread_id / "tmp"
-        expected_directory = (
-            (scratch / "tool-results").as_posix() if canonical_paths else "/environment/thread-files/tmp/tool-results"
+        expected_directory = (scratch / "tool-results").as_posix()
+        assert (
+            deps.tool_result_directory.alias == "thread-files" and deps.tool_result_directory.path == expected_directory
         )
-        assert deps.tool_result_directory == expected_directory
         assert deps.environment.snapshot.default_mount == (
             local_root_aliases((str(tmp_path / "workspace"),))[0] if with_project else "thread-files"
         )
         sentinel = scratch / "keep.txt"
         sentinel.write_text("ordinary scratch")
         disclosure = await create_tool_output_disclosure(deps, payload, content_complete=True)
-        assert disclosure["output_file_path"] is not None
-        output_path = disclosure["output_file_path"]
+        assert disclosure["output_file"]["alias"] == "thread-files"
+        output_path = disclosure["output_file"]["path"]
         assert output_path.startswith(expected_directory + "/run-")
         saved = scratch / "tool-results" / output_path.removeprefix(expected_directory + "/")
-        assert json.loads(await deps.environment.files.read_bytes(output_path)) == payload
+        async with deps.environment.open_files(
+            deps.environment.select_files(output_path, alias="thread-files")
+        ) as files:
+            assert json.loads(await files.read_bytes(output_path)) == payload
         observed.setdefault(deps.thread_id, []).append(saved)
         return FunctionModel(stream_function=stream_model)
 

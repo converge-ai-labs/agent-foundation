@@ -3,7 +3,7 @@
 A file enters the message as binary content when the serving model declares support or the Run opts into file
 understanding and an authorized reader can prepare it. Text of at most `INLINE_TEXT_BYTES` is decoded with its
 specified charset. Any other file is placed in the run's primary environment at
-`/workspace/.a13n/attachments/{SHA-256 of its bytes}/{name}`, and the model reads a reference to
+`.a13n/attachments/{SHA-256 of its bytes}/{name}`, and the model reads a reference to
 it; the environment's file tools read it from there. A file already at that path with the attachment's size is
 left as it is, so offering an entry again writes nothing twice; one of another size is replaced. A run that can
 do neither refuses the file: an asset when its message is submitted, edited or accepted, and a URL's content
@@ -54,6 +54,7 @@ from a13n_service.resources.models.media import resolve_readers, workspace_media
 from a13n_service.resources.models.service import ResolvedModel, resolve_model, transport_profile
 from a13n_service.runs import placement
 from a13n_service.runs.definitions import Definition
+from a13n_service.runs.environments.mounts import PRIMARY
 from a13n_service.runs.schemas import AssetPart, MessagePayload
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, WorkspaceScope
 
@@ -214,7 +215,7 @@ async def attach(recipient: Recipient, environment: BoundEnvironment, file: Atta
         text = data[:INLINE_TEXT_BYTES].decode(file.charset, errors="replace")
         return TextContent(f"{label}:\n{text}", metadata=metadata)
     path = await _place(environment, file, name)
-    return TextContent(f"{label}, placed in the environment at: {path}", metadata=metadata)
+    return TextContent(f"{label}, placed in the environment at: alias={PRIMARY}, path={path}", metadata=metadata)
 
 
 def _segment(name: str) -> str:
@@ -240,7 +241,7 @@ async def _place(environment: BoundEnvironment, file: Attached, name: str) -> st
     digest = file.digest or await asyncio.to_thread(_sha256, await file.read())
     path = f"{_ROOT}/{digest}/{name}"
     try:
-        route = await environment.resolve_files(path)
+        route = await environment.resolve_files(path, alias=PRIMARY)
         async with environment.open_files(route) as files:
             placed = await placement.stat(files, path)
             if placed is None or placed.size != file.size:
@@ -259,7 +260,7 @@ async def _place(environment: BoundEnvironment, file: Attached, name: str) -> st
             "An attachment could not be placed in the environment",
             {"dependency": "environment", "reason": error.code},
         ) from None
-    return path
+    return route.require_resolved_path().path
 
 
 def _sha256(data: bytes) -> str:

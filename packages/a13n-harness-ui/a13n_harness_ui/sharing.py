@@ -90,6 +90,8 @@ def guest_transcript(page: TranscriptPage) -> TranscriptPage:
                         "applied_edit": None,
                     }
                 )
+            if part.host_locations:
+                part = part.model_copy(update={"host_locations": ()})
             parts.append(part)
         return entry.model_copy(update={"parts": tuple(parts)})
 

@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 from pydantic_ai.exceptions import ModelRetry, ToolRetryError
 from pydantic_ai.messages import InstructionPart
 
+from a13n_harness.environment.mounts import EnvironmentFileRef
+
 if TYPE_CHECKING:
     from pydantic_ai import RunContext
     from pydantic_ai.toolsets import AbstractToolset, ToolsetTool
@@ -42,7 +44,9 @@ class ToolGuidance:
     fragments: tuple[GuidanceFragment, ...]
     reference_page: str | None = None
     referenced_tools: frozenset[str] = field(init=False)
-    _render: Callable[[frozenset[str], str | None], str | None] = field(init=False, compare=False, repr=False)
+    _render: Callable[[frozenset[str], EnvironmentFileRef | None], str | None] = field(
+        init=False, compare=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -84,7 +88,7 @@ class ToolGuidance:
         return InstructionPart(content=content, dynamic=False) if content is not None else None
 
 
-def _reference_root(ctx: RunContext[AgentContext]) -> str | None:
+def _reference_root(ctx: RunContext[AgentContext]) -> EnvironmentFileRef | None:
     root = ctx.deps.instruction_reference_root
     if root is None:
         return None
@@ -100,7 +104,7 @@ def _render_tool_guidance(
     fragments: tuple[GuidanceFragment, ...],
     reference_page: str | None,
     names: frozenset[str],
-    reference_root: str | None,
+    reference_root: EnvironmentFileRef | None,
 ) -> str | None:
     inline: list[str] = []
     details: list[str] = []
@@ -109,7 +113,7 @@ def _render_tool_guidance(
             if text := part.text.strip():
                 (details if part.reference else inline).append(text)
     if details and reference_root is not None and reference_page is not None:
-        inline.append(_reference(f"{reference_root}/{reference_page}"))
+        inline.append(_reference(_reference_path(reference_root, reference_page)))
     else:
         inline.extend(details)
     if not inline:
@@ -190,8 +194,12 @@ def guidance_has_reference(page: str) -> bool:
     return REFERENCE_MARKER in load_guidance(page)
 
 
-def guidance_reference_path(reference_root: str, page: str) -> str:
-    return f"{reference_root}/harness/{page}.md"
+def guidance_reference_path(reference_root: EnvironmentFileRef, page: str) -> str:
+    return _reference_path(reference_root, f"harness/{page}.md")
+
+
+def _reference_path(root: EnvironmentFileRef, page: str) -> str:
+    return f"alias={root.alias}, path={root.path.rstrip('/')}/{page}"
 
 
 def _reference(path: str) -> str:
@@ -232,13 +240,13 @@ def retry_guidance_page(error: BaseException) -> str | None:
     return content.page if isinstance(content, _GuidanceRetryText) else None
 
 
-def guidance_hint(reference_root: str, page: str) -> str:
+def guidance_hint(reference_root: EnvironmentFileRef, page: str) -> str:
     return (
         f"Guidance: `{guidance_reference_path(reference_root, page)}`. Read with view before deciding whether to retry."
     )
 
 
-def hinted_retry_text(content: object, *, reference_root: str | None, page: object) -> str | None:
+def hinted_retry_text(content: object, *, reference_root: EnvironmentFileRef | None, page: object) -> str | None:
     """Append guidance once, only for reference-bearing pages in reference delivery."""
     if (
         reference_root is None

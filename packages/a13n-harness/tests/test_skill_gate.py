@@ -15,7 +15,6 @@ from a13n_harness.capabilities import (
     CodeActCapability,
     CodeActConfig,
     FilePathTrigger,
-    FileSkillSource,
     ShellCommandTrigger,
     SkillCatalogExposure,
     SkillCatalogItem,
@@ -62,11 +61,11 @@ from .test_codeact_final_output import _call as _code_call
 from .test_live import _call as _live_call
 from .test_live import _collect as _live_collect
 from .test_live import _Model as _LiveModel
-from .test_skills import _binding, _runtime_mount
+from .test_skills import _binding, _multi_binding, _runtime_mount
 from .test_tool_search import _group
 
 pytestmark = pytest.mark.anyio
-_SKILL_PATH = "/workspace/.agents/skills/alpha/SKILL.md"
+_SKILL_PATH = ".agents/skills/alpha/SKILL.md"
 _NATIVE_TRIGGER = "  - tool: tool/business/act\n"
 
 
@@ -240,7 +239,7 @@ def test_shell_lexer_preserves_quoted_operators(command: str, expected: bool) ->
     [
         ("filesystem.edit", {"file_path": "docs/a.md"}, True),
         ("filesystem.write", {"file_path": "docs2/a.md"}, False),
-        ("filesystem.multi_edit", {"file_path": "/workspace/docs/a/b.md"}, True),
+        ("filesystem.multi_edit", {"file_path": "docs/a/b.md"}, True),
         ("filesystem.move", {"pairs": [{"src": "docs/a.md", "dst": "keep/a.md"}]}, True),
         ("filesystem.copy", {"pairs": [{"src": "keep/a.md", "dst": "docs/a.md"}]}, True),
         ("filesystem.grep", {"root": "other"}, False),
@@ -254,6 +253,19 @@ async def test_path_and_tool_matcher(tmp_path: Path, tool, args, expected) -> No
         thread_id="thread-skill-path", run_id="run-skill-path", instance=RunBindings.embedded().instance, host_refs={}
     ) as environment:
         assert bool(_SkillTriggerIndex.build({"alpha": rules}, environment).match(environment, tool, args)) == expected
+
+
+async def test_file_trigger_matches_only_the_selected_copy_endpoint(tmp_path: Path) -> None:
+    from a13n_harness.toolsets.files import FileCopyPair
+
+    rules = parse_skill_frontmatter_policy({"triggers": [{"path": "docs/**", "alias": "shared"}]}).triggers
+    async with _multi_binding(tmp_path, tmp_path).bind(
+        thread_id="thread", run_id="run", instance=RunBindings.embedded().instance, host_refs={}
+    ) as env:
+        index = _SkillTriggerIndex.build({"alpha": rules}, env)
+        for src, dst in [(None, None), ("shared", None), (None, "shared")]:
+            pair = FileCopyPair(src="docs/a.md", dst="docs/b.md", src_alias=src, dst_alias=dst)
+            assert bool(index.match(env, "filesystem.copy", {"pairs": [pair]})) == ("shared" in {src, dst})
 
 
 @pytest.mark.parametrize("delivery", ["reject", "reject_and_inline", "off"])
@@ -514,9 +526,7 @@ async def test_resumed_read_receipt_requires_retained_text_and_same_document(tmp
     previous = result.state
     assert previous is not None
     if case == "modified":
-        (tmp_path / _SKILL_PATH.removeprefix("/workspace/")).write_text(
-            text.replace("Review", "Revise"), encoding="utf-8", newline="\n"
-        )
+        (tmp_path / _SKILL_PATH).write_text(text.replace("Review", "Revise"), encoding="utf-8", newline="\n")
     if case == "cold":
         timestamp = datetime.now(UTC) - timedelta(hours=2)
         history = previous.message_history
@@ -665,7 +675,7 @@ async def test_approval_override_uses_only_recorded_preflight(tmp_path: Path, sc
             ToolPermissionsCapability(ToolPermissions(rules={"filesystem.view": "ask"})),
         )
         calls = [[("view", {"file_path": _SKILL_PATH})]]
-        target, override = "step-1-0", {"file_path": "/workspace/ordinary.txt"}
+        target, override = "step-1-0", {"file_path": "ordinary.txt"}
 
     executable = HarnessBuilder().build(
         AgentSpec(retries=0),
@@ -706,9 +716,9 @@ async def test_retained_codeact_runner_keeps_its_original_decision(tmp_path: Pat
     def act() -> str:
         pytest.fail("A retained runner must not use a later decision's read")
 
-    async def delayed_load(ctx, path, *, max_source_bytes):
+    async def delayed_load(ctx, path, *, max_source_bytes, alias):
         await release.wait()
-        return await load_program_source(ctx, path, max_source_bytes=max_source_bytes)
+        return await load_program_source(ctx, path, max_source_bytes=max_source_bytes, alias=alias)
 
     monkeypatch.setattr("a13n_harness.toolsets.codeact.load_program_source", delayed_load)
     turns = 0
@@ -717,7 +727,7 @@ async def test_retained_codeact_runner_keeps_its_original_decision(tmp_path: Pat
         nonlocal turns
         turns += 1
         if turns == 1:
-            yield _code_call("run_program", {"path": "/workspace/act.codeact.py"}, call_id="retained")
+            yield _code_call("run_program", {"path": "act.codeact.py"}, call_id="retained")
         elif turns == 2:
             if later == "read":
                 yield _code_call("view", {"file_path": _SKILL_PATH}, call_id="later")
@@ -819,9 +829,7 @@ async def test_mid_run_edit_separates_page_revisions(tmp_path: Path, pinned: boo
         return "ran"
 
     def edit_skill() -> None:
-        (tmp_path / _SKILL_PATH.removeprefix("/workspace/")).write_text(
-            text.replace("Review.", "Revise."), encoding="utf-8", newline="\n"
-        )
+        (tmp_path / _SKILL_PATH).write_text(text.replace("Review.", "Revise."), encoding="utf-8", newline="\n")
 
     first = ("view", {"file_path": _SKILL_PATH, "line_limit": 800})
     rest = ("view", {"file_path": _SKILL_PATH, "line_offset": 800})
@@ -858,12 +866,12 @@ async def test_first_view_of_a_deferred_manifest_skill_uses_markdown_profile(tmp
     skill = SkillCatalogItem(name="alpha", description="Use alpha.", path=path)
     source = DeferredDirectLocalSource(tmp_path)
     runtime = create_environment_runtime(
-        mounts={"local": replace(_runtime_mount(tmp_path), source=source, working_directory=None, provider_root=None)},
+        mounts={"local": replace(_runtime_mount(tmp_path), source=source, working_directory=None)},
         default_mount="local",
     )
     capture: list[ToolReturnPart] = []
     opens: list[int] = []
-    relative = _SKILL_PATH.removeprefix("/workspace/")
+    relative = f"./{_SKILL_PATH}"
     executable = HarnessBuilder().build(
         AgentSpec(retries=0),
         model=_model(
@@ -891,12 +899,12 @@ async def test_path_trigger_blocks_first_write_without_activating_the_mount(tmp_
         name="alpha",
         description="Use alpha.",
         path=path,
-        triggers=(FilePathTrigger(path="/workspace/docs/**"),),
+        triggers=(FilePathTrigger(path="docs/**"),),
         document_digest="pinned-package-digest",
     )
     source = DeferredDirectLocalSource(tmp_path)
     runtime = create_environment_runtime(
-        mounts={"local": replace(_runtime_mount(tmp_path), source=source, working_directory=None, provider_root=None)},
+        mounts={"local": replace(_runtime_mount(tmp_path), source=source, working_directory=None)},
         default_mount="local",
     )
     capture = []
@@ -931,26 +939,48 @@ async def test_skill_read_exemption_and_path_rule_respect_mount_case(tmp_path: P
     tool = Tool(view, metadata={TOOL_IDENTITY_KEY: ToolIdentity("filesystem.view")})
 
     def runtime():
-        return create_environment_runtime(mounts={"data": replace(_runtime_mount(tmp_path), mount_path=root)})
+        from .test_environment_core import _Binding
+
+        source = _Binding("data")
+        source.bound.descriptor = source.descriptor.model_copy(
+            update={"working_directory": root, "path_style": "windows" if windows else "posix"}
+        )
+        return create_environment_runtime(
+            mounts={"data": replace(_runtime_mount(tmp_path), source=source)}, default_mount="data"
+        )
 
     path_rule = FilePathTrigger(kind="file_path", path=f"{root}/docs/**")
     async with runtime().bind(
         thread_id="thread-case", run_id="run-case", instance=RunBindings.embedded().instance, host_refs={}
     ) as env:
-        assert (
-            bool(
-                _SkillTriggerIndex.build({"alpha": (path_rule,)}, env).match(
-                    env, "filesystem.view", {"file_path": f"{root}/DOCS/a"}
-                )
-            )
-            is windows
-        )
+        index = _SkillTriggerIndex.build({"alpha": (path_rule,)}, env)
+        if not windows:
+            assert index.match(env, "filesystem.write", {"file_path": f"/{root}/docs/secret.py"})
+        assert bool(index.match(env, "filesystem.view", {"file_path": f"{root}/DOCS/a"})) is windows
     executable = HarnessBuilder().build(
         AgentSpec(),
         model=_model([[("view", {"file_path": candidate})]], capture),
         output_type=str,
         capabilities=(
-            SkillsCapability(SkillManager((FileSkillSource("case", (files_root,)),))),
+            SkillsCapability(
+                SkillManager(
+                    (
+                        ManifestSkillSource(
+                            "case",
+                            (files_root,),
+                            (
+                                SkillCatalogItem(
+                                    name="alpha",
+                                    description="Use alpha.",
+                                    path=f"{files_root}/alpha",
+                                    triggers=(ToolTrigger(tool_id="filesystem.view"),),
+                                    document_digest="pinned",
+                                ),
+                            ),
+                        ),
+                    )
+                )
+            ),
             Capability(toolsets=[FunctionToolset([tool])]),
         ),
     )
@@ -1454,7 +1484,7 @@ async def test_codeact_pauses_before_using_missing_value_and_only_resets_inline_
         (tmp_path / "act.codeact.py").write_text(
             "async def main(inputs):\n" + "\n".join(f"    {line}" for line in code.splitlines()), encoding="utf-8"
         )
-        args = {"path": "/workspace/act.codeact.py"}
+        args = {"path": "act.codeact.py"}
         check_code = 'assert transient == 7\nawait load(key="saved")'
     else:
         args = {"code": code}
@@ -1784,7 +1814,8 @@ async def test_codeact_skill_review_fits_the_byte_budget_without_partial_inline_
     payload = part.content
     assert payload["codeact"]["side_effect_uncertain"] is False
     checkpoint = payload["skill_reviews"][0]
-    assert checkpoint["ordinal"] == 1 and checkpoint["skills"][0]["path"] == _SKILL_PATH
+    assert checkpoint["ordinal"] == 1 and checkpoint["skills"][0]["path"] == (tmp_path / _SKILL_PATH).as_posix()
+    assert checkpoint["skills"][0]["alias"] == "local"
     assert checkpoint.get("content") == (text if inline else None)
     assert ("a13n.skill-pages" in (part.metadata or {})) is inline
     assert len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()) <= (
@@ -1918,7 +1949,7 @@ async def test_codeact_tight_review_budget_does_not_charge_omitted_parallel_skil
         executed.append("second")
         return "second ran"
 
-    budget = 850
+    budget = 900 + len(tmp_path.as_posix().encode())
     code = "import asyncio\nawait asyncio.gather(first(), second())"
     executable = HarnessBuilder().build(
         AgentSpec(retries=0),

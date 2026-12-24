@@ -23,6 +23,7 @@ from a13n_harness.environment import (
     FILE_ACTIONS,
     FILE_READ_ACTIONS,
     EnvironmentAction,
+    EnvironmentFileRef,
     EnvironmentMount,
     EnvironmentPermissionSet,
     EnvironmentRunExtension,
@@ -64,10 +65,9 @@ from a13n_harness_ui.envd_sessions import AdmittedSession, SessionBinding
 from a13n_harness_ui.environment_bindings import local_root_aliases, local_root_index, resolve_default_environment
 from a13n_harness_ui.environment_monitoring import MonitoringSource
 from a13n_harness_ui.environment_paths import (
-    BUILTIN_COORDINATOR_SKILLS_PATH,
     BUILTIN_COORDINATOR_SKILLS_ROOT,
-    BUILTIN_SKILLS_PATH,
     BUILTIN_SKILLS_ROOT,
+    PACKAGE_ROOTS,
     EnvironmentPathLayout,
 )
 from a13n_harness_ui.errors import CompositionError, EnvironmentLifecycleError, HarnessUiError
@@ -125,8 +125,7 @@ class _PreparedMount:
     alias: str
     environment: EnvironmentConnector
     permission_ceiling: EnvironmentPermissionSet
-    mount_path: str | None
-    provider_root: str = "/"
+    working_directory: str | None = None
 
     @property
     def provider_key(self) -> str:
@@ -170,8 +169,8 @@ async def computer_workspace_mount(
             if action.value.startswith(("environment.process.", "environment.output."))
         )
     ceiling = EnvironmentPermissionSet(operations=actions)
-    source = _PreparedMount("environment-desktop", connector, ceiling, workspace.as_posix(), provider_root=path)
-    return EnvironmentMount(source=source, permission_ceiling=ceiling, mount_path=source.mount_path, provider_root=path)
+    source = _PreparedMount("environment-desktop", connector, ceiling)
+    return EnvironmentMount(source=source, permission_ceiling=ceiling)
 
 
 class EnvironmentSnapshotReconstructor:
@@ -310,10 +309,10 @@ class EnvironmentRunPlan:
         profile: ResolvedEnvironmentProfile,
         mounts: Sequence[_PreparedMount],
         runtime: EnvironmentRuntime,
-        tool_result_directory: str,
-        retained_history_directory: str,
+        tool_result_directory: EnvironmentFileRef,
+        retained_history_directory: EnvironmentFileRef,
         default_environment: str,
-        instruction_reference_root: str | None = None,
+        instruction_reference_root: EnvironmentFileRef | None = None,
     ) -> None:
         self._publications = tuple(publications)
         self.path_layout = path_layout
@@ -325,6 +324,11 @@ class EnvironmentRunPlan:
         self.environments: Mapping[str, EnvironmentConnector] = MappingProxyType(
             {item.alias: item.environment for item in mounts}
         )
+        self.host_roots = {
+            item.alias: Path(item.descriptor.require_working_directory())
+            for item in mounts
+            if item.provider_key in {NATIVE_PROVIDER_KEY, LOCAL_ENVD_PROVIDER_KEY} and item.alias not in PACKAGE_ROOTS
+        }
         self.default_environment = default_environment
         self.instruction_reference_root = instruction_reference_root
 
@@ -488,22 +492,16 @@ class EnvironmentRunService:
         profile = composition.environment_profile
         reconstructed = self._reconstructor.reconstruct(profile)
         roots = await _normalized_captured_roots(composition)
-        canonical_host_paths = reconstructed.adapter.preserves_host_paths
-        content_plugins = tuple((item.plugin_id, item.path, item.skills_path) for item in composition.content_plugins)
         path_layout = EnvironmentPathLayout.resolve(
-            canonical_host_paths=canonical_host_paths,
             project_roots=composition.project_roots,
-            resolved_project_roots=roots,
-            device_bindings=tuple(
-                (item.selection.alias, item.selection.working_directory) for item in composition.environment_bindings
-            ),
+            device_aliases=tuple(item.selection.alias for item in composition.environment_bindings),
             user_skills_root=self._user_skills_root,
-            content_plugins=content_plugins,
+            content_plugins=tuple((item.plugin_id, item.skills_path) for item in composition.content_plugins),
         )
         if composition.root.source_kind == "acp_agent":
             # The ACP Skill index advertises Host paths. Keep Device aliases reserved
             # for routing, but do not scan remote directories during catalog discovery.
-            path_layout = replace(path_layout, device_working_directories=())
+            path_layout = replace(path_layout, device_aliases=())
         local_runtime = (
             await self._reconstructor.sandbox_runtime(profile=profile)
             if isinstance(reconstructed.adapter, LocalEnvdProjectAdapter)
@@ -511,13 +509,12 @@ class EnvironmentRunService:
         )
         mounts: list[_PreparedMount] = []
         publications: list[EnvironmentStatePublication] = []
-        for root, (alias, path) in zip(roots, path_layout.project_mounts, strict=True):
+        for root, alias in zip(roots, path_layout.project_aliases, strict=True):
             mount, publication = await self._prepare_project_mount(
                 composition,
                 reconstructed,
                 root=root,
                 alias=alias,
-                mount_path=path if canonical_host_paths else None,
                 local_runtime=local_runtime,
                 persistent=not preview,
             )
@@ -531,20 +528,15 @@ class EnvironmentRunService:
             mounts.append(mount)
             if publication is not None:
                 publications.append(publication)
-        for index, ((_plugin_id, root, _skills), (_layout_id, mount_path)) in enumerate(
-            zip(content_plugins, path_layout.content_plugin_roots, strict=True),
-            start=1,
-        ):
-            if canonical_host_paths and Path(root) in roots:
-                continue
+        for index, plugin in enumerate(composition.content_plugins, start=1):
+            root = Path(plugin.path)
             # An uninstall is a real deletion; do not recreate a captured path.
-            if not await to_thread.run_sync(Path(root).exists):
+            if not await to_thread.run_sync(root.exists):
                 continue
             mounts.append(
                 await self._prepare_host_files_mount(
-                    root=Path(root),
+                    root=root,
                     alias=f"content-plugin-{index}",
-                    mount_path=mount_path,
                 )
             )
         if _root_selects_skills(composition):
@@ -552,7 +544,6 @@ class EnvironmentRunService:
                 await self._prepare_host_files_mount(
                     root=BUILTIN_SKILLS_ROOT,
                     alias="builtin-skills",
-                    mount_path=BUILTIN_SKILLS_PATH,
                     file_actions=FILE_READ_ACTIONS,
                 )
             )
@@ -561,26 +552,19 @@ class EnvironmentRunService:
                     await self._prepare_host_files_mount(
                         root=BUILTIN_COORDINATOR_SKILLS_ROOT,
                         alias="builtin-coordinator-skills",
-                        mount_path=BUILTIN_COORDINATOR_SKILLS_PATH,
                         file_actions=FILE_READ_ACTIONS,
                     )
                 )
-            if not (canonical_host_paths and Path(path_layout.user_skills) in roots):
-                user_mount = await self._prepare_user_skills_mount(
-                    mount_path=(path_layout.user_skills if canonical_host_paths else None), create=not preview
-                )
-                if user_mount is not None:
-                    mounts.append(user_mount)
+            user_mount = await self._prepare_user_skills_mount(create=not preview)
+            if user_mount is not None:
+                mounts.append(user_mount)
         if self._configuration_root is not None and not live:
-            root = self._configuration_root.expanduser().resolve()
-            if not (canonical_host_paths and any(mount.mount_path == root.as_posix() for mount in mounts)):
-                mounts.append(
-                    await self._prepare_host_files_mount(
-                        root=root,
-                        alias="configuration",
-                        mount_path=root.as_posix() if canonical_host_paths else None,
-                    )
+            mounts.append(
+                await self._prepare_host_files_mount(
+                    root=self._configuration_root.expanduser().resolve(),
+                    alias="configuration",
                 )
+            )
         thread_mount = await self._prepare_thread_files_mount(
             reconstructed,
             thread_root,
@@ -596,17 +580,13 @@ class EnvironmentRunService:
         else:
             mounts.insert(0, thread_mount)
         extensions = await self._reconstructor.create_extensions(composition)
-        default = resolve_default_environment(
-            tuple(alias for alias, _ in path_layout.project_mounts), composition.default_environment
-        )
+        default = resolve_default_environment(path_layout.project_aliases, composition.default_environment)
         runtime = create_environment_runtime(
             mounts={
                 item.alias: EnvironmentMount(
                     source=item,
                     permission_ceiling=item.permission_ceiling,
-                    working_directory=f"{item.provider_root.rstrip('/')}/tmp" if item.alias == "thread-files" else None,
-                    mount_path=item.mount_path,
-                    provider_root=item.provider_root,
+                    working_directory=item.working_directory,
                 )
                 for item in mounts
             },
@@ -621,11 +601,11 @@ class EnvironmentRunService:
             mounts=mounts,
             runtime=runtime,
             default_environment=default,
-            tool_result_directory=(
-                f"{(thread_mount.mount_path or '/environment/thread-files').rstrip('/')}/tmp/tool-results"
+            tool_result_directory=EnvironmentFileRef(
+                alias="thread-files", path=(thread_root / "tmp/tool-results").as_posix()
             ),
-            retained_history_directory=(
-                f"{(thread_mount.mount_path or '/environment/thread-files').rstrip('/')}/history"
+            retained_history_directory=EnvironmentFileRef(
+                alias="thread-files", path=(thread_root / "history").as_posix()
             ),
         )
 
@@ -664,7 +644,6 @@ class EnvironmentRunService:
                     reconstructed,
                     root=root,
                     alias=pending[local],
-                    mount_path=f"/environment/{pending[local]}",
                     local_runtime=local_runtime,
                 )
                 prepared.append(mount)
@@ -676,7 +655,6 @@ class EnvironmentRunService:
                 composition.run_configuration.authorize_url(binding.device.transport.configuration.endpoint)
             mount, _ = await self._prepare_device_mount(selected, binding)
             mount.alias = pending[local]
-            mount.mount_path = f"/environment/{mount.alias}"
             prepared.append(mount)
         for mount in prepared:
             # Each native mutation publishes atomically. A retry reads the live
@@ -686,8 +664,7 @@ class EnvironmentRunService:
                 EnvironmentMount(
                     source=mount,
                     permission_ceiling=mount.permission_ceiling,
-                    mount_path=mount.mount_path,
-                    provider_root=mount.provider_root,
+                    working_directory=mount.working_directory,
                 ),
             )
 
@@ -762,20 +739,17 @@ class EnvironmentRunService:
                     reconstructed,
                     root=root,
                     alias=alias,
-                    mount_path=root.as_posix() if reconstructed.adapter.preserves_host_paths else None,
                     local_runtime=local_runtime,
                     original_session_id=original_session_id,
                 )
         if _target_alias is not None:
             alias = _target_alias
-            mount.mount_path = f"/environment/{alias}"
         return create_environment_runtime(
             mounts={
                 alias: EnvironmentMount(
                     source=mount,
                     permission_ceiling=mount.permission_ceiling,
-                    mount_path=mount.mount_path,
-                    provider_root=mount.provider_root,
+                    working_directory=mount.working_directory,
                 )
             },
             default_mount=alias,
@@ -788,7 +762,6 @@ class EnvironmentRunService:
         *,
         root: Path,
         alias: str,
-        mount_path: str | None,
         local_runtime: LocalEnvdProviderRuntime | None,
         original_session_id: str | None = None,
         persistent: bool = True,
@@ -842,8 +815,6 @@ class EnvironmentRunService:
             permission_ceiling=EnvironmentPermissionSet(
                 operations=FILE_ACTIONS if composition.root.source_kind == "live" else _local_actions(profile)
             ),
-            mount_path=mount_path,
-            provider_root=local_envd_path(root) if isinstance(reconstructed.adapter, LocalEnvdProjectAdapter) else "/",
         ), publication
 
     async def _prepare_device_mount(
@@ -901,7 +872,6 @@ class EnvironmentRunService:
             alias=selection.alias,
             environment=environment,
             permission_ceiling=selection.permission_ceiling,
-            mount_path=f"/environment/{selection.alias}",
         ), publication
 
     async def _prepare_thread_files_mount(
@@ -942,10 +912,9 @@ class EnvironmentRunService:
             operations = FILE_ACTIONS
         return _PreparedMount(
             alias="thread-files",
+            working_directory=(root / "tmp").as_posix(),
             environment=environment,
             permission_ceiling=EnvironmentPermissionSet(operations=operations),
-            mount_path=root.as_posix() if reconstructed.adapter.preserves_host_paths else None,
-            provider_root=local_envd_path(root) if isinstance(reconstructed.adapter, LocalEnvdProjectAdapter) else "/",
         )
 
     async def _prepare_host_files_mount(
@@ -953,7 +922,6 @@ class EnvironmentRunService:
         *,
         root: Path,
         alias: str,
-        mount_path: str | None,
         file_actions: frozenset[EnvironmentAction] = FILE_ACTIONS,
     ) -> _PreparedMount:
         try:
@@ -962,6 +930,7 @@ class EnvironmentRunService:
             configuration = provider.validate_environment(
                 {
                     "root": {"path": os.fspath(normalized)},
+                    "private_package": file_actions == FILE_READ_ACTIONS,
                     "shell_profiles": [],
                     "allowed_executables": [],
                     "allowed_ports": [],
@@ -984,43 +953,21 @@ class EnvironmentRunService:
             alias=alias,
             environment=environment,
             permission_ceiling=EnvironmentPermissionSet(operations=file_actions),
-            mount_path=mount_path,
         )
 
-    async def _prepare_user_skills_mount(self, *, mount_path: str | None, create: bool = True) -> _PreparedMount | None:
+    async def _prepare_user_skills_mount(self, *, create: bool = True) -> _PreparedMount | None:
         root = self._user_skills_root or Path.home() / ".agents" / "skills"
         if not create and not await to_thread.run_sync(root.exists):
             return None
         try:
             normalized = await to_thread.run_sync(_prepare_user_skills_root, root, create)
-            provider = DIRECT_LOCAL
-            configuration = provider.validate_environment(
-                {
-                    "root": {"path": os.fspath(normalized)},
-                    "shell_profiles": [],
-                    "allowed_executables": [],
-                    "allowed_ports": [],
-                    "allowed_environment_keys": [],
-                },
-            )
-            environment = provider.execution_connector(
-                environment_id=f"local-{hashlib.sha256(os.fsencode(normalized)).hexdigest()[:16]}",
-                environment=configuration,
-                state=None,
-                runtime=None,
-            )
         except Exception as exc:
             raise EnvironmentLifecycleError(
                 "The user Skill directory could not be prepared.",
                 code="user_skills_mount_failed",
                 details={"root": os.fspath(root)},
             ) from exc
-        return _PreparedMount(
-            alias="user-skills",
-            environment=environment,
-            permission_ceiling=EnvironmentPermissionSet(operations=FILE_ACTIONS),
-            mount_path=mount_path,
-        )
+        return await self._prepare_host_files_mount(root=normalized, alias="user-skills")
 
     async def _session_owner(self, thread_id: str, device_key: str) -> SessionBinding:
         identity = f"{thread_id}:{device_key}"

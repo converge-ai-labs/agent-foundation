@@ -145,6 +145,7 @@ function parts(
         tool_images: array(content.tool_images),
         tool_image_unavailable: content.tool_image_unavailable === true,
         mcp_apps: array(content.mcp_apps),
+        host_locations: array(content.host_locations),
         applied_edit: object(content.applied_edit) as Part["applied_edit"],
         contentTargets,
         value_omitted: content.truncated === true || !!contentTargets.length,

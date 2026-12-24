@@ -1300,6 +1300,7 @@ class DisplayFold:
         result = not native and name in {"a13n.pydantic_ai.function_tool_result", "a13n.pydantic_ai.output_tool_result"}
         supplement = name in {
             "a13n.filesystem.edit_applied",
+            "a13n.harness-ui.host_locations",
             "a13n.tool_images",
             "a13n.harness-ui.tool_images",
             "a13n.harness-ui.mcp_apps",
@@ -1328,7 +1329,9 @@ class DisplayFold:
         state: ItemState = "in_progress" if previous is None else previous.state
         if supplement:
             if name == "a13n.filesystem.edit_applied":
-                content["applied_edit"] = {key: source.get(key) for key in ("file_path", "before", "after")}
+                content["applied_edit"] = {key: source.get(key) for key in ("alias", "file_path", "before", "after")}
+            elif name == "a13n.harness-ui.host_locations":
+                content["host_locations"] = source.get("host_locations", [])
             elif name in {"a13n.tool_images", "a13n.harness-ui.tool_images"}:
                 content["tool_images"] = source.get("images", [])
                 content["tool_image_unavailable"] = source.get("unavailable", False)

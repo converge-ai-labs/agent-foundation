@@ -185,7 +185,7 @@ def test_boxd_roundtrip_lifecycle_and_reconstruction(tmp_path, fake):
             )
 
         first = await connector().open()
-        await first.operations.files.write_text("/hello", "persisted", mode="upsert")
+        await first.operations.files.write_text(str(tmp_path / "hello"), "persisted", mode="upsert")
         result = await first.operations.shell.exec(
             CommandRequest(
                 command=ShellCommand(profile_id="default", script="cat hello; printf error >&2; exit 3"),
@@ -212,7 +212,7 @@ def test_boxd_roundtrip_lifecycle_and_reconstruction(tmp_path, fake):
         state = EnvironmentState.model_validate_json(state.model_dump_json())
         second = await connector().open()
         assert second.descriptor.backing_identity == identity
-        assert (await second.operations.files.read_text("/hello")).text == "persisted"
+        assert (await second.operations.files.read_text(str(tmp_path / "hello"))).text == "persisted"
         await second.close()
 
         await provider.destroy(config, environment_id="env-test", state=state, operation_id="op-delete")

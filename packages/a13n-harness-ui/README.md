@@ -56,7 +56,7 @@ Uninstall deletes the installed content, including local edits. For the marketpl
 
 ## Built-in Configuration Skill
 
-An Agent with the `skills` Capability discovers the bundled `harness-ui-configuration` Skill under `/environment/builtin-skills/harness-ui-configuration`. It contains release-matched configuration guidance and a generated documentation index; it does not grant extra permissions. The read-only mount also works in projectless and Sandbox conversations.
+An Agent with the `skills` Capability discovers the bundled `harness-ui-configuration` Skill at `/harness-ui-configuration` on the `builtin-skills` mount. It contains release-matched configuration guidance and a generated documentation index; it does not grant extra permissions. The read-only mount also works in projectless and Sandbox conversations.
 
 Source development regenerates the bundle with `make a13n-harness-ui-skills` after changes to `docs/a13n-harness-ui/` or navigation. Generated output is not the source of truth. The build and launch targets prepare it; `uv sync` alone may leave an editable installation's bundle stale. See [bundled Skill](../../docs/a13n-harness-ui/skills-and-content-plugins.md#built-in-configuration-skill).
 

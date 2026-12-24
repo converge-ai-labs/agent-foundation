@@ -44,7 +44,7 @@ Bot 可以直接访问所有已配置 Project 的 Environment，无需仅为访�
 
 1. 使用 `list_environment_targets` 发现当前 Run 捕获的目标。
 2. 将所选目标 ID 传给 `open_environment_target`。
-3. Files 使用返回的虚拟路径，Shell 或 Computer 使用明确的别名。Bot 的默认目录保持不变。
+3. 调用 Files、Shell 或 Computer 时指定返回的别名。文件路径和 Shell 工作目录都指向所选环境。Bot 的默认目录保持不变。
 
 每个 Project 目标使用其配置的根目录、本地 profile、Device 绑定和默认 Environment。Project 的 Agent、MCP 选择和 Run Extension 不会替换 Bot 的执行策略。连接仅在使用目标时打开；单个目标不可用不会阻止其他工作。不同目标保留独立 Session，即使指向同一个目录。配置变更应用于后续 Run。`host-desktop` 目标在开启且可用时提供 Host Computer Use。Browser 仍由 Host 管理，与 Project 目标独立。打开 Project 目标后，所有工具调用仍遵循当前的工具权限配置与 Environment 安全上限。
 

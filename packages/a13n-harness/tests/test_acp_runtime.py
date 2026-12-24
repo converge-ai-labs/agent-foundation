@@ -72,13 +72,20 @@ def source(path):
     )
 
 
+def local_path(path, operation):
+    from a13n_harness.environment import EnvironmentFileRef
+
+    return EnvironmentFileRef(alias="workspace", path=path or ".")
+
+
 async def test_environment_run_callbacks(tmp_path, monkeypatch):
     # ACP frames must remain UTF-8 even when the peer's default text streams are not.
     monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
     callbacks = create_environment_runtime(mounts={"workspace": source(tmp_path)}, default_mount="workspace")
     reviewed = []
 
-    async def review(request):
+    async def review(request, alias):
+        assert alias == "workspace"
         reviewed.append(request.command.executable)
         return request.command.executable != "denied"
 
@@ -92,6 +99,7 @@ async def test_environment_run_callbacks(tmp_path, monkeypatch):
                 binding=AcpRunBinding(
                     environment=turn,
                     review_command=review,
+                    resolve_local_path=local_path,
                     on_update=starts.append,
                 ),
             )
@@ -1157,7 +1165,7 @@ async def test_acp_device_scope_and_inline_permissions(reviewer_context, tmp_pat
                 bridge._bind(scope, "prompt")
                 try:
                     return await bridge._dispatch(
-                        "tools/call", {"name": "view", "arguments": {"file_path": "/environment/shared/text"}}
+                        "tools/call", {"name": "view", "arguments": {"alias": "shared", "file_path": "text"}}
                     )
                 finally:
                     await bridge._unbind()
@@ -1304,9 +1312,9 @@ async def test_acp_callback_errors_preserve_codes_with_descriptive_messages(tmp_
     path = tmp_path / "text"
     path.write_bytes(b"x" * (4 * 1024 * 1024 + 1))
     async with bind(callbacks, "turn") as turn:
-        client.binding = AcpRunBinding(environment=turn)
+        client.binding = AcpRunBinding(environment=turn, resolve_local_path=local_path)
         with pytest.raises(RequestError, match="4 MiB read limit") as oversized:
-            await client.read_text_file("fixture-session", "/workspace/text")
+            await client.read_text_file("fixture-session", str(path))
     assert (oversized.value.code, oversized.value.data) == (-32602, {"code": "acp_file_too_large"})
 
 

@@ -61,13 +61,13 @@ from a13n_harness.capabilities import FileSkillSource, SkillManager, SkillsCapab
 
 manager = SkillManager.default(
     additional_sources=(
-        FileSkillSource("organization", ("/environment/shared/skills",), required=True),
+        FileSkillSource("organization", ("skills",), alias="shared", required=True),
     )
 )
 capability = SkillsCapability(manager)
 ```
 
-同名技能默认以后声明的来源为准（传入 `SkillsPolicy(conflict="error")` 可改为遇到重名报错）。
+每个来源只扫描一个挂载。本例从 `shared` 工作目录下的 `skills/` 读取技能。省略 `alias` 时使用默认挂载。同名技能默认以后声明的来源为准（传入 `SkillsPolicy(conflict="error")` 可改为遇到重名报错）。
 
 ## 在宿主代码中直接扫描技能目录
 
@@ -181,12 +181,12 @@ from a13n_harness.capabilities.skills import ManifestSkillSource, SkillCatalogIt
 
 source = ManifestSkillSource(
     source_id="organization",
-    roots=("/workspace/org-skills",),
+    roots=("org-skills",),
     items=(
         SkillCatalogItem(
             name="site-release",
             description="Release the documentation site.",
-            path="/workspace/org-skills/site-release",
+            path="org-skills/site-release",
         ),
     ),
 )

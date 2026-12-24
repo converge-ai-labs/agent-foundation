@@ -245,7 +245,9 @@ async def test_composer_reviews_durable_schedule_and_preserves_authority(
     composer = prepared.json()
     body = {**configuration(target["id"], state="enabled"), "schedule": rule("cron")}
     scripted_model.call(
-        "view", {"file_path": "/platform-skills/platform-operations/references/schedules.md"}, call_id="guide"
+        "view",
+        {"alias": "builtin-skills", "file_path": "/platform-operations/references/schedules.md"},
+        call_id="guide",
     )
     scripted_model.call(
         "call_tool",

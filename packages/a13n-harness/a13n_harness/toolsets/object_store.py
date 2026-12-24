@@ -28,13 +28,13 @@ class ObjectStoreTools:
         return store
 
     async def asset_ref(
-        self, ctx: RunContext[AgentContext], path: str, media_type: str | None = None
+        self, ctx: RunContext[AgentContext], path: str, media_type: str | None = None, alias: str | None = None
     ) -> dict[str, object]:
         """Snapshot an authorized Environment file into temporary LRU storage; return its exact object ref."""
         environment = ctx.deps.environment
         data = bytearray()
         try:
-            selected = await environment.resolve_files(path)
+            selected = environment.select_files(path, alias=alias)
             async with environment.open_files(selected) as files:
                 metadata = await files.stat(selected.logical_path)
                 if metadata.kind != "file":
@@ -53,22 +53,26 @@ class ObjectStoreTools:
                 media_type=media_type or mimetypes.guess_type(path)[0] or "application/octet-stream",
                 name=path.replace("\\", "/").rsplit("/", 1)[-1],
             )
-            return info.presentation()
+            return {**info.presentation(), "alias": selected.alias}
         except ObjectStoreError as exc:
             raise system_failure(exc.code, str(exc)) from exc
 
     async def asset_store(
-        self, ctx: RunContext[AgentContext], ref: str | None = None, path: str | None = None
+        self, ctx: RunContext[AgentContext], ref: str | None = None, path: str | None = None, alias: str | None = None
     ) -> dict[str, object]:
         """Retain an object long-term, preserving its ID; or import and retain an authorized file. Idempotent for a ref."""
         if (ref is None) == (path is None):
             raise system_failure("invalid_argument", "Supply exactly one of ref or path.")
+        if ref is not None and alias is not None:
+            raise system_failure("invalid_argument", "Supply alias only with path.")
+        source = {}
         if path is not None:
-            imported = await self.asset_ref(ctx, path)
+            imported = await self.asset_ref(ctx, path, alias=alias)
+            source = {"alias": imported["alias"]}
             ref = str(imported["ref"])
         assert ref is not None
         try:
-            return (await self._store(ctx).store(object_id(ref))).presentation()
+            return {**(await self._store(ctx).store(object_id(ref))).presentation(), **source}
         except ObjectStoreError as exc:
             raise system_failure(exc.code, str(exc)) from exc
 

@@ -57,7 +57,7 @@ async def test_an_approval_resumes_on_the_worker(stack) -> None:  # type: ignore
         builtin_skills=["platform-operations"],
         toolsets=asked,
     )
-    await model.call("view", {"file_path": GUIDE}, call_id="call_view", to="[read]")
+    await model.call("view", {"alias": "builtin-skills", "file_path": GUIDE}, call_id="call_view", to="[read]")
     receipt = await api.start(agent, "[read] Read the platform guide")
     waiting = await api.sealed(receipt["run"]["id"])
     assert (waiting["status"], waiting["wait_reason"]) == ("waiting", "approval")

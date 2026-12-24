@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import posixpath
 from collections.abc import AsyncIterable, AsyncIterator, Sequence
 
 from a13n_envd_client import EIPSession
 from a13n_envd_client.eip import v1 as eip
-from pydantic import ValidationError
 
 from a13n_harness.environment.archives import FileArchive, extract_archive_files
 from a13n_harness.environment.batches import apply_file_batch
@@ -43,6 +41,7 @@ from a13n_harness.providers.environment.eip._common import (
     session_client,
 )
 from a13n_harness.providers.environment.eip._discovery import discover_documents
+from a13n_harness.providers.environment.eip.paths import from_eip_path, to_eip_path
 
 _INLINE_TEXT_LIMIT = 1024 * 1024
 _CONTROL_ENVELOPE_RESERVE = 4096
@@ -65,7 +64,10 @@ class EIPFileOperator:
         working_directory: str | None = None,
     ) -> None:
         self._session = session
-        self.working_directory = working_directory or session.descriptor.working_directory
+        self._windows = session.descriptor.path_style == eip.PathStyle.WINDOWS
+        self.working_directory = working_directory or from_eip_path(
+            session.descriptor.working_directory, windows=self._windows
+        )
         self._environment_id = environment_id
         self._execution_id = execution_id
         self._generation = generation
@@ -76,12 +78,12 @@ class EIPFileOperator:
 
     def to_eip_path(self, path: str) -> eip.EIPPath:
         try:
-            return eip.EIPPath(path=posixpath.join(self.working_directory, path))
-        except ValidationError:
+            return eip.EIPPath(path=to_eip_path(path, cwd=self.working_directory, windows=self._windows))
+        except ValueError:
             raise EnvironmentError("Environment path is invalid", code="environment_request_invalid") from None
 
     def from_eip_path(self, path: eip.EIPPath) -> str:
-        return path.path
+        return from_eip_path(path.path, windows=self._windows)
 
     async def list_tree(self, request: FileTreeRequest) -> FileTreeResult:
         if "file.tree" not in self._session.descriptor.available_methods:
@@ -89,7 +91,7 @@ class EIPFileOperator:
         root = self.to_eip_path(request.root)
         prefix_bytes = request.path_prefix_bytes
         if prefix_bytes is None:
-            prefix_bytes = encoded_path_prefix_bytes(root.path)
+            prefix_bytes = encoded_path_prefix_bytes(self.from_eip_path(root))
         result = await invoke(
             self._client.file_tree(
                 eip.FileTreeParams(

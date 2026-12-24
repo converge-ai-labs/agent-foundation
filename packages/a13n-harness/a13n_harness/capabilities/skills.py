@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Hashable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Hashable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -58,37 +58,20 @@ from a13n_harness.capabilities._skill_policy import (
 from a13n_harness.capabilities._skill_reads import _SkillPage, text_digest, visible_read_skills, with_page
 from a13n_harness.context import AgentContext, SkillPath
 from a13n_harness.context_breakdown import ContextItemUsage, InstructionCatalog
-from a13n_harness.environment._mount_path import operation_path_parent, parse_mount_path
+from a13n_harness.environment._mount_path import is_path_within, operation_path_parent, parse_mount_path
 from a13n_harness.environment._ordered import map_ordered
 from a13n_harness.environment._streams import closing_stream
-from a13n_harness.environment.archives import FileArchive
-from a13n_harness.environment.discovery import discover_documents
 from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.files import (
-    FileBatchValue,
-    FileCopyResult,
-    FileDocument,
     FileDocumentFailure,
     FileDocumentRequest,
-    FileEntriesResult,
     FileMetadata,
-    FileMutationResult,
-    FileOperation,
     FileOperator,
-    FilePatchResult,
-    FileQueryRequest,
     FileTextResult,
-    FileTextSearchRequest,
-    FileTextSearchResult,
-    FileTreeRequest,
-    FileTreeResult,
-    FileWriteMode,
-    FileWriteResult,
 )
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.mounts import EnvironmentPath
 from a13n_harness.environment.providers import BoundEnvironment, DeferredFilePath, FileScopeSelection
-from a13n_harness.environment.trees import list_tree as list_tree_from_operations
 from a13n_harness.errors import DefinitionError
 from a13n_harness.events import HarnessExtensionEvent
 from a13n_harness.observation import (
@@ -110,7 +93,7 @@ SKILLS_CAPABILITY_ID = "a13n.skills"
 _SKILL_FILE_NAME = "SKILL.md"
 _READ_SKILL_TOOL = "read_skill"
 _READ_SKILL_ID = "tool/a13n-skills/read_skill"
-_DEFAULT_ENVIRONMENT_SKILL_ROOT = "/workspace/.agents/skills"
+_DEFAULT_ENVIRONMENT_SKILL_ROOT = ".agents/skills"
 _OPTIONAL_SOURCE_UNAVAILABLE_CODES = frozenset(
     {
         "environment_not_found",
@@ -126,7 +109,7 @@ _MAX_SKILL_SELECTION = 10_000
 _LOGGER = get_logger(__name__)
 _SKILL_ROUTING_POLICY = """At the start of a task or when its scope changes materially, consider the available
 skill descriptions. When a skill directly applies, use the ordinary Environment file tools to read the listed
-path's SKILL.md in full before following the workflow. If the result is incomplete, continue from the returned
+path's SKILL.md in full with its listed alias before following the workflow. If the result is incomplete, continue from the returned
 line boundary.
 
 Read supporting files as needed for the current step; there is no need to load the entire skill directory.
@@ -168,6 +151,7 @@ class BoundSkillCatalogItem(_SkillFrontmatterPolicy):
     description: str = Field(min_length=1, max_length=16 * 1024)
     path: str = Field(min_length=1)
     source_id: str = Field(min_length=1, max_length=256)
+    alias: str = Field(min_length=1)
     directory: EnvironmentPath | DeferredFilePath
     document: EnvironmentPath | DeferredFilePath
     observed_generation: str = Field(min_length=1)
@@ -231,8 +215,10 @@ class BoundSkillCatalog(BaseModel):
         self._verified_routes = None
         for item in self.items:
             try:
-                current = environment.select_files(item.path)
-                document = environment.select_files(_join_logical_path(item.path, _SKILL_FILE_NAME)).resolved_path
+                current = environment.select_files(item.path, alias=item.alias)
+                document = environment.select_files(
+                    _join_logical_path(item.path, _SKILL_FILE_NAME), alias=item.alias
+                ).resolved_path
             except EnvironmentError as exc:
                 raise DefinitionError(
                     "A bound skill catalog no longer resolves in the current Environment.",
@@ -291,6 +277,9 @@ class SkillSource(Protocol):
     def source_id(self) -> str: ...
 
     @property
+    def alias(self) -> str | None: ...
+
+    @property
     def roots(self) -> tuple[str, ...]: ...
 
     async def catalog(self, *, files: FileOperator) -> Sequence[SkillCatalogItem]: ...
@@ -303,6 +292,7 @@ class ManifestSkillSource:
     source_id: str
     roots: tuple[str, ...]
     items: tuple[SkillCatalogItem, ...]
+    alias: str | None = None
 
     async def catalog(self, *, files: FileOperator) -> tuple[SkillCatalogItem, ...]:
         return self.items
@@ -329,12 +319,14 @@ class FileSkillSource:
         source_id: str,
         roots: Sequence[str],
         *,
+        alias: str | None = None,
         required: bool = True,
         skip_invalid: bool = True,
         max_entries_per_root: int = _DEFAULT_MAX_SKILLS,
         max_frontmatter_lines: int = 1024,
         max_line_length: int = 16 * 1024,
     ) -> None:
+        self.alias = alias
         self._source_id = _validate_identifier(source_id, "source_id")
         unresolved_roots = tuple(roots)
         if not unresolved_roots or len(set(unresolved_roots)) != len(unresolved_roots):
@@ -444,176 +436,6 @@ class FileSkillSource:
         return item
 
 
-@dataclass(frozen=True, slots=True)
-class _SkillFileRoute:
-    root: str
-    selection: FileScopeSelection
-    files: FileOperator
-
-
-class _PinnedSkillFileOperator:
-    """Route selected roots through mount-incarnation-pinned Environment file scopes."""
-
-    def __init__(
-        self,
-        routes: Sequence[_SkillFileRoute],
-        unavailable: dict[str, str],
-    ) -> None:
-        self._routes = tuple(
-            sorted(
-                (*((route.root, route) for route in routes), *unavailable.items()),
-                key=lambda item: len(item[0]),
-                reverse=True,
-            )
-        )
-
-    def resolve_path(self, path: str) -> EnvironmentPath:
-        route = self._route(path)
-        relative = path[len(route.root) :].lstrip("/")
-        base = route.selection.require_resolved_path().path
-        provider_path = f"{base.rstrip('/')}/{relative}" if relative else base
-        return EnvironmentPath(
-            mount_id=route.selection.resolved_path.mount_id,
-            execution_id=route.selection.resolved_path.execution_id,
-            path=provider_path,
-        )
-
-    def observed_generation(self, path: str) -> str:
-        return self._route(path).selection.observed_generation
-
-    def _route(self, path: str) -> _SkillFileRoute:
-        for root, route in self._routes:
-            if not _is_path_within_root(path, root):
-                continue
-            if isinstance(route, str):
-                raise EnvironmentError(
-                    "The selected skill root is unavailable.",
-                    code=route,
-                    details={"root": root},
-                )
-            return route
-        raise EnvironmentError(
-            "The file path is outside the selected skill roots.",
-            code="environment_selection_invalid",
-        )
-
-    def _require_same_route(self, route: _SkillFileRoute, path: str) -> None:
-        if self._route(path) is not route:
-            raise EnvironmentError(
-                "A skill materializer cannot move or copy across selected roots.",
-                code="environment_selection_invalid",
-            )
-
-    def discover_documents(self, request: FileDocumentRequest) -> AsyncIterator[FileDocument]:
-        if any(root != request.root and _is_path_within_root(root, request.root) for root, _ in self._routes):
-            return discover_documents(self, request)
-        return self._route(request.root).files.discover_documents(request)
-
-    async def read_text(
-        self,
-        path: str,
-        *,
-        line_offset: int = 0,
-        line_limit: int = 200,
-        max_line_length: int = 2_000,
-        max_bytes: int | None = None,
-    ) -> FileTextResult:
-        return await self._route(path).files.read_text(
-            path,
-            line_offset=line_offset,
-            line_limit=line_limit,
-            max_line_length=max_line_length,
-            max_bytes=max_bytes,
-        )
-
-    async def read_bytes(self, path: str, *, offset: int = 0, length: int | None = None) -> bytes:
-        return await self._route(path).files.read_bytes(path, offset=offset, length=length)
-
-    def read_bytes_stream(self, path: str, *, chunk_size: int = 65_536) -> AsyncIterator[bytes]:
-        return self._route(path).files.read_bytes_stream(path, chunk_size=chunk_size)
-
-    async def write_bytes_stream(
-        self,
-        path: str,
-        stream: AsyncIterable[bytes],
-        *,
-        mode: FileWriteMode,
-    ) -> FileWriteResult:
-        return await self._route(path).files.write_bytes_stream(path, stream, mode=mode)
-
-    async def write_text(self, path: str, text: str, *, mode: FileWriteMode) -> FileWriteResult:
-        return await self._route(path).files.write_text(path, text, mode=mode)
-
-    async def batch(self, operations: Sequence[FileOperation]) -> tuple[FileBatchValue, ...]:
-        remaining = iter(operations)
-        first = next(remaining, None)
-        if first is None:
-            return ()
-        route = self._route(first.path)
-        for item in remaining:
-            self._require_same_route(route, item.path)
-        return await route.files.batch(operations)
-
-    async def write_archive(self, path: str, archive: FileArchive) -> FileMutationResult:
-        route = self._route(path)
-        for name, _ in archive.entries:
-            self._require_same_route(route, f"{path.rstrip('/')}/{name}")
-        return await route.files.write_archive(path, archive)
-
-    async def patch_text(self, path: str, patch: str) -> FilePatchResult:
-        return await self._route(path).files.patch_text(path, patch)
-
-    async def stat(self, path: str) -> FileMetadata:
-        return await self._route(path).files.stat(path)
-
-    async def list(
-        self,
-        path: str,
-        *,
-        offset: int = 0,
-        max_results: int,
-        include_hidden: bool = False,
-    ) -> FileEntriesResult:
-        return await self._route(path).files.list(
-            path,
-            offset=offset,
-            max_results=max_results,
-            include_hidden=include_hidden,
-        )
-
-    async def list_tree(self, request: FileTreeRequest) -> FileTreeResult:
-        # Preserve descendant root routing instead of traversing a backing ancestor.
-        return await list_tree_from_operations(self, request)
-
-    async def query(self, request: FileQueryRequest) -> FileEntriesResult:
-        return await self._route(request.root).files.query(request)
-
-    async def search_text(self, request: FileTextSearchRequest) -> FileTextSearchResult:
-        return await self._route(request.root).files.search_text(request)
-
-    async def mkdir(
-        self,
-        path: str,
-        *,
-        parents: bool = False,
-        exist_ok: bool = False,
-    ) -> FileMutationResult:
-        return await self._route(path).files.mkdir(path, parents=parents, exist_ok=exist_ok)
-
-    async def move(self, source: str, destination: str, *, replace: bool = False) -> FileMutationResult:
-        route = self._route(source)
-        self._require_same_route(route, destination)
-        return await route.files.move(source, destination, replace=replace)
-
-    async def remove(self, path: str, *, recursive: bool = False) -> FileMutationResult:
-        return await self._route(path).files.remove(path, recursive=recursive)
-
-    async def copy(self, source: str, destination: str, *, replace: bool = False) -> FileCopyResult:
-        route = self._route(source)
-        self._require_same_route(route, destination)
-        return await route.files.copy(source, destination, replace=replace)
-
-
 class SkillsPolicy(BaseModel):
     """Deterministic source-composition and catalog-size policy."""
 
@@ -671,9 +493,16 @@ class SkillManager:
         materializer_ids = [item.materializer_id for item in resolved_materializers]
         if len(set(materializer_ids)) != len(materializer_ids):
             raise ValueError("skill materializer IDs must be unique")
-        roots = {root for selected in source_roots.values() for root in selected}
-        if any(item.target_root not in roots for item in resolved_materializers):
-            raise ValueError("skill materializers must target an explicitly selected root")
+        self._materializer_sources: dict[str, str] = {}
+        for item in resolved_materializers:
+            matches = {
+                source.alias: source.source_id
+                for source in resolved_sources
+                if not isinstance(source, ManifestSkillSource) and item.target_root in source.roots
+            }
+            if len(matches) != 1:
+                raise ValueError("skill materializers must target an explicitly selected root on one alias")
+            self._materializer_sources[item.materializer_id] = next(iter(matches.values()))
         self._sources = resolved_sources
         self._source_roots = MappingProxyType(source_roots)
         self._manifest_ids = frozenset(
@@ -711,7 +540,7 @@ class SkillManager:
 
     @property
     def roots(self) -> tuple[str, ...]:
-        """Absolute roots in the selected FileOperator namespace."""
+        """Configured paths, relative to each source's selected working directory when not absolute."""
         return self._roots
 
     @property
@@ -720,12 +549,17 @@ class SkillManager:
 
     async def scan(self, *, files: FileOperator) -> tuple[SkillCatalogItem, ...]:
         """Scan exactly the supplied FileOperator without Environment dispatch."""
-        return await self._scan_files(files)
+        return await self._scan_files({source.source_id: files for source in self._sources}, self._source_roots)
 
-    async def _scan_files(self, files: FileOperator) -> tuple[SkillCatalogItem, ...]:
+    async def _scan_files(
+        self, operators: Mapping[str, FileOperator], roots: Mapping[str, tuple[str, ...]]
+    ) -> tuple[SkillCatalogItem, ...]:
         for materializer in self._materializers:
+            source_id = self._materializer_sources[materializer.materializer_id]
+            if source_id not in roots:
+                continue
             try:
-                await materializer.materialize(files=files)
+                await materializer.materialize(files=operators[source_id])
             except EnvironmentError as exc:
                 raise DefinitionError(
                     "A skill materializer target is not available through the selected FileOperator.",
@@ -744,15 +578,21 @@ class SkillManager:
         selected: dict[str, SkillCatalogItem] = {}
         observed: dict[tuple[str, str], FileMetadata] = {}
         for source in self._sources:
+            if source.source_id not in roots:
+                continue
             try:
                 # Custom sources, including catalog overrides in subclasses, retain
                 # independent selected-document validation below.
-                if isinstance(source, FileSkillSource) and type(source) is FileSkillSource:
+                if type(source) is FileSkillSource:
                     source_metadata: dict[str, FileMetadata] = {}
-                    entries = await source._catalog(files, source_metadata)
+                    entries = await source._catalog(operators[source.source_id], source_metadata)
                     observed.update(((source.source_id, path), info) for path, info in source_metadata.items())
                 else:
-                    entries = tuple(await source.catalog(files=files))
+                    entries = (
+                        source.items
+                        if isinstance(source, ManifestSkillSource)
+                        else tuple(await source.catalog(files=operators[source.source_id]))
+                    )
             except DefinitionError:
                 raise
             except Exception as exc:
@@ -769,7 +609,9 @@ class SkillManager:
                 )
             if not entries:
                 continue
-            source_roots = self._source_roots[source.source_id]
+            # A custom source can report paths relative to its selected cwd;
+            # discovery metadata reports the resolved absolute paths.
+            source_roots = (*source.roots, *roots[source.source_id])
             for raw_entry in entries:
                 parsed = (
                     raw_entry
@@ -793,14 +635,15 @@ class SkillManager:
                     )
                 _merge_skill(selected, entry.name, entry, self._policy)
         _require_catalog_size(len(selected), self._policy)
-        access_paths: dict[str, str] = {}
+        access_paths: dict[tuple[str, str], str] = {}
         items = tuple(item for item in selected.values() if item.source_id not in self._manifest_ids)
 
         async def document_metadata(item: SkillCatalogItem) -> FileMetadata:
             metadata = observed.get((item.source_id or "", item.path))
             if metadata is not None:
                 return metadata
-            return await files.stat(_join_logical_path(item.path, _SKILL_FILE_NAME))
+            assert item.source_id is not None
+            return await operators[item.source_id].stat(_join_logical_path(item.path, _SKILL_FILE_NAME))
 
         async with closing_stream(map_ordered(items, document_metadata)) as stream:
             results = [result async for result in stream]
@@ -823,7 +666,7 @@ class SkillManager:
                 )
             if metadata.revision is not None:
                 selected[item.name] = item.model_copy(update={"document_revision": metadata.revision})
-            previous = access_paths.setdefault(metadata.path, item.name)
+            previous = access_paths.setdefault((item.source_id or "", metadata.path), item.name)
             if previous != item.name:
                 raise DefinitionError(
                     "Distinct selected skills resolve to the same skill document.",
@@ -836,80 +679,58 @@ class SkillManager:
         """Scan through mount-incarnation-pinned scopes and bind every result to its exact route."""
         if not isinstance(environment, BoundEnvironment):
             raise TypeError("environment must be a BoundEnvironment")
-        unavailable: dict[str, str] = {}
-        initially_unresolved: dict[str, str] = {}
-        selections: list[tuple[str, FileScopeSelection]] = []
-        captured: dict[str, FileScopeSelection] = {}
-        live_roots = dict.fromkeys(
-            root
-            for source in self._sources
-            if source.source_id not in self._manifest_ids
-            for root in self._source_roots[source.source_id]
-        )
-        for root in live_roots:
-            try:
-                captured[root] = environment.select_files(root)
-            except EnvironmentError as exc:
-                unavailable[root] = initially_unresolved[root] = exc.code
-                continue
-            try:
-                ready = await environment.resolve_files(root)
-            except EnvironmentError as exc:
-                unavailable[root] = exc.code
-            except EnvironmentProviderError as exc:
-                if (code := exc.transient_unavailability_code()) is None:
-                    raise
-                unavailable[root] = code
-            else:
-                captured[root] = ready
-                selections.append((root, ready))
-
+        selections: dict[str, FileScopeSelection] = {}
+        roots: dict[str, tuple[str, ...]] = {}
+        operators: dict[str, FileOperator] = {}
         async with AsyncExitStack() as stack:
-            routes: list[_SkillFileRoute] = []
-            for root, selection in selections:
+            for source in self._sources:
+                key = source.source_id
                 try:
-                    files = await stack.enter_async_context(environment.open_files(selection))
-                except EnvironmentError as exc:
-                    if exc.code == "environment_stale_mount":
-                        raise DefinitionError(
-                            "An Environment mount changed while preparing the skill catalog.",
-                            code="skill_catalog_stale",
-                            details={"mount_id": selection.resolved_path.mount_id},
-                        ) from exc
-                    unavailable[root] = exc.code
-                    continue
-                except EnvironmentProviderError as exc:
-                    if (code := exc.transient_unavailability_code()) is None:
+                    selected = environment.select_files(source.roots[0], alias=source.alias)
+                    if isinstance(source, ManifestSkillSource):
+                        # A Host manifest remains usable before its mount is activated.
+                        roots[key] = source.roots
+                    else:
+                        selected = await environment.resolve_files(source.roots[0], alias=selected.alias)
+                        operators[key] = await stack.enter_async_context(environment.open_files(selected))
+                        roots[key] = tuple(
+                            environment.resolve_path(root, alias=selected.alias).path for root in source.roots
+                        )
+                    selections[key] = selected
+                except (EnvironmentError, EnvironmentProviderError) as exc:
+                    code = exc.code if isinstance(exc, EnvironmentError) else exc.transient_unavailability_code()
+                    if code is None:
                         raise
-                    unavailable[root] = code
-                    continue
-                routes.append(_SkillFileRoute(root=root, selection=selection, files=files))
-            pinned_files = _PinnedSkillFileOperator(routes, unavailable)
-            catalog = await self._scan_files(pinned_files)
-
-            def resolve(
-                item: SkillCatalogItem,
-            ) -> tuple[EnvironmentPath | DeferredFilePath, EnvironmentPath | DeferredFilePath, str]:
-                document = _join_logical_path(item.path, _SKILL_FILE_NAME)
-                if item.source_id in self._manifest_ids:
-                    selected = environment.select_files(item.path)
-                    return (
-                        selected.resolved_path,
-                        environment.select_files(document).resolved_path,
-                        selected.observed_generation,
+                    if (
+                        isinstance(source, FileSkillSource)
+                        and not source.required
+                        and code in _OPTIONAL_SOURCE_UNAVAILABLE_CODES
+                    ):
+                        continue
+                    raise DefinitionError(
+                        "A skill source is unavailable.",
+                        code="skill_source_unavailable",
+                        details={"source_id": key, "environment_code": code},
+                    ) from exc
+            catalog = await self._scan_files(operators, roots)
+            for key, selected in selections.items():
+                try:
+                    current = environment.select_files(selected.logical_path, alias=selected.alias)
+                except EnvironmentError as exc:
+                    raise DefinitionError(
+                        "A skill mount was removed during discovery.", code="skill_catalog_stale"
+                    ) from exc
+                if current != selected and not (
+                    selected.observed_generation == "unprepared"
+                    and selected.resolved_path.mount_id == current.resolved_path.mount_id
+                ):
+                    raise DefinitionError(
+                        "A skill mount changed during discovery.",
+                        code="skill_catalog_stale",
+                        details={"source_id": key},
                     )
-                return (
-                    pinned_files.resolve_path(item.path),
-                    pinned_files.resolve_path(document),
-                    pinned_files.observed_generation(item.path),
-                )
-
-            bound = _bind_skill_catalog(catalog, resolve=resolve)
-        _require_skill_scan_roots_current(
-            environment,
-            selections=tuple(captured.items()),
-            initially_unresolved=initially_unresolved,
-        )
+                selections[key] = current
+            bound = _bind_skill_catalog(catalog, environment=environment, selections=selections)
         bound.require_current(environment)
         return bound
 
@@ -1111,8 +932,10 @@ class _SkillsRunCapability(SkillsCapability):
         keys: dict[tuple[str, str], BoundSkillCatalogItem] = {}
         for item in self._catalog.items:
             if item.document.path is not None:
-                selection = self._context.environment.select_files(_join_logical_path(item.path, _SKILL_FILE_NAME))
-                keys[(item.document.mount_id, file_path_key(item.document.path, selection.mount_path))] = item
+                selection = self._context.environment.select_files(
+                    _join_logical_path(item.path, _SKILL_FILE_NAME), alias=item.alias
+                )
+                keys[(item.document.mount_id, file_path_key(item.document.path, selection.path_style))] = item
         self._deferred_access_items = tuple(item for item in self._catalog.items if item.document.path is None)
         self._access_keys = MappingProxyType(keys)
         self._documents: dict[str, tuple[str, str]] = {}
@@ -1133,7 +956,13 @@ class _SkillsRunCapability(SkillsCapability):
         self._context.skill_paths.publish(
             SKILLS_CAPABILITY_ID,
             [
-                SkillPath(name=item.name, source_id=item.source_id, directory=item.directory, logical_path=item.path)
+                SkillPath(
+                    alias=item.alias,
+                    name=item.name,
+                    source_id=item.source_id,
+                    directory=item.directory,
+                    logical_path=item.path,
+                )
                 for item in self._catalog.items
             ],
         )
@@ -1241,8 +1070,12 @@ class _SkillsRunCapability(SkillsCapability):
             return {"error": "The selected skill file is not valid UTF-8 text."}
         self._require_current(ctx)
         if path == _SKILL_FILE_NAME:
-            await self._record_access(ctx, item.name, item.source_id, location, _READ_SKILL_TOOL)
+            await self._record_access(
+                ctx, item.name, item.source_id, location, _READ_SKILL_TOOL, local.alias if local else None
+            )
         result: dict[str, str | list[str]] = {"source_id": item.source_id, "name": name, "path": path, "content": text}
+        if local is not None:
+            result["alias"] = local.alias
         if remote is not None and path == _SKILL_FILE_NAME:
             result["files"] = sorted(remote.files)
         if path == _SKILL_FILE_NAME and name in self._documents:
@@ -1271,6 +1104,7 @@ class _SkillsRunCapability(SkillsCapability):
                 f"  <description>{escape(item.description, quote=True)}</description>",
             ]
             if isinstance(item, BoundSkillCatalogItem):
+                fields.append(f"  <alias>{escape(item.alias, quote=True)}</alias>")
                 fields.append(f"  <path>{escape(item.path, quote=True)}</path>")
             entry = "\n".join((*fields, "</skill>"))
             lines.append(entry)
@@ -1312,7 +1146,7 @@ class _SkillsRunCapability(SkillsCapability):
         return response
 
     def _local_document(self, item: BoundSkillCatalogItem, revision: str | None) -> tuple[str, str]:
-        target = self._context.environment.select_files(item.path)
+        target = self._context.environment.select_files(item.path, alias=item.alias)
         if item.document_digest is not None:
             # The published package is pinned, but the backing file may still be writable.
             backing = target.backing_identity or target.observed_generation
@@ -1323,12 +1157,12 @@ class _SkillsRunCapability(SkillsCapability):
         else:
             backing = target.backing_identity or target.observed_generation
             version = f"{backing}\0{revision or item.document_revision}"
-        return item.source_id, text_digest(f"{item.path}\0{item.document.path}\0{version}")
+        return item.source_id, text_digest(f"{item.alias}\0{item.path}\0{item.document.path}\0{version}")
 
     async def _file_read_revision(self, item: BoundSkillCatalogItem) -> str | None:
         environment = self._context.environment
         path = _join_logical_path(item.path, _SKILL_FILE_NAME)
-        selection = environment.select_files(path)
+        selection = environment.select_files(path, alias=item.alias)
         try:
             async with environment.open_files(selection) as files:
                 return (await files.stat(path)).revision
@@ -1379,7 +1213,7 @@ class _SkillsRunCapability(SkillsCapability):
             pending_metadata[_SKILL_PREFLIGHT_KEY] = {"checked": checked_names, "visible": visible_names}
 
         path = file_read_path(tool_id, args)
-        if path is not None and self._accessed_item(path) is not None:
+        if path is not None and self._accessed_item(path, args.get("alias")) is not None:
             record(())
             return None
         if tool_id == _READ_SKILL_ID and args.get("path", _SKILL_FILE_NAME) == _SKILL_FILE_NAME:
@@ -1409,6 +1243,7 @@ class _SkillsRunCapability(SkillsCapability):
                 _SkillReviewTarget(
                     name=name,
                     source_id=source,
+                    alias=local.alias if local else None,
                     path=_join_logical_path(local.path, _SKILL_FILE_NAME) if local else None,
                 )
             )
@@ -1484,9 +1319,9 @@ class _SkillsRunCapability(SkillsCapability):
             return None
         return (text, verified) if redact_bearer(text) == text else None
 
-    def _accessed_item(self, path: str) -> BoundSkillCatalogItem | None:
+    def _accessed_item(self, path: str, alias: str | None) -> BoundSkillCatalogItem | None:
         try:
-            selection = self._context.environment.select_files(path)
+            selection = self._context.environment.select_files(path, alias=alias)
         except EnvironmentError:
             return None
         selected = selection.resolved_path
@@ -1501,7 +1336,9 @@ class _SkillsRunCapability(SkillsCapability):
             if item.document.mount_id != selected.mount_id:
                 continue
             try:
-                current = self._context.environment.select_files(_join_logical_path(item.path, _SKILL_FILE_NAME))
+                current = self._context.environment.select_files(
+                    _join_logical_path(item.path, _SKILL_FILE_NAME), alias=item.alias
+                )
             except EnvironmentError:
                 continue
             if current.resolved_path.mount_id == selected.mount_id and _file_access_key(current) == key:
@@ -1537,7 +1374,7 @@ class _SkillsRunCapability(SkillsCapability):
         except DefinitionError:
             tool_id = None
         path = file_read_path(tool_id, args) if tool_id is not None else None
-        item = self._accessed_item(path) if path is not None else None
+        item = self._accessed_item(path, args.get("alias")) if path is not None else None
         track = item is not None and item.name in self._documents and not ctx.realtime
         revision = await self._file_read_revision(item) if item is not None and track else None
         result = await handler(args)
@@ -1547,7 +1384,7 @@ class _SkillsRunCapability(SkillsCapability):
         value = result.return_value if isinstance(result, ToolReturn) else result
         if not isinstance(value, dict) or value.get("ok") is not True:
             return result
-        await self._record_access(ctx, item.name, item.source_id, item.path, tool_id)
+        await self._record_access(ctx, item.name, item.source_id, item.path, tool_id, item.alias)
         if track:
             current = await self._file_read_revision(item)
             if self._confirm_local_read(item, current, current == revision) and not value.get("truncated_lines"):
@@ -1564,7 +1401,7 @@ class _SkillsRunCapability(SkillsCapability):
 
     @staticmethod
     async def _record_access(
-        ctx: RunContext[AgentContext], name: str, source_id: str, location: str, tool_id: str
+        ctx: RunContext[AgentContext], name: str, source_id: str, location: str, tool_id: str, alias: str | None
     ) -> None:
         observe_skill_access(name, source_id=source_id, tool_id=tool_id)
         await ctx.deps.events.emit(
@@ -1575,6 +1412,7 @@ class _SkillsRunCapability(SkillsCapability):
                     "skill_name": name,
                     "source_id": source_id,
                     "path": location,
+                    "alias": alias,
                     "tool_id": tool_id,
                 },
             )
@@ -1596,30 +1434,22 @@ async def _read_environment_skill_document(
     text_only: bool = False,
     check_revision: bool = False,
 ) -> tuple[str, str | None, bool]:
-    selection = environment.select_files(item.path)
+    selection = environment.select_files(item.path, alias=item.alias)
     if (
         selection.resolved_path.mount_id != item.directory.mount_id
         or not _bound_path_matches(item.directory, selection.resolved_path)
         or item.observed_generation not in {"unprepared", selection.observed_generation}
     ):
         raise DefinitionError("The selected skill directory changed.", code="skill_catalog_stale")
-    # Pin the existing mount and reject overlays and symlinks along the selected
-    # path. The provider remains responsible for confinement during actual I/O.
+    # Check each component under the pinned mount to reject symlinks.
     parts = path.split("/")
     async with environment.open_files(selection) as files:
         current = item.path
         if (await files.stat(current)).kind != "directory":
             raise EnvironmentError("The skill directory is unavailable.", code="environment_denied")
-        directory = environment.resolve_path(item.path)
-        if directory.mount_id != item.directory.mount_id or not _bound_path_matches(item.directory, directory):
-            raise DefinitionError("The selected skill directory changed.", code="skill_catalog_stale")
         before_revision: str | None = None
         for index, part in enumerate(parts, 1):
             current = _join_logical_path(current, part)
-            resolved = environment.resolve_path(current)
-            expected = _join_logical_path(directory.path, "/".join(parts[:index]))
-            if not _is_within_root(resolved, directory) or resolved.path != expected:
-                raise EnvironmentError("The skill file selects another route.", code="environment_denied")
             info = await files.stat(current)
             if info.kind != ("file" if index == len(parts) else "directory"):
                 raise EnvironmentError("The skill path is not a regular file path.", code="environment_denied")
@@ -1750,9 +1580,12 @@ def _validate_identifier(value: str, field_name: str) -> str:
 
 def _validate_skill_root(value: str) -> str:
     try:
-        parse_mount_path(value)
+        if value.startswith("/") or value[1:3] == ":/":
+            parse_mount_path(value)
+        elif not value or "\\" in value or "\x00" in value or any(part in {"", ".", ".."} for part in value.split("/")):
+            raise ValueError("invalid relative path")
     except ValueError as exc:
-        raise ValueError("skill roots must be absolute FileOperator paths with canonical aggregate spelling") from exc
+        raise ValueError("skill roots must be canonical target-local paths") from exc
     return value
 
 
@@ -1761,26 +1594,25 @@ def _join_logical_path(root: str, relative: str) -> str:
 
 
 def _is_path_within_root(candidate: str, root: str) -> bool:
-    try:
-        return parse_mount_path(candidate).suffix_below(parse_mount_path(root)) is not None
-    except ValueError:
-        return False
+    if not root.startswith("/") and root[1:3] != ":/":
+        candidate, root = f"/{candidate}", f"/{root}"
+    return is_path_within(candidate, root)
 
 
 def _file_access_key(selection: FileScopeSelection) -> str | None:
     path = selection.resolved_path
     if isinstance(path, DeferredFilePath):
-        if path.mount_relative_path is None:
+        if path.relative_path is None:
             return None
-        return file_path_key(f"/{path.mount_relative_path}", selection.mount_path)
-    return file_path_key(path.path, selection.mount_path)
+        return file_path_key(f"/{path.relative_path}", selection.path_style)
+    return file_path_key(path.path, selection.path_style)
 
 
 def _bound_path_matches(
     expected: EnvironmentPath | DeferredFilePath, current: EnvironmentPath | DeferredFilePath
 ) -> bool:
     if isinstance(expected, DeferredFilePath):
-        return isinstance(current, EnvironmentPath) or current.mount_relative_path == expected.mount_relative_path
+        return isinstance(current, EnvironmentPath) or current.relative_path == expected.relative_path
     return expected.path == current.path
 
 
@@ -1790,67 +1622,23 @@ def _is_within_root(candidate: EnvironmentPath | DeferredFilePath, root: Environ
     if isinstance(candidate, DeferredFilePath) and isinstance(root, DeferredFilePath):
         return candidate.is_within(root)
     if isinstance(candidate, EnvironmentPath) and isinstance(root, EnvironmentPath):
-        normalized_root = root.path.rstrip("/")
-        prefix = f"{normalized_root}/" if normalized_root else "/"
-        return candidate.path == root.path or candidate.path.startswith(prefix)
+        return _is_path_within_root(candidate.path, root.path)
     return False
 
 
-def _require_skill_scan_roots_current(
-    environment: BoundEnvironment,
-    *,
-    selections: Sequence[tuple[str, FileScopeSelection]],
-    initially_unresolved: dict[str, str],
-) -> None:
-    for root, captured in selections:
-        try:
-            current = environment.select_files(root)
-        except EnvironmentError as exc:
-            raise DefinitionError(
-                "A selected skill root no longer resolves after scanning.",
-                code="skill_catalog_stale",
-                details={"root": root, "environment_code": exc.code},
-            ) from exc
-        if current != captured:
-            raise DefinitionError(
-                "A selected skill root changed while preparing the catalog.",
-                code="skill_catalog_stale",
-                details={"root": root, "mount_id": captured.resolved_path.mount_id},
-            )
-    for root, previous_code in initially_unresolved.items():
-        try:
-            environment.select_files(root)
-        except EnvironmentError as exc:
-            if exc.code == previous_code:
-                continue
-            raise DefinitionError(
-                "An unresolved skill root changed state while preparing the catalog.",
-                code="skill_catalog_stale",
-                details={
-                    "root": root,
-                    "previous_environment_code": previous_code,
-                    "current_environment_code": exc.code,
-                },
-            ) from exc
-        raise DefinitionError(
-            "An unresolved skill root became routable while preparing the catalog.",
-            code="skill_catalog_stale",
-            details={"root": root, "previous_environment_code": previous_code},
-        )
-
-
 def _bind_skill_catalog(
-    catalog: Sequence[SkillCatalogItem],
-    *,
-    resolve: Callable[
-        [SkillCatalogItem], tuple[EnvironmentPath | DeferredFilePath, EnvironmentPath | DeferredFilePath, str]
-    ],
+    catalog: Sequence[SkillCatalogItem], *, environment: BoundEnvironment, selections: Mapping[str, FileScopeSelection]
 ) -> BoundSkillCatalog:
     resolved_documents: dict[tuple[str, str | None, str | None], str] = {}
     bound: list[BoundSkillCatalogItem] = []
     for item in catalog:
         try:
-            directory, document, generation = resolve(item)
+            assert item.source_id is not None
+            target = selections[item.source_id]
+            directory = environment.select_files(item.path, alias=target.alias).resolved_path
+            document = environment.select_files(
+                _join_logical_path(item.path, _SKILL_FILE_NAME), alias=target.alias
+            ).resolved_path
         except EnvironmentError as exc:
             raise DefinitionError(
                 "A discovered skill path is not authorized by the scanned Environment scopes.",
@@ -1866,7 +1654,7 @@ def _bind_skill_catalog(
         key = (
             document.mount_id,
             document.path,
-            document.mount_relative_path if isinstance(document, DeferredFilePath) else None,
+            document.relative_path if isinstance(document, DeferredFilePath) else None,
         )
         previous = resolved_documents.setdefault(key, item.name)
         if previous != item.name:
@@ -1875,8 +1663,6 @@ def _bind_skill_catalog(
                 code="skill_catalog_ambiguous",
                 details={"skill": item.name, "other_skill": previous},
             )
-        if item.source_id is None:
-            raise DefinitionError("A resolved skill has no source provenance.", code="skill_catalog_invalid")
         bound.append(
             BoundSkillCatalogItem(
                 name=item.name,
@@ -1885,7 +1671,8 @@ def _bind_skill_catalog(
                 source_id=item.source_id,
                 directory=directory,
                 document=document,
-                observed_generation=generation,
+                alias=target.alias,
+                observed_generation=target.observed_generation,
                 expose_in_instructions=item.expose_in_instructions,
                 triggers=item.triggers,
                 document_digest=item.document_digest,

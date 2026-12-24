@@ -123,7 +123,7 @@ def _preview(field: str, value: JsonValue, stored: ContentRef | None, tool: Json
         return _prefix(value)
     if field == "applied_edit":
         if isinstance(parsed, dict) and isinstance(path := parsed.get("file_path"), str):
-            return {"file_path": path, "omitted": True}
+            return {"alias": parsed.get("alias"), "file_path": path, "omitted": True}
         # Older external structured previews may be a partial JSON string.
         return {"omitted": True} if stored else None
     if isinstance(parsed, dict):

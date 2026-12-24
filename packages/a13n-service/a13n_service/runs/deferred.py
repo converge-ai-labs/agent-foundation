@@ -16,6 +16,7 @@ from pydantic_ai.tools import DeferredToolResults
 from a13n_service.resources.agents.toolsets import PLATFORM_SOURCE
 from a13n_service.runs.schemas import Approve, Deny, Failed, Pending, PendingCall, Resume, Returned
 
+ALIAS_PATH_FORMAT = 5
 _REQUESTS = TypeAdapter(DeferredToolRequests)
 
 
@@ -23,7 +24,9 @@ def dump(requests: DeferredToolRequests) -> JsonValue:
     return _REQUESTS.dump_python(requests, mode="json")
 
 
-def load(value: JsonValue) -> DeferredToolRequests:
+def load(value: JsonValue, *, checkpoint_format: int) -> DeferredToolRequests:
+    if checkpoint_format < ALIAS_PATH_FORMAT:
+        raise ValueError("Deferred calls use an obsolete Environment path format")
     return _REQUESTS.validate_python(value)
 
 

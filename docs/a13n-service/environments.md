@@ -208,7 +208,7 @@ curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/threads/$THREAD/environments" \
   -d "{\"name\":\"data\",\"environment_id\":\"$ENVIRONMENT\"}"
 ```
 
-- `workspace` mounts at `/workspace`; named mounts (such as `data`) mount at `/mnt/data`.
+- Tools select mounts by alias. For example, `view(alias="data", file_path="report.csv")` reads from the working directory on `data`. Absolute paths stay on that target. Omitting `alias` selects the default mount; supply it explicitly if there is no default.
 - Remove a mount with `DELETE /api/v1/threads/{thread_id}/environments/{name}`.
 - By default (`lazy_environment: true`), reserved or stopped mounts prepare on first use. Pass `{"options":{"overrides":{"lazy_environment":false}}}` to prepare all mounts before execution.
 - Forks share mounts unless `fresh_environments` is set; async [subagents](agent-configuration.md#subagents) follow their edge's environment policy.

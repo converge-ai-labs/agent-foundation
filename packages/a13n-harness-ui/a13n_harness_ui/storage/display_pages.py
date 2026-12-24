@@ -320,6 +320,7 @@ def _import_part(item: Item, part: dict[str, JsonValue]) -> tuple[ItemKind, dict
         for source, field in (
             ("content_parts", "result_parts"),
             ("applied_edit", "applied_edit"),
+            ("host_locations", "host_locations"),
             ("tool_images", "tool_images"),
             ("mcp_apps", "mcp_apps"),
             ("tool_image_unavailable", "tool_image_unavailable"),

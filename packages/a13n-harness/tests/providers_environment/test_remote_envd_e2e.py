@@ -1582,7 +1582,7 @@ async def test_owned_shell_handoff_recovers_same_process_without_start_replay(
         async def spill(data, *, suffix):
             path = tmp_path / ("materialized" + suffix)
             path.write_bytes(data)
-            return str(path)
+            return {"alias": "local", "path": path.as_posix()}
 
         deps = SimpleNamespace(
             _spill_tool_result=spill,
@@ -1590,8 +1590,8 @@ async def test_owned_shell_handoff_recovers_same_process_without_start_replay(
         )
         delivered = await _result(SimpleNamespace(deps=deps, tool_call_id="retrieve"), retained)
         materialized = delivered.return_value
-        assert "tool-execution-artifact://" not in json.dumps(materialized)
-        assert Path(materialized["disclosure"]["text_file_paths"]["/stdout/text"]).read_text() == (
+        assert "artifact_id" not in json.dumps(materialized)
+        assert Path(materialized["disclosure"]["text_files"]["/stdout/text"]["path"]).read_text() == (
             "ready\n" + payload.replace("test-sensitive-value", "[REDACTED]") + "\n"
         )
 
@@ -1666,7 +1666,7 @@ async def test_owned_shell_handoff_recovers_same_process_without_start_replay(
                     raise EnvironmentError("injected disconnect", code="environment_unavailable")
 
                 monkeypatch.setattr(controller, "_observe_owned", lose_observation)
-            mount_id = bound.resolve_path(".").mount_id
+            mount_id = bound.select_files(".").resolved_path.mount_id
             request = CommandRequest(
                 command=ArgvCommand(
                     executable=Path(sys.executable).resolve().name,
@@ -1807,7 +1807,7 @@ async def test_owned_shell_handoff_recovers_same_process_without_start_replay(
                 assert stdout["producer_complete"]
                 assert not stdout["content_complete"]
                 assert stdout["offload"]["reason"] == "write_unavailable"
-                assert stdout["offload"]["path"] is None
+                assert stdout["offload"]["file"] is None
                 assert stdout["offload"]["bytes"] == 0
                 assert stdout["text"].startswith("ready\nBearer [REDACTED]\n")
                 assert "finished" not in stdout["text"]

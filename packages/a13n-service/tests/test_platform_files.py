@@ -20,7 +20,7 @@ from a13n_service.resources.agents.schemas import AgentConfig
 from a13n_service.resources.agents.toolsets import environment_configuration
 from a13n_service.resources.skills.builtin import PACKAGE_ROOT
 from a13n_service.runs.host import _environment
-from a13n_service.runs.platform_files import INSTANCE_ROOT, ROOT, SOURCE, _mount, open_platform_files
+from a13n_service.runs.platform_files import ROOT, SOURCE, open_platform_files
 from a13n_service.settings import Settings
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.messages import ModelRequest, ToolReturnPart
@@ -46,30 +46,33 @@ async def test_local_mounts_schema_references_and_permissions():
             assert bound.snapshot.default_mount is None
             catalog = await SkillManager((SOURCE,)).scan_environment(environment=bound)
             assert [item.name for item in catalog.items] == ["platform-operations"]
-            files = bound.files
-            schema = await files.read_text(f"{ROOT}/schemas/agent-config.json", line_limit=10000)
-            # Contract generation validates the schema on the canonical build interpreter.
-            # This mount must expose the bundled bytes on every supported runtime.
-            bundled = PACKAGE_ROOT / "platform-operations/schemas/agent-config.json"
-            assert json.loads(schema.text) == json.loads(bundled.read_text())
-            document = await files.read_text(f"{ROOT}/SKILL.md")
-            for reference in re.findall(r"\]\(([^)]+)\)", document.text):
-                path = reference if reference.startswith("/") else f"{ROOT}/{reference}"
-                assert (await files.stat(path)).kind == "file"
-            first = await files.read_text(f"{ROOT}/SKILL.md", line_limit=1)
-            assert first.text == "---\n" and first.has_more
-            second = await files.read_text(f"{ROOT}/SKILL.md", line_offset=1, line_limit=1)
-            assert second.text == "name: platform-operations\n"
-            assert (await files.query(FileQueryRequest(root=ROOT, pattern="**/*.md", max_results=100))).entries
-            assert (await files.search_text(FileTextSearchRequest(root=ROOT, pattern="ETag", max_matches=1))).matches
-            for path in (f"{ROOT}/SKILL.md", f"{INSTANCE_ROOT}/catalog.json"):
-                with pytest.raises(EnvironmentError, match="denied"):
-                    await files.read_bytes(path)
-                with pytest.raises(EnvironmentError, match="denied"):
-                    await files.write_text(path, "changed", mode="replace")
-            for path in ("/etc/passwd", f"{ROOT}/../../secret", "/platform-skills-other/file"):
-                with pytest.raises(EnvironmentError):
-                    await bound.resolve_files(path)
+            async with bound.open_files(bound.select_files(ROOT, alias="builtin-skills")) as files:
+                schema = await files.read_text(f"{ROOT}/schemas/agent-config.json", line_limit=10000)
+                # Contract generation validates the schema on the canonical build interpreter.
+                # This mount must expose the bundled bytes on every supported runtime.
+                bundled = PACKAGE_ROOT / "platform-operations/schemas/agent-config.json"
+                assert json.loads(schema.text) == json.loads(bundled.read_text())
+                document = await files.read_text(f"{ROOT}/SKILL.md")
+                for reference in re.findall(r"\]\(([^)]+)\)", document.text):
+                    path = reference if reference.startswith("/") else f"{ROOT}/{reference}"
+                    assert (await files.stat(path)).kind == "file"
+                first = await files.read_text(f"{ROOT}/SKILL.md", line_limit=1)
+                assert first.text == "---\n" and first.has_more
+                second = await files.read_text(f"{ROOT}/SKILL.md", line_offset=1, line_limit=1)
+                assert second.text == "name: platform-operations\n"
+                assert (await files.query(FileQueryRequest(root=ROOT, pattern="**/*.md", max_results=100))).entries
+                assert (
+                    await files.search_text(FileTextSearchRequest(root=ROOT, pattern="ETag", max_matches=1))
+                ).matches
+                for path in ("/etc/passwd", f"{ROOT}/../../secret", "/catalog.json"):
+                    with pytest.raises(EnvironmentError):
+                        await files.read_text(path)
+            for alias, path in (("builtin-skills", f"{ROOT}/SKILL.md"), ("builtin-instance", "/catalog.json")):
+                async with bound.open_files(bound.select_files(path, alias=alias)) as files:
+                    with pytest.raises(EnvironmentError, match="denied"):
+                        await files.read_bytes(path)
+                    with pytest.raises(EnvironmentError, match="denied"):
+                        await files.write_text(path, "changed", mode="replace")
         with pytest.raises(EnvironmentError):
             await files.read_text(f"{ROOT}/SKILL.md")
 
@@ -96,7 +99,9 @@ async def test_builtin_skill_without_user_environment_emits_standard_events():
             }
             yield {
                 0: DeltaToolCall(
-                    name="view", json_args=json.dumps({"file_path": f"{ROOT}/SKILL.md"}), tool_call_id="guide"
+                    name="view",
+                    json_args=json.dumps({"alias": "builtin-skills", "file_path": f"{ROOT}/SKILL.md"}),
+                    tool_call_id="guide",
                 )
             }
         else:
@@ -155,10 +160,10 @@ async def test_process_reuses_references_across_runs_and_removes_them_on_shutdow
                 thread_id="thread-test", run_id=f"run-{number}", instance=RunBindings.embedded().instance, host_refs={}
             ) as bound:
                 await SkillManager((SOURCE,)).scan_environment(environment=bound)
-                assert (await bound.files.read_text(f"{ROOT}/schemas/agent-config.json", line_limit=1)).text
-                tail = await bound.files.read_text(
-                    f"{INSTANCE_ROOT}/catalog.json", line_offset=original.count(b"\n") - 5, line_limit=10
-                )
+                async with bound.open_files(bound.select_files(ROOT, alias="builtin-skills")) as files:
+                    assert (await files.read_text(f"{ROOT}/schemas/agent-config.json", line_limit=1)).text
+                async with bound.open_files(bound.select_files("/catalog.json", alias="builtin-instance")) as files:
+                    tail = await files.read_text("/catalog.json", line_offset=original.count(b"\n") - 5, line_limit=10)
                 assert '"deployment-plugin"' in tail.text
             assert catalog.read_bytes() == original and catalog.stat().st_mtime_ns == created_at
         assert tuple(tmp_path.iterdir()) == (directory,)
@@ -167,17 +172,22 @@ async def test_process_reuses_references_across_runs_and_removes_them_on_shutdow
 
 @pytest.mark.parametrize("name", ["workspace", "user-files"])
 async def test_host_preserves_user_default_with_builtin_mounts(tmp_path, name):
-    (tmp_path / "note.txt").write_text("user file")
+    from .test_host_capabilities import mount
+
+    user = mount(tmp_path)
+    (tmp_path / user.source.environment_id / "note.txt").write_text("user file")
     async with startup() as mounts:
-        environment = _environment({name: _mount(tmp_path, "/user-files")}, mounts)
+        environment = _environment({name: user}, mounts)
         async with environment.bind(
             thread_id="thread-test", run_id="run-test", instance=RunBindings.embedded().instance, host_refs={}
         ) as bound:
             assert bound.snapshot.default_mount == name
-            assert (await bound.files.read_text("note.txt")).text == "user file"
-            assert (await bound.files.read_text(f"{ROOT}/SKILL.md")).text.startswith("---")
-            with pytest.raises(EnvironmentError):
-                await bound.files.write_text(f"{ROOT}/SKILL.md", "changed", mode="replace")
+            async with bound.open_files(bound.select_files("note.txt")) as files:
+                assert (await files.read_text("note.txt")).text == "user file"
+            async with bound.open_files(bound.select_files(ROOT, alias="builtin-skills")) as files:
+                assert (await files.read_text(f"{ROOT}/SKILL.md")).text.startswith("---")
+                with pytest.raises(EnvironmentError):
+                    await files.write_text(f"{ROOT}/SKILL.md", "changed", mode="replace")
 
 
 async def test_composer_does_not_offer_mutations_with_writable_user_environment(tmp_path):
@@ -187,8 +197,10 @@ async def test_composer_does_not_offer_mutations_with_writable_user_environment(
 
     from dataclasses import replace
 
+    from .test_host_capabilities import mount
+
     user = replace(
-        _mount(tmp_path, "/user"), permission_ceiling=EnvironmentPermissionSet(operations=frozenset(EnvironmentAction))
+        mount(tmp_path), permission_ceiling=EnvironmentPermissionSet(operations=frozenset(EnvironmentAction))
     )
     async with startup() as mounts:
         executable = HarnessBuilder().build(

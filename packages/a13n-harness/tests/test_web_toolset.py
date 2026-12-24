@@ -40,9 +40,9 @@ class _Context:
         self.toolset_instructions = True
         self.instruction_reference_root = None
 
-    async def _spill_tool_result(self, data: bytes, *, suffix: str) -> str:
+    async def _spill_tool_result(self, data: bytes, *, suffix: str) -> dict[str, str]:
         self.spills.append(data)
-        return f"/workspace/tool-result-{len(self.spills)}{suffix}"
+        return {"alias": "workspace", "path": f"/workspace/tool-result-{len(self.spills)}{suffix}"}
 
     async def record_provider_usage(self, *args: Any, **kwargs: Any) -> None:
         del args, kwargs
@@ -194,7 +194,7 @@ async def test_web_search_spills_full_results_and_returns_complete_items() -> No
     assert result["showing"] == len(result["results"])
     assert 0 < result["showing"] < 10
     assert result["disclosure"]["truncated"] is True
-    assert result["disclosure"]["output_file_path"] == "/workspace/tool-result-1.json"
+    assert result["disclosure"]["output_file"] == {"alias": "workspace", "path": "/workspace/tool-result-1.json"}
     assert tool_output_size(cast(dict[str, JsonValue], result)) <= DEFAULT_TOOL_OUTPUT_CHARS
     spilled = json.loads(context.spills[0])
     assert len(spilled["results"]) == 10

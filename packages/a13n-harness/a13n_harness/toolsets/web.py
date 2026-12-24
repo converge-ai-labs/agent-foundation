@@ -32,7 +32,7 @@ from a13n_harness.tools.metadata import HarnessTool, HarnessToolMetadata, ToolOu
 
 from ._instructions import InstructionFunctionToolset, section, tool_guidance
 from ._results import ToolFailure, environment_failure, tool_failure
-from ._scoped_files import ScopedFileAccess
+from ._scoped_files import ScopedFileAccess, selected_alias
 from .output import disclose_sequence_field, disclose_text_fields
 from .web_contracts import (
     WEB_SCRAPE_BACKEND_ENV,
@@ -143,7 +143,7 @@ class WebToolset:
         configuration: WebConfiguration | None = None,
         search_backends: Sequence[WebSearchBackendBinding] = (),
         scrape_backends: Sequence[WebScrapeBackendBinding] = (),
-        files: FileOperator,
+        files: FileOperator | None = None,
         file_scopes: FileScopeProvider | None = None,
     ) -> None:
         self.configuration = (configuration or WebConfiguration()).model_copy(deep=True)
@@ -509,17 +509,19 @@ class WebToolset:
         ctx: RunContext[AgentContext],
         urls: Annotated[Sequence[str], Field(description="HTTP or HTTPS URLs to download", min_length=1)],
         save_dir: Annotated[str, Field(description="Logical Environment directory for downloaded files")],
+        alias: str | None = None,
     ) -> WebDownloadToolResult:
         if len(urls) > self.configuration.max_download_urls:
             return [_web_error("web_download_batch_too_large")]
         try:
-            async with self._file_access.scope(save_dir) as files:
+            selection = self._file_access.select(save_dir, alias)
+            async with self._file_access.scope(selection) as files:
                 await files.mkdir(save_dir, parents=True, exist_ok=True)
                 semaphore = asyncio.Semaphore(self.configuration.download_concurrency)
 
                 async def one(url: str) -> WebDownloadItemResult:
                     async with semaphore:
-                        return await self._download_one(ctx, url, save_dir, files)
+                        return await self._download_one(ctx, url, save_dir, files, selected_alias(selection))
 
                 return list(await asyncio.gather(*(one(url) for url in urls)))
         except EnvironmentError as exc:
@@ -531,6 +533,7 @@ class WebToolset:
         url: str,
         save_dir: str,
         files: FileOperator,
+        alias: str,
     ) -> WebDownloadItemResult:
         response: WebResponse | None = None
         total = 0
@@ -573,6 +576,7 @@ class WebToolset:
                 "ok": True,
                 "url": safe_requested,
                 "final_url": response.canonical_url,
+                "alias": alias,
                 "save_path": written.path,
                 "size": written.bytes_written,
                 "content_type": content_type or None,

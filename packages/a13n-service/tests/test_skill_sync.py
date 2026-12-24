@@ -5,8 +5,6 @@ from types import SimpleNamespace
 
 import pytest
 from a13n_harness.environment.archives import FileArchive
-from a13n_harness.providers.environment.direct_local.files import LocalFileOperator
-from a13n_harness.providers.environment.direct_local.shared import _DirectLocalFilePolicy
 from a13n_service.resources.agents.schemas import (
     AgentConfig,
     AgentOverride,
@@ -20,21 +18,15 @@ from a13n_service.runs import skills
 from a13n_service.runs.skill_cache import Cache
 from pydantic import ValidationError
 
+from .test_host_capabilities import ENVIRONMENT, workspace_files
+
 pytestmark = pytest.mark.anyio
 
 
 @pytest.fixture
-def sync_root(tmp_path):
-    files = LocalFileOperator(
-        root=tmp_path,
-        policy=_DirectLocalFilePolicy(max_value_bytes=1024 * 1024),
-        execution_id="test",
-        generation="test",
-    )
-    try:
-        yield files, tmp_path / "workspace" / ".agents" / "skills"
-    finally:
-        files.close()
+async def sync_root(tmp_path):
+    async with workspace_files(tmp_path) as files:
+        yield files, tmp_path / ENVIRONMENT / ".agents" / "skills"
 
 
 def materializer(monkeypatch, version="new", *, overwrite=True, cleanup=False, empty=False):
@@ -83,7 +75,7 @@ async def test_sync_policy_matrix(sync_root, monkeypatch, overwrite, cleanup):
     assert (cache / "SKILL.md").read_text() == "isolated"
     assert not list(root.parent.glob(".skill-stage-*"))
     assert not source.cache.uses
-    assert (await source.catalog(files=files))[0].path == "/workspace/.agents/skills/review"
+    assert (await source.catalog(files=files))[0].path == ".agents/skills/review"
 
 
 async def test_default_republishes_and_last_run_wins(sync_root, monkeypatch):

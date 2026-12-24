@@ -418,7 +418,7 @@ async def use_environment(stack, account: Backend, cleanup: list[str]) -> None: 
         await eventually(stopped, timeout=timeout)
     if account.type in {"docker", "kubernetes"}:
         # Exercise the native file helper after restart as well as shell execution.
-        await model.call("view", {"file_path": "/workspace/proof.txt"}, call_id="call_read", to="[read]")
+        await model.call("view", {"alias": "workspace", "file_path": "proof.txt"}, call_id="call_read", to="[read]")
     else:
         await model.call("shell_exec", {"command": "cat proof.txt"}, call_id="call_read", to="[read]")
     await model.call("shell_exec", {"command": check_defaults("agent")}, call_id="call_defaults_resumed", to="[read]")

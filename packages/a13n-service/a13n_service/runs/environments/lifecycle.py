@@ -1116,7 +1116,7 @@ async def _execute_hooks(runtime: Runtime, operation: Operation, state: Environm
                     plan.replaces_environment_id,
                     operation.operation_id,
                     operation.generation,
-                    directory or execution.descriptor.require_working_directory(),
+                    execution.descriptor.require_working_directory(),
                     execution,
                 )
             )

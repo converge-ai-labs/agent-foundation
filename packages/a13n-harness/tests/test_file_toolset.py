@@ -36,10 +36,14 @@ async def test_glob_and_grep_continue_after_invalid_gitignore(tmp_path, file_too
     (tmp_path / ".gitignore").write_text("ignored.txt\n!\ntrailing\\\n")
     (tmp_path / "ignored.txt").write_text("needle\n")
     (tmp_path / "visible.txt").write_text("needle\n")
-    found = await tools.glob(ctx, "*.txt", root="/", include_ignored=include_ignored)
-    searched = await tools.grep(ctx, "needle", root="/", include_ignored=include_ignored)
+    found = await tools.glob(ctx, "*.txt", root=tmp_path.as_posix(), include_ignored=include_ignored)
+    searched = await tools.grep(ctx, "needle", root=tmp_path.as_posix(), include_ignored=include_ignored)
     assert found["ok"] and searched["ok"]
-    expected = ["/ignored.txt", "/visible.txt"] if include_ignored else ["/visible.txt"]
+    expected = (
+        [(tmp_path / "ignored.txt").as_posix(), (tmp_path / "visible.txt").as_posix()]
+        if include_ignored
+        else [(tmp_path / "visible.txt").as_posix()]
+    )
     assert found["files"] == expected
     assert [match["file_path"] for match in searched["matches"].values()] == expected
     assert len(caplog.records) == (0 if include_ignored else 2)
@@ -49,10 +53,10 @@ async def test_incomplete_oversized_sequence_spills_before_preserving_provider_c
     spilled: list[bytes] = []
 
     class Context:
-        async def _spill_tool_result(self, data: bytes, *, suffix: str) -> str:
+        async def _spill_tool_result(self, data: bytes, *, suffix: str) -> dict[str, str]:
             assert suffix == ".json"
             spilled.append(data)
-            return "/workspace/page.json"
+            return {"alias": "workspace", "path": "/workspace/page.json"}
 
     value = {
         "ok": True,
@@ -71,7 +75,7 @@ async def test_incomplete_oversized_sequence_spills_before_preserving_provider_c
 
     assert showing < len(value["entries"])
     assert bounded["next_offset"] == 200
-    assert bounded["disclosure"]["output_file_path"] == "/workspace/page.json"
+    assert bounded["disclosure"]["output_file"] == {"alias": "workspace", "path": "/workspace/page.json"}
     assert b"entry-199" in spilled[0]
 
 
@@ -108,7 +112,7 @@ async def test_file_list_restarts_page_when_secondary_spill_is_unavailable() -> 
     assert oversized["showing"] < 200
     assert oversized["next_offset"] == 0
     assert oversized["has_more"] is True
-    assert oversized["disclosure"]["output_file_path"] is None
+    assert oversized["disclosure"]["output_file"] is None
     assert "smaller max_results" in oversized["disclosure"]["hint"]
     assert retried["entries"] == [
         {"path": f"/entry-{index}-{'x' * 80}", "kind": "file", "size": 1, "writable": False} for index in range(10)
@@ -132,7 +136,12 @@ async def test_text_view_batches_obey_actual_page_budget(tmp_path: Path, provide
     offset = 0
     for _ in range(10):
         page = await toolset._read_text_page(
-            files, "/text", line_offset=offset, line_limit=1000, max_line_length=20_000, page_bytes=19
+            files,
+            (tmp_path / "text").as_posix(),
+            line_offset=offset,
+            line_limit=1000,
+            max_line_length=20_000,
+            page_bytes=19,
         )
         assert len(page.text.encode("utf-8")) <= 19
         assert page.lines_read == len(page.text.splitlines()) > 0
@@ -157,9 +166,9 @@ async def test_file_toolset_creates_nested_parents_and_returns_stable_missing_er
     toolset = FileToolset(files)
     ctx = cast(Any, SimpleNamespace(deps=SimpleNamespace(environment=SimpleNamespace(files=files)), capabilities={}))
 
-    written = await toolset.write(ctx, "/one/two/value.txt", "written")
-    created = await toolset.edit(ctx, "/three/four/value.txt", "", "created")
-    missing = await toolset.view(ctx, "/missing/ancestor/value.txt")
+    written = await toolset.write(ctx, (tmp_path / "one/two/value.txt").as_posix(), "written")
+    created = await toolset.edit(ctx, (tmp_path / "three/four/value.txt").as_posix(), "", "created")
+    missing = await toolset.view(ctx, (tmp_path / "missing/ancestor/value.txt").as_posix())
 
     assert written["ok"] is True
     assert created["ok"] is True
@@ -169,20 +178,62 @@ async def test_file_toolset_creates_nested_parents_and_returns_stable_missing_er
     assert missing["error"]["code"] == "environment_not_found"
 
 
+async def test_batch_changes_resolve_each_path_from_its_mount_directory(tmp_path, monkeypatch):
+    from a13n_harness import RunBindings
+    from a13n_harness.environment import EnvironmentMount
+    from a13n_harness.environment.advanced import create_environment_runtime
+    from a13n_harness.toolsets.files import FileCopyPair, FilePathPair
+
+    from .environment_helpers import DeferredDirectLocalSource
+
+    observed = []
+
+    async def collect(ctx, *, tool_id, changes):
+        observed.extend(changes)
+
+    monkeypatch.setattr("a13n_harness.toolsets.files._emit_filesystem_changed", collect)
+    cwd, shared = tmp_path / "cwd", tmp_path / "shared"
+    cwd.mkdir()
+    shared.mkdir()
+    (cwd / "input").write_text("data")
+    runtime = create_environment_runtime(
+        mounts={
+            "local": EnvironmentMount(source=DeferredDirectLocalSource(tmp_path), working_directory=cwd.as_posix()),
+            "shared": EnvironmentMount(source=DeferredDirectLocalSource(shared)),
+        },
+        default_mount="local",
+    )
+    async with runtime.bind(
+        thread_id="thread", run_id="run", instance=RunBindings.embedded().instance, host_refs={}
+    ) as env:
+        tools = FileToolset(file_scopes=env)
+        ctx = SimpleNamespace(deps=SimpleNamespace(environment=env))
+        await tools.mkdir(ctx, ["dir"])
+        await tools.move(ctx, [FilePathPair(src="input", dst="dir/moved")])
+        await tools.copy(ctx, [FileCopyPair(src="dir/moved", dst_alias="shared", dst="copy")])
+        await tools.delete(ctx, ["copy", "missing"], alias="shared", force=True)
+    assert [(item.alias, item.path, item.destination_alias, item.destination) for item in observed] == [
+        ("local", (cwd / "dir").as_posix(), None, None),
+        ("local", (cwd / "input").as_posix(), "local", (cwd / "dir/moved").as_posix()),
+        ("local", (cwd / "dir/moved").as_posix(), "shared", (shared / "copy").as_posix()),
+        ("shared", (shared / "copy").as_posix(), None, None),
+    ]
+
+
 async def test_exact_edits_are_agent_friendly_and_failed_batch_is_not_published(tmp_path: Path, file_tools) -> None:
     target = tmp_path / "edit.txt"
     target.write_text("alpha\nbeta\nbeta\n")
     toolset, ctx = file_tools
     failed = await toolset.multi_edit(
         ctx,
-        "/edit.txt",
+        (tmp_path / "edit.txt").as_posix(),
         [
             FileTextEdit(old_string="alpha", new_string="changed"),
             FileTextEdit(old_string="missing", new_string="never-written"),
         ],
     )
     assert target.read_text() == "alpha\nbeta\nbeta\n"
-    changed = await toolset.edit(ctx, "/edit.txt", "beta", "gamma", replace_all=True)
+    changed = await toolset.edit(ctx, (tmp_path / "edit.txt").as_posix(), "beta", "gamma", replace_all=True)
     observed = [failed, changed]
     assert observed[0]["error"]["code"] == "environment_edit_not_found"
     assert observed[0]["error"]["details"] == {
@@ -205,9 +256,9 @@ async def test_grep_returns_requested_context_at_file_boundaries(tmp_path: Path,
         {"pattern": "needle2", "context_lines": 2},
     )
     if file_root:
-        requests = tuple({**request, "root": "/context.txt"} for request in requests)
+        requests = tuple({**request, "root": (tmp_path / "context.txt").as_posix()} for request in requests)
 
-    observed = [await toolset.grep(ctx, **{"root": "/", **request}) for request in requests]
+    observed = [await toolset.grep(ctx, **{"root": tmp_path.as_posix(), **request}) for request in requests]
     assert all(item["ok"] for item in observed), observed
     matches = {match["matching_line"]: match for item in observed for match in item["matches"].values()}
     assert matches["needle0 top"]["context_start_line"] == 1
@@ -238,11 +289,11 @@ async def test_text_view_output_budget_continues_without_skipping_lines(
     toolset, ctx = file_tools
     offset = 0
     for _ in range(line_count + 1):
-        page = await toolset.view(ctx, "/notes.md", line_offset=offset, line_limit=1000)
+        page = await toolset.view(ctx, (tmp_path / "notes.md").as_posix(), line_offset=offset, line_limit=1000)
         assert isinstance(page, dict)
         pages.append(page)
         assert page["ok"] is True
-        assert page["file_path"] == "/notes.md"
+        assert page["file_path"] == (tmp_path / "notes.md").as_posix()
         assert page["truncated_lines"] == []
         assert page["lines_read"] == len(page["content"].splitlines())
         assert content.startswith("".join(item["content"] for item in pages))
@@ -256,7 +307,7 @@ async def test_text_view_output_budget_continues_without_skipping_lines(
         assert offset > page["line_offset"]
         assert page["content"].endswith("\n")
         assert page["disclosure"]["content_complete"] is False
-        assert page["disclosure"]["output_file_path"] is None
+        assert page["disclosure"]["output_file"] is None
         assert "next_line_offset" in page["disclosure"]["hint"]
     else:
         pytest.fail("Text pagination made no bounded progress")
@@ -269,7 +320,7 @@ async def test_text_view_pages_after_redaction_expands_content_at_eof(tmp_path: 
     (tmp_path / "notes.txt").write_text(raw_line * 200 + "tail", encoding="utf-8", newline="\n")
     toolset, ctx = file_tools
 
-    first = await toolset.view(ctx, "/notes.txt", line_limit=300)
+    first = await toolset.view(ctx, (tmp_path / "notes.txt").as_posix(), line_limit=300)
     assert isinstance(first, dict) and first["ok"] is True
     assert 0 < first["lines_read"] < 200
     assert first["content"] == safe_line * first["lines_read"]
@@ -278,7 +329,9 @@ async def test_text_view_pages_after_redaction_expands_content_at_eof(tmp_path: 
     assert first["next_line_offset"] == first["lines_read"]
     assert first["disclosure"]["content_complete"] is False
 
-    last = await toolset.view(ctx, "/notes.txt", line_offset=first["next_line_offset"], line_limit=300)
+    last = await toolset.view(
+        ctx, (tmp_path / "notes.txt").as_posix(), line_offset=first["next_line_offset"], line_limit=300
+    )
     assert isinstance(last, dict) and last["ok"] is True
     assert last["content"] == safe_line * (200 - first["lines_read"]) + "tail"
     assert last["lines_read"] + first["lines_read"] == 201
@@ -292,13 +345,13 @@ async def test_text_view_does_not_resume_inside_a_cross_line_redaction(tmp_path:
     (tmp_path / "notes.txt").write_text(prefix + "Bearer\nexample" + suffix, encoding="utf-8", newline="\n")
     toolset, ctx = file_tools
 
-    first = await toolset.view(ctx, "/notes.txt")
+    first = await toolset.view(ctx, (tmp_path / "notes.txt").as_posix())
     assert isinstance(first, dict) and first["ok"] is True
     assert first["content"] == prefix
     assert first["next_line_offset"] == 27
     assert first["lines_read"] == 27
 
-    last = await toolset.view(ctx, "/notes.txt", line_offset=first["next_line_offset"])
+    last = await toolset.view(ctx, (tmp_path / "notes.txt").as_posix(), line_offset=first["next_line_offset"])
     assert isinstance(last, dict) and last["ok"] is True
     assert last["content"] == "Bearer\n[REDACTED]" + suffix
     assert last["lines_read"] == 3
@@ -310,15 +363,15 @@ async def test_oversized_cross_line_redaction_spills_without_exposing_a_resume_g
     toolset, ctx = file_tools
     spilled = []
 
-    async def spill(data: bytes, *, suffix: str) -> str:
+    async def spill(data: bytes, *, suffix: str) -> dict[str, str]:
         assert suffix == ".json"
         spilled.append(json.loads(data))
-        return "/tmp/disclosed.json"
+        return {"alias": "workspace", "path": "/tmp/disclosed.json"}
 
     ctx.deps._spill_tool_result = spill
-    first = await toolset.view(ctx, "/notes.txt", max_line_length=13000)
+    first = await toolset.view(ctx, (tmp_path / "notes.txt").as_posix(), max_line_length=13000)
     assert isinstance(first, dict) and first["ok"] is True
-    assert first["disclosure"]["output_file_path"] == "/tmp/disclosed.json"
+    assert first["disclosure"]["output_file"] == {"alias": "workspace", "path": "/tmp/disclosed.json"}
     assert spilled[0]["content"] == "x" * 12000 + " Bearer\n[REDACTED]\ntail"
     assert first["lines_read"] == first["next_line_offset"] == 2
     assert len(first["content"].splitlines()) == 2
@@ -326,7 +379,7 @@ async def test_oversized_cross_line_redaction_spills_without_exposing_a_resume_g
     assert first["disclosure"]["truncated"] is True
     assert "example" not in first["content"]
 
-    last = await toolset.view(ctx, "/notes.txt", line_offset=first["next_line_offset"])
+    last = await toolset.view(ctx, (tmp_path / "notes.txt").as_posix(), line_offset=first["next_line_offset"])
     assert isinstance(last, dict) and last["ok"] is True
     assert last["content"] == "tail"
 
@@ -334,7 +387,7 @@ async def test_oversized_cross_line_redaction_spills_without_exposing_a_resume_g
 async def test_large_environment_result_is_bounded_without_retry_shaped_failure(tmp_path: Path, file_tools) -> None:
     (tmp_path / "large.txt").write_text("\\" * (256 * 1024))
     toolset, ctx = file_tools
-    observed = await toolset.view(ctx, "/large.txt", line_limit=1)
+    observed = await toolset.view(ctx, (tmp_path / "large.txt").as_posix(), line_limit=1)
     assert observed["ok"] is True
     assert observed["has_more"] is False
     assert observed["truncated_lines"] == [1]

@@ -18,6 +18,7 @@ class FileMetadataProjection(TypedDict):
 
 
 class FileViewSuccess(TypedDict):
+    alias: str
     ok: Literal[True]
     file_path: str
     content: str
@@ -33,6 +34,7 @@ type FileViewResult = FileViewSuccess | ToolFailure | ToolReturn
 
 
 class FileWriteSuccess(TypedDict):
+    alias: str
     ok: Literal[True]
     file_path: str
     bytes_written: int
@@ -42,6 +44,7 @@ type FileWriteResult = FileWriteSuccess | ToolFailure
 
 
 class FileEditSuccess(TypedDict):
+    alias: str
     ok: Literal[True]
     file_path: str
     edits_applied: int
@@ -59,6 +62,7 @@ class FileMutationItem(TypedDict):
 
 
 class FileMkdirResult(TypedDict):
+    alias: str
     ok: bool
     results: list[FileMutationItem]
     count: int
@@ -72,12 +76,15 @@ class FilePathPairItem(TypedDict):
 
 
 class FileMoveResult(TypedDict):
+    alias: str
     ok: bool
     results: list[FilePathPairItem]
     count: int
 
 
 class FileCopyItem(FilePathPairItem):
+    src_alias: str
+    dst_alias: str
     bytes_copied: NotRequired[int]
 
 
@@ -88,12 +95,14 @@ class FileCopyToolResult(TypedDict):
 
 
 class FileDeleteResult(TypedDict):
+    alias: str
     ok: bool
     results: list[FileMutationItem]
     count: int
 
 
 class FileListSuccess(TypedDict):
+    alias: str
     ok: Literal[True]
     path: str
     entries: list[FileMetadataProjection]
@@ -108,6 +117,7 @@ type FileListResult = FileListSuccess | ToolFailure
 
 
 class FileGlobSuccess(TypedDict):
+    alias: str
     ok: Literal[True]
     files: list[str]
     count: int
@@ -130,6 +140,7 @@ class GrepMatchProjection(TypedDict):
 
 
 class FileGrepSuccess(TypedDict):
+    alias: str
     ok: Literal[True]
     matches: dict[str, GrepMatchProjection]
     count: int

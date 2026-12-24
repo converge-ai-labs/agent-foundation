@@ -8,6 +8,7 @@ import io
 import json
 import zipfile
 from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -124,6 +125,18 @@ def mount(root: Path, environment_id: str = ENVIRONMENT) -> EnvironmentMount:
     recipe = DirectLocalEnvironmentConfiguration(root=DirectLocalRootConfiguration(path=root))
     root.mkdir(parents=True, exist_ok=True)
     return EnvironmentMount(PreparedSource(DIRECT_LOCAL.execution_connector(recipe, environment_id=environment_id)))
+
+
+@asynccontextmanager
+async def workspace_files(root: Path):
+    from a13n_harness.environment.advanced import create_environment_runtime
+
+    runtime = create_environment_runtime(mounts={"workspace": mount(root)}, default_mount="workspace")
+    async with runtime.bind(
+        thread_id="thread-test", run_id="run-test", instance=RunBindings.embedded().instance, host_refs={}
+    ) as bound:
+        async with bound.open_files(bound.select_files(".")) as files:
+            yield files
 
 
 async def run(
@@ -390,7 +403,7 @@ async def test_skills_materialize_once_and_later_attempts_reuse_them(runtime, te
     root = tmp_path / ENVIRONMENT / ".agents" / "skill-cache"
     assert (root / pinned.digest / pinned.name / "SKILL.md").read_bytes() == SKILL
     assert (root / pinned.digest / pinned.name / "scripts" / "check.py").read_bytes() == b"print('ok')\n"
-    assert f"<path>/workspace/.agents/skill-cache/{pinned.digest}/{pinned.name}</path>" in script.instructions[0]
+    assert f"<path>.agents/skill-cache/{pinned.digest}/{pinned.name}</path>" in script.instructions[0]
     assert "Review a change for correctness." in script.instructions[0]
     assert proofs == ["proved", "proved"]
 
@@ -432,10 +445,10 @@ async def test_builtin_and_pinned_skills_share_catalog_and_standard_file_tools(r
         builtin=SOURCE,
     )
     environment = mount(tmp_path)
-    user_document = f"/workspace/.agents/skill-cache/{pinned.digest}/{pinned.name}/SKILL.md"
+    user_document = f".agents/skill-cache/{pinned.digest}/{pinned.name}/SKILL.md"
     script = Script(
         [
-            ("view", {"file_path": f"{ROOT}/SKILL.md"}, "builtin"),
+            ("view", {"alias": "builtin-skills", "file_path": f"{ROOT}/SKILL.md"}, "builtin"),
             ("view", {"file_path": user_document}, "user"),
             "done",
         ]
@@ -498,7 +511,8 @@ async def test_publish_asset_attributes_the_run_and_bounds_the_file(
             if isinstance(event.event, HarnessExtensionEvent) and event.event.kind == "tool"
         ]
 
-    published = await publish(runtime, "/workspace/report.txt")
+    published = await publish(runtime, "report.txt")
+    assert published["alias"] == "workspace"
     assert publications() == [
         {
             "type": "tool_extra",
@@ -529,18 +543,17 @@ async def test_publish_asset_attributes_the_run_and_bounds_the_file(
         b"the report"
     )
     # The same call publishing the same bytes returns the asset it created.
-    assert (await publish(runtime, "/workspace/report.txt"))["asset_id"] == asset.id
+    assert (await publish(runtime, "report.txt"))["asset_id"] == asset.id
 
     objects = runtime.settings.objects.model_copy(update={"max_bytes": 65536})
     bounded = replace(runtime, settings=runtime.settings.model_copy(update={"objects": objects}))
-    assert "exceeds the 65536-byte asset limit" in str(await publish(bounded, "/workspace/large.bin"))
+    assert "exceeds the 65536-byte asset limit" in str(await publish(bounded, "large.bin"))
     assert not publications()
-    assert "does not cover" in str(await publish(runtime, "/workspace/report.txt", verbs=frozenset({"read", "run"})))
-    assert "regular file" in str(await publish(runtime, "/workspace"))
+    assert "does not cover" in str(await publish(runtime, "report.txt", verbs=frozenset({"read", "run"})))
+    assert "regular file" in str(await publish(runtime, "."))
     outside = await publish(runtime, "/unmounted/report.txt")
     error = (json.loads(outside) if isinstance(outside, str) else outside)["error"]
-    assert error["source"] == "system"
-    assert error["details"]["field"] == "path"
+    assert error["code"] == "environment_denied"
     assert error["details"]["hint"]
 
 

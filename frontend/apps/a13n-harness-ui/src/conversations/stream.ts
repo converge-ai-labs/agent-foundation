@@ -76,6 +76,7 @@ export type DisplayBlock = {
   retry?: boolean;
   stopped?: boolean;
   edit?: AppliedEdit;
+  hostLocations?: ToolView["hostLocations"];
   acp?: Record<string, unknown>;
   acpPeerTool?: boolean;
   images?: Schema<"ToolImageView">[];
@@ -941,6 +942,7 @@ export class FocusDisplay {
       block.apps = content.mcp_apps as Schema<"AppReference">[] | undefined;
       block.acp = object(content.acp) ? content.acp : undefined;
       block.acpPeerTool = content.acpPeerTool === true || undefined;
+      block.hostLocations = content.host_locations as ToolView["hostLocations"];
       block.edit =
         (content.applied_edit as AppliedEdit | undefined) ??
         acpEdit(block.acp, block.name, block.text);
@@ -1374,6 +1376,21 @@ export class FocusDisplay {
       return;
     }
     if (
+      name === "a13n.harness-ui.host_locations" &&
+      typeof source.tool_call_id === "string" &&
+      Array.isArray(source.host_locations)
+    ) {
+      const key = `${scope}:${source.tool_call_id}`;
+      setBlock(key, {
+        id: key,
+        kind: "tool",
+        text: "",
+        ...this.blocks.get(key),
+        hostLocations: source.host_locations,
+      });
+      return;
+    }
+    if (
       name === "a13n.harness-ui.tool_images" &&
       typeof source.tool_call_id === "string" &&
       Array.isArray(source.images)
@@ -1417,6 +1434,7 @@ export class FocusDisplay {
         name: "edit",
         ...block,
         edit: {
+          alias: string(source.alias) || undefined,
           file_path: source.file_path,
           before: source.before,
           after: source.after,

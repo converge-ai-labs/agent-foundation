@@ -53,13 +53,16 @@ async def test_local_discovery_observes_links_errors_and_bounds(tmp_path, symlin
     symlink(tmp_path / "skills/link", "z", target_is_directory=True)
     files = _files(tmp_path)
     outcomes = [
-        item async for item in files.discover_documents(FileDocumentRequest(root="/skills", basename="SKILL.md"))
+        item
+        async for item in files.discover_documents(
+            FileDocumentRequest(root=(tmp_path / "skills").as_posix(), basename="SKILL.md")
+        )
     ]
     assert [item.path if isinstance(item, FileDocumentFailure) else item.info.path for item in outcomes] == [
-        "/skills/SKILL.md",
-        "/skills/a/SKILL.md",
-        "/skills/b/SKILL.md",
-        "/skills/z/SKILL.md",
+        (tmp_path / "skills/SKILL.md").as_posix(),
+        (tmp_path / "skills/a/SKILL.md").as_posix(),
+        (tmp_path / "skills/b/SKILL.md").as_posix(),
+        (tmp_path / "skills/z/SKILL.md").as_posix(),
     ]
     assert isinstance(outcomes[1], FileDocumentText)
     assert outcomes[1].info.kind == "file"
@@ -67,7 +70,9 @@ async def test_local_discovery_observes_links_errors_and_bounds(tmp_path, symlin
     assert isinstance(outcomes[2], FileDocumentFailure)
     assert outcomes[2].phase == "read"
     assert outcomes[2].error.code == "environment_unsupported"
-    iterator = files.discover_documents(FileDocumentRequest(root="/skills", basename="SKILL.md", max_entries=2))
+    iterator = files.discover_documents(
+        FileDocumentRequest(root=(tmp_path / "skills").as_posix(), basename="SKILL.md", max_entries=2)
+    )
     with pytest.raises(EnvironmentError) as failure:
         await anext(iterator)
     assert failure.value.details == {"reason": "entries_exceeded"}
@@ -82,10 +87,10 @@ async def test_local_discovery_preserves_selected_root_through_directory_links(t
     symlink(tmp_path / "actual/skills/link", "a", target_is_directory=True)
     if linked_parent:
         symlink(tmp_path / "selected", "actual", target_is_directory=True)
-        root = "/selected/skills"
+        root = (tmp_path / "selected/skills").as_posix()
     else:
         symlink(tmp_path / "selected", Path("actual/skills"), target_is_directory=True)
-        root = "/selected"
+        root = (tmp_path / "selected").as_posix()
     files = _files(tmp_path)
     documents = [item async for item in files.discover_documents(FileDocumentRequest(root=root, basename="SKILL.md"))]
 
@@ -105,7 +110,9 @@ async def test_local_discovery_rejects_selected_root_link_outside_file_authority
     files = _files(confined)
 
     with pytest.raises(EnvironmentError) as failure:
-        await anext(files.discover_documents(FileDocumentRequest(root="/skills", basename="SKILL.md")))
+        await anext(
+            files.discover_documents(FileDocumentRequest(root=(confined / "skills").as_posix(), basename="SKILL.md"))
+        )
     assert failure.value.code == "environment_denied"
 
 
@@ -115,54 +122,44 @@ async def test_file_catalog_reuses_discovered_metadata_but_custom_sources_are_ch
     forbidden = AsyncMock(side_effect=AssertionError("unexpected per-document operation"))
     monkeypatch.setattr(files, "stat", forbidden)
     monkeypatch.setattr(files, "read_text", forbidden)
-    assert [item.name for item in await SkillManager((FileSkillSource("files", ("/skills",)),)).scan(files=files)] == [
-        "one"
-    ]
+    assert [
+        item.name
+        for item in await SkillManager((FileSkillSource("files", ((tmp_path / "skills").as_posix(),)),)).scan(
+            files=files
+        )
+    ] == ["one"]
     forbidden.assert_not_called()
 
     async def catalog(*, files):
-        return (SkillCatalogItem(name="one", description="A skill.", path="/skills/a"),)
+        return (SkillCatalogItem(name="one", description="A skill.", path=(tmp_path / "skills/a").as_posix()),)
 
-    source = SimpleNamespace(source_id="custom", roots=("/skills",), catalog=catalog)
+    source = SimpleNamespace(alias=None, source_id="custom", roots=((tmp_path / "skills").as_posix(),), catalog=catalog)
     check = AsyncMock(side_effect=EnvironmentError("gone", code="environment_not_found"))
     monkeypatch.setattr(files, "stat", check)
     with pytest.raises(DefinitionError) as failure:
         await SkillManager((source,)).scan(files=files)
     assert failure.value.code == "skill_path_unavailable"
-    check.assert_awaited_once_with("/skills/a/SKILL.md")
+    check.assert_awaited_once_with((tmp_path / "skills/a/SKILL.md").as_posix())
 
 
-async def test_aggregate_discovery_routes_nested_mount_before_document_io(tmp_path, monkeypatch):
+async def test_discovery_stays_on_selected_mount(tmp_path):
     parent, child = tmp_path / "parent", tmp_path / "child"
     _skill(parent, "skills", "root")
-    _skill(parent, "skills/a", "shadowed")
-    _skill(child, "", "child")
+    _skill(parent, "skills/a", "local")
+    _skill(child, "skills/a", "child")
     runtime = create_environment_runtime(
-        mounts={
-            "parent": replace(_runtime_mount(parent), mount_path="/repo"),
-            "child": replace(_runtime_mount(child, environment_id="child"), mount_path="/repo/skills/a"),
-        }
+        mounts={"parent": _runtime_mount(parent), "child": _runtime_mount(child, environment_id="child")}
     )
-    observed = []
-    original = LocalFileOperator.read_text
-
-    async def read(self, path, **kwargs):
-        observed.append((self._root, path))
-        return await original(self, path, **kwargs)
-
-    monkeypatch.setattr(LocalFileOperator, "read_text", read)
-    monkeypatch.setattr(LocalFileOperator, "discover_documents", lambda *args: pytest.fail("native ancestor scan"))
     async with runtime.bind(thread_id="thread", run_id="run", instance=_instance(), host_refs={}) as environment:
-        documents = [
-            item
-            async for item in environment.files.discover_documents(
-                FileDocumentRequest(root="/repo/skills", basename="SKILL.md")
-            )
-        ]
-    assert [item.prefix.path for item in documents] == ["/repo/skills/SKILL.md", "/repo/skills/a/SKILL.md"]
-    assert "name: child" in documents[1].prefix.text
-    assert (parent.resolve(), "/skills/a/SKILL.md") not in observed
-    assert (child.resolve(), "/SKILL.md") in observed
+        for alias, expected in (("parent", ["root", "local"]), ("child", ["child"])):
+            async with environment.open_files(environment.select_files("skills", alias=alias)) as files:
+                documents = [
+                    item
+                    async for item in files.discover_documents(FileDocumentRequest(root="skills", basename="SKILL.md"))
+                ]
+                assert [item.prefix.text.splitlines()[1] for item in documents] == [
+                    f"name: {name}" for name in expected
+                ]
 
 
 @pytest.mark.parametrize(
@@ -178,9 +175,8 @@ async def test_discovery_requires_each_compound_permission_before_dispatch(tmp_p
     monkeypatch.setattr(LocalFileOperator, "discover_documents", lambda *args: pytest.fail("unauthorized native scan"))
     async with runtime.bind(thread_id="thread", run_id="run", instance=_instance(), host_refs={}) as environment:
         with pytest.raises(EnvironmentError) as failure:
-            await anext(
-                environment.files.discover_documents(FileDocumentRequest(root="/workspace/skills", basename="SKILL.md"))
-            )
+            async with environment.open_files(environment.select_files("skills")) as files:
+                await anext(files.discover_documents(FileDocumentRequest(root="skills", basename="SKILL.md")))
     assert failure.value.code == "environment_denied"
 
 
@@ -214,7 +210,9 @@ async def test_local_discovery_keeps_protected_file_read_guard(tmp_path, monkeyp
     monkeypatch.setattr(local_files, "check_local_file_read", deny)
     outcomes = [
         item
-        async for item in _files(tmp_path).discover_documents(FileDocumentRequest(root="/skills", basename="SKILL.md"))
+        async for item in _files(tmp_path).discover_documents(
+            FileDocumentRequest(root=(tmp_path / "skills").as_posix(), basename="SKILL.md")
+        )
     ]
     assert len(outcomes) == 1
     assert isinstance(outcomes[0], FileDocumentFailure)

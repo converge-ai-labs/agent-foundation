@@ -11,6 +11,7 @@ from a13n_harness.capabilities.browser import (
     BrowserTab,
 )
 from a13n_harness.capabilities.browser.actions import Click, Press, Ref
+from a13n_harness.environment import EnvironmentFileRef
 from pydantic_ai import ToolReturn
 from pydantic_ai.exceptions import ModelRetry
 
@@ -33,7 +34,12 @@ async def test_browser_dynamic_guidance_uses_flat_xml_sections():
                     file_instructions="Upload paths use Host asset IDs.",
                 )
                 ctx = SimpleNamespace(
-                    deps=SimpleNamespace(toolset_instructions=True, instruction_reference_root=reference_root)
+                    deps=SimpleNamespace(
+                        toolset_instructions=True,
+                        instruction_reference_root=EnvironmentFileRef(alias="builtin-skills", path=reference_root)
+                        if reference_root
+                        else None,
+                    )
                 )
                 toolset = owner.get_toolset()
                 assert ("browser_resize" in toolset.tools) is resizable

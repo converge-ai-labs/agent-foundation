@@ -76,6 +76,7 @@ def _safe_arguments(raw: dict[str, Any], *, drop_command_fields: bool) -> dict[s
 def _permission_request(
     call: schema.ToolCallUpdate,
     options: tuple[schema.PermissionOption, ...],
+    targets: tuple[str, ...],
 ) -> PermissionInputRequest:
     raw = call.raw_input if isinstance(call.raw_input, dict) else None
     command = _extract_command(raw) if raw is not None else None
@@ -103,6 +104,7 @@ def _permission_request(
         command=command[:8192] if command is not None else None,
         cwd=cwd,
         environment_keys=environment_keys,
+        targets=targets,
         locations=locations,
         arguments=arguments,
         options=tuple(
@@ -142,10 +144,16 @@ class AcpInputs:
             private_form_url=private_form_url,
         )
 
-    async def permission(self, call: schema.ToolCallUpdate, options: tuple[schema.PermissionOption, ...]) -> str | None:
+    async def permission(
+        self,
+        call: schema.ToolCallUpdate,
+        options: tuple[schema.PermissionOption, ...],
+        *,
+        targets: tuple[str, ...] = (),
+    ) -> str | None:
         if not options:
             return None
-        result = await self.request(_permission_request(call, options), call.tool_call_id)
+        result = await self.request(_permission_request(call, options, targets), call.tool_call_id)
         if result.action == "accept" and result.content is not None:
             return result.content["option"]
         if result.action == "decline":

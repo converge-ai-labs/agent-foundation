@@ -1251,6 +1251,7 @@ it("isolates inline standard and custom tools without treating child progress as
     value: {
       event: {
         tool_call_id: "same",
+        alias: "remote",
         file_path: "/app",
         before: "a",
         after: "b",
@@ -1277,10 +1278,20 @@ it("isolates inline standard and custom tools without treating child progress as
     ],
     subagentRunId: "child-a",
   });
+  const locations = [{ alias: "workspace", path: "/app", line: 10 }];
+  send({
+    type: "CUSTOM",
+    name: "a13n.harness-ui.host_locations",
+    value: { event: { tool_call_id: "same", host_locations: locations } },
+  });
+  expect(display.blocks.get("run-one:same")?.hostLocations).toEqual(locations);
+  expect(
+    display.blocks.get("run-one:child-a:same")?.hostLocations,
+  ).toBeUndefined();
   expect(display.blocks.get("run-one:same")?.edit).toBeUndefined();
   expect(display.blocks.get("run-one:child-a:same")).toMatchObject({
     subagentRunId: "child-a",
-    edit: { after: "b" },
+    edit: { alias: "remote", after: "b" },
     resultParts: [{ type: "image" }],
   });
   expect(display.recovery).toBeUndefined();

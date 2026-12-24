@@ -71,7 +71,7 @@ async def test_codeact_submits_structured_output_and_stops_the_feed(tmp_path: Pa
         arguments = {"code": code}
         if runner == "run_program":
             (tmp_path / "submit.codeact.py").write_text("async def main(inputs):\n" + indent(code, "    ") + "\n")
-            arguments = {"path": "/workspace/submit.codeact.py"}
+            arguments = {"path": "submit.codeact.py"}
         yield _call(runner, arguments)
 
     executable = HarnessBuilder().build(
@@ -149,9 +149,9 @@ async def test_retained_program_cannot_acquire_output_functions_from_a_later_ste
         async def prepare_output_tools(self, ctx, tool_defs):
             return [] if ctx.run_step == 1 else tool_defs
 
-    async def delayed_load(ctx, path, *, max_source_bytes):
+    async def delayed_load(ctx, path, *, max_source_bytes, alias):
         await release_source.wait()
-        return await load_program_source(ctx, path, max_source_bytes=max_source_bytes)
+        return await load_program_source(ctx, path, max_source_bytes=max_source_bytes, alias=alias)
 
     monkeypatch.setattr("a13n_harness.toolsets.codeact.load_program_source", delayed_load)
 
@@ -160,7 +160,7 @@ async def test_retained_program_cannot_acquire_output_functions_from_a_later_ste
         requests += 1
         if requests == 1:
             assert "(final output)" not in info.instructions
-            yield _call("run_program", {"path": "/workspace/submit.codeact.py"})
+            yield _call("run_program", {"path": "submit.codeact.py"})
         else:
             assert requests == 2
             assert "final_result" in {tool.name for tool in info.output_tools}

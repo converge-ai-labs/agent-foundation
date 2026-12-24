@@ -5260,6 +5260,8 @@ export interface components {
          * @description Observed edit content; nullable fields retain compatibility with older omitted previews.
          */
         AppliedEditView: {
+            /** Alias */
+            alias?: string | null;
             /** File Path */
             file_path: string;
             /** Before */
@@ -8387,6 +8389,15 @@ export interface components {
             /** Waiting Threads */
             waiting_threads: string[];
         };
+        /** HostLocation */
+        HostLocation: {
+            /** Alias */
+            alias: string;
+            /** Path */
+            path: string;
+            /** Line */
+            line?: number | null;
+        };
         /**
          * ImageInputPolicy
          * @description Preparation limits for one model's image input, not native ModelSettings.
@@ -10038,6 +10049,11 @@ export interface components {
              */
             environment_keys?: string[];
             /**
+             * Targets
+             * @default []
+             */
+            targets?: string[];
+            /**
              * Locations
              * @default []
              */
@@ -11141,7 +11157,7 @@ export interface components {
              *     Default configuration directory: ~/.a13n-harness-ui/
              *     An explicit --config selects a different root YAML and its sibling resource directories. Use the selected configuration directory for Harness UI configuration and the current working directory as the project workspace.
              *
-             *     The `configuration` Environment mount, when present, exposes the selected configuration directory for file reads and writes, not shell execution. If that directory is already a working mount, use its existing path instead. Configuration edits are validated before acceptance and do not rewrite the active Run's captured configuration. Preserve unrelated settings and keep credentials out of messages and resource files. Without a Project, use the Thread's `tmp/` directory as the working directory; do not infer a project from the configuration directory.
+             *     The `configuration` Environment mount, when present, exposes the selected configuration directory for file reads and writes, not shell execution. Use `alias="configuration"` even when another mount shares the directory. Configuration edits are validated before acceptance and do not rewrite the active Run's captured configuration. Preserve unrelated settings and keep credentials out of messages and resource files. Without a Project, use the Thread's `tmp/` directory as the working directory; do not infer a project from the configuration directory.
              *
              *     The working directory's AGENTS.md provides project guidance. Reuse guidance already supplied in context and respect its scope. Skill sources use the selected Environment's paths, including project .agents/skills directories, installed Content Plugins, ~/.agents/skills, and read-only package Skills when the Skills capability is enabled. The built-in harness-ui-configuration Skill supplies this release's configuration documentation; use its generated navigation for configuration tasks.
              *
@@ -11201,9 +11217,9 @@ export interface components {
              *     </agent_behavior>
              *
              *     <thread_files>
-             *     The Environment mount named `thread-files`, when present, belongs to the current Thread, not just this Run. Use its `tmp/` directory for disposable scripts, downloads, conversions, and intermediate output. It survives Runs and restarts but may be pruned after inactivity; do not keep important results there. Submitted input files live under `attachments/`; do not modify or remove them. Attachment messages identify their relative paths and original names.
+             *     The Environment mount named `thread-files`, when present, belongs to the current Thread, not just this Run. Use its `tmp/` directory for disposable scripts, downloads, conversions, and intermediate output. It survives Runs and restarts but may be pruned after inactivity; do not keep important results there. Submitted input files live under `attachments/`; do not modify or remove them. Use the absolute path and alias in each attachment message.
              *
-             *     Use the mount root and supported operations reported by the current Environment. For shell processing, select a cwd inside this mount (normally `tmp/`). A sandbox workspace shell does not automatically have access to sibling mounts. Custom providers may expose Thread files through file tools only; do not assume shell or remote-host access. Copy final results to the user's chosen destination before relying on them.
+             *     Select `alias="thread-files"` for these files. Its working directory is already `tmp/`; use relative paths for scratch work and omit `cwd` for shell processing there. A sandbox workspace shell does not automatically have access to sibling mounts. Custom providers may expose Thread files through file tools only; do not assume shell or remote-host access. Copy final results to the user's chosen destination before relying on them.
              *     </thread_files>
              */
             system_prompt?: string;
@@ -11342,6 +11358,8 @@ export interface components {
             description: string;
             /** Source Id */
             source_id: string;
+            /** Alias */
+            alias: string;
             /** Logical Path */
             logical_path: string;
         };
@@ -12761,6 +12779,11 @@ export interface components {
             /** Provider */
             provider?: string | null;
             applied_edit?: components["schemas"]["AppliedEditView"] | null;
+            /**
+             * Host Locations
+             * @default []
+             */
+            host_locations?: components["schemas"]["HostLocation"][];
             /**
              * Tool Images
              * @default []

@@ -49,7 +49,7 @@ async def _start_blocked_process(controller):
     request = ShellToolset._command_request(
         "read release", cwd=None, environment=None, execution_timeout_seconds=None, keep_stdin_open=True
     )
-    started = await controller.start(request, alias=None, yield_time_seconds=0)
+    started = await controller.start(request, alias="local", yield_time_seconds=0)
     return controller._entry(started["process_id"])
 
 
@@ -306,7 +306,6 @@ async def test_inline_foreground_only_target_does_not_handoff(tmp_path, selectio
     mounts = {
         "3d_engine.v2": EnvironmentMount(
             source=source(foreground),
-            mount_path="/environment/3d_engine.v2",
             permission_ceiling=EnvironmentPermissionSet(operations=frozenset({EnvironmentAction.SHELL_EXEC})),
         )
     }
@@ -321,7 +320,7 @@ async def test_inline_foreground_only_target_does_not_handoff(tmp_path, selectio
     if selection == "alias":
         arguments["alias"] = "3d_engine.v2"
     elif selection == "cwd":
-        arguments["cwd"] = "/environment/3d_engine.v2"
+        arguments.update(alias="3d_engine.v2", cwd=foreground.as_posix())
     runtime = ToolExecutionRuntime()
     results = []
     try:
@@ -515,7 +514,6 @@ async def test_retained_controls_use_current_guard_and_ceiling(tmp_path, monkeyp
             source=source(tmp_path),
             permission_ceiling=EnvironmentPermissionSet(operations=frozenset(EnvironmentAction) - denied),
             operation_guard=guard,
-            working_directory="/",
         )
 
     runtime = ToolExecutionRuntime()
@@ -568,7 +566,7 @@ async def test_changed_target_cannot_control_retained_process(tmp_path):
         await executable([("shell_input", {"process_id": execution_id, "data": "rejected\n"})], results).run(
             "wrong target",
             previous_state=first.state,
-            environment=EnvironmentMount(source=source(other), operation_guard=record_admission, working_directory="/"),
+            environment=EnvironmentMount(source=source(other), operation_guard=record_admission),
             bindings=bindings(runtime),
         )
         assert results[0]["ok"] is False, results
@@ -653,7 +651,6 @@ async def test_current_permissions_reject_input_before_any_bytes(tmp_path, monke
                     permission_ceiling=EnvironmentPermissionSet(
                         operations=frozenset(EnvironmentAction) - {EnvironmentAction.PROCESS_CLOSE_STDIN}
                     ),
-                    working_directory="/",
                 )
             },
             default_mount="local",

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,12 +17,14 @@ from a13n_harness.environment.models import (
     EnvironmentState,
 )
 from a13n_harness.environment.operations import EnvironmentOperations
+from a13n_harness.providers.environment.eip.paths import from_eip_path
 from a13n_harness.providers.environment.local_envd import _daemon as daemon_module
 from a13n_harness.providers.environment.local_envd import provider as provider_module
 from a13n_harness.providers.environment.local_envd import runtime as runtime_module
 from a13n_harness.providers.environment.local_envd.configuration import (
     LocalEnvdEnvironmentConfiguration,
     LocalEnvdLaunchConfiguration,
+    local_envd_path,
 )
 from a13n_harness.providers.environment.local_envd.provider import LOCAL_ENVD
 from a13n_harness.providers.environment.local_envd.runtime import (
@@ -47,7 +50,8 @@ class BoundEIP:
     def __init__(self, directory, generation):
         self.descriptor = EnvironmentDescriptor(
             generation=generation,
-            working_directory=directory,
+            working_directory=from_eip_path(directory, windows=os.name == "nt"),
+            path_style="windows" if os.name == "nt" else "posix",
             operation_families=frozenset(),
             permissions=EnvironmentPermissionSet(),
         )
@@ -68,12 +72,11 @@ def runtime(tmp_path, *, discovery=True, macos_event_user_data=None):
     )
 
 
-def environment(owner, directory):
-    if isinstance(directory, Path):
-        value = directory.as_posix()
-        directory = "/UNC/" + value[2:] if value.startswith("//") else "/" + value if directory.drive else value
+def environment(owner, directory: Path):
     return LOCAL_ENVD.execution_connector(
-        LocalEnvdEnvironmentConfiguration(working_directory=directory), runtime=owner, environment_id="local-test"
+        LocalEnvdEnvironmentConfiguration(working_directory=local_envd_path(directory)),
+        runtime=owner,
+        environment_id="local-test",
     )
 
 
@@ -94,7 +97,7 @@ def owners(monkeypatch):
             self.device = SimpleNamespace(
                 descriptor=SimpleNamespace(
                     device_id=device_id,
-                    path_style=PathStyle.POSIX,
+                    path_style=PathStyle.WINDOWS if os.name == "nt" else PathStyle.POSIX,
                     boundary=SimpleNamespace(policy_digest="test-boundary"),
                 )
             )
@@ -178,7 +181,7 @@ async def test_local_session_open_failure_does_not_close_shared_device(tmp_path,
         yield
 
     monkeypatch.setattr(provider_module, "open_eip_environment", failed)
-    adapter = environment(owner, "/missing")
+    adapter = environment(owner, tmp_path / "missing")
     with pytest.raises(EnvironmentProviderError) as failure:
         await adapter.open()
     assert failure.value.code == "provider_session_failed"
@@ -307,13 +310,15 @@ async def test_cancelled_runtime_validation_stops_its_process_group(tmp_path):
             await asyncio.sleep(0.01)
 
 
-@pytest.mark.parametrize("directory", [None, "/project"])
+@pytest.mark.parametrize("directory", [None, "project"])
 async def test_lazy_descriptor_preserves_recipe_working_directory(tmp_path, directory):
     owner = runtime(tmp_path)
-    recipe = LocalEnvdEnvironmentConfiguration(working_directory=directory)
+    path = tmp_path / directory if directory else None
+    recipe = LocalEnvdEnvironmentConfiguration(working_directory=local_envd_path(path) if path else None)
+    expected = path.as_posix() if path else None
     connector = LOCAL_ENVD.execution_connector(recipe, runtime=owner, environment_id="local-test")
-    assert LOCAL_ENVD.describe_environment(recipe).working_directory == directory
-    assert connector.descriptor.working_directory == directory
+    assert LOCAL_ENVD.describe_environment(recipe).working_directory == expected
+    assert connector.descriptor.working_directory == expected
     await owner.close()
 
 

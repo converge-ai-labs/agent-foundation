@@ -4505,7 +4505,8 @@ class HarnessUiApp:
         description_metadata = {**metadata, "display": False} if source_id and is_image else metadata
         parts: list[UserContent | ContentItem] = [
             TextContent(
-                f"Attachment {name} ({item.media_type}): {path} on the thread-files Environment mount.{source_description}",
+                f"Attachment {name} ({item.media_type}): alias=thread-files, "
+                f"path={(self._thread_files.directory(thread_id) / path).as_posix()}.{source_description}",
                 metadata=description_metadata,
             )
         ]

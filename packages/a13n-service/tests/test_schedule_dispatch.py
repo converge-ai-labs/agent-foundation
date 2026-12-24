@@ -64,6 +64,25 @@ async def observed_execution(service, schedule, occurrence_id):  # type: ignore[
     return response.json()["execution"]
 
 
+async def test_pending_occurrence_from_before_alias_cutover_is_never_submitted(service, scripted_model, runs_kit):
+    schedule, _ = await schedule_for(service, scripted_model, runs_kit)
+
+    def legacy_snapshot(mapper, connection, row):
+        row.snapshot.pop("environment_paths")
+
+    event.listen(OccurrenceRow, "before_insert", legacy_snapshot)
+    try:
+        item = await trigger(service, schedule, runs_kit)
+    finally:
+        event.remove(OccurrenceRow, "before_insert", legacy_snapshot)
+    await dispatch.process(service.runtime, schedule["id"])
+    async with short_session(service.runtime.storage) as session:
+        stored = await session.get_one(OccurrenceRow, item["id"])
+        assert stored.status == "failed" and stored.reason == "environment_path_format_changed"
+        assert stored.entry_id is None and stored.thread_id is None
+        assert (await session.get_one(ScheduleRow, schedule["id"])).pending_occurrence_id is None
+
+
 async def test_manual_replay_concurrent_processing_and_run_origin(
     service, scripted_model, runs_kit, monkeypatch
 ) -> None:

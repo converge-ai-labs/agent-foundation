@@ -354,21 +354,17 @@ async def test_human_control_allows_real_files_shell_and_new_codeact_scripts(
         thread = await runs_kit.get_thread(service, thread["id"])
         run_id = thread["current_run_id"]
         await begin(service, connected)
+        scripted_model.call("write", {"file_path": "proof.txt", "content": "before\n"}, call_id="write-proof")
         scripted_model.call(
-            "write", {"file_path": "/workspace/proof.txt", "content": "before\n"}, call_id="write-proof"
+            "shell_exec", {"command": "printf 'after\\n' >> proof.txt", "cwd": str(tmp_path)}, call_id="shell-proof"
         )
-        scripted_model.call(
-            "shell_exec", {"command": "printf 'after\\n' >> proof.txt", "cwd": "/workspace"}, call_id="shell-proof"
-        )
-        scripted_model.call(
-            "run_code", {"code": "print(await view(file_path='/workspace/proof.txt'))"}, call_id="code-proof"
-        )
+        scripted_model.call("run_code", {"code": "print(await view(file_path='proof.txt'))"}, call_id="code-proof")
         scripted_model.call(
             "run_code",
             {
                 "code": "\n".join(
                     [
-                        "started = await shell_exec(command='read line; printf \\\"%s\\\\n\\\" \\\"$line\\\"', cwd='/workspace')",
+                        "started = await shell_exec(command='read line; printf \\\"%s\\\\n\\\" \\\"$line\\\"', cwd='.')",
                         "print(started)",
                         "process_id = started['process_id']",
                         "print(await shell_info(process_id=process_id))",

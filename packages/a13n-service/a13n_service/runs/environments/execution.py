@@ -3,18 +3,14 @@
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Literal, overload
 
 import anyio
 from a13n_harness import EnvironmentMount as HarnessMount
 from a13n_harness import RunConfiguration
-from a13n_harness.environment._mount_path import (
-    mount_path_from_provider_path,
-    parse_mount_path,
-    provider_path_from_suffix,
-)
+from a13n_harness.environment._mount_path import is_path_within, operation_path
 from a13n_harness.environment.bootstrap import (
     BootstrapCapture,
     EnvironmentBootstrapSnapshot,
@@ -37,9 +33,10 @@ from a13n_harness.environment.models import (
 from a13n_harness.environment.mounts import EnvironmentPath
 from a13n_harness.environment.operations import EnvironmentOperations
 from a13n_harness.environment.providers import FileScopeSelection
+from a13n_harness.environment.scoped_files import ScopedFileOperator, _PreparedFile
 from a13n_harness.environment.session_recovery import EnvdSessionBorrower
-from a13n_harness.environment.virtual_files import VirtualFileOperator, _PreparedFile
 from a13n_harness.errors import EnvironmentActivationError
+from a13n_harness.providers.environment.eip.paths import from_eip_path
 from a13n_harness.providers.environment.remote_envd.http import HTTP_ENVD
 from a13n_harness.providers.environment.remote_envd.websocket import WEBSOCKET_ENVD
 from a13n_harness.tool_execution import current_execution, execution_cleanup_active
@@ -122,11 +119,18 @@ class Source:
 
     @property
     def configured_directory(self) -> str | None:
+        if self.descriptor.path_style is None:
+            return None
         return self.mount.directory_override or self.descriptor.working_directory
 
     def execution_directory(self, execution: EnvironmentExecution) -> str:
         live = execution.descriptor.require_working_directory()
-        return self.configured_directory or live
+        override = self.mount.directory_override
+        if override is None:
+            return live
+        if self.descriptor.path_style is None:
+            return from_eip_path(override, windows=execution.descriptor.path_style == "windows")
+        return override
 
     def skill_cache_root(self, execution: EnvironmentExecution) -> str:
         return f"{self.execution_directory(execution).rstrip('/')}/.agents/skill-cache"
@@ -143,13 +147,12 @@ class Source:
         backend = execution.operations.files
         if backend is None:
             raise EnvironmentError("Skill placement requires files.", code="environment_unsupported")
-        root = parse_mount_path("/workspace")
         generation = execution.descriptor.generation
         directory = self.execution_directory(execution)
 
         def select(path: str) -> FileScopeSelection:
-            suffix = parse_mount_path(path).suffix_below(root)
-            if suffix is None:
+            target = operation_path(path, directory, execution.descriptor.path_style)
+            if target is None or not is_path_within(target, directory):
                 raise EnvironmentError(
                     "Skill placement is outside the primary mount.", code="environment_selection_invalid"
                 )
@@ -158,9 +161,10 @@ class Source:
                 EnvironmentPath(
                     mount_id=self.mount.name,
                     execution_id=execution.execution_id,
-                    path=provider_path_from_suffix(suffix, directory),
+                    path=target,
                 ),
                 generation,
+                self.mount.name,
             )
 
         @asynccontextmanager
@@ -175,10 +179,9 @@ class Source:
                     selection.require_resolved_path(),
                     backend,
                     lambda _: None,
-                    lambda path: mount_path_from_provider_path("/workspace", path, directory),
                 )
 
-        await self.skill_materializer(files=VirtualFileOperator(select, prepare))
+        await self.skill_materializer(files=ScopedFileOperator(select, prepare))
 
     async def capture_bootstrap(self, execution: EnvironmentExecution, generation: int) -> None:
         if not self.captures:
@@ -207,7 +210,7 @@ class Source:
                     outlines.append(observation)
         if files or guidance is not None or outlines:
             self.observation = (
-                self.execution_directory(execution),
+                self.mount.directory_override or self.execution_directory(execution),
                 generation,
                 observed_at,
                 EnvironmentBootstrapSnapshot(
@@ -501,13 +504,13 @@ async def open_mounts(
             require_usable(environment, principal.id)
             if environment.kind == "external":
                 definition = WEBSOCKET_ENVD
-                recipe = {"working_directory": mount.working_directory}
+                validated = definition.validate_environment({"working_directory": mount.working_directory})
                 state = EnvironmentState(
                     provider_key=definition.type, state_version="1", state={"device_id": environment.device_id}
                 )
             elif environment.kind == "external_http":
                 definition = HTTP_ENVD
-                recipe = {}
+                validated = definition.validate_environment({})
                 state = None
             else:
                 assert environment.provider_id is not None
@@ -531,11 +534,11 @@ async def open_mounts(
                     assert environment.template_id is not None  # Legacy template reservation.
                     template = await read_template(session, environment.template_id)
                     recipe, state = template.config.recipe | (environment.recipe_overrides or {}), None
+                validated = definition.validate_instance(recipe, mount.environment_id, state)
             from a13n_harness.providers.environment.execution_mode import ExecutionMode, capabilities, execution_mode
 
             from a13n_service.runs.environments.schemas import SessionConfiguration
 
-            validated = definition.validate_environment(recipe)
             if (
                 environment.kind == "managed"
                 and execution_mode(validated) == ExecutionMode.NATIVE
@@ -559,13 +562,6 @@ async def open_mounts(
             )
             if transport.host_connection:
                 provider_key = WEBSOCKET_ENVD.type
-                descriptor = WEBSOCKET_ENVD.describe_environment(
-                    WEBSOCKET_ENVD.validate_environment(
-                        {
-                            "working_directory": mount.directory_override or descriptor.working_directory,
-                        }
-                    )
-                )
             source = Source(
                 runtime,
                 lease,
@@ -580,7 +576,7 @@ async def open_mounts(
                 skill_cache=skill_cache if mount.name == PRIMARY else None,
                 defer_bootstrap=defer_bootstrap,
             )
-            if defer_bootstrap and (directory := source.configured_directory) is not None:
+            if defer_bootstrap and (directory := mount.directory_override or descriptor.working_directory) is not None:
                 await _load_bootstrap_snapshot(session, source, directory)
             sources.append(source)
     for source in sources:
@@ -593,9 +589,7 @@ async def open_mounts(
                 operation_guard=source.operation_guard,
                 computer_guard=source.computer_guard,
                 permission_ceiling=source.mount.permission_ceiling,
-                working_directory=source.mount.directory_override,
-                mount_path=None if source.mount.name == PRIMARY else f"/mnt/{source.mount.name}",
-                provider_root=source.configured_directory,
+                working_directory=source.configured_directory,
             )
             for source in sources
         }
@@ -643,7 +637,10 @@ class _DirectoryConnector(EnvironmentConnector):
                 # Control verifies the client's fixed cwd during Session admission.
                 # A shell-only client mount need not grant an extra directory listing.
                 if self._mount.working_directory is not None and not isinstance(self._mount.target, ClientTarget):
-                    await _check_directory(self._mount, execution.operations.files)
+                    await _check_directory(
+                        replace(self._mount, working_directory=self._source.execution_directory(execution)),
+                        execution.operations.files,
+                    )
             execution.descriptor.require_working_directory()
             await self._source.materialize_skills(execution)
             self._source.activated = True
@@ -756,7 +753,9 @@ class _MountExecution(EnvironmentExecution):
 
     @property
     def descriptor(self) -> EnvironmentDescriptor:
-        return self._execution.descriptor
+        return self._execution.descriptor.model_copy(
+            update={"working_directory": self._source.execution_directory(self._execution)}
+        )
 
     @property
     def availability(self) -> EnvironmentAvailability:
@@ -774,7 +773,7 @@ class _MountExecution(EnvironmentExecution):
 
     async def close(self) -> None:
         try:
-            await self._source.capture_bootstrap(self._execution, self._generation)
+            await self._source.capture_bootstrap(self, self._generation)
             if (cache := self._source.skill_cache) is not None and (files := self._execution.operations.files):
                 await cache.release(files, root=self._source.skill_cache_root(self._execution))
         finally:

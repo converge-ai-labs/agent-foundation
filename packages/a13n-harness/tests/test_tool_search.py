@@ -19,6 +19,7 @@ from a13n_harness.capabilities import (
     ToolSearchPlan,
     ToolSearchSelection,
 )
+from a13n_harness.environment import EnvironmentFileRef
 from a13n_harness.tools import metadata as tool_metadata
 from a13n_harness.tools.tool_search import PROXY_MEMBERSHIP_KEY, ToolSearchMembership
 from a13n_harness.toolsets import CodeActPolicyToolset, CodeActToolPolicy
@@ -714,7 +715,6 @@ async def test_proxy_run_program_reads_source_and_dispatches_through_current_man
             "local": EnvironmentMount(
                 source=provider,
                 permission_ceiling=EnvironmentPermissionSet(operations=frozenset(EnvironmentAction)),
-                working_directory="/",
             )
         },
         default_mount="local",
@@ -727,7 +727,7 @@ async def test_proxy_run_program_reads_source_and_dispatches_through_current_man
 
     result, returns = await _run(
         (CodeActCapability(), _group(double)),
-        [("run_program", {"path": "/workspace/job.codeact.py", "inputs": {"value": 21}})],
+        [("run_program", {"path": "job.codeact.py", "inputs": {"value": 21}})],
         bindings=RunBindings.embedded(environment=environment),
         usage_limits=UsageLimits(tool_calls_limit=3),
     )
@@ -855,7 +855,11 @@ async def test_proxy_instruction_switch_and_custom_names_are_consistent(referenc
             [("find_ops", {"query": "", "detail": "full"})],
             inspect=inspect,
             toolset_instructions=enabled,
-            bindings=RunBindings.embedded(instruction_reference_root=reference_root),
+            bindings=RunBindings.embedded(
+                instruction_reference_root=EnvironmentFileRef(alias="builtin-skills", path=reference_root)
+                if reference_root
+                else None
+            ),
         )
         assert result.output_or_raise() == "done"
         assert returns[0].content["tools"][0]["instructions"] == (["Use exact customer IDs."] if enabled else [])
@@ -2137,7 +2141,9 @@ async def test_proxy_retry_guidance_names_target_page_exactly_once() -> None:
                     ),
                 ),
                 [("call_tool", {"group": "crm", "tool": "lookup", "arguments": {"value": 1}})],
-                bindings=RunBindings.embedded(instruction_reference_root="/release-guidance"),
+                bindings=RunBindings.embedded(
+                    instruction_reference_root=EnvironmentFileRef(alias="builtin-skills", path="/release-guidance")
+                ),
             )
             assert result.output_or_raise() == "done"
             part = returns[0]
@@ -2145,9 +2151,7 @@ async def test_proxy_retry_guidance_names_target_page_exactly_once() -> None:
             assert part.tool_name == "call_tool" and part.tool_call_id == "call-0"
             expected = "Use another value"
             if page:
-                expected += (
-                    "\nGuidance: `/release-guidance/harness/files.md`. Read with view before deciding whether to retry."
-                )
+                expected += "\nGuidance: `alias=builtin-skills, path=/release-guidance/harness/files.md`. Read with view before deciding whether to retry."
             assert part.content == expected
             assert part.retry.attempt == 1 and part.retry.max_retries == 1
 
@@ -2159,14 +2163,16 @@ async def test_real_search_control_retry_points_to_its_own_guidance() -> None:
     result, returns = await _run(
         (_group(lookup),),
         [("discover_tools", {"query": "!!!"})],
-        bindings=RunBindings.embedded(instruction_reference_root="/release-guidance"),
+        bindings=RunBindings.embedded(
+            instruction_reference_root=EnvironmentFileRef(alias="builtin-skills", path="/release-guidance")
+        ),
     )
     assert result.output_or_raise() == "done"
     part = returns[0]
     assert part.outcome == "retried" and part.tool_name == "discover_tools"
     assert part.content == (
         "Supply operation keywords or an exact tool name; use an empty query to browse.\n"
-        "Guidance: `/release-guidance/harness/tool_search.md`. Read with view before deciding whether to retry."
+        "Guidance: `alias=builtin-skills, path=/release-guidance/harness/tool_search.md`. Read with view before deciding whether to retry."
     )
     assert part.retry.attempt == 1 and part.retry.max_retries == 5
 

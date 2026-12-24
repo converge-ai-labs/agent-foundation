@@ -775,7 +775,7 @@ def test_eip_zoom_advertisement_requires_exact_method_and_reader_cleanup():
                 ),
                 owner_epoch=1,
                 generation=1,
-                working_directory="/",
+                working_directory="/C:/" if path_style == "windows" else "/",
                 lifecycle=eip.SessionLifecyclePolicy(idle_timeout_ms=30000),
                 available_methods=methods,
                 limits=eip.EIPLimits(

@@ -148,7 +148,7 @@ class _FirstPartyPayload(BaseModel):
 class EnvironmentChangedPayload(_FirstPartyPayload):
     type: Literal["environment_changed"] = "environment_changed"
     sequence: int = Field(ge=1)
-    kind: Literal["mounted", "replaced", "unmounted", "default_changed", "availability_changed"]
+    kind: Literal["mounted", "replaced", "refreshed", "unmounted", "default_changed", "availability_changed"]
     status: Literal["unavailable", "session_replaced"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -364,6 +364,7 @@ class CodeActExecutionStartedPayload(_FirstPartyPayload):
     outer_tool_call_id_hashed: bool = Field(default=False, exclude_if=lambda value: not value)
     kind: Literal["inline", "program"]
     source_digest: str = Field(pattern=r"^[a-f0-9]{64}$", max_length=64)
+    source_alias: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     source_path: str | None = Field(default=None, min_length=1, max_length=4096)
     catalog_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$", max_length=64)
 
@@ -402,12 +403,18 @@ class CodeActExecutionCompletedPayload(_FirstPartyPayload):
 class FileChangeProjection(_FirstPartyPayload):
     """One confirmed logical file mutation without content disclosure."""
 
+    alias: str = Field(min_length=1)
+    destination_alias: str | None = Field(default=None, min_length=1)
     path: str = Field(min_length=1, max_length=4096)
     action: Literal["created", "modified", "written", "deleted", "moved", "copied"]
     destination: str | None = Field(default=None, min_length=1, max_length=4096)
 
     @model_validator(mode="after")
     def _validate_destination(self) -> FileChangeProjection:
+        if (self.destination is None) != (self.destination_alias is None):
+            raise ValueError("a file destination needs both alias and path")
+        if self.action == "moved" and self.destination_alias != self.alias:
+            raise ValueError("a move must stay on the same mount")
         if (self.action in {"moved", "copied"}) != (self.destination is not None):
             raise ValueError("file move and copy changes require exactly one destination")
         return self

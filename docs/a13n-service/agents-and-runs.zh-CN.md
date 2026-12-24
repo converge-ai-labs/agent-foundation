@@ -69,7 +69,7 @@ description: 掌握 Service 执行 API：固定智能体版本、幂等提交收
 {"content": [{"type": "text", "text": "Summarize this report."}, {"type": "asset", "asset_id": "ast_..."}]}
 ```
 
-当模型声明对应多模态能力时原生发送媒体，64 KiB 以内文本直接内联，其余文件写入挂载环境 `/workspace/.a13n/attachments/` 并向模型提供路径。
+模型声明支持相应媒体类型时，Service 会直接发送媒体。64 KiB 以内的文本直接内联。需要落盘的文件写入 `workspace` 挂载工作目录下的 `.a13n/attachments/`，模型会收到挂载别名和路径。
 
 ## 等待、审批与提问
 

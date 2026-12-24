@@ -38,6 +38,7 @@ from a13n_harness.environment import (
     DynamicEnvironmentConfiguration,
     EnvironmentAction,
     EnvironmentError,
+    EnvironmentFileRef,
     EnvironmentMount,
     EnvironmentPath,
     EnvironmentPermissionSet,
@@ -55,7 +56,7 @@ from a13n_harness.environment.files import (
 )
 from a13n_harness.environment.models import EnvironmentOperationReceipt
 from a13n_harness.environment.providers import FileScopeSelection
-from a13n_harness.environment.virtual_files import VirtualFileOperator, _PreparedFile
+from a13n_harness.environment.scoped_files import ScopedFileOperator, _PreparedFile
 from a13n_harness.metering import ModelUsageBinding
 from a13n_harness.model_context import ModelContextCoordinatorCapability, user_prompt_content
 from a13n_harness.plugins import (
@@ -81,7 +82,6 @@ from a13n_harness.toolsets import (
     MediaUnderstandingRequest,
     MediaUnderstandingResult,
 )
-from a13n_harness.toolsets._scoped_files import ScopedFileAccess
 from a13n_harness.toolsets.files import FileToolset
 from a13n_harness.toolsets.process_manager import _fit_stream_prefixes
 from a13n_harness.toolsets.shell import ShellToolset
@@ -199,7 +199,6 @@ def _local_mount(
     environment_id: str = "dynamic-environment-test",
     operations: frozenset[EnvironmentAction] = frozenset(EnvironmentAction),
     process_output: bool = False,
-    mount_path: str | None = None,
 ) -> EnvironmentMount:
     return EnvironmentMount(
         source=DirectLocalSource(
@@ -216,8 +215,6 @@ def _local_mount(
             environment_id=environment_id,
         ),
         permission_ceiling=EnvironmentPermissionSet(operations=operations),
-        working_directory="/",
-        mount_path=mount_path,
     )
 
 
@@ -226,7 +223,6 @@ def _local_binding(
     *,
     operations: frozenset[EnvironmentAction] = frozenset(EnvironmentAction),
     process_output: bool = False,
-    mount_path: str | None = None,
 ):
     return create_environment_runtime(
         mounts={
@@ -234,7 +230,6 @@ def _local_binding(
                 root,
                 operations=operations,
                 process_output=process_output,
-                mount_path=mount_path,
             )
         },
         default_mount="local",
@@ -327,8 +322,10 @@ async def test_mount_replacement_projects_on_the_durable_boundary_with_an_outgoi
         settings={},
     )
     compacted = CompactionResult.from_summary(compaction.basis, "retained summary")
+    for name in ("original", "replacement-1", "replacement-2"):
+        (tmp_path / name).mkdir()
     runtime = create_environment_runtime(
-        mounts={"workspace": _local_mount(tmp_path, mount_path="/original")}, default_mount="workspace"
+        mounts={"workspace": _local_mount(tmp_path / "original")}, default_mount="workspace"
     )
     seen: list[list[ModelMessage]] = []
     second_request = asyncio.Event()
@@ -356,7 +353,7 @@ async def test_mount_replacement_projects_on_the_durable_boundary_with_an_outgoi
             compaction_inputs.append(deepcopy(request.messages))
 
     async def advance(ctx: RunContext[Any], step: int) -> str:
-        await runtime.replace("workspace", _local_mount(tmp_path, mount_path=f"/replacement-{step}"))
+        await runtime.replace("workspace", _local_mount(tmp_path / f"replacement-{step}"))
         if step == 1:
             ctx.request_compaction()
         return f"tool result {step}"
@@ -463,7 +460,7 @@ async def test_mount_replacement_projects_on_the_durable_boundary_with_an_outgoi
     assert isinstance(tail.parts[2], UserPromptPart) and tail.parts[2].content == "user steering"
 
     resumed_runtime = create_environment_runtime(
-        mounts={"workspace": _local_mount(tmp_path, mount_path="/replacement-2")}, default_mount="workspace"
+        mounts={"workspace": _local_mount(tmp_path / "replacement-2")}, default_mount="workspace"
     )
     resumed = await executable.run(previous_state=state, bindings=RunBindings.embedded(environment=resumed_runtime))
     assert resumed.output_or_raise() == "done"
@@ -685,7 +682,6 @@ async def test_capability_projects_stable_tools_and_one_bounded_fresh_mount_snap
             environment=_local_binding(
                 tmp_path,
                 process_output=True,
-                mount_path=tmp_path.as_posix(),
             )
         ),
     )
@@ -722,8 +718,9 @@ async def test_capability_projects_stable_tools_and_one_bounded_fresh_mount_snap
     ]
     assert len(mount_parts) == 1
     assert '"default_mount":"local"' in mount_parts[0]
-    assert '"name":"local"' in mount_parts[0]
-    assert f'"root":"{tmp_path.as_posix()}"' in mount_parts[0]
+    assert '"alias":"local"' in mount_parts[0]
+    assert '"root":' not in mount_parts[0]
+    assert f'"working_directory":"{tmp_path.as_posix()}"' in mount_parts[0]
     assert "/workspace" not in mount_parts[0]
     assert len(mount_parts[0].encode()) < 64 * 1024
     assert executable.definition.agent.tool_timeout is None
@@ -979,7 +976,7 @@ async def test_file_tools_omit_file_revisions_and_use_native_managed_policy(tmp_
                     name="write",
                     json_args=json.dumps(
                         {
-                            "file_path": "/workspace/note.txt",
+                            "file_path": (tmp_path / "note.txt").as_posix(),
                             "content": "two",
                             "mode": "w",
                         }
@@ -993,7 +990,7 @@ async def test_file_tools_omit_file_revisions_and_use_native_managed_policy(tmp_
                     name="write",
                     json_args=json.dumps(
                         {
-                            "file_path": "/workspace/note.txt",
+                            "file_path": (tmp_path / "note.txt").as_posix(),
                             "content": "",
                             "mode": "a",
                         }
@@ -1028,8 +1025,24 @@ async def test_file_tools_omit_file_revisions_and_use_native_managed_policy(tmp_
     assert [event.payload["tool_call_id"] for event in tool_events] == ["write-1", "write-2"]
     assert [event.payload["tool_id"] for event in tool_events] == ["filesystem.write", "filesystem.write"]
     assert [event.payload["value"]["changes"] for event in tool_events] == [
-        [{"path": "note.txt", "action": "written", "destination": None}],
-        [{"path": "/workspace/note.txt", "action": "written", "destination": None}],
+        [
+            {
+                "path": (tmp_path / "note.txt").as_posix(),
+                "action": "written",
+                "alias": "local",
+                "destination_alias": None,
+                "destination": None,
+            }
+        ],
+        [
+            {
+                "path": (tmp_path / "note.txt").as_posix(),
+                "action": "written",
+                "alias": "local",
+                "destination_alias": None,
+                "destination": None,
+            }
+        ],
     ]
     assert model_calls == 4
     assert (tmp_path / "note.txt").read_text() == "two"
@@ -1123,11 +1136,29 @@ async def test_file_mutation_tools_execute_without_shell(tmp_path: Path) -> None
         "copy-1",
         "delete-1",
     ]
+    folder = (tmp_path / "folder").as_posix()
+    moved = (tmp_path / "folder/moved.txt").as_posix()
     assert [event.payload["value"]["changes"] for event in tool_events] == [
-        [{"path": "folder", "action": "created", "destination": None}],
-        [{"path": "source.txt", "action": "moved", "destination": "folder/moved.txt"}],
-        [{"path": "folder/moved.txt", "action": "copied", "destination": "copied.txt"}],
-        [{"path": "folder", "action": "deleted", "destination": None}],
+        [{"path": folder, "action": "created", "alias": "local", "destination_alias": None, "destination": None}],
+        [
+            {
+                "path": (tmp_path / "source.txt").as_posix(),
+                "action": "moved",
+                "alias": "local",
+                "destination_alias": "local",
+                "destination": moved,
+            }
+        ],
+        [
+            {
+                "path": moved,
+                "action": "copied",
+                "alias": "local",
+                "destination_alias": "local",
+                "destination": (tmp_path / "copied.txt").as_posix(),
+            }
+        ],
+        [{"path": folder, "action": "deleted", "alias": "local", "destination_alias": None, "destination": None}],
     ]
     assert len(observed_results) == len(calls)
     assert all(item["ok"] is True for item in observed_results)
@@ -1164,6 +1195,7 @@ async def test_file_edit_events_keep_called_tool_id_and_skip_content_noop(tmp_pa
             }
             tool_call_id = "edit-noop"
         else:
+            assert returns[-1]["file_path"] == returns[0]["file_path"] == (tmp_path / "edit.txt").as_posix()
             yield "done"
             return
         yield {
@@ -1204,10 +1236,17 @@ async def test_file_edit_events_keep_called_tool_id_and_skip_content_noop(tmp_pa
     assert tool_events[0].payload["tool_name"] == "multi_edit"
     assert tool_events[0].payload["tool_id"] == "filesystem.multi_edit"
     assert tool_events[0].payload["value"]["changes"] == [
-        {"path": "edit.txt", "action": "modified", "destination": None},
+        {
+            "path": (tmp_path / "edit.txt").as_posix(),
+            "action": "modified",
+            "alias": "local",
+            "destination_alias": None,
+            "destination": None,
+        },
     ]
 
     assert len(applied) == 1
+    assert applied[0].alias == "local"
     assert (applied[0].before, applied[0].after, applied[0].tool_call_id) == ("value", "changed", "multi-edit-one")
 
 
@@ -1270,29 +1309,30 @@ async def test_file_change_event_keeps_only_confirmed_partial_batch_items(tmp_pa
     assert tool_results[0]["ok"] is False
     assert [item["ok"] for item in tool_results[0]["results"]] == [True, False]
     assert len(tool_events) == 1
+    existing = (tmp_path / "existing.txt").as_posix()
     assert tool_events[0].payload["value"]["changes"] == [
-        {"path": "existing.txt", "action": "deleted", "destination": None},
+        {"path": existing, "action": "deleted", "alias": "local", "destination_alias": None, "destination": None},
     ]
 
 
-@pytest.mark.parametrize("invalid_path", ["/environment/missing/rejected", "/workspace/../rejected"])
+@pytest.mark.parametrize("invalid_path", ["bad\x00path", "../rejected"])
 @pytest.mark.parametrize("tool", ["mkdir", "move", "copy", "delete"])
 async def test_mixed_invalid_file_batch_fails_before_any_mutation(tmp_path: Path, invalid_path: str, tool: str) -> None:
     (tmp_path / "existing").write_text("original")
     model_calls = 0
     args = {
-        "mkdir": {"paths": ["/workspace/must-not-exist", invalid_path]},
-        "delete": {"paths": ["/workspace/existing", invalid_path]},
+        "mkdir": {"paths": ["must-not-exist", invalid_path]},
+        "delete": {"paths": ["existing", invalid_path]},
         "move": {
             "pairs": [
-                {"src": "/workspace/existing", "dst": "/workspace/must-not-exist"},
-                {"src": "/workspace/existing", "dst": invalid_path},
+                {"src": "existing", "dst": "must-not-exist"},
+                {"src": "existing", "dst": invalid_path},
             ]
         },
         "copy": {
             "pairs": [
-                {"src": "/workspace/existing", "dst": "/workspace/must-not-exist"},
-                {"src": invalid_path, "dst": "/workspace/copy"},
+                {"src": "existing", "dst": "must-not-exist"},
+                {"src": invalid_path, "dst": "copy"},
             ]
         },
     }[tool]
@@ -1355,8 +1395,9 @@ async def test_copy_streams_across_bindings_when_shell_is_disabled(tmp_path: Pat
                         {
                             "pairs": [
                                 {
-                                    "src": "/workspace/source.txt",
-                                    "dst": "/environment/shared/copied.txt",
+                                    "src": "source.txt",
+                                    "dst_alias": "shared",
+                                    "dst": "copied.txt",
                                 }
                             ],
                             "overwrite": overwrite,
@@ -1411,12 +1452,18 @@ async def test_cross_mount_copy_overwrite_truth_table_with_copy_only_permissions
     ) as environment:
         if exists and not replace:
             with pytest.raises(EnvironmentError) as error:
-                await environment.files.copy("/workspace/source", "/environment/shared/destination", replace=replace)
+                await environment.copy_files(
+                    environment.select_files("source"),
+                    environment.select_files("destination", alias="shared"),
+                    replace=replace,
+                )
             assert error.value.code == "environment_conflict"
             assert (second / "destination").read_bytes() == b"original"
         else:
-            result = await environment.files.copy(
-                "/workspace/source", "/environment/shared/destination", replace=replace
+            result = await environment.copy_files(
+                environment.select_files("source"),
+                environment.select_files("destination", alias="shared"),
+                replace=replace,
             )
             assert result.bytes_copied == len(b"complete payload")
             assert (second / "destination").read_bytes() == b"complete payload"
@@ -1444,7 +1491,7 @@ async def test_view_attaches_common_environment_media_natively(tmp_path: Path, p
                     name="view",
                     json_args=json.dumps(
                         {
-                            "file_path": "/workspace/image.png",
+                            "file_path": "image.png",
                             "instructions": "Read visible text.",
                         }
                     ),
@@ -1523,7 +1570,7 @@ async def test_view_uses_run_scoped_understanding_when_active_model_lacks_native
                     name="view",
                     json_args=json.dumps(
                         {
-                            "file_path": "/workspace/image.png",
+                            "file_path": "image.png",
                             "instructions": "Read visible text.",
                         }
                     ),
@@ -1552,12 +1599,12 @@ async def test_view_uses_run_scoped_understanding_when_active_model_lacks_native
     assert requests[0].kind == "image"
     assert requests[0].media_type == "image/png"
     assert requests[0].source_bytes == b"\x89PNG"
-    assert requests[0].source.path == "/image.png"
+    assert requests[0].source.path == (tmp_path / "image.png").as_posix()
     assert requests[0].source.mount_id.startswith("mount-")
-    assert requests[0].source_name == "/workspace/image.png"
+    assert requests[0].source_name == "image.png"
     assert requests[0].instructions == "Read visible text."
     assert len(tool_returns) == 1
-    assert tool_returns[0].content == "Detected text: hello"
+    assert tool_returns[0].content["content"] == "Detected text: hello"
 
 
 async def test_view_uses_environment_configured_default_understanding_agent(
@@ -1610,7 +1657,7 @@ async def test_view_uses_environment_configured_default_understanding_agent(
                     name="view",
                     json_args=json.dumps(
                         {
-                            "file_path": "/workspace/image.png",
+                            "file_path": "image.png",
                             "instructions": "Read visible text.",
                         }
                     ),
@@ -1646,7 +1693,7 @@ async def test_view_uses_environment_configured_default_understanding_agent(
     assert binary.data == png_image_bytes
     assert (tmp_path / "image.png").read_bytes() == png_image_bytes
     assert binary.media_type == "image/png"
-    assert tool_returns[0].content == "Environment agent detected: hello"
+    assert tool_returns[0].content["content"] == "Environment agent detected: hello"
     media = [
         record
         for record in result.usage_records
@@ -1695,7 +1742,7 @@ async def test_view_records_nested_usage_when_understanding_output_retries_exhau
             yield {
                 0: DeltaToolCall(
                     name="view",
-                    json_args=json.dumps({"file_path": "/workspace/image.png"}),
+                    json_args=json.dumps({"file_path": "image.png"}),
                     tool_call_id="view-image-invalid-output",
                 )
             }
@@ -1764,7 +1811,7 @@ async def test_view_reports_unavailable_understanding_as_an_ordinary_tool_result
             yield {
                 0: DeltaToolCall(
                     name="view",
-                    json_args=json.dumps({"file_path": "/workspace/image.png"}),
+                    json_args=json.dumps({"file_path": "image.png"}),
                     tool_call_id="view-image-unavailable",
                 )
             }
@@ -1820,7 +1867,7 @@ async def test_media_understanding_releases_mount_scope_before_model_execution()
         async def resolve_files(self, path: str) -> FileScopeSelection:
             return self.select_files(path)
 
-        def select_files(self, path: str) -> FileScopeSelection:
+        def select_files(self, path: str, *, alias: str | None = None) -> FileScopeSelection:
             return FileScopeSelection(
                 logical_path=path,
                 resolved_path=EnvironmentPath(
@@ -1828,6 +1875,7 @@ async def test_media_understanding_releases_mount_scope_before_model_execution()
                     mount_id="mount-1",
                     path="/image.png",
                 ),
+                alias="workspace",
                 observed_generation="generation-1",
             )
 
@@ -1875,7 +1923,7 @@ async def test_media_understanding_releases_mount_scope_before_model_execution()
         media_understanding=BlockingProvider(),
     )
 
-    task = asyncio.create_task(toolset.view(context, "/workspace/image.png"))
+    task = asyncio.create_task(toolset.view(context, "image.png"))
     await provider_started.wait()
 
     assert scope_released.is_set()
@@ -1883,7 +1931,7 @@ async def test_media_understanding_releases_mount_scope_before_model_execution()
 
     release_provider.set()
     result = await task
-    assert result.return_value == "detached analysis"
+    assert result.return_value["content"] == "detached analysis"
 
 
 async def test_grep_schema_options_literal_search_and_actionable_errors(tmp_path: Path) -> None:
@@ -1964,7 +2012,7 @@ async def test_explicit_file_offsets_survive_inner_model_recovery_attempts(tmp_p
             yield {
                 0: DeltaToolCall(
                     name="view",
-                    json_args=json.dumps({"file_path": "/workspace/recovered.txt", "line_offset": 0, "line_limit": 1}),
+                    json_args=json.dumps({"file_path": "recovered.txt", "line_offset": 0, "line_limit": 1}),
                     tool_call_id="recover-read-1",
                 )
             }
@@ -1977,7 +2025,7 @@ async def test_explicit_file_offsets_survive_inner_model_recovery_attempts(tmp_p
                     name="view",
                     json_args=json.dumps(
                         {
-                            "file_path": "/workspace/recovered.txt",
+                            "file_path": "recovered.txt",
                             "line_offset": returns[0]["line_offset"] + returns[0]["lines_read"],
                             "line_limit": 1,
                         }
@@ -2042,10 +2090,10 @@ async def test_managed_dispatch_selects_current_route_after_review(
     selections = 0
     select_command = CompositeBoundEnvironment._select_command_mount
 
-    def counted_selection(self, request, *, alias):
+    def counted_selection(self, *, alias):
         nonlocal selections
         selections += 1
-        return select_command(self, request, alias=alias)
+        return select_command(self, alias=alias)
 
     monkeypatch.setattr(CompositeBoundEnvironment, "_select_command_mount", counted_selection)
 
@@ -2080,7 +2128,7 @@ async def test_managed_dispatch_selects_current_route_after_review(
                 0: DeltaToolCall(
                     name=tool,
                     json_args=json.dumps(
-                        {"file_path": "/workspace/value.txt"} if tool == "view" else {"command": "cat value.txt"}
+                        {"file_path": "value.txt"} if tool == "view" else {"command": "cat value.txt"}
                     ),
                     tool_call_id="stat-refresh-1",
                 )
@@ -2127,6 +2175,7 @@ async def test_managed_dispatch_selects_current_route_after_review(
 async def test_managed_tools_accept_directory_paths_and_explain_invalid_paths(
     tmp_path: Path, path: str, tool: str
 ) -> None:
+    path = path.replace("/native/project", tmp_path.as_posix())
     (tmp_path / "tmp").mkdir()
     (tmp_path / "tmp" / "value.txt").write_text("value", encoding="utf-8")
     observed: list[Any] = []
@@ -2154,7 +2203,7 @@ async def test_managed_tools_accept_directory_paths_and_explain_invalid_paths(
         capabilities=(DynamicEnvironmentCapability(_configuration()),),
     )
     runtime = create_environment_runtime(
-        mounts={"project": _local_mount(tmp_path, mount_path="/native/project", process_output=tool == "shell_exec")},
+        mounts={"project": _local_mount(tmp_path, process_output=tool == "shell_exec")},
         default_mount="project",
     )
     result = await executable.run("inspect directory", bindings=RunBindings.embedded(environment=runtime))
@@ -2167,27 +2216,28 @@ async def test_managed_tools_accept_directory_paths_and_explain_invalid_paths(
     else:
         assert observed[0]["ok"] is True
         if tool == "ls":
-            assert observed[0]["entries"][0]["path"] == "/native/project/tmp/value.txt"
+            assert observed[0]["entries"][0]["path"] == (tmp_path / "tmp/value.txt").as_posix()
         else:
             assert observed[0]["status"]["exit_code"] == 0
             assert Path(observed[0]["stdout"]["text"].strip()).resolve() == (tmp_path / "tmp").resolve()
 
 
-# Each root flavor creates at its mount root with write permission only, and below it with mkdir.
+# Both relative and absolute paths create in the working directory with write permission only, and below it with mkdir.
 async def test_file_creation_derives_parent_from_normalized_path(tmp_path: Path) -> None:
-    for index, (tool, root, suffix, nested) in enumerate(
+    for index, (tool, absolute, suffix, nested) in enumerate(
         (
-            ("write", "/native/project", "/", False),
-            ("write", "C:/Project", "/.", False),
-            ("write", "//server/share/project", "//./", False),
-            ("write", "C:/Project", "//./", True),
-            ("edit", "//server/share/project", "/", True),
-            ("multi_edit", "/native/project", "/.", True),
+            ("write", False, "/", False),
+            ("write", True, "/.", False),
+            ("write", True, "//./", False),
+            ("write", True, "//./", True),
+            ("edit", True, "/", True),
+            ("multi_edit", False, "/.", True),
         )
     ):
         case_root = tmp_path / f"case-{index}"
         case_root.mkdir()
         relative_path = "sub/value.txt" if nested else "value.txt"
+        root = case_root.as_posix() if absolute else "."
         arguments: dict[str, Any] = {"file_path": f"{root}/./{relative_path}{suffix}"}
         if tool == "write":
             arguments["content"] = "created"
@@ -2202,14 +2252,14 @@ async def test_file_creation_derives_parent_from_normalized_path(tmp_path: Path)
             else frozenset(EnvironmentAction)
         )
         runtime = create_environment_runtime(
-            mounts={"project": _local_mount(case_root, mount_path=root, operations=operations)}, default_mount="project"
+            mounts={"project": _local_mount(case_root, operations=operations)}, default_mount="project"
         )
         bindings = RunBindings.embedded(environment=runtime)
         async with runtime.bind(
             thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}
         ) as environment:
             await runtime._activate()
-            toolset = FileToolset(environment.files, file_scopes=environment)
+            toolset = FileToolset(file_scopes=environment)
             ctx = cast(Any, SimpleNamespace(deps=SimpleNamespace(environment=environment), capabilities={}))
             observed = await getattr(toolset, tool)(ctx, **arguments)
         assert observed["ok"] is True
@@ -2260,7 +2310,8 @@ async def test_managed_large_json_result_spills_for_the_run_and_is_cleaned(
         result = content["result"]
         assert isinstance(result, dict)
         assert result["hint"] == "keep-this-field"
-        observed_path = cast(str, content["output_file_path"])
+        assert content["output_file"]["alias"] == "local"
+        observed_path = content["output_file"]["path"]
         assert observed_path.startswith(f"{expected_directory}/run-")
         assert json.loads(Path(observed_path).read_text(encoding="utf-8")) == produce()
         yield "done"
@@ -2277,8 +2328,8 @@ async def test_managed_large_json_result_spills_for_the_run_and_is_cleaned(
     result = await executable.run(
         "produce",
         bindings=RunBindings.embedded(
-            environment=_local_binding(tmp_path, mount_path=tmp_path.as_posix()),
-            tool_result_directory=directory,
+            environment=_local_binding(tmp_path),
+            tool_result_directory=EnvironmentFileRef(alias="local", path=directory) if directory else None,
         ),
     )
 
@@ -2325,8 +2376,9 @@ async def test_shell_text_spill_is_readable_through_native_view_and_cleaned(tmp_
         if returns[-1].tool_name == "shell_exec":
             disclosure = content["disclosure"]
             assert disclosure["content_complete"] is True
-            text_path = disclosure["text_file_paths"]["/stdout/text"]
-            paths.extend((Path(disclosure["output_file_path"]), Path(text_path)))
+            assert disclosure["text_files"]["/stdout/text"]["alias"] == "local"
+            text_path = disclosure["text_files"]["/stdout/text"]["path"]
+            paths.extend((Path(disclosure["output_file"]["path"]), Path(text_path)))
             assert json.loads(paths[0].read_text())["stdout"]["text"] == text
             offset = 0
         else:
@@ -2359,7 +2411,7 @@ async def test_shell_text_spill_is_readable_through_native_view_and_cleaned(tmp_
     result = await executable.run(
         "Read the command output",
         bindings=RunBindings.embedded(
-            environment=_local_binding(tmp_path, mount_path=tmp_path.as_posix(), process_output=True),
+            environment=_local_binding(tmp_path, process_output=True),
         ),
     )
     assert result.output_or_raise() == "done"
@@ -2387,7 +2439,7 @@ async def test_unmanaged_large_json_result_uses_default_truncation(tmp_path: Pat
         assert isinstance(content, dict)
         assert content["truncated"] is True
         assert content["output_bytes"] > 300 * 1024
-        assert content["output_file_path"] is None
+        assert content["output_file"] is None
         result = content["result"]
         assert isinstance(result, dict)
         assert result["hint"] == "native-tool"
@@ -2423,6 +2475,7 @@ async def test_model_error_projection_omits_internal_environment_details() -> No
 
     result = await FileToolset(cast(Any, SimpleNamespace()))._execute(
         "/failure",
+        None,
         lambda files: fail(),
         lambda value: {},
     )
@@ -2501,6 +2554,7 @@ async def test_cross_mount_copy_uses_plain_stream_completion(source_fails: bool)
                 mount_id=f"mount-{kind}-{current_incarnation}",
                 path=f"/{path}",
             ),
+            alias="workspace",
             observed_generation=f"generation-{kind}",
         )
 
@@ -2516,10 +2570,9 @@ async def test_cross_mount_copy_uses_plain_stream_completion(source_fails: bool)
             selected=selected,
             backend=source_backend if source else destination_backend,
             validate_result=lambda value: None,
-            virtualize_path=lambda path: path,
         )
 
-    files = VirtualFileOperator(resolve, prepare)
+    files = ScopedFileOperator(resolve, prepare)
     if source_fails:
         with pytest.raises(RuntimeError, match="source failed"):
             await files.copy("source", "destination")
@@ -2765,7 +2818,7 @@ async def test_direct_local_move_preserves_nonempty_directory_without_replace(tm
     )
 
     with pytest.raises(EnvironmentError) as failed:
-        await files.move("/source", "/destination", replace=False)
+        await files.move(source.as_posix(), destination.as_posix(), replace=False)
 
     assert failed.value.code == "environment_conflict"
     assert (source / "new.txt").read_text() == "new"
@@ -2913,30 +2966,48 @@ async def test_shell_toolset_exposes_exact_run_owned_process_surface(tmp_path: P
         await toolset.close()
 
 
+async def test_copy_rejects_late_unknown_alias_before_first_mutation(tmp_path: Path) -> None:
+    from a13n_harness.toolsets.files import FileCopyPair, FilePathPair
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        FilePathPair.model_validate({"src": "a", "dst": "b", "dst_alias": "shared"})
+    (tmp_path / "a").write_text("source")
+    async with _two_local_bindings(tmp_path, tmp_path).bind(
+        thread_id="thread", run_id="run", instance=RunBindings.embedded().instance, host_refs={}
+    ) as env:
+        toolset = FileToolset(file_scopes=env)
+        ctx = cast(Any, SimpleNamespace(deps=SimpleNamespace(environment=env), capabilities={}))
+        pair = FileCopyPair(src="a", dst="b", dst_alias="shared")
+        result = await toolset.copy(ctx, [pair, FileCopyPair(src="a", dst="c", src_alias="unknown")])
+        assert result["error"]["code"] == "environment_selection_invalid"
+        assert not (tmp_path / "b").exists()
+        copied = await toolset.copy(ctx, [pair])
+        assert copied["ok"]
+        assert copied["results"][0]["src_alias"] == "local"
+        assert copied["results"][0]["dst_alias"] == "shared"
+
+
 async def test_file_failures_distinguish_unmounted_existing_path_from_missing_mounted_path(tmp_path: Path) -> None:
     root = tmp_path / "project"
     root.mkdir()
     sibling = tmp_path / "sibling-worktree"
     sibling.mkdir()
     (sibling / "README.md").write_text("keep in place")
-    runtime = _local_binding(root, mount_path=root.as_posix())
+    runtime = _local_binding(root)
     bindings = RunBindings.embedded(environment=runtime)
     async with runtime.bind(
         thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}
     ) as environment:
         await runtime._activate()
-        toolset = FileToolset(environment.files, file_scopes=environment)
+        toolset = FileToolset(file_scopes=environment)
         ctx = cast(Any, SimpleNamespace(deps=SimpleNamespace(environment=environment), capabilities={}))
         outside = await toolset.ls(ctx, sibling.as_posix())
         missing = await toolset.view(ctx, "spec/harness-ui/README.md")
-        assert outside["error"]["code"] == "environment_selection_invalid"
-        assert outside["error"]["details"]["reason"] == "path_outside_mounts"
-        assert "existence was not checked" in outside["error"]["details"]["hint"]
-        assert "Do not move files or worktrees" in outside["error"]["details"]["hint"]
+        assert outside["error"]["code"] == "environment_denied"
         assert missing["error"]["code"] == "environment_not_found"
         assert missing["error"]["details"]["reason"] == "path_not_found"
         assert "ls or glob" in missing["error"]["details"]["hint"]
-        assert "not an outside-mount" in missing["error"]["details"]["hint"]
         with pytest.raises(EnvironmentError) as invalid_alias:
             environment.resolve_path("README.md", alias="invented")
         assert invalid_alias.value.details["reason"] == "mount_selection_unavailable"
@@ -2993,7 +3064,7 @@ async def test_file_toolset_rechecks_authorization_between_compound_operations(t
     toolset = FileToolset(cast(Any, RefreshingFiles()), execution_guard=guard)
     ctx = cast(Any, SimpleNamespace())
 
-    result = await toolset.write(ctx, "/nested/value.txt", "must-not-write")
+    result = await toolset.write(ctx, (tmp_path / "nested/value.txt").as_posix(), "must-not-write")
 
     assert result["ok"] is False
     assert result["error"]["code"] == "environment_stale_mount"
@@ -3037,7 +3108,7 @@ async def test_file_toolset_pins_one_mount_incarnation_across_compound_write() -
         async def resolve_files(self, path: str) -> FileScopeSelection:
             return self.select_files(path)
 
-        def select_files(self, path: str) -> FileScopeSelection:
+        def select_files(self, path: str, *, alias: str | None = None) -> FileScopeSelection:
             return FileScopeSelection(
                 logical_path=path,
                 resolved_path=EnvironmentPath(
@@ -3045,6 +3116,7 @@ async def test_file_toolset_pins_one_mount_incarnation_across_compound_write() -
                     mount_id=current_mount_id,
                     path=path,
                 ),
+                alias="local",
                 observed_generation=f"generation-{current_mount_id}",
             )
 
@@ -3076,8 +3148,8 @@ async def test_file_toolset_serializes_concurrent_exact_edits(tmp_path: Path) ->
     ctx = cast(Any, SimpleNamespace(deps=SimpleNamespace(environment=SimpleNamespace(files=files)), capabilities={}))
 
     first, second = await asyncio.gather(
-        toolset.edit(ctx, "/value.txt", "first", "FIRST"),
-        toolset.edit(ctx, "/value.txt", "second", "SECOND"),
+        toolset.edit(ctx, (tmp_path / "value.txt").as_posix(), "first", "FIRST"),
+        toolset.edit(ctx, (tmp_path / "value.txt").as_posix(), "second", "SECOND"),
     )
 
     assert first["ok"] is True
@@ -3095,7 +3167,7 @@ async def test_direct_local_create_is_exclusive_under_concurrency(tmp_path: Path
 
     async def create(content: str) -> FileWriteResult | EnvironmentError:
         try:
-            return await files.write_text("/value.txt", content, mode="create")
+            return await files.write_text((tmp_path / "value.txt").as_posix(), content, mode="create")
         except EnvironmentError as exc:
             return exc
 
@@ -3130,7 +3202,7 @@ async def test_large_exact_edit_transformation_runs_off_event_loop(
         return original(content, edits, start_index)
 
     monkeypatch.setattr(file_toolset_module, "_apply_text_edits", recording_transform)
-    result = await toolset.edit(ctx, "/value.txt", "before", "after")
+    result = await toolset.edit(ctx, (tmp_path / "value.txt").as_posix(), "before", "after")
 
     assert result["ok"] is True
     assert threads and threading.get_ident() not in threads
@@ -3145,7 +3217,6 @@ async def test_direct_mount_path_translates_shell_working_directory(tmp_path: Pa
     runtime = _local_binding(
         project,
         process_output=True,
-        mount_path=project.as_posix(),
     )
     bindings = RunBindings.embedded(environment=runtime)
 
@@ -3217,12 +3288,12 @@ async def test_mixed_shell_mounts_dispatch_foreground_and_process_paths_per_alia
         foreground = await toolset.shell_exec(
             ctx,
             "printf foreground",
-            cwd="/workspace",
+            alias="local",
         )
         live = await toolset.shell_exec(
             ctx,
             "printf process; sleep 30",
-            cwd="/environment/shared",
+            alias="shared",
         )
 
         assert foreground["ok"] is True
@@ -3251,20 +3322,20 @@ async def test_spill_tracks_default_changes_and_owns_only_unique_leaves(tmp_path
         first_path = await store.write(b"first", suffix=".txt")
         other_path = await other.write(b"other", suffix=".txt")
         assert first_path and other_path and first_path != other_path
-        assert first_path.startswith("/environment/local/")
-        relative = first_path.removeprefix("/environment/local/")
+        assert first_path.alias == "local"
+        relative = Path(first_path.path).relative_to(first)
         sentinel = second / relative
         sentinel.parent.mkdir(parents=True)
         sentinel.write_bytes(b"not-owned")
         await runtime.set_default("shared")
         second_path = await store.write(b"second", suffix=".json")
-        assert second_path and second_path.startswith("/environment/shared/")
-        assert await env.files.read_bytes(first_path) == b"first"
-        assert await env.files.read_bytes(second_path) == b"second"
+        assert second_path and second_path.alias == "shared"
+        assert Path(first_path.path).read_bytes() == b"first"
+        assert Path(second_path.path).read_bytes() == b"second"
         await store.close()
         assert not (first / relative).exists()
         assert sentinel.read_bytes() == b"not-owned"
-        assert await env.files.read_bytes(other_path) == b"other"
+        assert Path(other_path.path).read_bytes() == b"other"
         await other.close()
         assert await store.write(b"closed", suffix=".txt") is None
 
@@ -3284,7 +3355,7 @@ async def test_spill_cleanup_does_not_follow_replaced_mount(tmp_path: Path) -> N
         )
         path = await store.write(b"original", suffix=".txt")
         assert path
-        relative = path.removeprefix("/environment/local/")
+        relative = Path(path.path).relative_to(first)
         sentinel = second / relative
         sentinel.parent.mkdir(parents=True)
         sentinel.write_bytes(b"replacement")
@@ -3397,7 +3468,7 @@ async def test_spill_failure_keeps_owned_leaf_for_best_effort_cleanup(tmp_path: 
     for failure in ("write", "cancel", "cleanup"):
         root = tmp_path / failure
         root.mkdir()
-        runtime = _local_binding(root, mount_path="/mounted")
+        runtime = _local_binding(root)
         bindings = RunBindings.embedded(environment=runtime)
         with monkeypatch.context() as scoped:
             async with runtime.bind(
@@ -3414,15 +3485,15 @@ async def test_spill_failure_keeps_owned_leaf_for_best_effort_cleanup(tmp_path: 
                     raise RuntimeError("unavailable")
 
                 if failure != "cleanup":
-                    scoped.setattr(VirtualFileOperator, "write_bytes_stream", fail)
+                    scoped.setattr(ScopedFileOperator, "write_bytes_stream", fail)
                 if failure == "cancel":
                     with pytest.raises(asyncio.CancelledError):
                         await store.write(b"value", suffix=".txt")
                 else:
                     path = await store.write(b"value", suffix=".txt")
                     if failure == "cleanup":
-                        assert path and path.startswith("/mounted/")
-                        scoped.setattr(VirtualFileOperator, "remove", fail)
+                        assert path and path.alias == "local" and Path(path.path).is_relative_to(root)
+                        scoped.setattr(ScopedFileOperator, "remove", fail)
                     else:
                         assert path is None
                 assert list((root / ".a13n/tmp/tool-results").iterdir())
@@ -3433,25 +3504,14 @@ async def test_spill_failure_keeps_owned_leaf_for_best_effort_cleanup(tmp_path: 
 async def test_explicit_write_only_mount_without_default_has_usable_tools(tmp_path: Path):
     from .test_content_capabilities import _one_tool_model, _tool_contents
 
-    for index, (tool, mount_path, file_path) in enumerate(
-        (
-            ("write", "/data", "/data/new.txt"),
-            ("edit", "C:/", "C:/new.txt"),
-            ("multi_edit", "//server/share/", "//server/share/new.txt"),
-            ("write", "C:/Work", "c:/work/new.txt"),
-        )
-    ):
+    for index, tool in enumerate(("write", "edit", "multi_edit")):
         root = tmp_path / f"sink-{index}"
         root.mkdir()
         runtime = create_environment_runtime(
-            mounts={
-                "sink": _local_mount(
-                    root, mount_path=mount_path, operations=frozenset({EnvironmentAction.FILE_WRITE_TEXT})
-                )
-            },
+            mounts={"sink": _local_mount(root, operations=frozenset({EnvironmentAction.FILE_WRITE_TEXT}))},
             default_mount=None,
         )
-        arguments: dict[str, object] = {"file_path": file_path}
+        arguments: dict[str, object] = {"alias": "sink", "file_path": (root / "new.txt").as_posix()}
         if tool == "write":
             arguments["content"] = "new"
         elif tool == "edit":
@@ -3483,21 +3543,17 @@ async def test_file_scope_metadata_is_execution_local_and_restored_on_exit(tmp_p
     bindings = RunBindings.embedded(environment=runtime)
     async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}) as env:
         await runtime._activate()
-        access = ScopedFileAccess(env.files, env)
-        assert not access.has_mount_root_parent("file.txt")
-        first = access.resolved_path("file.txt")
+        first = env.select_files("file.txt")
         try:
-            async with access.scope("file.txt"):
-                assert access.has_mount_root_parent("file.txt")
+            async with env.open_files(first) as files:
                 await runtime.set_default("second")
-                assert access.resolved_path("file.txt") == first
-                async with access.scope("file.txt"):
-                    assert access.resolved_path("file.txt") != first
-                assert access.resolved_path("file.txt") == first
+                await files.write_text("file.txt", "first", mode="create")
+                async with env.open_files(env.select_files("file.txt")) as second:
+                    await second.write_text("file.txt", "second", mode="create")
+                assert (await files.read_text("file.txt")).text == "first"
                 if cancelled:
                     raise asyncio.CancelledError
         except asyncio.CancelledError:
             assert cancelled
-        assert not access.has_mount_root_parent("file.txt")
-        assert access.resolved_path("file.txt") != first
-        assert not access.has_mount_root_parent("file.txt")
+        assert env.select_files("file.txt").alias == "second"
+        assert (roots["second"] / "file.txt").read_text() == "second"

@@ -100,7 +100,7 @@ async def test_auxiliary_models_are_native_descendants_of_the_invoking_tool(
         tool_name = "view"
         suffix = {"image": "png", "video": "mp4", "audio": "mp3"}[kind]
         (tmp_path / f"private-media.{suffix}").write_bytes(b"private-media-bytes")
-        arguments = {"file_path": f"/workspace/private-media.{suffix}", "instructions": "private-instructions"}
+        arguments = {"file_path": f"private-media.{suffix}", "instructions": "private-instructions"}
         model = FunctionModel(lambda messages, info: ModelResponse(parts=[TextPart("private-analysis")]))
         monkeypatch.setenv(f"A13N_HARNESS_{kind.upper()}_UNDERSTANDING_MODEL", "test:understanding")
         monkeypatch.setattr(file_media_module, "infer_model", lambda model_id: model)
