@@ -4,15 +4,17 @@ An independently packaged Service App (`{{ cookiecutter.surface }}`).
 
 ## Develop locally
 
-Use Python 3.13, uv, Make and Docker Compose v2 on Linux or macOS.{% if cookiecutter.surface != 'backend-only' %} Install Node.js 24 and pnpm 10.30.3 for the frontend.{% endif %}
+Use Python 3.13, uv, Make and Docker Compose with `start_interval` support on Linux or macOS.{% if cookiecutter.surface != 'backend-only' %} Install Node.js 24 and pnpm 10.30.3 for the frontend.{% endif %}
 
 ```bash
 make dev
 ```
 
-The command installs the Service version in `pyproject.toml` and this App's editable Python package in `.venv`. Compose starts PostgreSQL, Redis and an S3-compatible store; the Service wheel runs on the host and serves its bundled Console. On first start, the launcher migrates the database and creates a local organization, workspace and administrator.
+`make dev` installs the pinned Service and this App's editable package in `.venv`. Compose starts PostgreSQL and Redis. Service runs on the host, serves its bundled Console and stores objects in `.a13n-dev/objects`.
 
-Open the printed **Console** URL and sign in with the local credentials printed in the terminal. Then open the **App plugins** URL and enable **{{ cookiecutter.project_name }}**.
+The launcher runs migrations before starting Service. On an empty database, bootstrap creates a local organization, workspace and administrator and enables this App through `plugins.bootstrap_enabled_apps` in `service.dev.toml`. Restarts preserve the existing policy, including a manual disable.
+
+Sign in at the **Console** URL with the credentials printed in the terminal. The **App plugins** link lets you check or change the organization's selection.
 {% if cookiecutter.surface != 'backend-only' %}Open the App under **Apps** in the workspace sidebar.{% else %}This backend-only App has no Console page; its workspace-scoped endpoint is `GET /api/v1/apps/{{ cookiecutter.app_id }}/summary`.{% endif %}
 {% if cookiecutter.surface == 'backend-only' %}
 Create a workspace API key with **read** access, then use the URL printed by `make dev` to call the App:
@@ -32,7 +34,7 @@ The API key selects its workspace, so no `X-Workspace-ID` header is needed.
 {% if cookiecutter.surface != 'backend-only' -%}
 - **TSX/CSS:** Edit `frontend/src/`, wait for the rebuild, and reload the App page. Browser DevTools can use the development sourcemaps. Production builds use separate output.
 {% endif -%}
-- **Lifecycle:** Ctrl+C stops Service and the watch process. `make dev-down` also stops the infrastructure without deleting volumes. Set `PORT=8081` when another checkout uses the default Console port 8080. Reuse the printed hostname so browser sessions stay separate across checkouts.
+- **Lifecycle:** Ctrl+C stops Service and the watch process. `make dev-down` stops the containers and preserves their volumes. Keep `.a13n-dev/` with the database: it contains local objects and the encryption key. Set `PORT=8081` when another checkout uses the default Console port 8080. Reuse the printed hostname so browser sessions stay separate across checkouts.
 - **Upgrade Service:** Edit the pinned `a13n-service` dependency in `pyproject.toml` and rerun `make dev`. Commit the resulting `uv.lock` with your project.
 
 {% if cookiecutter.surface != 'backend-only' -%}
@@ -45,9 +47,9 @@ Import components and React from `@a13n/console`. This module is external in Vit
 {% endif -%}
 ## Build and distribute
 
-`make verify` lints the source, builds wheel and sdist and tests the wheel in a temporary environment. Your editable install remains in place. `make install HOST_PYTHON=/path/to/host/.venv/bin/python` installs the wheel into a compatible Service environment; restart the host afterward. {% if cookiecutter.surface != 'backend-only' %}Bump the App package version when changing shipped frontend bytes, because production asset URLs are immutable within a package version.{% endif %}
+`make verify` checks the source, builds the wheel and source distribution (sdist), and tests the installed wheel in a temporary environment. Your editable install remains in place. Use `make test-wheel` to retest an existing wheel. `make install HOST_PYTHON=/path/to/host/.venv/bin/python` installs the wheel into a compatible Service environment; restart the host afterward. {% if cookiecutter.surface != 'backend-only' %}Bump the App package version when changing shipped frontend bytes, because production asset URLs are immutable within a package version.{% endif %}
 
-GitHub Actions builds and verifies artifacts on pushes and pull requests. A separate `vX.Y.Z` tag workflow publishes verified distributions when configured with a `PYPI_TOKEN` in the `pypi` environment. The tag must match the project version.
+On pushes and pull requests, GitHub Actions also rebuilds a wheel from the sdist and tests it. A separate `vX.Y.Z` tag workflow publishes verified distributions when configured with a `PYPI_TOKEN` in the `pypi` environment. The tag must match the project version.
 
 ## Where to make changes
 
@@ -57,11 +59,21 @@ GitHub Actions builds and verifies artifacts on pushes and pull requests. A sepa
 {% endif -%}
 - `tests/test_installed_app.py`: installed entry-point discovery and the selected App surface.
 
-See the [App authoring guide](https://github.com/converge-ai-labs/agent-foundation/blob/main/docs/a13n-service/app-plugins.md) for settings, business tools and lifecycle APIs.
+## Extend the App
+
+Start with the [App authoring guide](https://github.com/converge-ai-labs/agent-foundation/blob/main/docs/a13n-service/app-plugins.md). The [App plugin specification](https://github.com/converge-ai-labs/agent-foundation/blob/main/spec/a13n-service/15-app-plugins.md) covers registration, policy and execution.
+
+- **Native operations:** Use `a13n_service.app_sdk` for Threads, Schedules, App objects and other native resources. `app_router` checks authentication, workspace `read` and organization enablement. For writes, call `require_workspace_access(session, actor, workspace_id, "write")` and check business permissions.
+- **Webhooks:** Register public `app_webhook_router` routes in `webhook_routers`. Verify the sender, resolve the tenant and check `is_app_enabled` from the SDK before acting.
+- **Lifecycle:** Use `run_seals` and `environment_events` as best-effort hints. Reconcile missed or duplicate events in an `OrganizationSweep`. Use `environment_hooks` and `environment_run_hooks` for lifecycle callbacks. App provenance (`app_id`, `app_context`) records ownership, not authorization.
+- **Providers:** Declare `providers` or use `provider_builder` for settings-dependent definitions. Service registers them at assembly; organization enablement controls discovery and new use.
+- **Console:** Customize `AppContribution.navigation` or supply `ThemeAsset` themes through `Frontend.themes`.
 
 ## Add persistence when needed
 
-The generated project has no database declaration, models or migration scaffold. Add them only when your App needs durable business data. See the [App persistence guide](https://github.com/converge-ai-labs/agent-foundation/blob/main/docs/a13n-service/app-plugins.md#persist-business-data) for the complete model, packaging and test workflow.
+Add models and migrations only when the App needs durable business data. Store native resource IDs as values in App tables and scope queries to the authorized workspace or organization. Import `short_session` and `transaction` from `a13n_service.app_sdk` and use `short_session(runtime.storage)` for reads and `transaction(runtime.storage)` for writes. Keep external I/O outside these scopes.
+
+Native ORM joins and foreign keys are optional dependencies on the Service schema, outside the SDK compatibility contract. If you opt in, use `database.reference(NativeRow.__table__)` to resolve native foreign keys without owning native DDL. Coordinate Service and App upgrades and test migration compatibility against the target schema. See the [App persistence guide](https://github.com/converge-ai-labs/agent-foundation/blob/main/docs/a13n-service/app-plugins.md#persist-business-data) for a worked example.
 
 Declare an `AppDatabase` and ordinary SQLAlchemy models in `models.py`, use its `metadata` on your declarative base, then import the module from `app.py` and pass the same database to `AppDefinition(database=database)`. Resolve deployment configuration before model imports:
 
@@ -84,7 +96,7 @@ class Base(DeclarativeBase):
 # On each owned model: __tablename__ = database.name("notes")
 ```
 
-The optional prefix label can be selected at deployment before model imports. Leave it unset for a deterministic readable slug plus digest of the full exact App ID. IDs differing only in separators get different defaults; long IDs work without an override. Use `database.name(...)` rather than hardcoding names. A label is lowercase snake case, starts with a letter and fits 24 bytes; the physical namespace is `app__{label}__` in PostgreSQL `public`. Configure the same value in migration, control and worker processes for a deployment. Authoring may use the default because generated identifiers are portable. A retained App ID/prefix binding prevents changing an initialized deployment's identity: a different setting does not rename or move existing data.
+The default prefix derives from the full App ID. If you override it, choose a lowercase snake-case label starting with a letter, up to 24 bytes. Configure the same value for migration, control and worker processes. Changing an initialized binding does not move existing data.
 
 From this project root, after adding the declaration and models:
 
@@ -96,9 +108,7 @@ uv run --no-sync a13n-service apps db check --app {{ cookiecutter.app_id }} \
   --scratch-url "$APP_TEST_POSTGRES_URL"
 ```
 
-Use a local/CI PostgreSQL server whose role can create and drop temporary databases. Generation and checks replay Core plus this App in a new disposable database and leave the configured business database unchanged. Review the generated Alembic draft for locks, data changes, downgrade and rolling compatibility. Owned generated identifiers use `migration_name(...)` so one packaged history works with deployment-selected prefixes; raw SQL and expression text need explicit portable names and review. This template's existing `src` package configuration already includes Python migration resources. Verify the built wheel with `make verify` followed by `apps db check`. For persistence CI, add a PostgreSQL service with `CREATE DATABASE` permission and run that parity check; the generated build workflow does not provision PostgreSQL.
-
-App rows use the host's `transaction(runtime.storage)` and `short_session(runtime.storage)` scopes. Native ORM rows can participate in the same session and joins. Use `database.reference(NativeRow.__table__)` for read-only native foreign-key targets, and keep App migrations confined to their own prefix. Reuse `a13n_service.migrations.scratch.scratch_database` for tests that replay Core and the App's packaged history; close Storage before the temporary database scope ends.
+Use a local or CI PostgreSQL role that can create and drop disposable databases. `revision` and `check` replay Core and this App in a fresh database. Review the generated Alembic draft for locks, data changes and rolling compatibility. Keep generated identifiers portable with `migration_name(...)` and review any raw SQL. The `src` package includes Python migration resources; add a PostgreSQL service to CI and run `apps db check` with the wheel installed to verify packaged history.
 
 For deployment, install the App wheel consistently. By default, `all` and `control` startup migrate Core and every installed App database, even for organization-disabled Apps. Set `A13N_DATABASE__AUTO_MIGRATE_APPS=false` to manage App upgrades separately, or `A13N_DATABASE__AUTO_MIGRATE=false` to disable all startup migration and run `a13n-service migrate` in a dedicated job. Plain `migrate` includes installed Apps; `--no-apps` selects Core only. `migrate --check` checks live schema parity without creating a database. Use `a13n-service apps db status --app {{ cookiecutter.app_id }}` to inspect applied and packaged heads, or `apps db upgrade --app {{ cookiecutter.app_id }}` to apply only this App after Core is current. Startup validates every installed App database before callbacks. Workers, readiness and organization enablement never run DDL. Uninstalling the package retains its namespace and data.
 

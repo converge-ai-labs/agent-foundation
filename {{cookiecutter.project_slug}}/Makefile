@@ -9,8 +9,9 @@ WHEEL = $(shell "$(PYTHON)" scripts/wheel_path.py)
 WATCH := $(if $(filter 0,$(RELOAD)),,--watch src)
 {% if cookiecutter.surface != 'backend-only' %}
 FRONTEND := --frontend frontend --assets .a13n-dev/assets
+.PHONY: frontend console-sdk typecheck
 {% endif %}
-.PHONY: help setup frontend console-sdk typecheck build check verify test-wheel dev dev-down install
+.PHONY: help setup build check verify test-wheel dev dev-down install
 help: ## Show local development commands
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
@@ -50,8 +51,6 @@ test-wheel: ## Test a built wheel without changing the editable environment (WHE
 	"$$env_dir/bin/python" -m pytest tests -q
 
 dev: setup ## Run Service and watch this App's sources (PORT=8080 RELOAD=1)
-	@for name in $${!A13N_@}; do unset "$$name"; done; \
-	.venv/bin/a13n-service apps --help | grep -qE '^  dev[[:space:]]' || { echo 'Upgrade the pinned a13n-service to a release that provides apps dev.'; exit 1; }
 	@mkdir -p .a13n-dev
 {%- if cookiecutter.surface != 'backend-only' %}
 	pnpm --dir frontend build --mode app-dev
@@ -60,13 +59,12 @@ dev: setup ## Run Service and watch this App's sources (PORT=8080 RELOAD=1)
 	@set -e; \
 	pg=$$($(COMPOSE) port postgres 5432); \
 	redis=$$($(COMPOSE) port redis 6379); \
-	s3=$$($(COMPOSE) port s3 9000); \
 	for name in $${!A13N_@}; do unset "$$name"; done; \
 	A13N_SERVER__HOST=127.0.0.1 A13N_SERVER__PORT=$(PORT) \
 	A13N_SERVER__PUBLIC_URL=http://$(INSTANCE).localhost:$(PORT) \
 	A13N_SERVER__CONTROL_URL=http://127.0.0.1:$(PORT) \
 	A13N_DATABASE__URL=postgresql+psycopg://app_dev:app_dev@$$pg/app_dev \
-	A13N_REDIS__URL=redis://$$redis/0 A13N_OBJECTS__ENDPOINT_URL=http://$$s3 \
+	A13N_REDIS__URL=redis://$$redis/0 \
 	exec .venv/bin/a13n-service --config service.dev.toml apps dev {{ cookiecutter.app_id }} $(WATCH) $(FRONTEND)
 
 dev-down: ## Stop development containers without deleting their data

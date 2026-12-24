@@ -1,13 +1,13 @@
 [project]
 name = {{ cookiecutter.project_slug | tojson }}
 version = {{ cookiecutter.version | tojson }}
-description = "{{ cookiecutter.project_name | replace('\\', '\\\\') | replace('"', '\\"') | replace('\x7f', '\\u007f') }}"
+description = "{{ cookiecutter.project_name | replace('\\', '\\\\') | replace('"', '\\"') }}"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = ["a13n-service=={{ cookiecutter.service_version }}"]
 
 [dependency-groups]
-dev = ["ruff>=0.11,<1"]
+dev = ["ruff>=0.16,<0.17"]
 
 [project.entry-points."a13n_service.app_plugins"]
 {{ cookiecutter.app_id | tojson }} = "{{ cookiecutter.module_name }}.app:definition"

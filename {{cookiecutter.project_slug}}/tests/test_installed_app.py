@@ -9,14 +9,16 @@ from pathlib import Path
 from a13n_service.app_definitions import discover_apps
 from packaging.version import Version
 
+PROJECT = tomllib.loads(Path("pyproject.toml").read_text())["project"]
+
 
 def test_entry_point_discovery():
-    installed = metadata.distribution("{{ cookiecutter.project_slug }}")
+    installed = metadata.distribution(PROJECT["name"])
     entry = next(item for item in installed.entry_points if item.group == "a13n_service.app_plugins")
     app = entry.load()()
-    assert entry.name == app.app_id == "{{ cookiecutter.app_id }}"
-    project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
-    assert Version(installed.version) == Version(project["version"])
+    assert entry.name == app.app_id
+    assert app.app_id in PROJECT["entry-points"]["a13n_service.app_plugins"]
+    assert Version(installed.version) == Version(PROJECT["version"])
     assert any(item.distribution == installed.name and item.app_id == app.app_id for item in discover_apps())
 {% if cookiecutter.surface != 'backend-only' %}    assert app.frontend is not None and app.frontend.bridge == 1
     root = resources.files(app.frontend.package).joinpath(app.frontend.directory)
@@ -31,7 +33,7 @@ def test_entry_point_discovery():
 {% else %}
 
 def test_summary_uses_the_supplied_workspace():
-    installed = metadata.distribution("{{ cookiecutter.project_slug }}")
+    installed = metadata.distribution(PROJECT["name"])
     entry = next(item for item in installed.entry_points if item.group == "a13n_service.app_plugins")
     app = entry.load()()
     route = next(route for router in app.routers for route in router.routes if route.path.endswith("/summary"))
@@ -39,4 +41,5 @@ def test_summary_uses_the_supplied_workspace():
     assert result.workspace_id == "wsp_test"
     assert result.message == "Your App backend is connected."
     assert route.openapi_extra["x-a13n-mcp"] is True
+    assert route.openapi_extra["x-a13n-mcp-effect"] == "read"
 {% endif -%}

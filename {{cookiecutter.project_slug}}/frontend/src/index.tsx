@@ -2,8 +2,7 @@ import {
   Badge, Button, DetailHeader, DetailPage, Empty, FormActions, FormField, FormSection,
   Input, Link, Page, React, ResourceTable, Textarea, Toolbar, bridgeVersion, useSearchParams,
   type AppContribution,
-{% if cookiecutter.surface == 'full-stack' -%}
-  ErrorPage, Loading, useApp, useQuery,
+{% if cookiecutter.surface == 'full-stack' %}  ErrorPage, Loading, useApp, useQuery,
 {% endif -%}
 } from "@a13n/console";
 import styles from "./app.module.css";

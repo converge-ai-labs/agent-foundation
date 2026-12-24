@@ -3,12 +3,14 @@
 auto_migrate = false
 
 [objects]
-backend = "s3"
-bucket = "app-dev"
-addressing_style = "path"
-region = "us-east-1"
-access_key_id = "app_dev"
-secret_access_key = "app-dev-local-secret"
+backend = "local"
+root = ".a13n-dev/objects"
 
 [encryption]
 key_file = ".a13n-dev/encryption.key"
+
+[plugins]
+bootstrap_enabled_apps = [{{ cookiecutter.app_id | tojson }}]
+
+[telemetry]
+log_format = "pretty"

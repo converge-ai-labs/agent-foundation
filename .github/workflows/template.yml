@@ -35,22 +35,30 @@ jobs:
           node-version: '24'
           cache: pnpm
           cache-dependency-path: '{{cookiecutter.project_slug}}/frontend/pnpm-lock.yaml'
+      - name: Install template tools
+        run: |
+          uv venv --python 3.13
+          uv pip install -r requirements-dev.txt
       - name: Check template contracts
-        run: uv run --python 3.13 --no-project --with-requirements requirements-dev.txt pytest tests -q
+        if: matrix.variant == 'default'
+        run: |
+          .venv/bin/ruff check tests
+          .venv/bin/ruff format --check tests
+          .venv/bin/pytest tests -q
       - name: Generate project
         env:
           VARIANT: ${{ matrix.variant }}
         run: |
+          slug=my-service-app
+          args=()
           if [ "$VARIANT" = backend-only ] || [ "$VARIANT" = frontend-only ]; then
-            uvx --python 3.13 cookiecutter . --no-input --output-dir .generated surface="$VARIANT"
-            echo 'PROJECT=.generated/my-service-app' >> "$GITHUB_ENV"
+            args=(surface="$VARIANT")
           elif [ "$VARIANT" = renamed ]; then
-            uvx --python 3.13 cookiecutter . --no-input --output-dir .generated project_name='Orbit tools' project_slug=orbit-tools module_name=orbit_plugin app_id=orbit.tools version=2.3.4
-            echo 'PROJECT=.generated/orbit-tools' >> "$GITHUB_ENV"
-          else
-            uvx --python 3.13 cookiecutter . --no-input --output-dir .generated
-            echo 'PROJECT=.generated/my-service-app' >> "$GITHUB_ENV"
+            slug=orbit-tools
+            args=(project_name='Orbit "工具" 𠮷 \ lab' project_slug="$slug" module_name=orbit_plugin app_id=orbit.tools version=2.3.4)
           fi
+          .venv/bin/cookiecutter . --no-input --output-dir .generated "${args[@]}"
+          echo "PROJECT=.generated/$slug" >> "$GITHUB_ENV"
       - name: Build and verify generated project
         run: |
           make -C "$PROJECT" verify
