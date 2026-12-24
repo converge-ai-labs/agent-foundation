@@ -807,6 +807,7 @@ class LocalFileOperator:
                     request.context_lines,
                     request.max_line_length,
                     min(self._policy.max_value_bytes, request.max_file_bytes),
+                    request.max_file_bytes,
                 )
             except OverflowError as exc:
                 raise EnvironmentError(str(exc), code="environment_too_large") from exc
