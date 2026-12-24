@@ -277,12 +277,12 @@ async def copy_prepared(
         destination_file.validate_result(result)
         return result
 
-    stream = source_file.backend.read_bytes_stream(source_file.selected.path)
-    written = await destination_file.backend.write_bytes_stream(
-        destination_file.selected.path,
-        stream,
-        mode="upsert" if replace else "create",
-    )
+    async with closing_stream(source_file.backend.read_bytes_stream(source_file.selected.path)) as stream:
+        written = await destination_file.backend.write_bytes_stream(
+            destination_file.selected.path,
+            stream,
+            mode="upsert" if replace else "create",
+        )
     destination_file.validate_result(written)
     result = FileCopyResult(
         path=destination_file.selected.path,

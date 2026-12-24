@@ -1862,6 +1862,44 @@ async def test_foreground_entry_points_share_dispatch_and_reject_retained_output
         assert provider.bound.ready_calls == [frozenset({"shell"})]
 
 
+class _CopyFiles(_Files):
+    async def copy(self, source: str, destination: str, *, replace: bool):
+        raise AssertionError("Cross-mount copy must stream")
+
+
+async def test_cross_mount_copy_closes_source_when_destination_stops_early() -> None:
+    closed = asyncio.Event()
+
+    class SourceFiles(_CopyFiles):
+        async def read_bytes_stream(self, path: str):
+            try:
+                yield b"payload"
+            finally:
+                closed.set()
+
+    class DestinationFiles(_CopyFiles):
+        async def write_bytes_stream(self, path: str, stream, *, mode: str) -> FileWriteResult:
+            assert await anext(stream) == b"payload"
+            raise EnvironmentError("Destination full", code="environment_too_large")
+
+    mounts = {}
+    for name, files, action in (
+        ("source", SourceFiles(), EnvironmentAction.FILE_COPY_SOURCE),
+        ("destination", DestinationFiles(), EnvironmentAction.FILE_COPY_DESTINATION),
+    ):
+        permissions = frozenset({action})
+        binding = _Binding(name, operations=EnvironmentProviderOperations(files=files), permissions=permissions)
+        mounts[name] = _runtime_mount(binding, permissions=permissions)
+    runtime = create_environment_runtime(mounts=mounts, default_mount="source")
+    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
+        with pytest.raises(EnvironmentError) as caught:
+            await environment.copy_files(
+                environment.select_files("/input"), environment.select_files("/output", alias="destination")
+            )
+        assert caught.value.code == "environment_too_large"
+        assert closed.is_set()
+
+
 @pytest.mark.parametrize("rebuild", [False, True])
 async def test_copy_keeps_destination_generation_while_source_prepares(rebuild: bool) -> None:
 
@@ -1869,15 +1907,11 @@ async def test_copy_keeps_destination_generation_while_source_prepares(rebuild: 
     release_source = asyncio.Event()
     writes: list[bytes] = []
 
-    class CopyFiles(_Files):
-        async def copy(self, source: str, destination: str, *, replace: bool):
-            raise AssertionError("Cross-mount copy must stream")
-
-    class SourceFiles(CopyFiles):
+    class SourceFiles(_CopyFiles):
         async def read_bytes_stream(self, path: str):
             yield b"payload"
 
-    class DestinationFiles(CopyFiles):
+    class DestinationFiles(_CopyFiles):
         async def write_bytes_stream(self, path: str, stream, *, mode: str) -> FileWriteResult:
             writes.append(b"".join([chunk async for chunk in stream]))
             assert destination.mount_id is not None
