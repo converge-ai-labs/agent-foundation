@@ -210,14 +210,25 @@ export function InputNavigation({
           .slice(0, 512) || t("Attachment"),
     });
   }
-  const navigable = new Set(
-    [...directoryItems, ...tailItems].map((item) => item.turn_id),
-  );
+  const tailNumbered =
+    directoryItems.length > 0
+      ? !query.hasNextPage && query.isSuccess
+      : !hasEarlier;
+  const items = [...directoryItems, ...tailItems];
+  const navigable = new Map(items.map((item, i) => [item.turn_id, i]));
+  const predecessor = (id: string) => {
+    const i = navigable.get(id)!;
+    // Only the first tail item can have an unloaded gap before it.
+    if (i === directoryItems.length && !tailNumbered)
+      return { known: false, id: undefined };
+    return { known: true, id: items[i - 1]?.turn_id };
+  };
   const update = useEffectEvent(() => {
     const element = reader.current;
     if (!element) return;
     const top = element.getBoundingClientRect().top;
     let current: string | undefined;
+    let firstAfter: { id: string; visible: boolean } | undefined;
     for (const section of element.querySelectorAll<HTMLElement>(
       "[data-turn-id]",
     )) {
@@ -229,19 +240,24 @@ export function InputNavigation({
         current = id;
         continue;
       }
-      if (rect.top < top + element.clientHeight) current ??= id;
+      firstAfter = { id, visible: rect.top < top + element.clientHeight };
       break;
     }
-    // The last input above the reading line owns the following reports. Only
-    // a partial window with no such input needs the previous marker.
-    setActive(
-      (previous) =>
-        current ?? (previous && navigable.has(previous) ? previous : undefined),
-    );
+    // A partial window can start in reports owned by an unmounted input.
+    if (!current && firstAfter) {
+      const prior = predecessor(firstAfter.id);
+      if (prior.known)
+        current = prior.id ?? (firstAfter.visible ? firstAfter.id : undefined);
+    }
+    if (current || firstAfter) setActive(current);
+    else
+      setActive((previous) =>
+        previous && navigable.has(previous) ? previous : undefined,
+      );
   });
   useEffect(() => {
     update();
-  }, [entries, turns, localInputs, query.data]);
+  }, [entries, turns, localInputs, query.data, tailNumbered]);
   useEffect(() => {
     const element = reader.current;
     if (!element) return;
@@ -303,14 +319,9 @@ export function InputNavigation({
     setOpen(false);
     onSelect(id);
   };
-  const totalCount = directoryItems.length + tailItems.length;
   const localError = query.isError && !owns(query.error);
   const canLoad = !owns(query.error) && (query.hasNextPage || localError);
-  if (totalCount < 2 && !canLoad) return null;
-  const tailNumbered =
-    directoryItems.length > 0
-      ? !query.hasNextPage && query.isSuccess
-      : !hasEarlier;
+  if (items.length < 2 && !canLoad) return null;
   const moreLabel = query.isFetchingNextPage
     ? t("Loading more inputs")
     : localError

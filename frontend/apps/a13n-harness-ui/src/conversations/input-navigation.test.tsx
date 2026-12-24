@@ -307,6 +307,80 @@ it("keeps the current direct input across reports without selecting an offscreen
   client.clear();
 });
 
+it("tracks the unmounted input before reports only once the directory gap closes", async () => {
+  const GET = vi
+    .fn()
+    .mockResolvedValueOnce({
+      data: { turns: [{ turn_id: "A", preview: "A" }], next_cursor: "next" },
+    })
+    .mockResolvedValueOnce({
+      data: { turns: [{ turn_id: "B", preview: "B" }], next_cursor: null },
+    });
+  const client = new QueryClient();
+  const reader = createRef<HTMLDivElement>();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <TransportContext value={{ client: { GET } } as unknown as Transport}>
+        <InputNavigation
+          threadId="one"
+          continuation="C1"
+          turns={[
+            {
+              turn_id: "report",
+              preview: "Report",
+              input_position: 4,
+              end_position: 8,
+              thread_message: true,
+            },
+            {
+              turn_id: "B",
+              preview: "B",
+              input_position: 8,
+              end_position: 10,
+              thread_message: false,
+            },
+          ]}
+          entries={[]}
+          localInputs={[]}
+          hasEarlier
+          reader={reader}
+          onSelect={() => {}}
+        />
+        <div ref={reader}>
+          <section data-turn-id="report" />
+          <section data-turn-id="B" />
+        </div>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  const more = await screen.findByRole("button", { name: "Load more inputs" });
+  const element = reader.current!;
+  Object.defineProperty(element, "clientHeight", { value: 400 });
+  const section = element.querySelector<HTMLElement>('[data-turn-id="B"]')!;
+  section.getBoundingClientRect = () =>
+    new DOMRect(0, 600 - element.scrollTop, 500, 300);
+  const scrollTo = (offset: number) => {
+    element.scrollTop = offset;
+    fireEvent.scroll(element);
+    return screen
+      .queryByRole("button", { current: "location" })
+      ?.getAttribute("aria-label");
+  };
+
+  // The next directory page might contain another input between A and B.
+  expect(scrollTo(300)).toBeUndefined();
+  expect(scrollTo(540)).toBe("B");
+  expect(scrollTo(300)).toBeUndefined();
+  fireEvent.click(more);
+  await screen.findByRole("button", { name: "Input 2: B" });
+  expect(scrollTo(300)).toBe("Input 1: A");
+  expect(scrollTo(540)).toBe("Input 2: B");
+  expect(scrollTo(300)).toBe("Input 1: A");
+  expect(scrollTo(100)).toBe("Input 1: A");
+  view.unmount();
+  client.clear();
+});
+
 it("uses scoped guest navigation, keeps a short accessible preview and hides unknown partial inputs", async () => {
   const GET = vi.fn().mockResolvedValue({
     data: {
