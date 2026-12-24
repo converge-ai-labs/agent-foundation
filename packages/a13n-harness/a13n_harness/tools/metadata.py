@@ -15,6 +15,7 @@ from pydantic_ai.tools import GenerateToolJsonSchema, Tool, ToolFuncEither
 
 from a13n_harness.context import AgentContext
 from a13n_harness.errors import DefinitionError
+from a13n_harness.tools.schema import HarnessToolJsonSchema
 
 HARNESS_TOOL_METADATA_KEY = "a13n.harness.tool"
 RECOVERY_RETRY_SAFE_METADATA_KEY = "a13n.harness.recovery_retry_safe"
@@ -169,6 +170,7 @@ class HarnessTool(Tool[AgentContext]):
                 code="tool_metadata_reserved",
             )
         combined[HARNESS_TOOL_METADATA_KEY] = harness_metadata
+        kwargs.setdefault("schema_generator", HarnessToolJsonSchema)
         if isinstance(function, MethodType) and "function_schema" not in kwargs:
             kwargs["function_schema"] = _cached_method_function_schema(function, kwargs)
         super().__init__(function, metadata=combined, **kwargs)

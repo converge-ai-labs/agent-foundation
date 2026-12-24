@@ -10,7 +10,6 @@ from inspect import signature
 from typing import Any
 
 from pydantic import BaseModel, TypeAdapter
-from pydantic.json_schema import GenerateJsonSchema
 from pydantic_core import SchemaValidator, core_schema
 
 from a13n_harness.environment.accessibility import (
@@ -20,6 +19,7 @@ from a13n_harness.environment.accessibility import (
     AccessibilityRangeReference,
 )
 from a13n_harness.environment.models import EnvironmentError
+from a13n_harness.tools.schema import HarnessToolJsonSchema
 
 type Reference = (
     AccessibilityNodeReference | AccessibilityRangeReference | AccessibilityActionReference | AccessibilityCursor
@@ -131,4 +131,4 @@ class AccessibilityReferences:
             validator = SchemaValidator(schema, _use_prebuilt=False)
         else:
             validator = SchemaValidator(schema)
-        return GenerateJsonSchema().generate(schema), validator.validate_python
+        return HarnessToolJsonSchema().generate(schema), validator.validate_python
