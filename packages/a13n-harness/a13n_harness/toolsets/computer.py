@@ -634,11 +634,10 @@ class ComputerToolset:
                 requests: list[ComputerInput] = []
                 for index, step in enumerate(steps, start=1):
                     try:
-                        requests.append(self._project(step, observation))
+                        request = self._project(step, observation)
                     except EnvironmentError as error:
                         error.details["step"] = index
                         raise
-                for index, request in enumerate(requests, start=1):
                     action = COMPUTER_INPUT_ACTIONS[request.kind]
                     if action not in mount.permission_ceiling.operations:
                         raise EnvironmentError(
@@ -647,6 +646,7 @@ class ComputerToolset:
                             details={"step": index, "action": action.value, "dispatch_stage": "pre_dispatch"},
                         )
                     self._validate_step(request, index)
+                    requests.append(request)
                 return tuple(requests), selected, observation.execution_id
 
             async def execute(prepared: tuple[tuple[ComputerInput, ...], str | None, str]) -> dict[str, Any]:
@@ -687,15 +687,7 @@ class ComputerToolset:
                 return await live.gate.run(admission.epoch, prepare, execute)
             return await execute(await prepare())
         except EnvironmentError as error:
-            failure = environment_failure(error)
-            index = error.details.get("step")
-            if (
-                error.details.get("dispatch_stage") == "pre_dispatch"
-                and type(index) is int
-                and 1 <= index <= len(steps)
-            ):
-                failure["error"]["details"]["step"] = index
-            return failure
+            return environment_failure(error)
 
     @staticmethod
     def _validate_step(request: ComputerInput, index: int) -> None:

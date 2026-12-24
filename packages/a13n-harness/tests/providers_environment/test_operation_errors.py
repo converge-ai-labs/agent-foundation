@@ -73,6 +73,7 @@ def test_operation_projection_keeps_only_bounded_safe_fields():
             "operation_id": "private-operation",
             "timeout_seconds": 5,
             "edit_index": 1,
+            "step": 2,
             "occurrences": 2,
             "missing": ["files"],
         },
@@ -87,6 +88,7 @@ def test_operation_projection_keeps_only_bounded_safe_fields():
         "hint": "Choose a directory.",
         "timeout_seconds": 5,
         "edit_index": 1,
+        "step": 2,
         "occurrences": 2,
         "missing": ["files"],
     }
@@ -123,6 +125,7 @@ def test_projection_bounds_diagnostics_and_rejects_invalid_numeric_evidence():
             "timeout_seconds": float("inf"),
             "occurrences": True,
             "edit_index": 10**1000,
+            "step": False,
             "missing": ["x" * 1000] * 100,
         },
     ).safe_projection()
@@ -130,7 +133,7 @@ def test_projection_bounds_diagnostics_and_rejects_invalid_numeric_evidence():
     assert len(details["field"]) == len(details["reason"]) == 128
     assert len(details["hint"]) == 1024
     assert len(details["missing"]) == 32 and len(details["missing"][0]) == 128
-    assert not {"timeout_seconds", "occurrences", "edit_index"}.intersection(details)
+    assert not {"timeout_seconds", "occurrences", "edit_index", "step"}.intersection(details)
     json.dumps(value, allow_nan=False)
 
 

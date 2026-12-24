@@ -282,7 +282,15 @@ def operation_error_projection(
         value = details.get(key)
         if isinstance(value, str) and value.strip():
             safe[key] = value[:limit]
-    for key in ("timeout_seconds", "edit_index", "occurrences", "emitted_items", "produced_bytes", "dropped_items"):
+    for key in (
+        "timeout_seconds",
+        "edit_index",
+        "step",
+        "occurrences",
+        "emitted_items",
+        "produced_bytes",
+        "dropped_items",
+    ):
         value = details.get(key)
         if (
             isinstance(value, int | float)
