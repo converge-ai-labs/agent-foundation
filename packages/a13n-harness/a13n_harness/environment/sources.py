@@ -85,6 +85,8 @@ class EnvironmentMount:
             raise TypeError("EnvironmentMount source must implement EnvironmentSource")
         if not isinstance(self.permission_ceiling, EnvironmentPermissionSet):
             raise TypeError("EnvironmentMount permission_ceiling must be an EnvironmentPermissionSet")
+        if self.working_directory is None:
+            object.__setattr__(self, "working_directory", self.source.descriptor.working_directory)
         validate_working_directory(self.working_directory)
         validate_working_directory(self.provider_root)
         if self.mount_path is not None:

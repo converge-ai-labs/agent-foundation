@@ -24,7 +24,7 @@ class ScopedFileAccess:
     ) -> None:
         self._files = files
         self._scopes = scopes
-        self._selection: ContextVar[tuple[FileScopeSelection, FileOperator] | None] = ContextVar(
+        self._selection: ContextVar[FileScopeSelection | None] = ContextVar(
             f"scoped_file_selection_{id(self)}",
             default=None,
         )
@@ -98,22 +98,25 @@ class ScopedFileAccess:
         """Return the execution-local path, or project the current route outside a scope."""
         if self._scopes is None:
             return None
-        scope = self._selection.get()
-        if scope is not None and scope[0].logical_path == path:
-            selection, files = scope
-            if isinstance(files, VirtualFileOperator):
-                selection = files.select_files(path)
-        else:
-            selection = self._scopes.select_files(path)
+        selection = self._selection.get()
+        if selection is None or selection.logical_path != path:
+            resolved = self._scopes.select_files(path).resolved_path
+            return resolved if isinstance(resolved, EnvironmentPath) else None
         resolved = selection.resolved_path
-        return resolved if isinstance(resolved, EnvironmentPath) else None
+        if isinstance(resolved, EnvironmentPath):
+            return resolved
+        # Activation can resolve a pending path, but the scope can't follow a new mount.
+        try:
+            current = self._scopes.select_files(path).resolved_path
+        except EnvironmentError:
+            return None
+        return current if isinstance(current, EnvironmentPath) and current.mount_id == resolved.mount_id else None
 
     def has_mount_root_parent(self, path: str) -> bool:
         """Use the selected provider path, independent of aggregate root flavor or spelling."""
-        scope = self._selection.get()
-        if scope is None or scope[0].logical_path != path:
+        selection = self._selection.get()
+        if selection is None or selection.logical_path != path:
             return False
-        selection, _ = scope
         resolved = self.resolved_path(path)
         if resolved is not None:
             parent = operation_path_parent(resolved.path)
@@ -136,12 +139,12 @@ class ScopedFileAccess:
             return
         if selection is None:
             selection = self._scopes.select_files(path)
-        async with self._scopes.open_files(selection) as files:
-            token = self._selection.set((selection, files))
-            try:
+        token = self._selection.set(selection)
+        try:
+            async with self._scopes.open_files(selection) as files:
                 yield files
-            finally:
-                self._selection.reset(token)
+        finally:
+            self._selection.reset(token)
 
 
 __all__ = ["ScopedFileAccess"]
