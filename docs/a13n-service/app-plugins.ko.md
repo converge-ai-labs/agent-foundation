@@ -18,7 +18,7 @@ cd my-service-app
 make dev
 ```
 
-`make dev`는 PostgreSQL, Redis, S3를 시작하고 마이그레이션을 실행한 뒤 핫 리로드를 켠 상태로 Service를 실행합니다. Console에 로그인한 뒤 **Settings → Organization → App plugins**에서 App을 활성화합니다. 전체 구현 예제는 [`examples/service-app-plugin`](https://github.com/converge-ai-labs/agent-foundation/tree/main/examples/service-app-plugin)을 참고합니다.
+`make dev`는 PostgreSQL과 Redis를 시작하고 마이그레이션을 실행한 뒤 핫 리로드를 켠 상태로 Service를 실행합니다. Service는 객체를 로컬의 `.a13n-dev/objects`에 저장하고 로컬 조직을 처음 만들 때 App을 자동으로 활성화합니다. 이후에는 Console의 **Settings → Organization → App plugins**에서 App을 활성화하거나 비활성화할 수 있습니다. 전체 구현 예제는 [`examples/service-app-plugin`](https://github.com/converge-ai-labs/agent-foundation/tree/main/examples/service-app-plugin)을 참고합니다.
 
 ## App 정의 등록하기
 
@@ -37,7 +37,11 @@ from a13n_service.tenancy.requests import Actor, WorkspaceId
 router = app_router("acme.reports")
 
 
-@router.get("/summary", name="get_acme_report_summary", openapi_extra={"x-a13n-mcp": True})
+@router.get(
+    "/summary",
+    name="get_acme_report_summary",
+    openapi_extra={"x-a13n-mcp": True, "x-a13n-mcp-effect": "read"},
+)
 async def summary(actor: Actor, workspace_id: WorkspaceId) -> dict[str, str]:
     return {"workspace_id": workspace_id, "requested_by": actor.id}
 
@@ -56,7 +60,7 @@ def definition() -> AppDefinition:
 - **스레드 및 메시지 제출:** App 테이블의 행을 잠그기 전에 `threads.prepare_admission(session, runtime, workspace_id, principal_id, app_id=...)`을 호출합니다. 그런 다음 `run` 권한이 있는 워크스페이스 서비스 계정으로 `threads.create_thread_in_transaction` 또는 `threads.submit_message_in_transaction`을 호출합니다. `threads.update_thread_resources`로 루트 스레드 및 그 환경을 공유하는 하위 스레드를 업데이트합니다.
 - **App 소유 이그레스 자격 증명:** `egress.create_app_credential`, `rotate_app_credential`, `revoke_app_credential`로 토큰을 관리합니다. App 상태와 함께 커밋하려면 각각의 `*_in_transaction` 함수를 사용합니다. 활성 세션에는 커밋이 완료된 뒤 알림이 전달됩니다.
 - **스레드 이그레스 바인딩:** 유휴 상태인 공유 스레드 하위 트리에서 `set_secrets`(`egress.SecretReference`) 또는 `remove_envs`를 지정해 `threads.update_app_egress_secrets`를 호출합니다. 기존 목적지와 다른 소유자의 시크릿은 유지합니다. 아직 설정하지 않은 바인딩을 초기화할 때는 `initial_destinations`를 전달합니다. 예를 들어 `a13n_envd_client.eip.v1`의 `AllowlistDestinations(mode="allowlist", hosts=("api.example.com",))`를 사용할 수 있습니다.
-- **실행 상태 확정 알림:** `AppDefinition(run_seals=(...,))`에 `RunSealSubscription(callback, timeout=5)`를 설정해 실행이 종료 상태나 `waiting` 상태로 확정되는 시점의 알림을 구독합니다. 확정 알림은 중복되거나 누락될 수 있는 작업 시작 신호(at-least-once/best-effort)로 다룹니다. `OrganizationSweep`에서 영속 상태를 기준으로 누락된 작업을 확인하고 처리합니다.
+- **실행 상태 확정 알림:** `AppDefinition(run_seals=(...,))`에 `RunSealSubscription(callback, timeout=5)`를 등록합니다. 기본적으로 실행이 `completed`, `failed`, `cancelled` 중 하나로 종료되면 알림을 보냅니다. `waiting`도 구독하려면 `RunSealSubscription`에 `statuses=frozenset({"completed", "failed", "cancelled", "waiting"})`를 전달합니다. 알림은 누락되거나 중복될 수 있으므로 `OrganizationSweep`에서 영속 상태를 기준으로 처리 결과를 확인하고 누락된 작업을 처리합니다.
 
 ## 비즈니스 데이터 저장하기
 
@@ -118,7 +122,7 @@ a13n-service apps db check --app acme.reports --scratch-url "$APP_TEST_POSTGRES_
 `@a13n/console`을 외부 의존성으로 두고 프런트엔드 ESM 엔트리를 번들링합니다. `AppContribution`을 기본으로 내보내고 `Frontend`를 `AppDefinition`에 연결합니다.
 
 ```tsx
-import { React, useApp, useQuery } from "@a13n/console";
+import { React, bridgeVersion, useApp, useQuery } from "@a13n/console";
 import type { AppContribution } from "@a13n/console";
 
 function ReportsPage() {
@@ -131,7 +135,8 @@ function ReportsPage() {
 }
 
 export default {
-  pages: [{ path: "reports", label: { en: "Reports", "zh-CN": "报告" }, component: ReportsPage }],
+  bridge: bridgeVersion,
+  pages: [{ id: "reports", label: { en: "Reports", "zh-CN": "报告" }, component: ReportsPage }],
 } satisfies AppContribution;
 ```
 

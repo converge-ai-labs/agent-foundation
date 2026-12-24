@@ -18,7 +18,7 @@ cd my-service-app
 make dev
 ```
 
-`make dev` starts PostgreSQL, Redis, and S3, runs migrations, and launches Service with hot reload. Sign in to Console, open **Settings → Organization → App plugins**, and enable your App. See [`examples/service-app-plugin`](https://github.com/converge-ai-labs/agent-foundation/tree/main/examples/service-app-plugin) for a complete reference implementation.
+`make dev` starts PostgreSQL and Redis, runs migrations, and launches Service with hot reload. Service stores objects locally in `.a13n-dev/objects` and enables your App when it first creates the local organization. To enable or disable the App later, go to **Settings → Organization → App plugins** in Console. See [`examples/service-app-plugin`](https://github.com/converge-ai-labs/agent-foundation/tree/main/examples/service-app-plugin) for a complete reference implementation.
 
 ## Register an App definition
 
@@ -37,7 +37,11 @@ from a13n_service.tenancy.requests import Actor, WorkspaceId
 router = app_router("acme.reports")
 
 
-@router.get("/summary", name="get_acme_report_summary", openapi_extra={"x-a13n-mcp": True})
+@router.get(
+    "/summary",
+    name="get_acme_report_summary",
+    openapi_extra={"x-a13n-mcp": True, "x-a13n-mcp-effect": "read"},
+)
 async def summary(actor: Actor, workspace_id: WorkspaceId) -> dict[str, str]:
     return {"workspace_id": workspace_id, "requested_by": actor.id}
 
@@ -56,7 +60,7 @@ Import `a13n_service.app_sdk` to manage native Threads, Schedules, and App-owned
 - **Threads & submissions:** Call `threads.prepare_admission(session, runtime, workspace_id, principal_id, app_id=...)` before locking App rows, then call `threads.create_thread_in_transaction` or `threads.submit_message_in_transaction` using a workspace Service Account with `run` permission. Use `threads.update_thread_resources` to update a root Thread and its shared-Environment descendants.
 - **App-owned egress credentials:** Manage tokens with `egress.create_app_credential`, `rotate_app_credential`, and `revoke_app_credential` (or their `*_in_transaction` variants to commit with App state; active Sessions are notified after commit).
 - **Thread egress bindings:** Call `threads.update_app_egress_secrets` with `set_secrets` (`egress.SecretReference`) or `remove_envs` on an idle shared Thread subtree while preserving existing destinations and other owners' secrets. When initializing an unset binding, pass `initial_destinations` (such as `AllowlistDestinations(mode="allowlist", hosts=("api.example.com",))` from `a13n_envd_client.eip.v1`).
-- **Run seals:** Subscribe to terminal or `waiting` Run completions via `RunSealSubscription(callback, timeout=5)` on `AppDefinition(run_seals=(...,))`. Treat seal hints as at-least-once/best-effort wakeups and reconcile durable state in an `OrganizationSweep`.
+- **Run seals:** Register `RunSealSubscription(callback, timeout=5)` in `AppDefinition(run_seals=(...,))` to receive hints for `completed`, `failed`, and `cancelled` runs by default. To include `waiting`, pass `statuses=frozenset({"completed", "failed", "cancelled", "waiting"})` to the subscription. Delivery is best effort: hints can be lost or duplicated. Reconcile durable state in an `OrganizationSweep`.
 
 ## Persist business data
 
@@ -118,7 +122,7 @@ Native ORM joins and foreign keys are opt-in. Use `AppDatabase.reference(...)` t
 Bundle a frontend ESM entry with `@a13n/console` externalized, export an `AppContribution` as the default export, and attach `Frontend` to `AppDefinition`:
 
 ```tsx
-import { React, useApp, useQuery } from "@a13n/console";
+import { React, bridgeVersion, useApp, useQuery } from "@a13n/console";
 import type { AppContribution } from "@a13n/console";
 
 function ReportsPage() {
@@ -131,7 +135,8 @@ function ReportsPage() {
 }
 
 export default {
-  pages: [{ path: "reports", label: { en: "Reports", "zh-CN": "报告" }, component: ReportsPage }],
+  bridge: bridgeVersion,
+  pages: [{ id: "reports", label: { en: "Reports", "zh-CN": "报告" }, component: ReportsPage }],
 } satisfies AppContribution;
 ```
 

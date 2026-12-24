@@ -18,7 +18,7 @@ cd my-service-app
 make dev
 ```
 
-`make dev` は PostgreSQL、Redis、S3 を起動し、マイグレーションを実行してから、ホットリロードを有効にした Service を起動します。Console にサインインし、**Settings → Organization → App plugins** を開いて App を有効にします。実装例の全体は [`examples/service-app-plugin`](https://github.com/converge-ai-labs/agent-foundation/tree/main/examples/service-app-plugin)を参照してください。
+`make dev` は PostgreSQL と Redis を起動し、マイグレーションを実行してから、ホットリロードを有効にして Service を起動します。Service はオブジェクトをローカルの `.a13n-dev/objects` に保存し、ローカル組織を初めて作成するときに App を自動で有効にします。その後は Console の **Settings → Organization → App plugins** で App の有効・無効を切り替えられます。実装例の全体は [`examples/service-app-plugin`](https://github.com/converge-ai-labs/agent-foundation/tree/main/examples/service-app-plugin)を参照してください。
 
 ## App の定義を登録する
 
@@ -37,7 +37,11 @@ from a13n_service.tenancy.requests import Actor, WorkspaceId
 router = app_router("acme.reports")
 
 
-@router.get("/summary", name="get_acme_report_summary", openapi_extra={"x-a13n-mcp": True})
+@router.get(
+    "/summary",
+    name="get_acme_report_summary",
+    openapi_extra={"x-a13n-mcp": True, "x-a13n-mcp-effect": "read"},
+)
 async def summary(actor: Actor, workspace_id: WorkspaceId) -> dict[str, str]:
     return {"workspace_id": workspace_id, "requested_by": actor.id}
 
@@ -56,7 +60,7 @@ def definition() -> AppDefinition:
 - **スレッドとメッセージ送信：** App の行をロックする前に `threads.prepare_admission(session, runtime, workspace_id, principal_id, app_id=...)` を呼び出します。その後、`run` 権限を持つワークスペースのサービスアカウントで `threads.create_thread_in_transaction` または `threads.submit_message_in_transaction` を呼び出します。ルートスレッドと、その実行環境を共有する子孫スレッドを更新するには、`threads.update_thread_resources` を使います。
 - **App が所有するエグレス認証情報：** トークンは `egress.create_app_credential`、`rotate_app_credential`、`revoke_app_credential` で管理します。App の状態と一緒にコミットするには、それぞれの `*_in_transaction` 版を使います。稼働中のセッションにはコミット後に通知されます。
 - **スレッドのエグレスバインディング：** 実行環境を共有するアイドル状態のスレッドのサブツリーに対して、`set_secrets`（`egress.SecretReference`）または `remove_envs` を指定して `threads.update_app_egress_secrets` を呼び出します。既存の通信先と他の所有者のシークレットはそのまま維持されます。未設定のバインディングを初期化する場合は、`initial_destinations` を渡します。例えば `a13n_envd_client.eip.v1` の `AllowlistDestinations(mode="allowlist", hosts=("api.example.com",))` を指定します。
-- **実行確定通知：** `AppDefinition(run_seals=(...,))` に `RunSealSubscription(callback, timeout=5)` を設定して、実行が終端状態または `waiting` に達したときの通知を購読します。この通知は at-least-once のベストエフォートで届く起動のきっかけとして扱い、`OrganizationSweep` で永続化された状態を確認して整合させます。
+- **実行確定通知：** `AppDefinition(run_seals=(...,))` に `RunSealSubscription(callback, timeout=5)` を登録します。デフォルトでは、実行が `completed`、`failed`、`cancelled` のいずれかで終了すると通知が送られます。`waiting` も対象にするには、`RunSealSubscription` に `statuses=frozenset({"completed", "failed", "cancelled", "waiting"})` を渡します。通知は届かないことも、重複して届くこともあります。`OrganizationSweep` で永続化された状態を照合し、差分を反映してください。
 
 ## 業務データを永続化する
 
@@ -118,7 +122,7 @@ a13n-service apps db check --app acme.reports --scratch-url "$APP_TEST_POSTGRES_
 `@a13n/console` をバンドルの対象外にしてフロントエンドの ESM エントリーをバンドルし、`AppContribution` をデフォルトエクスポートに指定します。続いて `AppDefinition` に `Frontend` を設定します。
 
 ```tsx
-import { React, useApp, useQuery } from "@a13n/console";
+import { React, bridgeVersion, useApp, useQuery } from "@a13n/console";
 import type { AppContribution } from "@a13n/console";
 
 function ReportsPage() {
@@ -131,7 +135,8 @@ function ReportsPage() {
 }
 
 export default {
-  pages: [{ path: "reports", label: { en: "Reports", "zh-CN": "报告" }, component: ReportsPage }],
+  bridge: bridgeVersion,
+  pages: [{ id: "reports", label: { en: "Reports", "zh-CN": "报告" }, component: ReportsPage }],
 } satisfies AppContribution;
 ```
 
