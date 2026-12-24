@@ -12,6 +12,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import overload
 
+import anyio
 from a13n_harness.observation import redact_json
 from pydantic import BaseModel, JsonValue
 from sqlalchemy import select
@@ -41,6 +42,7 @@ DEFAULT_WINDOW = timedelta(days=1)
 # An attempt's spans start while it runs; the margin absorbs clock skew between workers and the database.
 CLOCK_SKEW = timedelta(minutes=1)
 MAX_ATTRIBUTE_SELECTORS = 8
+EXACT_READ_SECONDS = 30
 SKILL_AVAILABLE_DESCRIPTION = (
     "Exact recorded available Skill name on the root span; not a managed Skill ID. Only retained names match."
 )
@@ -286,20 +288,24 @@ async def get_trace_span(
 async def _read_one(provider: TraceProvider, query: SpanQuery) -> Span:
     """A backend scanning time windows can return a continuation even on an empty page."""
     seen: set[str] = set()
-    for _ in range(MAX_PAGES):
-        page = await provider.query(query)
-        for span in page.items:
-            if _matches(span, query):
-                return _redact(span)
-        if page.next_cursor is None:
-            if query.span_id is not None:
-                raise not_found("span", query.span_id)
-            assert query.trace_id is not None
-            raise not_found("trace", query.trace_id)
-        if page.next_cursor in seen:
-            break
-        seen.add(page.next_cursor)
-        query = replace(query, cursor=page.next_cursor)
+    try:
+        with anyio.fail_after(EXACT_READ_SECONDS):
+            for _ in range(MAX_PAGES):
+                page = await provider.query(query)
+                for span in page.items:
+                    if _matches(span, query):
+                        return _redact(span)
+                if page.next_cursor is None:
+                    if query.span_id is not None:
+                        raise not_found("span", query.span_id)
+                    assert query.trace_id is not None
+                    raise not_found("trace", query.trace_id)
+                if page.next_cursor in seen:
+                    break
+                seen.add(page.next_cursor)
+                query = replace(query, cursor=page.next_cursor)
+    except TimeoutError:
+        raise unavailable(provider.type) from None
     raise unavailable(provider.type)
 
 

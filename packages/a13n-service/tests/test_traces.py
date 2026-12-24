@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import urljoin
 
+import anyio
 import httpx2
 import pytest
 from a13n_harness import HarnessInstrumentation, HarnessTraceContent
@@ -24,7 +25,7 @@ from a13n_service.infra.db import transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.telemetry import correlation_attributes, open_instrumentation
-from a13n_service.providers.traces import MAX_RESPONSE_BYTES, TraceProvider
+from a13n_service.providers.traces import MAX_RESPONSE_BYTES, SpanPage, SpanQuery, TraceProvider
 from a13n_service.providers.traces.langfuse import Langfuse
 from a13n_service.providers.traces.logfire import Logfire
 from a13n_service.resources.agents.routes import router as agents_router
@@ -674,6 +675,19 @@ async def test_exact_read_cursor_loop_or_limit_is_unavailable(
     assert len(backend.requests) == 2
 
 
+async def test_exact_read_deadline_spans_distinct_continuations(trace_http, backend: Backend, monkeypatch):
+    async def slow_page(self: Langfuse, query: SpanQuery) -> SpanPage:
+        await anyio.sleep(0.01)
+        return SpanPage(items=[], next_cursor={None: "a", "a": "b", "b": "c", "c": None}[query.cursor])
+
+    monkeypatch.setattr(traces, "EXACT_READ_SECONDS", 0.02)
+    monkeypatch.setattr(Langfuse, "query", slow_page)
+    query_through(trace_http, backend.langfuse())
+    response = await trace_http.client.get(f"{trace_http.api}/traces/{TRACE}")
+    assert response.status_code == 503
+    assert response.json()["error"]["details"]["dependency"] == "trace:langfuse"
+
+
 async def test_workspace_traces_select_a_session_and_root_attributes(
     trace_http: SimpleNamespace, backend: Backend
 ) -> None:
@@ -851,6 +865,10 @@ async def test_logfire_maps_native_gen_ai_observations(trace_http, backend: Back
         "a" * 16,
         {
             **own,
+            "gen_ai.operation.name": "invoke_agent",
+            "gen_ai.usage.cached": False,
+            "gen_ai.aggregated_usage.input_tokens": 20,
+            "gen_ai.aggregated_usage.output_tokens": 8,
             "a13n.input": None,
             "pydantic_ai.all_messages": '["hello"]',
             "final_result": "done",
@@ -872,6 +890,9 @@ async def test_logfire_maps_native_gen_ai_observations(trace_http, backend: Back
             "gen_ai.operation.name": "chat",
             "langfuse.observation.type": "span",
             "langfuse.trace.tags": "snapshot",
+            "gen_ai.usage.input_tokens": 12,
+            "gen_ai.aggregated_usage.input_tokens": 20,
+            "gen_ai.aggregated_usage.output_tokens": 8,
             "a13n.input": "",
             "a13n.output": False,
             "gen_ai.response.time_to_first_chunk": 0,
@@ -899,6 +920,8 @@ async def test_logfire_maps_native_gen_ai_observations(trace_http, backend: Back
         agent[key] for key in ("environment", "version", "release", "trace_name", "session_id", "user_id", "tags")
     ] == ["test", "v1", "r1", "attempt", "thread", "operator", ["snapshot"]]
     assert (model["kind"], model["time_to_first_token_seconds"]) == ("generation", 0)
+    assert agent["usage"] == {"input_tokens": 20, "output_tokens": 8}
+    assert model["usage"] == {"input_tokens": 12}
     assert model["tags"] == ["snapshot"]
     assert model["input"] == "" and model["output"] is False
     assert (call["kind"], call["input"], call["output"]) == ("tool", {"query": "hello"}, False)

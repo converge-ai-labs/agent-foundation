@@ -48,7 +48,6 @@ _OVERVIEW_COLUMNS = (
 _ORDER = "start_timestamp DESC, trace_id DESC, span_id DESC"
 _TRACE_ID = re.compile(r"^[0-9a-f]{32}$")
 _SPAN_ID = re.compile(r"^[0-9a-f]{16}$")
-_USAGE = "gen_ai.usage."
 
 
 class _Rows(BaseModel):
@@ -247,11 +246,13 @@ def _span(row: Mapping[str, JsonValue]) -> Span:
     def first(*keys: str) -> JsonValue:
         return next((attributes[key] for key in keys if attributes.get(key) is not None), None)
 
-    usage = {
-        key.removeprefix(_USAGE): value
-        for key, value in attributes.items()
-        if key.startswith(_USAGE) and isinstance(value, int)
-    }
+    def usage(prefix: str) -> dict[str, int]:
+        return {
+            key.removeprefix(prefix): value
+            for key, value in attributes.items()
+            if key.startswith(prefix) and not isinstance(value, bool) and isinstance(value, int)
+        }
+
     scope = row.get("otel_scope_name")
     return Span.model_validate(
         {
@@ -266,7 +267,7 @@ def _span(row: Mapping[str, JsonValue]) -> Span:
             "status_message": row.get("otel_status_message"),
             "level": row.get("level"),
             "model": attributes.get("gen_ai.response.model") or attributes.get("gen_ai.request.model"),
-            "usage": usage,
+            "usage": usage("gen_ai.usage.") or usage("gen_ai.aggregated_usage."),
             "cost_usd": attributes.get("gen_ai.usage.cost"),
             "input": parse_json_text(
                 first("a13n.input", "gen_ai.input.messages", "gen_ai.tool.call.arguments", "pydantic_ai.all_messages")

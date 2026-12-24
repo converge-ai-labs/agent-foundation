@@ -415,7 +415,7 @@ Scope is authorized before any supplied ID is used, and the database session clo
 
 A cursor carries the backend's position and the first page's resolved window, and is bound to the whole query ([10](10-api.md#collections)), the window parameters as given included, so a changed one is `invalid_cursor`; later pages keep the first page's resolved window. No configured backend is `unavailable` with dependency `trace`; a backend failure is `unavailable` with dependency `trace:{type}`.
 
-Exact root and observation reads continue across empty pages and pages with no authorized match until a match or the end of the scan. A repeated cursor or a continuation after 500 pages returns `unavailable`. Only an exhausted scan without a match returns `not_found`.
+Exact root and observation reads continue across empty pages and pages with no authorized match until a match or the end of the scan. The read returns `unavailable` if a cursor repeats, a continuation remains after 500 pages, or the entire scan exceeds 30 seconds. Only an exhausted scan without a match returns `not_found`.
 
 Full spans include optional `environment`, `version`, `release`, `trace_name`, `session_id`, `user_id`, `tags`, `time_to_first_token_seconds`, `cost_details` (decimal strings), `model_parameters` and provider links (`source_url`, `session_url`). Backend session and user IDs describe telemetry, not Service authorization. The backend session can identify a Service Thread.
 
