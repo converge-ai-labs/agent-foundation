@@ -33782,6 +33782,11 @@
           "account": {
             "$ref": "#/components/schemas/SubscriptionAccount"
           },
+          "provider_installed": {
+            "type": "boolean",
+            "title": "Provider Installed",
+            "default": true
+          },
           "authentication": {
             "$ref": "#/components/schemas/AccountProjection"
           },
@@ -33800,6 +33805,13 @@
       },
       "SubscriptionCatalog": {
         "properties": {
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/AccountConnection"
+            },
+            "type": "array",
+            "title": "Providers"
+          },
           "accounts": {
             "items": {
               "$ref": "#/components/schemas/SubscriptionAccountView"
@@ -33828,6 +33840,7 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "providers",
           "accounts",
           "groups",
           "adoption"

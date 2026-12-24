@@ -72,6 +72,13 @@ export function accountStatus(
   } as const;
 }
 
+export function accountReadyForUse({
+  account,
+  authentication,
+}: Pick<Schema<"SubscriptionAccountView">, "account" | "authentication">) {
+  return accountStatus(authentication, account.enabled).canRefresh;
+}
+
 export function subscriptionPollInterval(
   accounts:
     | readonly Pick<Schema<"SubscriptionAccountView">, "account" | "usage">[]

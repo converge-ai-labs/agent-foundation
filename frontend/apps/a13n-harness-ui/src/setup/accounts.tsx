@@ -1,3 +1,6 @@
+import { useSearchParams } from "react-router";
+import { ModelChoicesStatus, useModelChoices } from "./model-choices";
+import { LogoutDialog, useLogout } from "./logout";
 import { useTranslation } from "../i18n";
 import {
   SettingsChoice as ChoiceField,
@@ -44,12 +47,14 @@ function safeLoginUrl(value: string | null | undefined): string | undefined {
 export function ProviderAccount({
   connection,
   inline = false,
+  hideLogout = false,
   onReady,
   onIdentity,
   accountId,
 }: {
   connection: Schema<"AccountConnection">;
   inline?: boolean;
+  hideLogout?: boolean;
   accountId?: string;
   onReady?: (ready: boolean) => void;
   onIdentity?: (identity: string) => void;
@@ -210,24 +215,9 @@ export function ProviderAccount({
       void queries.invalidateQueries({ queryKey: ["active-login"] });
     },
   });
-  const logout = useMutation({
-    mutationFn: () =>
-      nativeAccountId
-        ? result(
-            client.POST("/api/subscriptions/accounts/{account_id}/logout", {
-              params: { path: { account_id: nativeAccountId } },
-            }),
-          )
-        : result(
-            client.DELETE("/api/auth/accounts/{provider}", {
-              params: { path: { provider } },
-            }),
-          ),
-    onSuccess: () => {
-      setLogoutOpen(false);
-      setSession(null);
-      void queries.invalidateQueries();
-    },
+  const logout = useLogout(provider, nativeAccountId, () => {
+    setLogoutOpen(false);
+    setSession(null);
   });
   useEffect(() => {
     if (login.data?.state === "succeeded") {
@@ -305,7 +295,7 @@ export function ProviderAccount({
       >
         <ArrowsClockwise aria-hidden />
       </Button>
-      {account.data?.availability === "available" && (
+      {!hideLogout && account.data?.availability === "available" && (
         <Button variant="ghost" onClick={() => setLogoutOpen(true)}>
           {t("Log out account")}
         </Button>
@@ -414,42 +404,39 @@ export function ProviderAccount({
           )}
           <div className={styles.stack}>
             {loginMethods.length > 1 && (
-              <details className={accountStyles.advanced}>
-                <summary>{t("Advanced login options")}</summary>
-                <SettingsSection>
-                  <ChoiceField
-                    label={t("Login method")}
-                    description={
-                      method === "browser"
-                        ? t(
-                            "The browser must reach this server. For remote servers, use a device code or paste the full ChatGPT callback URL.",
-                          )
-                        : undefined
-                    }
-                    value={method}
-                    options={loginMethods.map((method) => ({
-                      value: method,
-                      label:
-                        method === "device"
-                          ? t("Device code")
-                          : method === "manual_callback"
-                            ? t("Paste callback URL")
-                            : t("Browser callback"),
-                    }))}
-                    onValueChange={(value) =>
-                      setMethod(
-                        value as "device" | "browser" | "manual_callback",
-                      )
-                    }
-                  />
-                </SettingsSection>
-              </details>
+              <SettingsSection>
+                <ChoiceField
+                  label={t("Login method")}
+                  description={
+                    method === "browser"
+                      ? t(
+                          "The browser must reach this server. For remote servers, use a device code or paste the full ChatGPT callback URL.",
+                        )
+                      : undefined
+                  }
+                  value={method}
+                  options={loginMethods.map((method) => ({
+                    value: method,
+                    label:
+                      method === "device"
+                        ? t("Device code")
+                        : method === "manual_callback"
+                          ? t("Paste callback URL")
+                          : t("Browser callback"),
+                  }))}
+                  onValueChange={(value) =>
+                    setMethod(value as "device" | "browser" | "manual_callback")
+                  }
+                />
+              </SettingsSection>
             )}
             {activeLogin.data?.provider &&
-              activeLogin.data.provider !== provider && (
+              (activeLogin.data.provider !== provider ||
+                (!!nativeAccountId &&
+                  nativeAccountId !== activeLogin.data.account_id)) && (
                 <p role="status">
                   {t(
-                    "A {{provider}} login is in progress. Return to that connection to finish or cancel it.",
+                    "Another {{provider}} account is signing in. Finish or cancel that sign-in first.",
                     { provider: activeLogin.data.provider },
                   )}
                 </p>
@@ -617,49 +604,15 @@ export function ProviderAccount({
       >
         <ErrorNotice error={start.error} />
       </ModalFrame>
-      <ModalFrame
+      <LogoutDialog
         open={logoutOpen}
-        onOpenChange={setLogoutOpen}
-        title={t("Log out of {{provider}}?", { provider })}
-        description={
-          connection.allowance_view === "chatgpt"
-            ? t(
-                "Sign everyone out of ChatGPT on this server and request token revocation. Registration is kept for future sign-in. Codex stays signed in.",
-              )
-            : nativeAccountId
-              ? t(
-                  "Sign out of this saved account? The original CLI login and other accounts are kept.",
-                )
-              : account.data?.source_id?.startsWith("native:")
-                ? t(
-                    "Sign everyone out of this account on this server. Other accounts, models and agents are kept. GitHub authorization stays active.",
-                  )
-                : t(
-                    "Sign out of this local account, including the official CLI and other servers sharing it. Other accounts, models, agents and this browser login are kept. Provider authorization stays active.",
-                  )
-        }
-        closeLabel={t("Close")}
-        footer={
-          <>
-            <Button
-              variant="outline"
-              disabled={logout.isPending}
-              onClick={() => setLogoutOpen(false)}
-            >
-              {t("Cancel")}
-            </Button>
-            <Button
-              variant="destructive"
-              loading={logout.isPending}
-              onClick={() => logout.mutate()}
-            >
-              {t("Log out")}
-            </Button>
-          </>
-        }
-      >
-        <ErrorNotice error={logout.error} />
-      </ModalFrame>
+        setLogoutOpen={setLogoutOpen}
+        provider={provider}
+        managed={!!nativeAccountId}
+        chatgpt={connection.allowance_view === "chatgpt"}
+        native={!!account.data?.source_id?.startsWith("native:")}
+        logout={logout}
+      />
     </>
   );
   return inline ? (
@@ -674,12 +627,9 @@ export function ProviderAccount({
 export function AccountsPage() {
   const { t } = useTranslation();
   const tab = useSettingsTab(settingsTabSections.accounts);
-  const { client } = useTransport();
-  const choices = useQuery({
-    queryKey: ["model-choices"],
-    queryFn: ({ signal }) =>
-      result(client.GET("/api/models/choices", { signal })),
-  });
+  const choices = useModelChoices(tab === "keys");
+  const [params] = useSearchParams();
+  if (tab === "groups" && params.get("group")) return <AccountGroups />;
   return (
     <div className={accountStyles.page}>
       <PageHeader title={t("Accounts & keys")} />
@@ -688,39 +638,25 @@ export function AccountsPage() {
         activeTab={tab}
         className={accountStyles.tabs}
       />
-      <ErrorNotice error={choices.error} />
       {tab === "accounts" && (
         <SubscriptionAccounts
-          connections={
-            choices.data?.connections?.flatMap((item) =>
-              item.account ? [item.account] : [],
-            ) ?? []
-          }
-          renderConnection={(connection) => (
+          renderConnection={(connection, accountId) => (
             <ProviderAccount
-              key={connection.provider}
+              key={accountId ?? connection.provider}
               connection={connection}
+              accountId={accountId}
+              hideLogout={!!accountId}
               inline
             />
           )}
-          renderLogin={(account) => {
-            const connection = choices.data?.connections?.find(
-              (item) => item.account?.provider === account.provider,
-            )?.account;
-            return connection ? (
-              <ProviderAccount
-                key={account.id}
-                connection={connection}
-                accountId={account.id}
-                inline
-              />
-            ) : null;
-          }}
         />
       )}
       {tab === "groups" && <AccountGroups />}
       {tab === "keys" && (
-        <CredentialKeys connections={choices.data?.connections ?? []} />
+        <>
+          <ModelChoicesStatus query={choices} />
+          <CredentialKeys connections={choices.data?.connections ?? []} />
+        </>
       )}
     </div>
   );

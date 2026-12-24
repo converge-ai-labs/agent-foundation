@@ -122,7 +122,9 @@ auto_prompt_cache:
 | ChatGPT        | `a13n-harness-ui login chatgpt`         | OAuth 回调 URL 粘贴流程                    |
 | GitHub Copilot | `a13n-harness-ui login copilot`         | 使用公开 Copilot App ID 的设备授权流程     |
 
-在**设置 → 账号 → 订阅账户**中，如果卡片提示「需要重新登录」，点击「重新登录」恢复授权。如果提示「用量刷新失败」，点击「重试刷新」。卡片会在上次获取的额度旁显示获取时间。
+在 **设置 → 账号与密钥 → 订阅账号** 中，选择 **添加账号** 并登录。添加命名账号后，选好账号组并点击 **加入账号组**，成员变更会立即保存。也可以暂时跳过，或新建账号组，检查成员和顺序后再保存。打开 **模型**，点击模型下方的账号状态即可查看对应的账号或账号组。
+
+如果 Codex 提示需要重新登录，请选择 **重新登录** 并使用原账号。要切换身份，请选择 **添加账号**。如果只是用量刷新失败，请选择 **重试刷新**。卡片会显示上次获取额度的时间。
 
 请求路由会跳过需要重新登录的账户。如果这个登录是从 CLI 导入的，在此重新登录即可为 Harness UI 建立独立的会话，CLI 的登录保持不变。
 
@@ -134,7 +136,7 @@ auto_prompt_cache:
 
 Google 的 [Ultra 试点](https://aistudio.google.com/docs/google-ai-plan-in-other-apps)仅面向列名应用，截至 2027 年 1 月 9 日（参见[公告](https://blog.google/innovation-and-ai/technology/developers-tools/google-ai-ultra-eligible-coding-agents/)）。Agent Foundation 未列入名单。自有应用尚未获得 Google 批准时，请使用 Gemini API 密钥。详细规则和源码参考见[试点资格、额度和参考实现](../a13n-harness/model-authentication.md#google-ai-plan-subscription)。
 
-自有应用获批后，前往 **设置 → 账号和密钥 → 订阅账号**，打开 Google AI Plan 账号，选择**配置**，保存该应用获批的 OAuth 客户端。然后选择**连接账号**，使用符合资格的个人 Ultra 账号登录。远程 Host 可使用手动回调，粘贴浏览器中完整的回环 URL。**清除已保存的客户端**会恢复部署默认值（`A13N_GOOGLE_AI_PLAN_CLIENT_ID` 和 `A13N_GOOGLE_AI_PLAN_CLIENT_SECRET`）。每七天重新连接；收到 `invalid_grant` 或 `invalid_dpop_proof` 时也要重新登录。
+自有应用获批后，前往 **设置 → 账号与密钥 → 订阅账号**，打开 Google AI Plan 账号，选择**配置**，保存该应用获批的 OAuth 客户端。然后选择**连接账号**，使用符合资格的个人 Ultra 账号登录。远程 Host 可使用手动回调，粘贴浏览器中完整的回环 URL。**清除已保存的客户端**会恢复部署默认值（`A13N_GOOGLE_AI_PLAN_CLIENT_ID` 和 `A13N_GOOGLE_AI_PLAN_CLIENT_SECRET`）。每七天重新连接；收到 `invalid_grant` 或 `invalid_dpop_proof` 时也要重新登录。
 
 在 **配置 → 请求头**中可选填 `User-Agent`，也可逐条添加、修改或删除请求头。已有请求头的值留空即可保留。要恢复部署默认值，请选择**重置请求头**，再点**保存**。已保存的请求头值存放在 Host 私有存储中，表单不会显示。修改请求头不会影响登录授权。
 

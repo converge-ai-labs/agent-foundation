@@ -69,6 +69,8 @@ async function fetcher(request: Request): Promise<Response> {
   if (response) return response;
   if (path === "/api/acp-agents/presets") return json([]);
   if (path === "/api/auth/logins") return json(null);
+  if (path === "/api/subscriptions")
+    return json({ accounts: [], groups: [], adoption: {}, providers: [] });
   if (
     path.startsWith("/api/auth/accounts/") ||
     path.startsWith("/api/subscriptions/accounts/")
@@ -1037,4 +1039,24 @@ it("preserves Sandbox when switching an ACP default choice back to a native engi
   expect(
     screen.getByRole("switch", { name: "Recommended model tools" }),
   ).toBeTruthy();
+});
+
+it("retries model choices and keeps the connection visible when a later refresh fails", async () => {
+  let fail = true;
+  override = async (request) =>
+    new URL(request.url).pathname === "/api/models/choices" && fail
+      ? json({ detail: "catalog offline" }, 503)
+      : undefined;
+  const { queries } = mount();
+  await selectTrack("Subscription");
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  fail = false;
+  fireEvent.click(retry);
+  await screen.findByText(/Account: account-test/);
+  fail = true;
+  await act(async () => {
+    await queries.invalidateQueries({ queryKey: ["model-choices"] });
+  });
+  await screen.findByRole("button", { name: "Retry" });
+  expect(screen.getByText(/Account: account-test/)).toBeTruthy();
 });

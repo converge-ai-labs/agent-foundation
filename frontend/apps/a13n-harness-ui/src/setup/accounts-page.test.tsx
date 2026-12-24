@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -55,6 +56,7 @@ const connections = [
 function mount(
   connected = false,
   pending: "copilot" | "chatgpt" | false = false,
+  catalog?: () => Promise<Response>,
 ) {
   let active: Record<string, unknown> = pending
     ? {
@@ -87,15 +89,16 @@ function mount(
         };
         return json(active);
       }
-      if (path === "/api/models/choices")
-        return json({
-          connections: connections.map((account) => ({
-            id: account.provider,
-            account,
-          })),
-        });
       if (path === "/api/subscriptions")
-        return json({ accounts: [], groups: [], adoption: {} });
+        return (
+          catalog?.() ??
+          json({
+            providers: connections,
+            accounts: [],
+            groups: [],
+            adoption: {},
+          })
+        );
       if (path === "/api/auth/credentials") return json([]);
       if (path === "/api/auth/logins") return json(active);
       if (path === "/api/auth/logins/login-test") return json(active);
@@ -127,6 +130,7 @@ function mount(
   );
   return {
     writes,
+    queries,
     completeLogin: async () => {
       connected = true;
       active = { session_id: null };
@@ -147,7 +151,7 @@ it("connects copilot through the common Add account flow", async () => {
   const label = connections.find((item) => item.provider === "copilot")!.label;
   await user.click(await screen.findByRole("option", { name: label }));
   expect(screen.queryByLabelText("Account name")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
   await screen.findByText("Account source");
 
   fireEvent.click(
@@ -185,3 +189,85 @@ it("updates the account list when login completes after closing its dialog", asy
   await screen.findByText("chatgpt-work");
   expect(screen.queryByRole("button", { name: "Continue sign-in" })).toBeNull();
 });
+
+it("keeps subscriptions independent from model choices through loading, retry and a failed refetch", async () => {
+  let resolve!: (response: Response) => void;
+  const first = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  const catalog = vi
+    .fn()
+    .mockReturnValueOnce(first)
+    .mockResolvedValueOnce(
+      Response.json({
+        providers: connections,
+        accounts: [],
+        groups: [],
+        adoption: {},
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ detail: "offline" }, { status: 503 }),
+    );
+  const { queries } = mount(false, false, catalog);
+  expect(screen.getByText("Loading accounts…")).toBeTruthy();
+  expect(
+    (screen.getByRole("button", { name: "Add account" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  await act(async () =>
+    resolve(Response.json({ detail: "offline" }, { status: 503 })),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  await screen.findByText(
+    "No accounts connected. Add an account to get started.",
+  );
+  await act(async () => {
+    await queries.invalidateQueries({ queryKey: ["subscriptions"] });
+  });
+  await screen.findByRole("button", { name: "Retry" });
+  expect(
+    screen.queryByText("No accounts connected. Add an account to get started."),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Add account" }));
+  expect(
+    screen.getByRole("combobox", { name: "Provider" }).textContent,
+  ).toContain("Codex");
+  expect(
+    vi
+      .mocked(fetch)
+      .mock.calls.some(([request]) =>
+        String((request as Request).url).endsWith("/api/models/choices"),
+      ),
+  ).toBe(false);
+});
+
+it.each([{ providers: [] }, { providers: connections.slice(1) }])(
+  "keeps local management without mislabelling incomplete built-in metadata: %#",
+  async ({ providers }) => {
+    mount(false, false, async () =>
+      Response.json({
+        providers,
+        accounts: [
+          {
+            account: {
+              id: "acct-codex-default",
+              name: "Studio",
+              provider: "codex",
+              enabled: true,
+            },
+            authentication: { availability: "available", usable: true },
+            usage: {},
+          },
+        ],
+        groups: [],
+        adoption: {},
+      }),
+    );
+    await screen.findByText("Provider details unavailable");
+    expect(screen.queryByText("Provider not installed")).toBeNull();
+    expect(screen.queryByText(/No accounts connected/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Manage account" }));
+    await screen.findByRole("menuitem", { name: "Rename" });
+  },
+);

@@ -11503,11 +11503,18 @@ export interface components {
         /** SubscriptionAccountView */
         SubscriptionAccountView: {
             account: components["schemas"]["SubscriptionAccount"];
+            /**
+             * Provider Installed
+             * @default true
+             */
+            provider_installed?: boolean;
             authentication: components["schemas"]["AccountProjection"];
             usage: components["schemas"]["UsageSnapshot"];
         };
         /** SubscriptionCatalog */
         SubscriptionCatalog: {
+            /** Providers */
+            providers: components["schemas"]["AccountConnection"][];
             /** Accounts */
             accounts: components["schemas"]["SubscriptionAccountView"][];
             /** Groups */

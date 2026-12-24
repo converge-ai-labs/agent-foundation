@@ -1,3 +1,4 @@
+import { useModelChoices, ModelChoicesStatus } from "../setup/model-choices";
 import { OptionFields, StringList } from "./option-fields";
 import { SettingsDisclosure, SettingsTextField } from "../shell/settings";
 import { useTranslation } from "react-i18next";
@@ -87,11 +88,7 @@ export function AgentNativeTools({
   });
   const recipe = readDocument(saved.data?.content ?? "")?.toJS() as
     Schema<"ModelRecipe"> | undefined;
-  const choices = useQuery({
-    queryKey: ["model-choices"],
-    queryFn: ({ signal }) =>
-      result(client.GET("/api/models/choices", { signal })),
-  });
+  const choices = useModelChoices();
   const request =
     recipe?.route && recipe.authentication && choices.data
       ? {
@@ -157,6 +154,7 @@ export function AgentNativeTools({
   };
   return (
     <>
+      <ModelChoicesStatus query={choices} />
       <ErrorNotice errors={[saved.error, options.error]} />
       {!raw?.model ? (
         <p>{t("Choose a saved model to see its tools.")}</p>

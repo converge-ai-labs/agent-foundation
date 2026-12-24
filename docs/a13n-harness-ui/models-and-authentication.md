@@ -122,7 +122,9 @@ Use `model_configuration.base_url` for custom HTTP/API-key endpoints or gateways
 | ChatGPT        | `a13n-harness-ui login chatgpt`         | OAuth callback-URL paste flow                                 |
 | GitHub Copilot | `a13n-harness-ui login copilot`         | Device authorization flow using the public Copilot App ID     |
 
-In **Settings → Accounts → Subscription accounts**, choose **Sign in again** when Codex has rejected your authorization. If only the usage refresh failed, choose **Retry refresh**. The card shows when it last obtained the saved allowance.
+Open **Settings → Accounts & keys → Subscription accounts**, choose **Add account**, and sign in. For a new named account, **Add to group** immediately saves membership in the group you select. You can also skip this step or create a group and review its members before saving. In **Models**, select the account status under a model to open its account or group.
+
+If Codex rejects your authorization, choose **Sign in again** and use the same account. To connect a different identity, choose **Add account**. If only the usage refresh failed, choose **Retry refresh**. The card shows when it last obtained the saved allowance.
 
 Harness UI skips accounts that require reauthentication when routing requests. If the login was imported from a CLI, sign in here to create an independent Harness UI session and keep the CLI login unchanged.
 

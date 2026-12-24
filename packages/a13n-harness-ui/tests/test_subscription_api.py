@@ -50,7 +50,18 @@ async def test_native_account_http_lifecycle_and_explicit_reset(tmp_path: Path, 
         initial = await client.get("/api/subscriptions")
         assert initial.status_code == 200
         assert len(initial.json()["accounts"]) == 2
+        providers = initial.json()["providers"]
+        assert {item["provider"] for item in providers if not item["managed_accounts"]} == {"copilot", "chatgpt"}
+        assert {"codex", "grok"} <= {item["provider"] for item in providers if item["supports_groups"]}
+        assert "base_models" not in initial.json()
+        choices = (await client.get("/api/models/choices")).json()["connections"]
+        assert providers == [item["account"] for item in choices if item.get("account")]
         assert reads == [], "Listing must only read cached usage"
+        assert all(view["provider_installed"] for view in initial.json()["accounts"])
+        orphan = await app.subscription_accounts.create("removed-plugin", "Offline")
+        views = (await client.get("/api/subscriptions")).json()["accounts"]
+        assert not next(view for view in views if view["account"]["id"] == orphan.id)["provider_installed"]
+        await app.subscription_accounts.delete(orphan.id)
         created = await client.post("/api/subscriptions/accounts", json={"provider": "codex", "name": "Work"})
         assert created.status_code == 200, created.text
         identity = created.json()["id"]
