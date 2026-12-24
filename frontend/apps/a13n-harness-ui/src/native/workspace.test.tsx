@@ -1848,8 +1848,9 @@ it("opens tool paths through existing private buffers without re-reading or repl
       tool={{
         id: "edit-one",
         name: "edit",
-        input: { file_path: "/native/deleted.txt" },
+        input: { file_path: "deleted.txt" },
         result: { ok: true },
+        hostLocations: [{ alias: "native", path: "/native/deleted.txt" }],
       }}
     />,
     buffers,
@@ -1877,6 +1878,7 @@ it("does not offer tool-to-host lookup when sharing is disabled", async () => {
         id: "edit-one",
         name: "edit",
         input: { file_path: "/native/a.txt" },
+        hostLocations: [{ alias: "native", path: "/native/a.txt" }],
       }}
     />,
   );
