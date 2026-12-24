@@ -756,6 +756,34 @@ async def test_overlay_stays_paused_when_live_session_opens_during_takeover():
     assert snapshots and all(snap.target.mount == "desktop" for snap in snapshots)
 
 
+async def test_unknown_click_option_rejects_the_batch_before_any_input():
+    computer = _ScreenComputer("desktop")
+    model = _Model(supports_image_input=True)
+    stream = _executable().live(
+        model=model, environments={"desktop": computer.mount()}, desktop=LiveDesktopConfig("control", "desktop")
+    )
+    async with stream:
+        consume = asyncio.create_task(_collect(stream))
+        try:
+            computer.frames.put_nowait((b"desktop", (640, 480)))
+            await _image(model)
+            click = {"kind": "click", "point": {"x": 125, "y": 550}, "mouse_button": "right"}
+            batch = {"observation_id": "live", "steps": [{"kind": "type_text", "text": "Sample"}, click]}
+            rejected = await _call(model, "computer_batch", json.dumps(batch), call_id="bad")
+            assert not computer.inputs
+            assert rejected.failed and "mouse_button" in rejected.output
+
+            click["button"] = click.pop("mouse_button")
+            accepted = await _call(model, "computer_batch", json.dumps(batch), call_id="fixed")
+            assert json.loads(accepted.output)["completed_steps"] == 2
+            typed, clicked = computer.inputs
+            assert typed.kind == "type_text" and typed.text == "Sample"
+            assert clicked.kind == "click" and clicked.button == "right"
+        finally:
+            await stream.close()
+            await asyncio.wait_for(consume, 3)
+
+
 async def test_native_tool_call_dispatches_batch_with_typed_steps():
     computer = _ScreenComputer("desktop")
     model = _Model(supports_image_input=True)

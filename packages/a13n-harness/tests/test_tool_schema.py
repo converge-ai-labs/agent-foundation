@@ -79,6 +79,11 @@ async def test_computer_batch_tags_agree_with_gemini_live_and_runtime_validation
         with pytest.raises(ValidationError) as exc:
             batch.validator.validate_python({"observation_id": "live", "steps": [args]})
         assert exc.value.errors()[0]["type"] == "union_tag_not_found"
+        with pytest.raises(ValidationError) as exc:
+            batch.validator.validate_python(
+                {"observation_id": "live", "steps": [{"kind": kind, **args, "unknown": True}]}
+            )
+        assert exc.value.errors()[0]["type"] == "extra_forbidden"
 
 
 @pytest.mark.anyio
