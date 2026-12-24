@@ -1,12 +1,13 @@
 """Template contracts, including Jinja/GitHub-expression separation."""
 
+import ast
 import json
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 import pytest
+import tomllib
 import yaml
 from cookiecutter.exceptions import FailedHookException
 from cookiecutter.main import cookiecutter
@@ -19,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
     [
         {},
         {
-            "project_name": 'A "quoted" App & tools',
+            "project_name": 'A "quoted" App & tools 🚀 \\ lab',
             "project_slug": "orbit-tools",
             "module_name": "orbit_plugin",
             "app_id": "orbit.tools",
@@ -42,6 +43,12 @@ def test_generate_independent_fullstack_project(tmp_path, context):
     assert not any("license" in path.name.lower() for path in project.rglob("*"))
     app_source = (project / f"src/{module}/app.py").read_text()
     compile(app_source, "app.py", "exec")
+    definition = next(
+        node for node in ast.parse(app_source).body if isinstance(node, ast.FunctionDef) and node.name == "definition"
+    )
+    app_call = definition.body[0].value
+    name = next(keyword.value for keyword in app_call.keywords if keyword.arg == "name")
+    assert ast.literal_eval(name) == manifest["project"]["description"]
     assert "database=" not in app_source
     assert "AppDatabase" not in "".join(path.read_text() for path in (project / "src").rglob("*.py"))
     assert not any(path.is_dir() for path in (project / "src").rglob("migrations"))

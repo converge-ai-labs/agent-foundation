@@ -1,7 +1,7 @@
 [project]
 name = {{ cookiecutter.project_slug | tojson }}
 version = {{ cookiecutter.version | tojson }}
-description = {{ cookiecutter.project_name | tojson }}
+description = "{{ cookiecutter.project_name | replace('\\', '\\\\') | replace('"', '\\"') | replace('\x7f', '\\u007f') }}"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = ["a13n-service=={{ cookiecutter.service_version }}"]
