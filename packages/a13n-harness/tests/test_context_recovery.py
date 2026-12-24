@@ -1021,7 +1021,9 @@ async def test_retained_history_is_readable_after_run_and_failures_do_not_block(
             text,
             bindings=RunBindings.embedded(
                 environment=environment,
-                retained_history_directory=EnvironmentFileRef(alias="local", path=(root / "history").as_posix()),
+                retained_history_directory=EnvironmentFileRef(
+                    alias="local", path="history" if storage == "readable" else (root / "history").as_posix()
+                ),
             ),
         )
         assert result.output_or_raise() == "done"
@@ -1033,6 +1035,7 @@ async def test_retained_history_is_readable_after_run_and_failures_do_not_block(
             assert max(map(len, content.splitlines())) <= 1002
             assert "Historical evidence" in content
             if storage == "readable":
+                assert retained.as_posix() in str(calls[2])
                 returns = [p for m in calls[3] for p in m.parts if isinstance(p, ToolReturnPart)]
                 assert returns and "original evidence" in str(returns[-1].content)
             else:

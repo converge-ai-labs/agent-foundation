@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from a13n_service.infra.db import transaction, violated_constraint
 from a13n_service.infra.errors import IDEMPOTENCY_KEY_REUSED, conflict, invalid
 from a13n_service.resources.assets.service import require_usable
+from a13n_service.runs import checkpoints
 from a13n_service.runs.accept import Source, start_run
 from a13n_service.runs.attachments import asset_fields
 from a13n_service.runs.runs import run_view
@@ -100,6 +101,8 @@ async def resume(
                 if found := await _replay(session, scope.workspace_id, actor, request_key, digest):
                     return await run_view(session, found), False
                 raise conflict("run", waiting.id, "not_idle_waiting_head")
+            if checkpoints.require_compatible(waiting) is None:
+                raise conflict("run", waiting.id, "environment_path_format_changed")
             answers = normalize(
                 Pending.model_validate(waiting.pending), request, output_bytes=runtime.settings.worker.output_bytes
             )

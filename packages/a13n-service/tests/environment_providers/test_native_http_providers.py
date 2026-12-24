@@ -196,7 +196,7 @@ def test_vercel_native_http_lifecycle_and_operations(tmp_path, monkeypatch):
         assert cloud.calls == before
         first = await input.open()
         assert all(method == "GET" for method, _ in cloud.calls[len(before) :])
-        await first.operations.files.write_text("/data", f"{key} files", mode="upsert")
+        await first.operations.files.write_text(str(tmp_path / "data"), f"{key} files", mode="upsert")
         result = await first.operations.shell.exec(
             CommandRequest(
                 command=ShellCommand(profile_id="default", script="cat data; printf stderr >&2"),
@@ -237,7 +237,7 @@ def test_vercel_native_http_lifecycle_and_operations(tmp_path, monkeypatch):
         )
         assert default_result.output.stdout.inline == b"agent-default"
         assert second.execution_id != first.execution_id
-        assert (await second.operations.files.read_text("/data")).text == f"{key} files"
+        assert (await second.operations.files.read_text(str(tmp_path / "data"))).text == f"{key} files"
         assert second.descriptor.backing_identity == old_identity
         assert cloud.count == 1
         await second.close()

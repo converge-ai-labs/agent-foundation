@@ -67,17 +67,20 @@ class AssetsCapability(AbstractCapability[AgentContext]):
         self,
         ctx: RunContext[AgentContext],
         path: Annotated[str, Field(min_length=1, max_length=4096, description="The file's environment path")],
+        alias: str | None = None,
         filename: Annotated[str | None, Field(max_length=255, description="Defaults to the file's name")] = None,
         media_type: Annotated[str | None, Field(max_length=127, description="Guessed from the name if omitted")] = None,
     ) -> dict[str, JsonValue]:
         call_id = current_invocation_scope().invocation.tool_call_id
         lease, runtime = self.lease, self.runtime
         scope = WorkspaceScope(lease.organization_id, lease.workspace_id)
-        name = filename or posixpath.basename(path)
         with tool_failures():
             principal = await prove(runtime, lease)
             authorize(principal, scope, "write", authority=self._execution_authority)
-            content = await _read(ctx.deps.environment, path, runtime.settings.objects.max_bytes)
+            content, alias, resolved = await _read(
+                ctx.deps.environment, path, runtime.settings.objects.max_bytes, alias=alias
+            )
+            name = filename or posixpath.basename(resolved)
             principal = await prove(runtime, lease)
             authorize(principal, scope, "write", authority=self._execution_authority)
             upload = await uploads.store(
@@ -103,6 +106,7 @@ class AssetsCapability(AbstractCapability[AgentContext]):
         )
         return {
             "asset_id": asset.id,
+            "alias": alias,
             "name": asset.name,
             "content_type": asset.content_type,
             "size": asset.size,
@@ -110,11 +114,13 @@ class AssetsCapability(AbstractCapability[AgentContext]):
         }
 
 
-async def _read(environment: BoundEnvironment, path: str, max_bytes: int) -> bytes:
+async def _read(
+    environment: BoundEnvironment, path: str, max_bytes: int, *, alias: str | None = None
+) -> tuple[bytes, str, str]:
     """The whole file, through one pinned route; larger files are refused before their bytes are held."""
     too_large = ToolFailed(f"The file exceeds the {max_bytes}-byte asset limit.")
     try:
-        route = await environment.resolve_files(path)
+        route = await environment.resolve_files(path, alias=alias)
         async with environment.open_files(route) as files:
             metadata = await files.stat(route.logical_path)
             if metadata.kind != "file":
@@ -128,4 +134,4 @@ async def _read(environment: BoundEnvironment, path: str, max_bytes: int) -> byt
                     raise too_large
     except EnvironmentError as error:
         raise ToolFailed(tool_error_text(error.safe_projection())) from None
-    return bytes(content)
+    return bytes(content), route.alias, route.require_resolved_path().path

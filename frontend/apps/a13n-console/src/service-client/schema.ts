@@ -14021,6 +14021,8 @@ export interface components {
     };
     /** OccurrenceSnapshot */
     OccurrenceSnapshot: {
+      /** Environment Paths */
+      environment_paths?: "alias" | null;
       invocation: components["schemas"]["ScheduleInvocation-Output"];
       /** Max Lateness Seconds */
       max_lateness_seconds: number;

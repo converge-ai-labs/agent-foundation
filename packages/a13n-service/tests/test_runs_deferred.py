@@ -26,7 +26,7 @@ async def mixed_wait(service, scripted_model, runs_kit, *, options=None):  # typ
         toolsets={"files": {"tools": {"view": {"permission": "ask"}}}, "shell": {"enabled": False}},
     )
     calls = [
-        ("view", {"file_path": runs_kit.GUIDE}, "approve"),
+        ("view", {"alias": "builtin-skills", "file_path": runs_kit.GUIDE}, "approve"),
         ("review_invoice", {}, "review"),
         ("ask_user_question", {"questions": [runs_kit.QUESTION]}, "question"),
     ]
@@ -71,6 +71,23 @@ def results():
             "question": {"status": "returned", "value": {"response": "Blue"}},
         },
     }
+
+
+async def test_legacy_wait_is_readable_but_cannot_authorize_a_new_call(
+    skill_service, scripted_model, runs_kit, monkeypatch
+):
+    from a13n_service.runs import checkpoints
+
+    service = skill_service
+    with monkeypatch.context() as legacy:
+        legacy.setattr(checkpoints, "FORMAT", 4)
+        _, waiting = await mixed_wait(service, scripted_model, runs_kit)
+    response = await service.client.post(
+        f"{service.api}/runs/{waiting['id']}/resume", json=results(), headers=runs_kit.fresh_key()
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["details"]["reason"] == "environment_path_format_changed"
+    assert (await runs_kit.get_run(service, waiting["id"]))["status"] == "waiting"
 
 
 async def test_incomplete_or_misclassified_batches_leave_no_successor(skill_service, scripted_model, runs_kit):  # type: ignore[no-untyped-def]

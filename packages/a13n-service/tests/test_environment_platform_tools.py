@@ -197,9 +197,9 @@ async def test_next_model_request_can_use_new_environment(skill_service, scripte
             arguments["expected_version"] = f"{thread['id']}:{thread['version']}"
         scripted_model.call("connect_environment", arguments, call_id="connect")
         scripted_model.call(
-            "write", {"file_path": "/mnt/dev/proof.txt", "content": "environment-connected"}, call_id="write"
+            "write", {"alias": "dev", "file_path": "proof.txt", "content": "environment-connected"}, call_id="write"
         )
-        scripted_model.call("view", {"file_path": "/mnt/dev/proof.txt"}, call_id="view")
+        scripted_model.call("view", {"alias": "dev", "file_path": "proof.txt"}, call_id="view")
         scripted_model.say("Done")
         await task
         run = await runs_kit.get_run(env, submitted["run"]["id"])
@@ -207,8 +207,8 @@ async def test_next_model_request_can_use_new_environment(skill_service, scripte
         requests = [first_request] + [await scripted_model.request() for _ in range(3)]
         receipt = next(m["content"] for m in requests[1]["messages"] if m.get("tool_call_id") == "connect")
         assert json.loads(receipt).get("status") == "accepted", receipt
-        assert "dev" not in [m["name"] for m in environment_context(requests[0])["mounts"]]
-        assert "dev" in [m["name"] for m in environment_context(requests[1])["mounts"]]
+        assert "dev" not in [m["alias"] for m in environment_context(requests[0])["mounts"]]
+        assert "dev" in [m["alias"] for m in environment_context(requests[1])["mounts"]]
         assert environment_context(requests[0])["default_mount"] == environment_context(requests[1])["default_mount"]
         output = next(m["content"] for m in requests[3]["messages"] if m.get("tool_call_id") == "view")
         assert "environment-connected" in output, output
@@ -218,7 +218,7 @@ async def test_next_model_request_can_use_new_environment(skill_service, scripte
         scripted_model.say("Done again")
         await (await runs_kit.attempt(env, runtime=runtime))
         following = await scripted_model.request()
-        assert ("dev" in [m["name"] for m in environment_context(following)["mounts"]]) is persist
+        assert ("dev" in [m["alias"] for m in environment_context(following)["mounts"]]) is persist
 
 
 @pytest.mark.parametrize("revocation", ["expired", "cancelled"])

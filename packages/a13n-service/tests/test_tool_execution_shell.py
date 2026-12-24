@@ -269,7 +269,8 @@ async def test_separate_runtime_routes_controls_to_original_shell(
                 assert not stdout["content_complete"]
                 assert stdout["produced_bytes"] == 80018
                 assert stdout["available_end"] == 80018
-                assert stdout["offload"]["path"] is not None
+                assert stdout["offload"]["file"]["alias"] == "workspace"
+                assert stdout["offload"]["file"]["path"].startswith(str(tmp_path / "shell"))
                 assert stdout["offload"]["content_complete"]
                 assert stdout["offload"]["bytes"] == 80018
                 # Run cleanup closes the existing best-effort sink. The completed

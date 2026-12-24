@@ -85,7 +85,10 @@ def load_packages(instance_catalog: bytes) -> dict[BuiltinSkillName, BuiltinPack
             content = path.read_bytes()
             if path.suffix == ".md":
                 instance = posixpath.relpath("instance", posixpath.dirname(relative) or ".")
-                content = content.replace(b"/platform-instance", instance.encode())
+                content = content.replace(b' with `alias="builtin-skills"`', b"")
+                content = content.replace(
+                    b'`alias="builtin-instance"`, `path="/catalog.json"`', f"`{instance}/catalog.json`".encode()
+                )
             files[relative] = content
         files["instance/catalog.json"] = instance_catalog
         archive = package.pack(files)

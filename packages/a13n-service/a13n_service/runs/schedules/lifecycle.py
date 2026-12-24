@@ -97,6 +97,7 @@ async def occurrence(
         else None
     )
     snapshot = OccurrenceSnapshot(
+        environment_paths="alias",
         name=row.name,
         schedule=rule(row),
         max_lateness_seconds=row.max_lateness_seconds,

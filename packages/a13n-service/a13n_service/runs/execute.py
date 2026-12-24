@@ -45,6 +45,7 @@ from a13n_harness.capabilities import MemoryCursors
 from a13n_harness.capabilities.steering import steering_input_ids, without_input
 from a13n_harness.compaction import CompactionResult
 from a13n_harness.content import request_input_content
+from a13n_harness.environment import EnvironmentFileRef
 from a13n_harness.environment.errors import EnvironmentProviderError, EnvironmentProviderErrorCategory
 from a13n_harness.environment.models import EnvironmentInvocationError
 from a13n_harness.environment.providers import BoundEnvironment
@@ -618,7 +619,7 @@ def _initial(
         answers = deferred.fork_results(pending)
     if answers is None:
         raise ValueError("A waiting parent requires explicit resume results")
-    return state, deferred.resume(deferred.load(base.deferred), answers)
+    return state, deferred.resume(deferred.load(base.deferred, checkpoint_format=base.format), answers)
 
 
 class _Offers:
@@ -2016,7 +2017,9 @@ class _Attempt:
             codeact_state=SharedCodeActState(self.runtime.storage, lease.thread_id),
             configuration=self.plan.configuration,
             context_recovery_scope_id=lease.run_id,
-            retained_history_directory=f"{placement.ROOT}/history/{lease.thread_id}",
+            retained_history_directory=EnvironmentFileRef(
+                alias=PRIMARY, path=f"{placement.ROOT}/history/{lease.thread_id}"
+            ),
             request_context=self.plan.request_context,
             instance=AgentInstanceContext(
                 identity=AgentIdentityRef(issuer="a13n-service", subject=self.plan.principal.id),

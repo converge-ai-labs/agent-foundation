@@ -149,7 +149,7 @@ async def test_service_local_wrapper_opens_with_empty_recovery(tmp_path):
     execution = await connector.open()
     try:
         assert execution.operations.files is not None
-        await execution.operations.files.write_text("/proof.txt", "native", mode="create")
+        await execution.operations.files.write_text(str(root / "proof.txt"), "native", mode="create")
         assert (root / "proof.txt").read_text() == "native"
         assert recovery.state is None
     finally:

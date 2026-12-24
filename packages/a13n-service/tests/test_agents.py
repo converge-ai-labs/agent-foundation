@@ -645,8 +645,8 @@ async def test_service_build_projects_workspace_guidance_without_loading_child_c
     assert result.output_or_raise() == "done"
     text = seen[0]
     assert ("ROOT GUIDANCE" in text) is mounted
-    assert ("/workspace/backend/AGENTS.md" in text) is mounted
-    assert ("/workspace/backend/.agents/skills" in text) is mounted
+    assert (f"{workspace}/backend/AGENTS.md" in text) is mounted
+    assert (f"{workspace}/backend/.agents/skills" in text) is mounted
     assert "CHILD GUIDANCE BODY" not in text
 
 

@@ -2,7 +2,6 @@
 
 import asyncio
 import hashlib
-from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,7 +11,6 @@ from a13n_harness.environment.archives import FileArchive
 from a13n_harness.environment.files import FileWriteTextOperation
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.providers.environment.direct_local.files import LocalFileOperator
-from a13n_harness.providers.environment.direct_local.shared import _DirectLocalFilePolicy
 from a13n_service.infra.errors import ServiceError
 from a13n_service.resources.agents.schemas import IsolatedSkillSync
 from a13n_service.resources.skills.package import Package, pack, read_package, validate_name
@@ -21,21 +19,15 @@ from a13n_service.runs.attempts import LeaseLost
 from a13n_service.runs.skill_cache import Cache
 from a13n_service.runs.skills import SkillPackage, _SkillPackages
 
+from .test_host_capabilities import workspace_files
+
 pytestmark = pytest.mark.anyio
 
 
 @pytest.fixture
-def files(tmp_path: Path) -> Iterator[LocalFileOperator]:
-    operator = LocalFileOperator(
-        root=tmp_path,
-        policy=_DirectLocalFilePolicy(max_value_bytes=1024 * 1024),
-        execution_id="cache",
-        generation="test",
-    )
-    try:
+async def files(tmp_path):
+    async with workspace_files(tmp_path) as operator:
         yield operator
-    finally:
-        operator.close()
 
 
 @pytest.fixture
@@ -101,8 +93,8 @@ async def test_identical_publishers_race_without_rewriting_winner(files, monkeyp
     await asyncio.wait_for(asyncio.gather(source.materialize(files=files), source.materialize(files=files)), 10)
     assert arrived == 2
     assert await files.read_bytes(f"{pinned.cached_directory}/scripts/check.py") == b"first"
-    assert not (await files.list("/workspace/.agents/skill-cache/.staging", max_results=10)).entries
-    assert len((await files.list("/workspace/.agents/skill-cache", max_results=10)).entries) == 1
+    assert not (await files.list(".agents/skill-cache/.staging", max_results=10)).entries
+    assert len((await files.list(".agents/skill-cache", max_results=10)).entries) == 1
 
     async def forbidden(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("A warm cache neither downloads nor republishes")
@@ -127,26 +119,26 @@ async def test_same_name_versions_coexist_with_separate_catalogs(files, monkeypa
 
 async def test_partial_write_is_not_published_and_retry_starts_clean(files, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     source, pinned = materializer(monkeypatch)
-    write = files.write_bytes_stream
+    write = LocalFileOperator.write_bytes_stream
     written = 0
 
-    async def fail(target: str, stream: Any, *, mode: Any) -> Any:
+    async def fail(self, target: str, stream: Any, *, mode: Any) -> Any:
         nonlocal written
-        result = await write(target, stream, mode=mode)
+        result = await write(self, target, stream, mode=mode)
         if "/.staging/" not in target:
             return result
         written += 1
         if written == 1:
             raise EnvironmentError("Disconnected", code="environment_unavailable")
 
-    monkeypatch.setattr(files, "write_bytes_stream", fail)
+    monkeypatch.setattr(LocalFileOperator, "write_bytes_stream", fail)
     with pytest.raises(ServiceError) as error:
         await source.materialize(files=files)
     assert error.value.code == "unavailable"
     with pytest.raises(EnvironmentError):
         await files.stat(pinned.package_directory)
-    assert not (await files.list("/workspace/.agents/skill-cache/.staging", max_results=10)).entries
-    monkeypatch.setattr(files, "write_bytes_stream", write)
+    assert not (await files.list(".agents/skill-cache/.staging", max_results=10)).entries
+    monkeypatch.setattr(LocalFileOperator, "write_bytes_stream", write)
     await source.materialize(files=files)
     assert await files.read_bytes(f"{pinned.cached_directory}/scripts/check.py") == b"first"
 
@@ -162,12 +154,11 @@ async def test_lease_loss_before_publish_cleans_only_own_candidate(files, monkey
             raise LeaseLost()
 
     source.prove_lease = lost
-    await files.mkdir("/workspace/.agents/skill-cache/.staging/another-publisher", parents=True)
+    await files.mkdir(".agents/skill-cache/.staging/another-publisher", parents=True)
     with pytest.raises(LeaseLost):
         await source.materialize(files=files)
     assert [
-        Path(item.path).name
-        for item in (await files.list("/workspace/.agents/skill-cache/.staging", max_results=10)).entries
+        Path(item.path).name for item in (await files.list(".agents/skill-cache/.staging", max_results=10)).entries
     ] == ["another-publisher"]
     with pytest.raises(EnvironmentError):
         await files.stat(pinned.package_directory)
@@ -175,17 +166,17 @@ async def test_lease_loss_before_publish_cleans_only_own_candidate(files, monkey
 
 async def test_cancelled_publisher_leaves_no_partial_package(files, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     source, pinned = materializer(monkeypatch)
-    write = files.write_bytes_stream
+    write = LocalFileOperator.write_bytes_stream
     started = asyncio.Event()
 
-    async def pause(target: str, stream: Any, *, mode: Any) -> Any:
-        result = await write(target, stream, mode=mode)
+    async def pause(self, target: str, stream: Any, *, mode: Any) -> Any:
+        result = await write(self, target, stream, mode=mode)
         if "/.staging/" not in target:
             return result
         started.set()
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(files, "write_bytes_stream", pause)
+    monkeypatch.setattr(LocalFileOperator, "write_bytes_stream", pause)
     task = asyncio.create_task(source.materialize(files=files))
     await asyncio.wait_for(started.wait(), 10)
     task.cancel()
@@ -193,7 +184,7 @@ async def test_cancelled_publisher_leaves_no_partial_package(files, monkeypatch)
         await task
     with pytest.raises(EnvironmentError):
         await files.stat(pinned.package_directory)
-    assert not (await files.list("/workspace/.agents/skill-cache/.staging", max_results=10)).entries
+    assert not (await files.list(".agents/skill-cache/.staging", max_results=10)).entries
 
 
 @pytest.mark.parametrize(
@@ -235,7 +226,7 @@ async def test_cancelled_move_does_not_remove_candidate_still_being_published(fi
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert len((await files.list("/workspace/.agents/skill-cache/.staging", max_results=10)).entries) == 1
+    assert len((await files.list(".agents/skill-cache/.staging", max_results=10)).entries) == 1
     finish.set()
     await asyncio.wait_for(asyncio.gather(*pending), 10)
     assert await published(files, pinned)
@@ -396,13 +387,7 @@ async def test_uncertain_publication_pin_survives_execution_release(files, monke
 async def test_independent_clients_share_pins_and_collectors_do_not_redelete(files, monkeypatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
     source, pinned = materializer(monkeypatch)
     await source.materialize(files=files)
-    other = LocalFileOperator(
-        root=tmp_path,
-        policy=_DirectLocalFilePolicy(max_value_bytes=1024 * 1024),
-        execution_id="other-worker",
-        generation="other",
-    )
-    try:
+    async with workspace_files(tmp_path) as other:
         assert not await evict(other, pinned.digest)
         assert await published(files, pinned)
         await source.cache.release(files)
@@ -411,8 +396,6 @@ async def test_independent_clients_share_pins_and_collectors_do_not_redelete(fil
         # A collector using an earlier scan must not strand a new gate on an already removed package.
         assert not await evict(other, pinned.digest)
         assert not (await files.list(f"{skills._ROOT}/.cache/evict", max_results=10)).entries
-    finally:
-        other.close()
 
 
 async def test_same_archive_reuses_cache_across_revision_ids(files, monkeypatch) -> None:  # type: ignore[no-untyped-def]

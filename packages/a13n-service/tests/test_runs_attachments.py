@@ -389,7 +389,7 @@ async def test_other_files_are_placed_in_the_primary_environment(
         assert not [part for part in _user_parts(first) if part["type"] == "file"]
         reference = (
             f'Attachment "{name}" (application/zip, {len(ARCHIVE)} bytes), placed in the environment at: '
-            f"/workspace/.a13n/attachments/{digest}/{name}"
+            f"alias=workspace, path={placed}"
         )
         assert reference in _user_texts(first)
         assert any(
@@ -565,7 +565,10 @@ async def test_extended_raster_is_a_file_without_image_preparation(
         assert image["image_url"]["url"].startswith("data:image/png;base64,")
         digest = hashlib.sha256(original).hexdigest()
         path = f".a13n/attachments/{digest}/swatch.tiff"
-        assert any(f"/workspace/{path}" in text for text in _user_texts(request))
+        assert any(
+            f"alias=workspace, path={tmp_path / mount['environment_id'] / path}" in text
+            for text in _user_texts(request)
+        )
         assert (tmp_path / mount["environment_id"] / path).read_bytes() == original
 
 

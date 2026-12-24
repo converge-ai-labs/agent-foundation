@@ -28,7 +28,7 @@ LOCAL_TYPE = "local"
 _ENVIRONMENT_ID = re.compile(OBJECT_ID_PATTERN)
 
 
-def _recipe(
+def instance_recipe(
     environment: object, environment_id: str, state: EnvironmentState | None
 ) -> DirectLocalEnvironmentConfiguration:
     if not _ENVIRONMENT_ID.fullmatch(environment_id):
@@ -36,6 +36,8 @@ def _recipe(
     if state is not None:
         raise provider_error(LOCAL_TYPE, "provider_state_invalid", EnvironmentProviderErrorCategory.INVALID)
     recipe = DirectLocalEnvironmentConfiguration.model_validate(environment)
+    if recipe.private_package:
+        raise provider_error(LOCAL_TYPE, "provider_target_invalid", EnvironmentProviderErrorCategory.INVALID)
     return recipe.model_copy(update={"root": DirectLocalRootConfiguration(path=recipe.root.path / environment_id)})
 
 
@@ -53,7 +55,7 @@ class LocalProvider(EnvironmentProvider[DirectLocalEnvironmentConfiguration]):
     ) -> EnvironmentState | None:
         if metrics is not None:
             raise provider_error(LOCAL_TYPE, "native_metrics_unsupported", EnvironmentProviderErrorCategory.UNSUPPORTED)
-        directory = _recipe(environment, environment_id, state).root.path
+        directory = instance_recipe(environment, environment_id, state).root.path
         await to_thread.run_sync(lambda: directory.mkdir(mode=0o700, parents=True, exist_ok=True))
         return None
 
@@ -68,20 +70,20 @@ class LocalProvider(EnvironmentProvider[DirectLocalEnvironmentConfiguration]):
     async def inspect(
         self, environment: object, *, environment_id: str, state: EnvironmentState | None
     ) -> EnvironmentStatus:
-        directory = _recipe(environment, environment_id, state).root.path
+        directory = instance_recipe(environment, environment_id, state).root.path
         exists = await to_thread.run_sync(directory.is_dir)
         return EnvironmentStatus("running" if exists else "absent", None)
 
     async def stop(
         self, environment: object, *, environment_id: str, operation_id: str, state: EnvironmentState | None
     ) -> EnvironmentState | None:
-        _recipe(environment, environment_id, state)
+        instance_recipe(environment, environment_id, state)
         return None
 
     async def destroy(
         self, environment: object, *, environment_id: str, operation_id: str, state: EnvironmentState | None
     ) -> None:
-        directory = _recipe(environment, environment_id, state).root.path
+        directory = instance_recipe(environment, environment_id, state).root.path
         await to_thread.run_sync(_remove, directory)
 
     def keepalive_horizon(
@@ -128,7 +130,9 @@ def _connector(
     session_recovery: EnvdSessionBorrower | None = None,
 ) -> EnvironmentConnector:
     return DIRECT_LOCAL.execution_connector(
-        _recipe(environment, environment_id, state), environment_id=environment_id, session_recovery=session_recovery
+        instance_recipe(environment, environment_id, state),
+        environment_id=environment_id,
+        session_recovery=session_recovery,
     )
 
 

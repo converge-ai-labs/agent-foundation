@@ -44,15 +44,15 @@ from a13n_service.resources.skills.content import load_packages
 from a13n_service.resources.skills.package import validate_name
 from a13n_service.resources.skills.schemas import SkillManifest
 from a13n_service.resources.skills.tables import SkillRevisionRow
-from a13n_service.runs.environments.mounts import has_primary
+from a13n_service.runs.environments.mounts import PRIMARY, has_primary
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.skill_cache import FILE_BATCH, Cache
 from a13n_service.runs.skill_cache import ROOT as _ROOT
 from a13n_service.runs.tables import RunRow
 
 logger = get_logger(__name__)
-_SHARED = "/workspace/.agents/skills"
-_AGENTS = "/workspace/.agents"
+_SHARED = ".agents/skills"
+_AGENTS = ".agents"
 _DEFAULT_SYNC = SharedSkillSync()
 _ARCHIVE_BATCH = 8
 
@@ -149,7 +149,7 @@ def skills_capability(
             sources.append(pinned)
             materializers.append(pinned)
         else:
-            sources.append(ManifestSkillSource(pinned.source_id, pinned.roots, pinned.manifests()))
+            sources.append(ManifestSkillSource(pinned.source_id, pinned.roots, pinned.manifests(), alias=PRIMARY))
             defer_materialization(pinned.materialize)
     policy = SkillsPolicy(conflict="error", max_skills=max(1, len(skills) + int(builtin is not None)))
     overrides: dict[str, SkillOverride] = {skill.name: skill.override for skill in skills if skill.override is not None}
@@ -174,6 +174,7 @@ class _SkillPackages:
     """The catalog source and the materializer of the pinned skills, over one root the manager selects."""
 
     source_id = materializer_id = "a13n-service-skills"
+    alias = PRIMARY
     roots = (_AGENTS,)
     target_root = _AGENTS
 

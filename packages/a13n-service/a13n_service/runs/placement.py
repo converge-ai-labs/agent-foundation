@@ -1,4 +1,4 @@
-"""Files the Service places in a run's primary environment, under `/workspace/.a13n`.
+"""Files the Service places in a run's primary environment, under `.a13n`.
 
 Each file is written whole and replaced atomically, so writers of the same bytes converge and a file that exists
 is complete.
@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator
 from a13n_harness.environment.files import FileMetadata, FileOperator
 from a13n_harness.environment.models import EnvironmentError
 
-ROOT = "/workspace/.a13n"
+ROOT = ".a13n"
 _CHUNK_BYTES = 64 * 1024
 
 

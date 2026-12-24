@@ -397,7 +397,7 @@ async def test_stop_and_delete_wait_for_active_use_and_a_run_restarts_a_stopped_
     assert BACKEND.instances == {environment_id: "running"}
     async with _open(env, lease, mounts) as opened:
         mount = opened["workspace"]
-        assert (mount.mount_path, mount.provider_root, mount.working_directory) == (None, "/work", "/work")
+        assert mount.working_directory == "/work"
         assert mount.source.environment_id == environment_id
 
 
@@ -1204,7 +1204,13 @@ async def test_shared_local_mounts_route_files_and_commands_per_thread(env, loca
         await start(
             env,
             agent_id=(env.agent if index == 0 else other.json())["id"],
-            environments=[{"name": "workspace", "environment_id": identity, "working_directory": path}],
+            environments=[
+                {
+                    "name": "workspace",
+                    "environment_id": identity,
+                    "working_directory": str(root / path.lstrip("/")) if path else None,
+                }
+            ],
         )
         for index, path in enumerate(paths)
     ]
@@ -1223,28 +1229,29 @@ async def test_shared_local_mounts_route_files_and_commands_per_thread(env, loca
                 instance=RunBindings.embedded().instance,
                 host_refs={},
             ) as bound:
-                if index == 2:
-                    assert (await bound.files.read_text("shared.txt")).text == "from /a"
-                await bound.files.write_text(
-                    "shared.txt", f"from {path or 'default'}", mode="replace" if index == 2 else "create"
-                )
-                assert (await bound.files.read_text("/workspace/shared.txt")).text == f"from {path or 'default'}"
-                result = await bound.shell.exec(
-                    CommandRequest(
-                        command=ShellCommand(
-                            profile_id="sh",
-                            script="pwd; sh -c 'printf %s \"$APP_MODE\"' > defaults.txt; printf command > command.txt",
-                        ),
-                        output_policy=EnvironmentOutputPolicy(
-                            max_inline_bytes=4096, max_output_bytes=4096, overflow="fail"
-                        ),
-                    )
-                )
-                assert result.status.exit_code == 0
-                assert (await bound.files.read_text("defaults.txt")).text == "original"
                 expected = root / path.lstrip("/") if path else root
-                assert Path(result.output.stdout.inline.decode().strip()) == expected.resolve()
-                assert (await bound.files.read_text("command.txt")).text == "command"
+                async with bound.open_files(bound.select_files("shared.txt")) as files:
+                    if index == 2:
+                        assert (await files.read_text("shared.txt")).text == "from /a"
+                    await files.write_text(
+                        "shared.txt", f"from {path or 'default'}", mode="replace" if index == 2 else "create"
+                    )
+                    assert (await files.read_text(str(expected / "shared.txt"))).text == f"from {path or 'default'}"
+                    result = await bound.shell.exec(
+                        CommandRequest(
+                            command=ShellCommand(
+                                profile_id="sh",
+                                script="pwd; sh -c 'printf %s \"$APP_MODE\"' > defaults.txt; printf command > command.txt",
+                            ),
+                            output_policy=EnvironmentOutputPolicy(
+                                max_inline_bytes=4096, max_output_bytes=4096, overflow="fail"
+                            ),
+                        )
+                    )
+                    assert result.status.exit_code == 0
+                    assert (await files.read_text("defaults.txt")).text == "original"
+                    assert Path(result.output.stdout.inline.decode().strip()) == expected.resolve()
+                    assert (await files.read_text("command.txt")).text == "command"
         # Another adapter on the same instance, never another allocation.
         assert (await environment(env, identity))["status"] == "ready"
     assert (root / "b/shared.txt").read_text() == "from /b"
@@ -1259,7 +1266,7 @@ async def test_invalid_directory_fails_only_its_mount(env, local_instance) -> No
 
     identity, root = local_instance
     (root / "escape").symlink_to(root.parent)
-    for path in ("/missing", "/escape"):
+    for path in (str(root / "missing"), str(root / "escape"), str(root.parent)):
         submitted = await start(
             env, environments=[{"name": "workspace", "environment_id": identity, "working_directory": path}]
         )
@@ -1278,9 +1285,9 @@ async def test_invalid_directory_fails_only_its_mount(env, local_instance) -> No
         assert current["status"] == "ready" and current["failure"] is None
         assert not (root / "missing").exists()
         # Another Thread's valid selection still works, with the very same shared instance.
-        valid = prepared[0].model_copy(update={"working_directory": "/a"})
+        valid = prepared[0].model_copy(update={"working_directory": str(root / "a")})
         async with _open(env, lease, [valid]) as mounts:
-            assert mounts["workspace"].provider_root == "/a"
+            assert mounts["workspace"].working_directory == str(root / "a")
         assert submitted["run"]["environment_mounts"][0]["working_directory"] == path
 
 
@@ -1462,7 +1469,7 @@ async def test_guidance_opens_primary_execution_before_inference_and_reuses_it_f
     monkeypatch.setattr(DirectLocalExecution, "open", open_execution)
     agent = await runs_kit.create_agent(env, scripted_model, lazy_environment=False)
     gate = asyncio.Event()
-    scripted_model.call("view", {"file_path": "/workspace/proof.txt"}, call_id="prepared", gate=gate)
+    scripted_model.call("view", {"file_path": "proof.txt"}, call_id="prepared", gate=gate)
     scripted_model.say("Read it")
     submitted = await runs_kit.start_thread(
         env, agent, "read", environments=[{"name": "workspace", "environment_id": identity}]
@@ -1649,7 +1656,7 @@ async def test_environment_preparation_preserves_service_failure_and_attempt_pol
 
     identity, _ = local_instance
     model = await runs_kit.create_model(env, scripted_model)
-    scripted_model.call("view", {"file_path": "/workspace/proof.txt"}, call_id="first-use")
+    scripted_model.call("view", {"file_path": "proof.txt"}, call_id="first-use")
     scripted_model.say("This must not run after a Host preparation failure")
     for code, lazy in (("unavailable", False), ("disabled", True)):
         while not scripted_model.requests.empty():
@@ -1728,7 +1735,7 @@ async def test_tool_first_use_rejects_invalid_mount_directory_without_breaking_i
 ) -> None:
     identity, root = local_instance
     agent = await runs_kit.create_agent(env, scripted_model)
-    scripted_model.call("view", {"file_path": "/workspace/proof.txt"}, call_id="first-use")
+    scripted_model.call("view", {"file_path": "proof.txt"}, call_id="first-use")
     scripted_model.say("This must not run after invalid directory selection")
     submitted = await runs_kit.start_thread(
         env,
@@ -2338,16 +2345,17 @@ async def test_bootstrap_projects_then_aligns_and_captures_final_files(env, loca
         await unmount(env, submitted["thread"]["id"])
 
     for directory, initial in (("/a", None), ("/b", "old bootstrap guidance")):
-        guide = root / directory.lstrip("/") / "AGENTS.md"
+        directory = str(root / directory.lstrip("/"))
+        guide = Path(directory) / "AGENTS.md"
         guide.parent.mkdir(parents=True, exist_ok=True)
         if initial is not None:
             guide.write_text(initial + "\n")
         mount = {"name": "workspace", "environment_id": identity, "working_directory": directory}
 
-        scripted_model.call("view", {"file_path": "/workspace/AGENTS.md"}, call_id="seed")
+        scripted_model.call("view", {"file_path": "AGENTS.md"}, call_id="seed")
         scripted_model.say("Seeded")
         await run(mount)
-        assert "<file path=" not in json.dumps(await scripted_model.request())
+        assert "<file alias=" not in json.dumps(await scripted_model.request())
         await scripted_model.request()
         async with transaction(env.runtime.storage) as session:
             snapshot = await session.get(EnvironmentBootstrapSnapshotRow, (identity, directory))
@@ -2356,30 +2364,30 @@ async def test_bootstrap_projects_then_aligns_and_captures_final_files(env, loca
             assert observation["status"] == ("absent" if initial is None else "present")
 
         scripted_model.call(
-            "write", {"file_path": "/workspace/AGENTS.md", "content": "new bootstrap guidance\n"}, call_id="update"
+            "write", {"file_path": "AGENTS.md", "content": "new bootstrap guidance\n"}, call_id="update"
         )
         scripted_model.say("Updated")
         await run(mount)
         first, second = [json.dumps(await scripted_model.request()) for _ in range(2)]
         if initial is None:
-            assert "<file path=" not in first
+            assert "<file alias=" not in first
         else:
             assert initial in first
         assert guide.read_text() == "new bootstrap guidance\n", second
         # The tool arguments also contain the text; only count authored FileContext blocks.
-        assert second.count('<file path=\\"AGENTS.md\\">') == (1 if initial is None else 2)
+        assert second.count('<file alias=\\"workspace\\" path=\\"AGENTS.md\\">') == (1 if initial is None else 2)
         async with transaction(env.runtime.storage) as session:
             snapshot = await session.get(EnvironmentBootstrapSnapshotRow, (identity, directory))
             assert snapshot is not None and snapshot.snapshot["files"][0]["text"] == "new bootstrap guidance\n"
 
         if initial is not None:
             # Unchanged content projects once and does not duplicate the bootstrap block.
-            scripted_model.call("view", {"file_path": "/workspace/AGENTS.md"}, call_id="same")
+            scripted_model.call("view", {"file_path": "AGENTS.md"}, call_id="same")
             scripted_model.say("Unchanged")
             await run(mount)
             first_same, second_same = [json.dumps(await scripted_model.request()) for _ in range(2)]
             assert "new bootstrap guidance" in first_same
-            assert second_same.count('<file path=\\"AGENTS.md\\">') == 1
+            assert second_same.count('<file alias=\\"workspace\\" path=\\"AGENTS.md\\">') == 1
 
     current = await environment(env, identity)
     scripted_model.say("Restricted")
@@ -2387,7 +2395,7 @@ async def test_bootstrap_projects_then_aligns_and_captures_final_files(env, loca
         {
             "name": "workspace",
             "environment_id": identity,
-            "working_directory": "/a",
+            "working_directory": str(root / "a"),
             "permission_ceiling": {"operations": ["environment.computer.observe"]},
         }
     )
@@ -2397,8 +2405,8 @@ async def test_bootstrap_projects_then_aligns_and_captures_final_files(env, loca
     assert (await act(env, "DELETE", identity))[0] == 202
     await advance(env.runtime, identity, owner="test")
     async with transaction(env.runtime.storage) as session:
-        assert await session.get(EnvironmentBootstrapSnapshotRow, (identity, "/a")) is None
-        assert await session.get(EnvironmentBootstrapSnapshotRow, (identity, "/b")) is None
+        assert await session.get(EnvironmentBootstrapSnapshotRow, (identity, str(root / "a"))) is None
+        assert await session.get(EnvironmentBootstrapSnapshotRow, (identity, str(root / "b"))) is None
 
 
 async def test_warmup_reuses_the_inflight_operation_and_outlives_text_completion(
@@ -2470,7 +2478,7 @@ async def test_warmup_reuses_the_inflight_operation_and_outlives_text_completion
                 agent = await runs_kit.add_agent(env, f"warmup-{call_tool}", model, **config)
             gate = asyncio.Event()
             if call_tool:
-                scripted_model.call("view", {"file_path": "/workspace/AGENTS.md"}, call_id="inflight", gate=gate)
+                scripted_model.call("view", {"file_path": "AGENTS.md"}, call_id="inflight", gate=gate)
                 scripted_model.say("Handled")
             else:
                 scripted_model.say("Text only", gate=gate)

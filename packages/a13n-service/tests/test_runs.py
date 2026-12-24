@@ -660,7 +660,7 @@ async def test_an_async_subagent_runs_as_a_child_run_and_reports_back(executing,
 @pytest.mark.parametrize("mode", ["inline", "async"])
 async def test_named_subagent_uses_its_own_skill_exposure_and_review_gate(executing, scripted_model, runs_kit, mode):
     skill = "platform-operations"
-    catalog_path = "/platform-instance/catalog.json"
+    catalog_path = "/catalog.json"
     agent = await runs_kit.delegating(
         executing,
         scripted_model,
@@ -676,7 +676,7 @@ async def test_named_subagent_uses_its_own_skill_exposure_and_review_gate(execut
                     skill: {
                         "trigger_override": {
                             "mode": "append",
-                            "rules": [{"kind": "file_path", "path": catalog_path}],
+                            "rules": [{"kind": "file_path", "alias": "builtin-instance", "path": catalog_path}],
                         }
                     }
                 },
@@ -689,7 +689,9 @@ async def test_named_subagent_uses_its_own_skill_exposure_and_review_gate(execut
     )
     scripted_model.say("Parent complete", to="coordinator")
     for call_id in ("worker-first", "worker-reviewed"):
-        scripted_model.call("view", {"file_path": catalog_path}, call_id=call_id, to="worker")
+        scripted_model.call(
+            "view", {"alias": "builtin-instance", "file_path": catalog_path}, call_id=call_id, to="worker"
+        )
     scripted_model.say("Worker complete", to="worker")
     if mode == "async":
         scripted_model.say("Child result received", to="coordinator")

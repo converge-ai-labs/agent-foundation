@@ -21099,6 +21099,18 @@
       "OccurrenceSnapshot": {
         "additionalProperties": false,
         "properties": {
+          "environment_paths": {
+            "anyOf": [
+              {
+                "const": "alias",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment Paths"
+          },
           "invocation": {
             "$ref": "#/components/schemas/ScheduleInvocation-Output"
           },

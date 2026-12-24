@@ -18,7 +18,7 @@ from pydantic_ai.messages import ModelMessage
 from a13n_harness._tool_execution import RunToolExecutions
 from a13n_harness.codeact.state import CODEACT_STATE_ID, CODEACT_STATE_VERSION, CodeActStateOwner
 from a13n_harness.configuration import RunConfiguration
-from a13n_harness.environment._mount_path import parse_mount_path
+from a13n_harness.environment._mount_path import normalize_operation_path, parse_mount_path
 from a13n_harness.environment.mounts import EnvironmentFileRef
 from a13n_harness.identity import AgentIdentityRef, AgentInstanceContext
 from a13n_harness.input import ModelInputState
@@ -235,12 +235,16 @@ class RunBindings:
             self.tool_result_directory,
             self.shell_output_directory,
             self.instruction_reference_root,
-            self.retained_history_directory,
         ):
             if directory is not None:
                 if not isinstance(directory, EnvironmentFileRef):
                     raise TypeError("Environment directories must identify an alias and path")
                 parse_mount_path(directory.path)
+        if self.retained_history_directory is not None:
+            if not isinstance(self.retained_history_directory, EnvironmentFileRef):
+                raise TypeError("Retained history must identify an alias and path")
+            # A lazy mount may learn its working directory only on first use.
+            normalize_operation_path(self.retained_history_directory.path)
         if self.context_recovery_scope_id is not None and not self.context_recovery_scope_id:
             raise ValueError("context_recovery_scope_id must not be empty")
         if self.toolset_instructions is not None and not isinstance(self.toolset_instructions, bool):

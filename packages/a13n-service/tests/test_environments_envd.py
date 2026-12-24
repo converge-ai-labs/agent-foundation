@@ -348,7 +348,7 @@ async def test_a_registered_target_serves_runs_and_keeps_its_token_sealed(  # ty
     assert TOKEN not in caplog.text
 
 
-@pytest.mark.parametrize("first", ["shell", "relative", "virtual"])
+@pytest.mark.parametrize("first", ["shell", "relative", "absolute"])
 @pytest.mark.parametrize("directory", ["default", "override", "root", "session"])
 async def test_external_mount_resolves_working_directory_on_first_use(
     service, daemons, scripted_model, runs_kit, directory, first
@@ -396,7 +396,7 @@ async def test_external_mount_resolves_working_directory_on_first_use(
     steps = {
         "shell": ("shell_exec", {"command": "pwd"}, expected),
         "relative": ("view", {"file_path": marker}, content),
-        "virtual": ("view", {"file_path": f"/workspace/{marker}"}, content),
+        "absolute": ("view", {"file_path": str(Path(expected) / marker)}, content),
     }
     order = (first, *(step for step in steps if step != first))
     gate = asyncio.Event()
@@ -411,9 +411,8 @@ async def test_external_mount_resolves_working_directory_on_first_use(
     try:
         initial_request = await scripted_model.request()
         if skills:
-            [skill_path] = re.findall(r"<path>(/workspace/[^<>\s]+/code-review)</path>", json.dumps(initial_request))
-            relative = skill_path.removeprefix("/workspace/")
-            scripted_model.call("view", {"file_path": f"{relative}/SKILL.md"}, call_id="skill")
+            [skill_path] = re.findall(r"<path>(\.agents/[^<>\s]+/code-review)</path>", json.dumps(initial_request))
+            scripted_model.call("view", {"file_path": f"{skill_path}/SKILL.md"}, call_id="skill")
             scripted_model.say("Done")
         async with short_session(service.runtime.storage) as session:
             binding = await session.get(ThreadSessionBindingRow, (thread_id, environment_id, "default"))
@@ -427,7 +426,7 @@ async def test_external_mount_resolves_working_directory_on_first_use(
         request = await scripted_model.request()
         result = next(message for message in request["messages"] if message.get("tool_call_id") == step)
         payload = json.loads(result["content"])
-        assert payload["ok"], payload
+        assert payload["ok"] and payload["alias"] == "workspace", payload
         if step == "shell":
             assert payload["stdout"]["text"].strip() == expected, payload
         else:
@@ -2513,11 +2512,13 @@ async def test_app_run_hooks_use_frozen_activation_on_connect_only_environment(
         calls.append("enter")
         if abort:
             raise EnvironmentHookAbort("snapshot_required", "No snapshot is available")
-        await context.environment.files.write_text("enter.txt", "entered", mode="create")
+        async with context.environment.open_files(context.environment.select_files("enter.txt")) as files:
+            await files.write_text("enter.txt", "entered", mode="create")
 
     async def exit(context):
         calls.append("exit")
-        await context.environment.files.write_text("exit.txt", "collected before close", mode="create")
+        async with context.environment.open_files(context.environment.select_files("exit.txt")) as files:
+            await files.write_text("exit.txt", "collected before close", mode="create")
         raise EnvironmentHookAbort("archive_failed", "The archive could not be published")
 
     async def unexpected(context):
@@ -2625,7 +2626,7 @@ async def test_agent_connects_environment_between_tool_batches(service, daemons,
         )
         scripted_model.call(
             "shell_exec",
-            {"command": "printf connected > proof.txt", "alias": "dev", "cwd": "/mnt/dev"},
+            {"command": "printf connected > proof.txt", "alias": "dev"},
             call_id="after",
         )
         scripted_model.say("Done")
@@ -2635,7 +2636,7 @@ async def test_agent_connects_environment_between_tool_batches(service, daemons,
         requests = [await scripted_model.request() for _ in range(3)]
         early = next(m["content"] for m in requests[1]["messages"] if m.get("tool_call_id") == "too-early")
         assert "environment_selection_invalid" in early, early
-        assert "dev" in [m["name"] for m in environment_context(requests[1])["mounts"]]
+        assert "dev" in [m["alias"] for m in environment_context(requests[1])["mounts"]]
         after = next(m["content"] for m in requests[2]["messages"] if m.get("tool_call_id") == "after")
         assert json.loads(after).get("status", {}).get("exit_code") == 0, after
         assert not (extra.workspace / "premature.txt").exists()

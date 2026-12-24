@@ -297,7 +297,7 @@ async def preserve_history(
             lines.append(line[:1000])
             lines.extend("| " + line[offset : offset + 1000] for offset in range(1000, len(line), 1000))
         data = (header + "\n".join(lines) + "\n").encode("utf-8")
-        path = f"{directory.path.rstrip('/')}/recovery-{token_urlsafe(9)}.txt"
+        path = f"{selection.require_resolved_path().path.rstrip('/')}/recovery-{token_urlsafe(9)}.txt"
 
         async def chunks() -> AsyncIterator[bytes]:
             for offset in range(0, len(data), 64 * 1024):

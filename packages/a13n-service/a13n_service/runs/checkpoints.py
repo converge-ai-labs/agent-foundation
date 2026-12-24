@@ -37,7 +37,7 @@ from a13n_service.infra.errors import conflict
 from a13n_service.infra.objects.interface import ObjectRef, ObjectStore, new_key, read
 from a13n_service.infra.outbox import Claim, OutboxKind, OutboxRow, enqueue, prepare, settle
 from a13n_service.infra.telemetry import meter
-from a13n_service.runs import inbox
+from a13n_service.runs import deferred, inbox
 from a13n_service.runs.attempts import AttemptControl, Lease, LeaseLost, lock_thread_lease
 from a13n_service.runs.contents import ContentObject, Contents, decode, live_continuation
 from a13n_service.runs.display import Page, Snapshot, StreamPosition, Tail
@@ -50,9 +50,10 @@ if TYPE_CHECKING:
 
 # Format 2 adds the private search retention ledger; 3 adds Session hints;
 # 4 adds private App originals with separate authorization bindings.
+# 5 records deferred calls with alias-based Environment selection.
 # New workers read older formats; old workers skip newer checkpoints. Upgrade readers first.
-FORMAT = 4
-READABLE_FORMATS = (1, 2, 3, 4)
+FORMAT = 5
+READABLE_FORMATS = (1, 2, 3, 4, 5)
 
 type ObjectKind = Literal["state", "tail", "pages", "contents", "subagents", "display-contents"]
 
@@ -118,7 +119,7 @@ class PageRef(_Frozen):
 class RunState(_Frozen):
     model_config = ConfigDict(extra="allow", frozen=True)
 
-    format: Literal[1, 2, 3, 4] = FORMAT
+    format: Literal[1, 2, 3, 4, 5] = FORMAT
     harness: HarnessState
     seq: int = Field(ge=1)
     attempt: int = Field(ge=1)
@@ -207,6 +208,8 @@ def require_compatible(run: RunRow) -> StatePointer | None:
         return None
     if (pointer := StatePointer.model_validate(run.checkpoint)).format not in READABLE_FORMATS:
         raise conflict("run", run.id, "checkpoint_incompatible")
+    if pointer.format < deferred.ALIAS_PATH_FORMAT and run.status in {"accepted", "running", "waiting"}:
+        raise conflict("run", run.id, "environment_path_format_changed")
     return pointer
 
 

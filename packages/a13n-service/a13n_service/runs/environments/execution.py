@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Literal, overload
 
@@ -36,6 +36,9 @@ from a13n_harness.environment.providers import FileScopeSelection
 from a13n_harness.environment.scoped_files import ScopedFileOperator, _PreparedFile
 from a13n_harness.environment.session_recovery import EnvdSessionBorrower
 from a13n_harness.errors import EnvironmentActivationError
+from a13n_harness.providers.environment.direct_local.configuration import DirectLocalEnvironmentConfiguration
+from a13n_harness.providers.environment.direct_local.provider import DIRECT_LOCAL
+from a13n_harness.providers.environment.eip.paths import from_eip_path
 from a13n_harness.providers.environment.remote_envd.http import HTTP_ENVD
 from a13n_harness.providers.environment.remote_envd.websocket import WEBSOCKET_ENVD
 from a13n_harness.tool_execution import current_execution, execution_cleanup_active
@@ -47,6 +50,7 @@ from a13n_service.app_plugins import AppActivation
 from a13n_service.infra.db import lock, now, short_session, transaction
 from a13n_service.infra.errors import ServiceError, conflict, invalid, not_found
 from a13n_service.providers.environment import envd_policy
+from a13n_service.providers.environments.local import instance_recipe
 from a13n_service.resources.environment_instances.tables import EnvironmentBootstrapSnapshotRow
 from a13n_service.resources.environment_templates.service import read_template
 from a13n_service.resources.providers.service import resolve_provider
@@ -118,11 +122,18 @@ class Source:
 
     @property
     def configured_directory(self) -> str | None:
+        if self.descriptor.path_style is None:
+            return None
         return self.mount.directory_override or self.descriptor.working_directory
 
     def execution_directory(self, execution: EnvironmentExecution) -> str:
         live = execution.descriptor.require_working_directory()
-        return self.configured_directory or live
+        override = self.mount.directory_override
+        if override is None:
+            return live
+        if self.descriptor.path_style is None:
+            return from_eip_path(override, windows=execution.descriptor.path_style == "windows")
+        return override
 
     def skill_cache_root(self, execution: EnvironmentExecution) -> str:
         return f"{self.execution_directory(execution).rstrip('/')}/.agents/skill-cache"
@@ -202,7 +213,7 @@ class Source:
                     outlines.append(observation)
         if files or guidance is not None or outlines:
             self.observation = (
-                self.execution_directory(execution),
+                self.mount.directory_override or self.execution_directory(execution),
                 generation,
                 observed_at,
                 EnvironmentBootstrapSnapshot(
@@ -542,7 +553,10 @@ async def open_mounts(
                     {"kind": "environment", "id": environment.id, "reason": "session_configuration_unsupported"},
                 )
             transport = capabilities(validated)
-            descriptor = definition.describe_environment(validated)
+            if isinstance(validated, DirectLocalEnvironmentConfiguration):
+                descriptor = DIRECT_LOCAL.describe_environment(instance_recipe(validated, mount.environment_id, state))
+            else:
+                descriptor = definition.describe_environment(validated)
             # Service Local uses the shared Direct Local execution provider key.
             provider_key = "direct_local" if definition.type == "local" else definition.type
             device_id = (
@@ -575,7 +589,7 @@ async def open_mounts(
                 skill_cache=skill_cache if mount.name == PRIMARY else None,
                 defer_bootstrap=defer_bootstrap,
             )
-            if defer_bootstrap and (directory := source.configured_directory) is not None:
+            if defer_bootstrap and (directory := mount.directory_override or descriptor.working_directory) is not None:
                 await _load_bootstrap_snapshot(session, source, directory)
             sources.append(source)
     for source in sources:
@@ -588,7 +602,7 @@ async def open_mounts(
                 operation_guard=source.operation_guard,
                 computer_guard=source.computer_guard,
                 permission_ceiling=source.mount.permission_ceiling,
-                working_directory=source.mount.directory_override,
+                working_directory=source.configured_directory,
             )
             for source in sources
         }
@@ -636,7 +650,10 @@ class _DirectoryConnector(EnvironmentConnector):
                 # Control verifies the client's fixed cwd during Session admission.
                 # A shell-only client mount need not grant an extra directory listing.
                 if self._mount.working_directory is not None and not isinstance(self._mount.target, ClientTarget):
-                    await _check_directory(self._mount, execution.operations.files)
+                    await _check_directory(
+                        replace(self._mount, working_directory=self._source.execution_directory(execution)),
+                        execution.operations.files,
+                    )
             execution.descriptor.require_working_directory()
             await self._source.materialize_skills(execution)
             self._source.activated = True
@@ -749,7 +766,9 @@ class _MountExecution(EnvironmentExecution):
 
     @property
     def descriptor(self) -> EnvironmentDescriptor:
-        return self._execution.descriptor
+        return self._execution.descriptor.model_copy(
+            update={"working_directory": self._source.execution_directory(self._execution)}
+        )
 
     @property
     def availability(self) -> EnvironmentAvailability:
@@ -767,7 +786,7 @@ class _MountExecution(EnvironmentExecution):
 
     async def close(self) -> None:
         try:
-            await self._source.capture_bootstrap(self._execution, self._generation)
+            await self._source.capture_bootstrap(self, self._generation)
             if (cache := self._source.skill_cache) is not None and (files := self._execution.operations.files):
                 await cache.release(files, root=self._source.skill_cache_root(self._execution))
         finally:

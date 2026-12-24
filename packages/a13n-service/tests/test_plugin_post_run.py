@@ -83,10 +83,11 @@ async def test_worker_post_run_seals_before_replay_and_publishes_in_app_db(
             return Reports()
 
         async def wrap_run(self, exchange, call_next):
-            files = exchange.context.environment.files
-            await files.write_text("post-run.txt", "workspace data", mode="create")
-            result = await call_next(exchange)
-            self.contents = (await files.read_text("post-run.txt")).text
+            environment = exchange.context.environment
+            async with environment.open_files(environment.select_files("post-run.txt")) as files:
+                await files.write_text("post-run.txt", "workspace data", mode="create")
+                result = await call_next(exchange)
+                self.contents = (await files.read_text("post-run.txt")).text
             return result
 
         async def post_run(self, context):
