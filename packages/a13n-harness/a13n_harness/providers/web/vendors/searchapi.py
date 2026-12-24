@@ -9,6 +9,7 @@ import httpx2
 
 from a13n_harness._urls import require_http_url
 from a13n_harness.providers.web.contracts import WebProviderError, WebSearchRequest, WebSearchResponse
+from a13n_harness.providers.web.domains import _domain
 from a13n_harness.providers.web.options import SearchOptions
 
 from ..configuration import ApiKeyCredential, EmptyConfiguration, require_api_key
@@ -67,9 +68,13 @@ async def search(
 
 def _query(query: str, options: SearchOptions) -> str:
     # Longer lists stay with the result filters, which apply either way.
-    if 0 < len(options.allow_domains) <= MAX_DOMAINS:
+    add_allow = 0 < len(options.allow_domains) <= MAX_DOMAINS
+    add_deny = 0 < len(options.deny_domains) <= MAX_DOMAINS
+    if (add_allow or add_deny) and "OR" in query.split():
+        query = f"({query})"
+    if add_allow:
         query += f" ({' OR '.join(f'site:{domain}' for domain in options.allow_domains)})"
-    if 0 < len(options.deny_domains) <= MAX_DOMAINS:
+    if add_deny:
         query += "".join(f" -site:{domain}" for domain in options.deny_domains)
     return query
 
@@ -78,6 +83,8 @@ def _organic_rows(payload: object) -> list[dict[str, object]]:
     if not isinstance(payload, dict):
         raise WebProviderError("web_search_response_invalid")
     metadata = payload.get("search_metadata")
+    if "search_metadata" in payload and not isinstance(metadata, dict):
+        raise WebProviderError("web_search_response_invalid")
     if isinstance(metadata, dict) and metadata.get("status", "Success") != "Success":
         raise WebProviderError("web_search_failed")
     error = payload.get("error")
@@ -110,20 +117,26 @@ def _is_http_url(value: str) -> bool:
 
 def _is_google_redirect(link: str) -> bool:
     parsed = urlsplit(link)
-    return parsed.hostname in {"google.com", "www.google.com"} and parsed.path == "/goto"
+    return (parsed.hostname or "").rstrip(".") in {"google.com", "www.google.com"} and parsed.path == "/goto"
 
 
 def _site_url(row: dict[str, object]) -> str:
     """Return the URL that names the result's site; a Google redirect hides it behind Google's host."""
     link = str(row["link"])
-    return f"https://{row.get('domain') or ''}/" if _is_google_redirect(link) else link
+    if not _is_google_redirect(link):
+        return link
+    try:
+        domain = _domain(_optional_text(row.get("domain")).strip())
+    except ValueError:
+        return ""
+    return f"https://{domain}/"
 
 
 def _search_fields(item: dict[str, object]) -> tuple[str, object, str]:
     title = _optional_text(item.get("title"))
     link = item["link"]
     if isinstance(link, str) and _is_google_redirect(link):
-        domain = _optional_text(item.get("domain"))
+        domain = _optional_text(item.get("domain")).strip()
         title = f"{title} ({domain})" if title and domain else title or domain
     return title, link, _optional_text(item.get("snippet"))
 

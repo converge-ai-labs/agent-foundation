@@ -13,19 +13,6 @@ SUCCESS = {"search_metadata": {"status": "Success"}}
 REDIRECT = "https://www.google.com/goto?url="
 
 
-class SearchApiEndpointPolicy:
-    async def validate(self, endpoint: str) -> str:
-        assert endpoint == searchapi.SEARCH_URL
-        return endpoint
-
-
-def transport(handler) -> WebProviderTransport:
-    return WebProviderTransport(
-        client_factory=lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
-        endpoint_policy=SearchApiEndpointPolicy(),
-    )
-
-
 async def run_search(
     providers,
     response: httpx2.Response,
@@ -37,14 +24,16 @@ async def run_search(
     requests: list[httpx2.Request] | None = None,
 ) -> WebSearchResponse:
     def handle(request: httpx2.Request) -> httpx2.Response:
+        assert str(request.url.copy_with(query=None)) == searchapi.SEARCH_URL
         if requests is not None:
             requests.append(request)
         return response
 
+    transport = WebProviderTransport(client_factory=lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(handle)))
     async with providers["searchapi"].open(
         {},
         {"api_key": key},
-        transport=transport(handle),
+        transport=transport,
         options=options or SearchOptions(max_results=10),
     ) as web:
         return await web.search(WebSearchRequest(query=query, limit=limit))
@@ -107,8 +96,9 @@ async def test_deny_list_checks_the_reported_site_of_redirects(providers) -> Non
     rows = [
         {"title": "Denied", "link": "https://private.test/1", "domain": "private.test"},
         {"title": "Denied redirect", "link": f"{REDIRECT}a", "domain": "www.private.test"},
+        {"title": "Denied redirect", "link": "https://www.google.com./goto?url=d", "domain": "private.test"},
         {"title": "Unknown redirect", "link": f"{REDIRECT}b"},
-        {"title": "Redirect", "link": f"{REDIRECT}c", "domain": "example.com"},
+        {"title": "Redirect", "link": f"{REDIRECT}c", "domain": " example.com "},
         {"title": "Google page", "link": "https://www.google.com/about", "domain": "www.google.com"},
     ]
     options = SearchOptions(max_results=10, deny_domains=("private.test", "other.test"))
@@ -122,7 +112,7 @@ async def test_deny_list_checks_the_reported_site_of_redirects(providers) -> Non
     assert [item.title for item in result.results] == ["Redirect (example.com)", "Google page"]
 
     denied = await run_search(
-        providers, httpx2.Response(200, json=SUCCESS | {"organic_results": rows[:3]}), options=options
+        providers, httpx2.Response(200, json=SUCCESS | {"organic_results": rows[:4]}), options=options
     )
     assert denied.results == ()
 
@@ -156,6 +146,36 @@ async def test_allow_list_checks_the_reported_site_of_redirects(providers) -> No
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "options",
+    [
+        SearchOptions(deny_domains=("private.test",)),
+        SearchOptions(allow_domains=("example.com", "google.com")),
+    ],
+    ids=["deny", "allow"],
+)
+async def test_restricted_search_drops_redirects_with_malformed_domains(providers, options: SearchOptions) -> None:
+    rows = [
+        {"title": "Redirect", "link": f"{REDIRECT}{index}", "domain": domain}
+        for index, domain in enumerate(
+            ("private.test@example.com", "example.com/foo", "example.com:443", "exam ple.com", "   ")
+        )
+    ]
+    rows.append({"title": "Direct", "link": "https://example.com/"})
+    result = await run_search(
+        providers, httpx2.Response(200, json=SUCCESS | {"organic_results": rows}), options=options
+    )
+    assert [item.title for item in result.results] == ["Direct"]
+
+
+@pytest.mark.anyio
+async def test_whitespace_only_redirect_domain_is_not_added_to_title(providers) -> None:
+    rows = [{"title": "Redirect", "link": f"{REDIRECT}a", "domain": "   "}]
+    result = await run_search(providers, httpx2.Response(200, json=SUCCESS | {"organic_results": rows}))
+    assert [item.title for item in result.results] == ["Redirect"]
+
+
+@pytest.mark.anyio
 async def test_allow_list_fails_only_when_every_match_is_a_redirect(providers) -> None:
     options = SearchOptions(allow_domains=("example.com",))
     match = {"title": "Match", "link": f"{REDIRECT}a", "domain": "example.com"}
@@ -171,13 +191,42 @@ async def test_allow_list_fails_only_when_every_match_is_a_redirect(providers) -
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("query", "options", "expected"),
+    [
+        ("python OR rust", SearchOptions(), "python OR rust"),
+        ("python OR rust", SearchOptions(allow_domains=("example.com",)), "(python OR rust) (site:example.com)"),
+        ("python OR rust", SearchOptions(deny_domains=("example.com",)), "(python OR rust) -site:example.com"),
+        (
+            "python OR rust",
+            SearchOptions(allow_domains=("example.com", "example.org"), deny_domains=("old.example.com",)),
+            "(python OR rust) (site:example.com OR site:example.org) -site:old.example.com",
+        ),
+        ("python or rust", SearchOptions(allow_domains=("example.com",)), "python or rust (site:example.com)"),
+    ],
+)
+async def test_domain_operators_apply_to_the_whole_query(
+    providers, query: str, options: SearchOptions, expected: str
+) -> None:
+    requests: list[httpx2.Request] = []
+    await run_search(providers, httpx2.Response(200, json=SUCCESS), query=query, options=options, requests=requests)
+    assert requests[0].url.params["q"] == expected
+
+
+@pytest.mark.anyio
 async def test_long_domain_lists_stay_with_the_result_filter(providers) -> None:
     domains = tuple(f"site{index}.example.com" for index in range(searchapi.MAX_DOMAINS + 1))
     for count, operators in ((searchapi.MAX_DOMAINS, searchapi.MAX_DOMAINS), (searchapi.MAX_DOMAINS + 1, 0)):
         for options in (SearchOptions(allow_domains=domains[:count]), SearchOptions(deny_domains=domains[:count])):
             requests: list[httpx2.Request] = []
-            await run_search(providers, httpx2.Response(200, json=SUCCESS), options=options, requests=requests)
-            assert requests[0].url.params["q"].count("site:") == operators
+            query = "python OR rust"
+            await run_search(
+                providers, httpx2.Response(200, json=SUCCESS), query=query, options=options, requests=requests
+            )
+            sent_query = requests[0].url.params["q"]
+            assert sent_query.count("site:") == operators
+            if not operators:
+                assert sent_query == query
 
 
 @pytest.mark.anyio
@@ -239,6 +288,8 @@ async def test_search_reports_upstream_failures_without_their_text(payload: obje
         [],
         {},
         {"search_metadata": "Success"},
+        {"search_metadata": "Error", "organic_results": [{"link": "https://example.com/"}]},
+        {"search_metadata": None, "organic_results": [{"link": "https://example.com/"}]},
         {"search_metadata": {}},
         {"search_metadata": {"id": "search_1"}},
         SUCCESS | {"organic_results": None},
