@@ -175,7 +175,9 @@ The span is current during all causal run execution, including Harness, Pydantic
 
 `harness.skills.resolve` covers actual catalog scanning, selection and revision validation at Capability binding, not an artificial preparation stage. It starts only when resolution executes. These three structural spans add no new metrics.
 
-The owning Run exposes bounded `a13n.skills.available` and `a13n.skills.accessed` name lists, at most 16 entries each, with available count/omitted count, total access count and accessed-list truncation. `access_count` counts successful recognized reads, including repeated or partial reads; it is not a unique-skill count. A successful ordinary `SKILL.md` read marks its native tool span with `a13n.skill.name`, `a13n.skill.source_id` and `a13n.skill.tool_id`. Catalog discovery is not document access. Access is not proof of a full read, model compliance, or use from earlier history; shell or unrecognized readers are not inferred. These summaries never aggregate another logical Run or propagate to descendants. Observation metadata aliases expose the available/accessed lists for filtering. Existing skill events remain independent process-local observations.
+The owning Run exposes bounded `a13n.skills.available` and `a13n.skills.accessed` name lists, at most 16 entries each, with available count/omitted count, total access count and accessed-list truncation. `access_count` counts successful recognized reads, including repeated or partial reads; it is not a unique-skill count. A successful ordinary `SKILL.md` read marks its native tool span with `a13n.skill.name`, `a13n.skill.source_id` and `a13n.skill.tool_id`. Catalog discovery is not document access. Access is not proof of a full read, model compliance, or use from earlier history; shell or unrecognized readers are not inferred. The Run keeps both lists local and exposes them for filtering through `langfuse.observation.metadata.skills_available` and `langfuse.observation.metadata.skills_accessed`. Skill events remain independent process-local observations.
+
+Each recording primary model request gets the owning Run's resolved catalog in `langfuse.observation.skills_available`, a JSON string such as `[{"name":"review"}]`. Of the first 16 catalog entries, only original names of 1–128 Unicode code points qualify. The projection omits versions and excludes auxiliary tool-review and media-understanding requests.
 
 ### Phase-Local Data
 
@@ -249,7 +251,7 @@ The Host places process and deployment facts on the OpenTelemetry `Resource`, in
 | `a13n.actor`                    | logical run and selected descendants                        | Trusted Host-selected execution actor, when present.                              |
 | `a13n.model_attempt.index`      | Pydantic Agent-attempt enrichment                           | Zero-based bounded attempt ordinal.                                               |
 | `a13n.observation.name`         | logical run and selected descendants, when supplied         | Host-selected stable work-unit display and grouping name.                         |
-| `a13n.observation.session.id`   | logical run and selected descendants, when supplied         | Host-selected product-session correlation.                                        |
+| `a13n.observation.session.id`   | logical run and selected descendants                        | Trace-wide product-session correlation.                                           |
 | `a13n.observation.labels`       | logical run and selected descendants, when supplied         | Bounded Host-selected filtering labels.                                           |
 | `a13n.observation.metadata.*`   | logical run and selected descendants, when supplied         | Bounded scalar Host metadata under validated keys.                                |
 | `a13n.capability.id`            | Harness operation span, when one Capability owns it         | Stable Capability correlation.                                                    |
@@ -260,24 +262,26 @@ The Host places process and deployment facts on the OpenTelemetry `Resource`, in
 
 These identifiers grant no authority, durability, provider access, or lifecycle truth. Only the conventional `agent_id` and `user_id` claims are projected from `AgentIdentityRef.claims`; arbitrary claims and `AgentInstanceContext.host_refs` are never flattened into telemetry. Each projected identity or lineage value must contain no NUL, be UTF-8 encodable, and encode to at most 1024 bytes. An unsafe or over-limit value is omitted rather than truncated, so Observation cannot create a false correlation collision or change execution. The Harness never projects arbitrary `RunBindings.metadata`, credentials, grants, provider-native state, prompt-cache selectors, opaque handles, native paths, raw URLs, content, or unbounded values into `a13n.*` attributes.
 
-`HarnessObservationContext` is a fresh input to each logical Run, separate from `RunBindings.metadata`. Its `name`, `session_id`, `labels`, and `metadata` attach to the logical-run span and propagate to Harness-selected descendants, with [automatic vendor aliases](#automatic-correlation-and-presentation). The context is not continuation state, model context, event data, usage, or authority.
+`HarnessObservationContext` is a fresh input to each logical Run, separate from `RunBindings.metadata`. Its `name`, `session_id`, `labels`, and `metadata` supply correlation for the logical-run span and Harness-selected descendants under the [trace grouping rules](#automatic-correlation-and-presentation). The context is not continuation state, model context, event data, usage, or authority.
 
 The optional name and session ID are non-empty UTF-8 strings of at most 256 bytes. The context accepts up to 16 unique non-empty labels of at most 64 UTF-8 bytes and up to 16 metadata entries. Metadata keys match `[a-z][a-z0-9_.-]*` and contain at most 64 characters. Values are strings of at most 256 UTF-8 bytes without NUL, booleans, signed 64-bit integers, or finite floats.
 
 `root_attributes` attaches up to 32 Host-selected string attributes only to the logical-run span. These attributes remain present independently of trace-content capture, and do not propagate to descendants, appear in metrics, or receive automatic vendor aliases. The Host owns naming and pre-export redaction.
 
-Root attribute keys contain 1–128 UTF-8 encodable characters, exclude ASCII controls, and cannot start with the reserved `a13n.` or `langfuse.` prefixes. Values are strings of at most 256 UTF-8 bytes without NUL; empty strings are allowed. The context copies and freezes the mapping. Invalid context fails before execution.
+Root attribute keys contain 1–128 UTF-8 encodable characters and exclude ASCII controls. Harness reserves the `a13n.` and `langfuse.` prefixes and the exact keys `session.id` and `user.id`. Values are strings of at most 256 UTF-8 bytes without NUL; empty strings are allowed. The context copies and freezes the mapping. Invalid context fails before execution.
 
 ### Automatic Correlation and Presentation
 
 Enrichment applies to logical Runs, material Harness operations, and native Pydantic spans, including tool validation and output processing. It works with explicit providers, environment-selected providers, and Service-owned Harness instrumentation without adding processors to those providers. Providers, resources, samplers, exporters, and lifecycle remain Host-owned. Hosts can use `HarnessInstrumentation.get_tracer(scope)` and its ordinary `start_as_current_span()` scopes to propagate the same bounded attributes from a Host operation. Disabled tracer selection returns a no-op tracer. Arbitrary third-party spans are not taken over or retroactively rewritten.
 
-Propagation is process-local and trace-identity guarded, not network baggage or a persistent span registry. Explicit span-local values win; a bounded child metadata map has priority over inherited entries. A new logical Run replaces instance identity, including omitting absent claims rather than inheriting them from a caller. A different Thread defaults to its own session and does not inherit another Thread's subagent role. A detached trace receives only its explicitly supplied context, not its linked parent's attributes. Status, observation type, usage, cost, payloads, and exception data are never inherited.
+Propagation is process-local and scoped to one trace. An inline Run inherits the enclosing observation session even when it selects a different Thread or supplies a conflicting `session_id`. Without an inherited session, a Run uses `HarnessObservationContext.session_id`, then its actual Thread ID, then an empty string if neither is available. A link to another trace carries no inherited attributes.
+
+Other span-local values take precedence, including bounded child metadata. Each Run replaces instance identity and omits absent claims. A Thread change clears the inherited subagent role. Status, observation type, usage, cost, payloads, and exception data are never inherited.
 
 The automatic aliases are:
 
-- observation name, session and labels map to `langfuse.trace.name`, `langfuse.session.id`, and `langfuse.trace.tags`; absent an explicit session, a Run defaults to its actual Thread;
-- a trusted conventional user claim maps to `langfuse.user.id`; no identity subject or generated user value substitutes for it;
+- `a13n.observation.session.id` maps to `session.id` and the trusted `a13n.user.id` claim maps to `user.id`; the identity subject never substitutes for a missing user claim;
+- observation name and labels map to `langfuse.trace.name` and `langfuse.trace.tags`;
 - bounded Thread, Run, instance, delegation and UI operation identifiers map to filterable `langfuse.observation.metadata.*` fields;
 - validated Host metadata maps to both `langfuse.observation.metadata.*` and `langfuse.trace.metadata.*`; scalar aliases are deterministic strings while neutral fields retain scalar types;
 - native Agent, model and tool operations receive `agent`, `generation` and `tool` observation types; a span's explicit type takes precedence;
@@ -288,6 +292,8 @@ The Harness does not detect backend URLs, select a vendor profile engine, invent
 ### Pydantic AI Fields
 
 Pydantic AI owns its `gen_ai.*` model, provider, Agent, conversation, tool, request, response, and usage fields together with its `logfire.msg` and `logfire.json_schema` display hints. The Harness does not copy them into `a13n.*` synonyms.
+
+Harness selects Pydantic AI instrumentation version 6. Tool responses use the `tool` role and retries unrelated to a tool use `system`. Model requests include message history subject to the content policy (`include_message_history=True`). Agent spans report totals under `gen_ai.aggregated_usage.*` (`use_aggregated_usage_attribute_names=True`), separate from per-request usage.
 
 Each `ModelAttempt` supplies:
 
@@ -411,7 +417,7 @@ The Harness never calls `set_tracer_provider()` or `set_meter_provider()`, selec
 
 ### Langfuse v4
 
-Langfuse v4 is the primary optional vendor profile. The Host initializes the OTel-native Langfuse SDK against the same `TracerProvider` supplied to the Harness. Its export predicate retains every `a13n-harness` span together with spans accepted by Langfuse's documented default GenAI predicate.
+Langfuse v4 is the primary optional vendor profile. The Host can export OTLP directly or initialize the OTel-native Langfuse SDK against the same `TracerProvider` supplied to the Harness. The SDK export predicate retains every `a13n-harness` span together with spans accepted by Langfuse's documented default GenAI predicate.
 
 A Host-owned outer span that is intended to appear in Langfuse is retained through the default Langfuse predicate or an explicit predicate for its instrumentation scope. The Host composes any separately approved provider or transport scopes explicitly. It does not replace the default predicate with a Harness-only scope filter because that would drop Pydantic descendants.
 
@@ -419,9 +425,9 @@ For a Langfuse-first Host, `start_as_current_observation()` may own the outer Ho
 
 The automatic correlation mapping above requires neither a Langfuse SDK nor an installed enrichment processor. Hosts may separately use documented Langfuse propagation or a processor for independently instrumented scopes and deployment facts such as version, release, and environment. That policy does not reinterpret arbitrary identity claims or `RunBindings.metadata`. All paths enrich existing spans rather than create duplicate Harness, model, or tool observations.
 
-`langfuse.session.id` defaults to the actual Harness Thread. A Host may explicitly select a broader product conversation through `HarnessObservationContext.session_id`. It never changes the State-owned Thread, Pydantic conversation correlation, provider model session, or prompt-cache affinity.
+Langfuse groups the trace by `session.id`. Inline children keep their own `a13n.thread.id` and native `gen_ai.conversation.id` within that session. A linked asynchronous child starts a new trace and selects its own session. Grouping leaves provider model sessions and prompt-cache affinity unchanged.
 
-Langfuse v4 derives trace input and output from the root observation. A Host that intentionally needs trace-level input/output creates a meaningful bounded Host root and uses `langfuse.observation.input` and `langfuse.observation.output` JSON strings; it does not use deprecated trace input/output attributes or dump all bindings, state, events, or usage records. When `harness.run` is the root, the trace remains content-safe and carries only the bounded observation context, not prompt or output. Pydantic-owned model and tool input/output follow `HarnessTraceContent`; internal compaction, multimodal-understanding, and inline-child executions retain their ordinary causal parentage and do not receive duplicate Host observations solely to improve vendor presentation.
+Langfuse v4 derives trace input and output from the root observation. A Host that intentionally needs trace-level input/output creates a meaningful bounded Host root and uses `langfuse.observation.input` and `langfuse.observation.output` JSON strings; it does not use deprecated trace input/output attributes or dump all bindings, state, events, or usage records. When `harness.run` is the root, its bounded input and output follow `HarnessTraceContent`. Pydantic-owned model and tool input/output follow `HarnessTraceContent`; internal compaction, multimodal-understanding, and inline-child executions retain their ordinary causal parentage and do not receive duplicate Host observations solely to improve vendor presentation.
 
 Pydantic model requests use Langfuse's supported GenAI generation mapping. The automatic `langfuse.observation.type` alias supplies Agent/tool presentation on existing spans, not duplicate SDK-created observations. Independently created spans remain their instrumentor's responsibility.
 

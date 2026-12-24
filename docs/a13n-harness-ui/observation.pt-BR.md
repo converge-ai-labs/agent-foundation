@@ -8,28 +8,23 @@ Use o rastreamento para identificar onde uma execução gastou tempo, quais mode
 
 ## Ative a exportação automática por OTLP
 
-1. Abra um terminal compatível com Bash. Defina a política de rastreamento, a URL base do coletor e suas credenciais:
+1. **Verifique a exportação com `none`.** Em um terminal compatível com Bash, configure a URL e as credenciais do coletor. Para Langfuse ou Logfire, use o endpoint e os cabeçalhos da seção correspondente abaixo.
 
    ```bash
    export A13N_HARNESS_TRACE_LEVEL=verbose
    export A13N_HARNESS_TRACE_CONTENT=none
    export A13N_HARNESS_METRICS=off
    export OTEL_SERVICE_NAME=a13n-harness-ui
+   export OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=local
    export OTEL_TRACES_EXPORTER=otlp
    export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
    export OTEL_EXPORTER_OTLP_ENDPOINT=https://your-collector.example
    export OTEL_EXPORTER_OTLP_HEADERS='Authorization=YOUR_COLLECTOR_CREDENTIAL'
    ```
 
-2. Substitua os valores de exemplo para endpoint e cabeçalhos. Se usar Langfuse ou Logfire, siga a seção correspondente abaixo. Na primeira verificação, mantenha `trace_content=none`.
+   Inicie `a13n-harness-ui` ou `a13n-harness-ui webui`, envie uma mensagem curta de teste e procure `harness_ui.root`, `harness.run` e os spans do modelo no coletor. Com `none`, você vê os tempos e os IDs, sem o conteúdo do prompt ou da resposta.
 
-3. Inicie o Harness UI no mesmo terminal:
-
-   ```console
-   a13n-harness-ui
-   ```
-
-4. Envie uma mensagem curta de teste. Após receber a resposta, localize `harness_ui.root` no coletor e expanda o span `harness.run` e os spans do modelo. Para testar a WebUI, inicie `a13n-harness-ui webui` no mesmo ambiente.
+2. **Confira o conteúdo com `standard`.** Se a política de exportação permitir o envio do histórico da conversa e do conteúdo das ferramentas, execute `export A13N_HARNESS_TRACE_CONTENT=standard`, reinicie o Harness UI e envie outra mensagem. Confira as mensagens do modelo e os resultados das ferramentas no novo trace.
 
 Defina as variáveis de ambiente **antes** de iniciar a CLI, a WebUI ou o aplicativo integrado. `OTEL_EXPORTER_OTLP_ENDPOINT` é uma URL base. A opção específica para traces, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, precisa incluir `/v1/traces`. Remova configurações conflitantes em `OTEL_EXPORTER_OTLP_TRACES_*` ao trocar de backend.
 
@@ -41,16 +36,20 @@ Se nenhum trace chegar, verifique o endpoint, as credenciais, as opções espec�
 
 ## Langfuse
 
-Mantenha a política acima e substitua o endpoint e os cabeçalhos:
+Use o endpoint da sua região ou a URL da sua própria instância. Para autenticação Bearer, informe o token do Langfuse e o ID do projeto:
 
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=https://cloud.langfuse.com/api/public/otel
+export OTEL_EXPORTER_OTLP_HEADERS='Authorization=Bearer%20YOUR_TOKEN,langfuse-project-id=YOUR_PROJECT_ID,x-langfuse-ingestion-version=4'
+```
+
+Para autenticação Basic, substitua os cabeçalhos pela linha abaixo. Codifique `public-key:secret-key` em base64 em uma única linha. Os dois exemplos usam a ingestão em tempo real da v4 via OTLP.
+
+```bash
 export OTEL_EXPORTER_OTLP_HEADERS='Authorization=Basic%20BASE64_PUBLIC_KEY_COLON_SECRET_KEY,x-langfuse-ingestion-version=4'
 ```
 
-Codifique `public-key:secret-key` do projeto em base64 em uma única linha e use o valor no lugar do exemplo. Escolha o endpoint da região do projeto ou do servidor auto-hospedado. O cabeçalho `x-langfuse-ingestion-version=4` seleciona a ingestão em tempo real v4. A integração usa OTLP diretamente e dispensa o SDK do Langfuse.
-
-Após uma execução de teste, procure pelo ID da thread como ID de sessão no Langfuse. Cada turno tem um trace próprio. Subagentes assíncronos usam seus próprios IDs de thread e de sessão. Filtre os metadados por `root_thread_id` para encontrar toda a hierarquia. O Harness acrescenta nomes, tags e metadados de correlação a alguns spans descendentes e preserva os registros nativos de modelos, tokens e ferramentas.
+No Langfuse, procure o ID da Thread em `session.id`. Cada turno tem seu próprio trace. As execuções filhas inline compartilham a sessão; as assíncronas iniciam traces vinculados com o próprio ID da Thread como `session.id`. Filtre por `root_thread_id` para ver toda a família.
 
 ## Logfire
 

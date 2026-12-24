@@ -88,6 +88,7 @@ if __name__ == "__main__":
 
 - チャネル名など、一部の子スパンにも引き継ぐコンテキストには `metadata` を使います。注文 ID のように、実行の `harness.run` スパンだけに記録する業務上の識別子には `root_attributes` を使います。
 - 属性は最大 32 個、キーは 1〜128 文字、文字列値は UTF-8 で最大 256 バイトです。`trace_content="none"` の場合でもエクスポートされるため、機密性のある値は Harness に渡す前にホストでマスキングしてください。
+- `root_attributes` では `a13n.*`、`langfuse.*`、`session.id`、`user.id` は予約済みです。会話ごとにトレースをまとめるには `HarnessObservationContext.session_id` を設定します。既定値は Thread ID です。インラインの Run は親とセッションを共有し、独自の `a13n.thread.id` を保持します。Harness は信頼できる `user_id` クレームからのみ `user.id` を出力します。
 
 トレースでは `harness.run` の下に、`harness.prepare`、`harness.skills.resolve`、エージェント・モデル・ツールのネイティブスパン、`harness.operation`（復旧、委任、引き継ぎ、圧縮、ツール審査）、`harness.finalize` が入ります。ホストに `instrumentation.get_tracer("agent-host")` から取得したアクティブなスパンがある場合は、その配下に入ります。メトリクスは `a13n-harness` スコープで発行されます。
 
@@ -110,7 +111,7 @@ if __name__ == "__main__":
   opentelemetry-instrument python app.py
   ```
 - **Logfire:** `LOGFIRE_TOKEN`、`LOGFIRE_SERVICE_NAME=agent-worker`、`A13N_HARNESS_TRACE_LEVEL=verbose`、`A13N_HARNESS_METRICS=standard` を設定し、`HarnessBuilder()` を構築する**前に** `logfire.configure()` を呼び出します。
-- **Langfuse（OTLP v4 経由のトレース。`A13N_HARNESS_METRICS=off` は維持）:** `OTEL_EXPORTER_OTLP_ENDPOINT="$LANGFUSE_BASE_URL/api/public/otel"` と `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic <base64(pk:sk)>,x-langfuse-ingestion-version=4"` を設定します。ローカルの場合は `make langfuse-up` を実行し、`http://127.0.0.1:3000` を使うこともできます。Python で `LangfuseSpanProcessor` を使う場合は、`should_export_span` の対象に `"a13n-harness"` を含めます。
+- **Langfuse（OTLP v4 経由のトレース。`A13N_HARNESS_METRICS=off` は維持）:** `OTEL_EXPORTER_OTLP_ENDPOINT="$LANGFUSE_BASE_URL/api/public/otel"` と `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic%20<base64(pk:sk)>,x-langfuse-ingestion-version=4"` を設定します。ローカルの場合は `make langfuse-up` を実行し、`http://127.0.0.1:3000` を使うこともできます。Python で `LangfuseSpanProcessor` を使う場合は、`should_export_span` の対象に `"a13n-harness"` を含めます。
 
 ### OTLP トレースリクエストのサイズを制限する
 

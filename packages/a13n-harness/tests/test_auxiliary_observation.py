@@ -17,6 +17,7 @@ from a13n_harness import (
     HarnessState,
     HarnessTraceContent,
     RunBindings,
+    RunPreparationContext,
 )
 from a13n_harness.capabilities import (
     AgentToolReviewer,
@@ -27,6 +28,7 @@ from a13n_harness.capabilities import (
     ToolReviewConfig,
 )
 from a13n_harness.environment import DynamicEnvironmentCapability, DynamicEnvironmentConfiguration
+from a13n_harness.observation import observe_skill_catalog
 from a13n_harness.tools import (
     HarnessTool,
     ToolPermissions,
@@ -132,8 +134,13 @@ async def test_auxiliary_models_are_native_descendants_of_the_invoking_tool(
     executable = HarnessBuilder(
         instrumentation=HarnessInstrumentation(tracer_provider=provider, trace_content=content)
     ).build(AgentSpec(), output_type=str, model=FunctionModel(stream_function=main_model), capabilities=capabilities)
+
+    async def input_factory(context: RunPreparationContext) -> str:
+        observe_skill_catalog(["primary-only"])
+        return "inspect"
+
     result = await executable.run(
-        "inspect",
+        input_factory=input_factory,
         bindings=RunBindings.embedded(environment=_environment(tmp_path)),
     )
     assert result.output_or_raise() == "done"
@@ -172,6 +179,13 @@ async def test_auxiliary_models_are_native_descendants_of_the_invoking_tool(
         and span.attributes.get("gen_ai.operation.name") == "chat"
     ]
     assert len(model_spans) == 1
+    assert "langfuse.observation.skills_available" not in model_spans[0].attributes
+    catalogs = [
+        json.loads(span.attributes["langfuse.observation.skills_available"])
+        for span in spans
+        if "langfuse.observation.skills_available" in span.attributes
+    ]
+    assert catalogs == [[{"name": "primary-only"}]] * requests
     root = next(span for span in spans if span.name == "harness.run")
     assert sum(span.name == "harness.run" for span in spans) == 1
     for span in [auxiliary, *model_spans]:

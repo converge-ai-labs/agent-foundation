@@ -8,28 +8,23 @@ description: Harness UI의 OpenTelemetry 추적과 메트릭을 Logfire, Langfus
 
 ## 자동 OTLP 내보내기 활성화
 
-1. Bash 호환 터미널을 열어 추적 정책, 수집기 기본 URL, 자격 증명을 설정합니다.
+1. **`none`으로 내보내기를 확인합니다.** Bash 호환 터미널에서 수집기 URL과 인증 정보를 설정합니다. Langfuse나 Logfire를 사용한다면 아래 해당 섹션의 엔드포인트와 헤더를 사용하세요.
 
    ```bash
    export A13N_HARNESS_TRACE_LEVEL=verbose
    export A13N_HARNESS_TRACE_CONTENT=none
    export A13N_HARNESS_METRICS=off
    export OTEL_SERVICE_NAME=a13n-harness-ui
+   export OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=local
    export OTEL_TRACES_EXPORTER=otlp
    export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
    export OTEL_EXPORTER_OTLP_ENDPOINT=https://your-collector.example
    export OTEL_EXPORTER_OTLP_HEADERS='Authorization=YOUR_COLLECTOR_CREDENTIAL'
    ```
 
-2. 엔드포인트와 헤더 자리표시자를 실제 값으로 바꿉니다. Langfuse 또는 Logfire에는 아래의 해당 절을 참고합니다. 첫 확인에서는 `trace_content=none`을 유지합니다.
+   `a13n-harness-ui` 또는 `a13n-harness-ui webui`를 시작하고 짧은 테스트 메시지를 보냅니다. 수집기에서 `harness_ui.root`, `harness.run` 및 모델 스팬을 찾습니다. `none`에서는 소요 시간과 ID를 볼 수 있으며 프롬프트와 응답 본문은 생략됩니다.
 
-3. 같은 터미널에서 Harness UI를 시작합니다.
-
-   ```console
-   a13n-harness-ui
-   ```
-
-4. 짧은 테스트 프롬프트를 보냅니다. 답변 뒤 수집기에서 `harness_ui.root`를 찾아 `harness.run`과 모델 스팬을 펼칩니다. WebUI를 확인하려면 같은 환경에서 `a13n-harness-ui webui`를 시작합니다.
+2. **`standard`로 내용을 확인합니다.** 내보내기 정책에서 대화 기록과 도구 내용 전송을 허용한다면 `export A13N_HARNESS_TRACE_CONTENT=standard`를 실행하고 Harness UI를 다시 시작한 뒤 새 메시지를 보냅니다. 새 추적에서 모델 메시지와 도구 결과를 확인하세요.
 
 환경 변수는 CLI, WebUI 또는 임베딩 앱을 시작하기 **전에** 설정해야 합니다. `OTEL_EXPORTER_OTLP_ENDPOINT`는 기본 URL이고, 신호별 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`는 `/v1/traces`를 포함해야 합니다. 백엔드를 바꿀 때는 충돌하는 `OTEL_EXPORTER_OTLP_TRACES_*` 재정의를 지웁니다.
 
@@ -41,16 +36,20 @@ description: Harness UI의 OpenTelemetry 추적과 메트릭을 Logfire, Langfus
 
 ## Langfuse
 
-위 추적 정책을 유지하고 엔드포인트와 헤더를 다음과 같이 바꿉니다.
+해당 리전의 엔드포인트나 자체 호스팅 URL을 사용합니다. Bearer 인증에는 Langfuse 토큰과 프로젝트 ID를 입력하세요.
 
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=https://cloud.langfuse.com/api/public/otel
+export OTEL_EXPORTER_OTLP_HEADERS='Authorization=Bearer%20YOUR_TOKEN,langfuse-project-id=YOUR_PROJECT_ID,x-langfuse-ingestion-version=4'
+```
+
+Basic 인증을 사용하려면 헤더를 다음 줄로 바꿉니다. `public-key:secret-key`를 한 줄의 Base64 문자열로 인코딩하세요. 두 예시 모두 OTLP를 통해 v4 실시간 수집을 사용합니다.
+
+```bash
 export OTEL_EXPORTER_OTLP_HEADERS='Authorization=Basic%20BASE64_PUBLIC_KEY_COLON_SECRET_KEY,x-langfuse-ingestion-version=4'
 ```
 
-프로젝트의 `public-key:secret-key`를 한 줄의 Base64 값으로 인코딩해 자리표시자를 바꿉니다. 프로젝트 리전 또는 셀프 호스팅 서버에 맞는 엔드포인트를 선택합니다. `x-langfuse-ingestion-version=4` 헤더는 실시간 v4 수집을 선택합니다. OTLP를 직접 사용하므로 Langfuse SDK는 필요하지 않습니다.
-
-테스트 실행 후 해당 스레드 ID를 Langfuse 세션 ID로 검색합니다. 턴마다 추적이 하나씩 있으며, 비동기 하위 실행에는 자체 스레드 및 세션 ID가 있습니다. 같은 계열을 찾으려면 메타데이터를 `root_thread_id`로 필터링합니다. Harness는 원래 모델, 토큰, 도구 관측값을 유지하면서 일부 하위 스팬에 이름, 태그, 상관관계 메타데이터를 추가합니다.
+Langfuse에서 스레드 ID를 `session.id`로 검색합니다. 각 턴에는 별도의 추적이 있습니다. 인라인 하위 실행은 세션을 공유하고 비동기 하위 실행은 자체 스레드 ID를 `session.id`로 사용해 연결된 새 추적을 시작합니다. `root_thread_id`로 필터링하면 관련 추적을 모두 볼 수 있습니다.
 
 ## Logfire
 

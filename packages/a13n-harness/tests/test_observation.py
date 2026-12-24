@@ -279,7 +279,10 @@ def test_trace_content_maps_to_pydantic_instrumentation_settings() -> None:
     none_settings = _instrumentation_capabilities(none)[0].settings
     standard_settings = _instrumentation_capabilities(standard)[0].settings
     full_settings = _instrumentation_capabilities(full)[0].settings
-    assert none_settings.version == standard_settings.version == full_settings.version == 5
+    for settings in (none_settings, standard_settings, full_settings):
+        assert settings.version == 6
+        assert settings.include_message_history is True
+        assert settings.use_aggregated_usage_attribute_names is True
     assert none_settings.include_content is False
     assert none_settings.include_binary_content is False
     assert none_settings.include_model_request_parameters is False
@@ -439,6 +442,8 @@ def test_observation_context_validates_and_freezes_bounded_values() -> None:
         {"root_attributes": []},
         {"root_attributes": {"a13n.run.id": "spoofed"}},
         {"root_attributes": {"langfuse.trace.name": "spoofed"}},
+        {"root_attributes": {"session.id": "spoofed"}},
+        {"root_attributes": {"user.id": "spoofed"}},
         {"root_attributes": {"bad\nkey": "value"}},
         {"root_attributes": {"x" * 129: "value"}},
         {"root_attributes": {"key": "界" * 86}},
@@ -512,7 +517,8 @@ async def test_observation_context_enriches_native_descendants_without_a_provide
     assert run_span.attributes["a13n.observation.metadata.sequence"] == 4
     for span in spans:
         assert span.attributes["langfuse.trace.name"] == "observation-summary"
-        assert span.attributes["langfuse.session.id"] == "observation-summary-session"
+        assert span.attributes["session.id"] == "observation-summary-session"
+        assert "langfuse.session.id" not in span.attributes
         assert span.attributes["langfuse.trace.tags"] == observation.labels
         assert span.attributes["langfuse.observation.metadata.scenario"] == "summary"
         assert span.attributes["langfuse.observation.metadata.sequence"] == "4"
@@ -560,6 +566,9 @@ async def test_identity_and_lineage_use_only_the_bounded_attribute_registry() ->
         "a13n.delegation.id": "delegation-42",
         "a13n.actor": "host.scheduler",
     }
+    for span in spans:
+        assert span.attributes["user.id"] == "user-42"
+        assert "langfuse.user.id" not in span.attributes
     assert {key: run_span.attributes[key] for key in identity_attributes} == identity_attributes
     assert {key: attempt_span.attributes[key] for key in identity_attributes} == identity_attributes
     assert "tenant_id" not in str(run_span.attributes)
@@ -687,6 +696,8 @@ async def test_model_span_uses_native_usage_and_bounded_custom_cost_enrichment()
     attempt_span = next(
         span for span in exporter.get_finished_spans() if span.attributes.get("gen_ai.operation.name") == "invoke_agent"
     )
+    assert attempt_span.attributes["gen_ai.aggregated_usage.input_tokens"] == 100
+    assert "gen_ai.usage.input_tokens" not in attempt_span.attributes
     assert "gen_ai.usage.cost" not in attempt_span.attributes
     assert not any(key.startswith("a13n.usage.") for key in attempt_span.attributes)
 
@@ -943,7 +954,7 @@ def test_logical_run_finishes_span_when_setting_terminal_attributes_fails() -> N
     runtime._run_active = Mock()
     span = Mock(spec=Span)
     span.set_attribute.side_effect = RuntimeError("cannot set attribute")
-    operation = _LogicalRunObservation(runtime=runtime, span=span, span_context=None)
+    operation = _LogicalRunObservation(runtime=runtime, run_id="run-test", span=span, span_context=None)
     operation._active_recorded = True
 
     operation.finish(outcome="completed")
@@ -1002,7 +1013,8 @@ async def test_cancelled_run_is_not_reported_as_an_otel_error() -> None:
     assert run_span.status.status_code is StatusCode.UNSET
 
 
-async def test_enriched_tracer_preserves_otel_scope_semantics_and_child_identity() -> None:
+@pytest.mark.parametrize("child_session", [None, "conflicting-session"])
+async def test_enriched_tracer_preserves_otel_scope_semantics_and_child_identity(child_session: str | None) -> None:
     from opentelemetry.context import Context
     from opentelemetry.trace import Link, SpanKind
 
@@ -1030,6 +1042,7 @@ async def test_enriched_tracer_preserves_otel_scope_semantics_and_child_identity
                 "a13n.thread.id": "thread-child",
                 "a13n.run.id": "run-child",
                 "a13n.agent.instance.id": "agent-child",
+                **({"a13n.observation.session.id": child_session} if child_session else {}),
             },
         ) as child:
 
@@ -1052,10 +1065,11 @@ async def test_enriched_tracer_preserves_otel_scope_semantics_and_child_identity
     assert spans["harness.run"].attributes["langfuse.observation.type"] == "agent"
     for name in ("harness.run", "decorated", "tool"):
         attrs = spans[name].attributes
-        assert attrs["langfuse.session.id"] == "thread-child"
+        assert attrs["session.id"] == attrs["a13n.observation.session.id"] == "session-parent"
+        assert attrs["a13n.thread.id"] == "thread-child"
         assert attrs["a13n.agent.instance.id"] == "agent-child"
         assert attrs["langfuse.observation.metadata.root_thread_id"] == "thread-parent"
-        assert "langfuse.user.id" not in attrs
+        assert "user.id" not in attrs
         assert "a13n.user.id" not in attrs
         assert "a13n.run.outcome" not in attrs
         assert "a13n.observation.metadata.subagent_role" not in attrs
@@ -1095,7 +1109,7 @@ async def test_enrichment_is_task_local_and_child_metadata_wins_at_the_bound() -
         await asyncio.gather(branch(1), branch(2))
     for span in exporter.get_finished_spans():
         index = int(span.name[-1])
-        assert span.attributes["langfuse.session.id"] == f"session-{index}"
+        assert span.attributes["session.id"] == f"session-{index}"
         if span.name.startswith("child"):
             assert span.attributes["langfuse.observation.metadata.child"] == str(index)
             assert len([key for key in span.attributes if key.startswith("langfuse.observation.metadata.")]) == 16
@@ -1153,6 +1167,8 @@ async def test_sampled_out_and_metrics_only_do_not_construct_run_enrichment(monk
 
 
 async def test_native_tool_spans_receive_enrichment() -> None:
+    import json
+
     from pydantic_ai.capabilities import Capability
     from pydantic_ai.toolsets import FunctionToolset
 
@@ -1171,13 +1187,16 @@ async def test_native_tool_spans_receive_enrichment() -> None:
     )
     result = await executable.run("fictional")
     assert result.status == "completed"
-    tools_spans = [
-        span for span in exporter.get_finished_spans() if span.attributes.get("gen_ai.operation.name") == "execute_tool"
-    ]
+    spans = exporter.get_finished_spans()
+    chats = [span for span in spans if span.attributes.get("gen_ai.operation.name") == "chat"]
+    messages = json.loads(chats[-1].attributes["gen_ai.input.messages"])
+    assert [message["role"] for message in messages] == ["user", "assistant", "tool"]
+    assert messages[-1]["parts"][0]["type"] == "tool_call_response"
+    tools_spans = [span for span in spans if span.attributes.get("gen_ai.operation.name") == "execute_tool"]
     assert tools_spans
     for span in tools_spans:
         assert span.attributes["langfuse.observation.type"] == "tool"
-        assert span.attributes["langfuse.session.id"] == result.state.thread_id
+        assert span.attributes["session.id"] == result.state.thread_id
         assert span.attributes["a13n.run.id"] == result.run_id
         assert "a13n.run.outcome" not in span.attributes
 
@@ -1228,6 +1247,7 @@ async def test_inline_subagent_native_spans_preserve_root_conversation_id() -> N
     for attrs in child_spans:
         assert attrs[root_conversation] == parent_thread_id
         assert attrs["a13n.thread.id"] == attrs[conversation]
+        assert attrs["session.id"] == attrs["a13n.observation.session.id"] == parent_thread_id
         assert attrs["langfuse.observation.type"] in {"agent", "generation"}
 
 
@@ -1307,8 +1327,8 @@ async def test_selective_sampler_does_not_attribute_child_models_to_parent_run()
             "a13n.run.id",
             "a13n.agent.instance.id",
             "a13n.user.id",
-            "langfuse.session.id",
-            "langfuse.user.id",
+            "session.id",
+            "user.id",
         )
     )
 
@@ -1413,12 +1433,21 @@ async def test_content_projection_is_bounded_and_never_embeds_media_or_repr(monk
 
 
 async def test_skill_summary_is_bounded_and_counts_reads_not_claimed_usage():
+    import json
+
     from a13n_harness.observation import SkillObservation
 
     provider, exporter, _, _ = _providers()
     with provider.get_tracer("test").start_as_current_span("root") as span:
         skills = SkillObservation(span)
-        skills.catalog([f"skill-{index}" for index in range(100)])
+        skills.catalog(["review"])
+        assert skills.available_json == '[{"name":"review"}]'
+        for catalog in ([], ["", "x" * 129]):
+            skills.catalog(catalog)
+            assert skills.available_json is None
+        names = ["", "x" * 129, "界" * 128, *[f"skill-{index}" for index in range(97)]]
+        skills.catalog(names)
+        assert json.loads(skills.available_json) == [{"name": name} for name in names[2:16]]
         for index in range(100):
             skills.access(f"skill-{index}")
         skills.access("skill-0")

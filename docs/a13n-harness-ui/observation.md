@@ -8,28 +8,23 @@ Use tracing to find where a Run spent time, which Model and tools it used, and w
 
 ## Enable automatic OTLP export
 
-1. Open a Bash-compatible terminal. Set the tracing policy and your collector's base URL and credentials:
+1. **Verify export with `none`.** In a Bash-compatible terminal, set your collector's URL and credentials. For Langfuse or Logfire, use the endpoint and headers below.
 
    ```bash
    export A13N_HARNESS_TRACE_LEVEL=verbose
    export A13N_HARNESS_TRACE_CONTENT=none
    export A13N_HARNESS_METRICS=off
    export OTEL_SERVICE_NAME=a13n-harness-ui
+   export OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=local
    export OTEL_TRACES_EXPORTER=otlp
    export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
    export OTEL_EXPORTER_OTLP_ENDPOINT=https://your-collector.example
    export OTEL_EXPORTER_OTLP_HEADERS='Authorization=YOUR_COLLECTOR_CREDENTIAL'
    ```
 
-2. Replace the endpoint and header placeholders. For Langfuse or Logfire, use the matching section below. Keep `trace_content=none` for the first check.
+   Start `a13n-harness-ui` or `a13n-harness-ui webui`, send a short test prompt, and find `harness_ui.root`, `harness.run`, and the model spans in your collector. With `none`, expect timings and IDs without prompt or response bodies.
 
-3. Start Harness UI from that terminal:
-
-   ```console
-   a13n-harness-ui
-   ```
-
-4. Send a short test prompt. After the reply, find `harness_ui.root` in your collector and expand its `harness.run` and model spans. For WebUI, start `a13n-harness-ui webui` from the same environment instead.
+2. **Inspect content with `standard`.** If your export policy permits sending conversation history and tool content, run `export A13N_HARNESS_TRACE_CONTENT=standard`, restart Harness UI, and try a new prompt. Check the new trace for model messages and tool results.
 
 The environment must be set **before** the CLI, WebUI, or embedded App starts. `OTEL_EXPORTER_OTLP_ENDPOINT` is a base URL; the signal-specific `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` must include `/v1/traces`. Remove conflicting `OTEL_EXPORTER_OTLP_TRACES_*` overrides when switching backends.
 
@@ -41,16 +36,20 @@ If no trace arrives, check the endpoint, credentials, signal-specific overrides,
 
 ## Langfuse
 
-Keep the tracing policy above and replace the endpoint and headers:
+Use your region's endpoint or self-hosted URL. For Bearer authentication, enter your Langfuse token and project ID:
 
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=https://cloud.langfuse.com/api/public/otel
+export OTEL_EXPORTER_OTLP_HEADERS='Authorization=Bearer%20YOUR_TOKEN,langfuse-project-id=YOUR_PROJECT_ID,x-langfuse-ingestion-version=4'
+```
+
+For Basic authentication, replace the headers with the following line. Encode `public-key:secret-key` as a single-line base64 value. Both examples select real-time v4 ingestion over OTLP.
+
+```bash
 export OTEL_EXPORTER_OTLP_HEADERS='Authorization=Basic%20BASE64_PUBLIC_KEY_COLON_SECRET_KEY,x-langfuse-ingestion-version=4'
 ```
 
-Encode your project's `public-key:secret-key` as a single-line base64 value and use it in place of the placeholder. Select the endpoint for your project's region or self-hosted server. The `x-langfuse-ingestion-version=4` header selects real-time v4 ingestion. This integration uses OTLP directly; no Langfuse SDK is needed.
-
-After a test Run, locate its Thread ID as the Langfuse session ID. Each turn has its own trace. Async children use their own Thread/session IDs; filter metadata by `root_thread_id` to find the whole family. Harness adds names, tags, and correlation metadata to selected descendant spans while retaining native model, token, and tool observations.
+Search Langfuse for the Thread ID as `session.id`. Each turn has its own trace. Inline children share that session; asynchronous children start linked traces with their own Thread IDs as `session.id`. Filter by `root_thread_id` to find the whole family.
 
 ## Logfire
 

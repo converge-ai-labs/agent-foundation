@@ -154,6 +154,7 @@ class SkillObservation:
 
     def __init__(self, span: Span) -> None:
         self._span = span
+        self.available_json: str | None = None
         self._accessed: list[str] = []
         self._access_count = 0
         self._omitted = False
@@ -162,7 +163,10 @@ class SkillObservation:
         if not self._span.is_recording():
             return
         try:
-            values = [_clip(name, 256) for name in names[:16]]
+            bounded = names[:16]
+            qualified = [{"name": name} for name in bounded if 0 < len(name) <= 128]
+            self.available_json = json.dumps(qualified, separators=(",", ":")) if qualified else None
+            values = [_clip(name, 256) for name in bounded]
             total = len(names) if count is None else count
             self._span.set_attribute("a13n.skills.available", values)
             self._span.set_attribute("a13n.skills.available_count", total)

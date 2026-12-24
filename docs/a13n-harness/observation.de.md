@@ -88,6 +88,7 @@ Lege den Detailgrad der exportierten Payloads mit `trace_content` fest (`Harness
 
 - Verwende `metadata` für Kontext wie einen Kanal, der auch auf ausgewählten untergeordneten Spans erscheinen soll. Setze konkrete Geschäfts-IDs wie eine Bestellnummer in `root_attributes`, wenn sie ausschließlich zum `harness.run`-Span des Runs gehören.
 - Setze bis zu 32 Attribute mit 1–128 Zeichen pro Schlüssel und bis zu 256 UTF-8-Bytes pro String-Wert. Diese Attribute werden auch bei `trace_content="none"` exportiert. Maskiere sensible Werte daher im Host, bevor du sie an Harness übergibst.
+- `root_attributes` reserviert `a13n.*`, `langfuse.*`, `session.id` und `user.id`. Mit `HarnessObservationContext.session_id` gruppierst du Traces nach Gespräch. Standardmäßig gilt die Thread-ID. Inline-Runs teilen die übergeordnete Sitzung und behalten ihre eigene `a13n.thread.id`. Harness exportiert `user.id` nur aus einem vertrauenswürdigen `user_id`-Claim.
 
 Traces verschachteln `harness.prepare`, `harness.skills.resolve`, native Agent-, Model- und Tool-Spans, `harness.operation` (Wiederherstellung, Delegation, Übergabe, Kompaktierung, Tool-Prüfung) und `harness.finalize` unter `harness.run` beziehungsweise unter einem aktiven Host-Span aus `instrumentation.get_tracer("agent-host")`. Metriken erscheinen im Scope `a13n-harness`:
 
@@ -110,7 +111,7 @@ Traces verschachteln `harness.prepare`, `harness.skills.resolve`, native Agent-,
   opentelemetry-instrument python app.py
   ```
 - **Logfire:** Setze `LOGFIRE_TOKEN`, `LOGFIRE_SERVICE_NAME=agent-worker`, `A13N_HARNESS_TRACE_LEVEL=verbose` und `A13N_HARNESS_METRICS=standard`. Rufe dann `logfire.configure()` **vor** dem Erstellen von `HarnessBuilder()` auf.
-- **Langfuse (Traces über OTLP v4; behalte `A13N_HARNESS_METRICS=off` bei):** Setze `OTEL_EXPORTER_OTLP_ENDPOINT="$LANGFUSE_BASE_URL/api/public/otel"` und `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic <base64(pk:sk)>,x-langfuse-ingestion-version=4"` oder starte lokal `make langfuse-up` unter `http://127.0.0.1:3000`. Wenn du `LangfuseSpanProcessor` in Python nutzt, nimm `"a13n-harness"` in `should_export_span` auf.
+- **Langfuse (Traces über OTLP v4; behalte `A13N_HARNESS_METRICS=off` bei):** Setze `OTEL_EXPORTER_OTLP_ENDPOINT="$LANGFUSE_BASE_URL/api/public/otel"` und `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic%20<base64(pk:sk)>,x-langfuse-ingestion-version=4"` oder starte lokal `make langfuse-up` unter `http://127.0.0.1:3000`. Wenn du `LangfuseSpanProcessor` in Python nutzt, nimm `"a13n-harness"` in `should_export_span` auf.
 
 ### Größe von OTLP-Trace-Anfragen begrenzen
 

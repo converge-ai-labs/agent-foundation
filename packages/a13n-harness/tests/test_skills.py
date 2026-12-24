@@ -1261,6 +1261,13 @@ async def test_ordinary_environment_skill_read_emits_usage_observation(tmp_path:
     assert root.attributes["a13n.skills.available"] == ("review",)
     assert root.attributes["a13n.skills.accessed"] == ("review",)
     assert root.attributes["a13n.skills.access_count"] == 1
+    assert json.loads(root.attributes["langfuse.observation.metadata.skills_available"]) == ["review"]
+    assert json.loads(root.attributes["langfuse.observation.metadata.skills_accessed"]) == ["review"]
+    for span in spans:
+        if span.attributes.get("gen_ai.operation.name") == "chat":
+            assert json.loads(span.attributes["langfuse.observation.skills_available"]) == [{"name": "review"}]
+        else:
+            assert "langfuse.observation.skills_available" not in span.attributes
     resolution = next(span for span in spans if span.name == "harness.skills.resolve")
     assert resolution.attributes["a13n.skills.selection"] == "all"
     assert resolution.attributes["a13n.skills.discovered_count"] == 1

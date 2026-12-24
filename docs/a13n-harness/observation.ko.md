@@ -88,6 +88,8 @@ if __name__ == "__main__":
 
 선택한 하위 스팬에도 표시할 정보(채널 등)는 `metadata`에 넣으세요. 실행의 `harness.run` 스팬에만 넣을 정확한 업무 식별자(주문 ID 등)는 `root_attributes`에 넣습니다. 속성은 최대 32개이며, 키는 1~128자, 문자열 값은 UTF-8 기준 최대 256바이트입니다. `trace_content="none"`이어도 속성은 내보내므로 민감한 값은 호스트에서 가린 뒤 Harness에 전달하세요.
 
+`root_attributes`에서 `a13n.*`, `langfuse.*`, `session.id`, `user.id`는 예약되어 있습니다. 대화별로 추적을 묶으려면 `HarnessObservationContext.session_id`를 설정하세요. 기본값은 스레드 ID입니다. 인라인 실행은 상위 세션을 공유하면서 자체 `a13n.thread.id`를 유지합니다. Harness는 신뢰할 수 있는 `user_id` 클레임에서만 `user.id`를 내보냅니다.
+
 추적은 `harness.prepare`, `harness.skills.resolve`, 네이티브 에이전트·모델·도구 스팬, `harness.operation`(복구, 위임, 인계, 압축, 도구 검토), `harness.finalize`를 `harness.run` 안에 중첩합니다. `instrumentation.get_tracer("agent-host")`에서 가져온 활성 호스트 스팬이 있으면 그 아래에 중첩합니다. 메트릭은 `a13n-harness` 범위에 내보냅니다.
 
 | 계측기                            | 타입          | 단위        | 속성                  |
@@ -109,7 +111,7 @@ if __name__ == "__main__":
   opentelemetry-instrument python app.py
   ```
 - **Logfire:** `LOGFIRE_TOKEN`, `LOGFIRE_SERVICE_NAME=agent-worker`, `A13N_HARNESS_TRACE_LEVEL=verbose`, `A13N_HARNESS_METRICS=standard`를 설정한 뒤 `HarnessBuilder()`를 구성하기 **전에** `logfire.configure()`를 호출하세요.
-- **Langfuse(OTLP v4로 추적을 내보내며 `A13N_HARNESS_METRICS=off` 유지):** `OTEL_EXPORTER_OTLP_ENDPOINT="$LANGFUSE_BASE_URL/api/public/otel"`과 `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic <base64(pk:sk)>,x-langfuse-ingestion-version=4"`를 설정합니다. 또는 `make langfuse-up`으로 `http://127.0.0.1:3000`에서 로컬 실행합니다. Python에서 `LangfuseSpanProcessor`를 사용하는 경우 `should_export_span`에 `"a13n-harness"`를 포함하세요.
+- **Langfuse(OTLP v4로 추적을 내보내며 `A13N_HARNESS_METRICS=off` 유지):** `OTEL_EXPORTER_OTLP_ENDPOINT="$LANGFUSE_BASE_URL/api/public/otel"`과 `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic%20<base64(pk:sk)>,x-langfuse-ingestion-version=4"`를 설정합니다. 또는 `make langfuse-up`으로 `http://127.0.0.1:3000`에서 로컬 실행합니다. Python에서 `LangfuseSpanProcessor`를 사용하는 경우 `should_export_span`에 `"a13n-harness"`를 포함하세요.
 
 ### OTLP 추적 요청 크기 제한
 

@@ -8,28 +8,23 @@ description: 将 Harness UI 的运行轨迹与性能指标通过 OpenTelemetry �
 
 ## 开启自动 OTLP 导出
 
-1. 打开兼容 Bash 的终端，设置追踪策略、collector 基础 URL 和凭据：
+1. **先用 `none` 验证导出。** 在兼容 Bash 的终端中设置采集器 URL 和凭据。使用 Langfuse 或 Logfire 时，请替换为下文对应的端点和请求头。
 
    ```bash
    export A13N_HARNESS_TRACE_LEVEL=verbose
    export A13N_HARNESS_TRACE_CONTENT=none
    export A13N_HARNESS_METRICS=off
    export OTEL_SERVICE_NAME=a13n-harness-ui
+   export OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=local
    export OTEL_TRACES_EXPORTER=otlp
    export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
    export OTEL_EXPORTER_OTLP_ENDPOINT=https://your-collector.example
    export OTEL_EXPORTER_OTLP_HEADERS='Authorization=YOUR_COLLECTOR_CREDENTIAL'
    ```
 
-2. 替换端点和请求头占位符。使用 Langfuse 或 Logfire 时，采用下方对应配置。首次检查先保留 `trace_content=none`。
+   启动 `a13n-harness-ui` 或 `a13n-harness-ui webui`，发送一条简短的测试消息，然后在采集器中查看 `harness_ui.root`、`harness.run` 和模型 span。使用 `none` 时可以看到耗时和 ID，看不到提示词或回复正文。
 
-3. 从该终端启动 Harness UI：
-
-   ```console
-   a13n-harness-ui
-   ```
-
-4. 发送一条简短测试提示。回答完成后，在 collector 中找到 `harness_ui.root`，展开其中的 `harness.run` 和模型 span。使用 WebUI 时，改为从相同环境启动 `a13n-harness-ui webui`。
+2. **再用 `standard` 查看内容。** 如果导出策略允许发送对话历史和工具内容，执行 `export A13N_HARNESS_TRACE_CONTENT=standard`，重启 Harness UI，发送一条新消息。在新追踪中查看模型消息和工具结果。
 
 环境变量必须在 CLI、WebUI 或嵌入式 App 启动**之前**设置。`OTEL_EXPORTER_OTLP_ENDPOINT` 是基础 URL；追踪专用的 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 必须包含 `/v1/traces`。切换后端时，移除冲突的 `OTEL_EXPORTER_OTLP_TRACES_*` 覆盖。
 
@@ -41,16 +36,20 @@ App 自动配置的 exporter 默认使用 gzip，每个请求的未压缩 protob
 
 ## Langfuse
 
-保留上述追踪策略，替换端点和请求头：
+选择项目所在区域的端点或自托管 URL。使用 Bearer 认证时，填入 Langfuse 令牌和项目 ID：
 
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=https://cloud.langfuse.com/api/public/otel
+export OTEL_EXPORTER_OTLP_HEADERS='Authorization=Bearer%20YOUR_TOKEN,langfuse-project-id=YOUR_PROJECT_ID,x-langfuse-ingestion-version=4'
+```
+
+使用 Basic 认证时，将 `public-key:secret-key` 编码为单行 base64 字符串，填入下方请求头并替换上面的请求头。两种方式都通过 OTLP 实时写入 v4。
+
+```bash
 export OTEL_EXPORTER_OTLP_HEADERS='Authorization=Basic%20BASE64_PUBLIC_KEY_COLON_SECRET_KEY,x-langfuse-ingestion-version=4'
 ```
 
-将项目的 `public-key:secret-key` 编码为单行 base64，并替换占位符。选择项目所在区域或自托管服务器的端点。`x-langfuse-ingestion-version=4` 请求头选择实时 v4 接收。此集成直接使用 OTLP，不需要 Langfuse SDK。
-
-测试 Run 完成后，用其 Thread ID 查找 Langfuse session。每一轮都有独立追踪。异步子级使用自己的 Thread/session ID；按元数据 `root_thread_id` 筛选即可找到整个根 Thread 家族。Harness 会为选中的后代 span 添加名称、标签和关联元数据，同时保留原生模型、token 和工具观测。
+在 Langfuse 中按 `session.id` 搜索 Thread ID。每轮对话都有独立追踪。内联子 Run 共用所在追踪的会话；异步子 Run 会启动关联的新追踪，并使用自己的 Thread ID 作为 `session.id`。按 `root_thread_id` 筛选即可查看整个 Thread 家族。
 
 ## Logfire
 

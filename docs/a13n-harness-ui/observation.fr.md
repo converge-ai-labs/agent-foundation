@@ -8,28 +8,23 @@ Les traces vous indiquent où un Run a passé du temps, quels Model et outils il
 
 ## Activer l’export OTLP automatique
 
-1. Ouvrez un terminal compatible Bash. Définissez la politique de traçage, l’URL de base et les identifiants du collecteur :
+1. **Vérifiez l’export avec `none`.** Dans un terminal compatible Bash, configurez l’URL et les identifiants du collecteur. Pour Langfuse ou Logfire, utilisez l’URL et les en-têtes de la section correspondante.
 
    ```bash
    export A13N_HARNESS_TRACE_LEVEL=verbose
    export A13N_HARNESS_TRACE_CONTENT=none
    export A13N_HARNESS_METRICS=off
    export OTEL_SERVICE_NAME=a13n-harness-ui
+   export OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=local
    export OTEL_TRACES_EXPORTER=otlp
    export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
    export OTEL_EXPORTER_OTLP_ENDPOINT=https://your-collector.example
    export OTEL_EXPORTER_OTLP_HEADERS='Authorization=YOUR_COLLECTOR_CREDENTIAL'
    ```
 
-2. Remplacez les valeurs d’exemple de l’URL et de l’en-tête. Pour Langfuse ou Logfire, suivez la section correspondante ci-dessous. Conservez `trace_content=none` pour la première vérification.
+   Lancez `a13n-harness-ui` ou `a13n-harness-ui webui`, envoyez un court message de test et cherchez `harness_ui.root`, `harness.run` et les spans du modèle dans le collecteur. Avec `none`, vous voyez les durées et les identifiants, sans le texte des messages ni des réponses.
 
-3. Lancez Harness UI depuis ce terminal :
-
-   ```console
-   a13n-harness-ui
-   ```
-
-4. Envoyez une courte requête de test. Après la réponse, localisez `harness_ui.root` dans le collecteur, puis dépliez `harness.run` et les spans du modèle. Pour la WebUI, lancez `a13n-harness-ui webui` depuis le même environnement.
+2. **Examinez le contenu avec `standard`.** Si votre politique d’export autorise l’envoi de l’historique des conversations et du contenu des outils, exécutez `export A13N_HARNESS_TRACE_CONTENT=standard`, redémarrez Harness UI et envoyez un autre message. Consultez les messages du modèle et les résultats des outils dans la nouvelle trace.
 
 Définissez les variables d’environnement **avant** de démarrer la CLI, la WebUI ou l’application intégrée. `OTEL_EXPORTER_OTLP_ENDPOINT` désigne l’URL de base. L’URL `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, propre au signal des traces, doit inclure `/v1/traces`. Lorsque vous changez de backend, supprimez les réglages `OTEL_EXPORTER_OTLP_TRACES_*` qui entrent en conflit.
 
@@ -41,16 +36,20 @@ Si aucune trace n’arrive, vérifiez l’URL du collecteur, les identifiants, l
 
 ## Langfuse
 
-Conservez la politique de traçage ci-dessus et remplacez l’URL et les en-têtes :
+Utilisez l’URL de votre région ou de votre instance auto-hébergée. Pour l’authentification Bearer, indiquez votre jeton Langfuse et l’identifiant du projet :
 
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=https://cloud.langfuse.com/api/public/otel
+export OTEL_EXPORTER_OTLP_HEADERS='Authorization=Bearer%20YOUR_TOKEN,langfuse-project-id=YOUR_PROJECT_ID,x-langfuse-ingestion-version=4'
+```
+
+Pour l’authentification Basic, remplacez les en-têtes par la ligne suivante. Encodez `public-key:secret-key` en base64 sur une seule ligne. Les deux exemples utilisent l’ingestion en temps réel de la v4 via OTLP.
+
+```bash
 export OTEL_EXPORTER_OTLP_HEADERS='Authorization=Basic%20BASE64_PUBLIC_KEY_COLON_SECRET_KEY,x-langfuse-ingestion-version=4'
 ```
 
-Encodez le couple `public-key:secret-key` de votre projet en base64 sur une seule ligne et insérez-le à la place de la valeur d’exemple. Utilisez l’URL de la région du projet ou de votre serveur auto-hébergé. L’en-tête `x-langfuse-ingestion-version=4` sélectionne l’ingestion en temps réel v4. L’intégration communique directement en OTLP, sans SDK Langfuse.
-
-Après un Run de test, recherchez l’identifiant de son Thread comme identifiant de session dans Langfuse. Chaque tour a sa propre trace. Les enfants asynchrones ont leurs propres identifiants de Thread et de session. Filtrez les métadonnées par `root_thread_id` pour retrouver toute la famille. Harness enrichit certains spans descendants avec des noms, des tags et des métadonnées de corrélation tout en conservant les observations natives du modèle, des jetons et des outils.
+Dans Langfuse, cherchez l’identifiant du Thread dans `session.id`. Chaque tour a sa propre trace. Les Runs enfants exécutés en ligne partagent la session. Les enfants asynchrones démarrent des traces liées avec leur propre identifiant de Thread comme `session.id`. Filtrez par `root_thread_id` pour retrouver toute la famille.
 
 ## Logfire
 

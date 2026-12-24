@@ -8,28 +8,23 @@ Usa las trazas para saber dónde pasó más tiempo una Ejecución, qué Modelo y
 
 ## Activar la exportación automática por OTLP
 
-1. Abre una terminal compatible con Bash. Configura la política de trazas y la URL base y credenciales del colector:
+1. **Comprueba la exportación con `none`.** En una terminal compatible con Bash, configura la URL y las credenciales del colector. Para Langfuse o Logfire, usa el endpoint y los encabezados de la sección correspondiente.
 
    ```bash
    export A13N_HARNESS_TRACE_LEVEL=verbose
    export A13N_HARNESS_TRACE_CONTENT=none
    export A13N_HARNESS_METRICS=off
    export OTEL_SERVICE_NAME=a13n-harness-ui
+   export OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=local
    export OTEL_TRACES_EXPORTER=otlp
    export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
    export OTEL_EXPORTER_OTLP_ENDPOINT=https://your-collector.example
    export OTEL_EXPORTER_OTLP_HEADERS='Authorization=YOUR_COLLECTOR_CREDENTIAL'
    ```
 
-2. Sustituye los valores de ejemplo del endpoint y los encabezados. Para Langfuse o Logfire, sigue la sección correspondiente. Conserva `trace_content=none` para la primera comprobación.
+   Inicia `a13n-harness-ui` o `a13n-harness-ui webui`, envía un mensaje breve de prueba y busca `harness_ui.root`, `harness.run` y los spans del modelo en el colector. Con `none` verás tiempos e identificadores, sin el texto del mensaje ni de la respuesta.
 
-3. Inicia Harness UI desde esa terminal:
-
-   ```console
-   a13n-harness-ui
-   ```
-
-4. Envía un mensaje breve de prueba. Tras la respuesta, busca `harness_ui.root` en el colector y expande `harness.run` y los spans del modelo. Para probar con la WebUI, inicia `a13n-harness-ui webui` desde el mismo entorno.
+2. **Inspecciona el contenido con `standard`.** Si la política de exportación permite enviar el historial de conversación y el contenido de las herramientas, ejecuta `export A13N_HARNESS_TRACE_CONTENT=standard`, reinicia Harness UI y envía otro mensaje. Revisa los mensajes del modelo y los resultados de las herramientas en la nueva traza.
 
 Configura las variables de entorno **antes** de iniciar la CLI, la WebUI o la aplicación integrada. `OTEL_EXPORTER_OTLP_ENDPOINT` es una URL base; el endpoint específico de trazas, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, debe incluir `/v1/traces`. Al cambiar de colector, elimina los ajustes `OTEL_EXPORTER_OTLP_TRACES_*` que entren en conflicto.
 
@@ -41,16 +36,20 @@ Si no llega ninguna traza, revisa el endpoint, las credenciales, los ajustes esp
 
 ## Langfuse
 
-Conserva la política de trazas anterior y cambia el endpoint y los encabezados:
+Usa el endpoint de tu región o la URL de tu propia instancia. Para la autenticación Bearer, introduce el token de Langfuse y el ID del proyecto:
 
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=https://cloud.langfuse.com/api/public/otel
+export OTEL_EXPORTER_OTLP_HEADERS='Authorization=Bearer%20YOUR_TOKEN,langfuse-project-id=YOUR_PROJECT_ID,x-langfuse-ingestion-version=4'
+```
+
+Para la autenticación Basic, sustituye los encabezados por la siguiente línea. Codifica `public-key:secret-key` en base64 en una sola línea. Ambos ejemplos usan la ingesta en tiempo real de v4 mediante OTLP.
+
+```bash
 export OTEL_EXPORTER_OTLP_HEADERS='Authorization=Basic%20BASE64_PUBLIC_KEY_COLON_SECRET_KEY,x-langfuse-ingestion-version=4'
 ```
 
-Codifica `public-key:secret-key` de tu Proyecto en una sola línea en base64 y sustituye el valor de ejemplo. Elige el endpoint de la región del Proyecto o del servidor autohospedado. El encabezado `x-langfuse-ingestion-version=4` selecciona la ingestión v4 en tiempo real. La integración usa OTLP directamente, sin el SDK de Langfuse.
-
-Después de una Ejecución de prueba, busca el ID de su Hilo como ID de sesión en Langfuse. Cada turno tiene su propia traza. Las Ejecuciones secundarias asíncronas tienen sus propios IDs de Hilo y de sesión. Filtra los metadatos por `root_thread_id` para verlas juntas. Harness agrega nombres, etiquetas y metadatos de correlación a determinados spans secundarios, y mantiene las observaciones nativas de modelos, tokens y herramientas.
+Busca el ID del Hilo como `session.id` en Langfuse. Cada turno tiene su propia traza. Las Ejecuciones secundarias en línea comparten la sesión; las asíncronas inician trazas enlazadas con su propio ID de Hilo como `session.id`. Filtra por `root_thread_id` para ver toda la familia.
 
 ## Logfire
 
