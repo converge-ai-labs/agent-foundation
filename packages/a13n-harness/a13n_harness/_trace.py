@@ -34,9 +34,11 @@ _CORRELATION_KEYS = {
     "a13n.ui.operation.id": "operation_id",
     "a13n.ui.operation.kind": "kind",
 }
+_SESSION_KEY = "a13n.observation.session.id"
 _GROUPING_KEYS = {
     "a13n.observation.name": "langfuse.trace.name",
-    "a13n.observation.session.id": "langfuse.session.id",
+    _SESSION_KEY: "session.id",
+    "a13n.user.id": "user.id",
     "a13n.observation.labels": "langfuse.trace.tags",
 }
 _METADATA_PREFIX = "a13n.observation.metadata."
@@ -82,9 +84,6 @@ def _aliases(attributes: Mapping[str, AttributeValue]) -> dict[str, AttributeVal
             result[f"langfuse.observation.metadata.{metadata_key}"] = encoded
             if key.startswith(_METADATA_PREFIX):
                 result[f"langfuse.trace.metadata.{metadata_key}"] = encoded
-    user_id = attributes.get("a13n.user.id")
-    if user_id is not None:
-        result["langfuse.user.id"] = user_id
     return result
 
 
@@ -152,14 +151,13 @@ class _EnrichedTracer(Tracer):
             for key in _IDENTITY_KEYS:
                 parent.pop(key, None)
             thread = "a13n.thread.id"
-            session = "a13n.observation.session.id"
             if parent.get(thread) != own.get(thread):
-                parent.pop(session, None)
                 parent.pop(f"{_METADATA_PREFIX}subagent_role", None)
-            if thread in values:
-                parent.setdefault(session, values[thread])
-            elif thread not in own:
-                parent.setdefault(session, "")
+            # One trace has one session, even across inline Runs on different Threads.
+            if _SESSION_KEY in parent:
+                values[_SESSION_KEY] = parent[_SESSION_KEY]
+            else:
+                values.setdefault(_SESSION_KEY, values.get(thread, ""))
         # Parent values are already validated. Only the shared entry cap must
         # be enforced again, giving span-local metadata priority.
         remaining = _MAX_METADATA_ENTRIES - sum(key.startswith(_METADATA_PREFIX) for key in values)
@@ -182,8 +180,8 @@ class _EnrichedTracer(Tracer):
             observation_type = "generation"
         if observation_type is not None:
             enrichment["langfuse.observation.type"] = observation_type
-        # Explicit span-local attributes take precedence, including vendor type.
-        span.set_attributes({key: value for key, value in enrichment.items() if key not in own})
+        # The trace session also replaces a conflicting Run-local sampler input.
+        span.set_attributes({key: value for key, value in enrichment.items() if key not in own or key == _SESSION_KEY})
         child_context = otel_context.set_value(
             _CONTEXT_KEY,
             _TraceMetadata(trace_id, MappingProxyType(values)),

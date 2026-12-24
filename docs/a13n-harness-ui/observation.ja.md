@@ -8,28 +8,23 @@ description: Harness UI の OpenTelemetry トレースとメトリクスを Logf
 
 ## OTLP の自動エクスポートを有効にする
 
-1. Bash 互換のターミナルを開き、トレースポリシーとコレクターのベース URL、認証情報を設定します。
+1. **`none` でエクスポートを確認します。** Bash 互換のターミナルでコレクターの URL と認証情報を設定します。Langfuse または Logfire を使う場合は、後述のエンドポイントとヘッダーを指定してください。
 
    ```bash
    export A13N_HARNESS_TRACE_LEVEL=verbose
    export A13N_HARNESS_TRACE_CONTENT=none
    export A13N_HARNESS_METRICS=off
    export OTEL_SERVICE_NAME=a13n-harness-ui
+   export OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=local
    export OTEL_TRACES_EXPORTER=otlp
    export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
    export OTEL_EXPORTER_OTLP_ENDPOINT=https://your-collector.example
    export OTEL_EXPORTER_OTLP_HEADERS='Authorization=YOUR_COLLECTOR_CREDENTIAL'
    ```
 
-2. エンドポイントとヘッダーのプレースホルダーを置き換えます。Langfuse または Logfire を使う場合は、以下の対応する節を参照します。最初の確認では `trace_content=none` のままにしておきます。
+   `a13n-harness-ui` または `a13n-harness-ui webui` を起動し、短いテストメッセージを送ります。コレクターで `harness_ui.root`、`harness.run`、モデルのスパンを確認します。`none` では所要時間と ID が表示され、プロンプトや応答の本文は省略されます。
 
-3. そのターミナルから Harness UI を起動します。
-
-   ```console
-   a13n-harness-ui
-   ```
-
-4. 短いテストプロンプトを送ります。応答後にコレクターで `harness_ui.root` を見つけ、`harness.run` とモデルのスパンを展開します。WebUI を使う場合は、同じ環境で `a13n-harness-ui webui` を起動してください。
+2. **`standard` で内容を確認します。** エクスポートポリシーで会話履歴とツールの内容の送信が許可されている場合は、`export A13N_HARNESS_TRACE_CONTENT=standard` を実行し、Harness UI を再起動して新しいメッセージを送ります。新しいトレースでモデルのメッセージとツールの結果を確認します。
 
 環境変数は CLI、WebUI、組み込み App の**起動前**に設定します。`OTEL_EXPORTER_OTLP_ENDPOINT` にはベース URL を指定します。トレース専用の `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` には `/v1/traces` まで含めてください。バックエンドを切り替える際は、競合する `OTEL_EXPORTER_OTLP_TRACES_*` の上書き設定を解除します。
 
@@ -41,16 +36,20 @@ App が自動設定するエクスポーターは gzip を使い、1 リクエ�
 
 ## Langfuse
 
-上記のトレースポリシーは維持し、エンドポイントとヘッダーを置き換えます。
+リージョンのエンドポイントまたはセルフホスト環境の URL を使います。Bearer 認証では Langfuse のトークンとプロジェクト ID を指定します。
 
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=https://cloud.langfuse.com/api/public/otel
+export OTEL_EXPORTER_OTLP_HEADERS='Authorization=Bearer%20YOUR_TOKEN,langfuse-project-id=YOUR_PROJECT_ID,x-langfuse-ingestion-version=4'
+```
+
+Basic 認証では次の行でヘッダーを置き換えます。`public-key:secret-key` を改行なしの Base64 にエンコードしてください。どちらの例も OTLP 経由で v4 のリアルタイム取り込みを使用します。
+
+```bash
 export OTEL_EXPORTER_OTLP_HEADERS='Authorization=Basic%20BASE64_PUBLIC_KEY_COLON_SECRET_KEY,x-langfuse-ingestion-version=4'
 ```
 
-プロジェクトの `public-key:secret-key` を 1 行の base64 値にエンコードし、プレースホルダーと置き換えます。エンドポイントはプロジェクトのリージョンまたはセルフホストのサーバーに合わせて選んでください。`x-langfuse-ingestion-version=4` ヘッダーはリアルタイムの v4 取り込みを選択します。この連携は OTLP を直接使うため Langfuse SDK は不要です。
-
-テストの Run が終わったら、Langfuse のセッション ID としてそのスレッドの ID を探します。ターンごとにトレースが分かれています。非同期の子は独自のスレッド ID・セッション ID を使います。一連の処理をまとめて見るには、メタデータの `root_thread_id` で絞り込んでください。Harness はネイティブのモデル、トークン、ツールの観測情報を保持しつつ、対象の子孫スパンに名前、タグ、相関メタデータを追加します。
+Langfuse で `session.id` に Thread ID を指定して検索します。各ターンに個別のトレースがあります。インラインの子 Run は親とセッションを共有します。非同期の子 Run は自身の Thread ID を `session.id` として、リンクされた新しいトレースを開始します。`root_thread_id` で絞り込むと、関連するトレースをまとめて確認できます。
 
 ## Logfire
 

@@ -110,13 +110,7 @@ async def test_observation_demo_exports_complete_trace(
         assert span.parent is None or span.parent.span_id in span_ids
         assert span.status.status_code != StatusCode.ERROR
         assert span.attributes["langfuse.trace.name"] == f"observation-{scenario}"
-        thread_id = span.attributes.get("a13n.thread.id")
-        expected_session = (
-            "observation-demo-2026-08"
-            if thread_id is None or thread_id == root.attributes["a13n.thread.id"]
-            else thread_id
-        )
-        assert span.attributes["langfuse.session.id"] == expected_session
+        assert span.attributes["session.id"] == "observation-demo-2026-08"
         assert "must-not-be-projected" not in str(dict(span.attributes))
 
     parent = root

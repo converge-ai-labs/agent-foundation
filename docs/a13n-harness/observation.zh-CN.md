@@ -88,6 +88,7 @@ if __name__ == "__main__":
 
 - 渠道等需要随运行传到部分子 Span 的信息，放在 `metadata` 中。订单号等需要保留原值、只记录在本次运行的 `harness.run` Span 上的业务标识，放在 `root_attributes` 中。
 - 最多可设置 32 个属性，属性名为 1–128 个字符，字符串值最多占 256 个 UTF-8 字节。即使设置 `trace_content="none"`，这些属性仍会导出；请在宿主中先对敏感值脱敏，再传给 Harness。
+- `root_attributes` 保留 `a13n.*`、`langfuse.*`、`session.id` 和 `user.id`。用 `HarnessObservationContext.session_id` 按会话对追踪分组，默认值为 Thread ID。内联 Run 沿用外层会话，保留自己的 `a13n.thread.id`。Harness 仅从可信的 `user_id` 声明导出 `user.id`。
 
 追踪链路在根 `harness.run`（或 `instrumentation.get_tracer("agent-host")` 创建的宿主父 Span）下依次嵌套 `harness.prepare`、`harness.skills.resolve`、原生 Agent/Model/Tool Span、`harness.operation`（恢复、委派、Handoff、压缩、工具风险审查）以及 `harness.finalize`。指标在 `a13n-harness` 作用域下导出：
 
@@ -110,7 +111,7 @@ if __name__ == "__main__":
   opentelemetry-instrument python app.py
   ```
 - **Logfire：** 设置 `LOGFIRE_TOKEN`、`LOGFIRE_SERVICE_NAME=agent-worker`、`A13N_HARNESS_TRACE_LEVEL=verbose` 与 `A13N_HARNESS_METRICS=standard`，并在构造 `HarnessBuilder()` **之前**调用 `logfire.configure()`。
-- **Langfuse（通过 OTLP v4 导出追踪；保持 `A13N_HARNESS_METRICS=off`）：** 设置 `OTEL_EXPORTER_OTLP_ENDPOINT="$LANGFUSE_BASE_URL/api/public/otel"` 与 `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic <base64(pk:sk)>,x-langfuse-ingestion-version=4"`（本地调试可执行 `make langfuse-up` 启动 `http://127.0.0.1:3000`）。若在 Python 中直接挂载 `LangfuseSpanProcessor`，请在 `should_export_span` 中显式保留 `"a13n-harness"` 作用域。
+- **Langfuse（通过 OTLP v4 导出追踪；保持 `A13N_HARNESS_METRICS=off`）：** 设置 `OTEL_EXPORTER_OTLP_ENDPOINT="$LANGFUSE_BASE_URL/api/public/otel"` 与 `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic%20<base64(pk:sk)>,x-langfuse-ingestion-version=4"`（本地调试可执行 `make langfuse-up` 启动 `http://127.0.0.1:3000`）。若在 Python 中直接挂载 `LangfuseSpanProcessor`，请在 `should_export_span` 中显式保留 `"a13n-harness"` 作用域。
 
 ### 限制 OTLP 追踪请求大小
 

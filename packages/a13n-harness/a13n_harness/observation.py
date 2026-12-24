@@ -56,7 +56,7 @@ HARNESS_TRACE_CONTENT_ENV = "A13N_HARNESS_TRACE_CONTENT"
 HARNESS_METRICS_ENV = "A13N_HARNESS_METRICS"
 
 _INSTRUMENTATION_SCOPE = "a13n-harness"
-_PYDANTIC_INSTRUMENTATION_VERSION = 5
+_PYDANTIC_INSTRUMENTATION_VERSION = 6
 _MAX_IDENTITY_ATTRIBUTE_BYTES = 1024
 _MAX_OBSERVATION_NAME_BYTES = 256
 _MAX_OBSERVATION_SESSION_ID_BYTES = 256
@@ -161,6 +161,7 @@ class HarnessObservationContext:
                 isinstance(key, str)
                 and 1 <= len(key) <= _MAX_ROOT_ATTRIBUTE_KEY_CHARS
                 and not key.startswith(("a13n.", "langfuse."))
+                and key not in {"session.id", "user.id"}
                 and not any(ord(char) < 32 or ord(char) == 127 for char in key)
             )
             if not valid_key or not is_utf8_text(key):
@@ -400,12 +401,13 @@ class _ModelRequestObservationCapability(AbstractCapability[Any]):
 
     async def wrap_model_request(
         self,
-        ctx: RunContext[AgentContext],
+        ctx: RunContext[Any],
         *,
         request_context: ModelRequestContext,
         handler: WrapModelRequestHandler,
     ) -> ModelResponse:
-        del ctx
+        from a13n_harness.context import AgentContext
+
         span = trace.get_current_span()
         span_context = span.get_span_context()
         correlation = (
@@ -413,6 +415,17 @@ class _ModelRequestObservationCapability(AbstractCapability[Any]):
             if span.is_recording() and span_context.is_valid
             else None
         )
+        # Review and media Agents share the instrumentation but not the Run's catalog.
+        observation = _current_run_observation.get()
+        if (
+            correlation is not None
+            and observation is not None
+            and isinstance(ctx.deps, AgentContext)
+            and ctx.deps.run_id == observation.run_id
+            and observation.skills.available_json is not None
+        ):
+            with suppress(Exception):
+                span.set_attribute("langfuse.observation.skills_available", observation.skills.available_json)
         token = _current_model_request_correlation.set(correlation)
         try:
             return await handler(request_context)
@@ -544,6 +557,8 @@ class _ObservationRuntime:
                 tracer_provider=tracer_provider,
                 meter_provider=meter_provider,
                 include_content=include_content,
+                include_message_history=True,
+                use_aggregated_usage_attribute_names=True,
                 include_binary_content=configuration.trace_content is HarnessTraceContent.FULL,
                 include_model_request_parameters=configuration.trace_content is HarnessTraceContent.FULL,
                 version=_PYDANTIC_INSTRUMENTATION_VERSION,
@@ -581,6 +596,7 @@ class _ObservationRuntime:
                 )
         observation = _LogicalRunObservation(
             runtime=self,
+            run_id=run_id,
             span=span,
             span_context=span_context,
         )
@@ -623,12 +639,14 @@ class _LogicalRunObservation:
         self,
         *,
         runtime: _ObservationRuntime,
+        run_id: str,
         span: Span | None,
         span_context: Context | None,
     ) -> None:
         self._runtime = runtime
         self._span = span
         self._span_context = span_context
+        self.run_id = run_id
         self.skills = SkillObservation(span or INVALID_SPAN)
         self._started_at = monotonic()
         self._model_attempts = 0

@@ -85,7 +85,7 @@ async def test_app_trace_covers_real_harness_and_saved_continuation(tmp_path, mo
     assert host.attributes["a13n.ui.operation.id"] == receipt.receipt_id
     assert host.attributes["a13n.run.id"] == result.run_id
     assert any(span.attributes.get("gen_ai.operation.name") == "chat" for span in spans)
-    assert all(span.attributes["langfuse.session.id"] == thread.thread_id for span in spans)
+    assert all(span.attributes["session.id"] == thread.thread_id for span in spans)
     assert "private test prompt" not in str(host.attributes)
     captured = json.loads(host.attributes["a13n.ui.configuration"])
     assert captured["agent"]["id"] == "agent-test"
@@ -151,7 +151,7 @@ async def test_linked_child_starts_new_trace_and_retains_dispatch_link(telemetry
     assert child_span.links[0].context == root.get_span_context()
     harness = next(span for span in spans if span.name == "harness.run")
     assert harness.parent.span_id == child.get_span_context().span_id
-    assert harness.attributes["langfuse.session.id"] == "thread-child"
+    assert child_span.attributes["session.id"] == harness.attributes["session.id"] == "thread-child"
 
 
 async def test_preparation_failure_is_visible_without_a_harness_run(tmp_path, monkeypatch, telemetry):
@@ -351,7 +351,7 @@ async def test_child_resume_lineage_reaches_native_spans_without_merging_session
         assert len(descendants) >= 4
         for span in descendants:
             attrs = span.attributes
-            assert attrs["langfuse.session.id"] == "thread_child"
+            assert attrs["session.id"] == "thread_child"
             assert attrs["langfuse.trace.tags"] == ("harness-ui", "subagent")
             assert attrs["langfuse.observation.metadata.root_thread_id"] == "thread-root"
             assert attrs["langfuse.observation.metadata.parent_thread_id"] == "thread-root"
