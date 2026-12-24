@@ -155,6 +155,7 @@ async def test_screenshot_metadata_and_native_image_survive_codeact_and_visual_a
     assert value(seen[0]) == {"screenshot": "s1", "width_css": 800, "height_css": 600, "visual_action": True}
     images = [item for item in seen[0].content if isinstance(item, BinaryContent)]
     assert len(images) == 1 and images[0].data == backend.screenshot.return_value.data
+    assert seen[0].metadata["a13n.image.geometries"] == {images[0].identifier: "normalized"}
     assert backend.interact.call_args.args[0].target.screenshot == "opaque-screenshot"
     assert seen[1].outcome == "success"
 

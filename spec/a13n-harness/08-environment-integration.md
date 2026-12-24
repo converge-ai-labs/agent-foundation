@@ -539,6 +539,8 @@ An active Live Desktop gate queues admitted mutations in arrival order for the s
 
 A barge-in, yield, target change, or stop revokes queued control work. Each batch step checks the admitted epochs again immediately before native dispatch. A revoked operation still waiting for admission sends no input; a dispatched operation settles its receipt and cleanup before the next mutation starts. If a batch stops between steps, it reports `completed_steps` and the one-based `stopped_before_step`; later steps have no effect. Evaluate completed and uncertain steps before issuing more input.
 
+A [CodeAct runner](18-codeact.md) pins the same binding at outer validation, before program loading. Nested Computer and Accessibility mutations inherit it through approval and dispatch. Overlay updates check the pinned epoch without requiring a mounted display or a delivered frame, so Guide can annotate Host-pushed frames. Revocation interrupts the runner and prevents stale annotations from reappearing on the next share.
+
 ### Model-facing coordinate space
 
 `DynamicEnvironmentConfiguration.computer_coordinate_space` defaults to `pixels`. Hosts may explicitly select `normalized_1000` for models that emit relative positions. This changes model-facing click, move, drag endpoints, scroll pointer positions and zoom region edges; Provider inputs remain image pixels and EIP is unchanged. The Host selects the mode per Agent definition; a Live Desktop Run selects `normalized_1000` for its run-local toolset.
