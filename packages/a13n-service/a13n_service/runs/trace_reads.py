@@ -25,6 +25,7 @@ class SpanOverview(BaseModel):
     ended_at: datetime | None
     model: str | None
     cost_usd: Decimal | None
+    time_to_first_token_seconds: float | None = None
 
 
 def overview(span: Span) -> SpanOverview:
@@ -45,12 +46,15 @@ class SpanSummary(BaseModel):
     model: reads.Preview
     usage: reads.Preview
     cost_usd: Decimal | None
+    time_to_first_token_seconds: float | None = None
     error: reads.Preview
     omitted_sections: tuple[str, ...] = (
         "input",
         "output",
         "attributes",
         "resource_attributes",
+        "model_parameters",
+        "cost_details",
         "events",
         "links",
         "usage",
@@ -99,6 +103,7 @@ def summary(span: Span) -> SpanSummary:
             model=reads.preview(span.model, 200),
             usage=reads.preview(span.usage),
             cost_usd=span.cost_usd,
+            time_to_first_token_seconds=span.time_to_first_token_seconds,
             error=reads.preview(span.status_message, 500),
         )
     )

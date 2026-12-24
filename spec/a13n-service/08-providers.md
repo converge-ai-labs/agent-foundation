@@ -206,6 +206,8 @@ For the first rollout introducing these lifecycle changes, drain old control pro
 
 The trace backend is operator configuration, not a provider resource or registry kind. The `telemetry` settings select one backend (`trace_backend`: `none`, `langfuse` or `logfire`) with its `trace_url` and keys, and that one backend is both the export target of Harness spans ([12](12-observability.md#traces)) and the source of trace queries ([07](07-facts-and-delivery.md#trace-query)).
 
+Langfuse requires `trace_url`, `langfuse_secret_key` and exactly one project identity. `langfuse_project_id` selects Bearer authentication with the secret and a `langfuse-project-id` header. `langfuse_public_key` selects HTTP Basic with the public and secret keys. Export and query use the same credentials; only OTLP export adds `x-langfuse-ingestion-version: 4`. The query identity binds search cursors to the configured backend and credentials.
+
 ```python
 @dataclass(frozen=True)
 class SpanQuery:
@@ -238,7 +240,8 @@ class TraceProvider(Protocol):
 - A backend reports spans as it stored them. Nothing it returns is trusted for tenancy: callers check every span's correlation attributes themselves.
 - Every read is bounded by `telemetry.trace_query_timeout` and 8 MiB of response. A response over that bound is `payload_too_large` with dependency `trace:{type}` and its byte `limit`; a single-span read also names the span. Any other backend failure is `unavailable` with dependency `trace:{type}`.
 - The operator configured the backend, so its own host may be private; cloud metadata addresses stay refused.
-- Fields a backend does not keep are null or empty. Langfuse keeps no span events or links and gives each span a `source_url` to the trace in its UI; Logfire gives none.
+- Fields a backend does not keep are null or empty. Langfuse Observations v2 supplies trace context and timing, with completion start minus observation start as the fallback when time to first token is absent. It keeps no span events or links. Given a project ID, `source_url` opens the trace for a root or selects the child observation; `session_url` opens the backend session when its ID is available. Links preserve the configured base path and contain no authentication headers or keys.
+- Logfire derives kind from the GenAI operation or `harness.run` before consulting the Langfuse type attribute. It reads content from Harness input/output, GenAI messages, tool arguments/results or Pydantic AI history/final result, in that order. Resource and span attributes supply deployment and trace context. Time to first chunk supplies the first-token timing. Logfire provides no UI links.
 
 ## Installed Harness plugins
 

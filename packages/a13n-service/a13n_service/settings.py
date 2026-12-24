@@ -918,7 +918,10 @@ class Telemetry(Section):
     trace_backend: Literal["none", "langfuse", "logfire"] = "none"
     # The backend's API origin, such as https://cloud.langfuse.com or https://logfire-us.pydantic.dev.
     trace_url: str | None = Field(default=None, max_length=2048, pattern=r"^https?://[^\s?#@]+$")
-    langfuse_public_key: str | None = Field(default=None, max_length=256)
+    trace_environment: str | None = Field(default=None, max_length=256, pattern=r"\S")
+    trace_release: str | None = Field(default=None, max_length=256, pattern=r"\S")
+    langfuse_project_id: str | None = Field(default=None, max_length=256, pattern=r"^\S+$")
+    langfuse_public_key: str | None = Field(default=None, max_length=256, pattern=r"^\S+$")
     langfuse_secret_key: SecretStr | None = None
     logfire_write_token: SecretStr | None = None
     logfire_read_token: SecretStr | None = None
@@ -951,6 +954,7 @@ class Telemetry(Section):
                     url,
                     self.langfuse_public_key,
                     self.langfuse_secret_key,
+                    project_id=self.langfuse_project_id,
                     timeout=timeout,
                 )
             case "logfire":

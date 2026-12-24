@@ -2549,6 +2549,8 @@
   "Trace level": "ट्रेस",
   "Trace query disabled": "ट्रेस क्वेरी बंद है",
   "Value": "मान",
+  "Release": "रिलीज़",
+  "View session in {{provider}}": "{{provider}} में सत्र देखें",
   "View in {{provider}}": "{{provider}} में देखें",
   "Warning": "चेतावनी",
   "by": "स्रोत:",

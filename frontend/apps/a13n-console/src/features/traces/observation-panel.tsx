@@ -6,6 +6,7 @@ import type { Schema } from "../../shared/api";
 import { Timestamp } from "../../shared/feedback";
 import { CopyableId, CopyButton } from "../../shared/identity";
 import { TraceContent, TraceJson } from "./content";
+import { formatDuration } from "../../shared/time-range";
 import { formatCost } from "../../shared/cost";
 import { kindLabel, ObservationGlyph } from "./identity";
 import { AttributeValues, MetadataChips } from "./metadata";
@@ -94,7 +95,8 @@ export function ObservationDiagnostics({
   observation: Schema["Span"];
   summarized?: boolean;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const ttft = observation.time_to_first_token_seconds;
   return (
     <section className={styles.panelSection}>
       <h3 className={styles.panelLabel}>{t("Diagnostics")}</h3>
@@ -119,6 +121,11 @@ export function ObservationDiagnostics({
         <Fact label={t("Ended")}>
           <Timestamp value={observation.ended_at} />
         </Fact>
+        {ttft != null && (
+          <Fact label={t("TTFT")}>
+            {formatDuration(ttft * 1000, i18n.resolvedLanguage)}
+          </Fact>
+        )}
         {observation.model && (
           <Fact label={t("Model")}>{observation.model}</Fact>
         )}

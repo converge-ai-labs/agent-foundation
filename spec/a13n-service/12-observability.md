@@ -138,9 +138,11 @@ Environment hook failures count by callback phase and result (`timeout`, `error`
 
 ## Traces
 
-Executing roles export Harness spans to the configured trace backend in background batches over OTLP/HTTP, with the resource attributes `service.name = a13n-service` and the package version. `telemetry.trace_content` controls whether prompts, outputs and tool payloads leave the deployment.
+Executing roles export Harness spans to the configured trace backend in background batches over OTLP/HTTP, with the resource attributes `service.name = a13n-service` and `service.version` set to the package version. Optional `telemetry.trace_environment` and `telemetry.trace_release` set `deployment.environment.name` and `langfuse.release` on the trace resource. Each accepts a nonblank string of at most 256 characters. `telemetry.trace_content` controls whether prompts, outputs and tool payloads leave the deployment.
 
 The Service uses the [Harness Host exporter](../a13n-harness/19-observation-model.md#host-environment-convention): it splits batches to at most 16 MiB of uncompressed protobuf per request, tunable through `A13N_OTLP_TRACES_MAX_REQUEST_BYTES`, and uses gzip by default. The standard trace-specific and common OTLP compression and timeout variables apply. The SDK defaults to a 10-second timeout per exported chunk. Separately, the Service waits up to 10 seconds for SDK shutdown to drain the queue.
+
+The attempt's Harness observation is named `a13n_service.attempt`. Its labels are `a13n-service` and either `revision` for a published Agent revision or `snapshot` for a frozen snapshot. Run and Agent IDs stay in correlation metadata; business labels use separate root attributes.
 
 Every exported span of an attempt, its inline child runs included, carries the attempt's correlation as Harness observation metadata:
 

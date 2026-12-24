@@ -648,6 +648,41 @@ it("loads separate observation pages, deduplicates the root, and retains paginat
     expect(panel.getByRole("button", { name })).toBeTruthy();
 });
 
+it("links to the provider session and selected observation and shows its diagnostics", async () => {
+  const user = userEvent.setup();
+  const root = {
+    ...trace(),
+    session_url: "https://trace.example/sessions/thread",
+  };
+  const child = {
+    ...observation("chat", root.id),
+    source_url: `${root.source_url}?observation=chat`,
+    time_to_first_token_seconds: 0.245,
+    environment: "staging",
+    release: "2026.12",
+    tags: ["revision"],
+  };
+  http.GET.mockImplementation(async (path) => {
+    if (isBackend(path)) return response(descriptor);
+    if (isSpan(path)) return response(child);
+    if (isSpans(path)) return overviewResponse([child]);
+    return response(root);
+  });
+  mount(<TraceDetail traceId="trace-1" />);
+  expect(
+    (
+      await screen.findByRole("link", { name: "View session in Langfuse" })
+    ).getAttribute("href"),
+  ).toBe(root.session_url);
+  await user.click(await screen.findByRole("treeitem", { name: /^chat/ }));
+  const panel = within(await screen.findByRole("complementary"));
+  const link = await panel.findByRole("link", { name: "View in Langfuse" });
+  expect(link.getAttribute("href")).toBe(child.source_url);
+  expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+  for (const text of ["TTFT", "245 ms", "staging", "2026.12", "revision"])
+    expect(panel.getByText(text)).toBeTruthy();
+});
+
 it("keeps Run navigation local and labels the external Logfire destination", async () => {
   const type = "logfire";
   http.GET.mockImplementation(async (path) =>
@@ -688,7 +723,7 @@ it("omits the backend action when the source is unavailable", async () => {
         ? descriptor
         : isSpans(path)
           ? { items: [], next_cursor: null }
-          : { ...trace(), source_url },
+          : { ...trace(), source_url, session_url: "javascript:alert(1)" },
     ),
   );
   mount(<TraceDetail traceId="trace-1" />);
@@ -699,7 +734,7 @@ it("omits the backend action when the source is unavailable", async () => {
       expect.anything(),
     ),
   );
-  expect(screen.queryByRole("link", { name: /View in/ })).toBeNull();
+  expect(screen.queryByRole("link", { name: /View (session )?in/ })).toBeNull();
 });
 
 it("derives the correlation from the root without reading the run", async () => {

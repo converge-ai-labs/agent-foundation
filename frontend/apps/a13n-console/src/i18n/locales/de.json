@@ -2549,6 +2549,8 @@
   "Trace level": "Trace",
   "Trace query disabled": "Trace-Abfragen deaktiviert",
   "Value": "Wert",
+  "Release": "Release",
+  "View session in {{provider}}": "Sitzung in {{provider}} anzeigen",
   "View in {{provider}}": "In {{provider}} anzeigen",
   "Warning": "Warnung",
   "by": "von",

@@ -87,7 +87,8 @@ async def test_compact_trace_budget_never_skips_spans_and_binds_filters(service)
     assert empty.status_code == 200 and empty.json()["items"] == [] and empty.json()["next_cursor"]
 
 
-async def test_compact_trace_retries_oversized_backend_pages_at_the_same_position(service, monkeypatch) -> None:
+@pytest.mark.parametrize("view", ["compact", "overview"])
+async def test_trace_retries_oversized_backend_pages_at_the_same_position(service, monkeypatch, view) -> None:
     from a13n_service.infra.errors import ServiceError
 
     own = correlation_attributes(service.tenant.organization_id, service.tenant.workspace_id)
@@ -105,11 +106,11 @@ async def test_compact_trace_retries_oversized_backend_pages_at_the_same_positio
     monkeypatch.setattr(backend, "query", query)
     service.app.state.runtime = replace(service.runtime, traces=backend)
     path = service.api + f"/traces/{TRACE}/spans"
-    first = await service.client.get(path, params={"view": "compact", "limit": 1})
+    first = await service.client.get(path, params={"view": view, "limit": 1})
     assert first.status_code == 200, first.text
     cursor = first.json()["next_cursor"]
     assert cursor is not None
-    page = await service.client.get(path, params={"view": "compact", "limit": 8, "cursor": cursor})
+    page = await service.client.get(path, params={"view": view, "limit": 8, "cursor": cursor})
     assert page.status_code == 200, page.text
     assert [item["id"] for item in page.json()["items"]] == [value.id for value in values[1:3]]
     assert [request.limit for request in queries] == [1, 8, 4, 2]
@@ -144,7 +145,13 @@ async def test_selected_span_fragments_are_redacted_versioned_and_authorized(ser
 async def test_overview_preserves_display_fields_without_payloads_or_compact_truncation(service) -> None:  # type: ignore[no-untyped-def]
     own = correlation_attributes(service.tenant.organization_id, service.tenant.workspace_id)
     value = span(1, own).model_copy(
-        update={"name": "long name " * 100, "model": "long model " * 100, "cost_usd": Decimal("0.123456789")}
+        update={
+            "name": "long name " * 100,
+            "model": "long model " * 100,
+            "cost_usd": Decimal("0.123456789"),
+            "time_to_first_token_seconds": 0.25,
+            "model_parameters": {"system": "private"},
+        }
     )
     backend = Backend([span(0, {**own, "a13n.observation.metadata.workspace_id": "ws_other"}), value, span(2, own)])
     service.app.state.runtime = replace(service.runtime, traces=backend)
@@ -166,6 +173,7 @@ async def test_overview_preserves_display_fields_without_payloads_or_compact_tru
         "started_at": value.model_dump(mode="json")["started_at"],
         "ended_at": None,
         "cost_usd": "0.123456789",
+        "time_to_first_token_seconds": 0.25,
     }
     assert len(response.content) < 4000
     assert not backend.queries[0].include_content

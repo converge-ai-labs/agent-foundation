@@ -31,6 +31,8 @@ def test_labels_project_only_exact_safe_queryable_values():
         agent_revision_id=None,
         labels=labels,
     )
+    assert context.name == "a13n_service.attempt"
+    assert context.labels == ("a13n-service", "snapshot")
     assert context.root_attributes == {
         "run.label.order_id": "order:123",
         "run.label.empty": "",
@@ -60,4 +62,5 @@ def test_label_bounds_fit_harness_context(count: int, skip_entries: bool) -> Non
         agent_revision_id="apr",
         labels=labels,
     )
+    assert context.labels == ("a13n-service", "revision")
     assert context.root_attributes == {f"run.label.key{i}": "value" for i in range(min(count, 32))}
