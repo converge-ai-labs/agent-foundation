@@ -85,6 +85,7 @@ from a13n_harness.environment.files import FileOperator, FileTreeRequest
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError
 from a13n_harness.environment.mounts import EnvironmentFileRef
 from a13n_harness.environment.providers import DeferredFilePath, FileScopeSelection
+from a13n_harness.environment.scoped_files import ScopedFileOperator
 from a13n_harness.environment.trees import tree_entry_value
 from a13n_harness.errors import DefinitionError
 from a13n_harness.events import (
@@ -522,7 +523,7 @@ def _render_project_guidance(
     observation: ProjectGuidanceObservation, root: str | None = None, *, alias: str
 ) -> str | None:
     def local(path: str) -> str:
-        if root is None or path == ".agents/skills":
+        if root is None:
             return path
         return f"{root.rstrip('/')}/{path}"
 
@@ -664,7 +665,12 @@ class _FileContextRunCapability(FileContextCapability):
             if route:
 
                 async def capture(files: FileOperator) -> ProjectGuidanceObservation:
-                    return await _scan_project_guidance(files, root=route.working_directory)
+                    root = (
+                        files.select_files(".").require_resolved_path().path
+                        if isinstance(files, ScopedFileOperator)
+                        else route.working_directory
+                    )
+                    return await _scan_project_guidance(files, root=root)
 
                 route.observe(("project_guidance",), capture)
                 if route.deferred:

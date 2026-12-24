@@ -218,7 +218,7 @@ async def journey(api: Workspace, model: ScriptedModel, image: str, model_key: s
         },
         call_id="call_write",
     )
-    await model.call("view", {"file_path": "/workspace/proof.txt"}, call_id="call_read")
+    await model.call("view", {"alias": "workspace", "file_path": "proof.txt"}, call_id="call_read")
     await model.say("Verified direct Sandbox execution.")
     receipt = await api.start(
         agent,

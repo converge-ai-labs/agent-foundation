@@ -48,6 +48,7 @@ from .environments_support import (
     DEFAULT_SESSION,
     EXPIRING,
     FAKE,
+    FakeRecipe,
     act,
     backdate,
     environment,
@@ -2312,6 +2313,26 @@ async def test_unregistered_provider_does_not_starve_the_maintenance_batch(env, 
     restored = await environment(env, missing["id"])
     assert restored["status"] == "ready" and restored["failure"] is None
     assert BACKEND.preparations == [*dispatched, healthy["operation_id"], missing["operation_id"]]
+
+
+async def test_outbound_transport_preserves_managed_directory_before_activation(env):
+    from a13n_harness.providers.environment.remote_envd.websocket import WEBSOCKET_ENVD
+
+    class OutboundRecipe(FakeRecipe):
+        execution: str = "envd_ws"
+
+    await start(env)
+    [lease] = await claim_run(env.runtime, worker_id="worker-outbound", worker_build="test", limit=1)
+    definition = replace(
+        FAKE, environment_model=OutboundRecipe, execution=replace(FAKE.execution, environment_model=OutboundRecipe)
+    )
+    env.runtime = replace(env.runtime, registry=Registry.of((*OSS.providers, definition)))
+    async with _open(env, lease) as opened:
+        mount = opened["workspace"]
+        assert mount.source.provider_key == WEBSOCKET_ENVD.type
+        assert mount.working_directory == mount.source.descriptor.working_directory == "/work"
+        assert mount.source.descriptor.path_style == "posix"
+        assert not mount.source.activated
 
 
 async def test_native_transport_rejects_session_configuration(env):

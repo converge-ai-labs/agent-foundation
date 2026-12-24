@@ -45,6 +45,8 @@ def test_content_pattern_conformance():
 
 @pytest.fixture(params=["local", "guest"])
 async def search_files(request, tmp_path):
+    if request.param == "guest" and sys.platform == "win32":
+        pytest.skip("Guest filesystem helpers execute on POSIX sandboxes")
     provider = DIRECT_LOCAL
     configuration = provider.validate_environment({"root": {"path": str(tmp_path)}})
     environment = DirectLocalExecution(

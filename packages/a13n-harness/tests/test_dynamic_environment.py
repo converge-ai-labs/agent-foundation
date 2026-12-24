@@ -1193,6 +1193,7 @@ async def test_file_edit_events_keep_called_tool_id_and_skip_content_noop(tmp_pa
             }
             tool_call_id = "edit-noop"
         else:
+            assert returns[-1]["file_path"] == returns[0]["file_path"] == (tmp_path / "edit.txt").as_posix()
             yield "done"
             return
         yield {

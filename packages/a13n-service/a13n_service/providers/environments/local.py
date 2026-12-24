@@ -149,6 +149,7 @@ LOCAL = management_definition(
     _EXECUTION,
     environment_model=DirectLocalEnvironmentConfiguration,
     provider_factory=_provider,
+    instance_recipe=instance_recipe,
     supports_stop=True,
     supports_destroy=True,
 )

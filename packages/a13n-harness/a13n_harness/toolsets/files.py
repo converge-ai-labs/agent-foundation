@@ -17,7 +17,7 @@ from pydantic_ai.toolsets import FunctionToolset
 from a13n_harness._json import redact_bearer_lines, redact_json
 from a13n_harness.audio_input import AUDIO_OVERSIZE_GUIDANCE
 from a13n_harness.context import AgentContext, SkillPath, ToolMetadataKey
-from a13n_harness.environment._mount_path import operation_path_parent, parse_mount_path
+from a13n_harness.environment._mount_path import is_path_within, operation_path_parent
 from a13n_harness.environment._streams import closing_stream
 from a13n_harness.environment.files import (
     FileMetadata,
@@ -1114,7 +1114,13 @@ class FileToolset:
                     2 if create else 1,
                 )
                 if original_content is not None and content == original_content:
-                    return _FileEditOutcome(path=file_path, bytes_written=0, before=content, after=content)
+                    self._guard_unscoped_step()
+                    path = (
+                        files.select_files(file_path).require_resolved_path().path
+                        if isinstance(files, ScopedFileOperator)
+                        else (await files.stat(file_path)).path
+                    )
+                    return _FileEditOutcome(path=path, bytes_written=0, before=content, after=content)
                 if create:
                     await self._ensure_parent(files, file_path)
                 self._guard_unscoped_step()
@@ -1350,7 +1356,7 @@ def _file_view_profile(context: AgentContext, file_path: str, alias: str | None 
 def _is_within_environment_root(candidate: EnvironmentPath, root: EnvironmentPath) -> bool:
     if candidate.mount_id != root.mount_id:
         return False
-    return parse_mount_path(candidate.path).suffix_below(parse_mount_path(root.path)) is not None
+    return is_path_within(candidate.path, root.path)
 
 
 async def _disclose_line_preserving_file_page(

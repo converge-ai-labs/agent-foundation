@@ -1724,6 +1724,44 @@ async def test_required_file_context_resolves_a_deferred_directory(tmp_path: Pat
     assert source.ready_calls == 1
 
 
+async def test_deferred_guidance_capture_uses_live_root_and_replays_like_a_scan(tmp_path: Path) -> None:
+    from a13n_harness.capabilities.context import _render_project_guidance
+
+    captures = {}
+
+    class LazySource(DeferredDirectLocalSource):
+        defer_bootstrap = True
+        bootstrap_snapshot = None
+
+        def observe_bootstrap(self, key, capture):
+            captures[key] = capture
+
+    (tmp_path / ".agents/skills").mkdir(parents=True)
+    (tmp_path / "child").mkdir()
+    (tmp_path / "child/AGENTS.md").touch()
+    source = LazySource(tmp_path)
+    runtime = create_environment_runtime(mounts={"local": EnvironmentMount(source=source)}, default_mount="local")
+
+    async def stream(messages, info):
+        yield "done"
+
+    executable = HarnessBuilder().build(
+        HarnessAgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=stream),
+        capabilities=(FileContextCapability(),),
+    )
+    result = await executable.run("Inspect", bindings=RunBindings.embedded(environment=runtime))
+    assert result.output_or_raise() == "done" and source.ready_calls == 0
+    async with await source.connector.open() as execution:
+        observation = await captures[("project_guidance",)](execution)
+    assert observation.agents_md == ("child/AGENTS.md",)
+    assert observation.skill_directories == (".agents/skills",)
+    root = tmp_path.as_posix()
+    replayed = _render_project_guidance(observation, root, alias="local")
+    assert f"{root}/.agents/skills" in replayed and f"{root}/child/AGENTS.md" in replayed
+
+
 async def test_file_context_pre_read_budget_is_utf8_byte_safe(tmp_path: Path) -> None:
     (tmp_path / "AGENTS.md").write_text("😀" * 10_000, encoding="utf-8")
     seen: list[list[ModelMessage]] = []

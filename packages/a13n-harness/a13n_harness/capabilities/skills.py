@@ -58,7 +58,7 @@ from a13n_harness.capabilities._skill_policy import (
 from a13n_harness.capabilities._skill_reads import _SkillPage, text_digest, visible_read_skills, with_page
 from a13n_harness.context import AgentContext, SkillPath
 from a13n_harness.context_breakdown import ContextItemUsage, InstructionCatalog
-from a13n_harness.environment._mount_path import operation_path_parent, parse_mount_path
+from a13n_harness.environment._mount_path import is_path_within, operation_path_parent, parse_mount_path
 from a13n_harness.environment._ordered import map_ordered
 from a13n_harness.environment._streams import closing_stream
 from a13n_harness.environment.errors import EnvironmentProviderError
@@ -1594,12 +1594,9 @@ def _join_logical_path(root: str, relative: str) -> str:
 
 
 def _is_path_within_root(candidate: str, root: str) -> bool:
-    try:
-        if not root.startswith("/") and root[1:3] != ":/":
-            candidate, root = f"/{candidate}", f"/{root}"
-        return parse_mount_path(candidate).suffix_below(parse_mount_path(root)) is not None
-    except ValueError:
-        return False
+    if not root.startswith("/") and root[1:3] != ":/":
+        candidate, root = f"/{candidate}", f"/{root}"
+    return is_path_within(candidate, root)
 
 
 def _file_access_key(selection: FileScopeSelection) -> str | None:

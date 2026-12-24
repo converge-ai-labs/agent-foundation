@@ -9,7 +9,7 @@ from a13n_harness import HarnessEvent
 from a13n_harness.toolsets.events import FileEditAppliedEvent
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
-from a13n_harness_ui.tool_evidence import ToolEvidenceCollector, applied_edit
+from a13n_harness_ui.tool_evidence import ToolEvidenceCollector, applied_edit, local_path
 from a13n_harness_ui.transcript_entries import _request_parts, _response_part
 from pydantic_ai.messages import (
     FunctionToolResultEvent,
@@ -24,6 +24,18 @@ from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from .test_app import _settings, _write_configuration
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
+
+
+def test_host_locations_require_absolute_paths_inside_the_resolved_root(tmp_path: Path) -> None:
+    root = tmp_path / "files"
+    root.mkdir()
+    alias = tmp_path / "linked"
+    alias.symlink_to(root, target_is_directory=True)
+    (root / "escape").symlink_to(tmp_path, target_is_directory=True)
+    roots = {"thread-files": alias}
+    assert local_path(roots, "thread-files", "note.txt") is None
+    assert local_path(roots, "thread-files", (root / "note.txt").as_posix()) == str(root.resolve() / "note.txt")
+    assert local_path(roots, "thread-files", (alias / "escape" / "outside").as_posix()) is None
 
 
 def envelope(event, *, run_id="run-one"):

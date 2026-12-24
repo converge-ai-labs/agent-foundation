@@ -8,7 +8,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from a13n_harness.environment._mount_path import parse_mount_path
+from a13n_harness.environment._mount_path import is_path_within
 from a13n_harness.environment.commands import (
     BoundProcessHandle,
     CommandRequest,
@@ -87,11 +87,7 @@ class DeferredFilePath:
         """Compare offsets only when both paths share the deferred mount root."""
         if self.mount_id != root.mount_id or self.relative_path is None or root.relative_path is None:
             return False
-        try:
-            path = parse_mount_path(f"/{self.relative_path}")
-            return path.suffix_below(parse_mount_path(f"/{root.relative_path}")) is not None
-        except ValueError:
-            return False
+        return is_path_within(f"/{self.relative_path}", f"/{root.relative_path}")
 
 
 @dataclass(frozen=True, slots=True)

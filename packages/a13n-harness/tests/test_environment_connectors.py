@@ -303,7 +303,7 @@ async def test_mount_view_shares_readiness_and_pins_routes(tmp_path: Path) -> No
         with pytest.raises(EnvironmentError) as error:
             await local._set_default(None)
         assert error.value.code == "environment_request_invalid"
-        assert local.select_files("/work/device/file.txt").alias == "local"
+        assert local.select_files((tmp_path / "device/file.txt").as_posix()).alias == "local"
         with pytest.raises(EnvironmentError):
             local.resolve_path(".", alias="device")
         await _write(local, "file.txt", "ok")
@@ -313,3 +313,36 @@ async def test_mount_view_shares_readiness_and_pins_routes(tmp_path: Path) -> No
         assert local.snapshot.mounts == () and local.snapshot.default_mount is None
         with pytest.raises(EnvironmentError):
             local.resolve_path(".")
+
+
+async def test_unknown_target_selects_only_portable_relative_bootstrap_offsets(tmp_path: Path) -> None:
+    from a13n_harness.environment import EnvironmentMount
+
+    class LazySource(Source):
+        defer_bootstrap = True
+        bootstrap_snapshot = None
+
+        @property
+        def descriptor(self):
+            return super().descriptor.model_copy(update={"path_style": None, "working_directory": None})
+
+        def observe_bootstrap(self, key, capture):
+            pytest.fail("Selection must not register a reader")
+
+    source = LazySource(Connector(tmp_path))
+    runtime = create_environment_runtime(mounts={"device": EnvironmentMount(source=source)}, default_mount="device")
+    async with bind(runtime) as env:
+        root = env.select_files(".").resolved_path
+        child = env.select_files("./a//b").resolved_path
+        assert root.relative_path == "" and root.is_within(root)
+        assert child.relative_path == "a/b" and child.is_within(root)
+        assert child.is_within(env.select_files("a").resolved_path)
+        assert env.bootstrap_context(r".\a\b", frozenset()).path == "a/b"
+        for path in ("/file", "C:/file", "C:relative", r"C:\file", r"\file", r"\\host\share\file"):
+            assert env.select_files(path).resolved_path.relative_path is None
+            assert env.bootstrap_context(path, frozenset()) is None
+        for path in ("a/../secret", r"..\secret", r"a/..\secret"):
+            with pytest.raises(EnvironmentError) as exc:
+                env.select_files(path)
+            assert exc.value.code == "environment_request_invalid"
+        assert source.ready_calls == 0

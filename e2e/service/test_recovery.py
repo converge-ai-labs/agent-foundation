@@ -66,7 +66,9 @@ async def test_heartbeats_keep_one_attempt_through_a_slow_model(stack) -> None: 
 async def test_a_draining_worker_hands_its_run_to_another(stack) -> None:  # type: ignore[no-untyped-def]
     api, model = stack.api, stack.model
     agent = await api.create_agent("Helper", await api.create_model(model.base_url), **LOOKUP)
-    await model.call("view", {"file_path": GUIDE}, call_id="call_view", to="[drain]", hold="drain")
+    await model.call(
+        "view", {"alias": "builtin-skills", "file_path": GUIDE}, call_id="call_view", to="[drain]", hold="drain"
+    )
     draining, successor = stack.workers
     receipt = await api.start(
         agent, "[drain] Read the platform guide", options={"execution": {"environment": {"MODE": "accepted"}}}

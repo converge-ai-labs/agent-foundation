@@ -15,7 +15,6 @@ from a13n_harness_ui.environment_paths import (
     BUILTIN_COORDINATOR_SKILLS_SOURCE_ID,
     BUILTIN_SKILLS_SOURCE_ID,
 )
-from a13n_harness_ui.extensions.environment_adapters import NativeProjectAdapter
 from a13n_harness_ui.surfaces import NewThreadDefaults
 
 from .test_app import _settings, _write_configuration
@@ -24,19 +23,10 @@ pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 SKILL_NAME = "harness-ui-configuration"
 
 
-@pytest.mark.parametrize(
-    ("with_project", "canonical_paths", "skills_enabled"),
-    [(False, False, False), (True, True, True), (True, False, True)],
-)
+@pytest.mark.parametrize("with_project,skills_enabled", [(False, False), (True, True)])
 async def test_builtin_skill_discovery_and_read_only_environment(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    with_project: bool,
-    canonical_paths: bool,
-    skills_enabled: bool,
+    tmp_path: Path, with_project: bool, skills_enabled: bool
 ) -> None:
-    # Exercise virtual-layout composition with the real local file provider, without a remote service.
-    monkeypatch.setattr(NativeProjectAdapter, "preserves_host_paths", property(lambda self: canonical_paths))
     path = _write_configuration(tmp_path)
     agent = tmp_path / "agents/assistant.yaml"
     if skills_enabled:

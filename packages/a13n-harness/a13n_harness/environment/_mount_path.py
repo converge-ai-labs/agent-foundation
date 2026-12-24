@@ -86,6 +86,13 @@ def parse_mount_path(value: str) -> ParsedMountPath:
     raise ValueError("path must be an absolute POSIX, drive, or UNC path")
 
 
+def is_path_within(candidate: str, root: str) -> bool:
+    try:
+        return parse_mount_path(candidate).suffix_below(parse_mount_path(root)) is not None
+    except ValueError:
+        return False
+
+
 def validate_working_directory(value: str | None) -> None:
     if value is not None:
         parse_mount_path(value)
@@ -97,10 +104,10 @@ def normalize_operation_path(value: str, *, windows: bool = False) -> str:
         raise ValueError("Use a non-empty path without NUL characters.")
     if windows:
         value = value.replace("\\", "/")
-        if value.startswith(("//?/", "//./")) or re.match(r"^[A-Za-z]:(?!/)", value):
+        if value.startswith(("///", "//?/", "//./")) or re.match(r"^[A-Za-z]:(?!/)", value):
             raise ValueError("Use a Windows drive or UNC path.")
-        if value.startswith("/") and value != "/" and not value.startswith("//"):
-            raise ValueError("A Windows absolute path needs a drive or UNC share.")
+    elif value.startswith("//"):
+        value = "/" + value.lstrip("/")
     if ".." in value.split("/"):
         raise ValueError("Parent traversal (..) is not supported; supply an absolute path.")
     normalized = posixpath.normpath(value)
@@ -109,12 +116,24 @@ def normalize_operation_path(value: str, *, windows: bool = False) -> str:
             normalized += "/"
         if normalized.startswith("//"):
             parse_mount_path(normalized)
+        elif normalized.startswith("/") and value != "/":
+            raise ValueError("A Windows absolute path needs a drive or UNC share.")
     return normalized
+
+
+def deferred_relative_path(value: str, style: Literal["posix", "windows"] | None) -> str | None:
+    """Compare offsets before the mount reveals its directory or path style."""
+    if style is None and isinstance(value, str):
+        value = value.replace("\\", "/")
+    path = normalize_operation_path(value, windows=style == "windows")
+    if path.startswith("/") or (style != "posix" and re.match(r"^[A-Za-z]:", path)):
+        return None
+    return "" if path == "." else path
 
 
 def operation_path(path: str, cwd: str | None, style: Literal["posix", "windows"] | None) -> str | None:
     if style is None:
-        normalize_operation_path(path)
+        deferred_relative_path(path, style)
         return None
     path = normalize_operation_path(path, windows=style == "windows")
     if path.startswith("/") or (style == "windows" and _DRIVE_PATH.fullmatch(path)):

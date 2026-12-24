@@ -399,7 +399,7 @@ async def test_management_state_is_published_before_execution_and_after_partial_
             adapter_key=profile.adapter_key,
             normalized_root=str(composition.project_roots[0]),
         )
-        reconstructed = SimpleNamespace(profile=profile, adapter=SimpleNamespace(preserves_host_paths=False))
+        reconstructed = SimpleNamespace(profile=profile, adapter=SimpleNamespace())
         monkeypatch.setattr(service._reconstructor, "reconstruct", lambda profile: reconstructed)
         connector = Mock(
             spec=EnvironmentConnector,

@@ -561,7 +561,7 @@ async def _run_scenario(
         bindings = replace(bindings, observation=observation)
     elif scenario == "view":
         workspace = TemporaryDirectory(prefix="observation-demo-")
-        root = Path(workspace.name)
+        root = Path(workspace.name).resolve()
         (root / "observation.png").write_bytes(_IMAGE_BYTES)
         executable = _build_standard_scenario("view", instrumentation)
         environments = {"local": _local_environment(root)}

@@ -97,10 +97,11 @@ def local_path(roots: dict[str, Path], alias: object, path: object) -> str | Non
         or len(path) > 4096
     ):
         return None
-    candidate = root / path
-    if not candidate.is_relative_to(root) or ".." in candidate.parts:
+    candidate = Path(path)
+    if not candidate.is_absolute() or ".." in candidate.parts:
         return None
     try:
+        root = root.resolve()
         resolved = candidate.resolve()
     except (OSError, RuntimeError, ValueError):
         return None

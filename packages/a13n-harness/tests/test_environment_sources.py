@@ -156,7 +156,7 @@ async def test_environment_mount_exposes_real_local_working_directory(tmp_path: 
                 "preserved",
                 mode="create",
             )
-        assert context.environment.resolve_path("/workspace/value.txt").path == "/workspace/value.txt"
+        assert context.environment.resolve_path("value.txt").path == f"{native_root}/value.txt"
         return "use direct environment"
 
     result = await _executable().run(

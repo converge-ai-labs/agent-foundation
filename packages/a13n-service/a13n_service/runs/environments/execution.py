@@ -10,7 +10,7 @@ from typing import Literal, overload
 import anyio
 from a13n_harness import EnvironmentMount as HarnessMount
 from a13n_harness import RunConfiguration
-from a13n_harness.environment._mount_path import operation_path, parse_mount_path
+from a13n_harness.environment._mount_path import is_path_within, operation_path
 from a13n_harness.environment.bootstrap import (
     BootstrapCapture,
     EnvironmentBootstrapSnapshot,
@@ -36,8 +36,6 @@ from a13n_harness.environment.providers import FileScopeSelection
 from a13n_harness.environment.scoped_files import ScopedFileOperator, _PreparedFile
 from a13n_harness.environment.session_recovery import EnvdSessionBorrower
 from a13n_harness.errors import EnvironmentActivationError
-from a13n_harness.providers.environment.direct_local.configuration import DirectLocalEnvironmentConfiguration
-from a13n_harness.providers.environment.direct_local.provider import DIRECT_LOCAL
 from a13n_harness.providers.environment.eip.paths import from_eip_path
 from a13n_harness.providers.environment.remote_envd.http import HTTP_ENVD
 from a13n_harness.providers.environment.remote_envd.websocket import WEBSOCKET_ENVD
@@ -50,7 +48,6 @@ from a13n_service.app_plugins import AppActivation
 from a13n_service.infra.db import lock, now, short_session, transaction
 from a13n_service.infra.errors import ServiceError, conflict, invalid, not_found
 from a13n_service.providers.environment import envd_policy
-from a13n_service.providers.environments.local import instance_recipe
 from a13n_service.resources.environment_instances.tables import EnvironmentBootstrapSnapshotRow
 from a13n_service.resources.environment_templates.service import read_template
 from a13n_service.resources.providers.service import resolve_provider
@@ -155,7 +152,7 @@ class Source:
 
         def select(path: str) -> FileScopeSelection:
             target = operation_path(path, directory, execution.descriptor.path_style)
-            if target is None or parse_mount_path(target).suffix_below(parse_mount_path(directory)) is None:
+            if target is None or not is_path_within(target, directory):
                 raise EnvironmentError(
                     "Skill placement is outside the primary mount.", code="environment_selection_invalid"
                 )
@@ -507,13 +504,13 @@ async def open_mounts(
             require_usable(environment, principal.id)
             if environment.kind == "external":
                 definition = WEBSOCKET_ENVD
-                recipe = {"working_directory": mount.working_directory}
+                validated = definition.validate_environment({"working_directory": mount.working_directory})
                 state = EnvironmentState(
                     provider_key=definition.type, state_version="1", state={"device_id": environment.device_id}
                 )
             elif environment.kind == "external_http":
                 definition = HTTP_ENVD
-                recipe = {}
+                validated = definition.validate_environment({})
                 state = None
             else:
                 assert environment.provider_id is not None
@@ -537,11 +534,11 @@ async def open_mounts(
                     assert environment.template_id is not None  # Legacy template reservation.
                     template = await read_template(session, environment.template_id)
                     recipe, state = template.config.recipe | (environment.recipe_overrides or {}), None
+                validated = definition.validate_instance(recipe, mount.environment_id, state)
             from a13n_harness.providers.environment.execution_mode import ExecutionMode, capabilities, execution_mode
 
             from a13n_service.runs.environments.schemas import SessionConfiguration
 
-            validated = definition.validate_environment(recipe)
             if (
                 environment.kind == "managed"
                 and execution_mode(validated) == ExecutionMode.NATIVE
@@ -553,10 +550,7 @@ async def open_mounts(
                     {"kind": "environment", "id": environment.id, "reason": "session_configuration_unsupported"},
                 )
             transport = capabilities(validated)
-            if isinstance(validated, DirectLocalEnvironmentConfiguration):
-                descriptor = DIRECT_LOCAL.describe_environment(instance_recipe(validated, mount.environment_id, state))
-            else:
-                descriptor = definition.describe_environment(validated)
+            descriptor = definition.describe_environment(validated)
             # Service Local uses the shared Direct Local execution provider key.
             provider_key = "direct_local" if definition.type == "local" else definition.type
             device_id = (
@@ -568,13 +562,6 @@ async def open_mounts(
             )
             if transport.host_connection:
                 provider_key = WEBSOCKET_ENVD.type
-                descriptor = WEBSOCKET_ENVD.describe_environment(
-                    WEBSOCKET_ENVD.validate_environment(
-                        {
-                            "working_directory": mount.directory_override or descriptor.working_directory,
-                        }
-                    )
-                )
             source = Source(
                 runtime,
                 lease,

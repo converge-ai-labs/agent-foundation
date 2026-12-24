@@ -871,7 +871,7 @@ async def test_first_view_of_a_deferred_manifest_skill_uses_markdown_profile(tmp
     )
     capture: list[ToolReturnPart] = []
     opens: list[int] = []
-    relative = _SKILL_PATH
+    relative = f"./{_SKILL_PATH}"
     executable = HarnessBuilder().build(
         AgentSpec(retries=0),
         model=_model(
@@ -953,14 +953,10 @@ async def test_skill_read_exemption_and_path_rule_respect_mount_case(tmp_path: P
     async with runtime().bind(
         thread_id="thread-case", run_id="run-case", instance=RunBindings.embedded().instance, host_refs={}
     ) as env:
-        assert (
-            bool(
-                _SkillTriggerIndex.build({"alpha": (path_rule,)}, env).match(
-                    env, "filesystem.view", {"file_path": f"{root}/DOCS/a"}
-                )
-            )
-            is windows
-        )
+        index = _SkillTriggerIndex.build({"alpha": (path_rule,)}, env)
+        if not windows:
+            assert index.match(env, "filesystem.write", {"file_path": f"/{root}/docs/secret.py"})
+        assert bool(index.match(env, "filesystem.view", {"file_path": f"{root}/DOCS/a"})) is windows
     executable = HarnessBuilder().build(
         AgentSpec(),
         model=_model([[("view", {"file_path": candidate})]], capture),

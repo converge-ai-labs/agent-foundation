@@ -33,6 +33,7 @@ class EnvironmentManagementDefinition[C: BaseModel, K: BaseModel, E: BaseModel, 
     execution: EnvironmentProviderDefinition[C, K, Any, R]
     environment_model: type[E]
     provider_factory: ProviderFactory[C, K, E, R]
+    instance_recipe: Callable[[E, str, EnvironmentState | None], E] | None = None
     supports_stop: bool = False
     supports_destroy: bool = False
     requires_keepalive: bool = False
@@ -55,8 +56,10 @@ class EnvironmentManagementDefinition[C: BaseModel, K: BaseModel, E: BaseModel, 
             raise TypeError("Management requires a provider factory")
         if self.metrics_launch is not None and not callable(self.metrics_launch):
             raise TypeError("Metrics launch capability must be a recipe predicate")
-        if any(hook is not None and not callable(hook) for hook in (self.dialed_endpoint, self.probe)):
-            raise TypeError("Environment endpoint and probe hooks must be callable")
+        if any(
+            hook is not None and not callable(hook) for hook in (self.instance_recipe, self.dialed_endpoint, self.probe)
+        ):
+            raise TypeError("Environment hooks must be callable")
         if any(type(flag) is not bool for flag in (self.supports_stop, self.supports_destroy, self.requires_keepalive)):
             raise TypeError("Management capabilities must be booleans")
         if (
@@ -72,6 +75,10 @@ class EnvironmentManagementDefinition[C: BaseModel, K: BaseModel, E: BaseModel, 
             return self.environment_model.model_validate(value)
         except ValueError as error:
             raise provider_error(self.type, "provider_spec_invalid", Category.INVALID) from error
+
+    def validate_instance(self, value: object, environment_id: str, state: EnvironmentState | None) -> E:
+        recipe = self.validate_environment(value)
+        return self.instance_recipe(recipe, environment_id, state) if self.instance_recipe else recipe
 
     def execution_environment(self, value: object) -> BaseModel:
         recipe = self.validate_environment(value)
@@ -105,6 +112,7 @@ def management_definition[C: BaseModel, K: BaseModel, E: BaseModel, R](
     *,
     environment_model: type[E],
     provider_factory: ProviderFactory[C, K, E, R],
+    instance_recipe: Callable[[E, str, EnvironmentState | None], E] | None = None,
     supports_stop: bool = False,
     supports_destroy: bool = False,
     requires_keepalive: bool = False,
@@ -123,6 +131,7 @@ def management_definition[C: BaseModel, K: BaseModel, E: BaseModel, R](
         execution=execution,
         environment_model=environment_model,
         provider_factory=provider_factory,
+        instance_recipe=instance_recipe,
         supports_stop=supports_stop,
         supports_destroy=supports_destroy,
         requires_keepalive=requires_keepalive,

@@ -45,7 +45,7 @@ from a13n_harness.identity import AgentInstanceContext
 
 from ._activation import _MountExecution, _validate_operation_facets
 from ._cleanup import _await_cleanup_shielded, _supervise_cleanup_task
-from ._mount_path import operation_path, parse_mount_path
+from ._mount_path import deferred_relative_path, operation_path, parse_mount_path
 from .bootstrap import BootstrapContext, Observation, ObservationReader
 from .changes import EnvironmentChangeJournal
 from .execution import EnvironmentExecution
@@ -267,16 +267,18 @@ class CompositeBoundEnvironment(BoundEnvironment):
         if not actions <= entered.public.permission_ceiling.operations:
             raise EnvironmentInvocationError("File observation is not permitted.", code="environment_denied")
         cwd = entered.public.default_working_directory
-        resolved = _file_selection(path, entered).resolved_path.path
-        if cwd is not None and resolved is not None:
-            suffix = parse_mount_path(resolved).suffix_below(parse_mount_path(cwd))
+        selected = _file_selection(path, entered).resolved_path
+        if isinstance(selected, DeferredFilePath):
+            if selected.relative_path is None:
+                return None
+            relative = selected.relative_path or "."
+        elif cwd is not None:
+            suffix = parse_mount_path(selected.path).suffix_below(parse_mount_path(cwd))
             if suffix is None:
                 return None
             relative = "/".join(suffix) or "."
-        elif path.startswith("/"):
-            return None
         else:
-            relative = path
+            return None
 
         def observe(key: tuple[str, ...], read: ObservationReader) -> None:
             async def capture(execution: EnvironmentExecution) -> Observation | None:
@@ -1591,13 +1593,17 @@ def _operation_path(path: str, cwd: str | None, descriptor: EnvironmentDescripto
 
 def _file_selection(path: str, entered: _EnteredMount) -> FileScopeSelection:
     info = entered.public
-    resolved = _operation_path(path, info.default_working_directory, info.descriptor)
+    style = info.descriptor.path_style
     execution_id = entered.provider.execution_id
     selected: EnvironmentPath | DeferredFilePath
-    if resolved is None:
-        selected = DeferredFilePath(entered.mount_id, execution_id, path if not path.startswith("/") else None)
-    else:
-        selected = EnvironmentPath(mount_id=entered.mount_id, execution_id=execution_id, path=resolved)
+    try:
+        resolved = operation_path(path, info.default_working_directory, style) if style is not None else None
+        if resolved is None:
+            selected = DeferredFilePath(entered.mount_id, execution_id, deferred_relative_path(path, style))
+        else:
+            selected = EnvironmentPath(mount_id=entered.mount_id, execution_id=execution_id, path=resolved)
+    except ValueError as exc:
+        raise _invalid_operation_path(str(exc)) from exc
     return FileScopeSelection(
         path,
         selected,
