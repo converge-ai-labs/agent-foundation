@@ -20,7 +20,7 @@ import sys
 import tempfile
 import types
 from collections import Counter
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
 from typing import cast
@@ -325,7 +325,7 @@ async def main(args):
                     rows,
                     Meter(0),
                     files,
-                    PurePosixPath("/"),
+                    root,
                     provider,
                     old_skills,
                     old_context,
