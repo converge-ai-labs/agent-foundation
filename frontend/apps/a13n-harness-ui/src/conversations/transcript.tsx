@@ -1442,6 +1442,7 @@ function AcpSessionDetails({
 
 function Rows({
   rows,
+  sectionId,
   threadId,
   continuation = false,
   output = [],
@@ -1451,6 +1452,7 @@ function Rows({
   hasFollowingSegment = false,
 }: {
   rows: Row[];
+  sectionId?: string;
   threadId?: string;
   continuation?: boolean;
   turn?: Schema<"TranscriptTurn">;
@@ -1485,6 +1487,16 @@ function Rows({
       data-reading-item={row.savedItem}
       data-reading-ordinal={row.position}
       data-message-id={row.kind === "input" ? row.id : undefined}
+      data-turn-input={
+        row.kind === "input" &&
+        sectionId !== undefined &&
+        (turn
+          ? row.position === turn.input_position ||
+            row.id === `input:${turn.turn_id}`
+          : row.position === undefined && row.id === `input:${sectionId}`)
+          ? ""
+          : undefined
+      }
       data-subagent-run-id={row.acpScope ? undefined : row.subagentRunId}
       className={
         row.kind === "tools" && row.nested ? styles.acpNestedTool : undefined
@@ -2393,11 +2405,7 @@ function TurnSegments({
       textIndex = 0;
     } else if (row.kind === "assistant" && kind === "visible") textIndex++;
     const previous = segments.at(-1);
-    if (
-      previous?.kind === kind &&
-      (kind === "execution" ||
-        (!standalone(row) && !standalone(previous.rows.at(-1))))
-    )
+    if (kind === "execution" && previous?.kind === "execution")
       previous.rows.push(row);
     else {
       if (kind === "visible") {
@@ -2438,6 +2446,7 @@ function TurnSegments({
           return (
             <Rows
               key={segment.id}
+              sectionId={id}
               rows={segment.rows}
               threadId={threadId}
               output={stoppedAt ? [] : output}
@@ -2796,20 +2805,17 @@ export function EarlierHistoryBoundary({
   }, [loading]);
   return (
     <div className={styles.earlierHistoryBoundary} data-earlier-history>
-      {loading && showLoading ? (
-        <span className={styles.executionToggle} role="status">
-          {t("Loading earlier messages…")}
-        </span>
-      ) : !loading ? (
-        <button
-          type="button"
-          className={styles.executionToggle}
-          onClick={retry}
-          disabled={disabled}
-        >
-          {t(failed ? "Retry loading earlier messages" : "Show more")}
-        </button>
-      ) : null}
+      <button
+        type="button"
+        className={styles.executionToggle}
+        onClick={retry}
+        disabled={disabled || loading}
+        aria-live="polite"
+      >
+        {loading && showLoading
+          ? t("Loading earlier messages…")
+          : t(failed ? "Retry loading earlier messages" : "Show more")}
+      </button>
     </div>
   );
 }

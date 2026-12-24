@@ -7378,6 +7378,8 @@ export interface components {
             turn_id: string;
             /** Input Ordinal */
             input_ordinal: number;
+            /** Thread Message */
+            thread_message?: boolean | null;
             /** End Ordinal */
             end_ordinal: number;
             /** Final Ordinal */
@@ -12820,6 +12822,11 @@ export interface components {
         TranscriptTurn: {
             /** Turn Id */
             turn_id: string;
+            /**
+             * Thread Message
+             * @default false
+             */
+            thread_message?: boolean;
             schedule_origin?: components["schemas"]["ScheduleOrigin"] | null;
             /**
              * Schedule Quiet
@@ -23237,6 +23244,7 @@ export interface operations {
                 expected_continuation_id?: string | null;
                 cursor?: string | null;
                 limit?: number;
+                navigation_only?: boolean;
             };
             header?: never;
             path: {
@@ -23933,6 +23941,7 @@ export interface operations {
                 expected_continuation_id?: string | null;
                 cursor?: string | null;
                 limit?: number;
+                navigation_only?: boolean;
             };
             header?: never;
             path: {

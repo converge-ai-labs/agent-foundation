@@ -121,12 +121,12 @@ import {
 import { PauseConversationFollowing } from "./execution-details";
 import { inputSource, conversationTitle, type LocalInput } from "./local-input";
 import { InputNavigation } from "./input-navigation";
+import { coversTurnInput } from "./display-projection";
 import {
-  capturePrependAnchor,
   captureReadingAnchor,
-  restorePrependAnchor,
+  prependHeight,
   restoreReadingAnchor,
-  type PrependAnchor,
+  type EarlierRead,
   type ReadingAnchor,
 } from "./reading-anchor";
 import { AsyncQuestions } from "./async-questions";
@@ -441,11 +441,14 @@ function ConversationContent({
   const draft = useDraft(threadId, "history");
   useDirectSubmissionRecovery(threadId, draft);
   const [selectedTurn, setSelectedTurn] = useState<string>();
+  const lastRenderedWindow = useRef(selectedTurn);
   const [historyReset, setHistoryReset] =
     useState<ReturnType<typeof rewindHistory>>();
   const [messageEditPending, setMessageEditPending] = useState(false);
   const [composerPreparing, setComposerPreparing] = useState(false);
-  const pendingJump = useRef<string | undefined>(undefined);
+  const pendingJump = useRef<{ id: string; inbox: boolean } | undefined>(
+    undefined,
+  );
   const pendingLivePost = useRef<{ runId: string; callId: string }>(undefined);
   const reader = useRef<HTMLDivElement>(null);
   const readingAnchor = useRef<ReadingAnchor | undefined>(undefined);
@@ -601,7 +604,12 @@ function ConversationContent({
     follow.current = false;
     if (reader.current) rememberReadingPosition(reader.current);
   }, [rememberReadingPosition, stopScrolling]);
-  const olderAnchor = useRef<PrependAnchor | null>(null);
+  const earlierRead = useRef<EarlierRead | null>(null);
+  const earlierBoundary = JSON.stringify([
+    history.data?.pages.findLast((page) => page.entries.length)?.entries[0]
+      ?.position,
+    publication?.messages[0]?.message_id,
+  ]);
   const requestEarlier = useCallback(
     (trigger: "scroll" | "edge" | "retry") => {
       const element = reader.current;
@@ -612,7 +620,7 @@ function ConversationContent({
         !hasEarlier ||
         history.isPreviousHistory ||
         fetchingHistory ||
-        olderAnchor.current ||
+        earlierRead.current ||
         (trigger !== "retry" && earlierError) ||
         (trigger === "edge" && element.scrollTop > 0) ||
         (trigger === "scroll" &&
@@ -620,7 +628,11 @@ function ConversationContent({
             element.scrollTop >= earlierPrefetchEdge(element.clientHeight)))
       )
         return;
-      if (!follow.current) olderAnchor.current = capturePrependAnchor(element);
+      earlierRead.current = {
+        source: history.openingSource,
+        boundary: earlierBoundary,
+        height: element.scrollHeight,
+      };
       if (history.hasNextPage) void history.fetchNextPage();
       if (publicationHistory?.hasEarlier)
         void publicationHistory.fetchEarlier();
@@ -630,6 +642,8 @@ function ConversationContent({
       canSubmitNow,
       hasEarlier,
       fetchingHistory,
+      earlierBoundary,
+      history.openingSource,
       earlierError,
       history.hasNextPage,
       history.isPreviousHistory,
@@ -642,7 +656,7 @@ function ConversationContent({
   const backToLatest = useCallback(() => {
     pendingJump.current = undefined;
     pendingLivePost.current = undefined;
-    olderAnchor.current = null;
+    earlierRead.current = null;
     readingAnchor.current = undefined;
     clearAnchor();
     setSelectedTurn(undefined);
@@ -679,12 +693,25 @@ function ConversationContent({
     ? latestPage?.newer_cursor
     : latestPage.later_turns_cursor);
   const findTurn = useCallback(
-    (id: string) =>
-      [
-        ...(reader.current?.querySelectorAll<HTMLElement>("[data-turn-id]") ??
-          []),
-      ].find((element) => element.dataset.turnId === id),
-    [],
+    ({ id, inbox }: { id: string; inbox: boolean }) => {
+      const sections =
+        reader.current?.querySelectorAll<HTMLElement>("[data-turn-id]") ?? [];
+      for (const section of sections) {
+        if (section.dataset.turnId !== id) continue;
+        // An answer or steer alone is not the input. A targeted window can
+        // cover an unlabelled hidden prefix with no corresponding DOM row.
+        if (
+          inbox ||
+          section.querySelector(":scope > [data-turn-input]") ||
+          (selectedTurn === id &&
+            !history.isPending &&
+            !history.isPreviousHistory &&
+            history.data?.pages.some((page) => coversTurnInput(page, id)))
+        )
+          return section;
+      }
+    },
+    [selectedTurn, history.isPending, history.isPreviousHistory, history.data],
   );
   // An Inbox jump lands on its post inside the turn when that post is rendered.
   const pendingPost = useRef<string | undefined>(undefined);
@@ -694,7 +721,7 @@ function ConversationContent({
       element.scrollTop +=
         anchor.getBoundingClientRect().top -
         element.getBoundingClientRect().top -
-        16;
+        24;
       scrollIntent.sync(element);
       anchor.focus({ preventScroll: true });
       if (highlight) flashInboxPost(anchor);
@@ -713,18 +740,38 @@ function ConversationContent({
     },
     [landJump],
   );
-  const jumpToInput = (id: string) => {
+  const jumpToInput = (id: string, inbox = false) => {
     interruptScroll();
-    const target = findTurn(id);
-    pendingJump.current = id;
-    if (!target) setSelectedTurn(id);
-    else landSavedJump(target);
+    earlierRead.current = null;
+    restoreScroll.current = "";
+    if (!inbox) pendingPost.current = undefined;
+    const jump = { id, inbox };
+    const target = findTurn(jump);
+    pendingJump.current = jump;
+    if (target) {
+      if (history.isPreviousHistory)
+        setSelectedTurn(lastRenderedWindow.current);
+      landSavedJump(target);
+    } else if (selectedTurn === id && history.isError) void history.retryRead();
+    else setSelectedTurn(id);
   };
   useLayoutEffect(() => {
-    if (!pendingJump.current || history.isPreviousHistory) return;
+    if (!pendingJump.current || history.isPending) return;
+    if (history.isPreviousHistory) {
+      if (history.isError) pendingJump.current = undefined;
+      return;
+    }
     const target = findTurn(pendingJump.current);
     if (target && reader.current) landSavedJump(target);
-  }, [entries, history.isPreviousHistory, findTurn, landSavedJump]);
+    else pendingJump.current = undefined;
+  }, [
+    entries,
+    history.isPreviousHistory,
+    history.isPending,
+    history.isError,
+    findTurn,
+    landSavedJump,
+  ]);
   const inboxItem = guest ? null : search.get("inbox");
   const [inboxProblem, setInboxProblem] = useState<unknown>();
   const [openingInboxItem, setOpeningInboxItem] = useState(false);
@@ -773,7 +820,7 @@ function ConversationContent({
               ),
             );
           pendingPost.current = item.tool_call_id ?? undefined;
-          jumpToInput(location.turn_id);
+          jumpToInput(location.turn_id, true);
         },
         (error: unknown) => setInboxProblem(error),
       )
@@ -822,7 +869,7 @@ function ConversationContent({
     if (latestLocalInput && latestLocalInput !== previousLocalInput.current) {
       setSelectedTurn(undefined);
       pendingJump.current = undefined;
-      olderAnchor.current = null;
+      earlierRead.current = null;
       readingAnchor.current = undefined;
       clearAnchor();
       follow.current = true;
@@ -877,7 +924,7 @@ function ConversationContent({
     const element = reader.current;
     if (!element) return;
     return observeSavedResult(element, () => {
-      if (!olderAnchor.current && !restoreScroll.current)
+      if (!earlierRead.current && !fetchingEarlier && !restoreScroll.current)
         void tracker.acknowledge(
           threadId,
           completionVersion,
@@ -898,10 +945,11 @@ function ConversationContent({
     hasLater,
     history.data,
     publication?.revision,
+    fetchingEarlier,
   ]);
   const inboxReadBlocked = useCallback(
-    () => !!olderAnchor.current || !!pendingJump.current,
-    [],
+    () => !!earlierRead.current || !!fetchingEarlier || !!pendingJump.current,
+    [fetchingEarlier],
   );
   const threadInbox = useThreadInbox({
     threadId,
@@ -1080,7 +1128,6 @@ function ConversationContent({
     ready: boolean;
   }>({ tail: undefined, end: 0, ready: false });
   const observedLiveSizes = useRef(new Map<string, number>());
-  const lastRenderedWindow = useRef(selectedTurn);
   const layoutTranscript = (liveBlocks?: DisplayBlock[]) => {
     const element = reader.current;
     if (!pageReady || !element || (!history.data && !publication)) return;
@@ -1104,15 +1151,22 @@ function ConversationContent({
       clearAnchor();
       setNewOutput(false);
     }
+    const growth = prependHeight(
+      earlierRead,
+      element,
+      history.openingSource,
+      earlierBoundary,
+      !!fetchingEarlier,
+    );
     let anchorRestored = false;
     if (follow.current) {
-      olderAnchor.current = null;
       if (scrollFrame.current === null) scrollToLatest(true);
-    } else if (olderAnchor.current && !fetchingEarlier) {
-      restorePrependAnchor(element, olderAnchor.current);
-      olderAnchor.current = null;
-    } else if (!olderAnchor.current && !restored && !pendingJump.current) {
-      anchorRestored = restoreReadingAnchor(element, readingAnchor.current);
+    } else if (!restored && !pendingJump.current) {
+      anchorRestored = restoreReadingAnchor(
+        element,
+        readingAnchor.current,
+        growth,
+      );
     }
     const previousTail = lastSaved.current.tail;
     const seen = observedLiveSizes.current;
@@ -1212,6 +1266,8 @@ function ConversationContent({
     history.data,
     history.anchorUnavailable,
     publicationHistory?.revision,
+    publicationHistory?.error,
+    history.error,
     fetchingEarlier,
     responseNeeded,
     saved,
@@ -1234,11 +1290,23 @@ function ConversationContent({
       typeof ResizeObserver === "undefined"
     )
       return;
-    const observer = new ResizeObserver(() => scheduleReaderLayout());
+    const observer = new ResizeObserver(() => {
+      // ResizeObserver already runs immediately before paint. Only the state
+      // and live-follow work can wait until the next animation frame.
+      if (
+        !follow.current &&
+        !pendingJump.current &&
+        !restoreReadingAnchor(element, readingAnchor.current)
+      ) {
+        readingAnchor.current = captureReadingAnchor(element);
+        scrollIntent.sync(element);
+      }
+      scheduleReaderLayout();
+    });
     observer.observe(element);
     observer.observe(content);
     return () => observer.disconnect();
-  }, [pageReady, scheduleReaderLayout]);
+  }, [pageReady, scheduleReaderLayout, scrollIntent]);
   useLayoutEffect(() => {
     const element = reader.current;
     if (!pageReady) return;
@@ -1487,8 +1555,14 @@ function ConversationContent({
       inline
       error={pageError}
       retry={() => {
-        if (history.error) void history.retryRead();
-        else reconcile();
+        if (history.error) {
+          if (selectedTurn && history.isPreviousHistory)
+            pendingJump.current = {
+              id: selectedTurn,
+              inbox: !!pendingPost.current,
+            };
+          void history.retryRead();
+        } else reconcile();
         if (selectors.error) void selectors.refetch();
         if (!rename && !inspection && metadata.error)
           void detail.refetch().then((updated) => {
@@ -1877,7 +1951,7 @@ function ConversationContent({
               hasEarlier={!!hasEarlier}
               hasLater={!!hasLater}
               reader={reader}
-              revision={entries}
+              entries={entries}
               onSelect={jumpToInput}
             />
           )}
@@ -1923,7 +1997,7 @@ function ConversationContent({
               if (upward && !atBottom) interruptScroll();
               if (atBottom && scrollFrame.current === null && !follow.current) {
                 follow.current = true;
-                olderAnchor.current = null;
+                earlierRead.current = null;
                 readingAnchor.current = undefined;
                 clearAnchor();
               }

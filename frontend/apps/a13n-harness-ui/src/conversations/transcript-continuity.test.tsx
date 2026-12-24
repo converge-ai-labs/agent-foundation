@@ -65,6 +65,29 @@ const props = {
 const readingAnchor = (node: HTMLElement) =>
   node.closest<HTMLElement>("[data-reading-anchor]")?.dataset.readingAnchor;
 
+it("keeps the visible answer mounted when a partial turn gains its input", () => {
+  const turns = [{ ...turn, end_position: 2 }];
+  const view = render(
+    <ConversationTranscript
+      {...props}
+      blocks={[]}
+      turns={turns}
+      entries={[output]}
+    />,
+  );
+  const answer = screen.getByText("Visible reply");
+  view.rerender(
+    <ConversationTranscript
+      {...props}
+      blocks={[]}
+      turns={turns}
+      entries={[input, output]}
+    />,
+  );
+  expect(screen.getByText("Prompt")).toBeTruthy();
+  expect(screen.getByText("Visible reply")).toBe(answer);
+});
+
 it("shows only the successful Inbox retry as a card in live output", () => {
   const args = {
     kind: "result",
@@ -622,6 +645,29 @@ it("keeps an observer's second turn separate from completed work (source metadat
   expect(screen.getByText("Visible reply")).toBe(oldAnswer);
   expect(screen.getByRole("region", { name: "Work log" })).toBe(reader);
   expect(screen.getByText("Old commentary")).toBe(oldCommentary);
+});
+
+it("marks only the original local send as the input jump target", () => {
+  const id = `input_${"2".repeat(32)}`;
+  const steer: LocalInput = {
+    ...local,
+    id,
+    action: "steer",
+    parts: previewInput(id, ["Change direction"]),
+  };
+  render(
+    <ConversationTranscript
+      {...props}
+      entries={[]}
+      turns={[]}
+      localInputs={[local, steer]}
+      blocks={[]}
+    />,
+  );
+  expect(screen.getByText("Prompt").closest("[data-turn-input]")).toBeTruthy();
+  expect(
+    screen.getByText("Change direction").closest("[data-turn-input]"),
+  ).toBeNull();
 });
 
 it("keeps accepted preview identity when native turn identity arrives", () => {

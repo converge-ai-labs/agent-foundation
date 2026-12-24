@@ -2960,12 +2960,14 @@ class HarnessUiApp:
         expected_continuation_id: str | None = None,
         cursor: str | None = None,
         limit: int = 100,
+        navigation_only: bool = False,
     ) -> TranscriptInputPage:
         async with self._operation():
             return await self._projections.transcript_inputs(
                 thread_id=thread_id,
                 expected_continuation_id=expected_continuation_id,
                 cursor=cursor,
+                navigation_only=navigation_only,
                 limit=limit,
             )
 

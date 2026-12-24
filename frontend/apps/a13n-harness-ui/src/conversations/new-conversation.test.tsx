@@ -1372,6 +1372,10 @@ it("shows cached history before replay and draft sync while keeping Send guarded
 });
 
 it("stops automatic history reads on failure and retries from the single boundary", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   const requests: string[] = [];
   const original = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation(async (request) => {
@@ -1379,11 +1383,13 @@ it("stops automatic history reads on failure and retries from the single boundar
     if (!url.pathname.endsWith("/display")) return original(request);
     const cursor = url.searchParams.get("cursor") ?? "latest";
     requests.push(cursor);
-    if (cursor === "previous" && requests.length === 2)
+    if (cursor === "previous" && requests.length === 2) {
+      await pending;
       return json(
         { error: { message: "History temporarily unavailable" } },
         503,
       );
+    }
     const earlier = cursor === "previous";
     const position = earlier ? 0 : 10;
     return json(
@@ -1445,9 +1451,19 @@ it("stops automatic history reads on failure and retries from the single boundar
   expect(
     screen.queryByRole("button", { name: "Retry loading earlier messages" }),
   ).toBeNull();
+  const boundary = screen.getByRole("button", { name: "Show more" });
   fireEvent.wheel(reader, { deltaY: -100 });
   reader.scrollTop = 40;
   fireEvent.scroll(reader);
+  await waitFor(() => expect(boundary.hasAttribute("disabled")).toBe(true));
+  expect(boundary.isConnected).toBe(true);
+  expect(boundary.textContent).toBe("Show more");
+  reader.scrollTop = 15;
+  fireEvent.scroll(reader);
+  expect(
+    await screen.findByRole("button", { name: "Loading earlier messages…" }),
+  ).toBe(boundary);
+  release();
   const retry = await screen.findByRole("button", {
     name: "Retry loading earlier messages",
   });
@@ -1455,10 +1471,11 @@ it("stops automatic history reads on failure and retries from the single boundar
   await act(async () => {});
   expect(requests).toEqual(["latest", "previous"]);
   expect(screen.getByText("Current answer")).toBeTruthy();
+  expect(top).toBe(15);
   fireEvent.click(retry);
   await screen.findByText("Previous answer");
   expect(requests).toEqual(["latest", "previous", "previous"]);
-  expect(top).toBe(940);
+  expect(top).toBe(915);
   expect(
     screen.queryByRole("button", { name: "Retry loading earlier messages" }),
   ).toBeNull();
@@ -1513,6 +1530,128 @@ function mockConversationWindows() {
     );
   });
 }
+
+it.each([true, false])(
+  "lands on an input after a hidden image description (submission source: %s)",
+  async (withSource) => {
+    const input = `input_${"d".repeat(32)}`;
+    const requests: (string | null)[] = [];
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (request) => {
+      const url = new URL((request as Request).url);
+      if (!url.pathname.endsWith("/display")) return original(request);
+      requests.push(url.searchParams.get("turn_id"));
+      return json({
+        continuation_id: "initial:one",
+        covered_first: 1,
+        covered_last: 4,
+        items: [
+          displayItem("description", 1, "text_message", {
+            role: "user",
+            metadata: { display: false },
+            text: "Hidden image description",
+          }),
+          displayItem("image", 2, "text_message", {
+            role: "user",
+            text: "Review this image",
+            metadata: withSource ? { source_id: input } : {},
+          }),
+          displayItem("answer", 3, "text_message", {
+            role: "assistant",
+            text: "Image reviewed",
+          }),
+          displayItem("next", 4, "text_message", {
+            role: "user",
+            text: "Next task",
+          }),
+        ],
+        turns: [
+          {
+            turn_id: input,
+            input_ordinal: 1,
+            end_ordinal: 4,
+            thread_message: false,
+            preview: "Review this image",
+          },
+          {
+            turn_id: "next",
+            input_ordinal: 4,
+            end_ordinal: 5,
+            thread_message: false,
+            preview: "Next task",
+          },
+        ],
+      });
+    });
+    const { reader } = mountCheckpointReader();
+    const tick = await screen.findByRole("button", {
+      name: "Input 1: Review this image",
+    });
+    const section = reader.querySelector<HTMLElement>(
+      `[data-turn-id="${input}"]`,
+    )!;
+    if (withSource)
+      expect(
+        section
+          .querySelector("[data-turn-input]")
+          ?.getAttribute("data-reading-ordinal"),
+      ).toBe("2");
+    fireEvent.click(tick);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        reader.querySelector(`[data-turn-id="${input}"]`),
+      ),
+    );
+    expect(requests).toEqual(withSource ? [null] : [null, input]);
+  },
+);
+
+it("opens the input window when the visible section has only the end of that turn", async () => {
+  mockConversationWindows();
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (request) => {
+    const url = new URL((request as Request).url);
+    if (!url.pathname.endsWith("/display") || url.searchParams.get("turn_id"))
+      return original(request);
+    return json(
+      displayFixture({
+        continuation_id: "initial:one",
+        earlier_turns_cursor: "before",
+        turns: [
+          {
+            turn_id: "old",
+            input_position: 0,
+            end_position: 2,
+            preview: "Earlier task",
+          },
+        ],
+        entries: [
+          {
+            position: 1,
+            message_kind: "response",
+            parts: [{ kind: "assistant", text: "Partial answer" }],
+          },
+        ],
+      }),
+    );
+  });
+  const { reader } = mountCheckpointReader();
+  expect(
+    (await screen.findByText("Partial answer"))
+      .closest("[data-turn-id]")
+      ?.getAttribute("data-turn-id"),
+  ).toBe("old");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Input 1: Earlier task" }),
+  );
+  await screen.findByText("Earlier answer");
+  expect(
+    reader.querySelector('[data-turn-id="old"] [data-turn-input]')?.textContent,
+  ).toContain("Earlier task");
+  expect(document.activeElement).toBe(
+    reader.querySelector('[data-turn-id="old"]'),
+  );
+});
 
 it("returns from a historical input without treating changes to that window as new tail output", async () => {
   mockConversationWindows();

@@ -1,30 +1,34 @@
-export type ReadingAnchor = {
-  id: string;
+type Candidate = { id: string; contentTop: number };
+
+export type ReadingAnchor = Candidate & {
   item?: { id: string; ordinal: number };
   turn?: string;
-  offset: number;
+  alternatives?: Candidate[];
 };
 
 export function captureReadingAnchor(
   reader: HTMLElement,
 ): ReadingAnchor | undefined {
   const top = reader.getBoundingClientRect().top;
-  const row = [
-    ...reader.querySelectorAll<HTMLElement>("[data-reading-anchor]"),
-  ].find((element) => {
-    // Nested execution readers own their anchors; their clipped rows must not
-    // become anchors for the surrounding conversation.
-    if (
-      element.closest("[data-execution-reader]") !==
-      reader.closest("[data-execution-reader]")
-    )
-      return false;
-    const rect = element.getBoundingClientRect();
-    return rect.height > 0 && rect.bottom > top;
-  });
-  return row
-    ? {
-        id: row.dataset.readingAnchor!,
+  const bottom = top + reader.clientHeight;
+  const container = reader.closest("[data-execution-reader]");
+  const alternatives: Candidate[] = [];
+  let anchor: ReadingAnchor | undefined;
+  for (const row of reader.querySelectorAll<HTMLElement>(
+    "[data-reading-anchor]",
+  )) {
+    // Clipped Work log rows belong to their own reader.
+    if (row.closest("[data-execution-reader]") !== container) continue;
+    const rect = row.getBoundingClientRect();
+    if (rect.top >= bottom) break;
+    if (!rect.height || rect.bottom <= top) continue;
+    const candidate = {
+      id: row.dataset.readingAnchor!,
+      contentTop: rect.top - top + reader.scrollTop,
+    };
+    if (!anchor) {
+      anchor = {
+        ...candidate,
         item:
           row.dataset.readingItem && row.dataset.readingOrdinal
             ? {
@@ -33,57 +37,64 @@ export function captureReadingAnchor(
               }
             : undefined,
         turn: row.closest<HTMLElement>("[data-turn-id]")?.dataset.turnId,
-        offset: row.getBoundingClientRect().top - top,
-      }
-    : undefined;
+        alternatives,
+      };
+    } else {
+      alternatives.push(candidate);
+      if (alternatives.length === 2) break;
+    }
+  }
+  return anchor;
 }
 
+// Only compensate for content moving above the reader. Its current scrollTop
+// includes any compositor movement since the last scroll event.
 export function restoreReadingAnchor(
   reader: HTMLElement,
   anchor?: ReadingAnchor,
+  prependHeight = 0,
 ) {
-  if (!anchor) return false;
-  const container = reader.closest("[data-execution-reader]");
-  const selector = `[data-reading-anchor="${CSS.escape(anchor.id)}"]`;
-  let target = reader.querySelector<HTMLElement>(selector);
-  if (target && target.closest("[data-execution-reader]") !== container)
-    target =
-      Array.from(reader.querySelectorAll<HTMLElement>(selector)).find(
-        (candidate) =>
-          candidate.closest("[data-execution-reader]") === container,
-      ) ?? null;
-  let rect = target?.getBoundingClientRect();
-  const exact = !!rect?.height;
-  if (!exact && anchor.turn !== undefined)
-    rect = reader
-      .querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(anchor.turn)}"]`)
-      ?.getBoundingClientRect();
-  if (rect?.height) {
-    const offset = exact ? anchor.offset : 16;
-    const delta = rect.top - reader.getBoundingClientRect().top - offset;
-    if (delta) reader.scrollTop += delta;
+  if (anchor) {
+    const container = reader.closest("[data-execution-reader]");
+    for (const candidate of [anchor, ...(anchor.alternatives ?? [])]) {
+      const selector = `[data-reading-anchor="${CSS.escape(candidate.id)}"]`;
+      for (const target of reader.querySelectorAll<HTMLElement>(selector)) {
+        if (target.closest("[data-execution-reader]") !== container) continue;
+        const rect = target.getBoundingClientRect();
+        if (!rect.height) continue;
+        const delta =
+          rect.top -
+          reader.getBoundingClientRect().top +
+          reader.scrollTop -
+          candidate.contentTop;
+        if (delta) reader.scrollTop += delta;
+        return !delta && candidate === anchor;
+      }
+    }
   }
-  return exact;
+  if (prependHeight > 0) reader.scrollTop += prependHeight;
+  return false;
 }
 
-export type PrependAnchor = {
-  top: number;
-  height: number;
-  reading?: ReadingAnchor;
-};
+export type EarlierRead = { source: string; boundary: string; height: number };
 
-export function capturePrependAnchor(reader: HTMLElement): PrependAnchor {
-  return {
-    top: reader.scrollTop,
-    height: reader.scrollHeight,
-    reading: captureReadingAnchor(reader),
-  };
-}
-
-export function restorePrependAnchor(
+// A height fallback is safe only on the commit that actually extended this
+// window. Bot history and publications can extend it in separate commits.
+export function prependHeight(
+  pending: { current: EarlierRead | null },
   reader: HTMLElement,
-  anchor: PrependAnchor,
+  source: string,
+  boundary: string,
+  fetching: boolean,
 ) {
-  if (!restoreReadingAnchor(reader, anchor.reading))
-    reader.scrollTop = anchor.top + reader.scrollHeight - anchor.height;
+  const previous = pending.current;
+  if (!previous) return 0;
+  const height = reader.scrollHeight;
+  pending.current =
+    fetching && previous.source === source
+      ? { source, boundary, height }
+      : null;
+  return previous.source === source && previous.boundary !== boundary
+    ? height - previous.height
+    : 0;
 }

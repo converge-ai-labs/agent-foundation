@@ -11587,6 +11587,16 @@
               "default": 100,
               "title": "Limit"
             }
+          },
+          {
+            "name": "navigation_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Navigation Only"
+            }
           }
         ],
         "responses": {
@@ -12958,6 +12968,16 @@
               "minimum": 1,
               "default": 100,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "navigation_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Navigation Only"
             }
           }
         ],
@@ -21910,6 +21930,17 @@
           "input_ordinal": {
             "type": "integer",
             "title": "Input Ordinal"
+          },
+          "thread_message": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thread Message"
           },
           "end_ordinal": {
             "type": "integer",
@@ -37321,6 +37352,11 @@
           "turn_id": {
             "type": "string",
             "title": "Turn Id"
+          },
+          "thread_message": {
+            "type": "boolean",
+            "title": "Thread Message",
+            "default": false
           },
           "schedule_origin": {
             "anyOf": [

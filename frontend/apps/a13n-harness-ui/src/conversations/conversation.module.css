@@ -1502,9 +1502,6 @@ summary:is(:hover, :focus-visible) > .logCaret {
   height: 32px;
   flex: none;
 }
-.earlierHistoryBoundary > span {
-  cursor: default;
-}
 
 .composerHeader {
   margin-bottom: 8px;
@@ -2371,6 +2368,16 @@ dl.detailGrid > .detailLongRow dd {
   margin-bottom: 32px;
   outline: none;
   scroll-margin-top: 16px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .turn:focus > [data-turn-input] .userMessage {
+    animation: inputLanding 900ms ease-out;
+  }
+}
+@keyframes inputLanding {
+  from {
+    background-color: var(--a13n-signal-soft);
+  }
 }
 .turn:has(+ .failureNotice) {
   margin-bottom: 0;

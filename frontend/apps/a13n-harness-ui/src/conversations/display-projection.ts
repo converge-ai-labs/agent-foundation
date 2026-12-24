@@ -14,6 +14,7 @@ export type DisplayContentTarget = {
   ref: Schema<"ContentRef">;
 };
 export type DisplayPart = Part & {
+  inputGroup?: string;
   codeact?: CodeActExecutionView;
   contentTargets?: DisplayContentTarget[];
   textTarget?: DisplayContentTarget;
@@ -80,6 +81,7 @@ function parts(
     return [
       {
         ...base,
+        inputGroup: text(content.input_group),
         kind: scope ? "other" : content.input_media != null ? "media" : role,
         text:
           content.input_media != null
@@ -280,13 +282,30 @@ function parts(
   return [];
 }
 
+// Hidden input descriptions can be covered by a window without a rendered entry.
+type ProjectedPage = Schema<"TranscriptPage"> & { coveredFirst?: number };
+
+export function coversTurnInput(page: ProjectedPage, id: string) {
+  const first = page.coveredFirst;
+  return (
+    first != null &&
+    page.turns?.some(
+      (turn) =>
+        turn.turn_id === id &&
+        first <= turn.input_position &&
+        turn.input_position < page.total,
+    )
+  );
+}
+
 // Keep the renderer's presentation rows separate from the wire's item order.
 // Ordinals locate rows within this display, while item IDs identify their content.
 export function projectDisplay(
   window: Schema<"DisplayWindow">,
   threadId: string,
-): Schema<"TranscriptPage"> {
+): ProjectedPage {
   return {
+    coveredFirst: window.covered_first ?? window.items[0]?.ordinal,
     continuation_id: window.continuation_id,
     completion_version: window.completion_version,
     earlier_turns_cursor: window.earlier_cursor,
@@ -330,6 +349,7 @@ export function projectDisplay(
     }),
     turns: window.turns.map((turn) => ({
       ...turn,
+      thread_message: turn.thread_message ?? undefined,
       input_position: turn.input_ordinal,
       end_position: turn.end_ordinal,
       output_position: turn.output_ordinal,

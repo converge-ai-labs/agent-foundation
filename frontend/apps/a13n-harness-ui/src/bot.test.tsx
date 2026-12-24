@@ -1463,6 +1463,88 @@ function publicationHistory(count: number) {
   }));
 }
 
+it("compensates each Bot prepend as it commits, keeping movement during the other read", async () => {
+  vi.stubGlobal("CSS", { escape: (text: string) => text });
+  publications = publicationHistory(80);
+  snapshot.thread = { thread_id: BOT_THREAD_ID } as Schema<"ThreadSummary">;
+  snapshot.messages = publications.slice(-50);
+  historyPage = {
+    entries: [
+      {
+        position: 9,
+        message_kind: "response",
+        timestamp: "2026-11-11T00:00:00Z",
+        parts: [{ kind: "assistant", text: "Earlier boundary" }],
+      },
+      {
+        position: 10,
+        message_kind: "response",
+        timestamp: "2026-11-13T00:00:00Z",
+        parts: [{ kind: "assistant", text: "Saved anchor" }],
+      },
+    ],
+    total: 11,
+    turns: [],
+    next_cursor: "older",
+  };
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (request) => {
+    const url = new URL((request as Request).url);
+    if (!url.pathname.endsWith("/display") || !url.searchParams.has("cursor"))
+      return original(request);
+    await pending;
+    return Response.json(
+      displayFixture({
+        entries: [
+          {
+            position: 0,
+            message_kind: "response",
+            parts: [{ kind: "assistant", text: "Earlier native" }],
+          },
+        ],
+      }),
+    );
+  });
+  mount();
+  const reader = document.querySelector<HTMLElement>(
+    `.${conversationStyles.reading}`,
+  )!;
+  Object.defineProperties(reader, {
+    clientHeight: { value: 500 },
+    scrollHeight: { value: 1900 },
+  });
+  const row = (await screen.findByText("Saved anchor")).closest<HTMLElement>(
+    "[data-reading-anchor]",
+  )!;
+  await waitFor(() =>
+    expect(queries.isFetching({ queryKey: ["bot-messages"] })).toBe(0),
+  );
+  row.getBoundingClientRect = () =>
+    new DOMRect(
+      0,
+      250 +
+        (reader.textContent?.includes("Publication 0") ? 300 : 0) +
+        (reader.textContent?.includes("Earlier native") ? 150 : 0) -
+        reader.scrollTop,
+      300,
+      100,
+    );
+  fireEvent.wheel(reader, { deltaY: -100 });
+  reader.scrollTop = 200;
+  fireEvent.scroll(reader);
+  await screen.findByText("Publication 0");
+  expect(reader.scrollTop).toBe(500);
+  reader.scrollTop -= 60;
+  fireEvent.scroll(reader);
+  release();
+  await screen.findByText("Earlier native");
+  expect(reader.scrollTop).toBe(590);
+});
+
 it("pages more than 100 proactive publications after native history is exhausted", async () => {
   publications = publicationHistory(125);
   snapshot.thread = { thread_id: BOT_THREAD_ID } as Schema<"ThreadSummary">;

@@ -880,6 +880,20 @@ it.each(["wheel", "ArrowUp", "PageUp", "Home"])(
 );
 
 it("keeps the exact child reading position through completion and lets the reader return to latest", async () => {
+  let resize!: () => void;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(element: HTMLElement) {
+        if (element.parentElement?.hasAttribute("data-execution-reader"))
+          resize = () => this.callback([], this);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  let mediaHeight = 0;
   vi.stubGlobal("CSS", { escape: (text: string) => text });
   const running = child("one", "running");
   const children = [running];
@@ -946,7 +960,12 @@ it("keeps the exact child reading position through completion and lets the reade
     .mockImplementation(function (this: HTMLElement) {
       if (this.dataset.readingItem === "child-anchor") {
         const rowTop = children[0].persisted_status === "succeeded" ? 640 : 520;
-        return new DOMRect(0, rowTop - reader.scrollTop, 500, 100);
+        return new DOMRect(
+          0,
+          rowTop + mediaHeight - reader.scrollTop,
+          500,
+          100,
+        );
       }
       return getRect.call(this);
     });
@@ -969,9 +988,12 @@ it("keeps the exact child reading position through completion and lets the reade
     });
     expect(screen.getByText("Reading the child report")).toBeTruthy();
     expect(reader.scrollTop).toBe(620);
+    mediaHeight = 50;
+    resize();
+    expect(reader.scrollTop).toBe(670);
     fireEvent.click(loadNewer);
     await screen.findByText("Later child progress");
-    expect(reader.scrollTop).toBe(620);
+    expect(reader.scrollTop).toBe(670);
     fireEvent.click(screen.getByRole("button", { name: "Back to latest" }));
     await screen.findByText("Final child report");
     expect(reader.scrollTop).toBe(800);

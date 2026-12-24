@@ -17,6 +17,15 @@ ACTIVITY_SOURCES = frozenset({"async_subagent", "background_process", "envd_sess
 BACKGROUND_NOTICE_SOURCES = ACTIVITY_SOURCES - frozenset({"parent_agent"})
 
 
+def thread_message_metadata(metadata: object) -> bool:
+    if not isinstance(metadata, dict):
+        return False
+    ui = metadata.get("harness_ui")
+    return metadata.get("source_id") == "a13n-harness-ui.thread-message-context" or (
+        isinstance(ui, dict) and "thread_message" in ui
+    )
+
+
 def completion_input_ids(items: Iterable["ContentItem"]) -> tuple[str, ...]:
     ids: dict[str, None] = {}
     for item in items:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from functools import partial
 from hashlib import sha256
@@ -13,6 +13,7 @@ from a13n_stream_protocol.display import ContentRef, DisplayContinuation, Item, 
 from anyio import to_thread
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model_validator
 
+from a13n_harness_ui.background_input import thread_message_metadata
 from a13n_harness_ui.display_history import DisplayHistory, ordinary_input
 from a13n_harness_ui.errors import ObjectIntegrityError
 from a13n_harness_ui.schedules.models import ScheduleOrigin
@@ -126,6 +127,7 @@ class DisplayTurn(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     turn_id: str
     input_ordinal: int
+    thread_message: bool | None = None
     end_ordinal: int
     final_ordinal: int | None = None
     output_ordinal: int | None = None
@@ -591,6 +593,7 @@ def _project_span(
             output_preview=turn.output_preview,
             timestamp=turn.timestamp,
             duration_ms=turn.duration_ms,
+            thread_message=turn.thread_message,
             schedule_origin=turn.schedule_origin,
             schedule_quiet=turn.schedule_quiet,
             steering_count=turn.steering_count,
@@ -708,6 +711,54 @@ async def write_tail(
             )
         ).ref
     return DisplayTail(**dict(span), parser_ref=parser_ref)
+
+
+def _thread_message_marker(item: Item) -> bool:
+    if thread_message_metadata(item.content.get("metadata")):
+        return True
+    # Imported rows may keep hidden context only in the original entry.
+    original = item.content.get("a13n.legacy_content")
+    entry = original.get("entry") if isinstance(original, dict) else None
+    return (
+        isinstance(entry, dict)
+        and isinstance(parts := entry.get("parts"), list)
+        and any(isinstance(part, dict) and thread_message_metadata(part.get("metadata")) for part in parts)
+    )
+
+
+async def resolve_input_turn(
+    turn: DisplayTurn,
+    page_at: Callable[[int], Awaitable[DisplayPage | None]],
+    *,
+    objects: ImmutableObjectStore | None = None,
+) -> DisplayTurn:
+    """Resolve a legacy input group. Only the directory can open omitted metadata."""
+    if turn.thread_message is not None:
+        return turn
+    group = None
+    marked: bool | None = False
+    for ordinal in range(turn.input_ordinal, turn.end_ordinal):
+        page = await page_at(ordinal)
+        if page is None:
+            return turn  # The window ended before the group was complete.
+        item = page.items[ordinal - page.items[0].ordinal]
+        if ordinal == turn.input_ordinal:
+            group = item.content.get("input_group")
+        elif item.content.get("input_group") != group:
+            break
+        if _thread_message_marker(item):
+            marked = True
+            break
+        edge = next((edge for edge in page.fields.get(item.id, ()) if edge.field == "metadata"), None)
+        if edge is not None:
+            if objects is None:
+                marked = None
+            elif thread_message_metadata(await read_value(objects, edge)):
+                marked = True
+                break
+        if not group:
+            break
+    return turn if marked is None else turn.model_copy(update={"thread_message": marked})
 
 
 async def read_page(objects: ImmutableObjectStore, pointer: DisplayPageRef) -> DisplayPage:

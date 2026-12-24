@@ -3091,11 +3091,13 @@ def create_webui(
         expected_continuation_id: str | None = None,
         cursor: str | None = None,
         limit: Annotated[int, Query(ge=1, le=100)] = 100,
+        navigation_only: bool = False,
     ) -> TranscriptInputPage:
         return await app().get_thread_inputs(
             thread_id=thread_id,
             expected_continuation_id=expected_continuation_id,
             cursor=cursor,
+            navigation_only=navigation_only,
             limit=limit,
         )
 

@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 import pytest
+from a13n_harness.content import ContentItem, ContentMetadata, input_request
 from a13n_harness.state import AgentContextStateSnapshot, CapabilityState, HarnessState
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.display_history import _message_digest, import_display_history, with_display_history
@@ -57,7 +58,17 @@ def history_fixture():
     for index in range(104):
         history.extend(
             [
-                ModelRequest(parts=[UserPromptPart("Repeated question")]),
+                input_request(
+                    [
+                        ContentItem(
+                            "Worker context",
+                            ContentMetadata(display=False, source_id="a13n-harness-ui.thread-message-context"),
+                        ),
+                        ContentItem("Repeated question"),
+                    ]
+                )
+                if index == 10
+                else ModelRequest(parts=[UserPromptPart("Repeated question")]),
                 ModelResponse(parts=[TextPart(f"Answer {index}")]),
             ]
         )
@@ -226,8 +237,13 @@ async def test_history_http_pages_and_originals_never_rewrite_selected_storage(t
             more = await get("/display/inputs", cursor=previews["next_cursor"])
             assert len(previews["turns"]) == 100 and more["next_cursor"] is None
             assert previews["turns"] + more["turns"] == [
-                {key: turn[key] for key in ("turn_id", "preview", "output_preview")} for turn in expected_turns
+                {key: turn[key] for key in ("turn_id", "preview", "output_preview")}
+                for turn in expected_turns
+                if not turn["thread_message"]
             ]
+            assert expected_turns[11]["thread_message"] is True
+            navigation = await get("/inputs", navigation_only=True, limit=12)
+            assert navigation["turns"] == expected_turns[:11] + expected_turns[12:13]
             directory = await get("/inputs", limit=100)
             assert directory["turns"] == expected_turns[:100]
             rest = await get("/inputs", cursor=directory["next_cursor"], limit=100)

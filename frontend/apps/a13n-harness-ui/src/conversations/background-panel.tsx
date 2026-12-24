@@ -5,7 +5,13 @@ import { ThreadLinksPanel } from "../native/thread-links";
 import { BackgroundStateIcon } from "./background-state-icon";
 import { TerminalWindow, Wrench, CirclesThree } from "@phosphor-icons/react";
 import { ChildInputLabels } from "./input-content";
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "a13n-ui";
 import { useTranslation } from "../i18n";
@@ -30,11 +36,10 @@ import {
 } from "./background-card";
 import { ConversationTranscript, EarlierHistoryBoundary } from "./transcript";
 import {
-  capturePrependAnchor,
   captureReadingAnchor,
-  restorePrependAnchor,
+  prependHeight,
   restoreReadingAnchor,
-  type PrependAnchor,
+  type EarlierRead,
   type ReadingAnchor,
 } from "./reading-anchor";
 import { sourceText, parsed, describeTool } from "./tool-presentation";
@@ -205,8 +210,13 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
     child.execution_id,
   );
   const reader = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
-  const prepend = useRef<PrependAnchor | null>(null);
+  const earlierRead = useRef<EarlierRead | null>(null);
+  const earlierBoundary = JSON.stringify([
+    history.data?.pages.findLast((page) => page.entries.length)?.entries[0]
+      ?.position,
+  ]);
   const intent = useReaderScrollIntent();
   const { canSubmit, canSubmitNow } = useConnectivity();
   const settled = useInitialHistoryFill(reader, {
@@ -230,7 +240,7 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
       !history.hasNextPage ||
       history.isPreviousHistory ||
       history.isFetching ||
-      prepend.current ||
+      earlierRead.current ||
       (trigger !== "retry" && earlierError) ||
       (trigger === "edge" && element.scrollTop > 0) ||
       (trigger === "scroll" &&
@@ -238,37 +248,56 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
           element.scrollTop >= earlierPrefetchEdge(element.clientHeight)))
     )
       return;
-    if (!follow.current) prepend.current = capturePrependAnchor(element);
+    earlierRead.current = {
+      source: history.openingSource,
+      boundary: earlierBoundary,
+      height: element.scrollHeight,
+    };
     void history.fetchNextPage({ cancelRefetch: false });
   };
   const followLatest = () => {
     follow.current = true;
-    prepend.current = null;
+    earlierRead.current = null;
     readingAnchor.current = undefined;
     history.clearAnchor();
   };
+  const positionReader = useEffectEvent(
+    (element: HTMLDivElement, growth = 0) => {
+      if (follow.current) {
+        element.scrollTop = Math.max(
+          0,
+          element.scrollHeight - element.clientHeight,
+        );
+      } else if (
+        !restoreReadingAnchor(element, readingAnchor.current, growth)
+      ) {
+        readingAnchor.current = captureReadingAnchor(element);
+      }
+      intent.sync(element);
+    },
+  );
   useLayoutEffect(() => {
     const element = reader.current;
     if (!element) return;
     if (history.anchorUnavailable) followLatest();
-    if (follow.current) {
-      prepend.current = null;
-      element.scrollTop = Math.max(
-        0,
-        element.scrollHeight - element.clientHeight,
-      );
-    } else if (prepend.current && !history.isFetchingNextPage) {
-      restorePrependAnchor(element, prepend.current);
-      prepend.current = null;
-      readingAnchor.current = captureReadingAnchor(element);
-    } else if (
-      !prepend.current &&
-      !restoreReadingAnchor(element, readingAnchor.current)
-    ) {
-      readingAnchor.current = captureReadingAnchor(element);
-    }
-    intent.sync(element);
+    const growth = prependHeight(
+      earlierRead,
+      element,
+      history.openingSource,
+      earlierBoundary,
+      history.isFetchingNextPage,
+    );
+    positionReader(element, growth);
   });
+  useLayoutEffect(() => {
+    const element = reader.current;
+    if (!element || !content.current || typeof ResizeObserver === "undefined")
+      return;
+    const observer = new ResizeObserver(() => positionReader(element));
+    observer.observe(element);
+    observer.observe(content.current);
+    return () => observer.disconnect();
+  }, [intent]);
   return (
     <>
       <div
@@ -328,6 +357,7 @@ function ChildRecord({ item }: { item: BackgroundItem }) {
             <p role="status">{t("Loading subagent conversation…")}</p>
           )}
         <div
+          ref={content}
           inert={!settled}
           style={{ visibility: settled ? undefined : "hidden" }}
         >
