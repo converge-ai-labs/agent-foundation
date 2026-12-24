@@ -369,7 +369,10 @@ description: Service 设置的每个字段，及其环境变量、类型、范�
 | `telemetry.metrics_port`        | `A13N_TELEMETRY__METRICS_PORT`        | 整数或 null                         | minimum=1; maximum=65535; default=null                          |
 | `telemetry.trace_backend`       | `A13N_TELEMETRY__TRACE_BACKEND`       | "none", "langfuse", "logfire"       | default="none"                                                  |
 | `telemetry.trace_url`           | `A13N_TELEMETRY__TRACE_URL`           | 字符串或 null                       | maxLength=2048; `pattern="^https?://[^\\s?#@]+$"`; default=null |
-| `telemetry.langfuse_public_key` | `A13N_TELEMETRY__LANGFUSE_PUBLIC_KEY` | 字符串或 null                       | maxLength=256; default=null                                     |
+| `telemetry.trace_environment`   | `A13N_TELEMETRY__TRACE_ENVIRONMENT`   | 字符串或 null                       | maxLength=256; `pattern="\\S"`; default=null                    |
+| `telemetry.trace_release`       | `A13N_TELEMETRY__TRACE_RELEASE`       | 字符串或 null                       | maxLength=256; `pattern="\\S"`; default=null                    |
+| `telemetry.langfuse_project_id` | `A13N_TELEMETRY__LANGFUSE_PROJECT_ID` | 字符串或 null                       | maxLength=256; `pattern="^\\S+$"`; default=null                 |
+| `telemetry.langfuse_public_key` | `A13N_TELEMETRY__LANGFUSE_PUBLIC_KEY` | 字符串或 null                       | maxLength=256; `pattern="^\\S+$"`; default=null                 |
 | `telemetry.langfuse_secret_key` | `A13N_TELEMETRY__LANGFUSE_SECRET_KEY` | 字符串或 null                       | format="password"; default=null                                 |
 | `telemetry.logfire_write_token` | `A13N_TELEMETRY__LOGFIRE_WRITE_TOKEN` | 字符串或 null                       | format="password"; default=null                                 |
 | `telemetry.logfire_read_token`  | `A13N_TELEMETRY__LOGFIRE_READ_TOKEN`  | 字符串或 null                       | format="password"; default=null                                 |

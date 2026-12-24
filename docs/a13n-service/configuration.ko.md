@@ -122,8 +122,13 @@ model_recovery_backoff_max_seconds = 60.0
 | `telemetry.trace_backend` | 필수 설정                                                 |
 | ------------------------- | --------------------------------------------------------- |
 | `none`                    | 기본값(트레이싱 비활성화)                                 |
-| `langfuse`                | `trace_url`, `langfuse_public_key`, `langfuse_secret_key` |
+| `langfuse` (Bearer)       | `trace_url`, `langfuse_project_id`, `langfuse_secret_key` |
+| `langfuse` (HTTP Basic)   | `trace_url`, `langfuse_public_key`, `langfuse_secret_key` |
 | `logfire`                 | `trace_url`, `logfire_write_token`, `logfire_read_token`  |
+
+Langfuse 인증 방식은 하나만 선택하세요. Service는 트레이스를 내보내고 조회할 때 같은 인증 정보를 사용합니다.
+
+필요에 따라 `telemetry.trace_environment`로 배포 환경(`deployment.environment.name`)을, `telemetry.trace_release`로 릴리스(`langfuse.release`)를 트레이스에 기록할 수 있습니다. 각 값은 최대 256자이며 공백이 아닌 문자를 하나 이상 포함해야 합니다.
 
 `telemetry.trace_content`를 `none`, `standard`, `full` 중 하나로 설정해 프롬프트와 도구 페이로드를 내보내는 범위를 제어합니다.
 

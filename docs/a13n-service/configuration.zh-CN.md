@@ -122,8 +122,13 @@ model_recovery_backoff_max_seconds = 60.0
 | `telemetry.trace_backend` | 必填配置项                                                |
 | ------------------------- | --------------------------------------------------------- |
 | `none`                    | 默认值（关闭链路追踪）                                    |
-| `langfuse`                | `trace_url`、`langfuse_public_key`、`langfuse_secret_key` |
+| `langfuse` (Bearer)       | `trace_url`、`langfuse_project_id`、`langfuse_secret_key` |
+| `langfuse` (HTTP Basic)   | `trace_url`、`langfuse_public_key`、`langfuse_secret_key` |
 | `logfire`                 | `trace_url`、`logfire_write_token`、`logfire_read_token`  |
+
+使用 Langfuse 时，Bearer 和 HTTP Basic 两种认证方式只能选一种。Service 导出和查询追踪数据时使用同一组凭据。
+
+可选填 `telemetry.trace_environment` 和 `telemetry.trace_release`，分别为追踪数据标注部署环境（`deployment.environment.name`）和发布版本（`langfuse.release`）。每个值最多 256 个字符，且至少包含一个非空白字符。
 
 通过 `telemetry.trace_content`（`none`、`standard` 或 `full`）控制提示词与工具载荷的导出级别。
 

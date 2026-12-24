@@ -122,8 +122,13 @@ model_recovery_backoff_max_seconds = 60.0
 | `telemetry.trace_backend` | 必須設定                                                  |
 | ------------------------- | --------------------------------------------------------- |
 | `none`                    | 既定値（トレース無効）                                    |
-| `langfuse`                | `trace_url`、`langfuse_public_key`、`langfuse_secret_key` |
+| `langfuse` (Bearer)       | `trace_url`、`langfuse_project_id`、`langfuse_secret_key` |
+| `langfuse` (HTTP Basic)   | `trace_url`、`langfuse_public_key`、`langfuse_secret_key` |
 | `logfire`                 | `trace_url`、`logfire_write_token`、`logfire_read_token`  |
+
+Langfuse の認証方式はどちらか一方を選びます。Service はトレースのエクスポートと検索に同じ認証情報を使います。
+
+必要に応じて、`telemetry.trace_environment` でトレースにデプロイ環境（`deployment.environment.name`）を、`telemetry.trace_release` でリリース（`langfuse.release`）を記録できます。各値は 256 文字以内で、空白以外の文字を 1 文字以上含めてください。
 
 `telemetry.trace_content`（`none`、`standard`、`full`）で、プロンプトとツールのペイロードをどこまでエクスポートするかを設定します。
 

@@ -358,7 +358,7 @@ class Langfuse:
             }
         )
         completion = row.get("completionStartTime")
-        if span.time_to_first_token_seconds is None and isinstance(completion, str):
+        if span.time_to_first_token_seconds is None and isinstance(completion, str) and completion:
             elapsed = datetime.fromisoformat(completion) - span.started_at
             return span.model_copy(update={"time_to_first_token_seconds": elapsed.total_seconds()})
         return span

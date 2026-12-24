@@ -369,7 +369,10 @@ Die Tabellen werden aus `Settings` generiert. Wer diese Definitionen ändert, ge
 | `telemetry.metrics_port`        | `A13N_TELEMETRY__METRICS_PORT`        | Ganzzahl oder null                  | minimum=1; maximum=65535; default=null                          |
 | `telemetry.trace_backend`       | `A13N_TELEMETRY__TRACE_BACKEND`       | "none", "langfuse", "logfire"       | default="none"                                                  |
 | `telemetry.trace_url`           | `A13N_TELEMETRY__TRACE_URL`           | Zeichenkette oder null              | maxLength=2048; `pattern="^https?://[^\\s?#@]+$"`; default=null |
-| `telemetry.langfuse_public_key` | `A13N_TELEMETRY__LANGFUSE_PUBLIC_KEY` | Zeichenkette oder null              | maxLength=256; default=null                                     |
+| `telemetry.trace_environment`   | `A13N_TELEMETRY__TRACE_ENVIRONMENT`   | Zeichenkette oder null              | maxLength=256; `pattern="\\S"`; default=null                    |
+| `telemetry.trace_release`       | `A13N_TELEMETRY__TRACE_RELEASE`       | Zeichenkette oder null              | maxLength=256; `pattern="\\S"`; default=null                    |
+| `telemetry.langfuse_project_id` | `A13N_TELEMETRY__LANGFUSE_PROJECT_ID` | Zeichenkette oder null              | maxLength=256; `pattern="^\\S+$"`; default=null                 |
+| `telemetry.langfuse_public_key` | `A13N_TELEMETRY__LANGFUSE_PUBLIC_KEY` | Zeichenkette oder null              | maxLength=256; `pattern="^\\S+$"`; default=null                 |
 | `telemetry.langfuse_secret_key` | `A13N_TELEMETRY__LANGFUSE_SECRET_KEY` | Zeichenkette oder null              | format="password"; default=null                                 |
 | `telemetry.logfire_write_token` | `A13N_TELEMETRY__LOGFIRE_WRITE_TOKEN` | Zeichenkette oder null              | format="password"; default=null                                 |
 | `telemetry.logfire_read_token`  | `A13N_TELEMETRY__LOGFIRE_READ_TOKEN`  | Zeichenkette oder null              | format="password"; default=null                                 |

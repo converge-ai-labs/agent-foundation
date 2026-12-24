@@ -2773,10 +2773,53 @@
           "default": null,
           "title": "Trace Url"
         },
+        "trace_environment": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trace Environment"
+        },
+        "trace_release": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trace Release"
+        },
+        "langfuse_project_id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "pattern": "^\\S+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Langfuse Project Id"
+        },
         "langfuse_public_key": {
           "anyOf": [
             {
               "maxLength": 256,
+              "pattern": "^\\S+$",
               "type": "string"
             },
             {

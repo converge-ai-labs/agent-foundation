@@ -122,8 +122,13 @@ Configure `telemetry.log_level`, `log_format` (`json`), `log_file` opcional com 
 | `telemetry.trace_backend` | Configurações obrigatórias                                |
 | ------------------------- | --------------------------------------------------------- |
 | `none`                    | Padrão (rastreamento desativado)                          |
-| `langfuse`                | `trace_url`, `langfuse_public_key`, `langfuse_secret_key` |
+| `langfuse` (Bearer)       | `trace_url`, `langfuse_project_id`, `langfuse_secret_key` |
+| `langfuse` (HTTP Basic)   | `trace_url`, `langfuse_public_key`, `langfuse_secret_key` |
 | `logfire`                 | `trace_url`, `logfire_write_token`, `logfire_read_token`  |
+
+Escolha apenas um método de autenticação para o Langfuse. O Service usa as mesmas credenciais para exportar e consultar traces.
+
+Se quiser, use `telemetry.trace_environment` para identificar o ambiente de implantação (`deployment.environment.name`) e `telemetry.trace_release` para identificar a versão publicada (`langfuse.release`) nos traces. Cada valor aceita até 256 caracteres e deve conter pelo menos um caractere que não seja um espaço em branco.
 
 Defina `telemetry.trace_content` (`none`, `standard` ou `full`) para controlar a exportação de payloads de prompts e ferramentas.
 

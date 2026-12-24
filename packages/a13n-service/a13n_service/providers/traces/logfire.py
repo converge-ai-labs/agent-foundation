@@ -245,7 +245,7 @@ def _span(row: Mapping[str, JsonValue]) -> Span:
     resource = parse_json_map(row.get("otel_resource_attributes"))
 
     def first(*keys: str) -> JsonValue:
-        return next((attributes[key] for key in keys if key in attributes), None)
+        return next((attributes[key] for key in keys if attributes.get(key) is not None), None)
 
     usage = {
         key.removeprefix(_USAGE): value
@@ -282,7 +282,7 @@ def _span(row: Mapping[str, JsonValue]) -> Span:
             "trace_name": first("langfuse.trace.name", "a13n.observation.name"),
             "session_id": first("session.id", "langfuse.session.id", "a13n.observation.session.id"),
             "user_id": first("user.id", "langfuse.user.id", "a13n.user.id"),
-            "tags": parse_json_text(first("a13n.observation.labels", "langfuse.trace.tags")) or [],
+            "tags": _tags(first("a13n.observation.labels", "langfuse.trace.tags")),
             "time_to_first_token_seconds": first(
                 "gen_ai.response.time_to_first_chunk", "gen_ai.client.operation.time_to_first_chunk"
             ),
@@ -293,6 +293,13 @@ def _span(row: Mapping[str, JsonValue]) -> Span:
             "source_url": None,
         }
     )
+
+
+def _tags(value: JsonValue) -> list[str]:
+    decoded = parse_json_text(value)
+    if isinstance(decoded, list):
+        return [tag for tag in decoded if isinstance(tag, str)]
+    return [decoded] if isinstance(decoded, str) and decoded else []
 
 
 def _objects(value: JsonValue) -> list[dict[str, JsonValue]]:

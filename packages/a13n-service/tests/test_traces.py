@@ -851,10 +851,11 @@ async def test_logfire_maps_native_gen_ai_observations(trace_http, backend: Back
         "a" * 16,
         {
             **own,
+            "a13n.input": None,
             "pydantic_ai.all_messages": '["hello"]',
             "final_result": "done",
             "a13n.observation.name": "attempt",
-            "a13n.observation.labels": ["snapshot"],
+            "a13n.observation.labels": ["snapshot", None, 1],
             "session.id": "thread",
             "user.id": "operator",
         },
@@ -870,7 +871,11 @@ async def test_logfire_maps_native_gen_ai_observations(trace_http, backend: Back
             **own,
             "gen_ai.operation.name": "chat",
             "langfuse.observation.type": "span",
-            "gen_ai.response.time_to_first_chunk": 0.25,
+            "langfuse.trace.tags": "snapshot",
+            "a13n.input": "",
+            "a13n.output": False,
+            "gen_ai.response.time_to_first_chunk": 0,
+            "gen_ai.client.operation.time_to_first_chunk": 0.25,
         },
         parent=root["span_id"],
     )
@@ -893,7 +898,9 @@ async def test_logfire_maps_native_gen_ai_observations(trace_http, backend: Back
     assert [
         agent[key] for key in ("environment", "version", "release", "trace_name", "session_id", "user_id", "tags")
     ] == ["test", "v1", "r1", "attempt", "thread", "operator", ["snapshot"]]
-    assert (model["kind"], model["time_to_first_token_seconds"]) == ("generation", 0.25)
+    assert (model["kind"], model["time_to_first_token_seconds"]) == ("generation", 0)
+    assert model["tags"] == ["snapshot"]
+    assert model["input"] == "" and model["output"] is False
     assert (call["kind"], call["input"], call["output"]) == ("tool", {"query": "hello"}, False)
 
 
@@ -948,7 +955,12 @@ async def test_langfuse_spans_carry_level_resource_scope_and_a_source_url(
         "scope.name": "a13n-harness",
         "scope.version": "1.2.0",
     }
-    row = {**langfuse_row("obs-root", metadata), "projectId": "project/1", "level": "WARNING"}
+    row = {
+        **langfuse_row("obs-root", metadata),
+        "projectId": "project/1",
+        "level": "WARNING",
+        "completionStartTime": "",
+    }
     backend.answer(httpx2.Response(200, json={"data": [row], "meta": {}}))
     query_through(api, backend.langfuse())
 
@@ -956,6 +968,7 @@ async def test_langfuse_spans_carry_level_resource_scope_and_a_source_url(
     assert response.status_code == 200, response.text
     span = response.json()
     assert (span["level"], span["status"]) == ("warning", "ok")
+    assert span["time_to_first_token_seconds"] is None
     assert span["resource_attributes"] == {"service.name": "a13n-service", "client_secret": "[REDACTED]"}
     assert span["scope"] == {"name": "a13n-harness", "version": "1.2.0"}
     assert (span["events"], span["links"]) == ([], [])
