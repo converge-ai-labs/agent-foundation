@@ -164,7 +164,8 @@ class SkillObservation:
             return
         try:
             bounded = names[:16]
-            self.available_json = json.dumps([{"name": name} for name in bounded if 0 < len(name) <= 128])
+            qualified = [{"name": name} for name in bounded if 0 < len(name) <= 128]
+            self.available_json = json.dumps(qualified, separators=(",", ":")) if qualified else None
             values = [_clip(name, 256) for name in bounded]
             total = len(names) if count is None else count
             self._span.set_attribute("a13n.skills.available", values)

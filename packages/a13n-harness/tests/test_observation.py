@@ -1440,6 +1440,11 @@ async def test_skill_summary_is_bounded_and_counts_reads_not_claimed_usage():
     provider, exporter, _, _ = _providers()
     with provider.get_tracer("test").start_as_current_span("root") as span:
         skills = SkillObservation(span)
+        skills.catalog(["review"])
+        assert skills.available_json == '[{"name":"review"}]'
+        for catalog in ([], ["", "x" * 129]):
+            skills.catalog(catalog)
+            assert skills.available_json is None
         names = ["", "x" * 129, "界" * 128, *[f"skill-{index}" for index in range(97)]]
         skills.catalog(names)
         assert json.loads(skills.available_json) == [{"name": name} for name in names[2:16]]
