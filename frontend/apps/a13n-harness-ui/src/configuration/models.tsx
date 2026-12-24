@@ -1,3 +1,7 @@
+import { sourceQuery, subscriptionBinding } from "./credential-sources";
+import { useSubscriptions } from "../setup/subscription-catalog";
+import { accountStatus, accountReadyForUse } from "../setup/account-status";
+
 import { ResourceDescriptionField } from "./resource-description";
 import { useTranslation } from "react-i18next";
 import { ModelIdentity } from "../shell/model-identity";
@@ -33,7 +37,7 @@ import management from "./management.module.css";
 import layout from "./settings.module.css";
 import styles from "../shell/workbench.module.css";
 import { SettingsTabBar, useSettingsTab } from "./settings-tab-bar";
-import { settingsTabSections } from "./settings-tabs";
+import { accountPath, groupPath, settingsTabSections } from "./settings-tabs";
 
 class ModelLocalError extends Error {}
 
@@ -272,16 +276,7 @@ function ModelsPageContent() {
 function ModelCredentialSummary({ path }: { path: string }) {
   const { t } = useTranslation();
   const { client } = useTransport();
-  const source = useQuery({
-    queryKey: ["source", path],
-    queryFn: ({ signal }) =>
-      result(
-        client.GET("/api/configuration/sources/{relative_path}", {
-          params: { path: { relative_path: path } },
-          signal,
-        }),
-      ),
-  });
+  const source = useQuery(sourceQuery(client, path));
   const auth = readDocument(source.data?.content ?? "")?.toJS().authentication;
   const keys = useQuery({
     queryKey: ["keys"],
@@ -290,6 +285,8 @@ function ModelCredentialSummary({ path }: { path: string }) {
   });
   if (source.error || keys.error)
     return <small>{t("Credential status unavailable")}</small>;
+  const binding = subscriptionBinding(auth);
+  if (binding) return <SubscriptionSummary {...binding} />;
   if (auth?.kind !== "api_key") return null;
   return (
     <small className={management.metadata}>
@@ -304,6 +301,88 @@ function ModelCredentialSummary({ path }: { path: string }) {
               : t("API key missing")
             : t("API key reference")}
       </span>
+    </small>
+  );
+}
+
+function SubscriptionSummary({
+  provider,
+  group,
+}: {
+  provider: string;
+  group?: string | null;
+}) {
+  const { t } = useTranslation();
+  const { client } = useTransport();
+  const catalog = useSubscriptions();
+  const connection = catalog.data?.providers?.find(
+    (item) => item.provider === provider,
+  );
+  const singleton = useQuery({
+    queryKey: ["account", provider],
+    enabled: !!connection && !connection.managed_accounts,
+    queryFn: ({ signal }) =>
+      result(
+        client.GET("/api/auth/accounts/{provider}", {
+          params: { path: { provider } },
+          signal,
+        }),
+      ),
+  });
+  const groupId = group ?? `${provider}-default`;
+  const saved = catalog.data?.groups.find(
+    (item) => item.provider === provider && item.id === groupId,
+  );
+  const members = (saved?.accounts ?? []).flatMap(
+    (member) =>
+      catalog.data?.accounts.filter(
+        (item) =>
+          item.account.id === member.account &&
+          item.account.provider === provider,
+      ) ?? [],
+  );
+  const best =
+    members.find(accountReadyForUse) ??
+    members.find(
+      (item) =>
+        item.account.enabled &&
+        item.authentication.required_action === "reauthenticate",
+    ) ??
+    members.find((item) => item.account.enabled) ??
+    members[0];
+  const label = () => {
+    if (catalog.error || singleton.error)
+      return t("Credential status unavailable");
+    if (!catalog.data) return t("Checking account…");
+    if (!connection) return t("Provider details unavailable");
+    if (!connection.managed_accounts)
+      return singleton.data
+        ? t(accountStatus(singleton.data).label)
+        : t("Checking account…");
+    if (!saved) return t("Group missing");
+    if (!best) return t("This group needs a connected member account.");
+    return t(
+      accountStatus(best.authentication, best.account.enabled, best.usage)
+        .label,
+    );
+  };
+  const providerLabel = connection?.label ?? provider;
+  const groupLabel = saved?.name.startsWith(providerLabel + " ")
+    ? saved.name
+    : [providerLabel, saved?.name].filter(Boolean).join(" · ");
+  return (
+    <small className={management.metadata}>
+      <Link
+        to={
+          best && !accountReadyForUse(best)
+            ? accountPath(best.account.id)
+            : connection?.supports_groups
+              ? groupPath(saved?.id)
+              : settingsTabSections.accounts.path
+        }
+      >
+        {groupLabel} · {label()}
+      </Link>
     </small>
   );
 }

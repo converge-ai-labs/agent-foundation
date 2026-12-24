@@ -47,6 +47,10 @@ export function loginMessage(
   }
   if (status.state === "failed" || status.state === "expired") {
     switch (status.error_code) {
+      case "account_identity_changed":
+        return t(
+          "Sign in with the same account, or choose Add account to connect a different one.",
+        );
       case "oauth_reauthentication_required":
         if (status.provider === "google-ai-plan") {
           if (

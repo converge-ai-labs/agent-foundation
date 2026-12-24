@@ -1,3 +1,4 @@
+import { accountPath, groupPath } from "../configuration/settings-tabs";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight } from "@phosphor-icons/react";
 import { Button } from "a13n-ui";
@@ -296,7 +297,9 @@ export function CodexQuotaPanel({
 
   const openSubscriptions = () => {
     settings?.close();
-    void navigate("/settings/subscriptions");
+    void navigate(
+      singleAccountId ? accountPath(singleAccountId) : groupPath(groupId),
+    );
   };
 
   const onQuotaPage = settings?.page === "quota";

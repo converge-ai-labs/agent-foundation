@@ -14,16 +14,51 @@ vi.mock("./editor", () => ({ SourceEditor: () => null }));
 const mocks = vi.hoisted(() => ({
   path: "a13n-harness-ui.yaml",
   content: "",
+  subscription: false,
   digest: "saved",
-  get: vi.fn(async () => ({
-    data: {
-      content: mocks.content,
-      resource_kind: "root",
-      resource_ids: [],
-      content_available: true,
-      writable: true,
-      source_digest: mocks.digest,
-    },
+  get: vi.fn(async (path: string) => ({
+    data:
+      path === "/api/subscriptions"
+        ? {
+            providers: [
+              {
+                provider: "example-cloud",
+                label: "Example Cloud",
+                managed_accounts: true,
+                supports_groups: true,
+              },
+            ],
+            groups: [
+              {
+                id: "group-team",
+                provider: "example-cloud",
+                name: "Team",
+                accounts: [{ account: "acct-work" }],
+              },
+            ],
+            accounts: [
+              {
+                account: {
+                  id: "acct-work",
+                  provider: "example-cloud",
+                  enabled: true,
+                },
+                authentication: {
+                  availability: "available",
+                  required_action: "reauthenticate",
+                  usable: false,
+                },
+              },
+            ],
+          }
+        : {
+            content: mocks.content,
+            resource_kind: "root",
+            resource_ids: [],
+            content_available: true,
+            writable: true,
+            source_digest: mocks.digest,
+          },
   })),
   put: vi.fn(async (_path: string, input: { body: { content: string } }) => {
     mocks.content = input.body.content;
@@ -36,6 +71,16 @@ vi.mock("../transport/context", () => ({
   useSources: () => ({
     data: {
       sources: [
+        ...(mocks.subscription
+          ? [
+              {
+                resource_kind: "model",
+                resource_ids: ["model-team"],
+                relative_path: "models/team.yaml",
+                content_available: true,
+              },
+            ]
+          : []),
         {
           resource_kind: "root",
           relative_path: mocks.path,
@@ -45,11 +90,25 @@ vi.mock("../transport/context", () => ({
       ],
     },
   }),
-  useSelectors: () => ({ data: { models: [], agents: [] } }),
+  useSelectors: () => ({
+    data: {
+      models: mocks.subscription
+        ? [
+            {
+              name: "Cloud",
+              model_id: "model-team",
+              route: "example-cloud:demo",
+            },
+          ]
+        : [],
+      agents: [],
+    },
+  }),
 }));
 
 afterEach(() => {
   cleanup();
+  mocks.subscription = false;
   vi.clearAllMocks();
 });
 
@@ -205,3 +264,22 @@ it("stages caching edits into an existing dirty root draft and summarizes both s
     ),
   ).toBeTruthy();
 });
+
+it.each([
+  ["group-team", "Team · Reauthentication required", "?account=acct-work"],
+  ["group-missing", "Group missing", "?tab=groups"],
+])(
+  "links a plugin model to its subscription status: %s",
+  async (group, label, suffix) => {
+    mocks.subscription = true;
+    mount(
+      `kind: model\nauthentication: {kind: plugin_subscription, provider: example-cloud, group: ${group}}`,
+      new DraftStore(),
+      "/settings/models",
+    );
+    const link = await screen.findByRole("link", {
+      name: `Example Cloud · ${label}`,
+    });
+    expect(link.getAttribute("href")).toBe(`/settings/accounts${suffix}`);
+  },
+);

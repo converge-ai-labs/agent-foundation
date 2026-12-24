@@ -1,3 +1,4 @@
+import { useModelChoices, ModelChoicesStatus } from "./model-choices";
 import { useTranslation } from "../i18n";
 import { useQuery } from "@tanstack/react-query";
 import { SearchPicker } from "a13n-ui";
@@ -17,11 +18,7 @@ export function ShellReviewModel({
 }) {
   const { t } = useTranslation();
   const { client } = useTransport();
-  const connections = useQuery({
-    queryKey: ["model-choices"],
-    queryFn: ({ signal }) =>
-      result(client.GET("/api/models/choices", { signal })),
-  });
+  const connections = useModelChoices();
   const connection = connectionId(model, connections.data?.connections ?? []);
   const modelId = model.route.slice(model.route.indexOf(":") + 1);
   const baseUrl = model.model_configuration?.base_url;
@@ -48,6 +45,7 @@ export function ShellReviewModel({
           "Have a separate model review commands before they run. Each review uses another model request. This doesn't sandbox commands.",
         )}
       </p>
+      <ModelChoicesStatus query={connections} />
       <SearchPicker
         label={t("Shell review model")}
         placeholder={t("Choose a model (optional)")}

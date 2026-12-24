@@ -20,3 +20,12 @@ it("preserves unknown login and account diagnostics verbatim", async () => {
   expect(loginMessage({ ...base, state: "waiting" }, t)).toBe(base.message);
   expect(accountMessage(base.message!, t)).toBe(base.message);
 });
+
+it("explains how to recover a managed identity mismatch", () => {
+  expect(
+    loginMessage(
+      { ...base, error_code: "account_identity_changed" },
+      i18n.getFixedT("en"),
+    ),
+  ).toMatch(/same account.*Add account/);
+});

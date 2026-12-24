@@ -7,6 +7,7 @@ import styles from "./resource-editor.module.css";
 
 export function ResourceEditorShell({
   back,
+  confirmBack,
   backLabel,
   title,
   readOnly,
@@ -15,6 +16,7 @@ export function ResourceEditorShell({
   children,
 }: {
   back: string;
+  confirmBack?: () => void;
   backLabel: string;
   title: string;
   readOnly?: boolean;
@@ -26,7 +28,18 @@ export function ResourceEditorShell({
   return (
     <div className={styles.resource} data-resource-editor="">
       <header className={styles.header}>
-        <Link className={styles.back} to={back}>
+        <Link
+          className={styles.back}
+          to={back}
+          onClick={
+            confirmBack
+              ? (event) => {
+                  event.preventDefault();
+                  confirmBack();
+                }
+              : undefined
+          }
+        >
           <ArrowLeft aria-hidden />
           {backLabel}
         </Link>

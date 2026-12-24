@@ -3,6 +3,7 @@
 from pydantic import BaseModel, ConfigDict, Field
 
 from a13n_harness_ui.configuration.models import SubscriptionGroupResource
+from a13n_harness_ui.model_authoring import AccountConnection
 
 from .managed import Adoption, SubscriptionAccount, SubscriptionProvider
 from .models import AccountProjection
@@ -27,6 +28,7 @@ class SubscriptionAccountView(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     account: SubscriptionAccount
+    provider_installed: bool = True
     authentication: AccountProjection
     usage: UsageSnapshot
 
@@ -34,6 +36,7 @@ class SubscriptionAccountView(BaseModel):
 class SubscriptionCatalog(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    providers: tuple[AccountConnection, ...]
     accounts: tuple[SubscriptionAccountView, ...]
     groups: tuple[SubscriptionGroupResource, ...]
     adoption: dict[SubscriptionProvider, Adoption]

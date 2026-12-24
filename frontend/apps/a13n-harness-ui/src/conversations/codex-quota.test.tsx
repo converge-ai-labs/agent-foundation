@@ -7,7 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Schema } from "../transport/client";
 import { ComposerSettings } from "./composer-settings";
@@ -29,6 +29,7 @@ afterEach(() => {
 });
 
 const SINGLE_CATALOG: Schema<"SubscriptionCatalog"> = {
+  providers: [],
   adoption: {},
   groups: [
     {
@@ -102,6 +103,7 @@ const SINGLE_CATALOG: Schema<"SubscriptionCatalog"> = {
 };
 
 const MULTI_CATALOG: Schema<"SubscriptionCatalog"> = {
+  providers: [],
   adoption: {},
   groups: [
     {
@@ -132,6 +134,9 @@ const MULTI_CATALOG: Schema<"SubscriptionCatalog"> = {
   ],
 };
 
+function Destination() {
+  return <div data-testid="subscriptions-page">{useLocation().search}</div>;
+}
 function wrap(ui: React.ReactElement) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -143,12 +148,7 @@ function wrap(ui: React.ReactElement) {
         <MemoryRouter initialEntries={["/"]}>
           <Routes>
             <Route path="/" element={ui} />
-            <Route
-              path="/settings/subscriptions"
-              element={
-                <div data-testid="subscriptions-page">Subscriptions</div>
-              }
-            />
+            <Route path="/settings/accounts" element={<Destination />} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>,
@@ -243,6 +243,10 @@ it("renders dual rings for a single-account Codex group, refreshes via /refresh,
     ),
   );
 
+  fireEvent.click(screen.getByText("Manage in Subscriptions"));
+  expect((await screen.findByTestId("subscriptions-page")).textContent).toBe(
+    "?account=acct-work",
+  );
   // Model-specific low quota surfaces the quiet alert.
   cleanup();
   get.mockResolvedValueOnce({ data: SINGLE_CATALOG });
@@ -358,5 +362,7 @@ it("shows a clean Subscriptions jump link for multi-account groups using verifie
   expect(screen.queryByTestId("codex-alert")).toBeNull();
 
   fireEvent.click(row);
-  expect(await screen.findByTestId("subscriptions-page")).toBeTruthy();
+  expect((await screen.findByTestId("subscriptions-page")).textContent).toBe(
+    "?tab=groups&group=codex-pool",
+  );
 });

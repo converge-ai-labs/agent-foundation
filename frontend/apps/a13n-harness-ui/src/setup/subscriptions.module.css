@@ -3,23 +3,6 @@
   gap: 16px;
   margin-bottom: 8px;
 }
-.heading {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-}
-.heading h2 {
-  margin: 0;
-  font-size: var(--a13n-text-body);
-  font-weight: 500;
-  line-height: 28px;
-}
-.heading p {
-  margin: 0;
-  color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
-}
 .migration p {
   margin: 8px 0 0;
   color: var(--a13n-secondary);
@@ -32,6 +15,12 @@
 .accountCard {
   min-width: 0;
   padding: 12px;
+}
+.accountCard[data-targeted] {
+  outline: 2px solid var(--a13n-focus);
+  outline-offset: -2px;
+  border-radius: 7px;
+  scroll-margin-block: 80px;
 }
 .accountHeader,
 .accountIdentity,
@@ -353,8 +342,7 @@
   flex-wrap: wrap;
   gap: 12px;
 }
-.providerHeading h3,
-.groupFields h3 {
+.providerHeading h3 {
   margin: 0;
   font-size: var(--a13n-text-body);
   font-weight: 500;
@@ -362,27 +350,6 @@
 .providerHeading > span {
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-body);
-}
-.groupDetail {
-  display: grid;
-  gap: 24px;
-}
-.back {
-  justify-self: start;
-  margin-left: -12px;
-}
-.groupFields {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: start;
-  gap: 24px;
-  padding: 0;
-  margin: 0;
-  border: 0;
-  min-width: 0;
-}
-.groupFields > div {
-  min-width: 0;
 }
 .memberField > div > div > p {
   padding-block: 16px 0;
@@ -398,14 +365,6 @@
   width: 24px;
   color: var(--a13n-secondary);
   font-variant-numeric: tabular-nums;
-}
-.editorFooter {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 16px 0;
 }
 .help {
   margin: 0;
@@ -435,9 +394,6 @@
     grid-template-columns: 1fr;
     gap: 16px;
   }
-  .groupFields {
-    grid-template-columns: 1fr;
-  }
   .member {
     display: grid;
     grid-template-columns: 24px repeat(3, minmax(0, 1fr));
@@ -453,18 +409,12 @@
   .member > button:first-of-type {
     grid-column: 2;
   }
-  .heading {
-    flex-wrap: wrap;
-  }
   .row {
     align-items: flex-start;
     flex-direction: column;
   }
   .actions {
     justify-content: flex-start;
-  }
-  .heading {
-    align-items: flex-start;
   }
 }
 
@@ -539,4 +489,34 @@
     flex-basis: 100%;
     max-width: none;
   }
+}
+
+.membership {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 4px;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-xs);
+}
+.membership a,
+.membership button {
+  color: var(--a13n-text);
+  font: inherit;
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+
+.memberStatus {
+  overflow-wrap: anywhere;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-body);
+}
+.memberStatus a {
+  color: var(--a13n-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }

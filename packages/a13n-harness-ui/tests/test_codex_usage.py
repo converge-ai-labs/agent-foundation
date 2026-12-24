@@ -275,6 +275,7 @@ async def test_account_picker_targets_selected_native_identity(action):
 
     usage = CodexUsage(account_id="upstream-work", **_USAGE, reset_credits=_CREDITS)
     catalog = SubscriptionCatalog(
+        providers=(),
         accounts=tuple(
             SubscriptionAccountView(
                 account=SubscriptionAccount(id=f"acct-{name}", provider="codex", name=name),
