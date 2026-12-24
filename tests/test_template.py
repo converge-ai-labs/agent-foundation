@@ -4,10 +4,10 @@ import ast
 import json
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
-import tomllib
 import yaml
 from cookiecutter.exceptions import FailedHookException
 from cookiecutter.main import cookiecutter
@@ -26,6 +26,13 @@ ROOT = Path(__file__).resolve().parents[1]
             "app_id": "orbit.tools",
             "version": "2.3.4",
         },
+        {
+            "project_name": 'Orbit\'s "tools" \\ 𠮷',
+            "project_slug": "orbit-" + "a" * 85,
+            "module_name": "orbit_" + "b" * 85,
+            "app_id": "a" * 128,
+        },
+        {"project_name": "A 'quoted' \\ App"},
     ],
 )
 def test_generate_independent_fullstack_project(tmp_path, context):
@@ -49,6 +56,11 @@ def test_generate_independent_fullstack_project(tmp_path, context):
     app_call = definition.body[0].value
     name = next(keyword.value for keyword in app_call.keywords if keyword.arg == "name")
     assert ast.literal_eval(name) == manifest["project"]["description"]
+    subprocess.run(
+        [sys.executable, "-m", "ruff", "format", "--check", "--no-cache", "src", "tests"], cwd=project, check=True
+    )
+    dev = tomllib.loads((project / "service.dev.toml").read_text())
+    assert dev["plugins"]["bootstrap_enabled_apps"] == [app_id]
     assert "database=" not in app_source
     assert "AppDatabase" not in "".join(path.read_text() for path in (project / "src").rglob("*.py"))
     assert not any(path.is_dir() for path in (project / "src").rglob("migrations"))
@@ -85,9 +97,16 @@ def test_generate_independent_fullstack_project(tmp_path, context):
         {"module_name": "bad-module"},
         {"app_id": "Bad/Scope"},
         {"app_id": "acme.tools-"},
+        {"app_id": "a" * 129},
         {"version": "1.0"},
         {"service_version": "latest"},
+        {"project_name": "   "},
         {"project_name": "bad\nname"},
+        {"project_name": "bad\x1fname"},
+        {"project_name": "bad\x7fname"},
+        {"project_name": "bad\x85name"},
+        {"project_name": "bad\u2028name"},
+        {"project_name": "bad\u2029name"},
     ],
 )
 def test_invalid_inputs_fail_before_generation(tmp_path, context):
@@ -128,5 +147,8 @@ def test_surface_generates_only_its_dependencies_and_contributions(tmp_path, sur
         assert "satisfies AppContribution" in frontend_source
         assert ('app.request("/summary"' in frontend_source) == has_backend
     compose = yaml.safe_load((project / "compose.dev.yaml").read_text())
-    assert set(compose["services"]) == {"postgres", "redis", "s3"}
+    dev = tomllib.loads((project / "service.dev.toml").read_text())
+    assert dev["objects"] == {"backend": "local", "root": ".a13n-dev/objects"}
+    assert dev["plugins"]["bootstrap_enabled_apps"] == ["example.my-app"]
+    assert set(compose["services"]) == {"postgres", "redis"}
     assert all(service["ports"][0].startswith("127.0.0.1::") for service in compose["services"].values())
