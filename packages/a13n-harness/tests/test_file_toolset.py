@@ -178,6 +178,48 @@ async def test_file_toolset_creates_nested_parents_and_returns_stable_missing_er
     assert missing["error"]["code"] == "environment_not_found"
 
 
+async def test_batch_changes_resolve_each_path_from_its_mount_directory(tmp_path, monkeypatch):
+    from a13n_harness import RunBindings
+    from a13n_harness.environment import EnvironmentMount
+    from a13n_harness.environment.advanced import create_environment_runtime
+    from a13n_harness.toolsets.files import FileCopyPair, FilePathPair
+
+    from .environment_helpers import DeferredDirectLocalSource
+
+    observed = []
+
+    async def collect(ctx, *, tool_id, changes):
+        observed.extend(changes)
+
+    monkeypatch.setattr("a13n_harness.toolsets.files._emit_filesystem_changed", collect)
+    cwd, shared = tmp_path / "cwd", tmp_path / "shared"
+    cwd.mkdir()
+    shared.mkdir()
+    (cwd / "input").write_text("data")
+    runtime = create_environment_runtime(
+        mounts={
+            "local": EnvironmentMount(source=DeferredDirectLocalSource(tmp_path), working_directory=cwd.as_posix()),
+            "shared": EnvironmentMount(source=DeferredDirectLocalSource(shared)),
+        },
+        default_mount="local",
+    )
+    async with runtime.bind(
+        thread_id="thread", run_id="run", instance=RunBindings.embedded().instance, host_refs={}
+    ) as env:
+        tools = FileToolset(file_scopes=env)
+        ctx = SimpleNamespace(deps=SimpleNamespace(environment=env))
+        await tools.mkdir(ctx, ["dir"])
+        await tools.move(ctx, [FilePathPair(src="input", dst="dir/moved")])
+        await tools.copy(ctx, [FileCopyPair(src="dir/moved", dst_alias="shared", dst="copy")])
+        await tools.delete(ctx, ["copy", "missing"], alias="shared", force=True)
+    assert [(item.alias, item.path, item.destination_alias, item.destination) for item in observed] == [
+        ("local", (cwd / "dir").as_posix(), None, None),
+        ("local", (cwd / "input").as_posix(), "local", (cwd / "dir/moved").as_posix()),
+        ("local", (cwd / "dir/moved").as_posix(), "shared", (shared / "copy").as_posix()),
+        ("shared", (shared / "copy").as_posix(), None, None),
+    ]
+
+
 async def test_exact_edits_are_agent_friendly_and_failed_batch_is_not_published(tmp_path: Path, file_tools) -> None:
     target = tmp_path / "edit.txt"
     target.write_text("alpha\nbeta\nbeta\n")

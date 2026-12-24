@@ -664,6 +664,7 @@ class FileToolset:
     ) -> FileMkdirResult | ToolFailure:
         """Create a bounded batch of directories and report each outcome."""
         results: list[FileMutationItem] = []
+        created_paths: list[str] = []
         try:
             selected = await self._precheck_batch((path, alias, EnvironmentAction.FILE_MKDIR) for path in paths)
         except EnvironmentError as exc:
@@ -674,14 +675,13 @@ class FileToolset:
                 try:
                     async with self._file_access.scope(target) as files:
                         self._guard_execution()
-                        await files.mkdir(path, parents=parents, exist_ok=False)
+                        created = await files.mkdir(path, parents=parents, exist_ok=False)
+                    created_paths.append(created.path)
                     results.append({"ok": True, "path": path})
                 except EnvironmentError as exc:
                     results.append({"ok": False, "path": path, "error": _environment_tool_error(exc)})
         changes = tuple(
-            FileChangeProjection(alias=effective_alias, path=item["path"], action="created")
-            for item in results
-            if item["ok"]
+            FileChangeProjection(alias=effective_alias, path=path, action="created") for path in created_paths
         )
         await _emit_filesystem_changed(ctx, tool_id="filesystem.mkdir", changes=changes)
         return {
@@ -703,6 +703,7 @@ class FileToolset:
     ) -> FileMoveResult | ToolFailure:
         """Move a bounded batch of files or directories within their mounts."""
         results: list[FilePathPairItem] = []
+        changes: list[FileChangeProjection] = []
         try:
             selected = await self._precheck_batch(
                 (path, alias, EnvironmentAction.FILE_MOVE) for pair in pairs for path in (pair.src, pair.dst)
@@ -715,7 +716,17 @@ class FileToolset:
                 try:
                     async with self._file_access.scope(target) as files:
                         self._guard_execution()
-                        await files.move(pair.src, pair.dst, replace=overwrite)
+                        source = target.require_resolved_path().path if target is not None else pair.src
+                        moved = await files.move(pair.src, pair.dst, replace=overwrite)
+                    changes.append(
+                        FileChangeProjection(
+                            alias=effective_alias,
+                            path=source,
+                            action="moved",
+                            destination_alias=effective_alias,
+                            destination=moved.path,
+                        )
+                    )
                     results.append({"ok": True, "src": pair.src, "dst": pair.dst})
                 except EnvironmentError as exc:
                     results.append(
@@ -726,18 +737,7 @@ class FileToolset:
                             "error": _environment_tool_error(exc),
                         }
                     )
-        changes = tuple(
-            FileChangeProjection(
-                alias=effective_alias,
-                path=item["src"],
-                action="moved",
-                destination_alias=effective_alias,
-                destination=item["dst"],
-            )
-            for item in results
-            if item["ok"]
-        )
-        await _emit_filesystem_changed(ctx, tool_id="filesystem.move", changes=changes)
+        await _emit_filesystem_changed(ctx, tool_id="filesystem.move", changes=tuple(changes))
         return {
             "alias": effective_alias,
             "ok": all(item["ok"] for item in results),
@@ -756,6 +756,7 @@ class FileToolset:
     ) -> FileCopyToolResult | ToolFailure:
         """Copy a bounded batch of files, including across Environment mounts."""
         results: list[FileCopyItem] = []
+        changes: list[FileChangeProjection] = []
         try:
             selected = await self._precheck_batch(
                 endpoint
@@ -778,6 +779,7 @@ class FileToolset:
                 }
                 try:
                     self._guard_execution()
+                    source = src.require_resolved_path().path if src is not None else pair.src
                     if self._file_scopes is None:
                         async with self._file_access.scope(src) as files:
                             result = await files.copy(pair.src, pair.dst, replace=overwrite)
@@ -786,21 +788,19 @@ class FileToolset:
                         result = await self._file_scopes.copy_files(src, dst, replace=overwrite)
                     item["ok"] = True
                     item["bytes_copied"] = result.bytes_copied
+                    changes.append(
+                        FileChangeProjection(
+                            alias=item["src_alias"],
+                            path=source,
+                            action="copied",
+                            destination_alias=item["dst_alias"],
+                            destination=result.path,
+                        )
+                    )
                 except EnvironmentError as exc:
                     item["error"] = _environment_tool_error(exc)
                 results.append(item)
-        changes = tuple(
-            FileChangeProjection(
-                alias=item["src_alias"],
-                destination_alias=item["dst_alias"],
-                path=item["src"],
-                action="copied",
-                destination=item["dst"],
-            )
-            for item in results
-            if item["ok"]
-        )
-        await _emit_filesystem_changed(ctx, tool_id="filesystem.copy", changes=changes)
+        await _emit_filesystem_changed(ctx, tool_id="filesystem.copy", changes=tuple(changes))
         return {"ok": all(item["ok"] for item in results), "results": results, "count": len(results)}
 
     async def delete(
@@ -827,9 +827,9 @@ class FileToolset:
                 try:
                     async with self._file_access.scope(target) as files:
                         self._guard_execution()
-                        await files.remove(path, recursive=recursive)
+                        removed = await files.remove(path, recursive=recursive)
                     results.append({"ok": True, "path": path})
-                    deleted_paths.append(path)
+                    deleted_paths.append(removed.path)
                 except EnvironmentError as exc:
                     if force and exc.code == "environment_not_found":
                         results.append({"ok": True, "path": path})

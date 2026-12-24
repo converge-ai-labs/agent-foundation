@@ -1136,27 +1136,29 @@ async def test_file_mutation_tools_execute_without_shell(tmp_path: Path) -> None
         "copy-1",
         "delete-1",
     ]
+    folder = (tmp_path / "folder").as_posix()
+    moved = (tmp_path / "folder/moved.txt").as_posix()
     assert [event.payload["value"]["changes"] for event in tool_events] == [
-        [{"path": "folder", "action": "created", "alias": "local", "destination_alias": None, "destination": None}],
+        [{"path": folder, "action": "created", "alias": "local", "destination_alias": None, "destination": None}],
         [
             {
-                "path": "source.txt",
+                "path": (tmp_path / "source.txt").as_posix(),
                 "action": "moved",
                 "alias": "local",
                 "destination_alias": "local",
-                "destination": "folder/moved.txt",
+                "destination": moved,
             }
         ],
         [
             {
-                "path": "folder/moved.txt",
+                "path": moved,
                 "action": "copied",
                 "alias": "local",
                 "destination_alias": "local",
-                "destination": "copied.txt",
+                "destination": (tmp_path / "copied.txt").as_posix(),
             }
         ],
-        [{"path": "folder", "action": "deleted", "alias": "local", "destination_alias": None, "destination": None}],
+        [{"path": folder, "action": "deleted", "alias": "local", "destination_alias": None, "destination": None}],
     ]
     assert len(observed_results) == len(calls)
     assert all(item["ok"] is True for item in observed_results)
@@ -1307,8 +1309,9 @@ async def test_file_change_event_keeps_only_confirmed_partial_batch_items(tmp_pa
     assert tool_results[0]["ok"] is False
     assert [item["ok"] for item in tool_results[0]["results"]] == [True, False]
     assert len(tool_events) == 1
+    existing = (tmp_path / "existing.txt").as_posix()
     assert tool_events[0].payload["value"]["changes"] == [
-        {"path": "existing.txt", "action": "deleted", "alias": "local", "destination_alias": None, "destination": None},
+        {"path": existing, "action": "deleted", "alias": "local", "destination_alias": None, "destination": None},
     ]
 
 

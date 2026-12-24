@@ -263,21 +263,22 @@ def test_prompt_rejects_malformed_media_and_limits_before_staging(monkeypatch):
         assert error.value.code == -32602
 
 
-def test_tool_paths_resolve_from_cwd_and_allow_only_active_roots(tmp_path):
+def test_tool_paths_require_absolute_paths_inside_the_observed_alias_root(tmp_path):
     first, second = tmp_path / "one", tmp_path / "two"
     first.mkdir()
     second.mkdir()
     tool = AcpTool("edit", "edit", {"one": first, "two": second})
-    tool.add_location("one", "local.py")
-    tool.applied_edit({"alias": "two", "file_path": "change.py", "before": "a", "after": "b"})
-    tool.add_location("one", str(second / "outside"))
-    tool.add_location("device", str(first / "remote.py"))
+    change = (second / "change.py").as_posix()
+    for alias, path in (("two", "change.py"), ("one", change), ("device", change), (None, change)):
+        tool.add_location(alias, path)
+        tool.applied_edit({"alias": alias, "file_path": path, "before": "a", "after": "b"})
+        assert not tool.locations and tool.diff is None
+
+    tool.add_location("one", (first / "local.py").as_posix())
+    tool.applied_edit({"alias": "two", "file_path": change, "before": "a", "after": "b"})
     assert [location.path for location in tool.locations] == [str(first / "local.py"), str(second / "change.py")]
     assert tool.diff.path == str(second / "change.py")
-    remote = AcpTool("edit", "edit", {"two": second})
-    for alias in (None, "device"):
-        remote.applied_edit({"alias": alias, "file_path": str(second / "change.py"), "before": "a", "after": "b"})
-    assert not remote.locations and remote.diff is None
+    assert (tool.diff.old_text, tool.diff.new_text) == ("a", "b")
 
 
 @pytest.mark.anyio
