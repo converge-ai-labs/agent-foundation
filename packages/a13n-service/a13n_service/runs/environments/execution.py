@@ -10,11 +10,7 @@ from typing import Literal, overload
 import anyio
 from a13n_harness import EnvironmentMount as HarnessMount
 from a13n_harness import RunConfiguration
-from a13n_harness.environment._mount_path import (
-    mount_path_from_provider_path,
-    parse_mount_path,
-    provider_path_from_suffix,
-)
+from a13n_harness.environment._mount_path import operation_path, parse_mount_path
 from a13n_harness.environment.bootstrap import (
     BootstrapCapture,
     EnvironmentBootstrapSnapshot,
@@ -37,8 +33,8 @@ from a13n_harness.environment.models import (
 from a13n_harness.environment.mounts import EnvironmentPath
 from a13n_harness.environment.operations import EnvironmentOperations
 from a13n_harness.environment.providers import FileScopeSelection
+from a13n_harness.environment.scoped_files import ScopedFileOperator, _PreparedFile
 from a13n_harness.environment.session_recovery import EnvdSessionBorrower
-from a13n_harness.environment.virtual_files import VirtualFileOperator, _PreparedFile
 from a13n_harness.errors import EnvironmentActivationError
 from a13n_harness.providers.environment.remote_envd.http import HTTP_ENVD
 from a13n_harness.providers.environment.remote_envd.websocket import WEBSOCKET_ENVD
@@ -143,13 +139,12 @@ class Source:
         backend = execution.operations.files
         if backend is None:
             raise EnvironmentError("Skill placement requires files.", code="environment_unsupported")
-        root = parse_mount_path("/workspace")
         generation = execution.descriptor.generation
         directory = self.execution_directory(execution)
 
         def select(path: str) -> FileScopeSelection:
-            suffix = parse_mount_path(path).suffix_below(root)
-            if suffix is None:
+            target = operation_path(path, directory, execution.descriptor.path_style)
+            if target is None or parse_mount_path(target).suffix_below(parse_mount_path(directory)) is None:
                 raise EnvironmentError(
                     "Skill placement is outside the primary mount.", code="environment_selection_invalid"
                 )
@@ -158,9 +153,10 @@ class Source:
                 EnvironmentPath(
                     mount_id=self.mount.name,
                     execution_id=execution.execution_id,
-                    path=provider_path_from_suffix(suffix, directory),
+                    path=target,
                 ),
                 generation,
+                self.mount.name,
             )
 
         @asynccontextmanager
@@ -175,10 +171,9 @@ class Source:
                     selection.require_resolved_path(),
                     backend,
                     lambda _: None,
-                    lambda path: mount_path_from_provider_path("/workspace", path, directory),
                 )
 
-        await self.skill_materializer(files=VirtualFileOperator(select, prepare))
+        await self.skill_materializer(files=ScopedFileOperator(select, prepare))
 
     async def capture_bootstrap(self, execution: EnvironmentExecution, generation: int) -> None:
         if not self.captures:
@@ -594,8 +589,6 @@ async def open_mounts(
                 computer_guard=source.computer_guard,
                 permission_ceiling=source.mount.permission_ceiling,
                 working_directory=source.mount.directory_override,
-                mount_path=None if source.mount.name == PRIMARY else f"/mnt/{source.mount.name}",
-                provider_root=source.configured_directory,
             )
             for source in sources
         }

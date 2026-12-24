@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any
 from uuid import uuid4
 
 import a13n_harness.environment.coordinator as environment_coordinator
@@ -198,11 +198,16 @@ class _RunExtension:
             yield
         finally:
             if self._provider is not None:
-                observation = await context.environment.files.stat("/workspace/extension.txt")
+                observation = await _stat(context.environment, "/workspace/extension.txt")
                 self._events.append(f"open:{observation.path}:{self._provider.exited}")
             self._events.append(f"exit:{self.extension_id}")
             if self._fail_exit:
                 raise RuntimeError("secret extension exit failure")
+
+
+async def _stat(env, path: str, *, alias: str | None = None):
+    async with env.open_files(env.select_files(path, alias=alias)) as files:
+        return await files.stat(path)
 
 
 def _instance() -> AgentInstanceContext:
@@ -216,16 +221,12 @@ def _runtime_mount(
     provider: _Binding,
     *,
     working_directory: str | None = "/",
-    mount_path: str | None = None,
-    provider_root: str = "/",
     permissions: frozenset[EnvironmentAction] = frozenset({EnvironmentAction.FILE_STAT}),
 ) -> EnvironmentMount:
     return EnvironmentMount(
         source=provider,
         permission_ceiling=EnvironmentPermissionSet(operations=permissions),
         working_directory=working_directory,
-        mount_path=mount_path,
-        provider_root=provider_root,
     )
 
 
@@ -242,7 +243,7 @@ async def test_noop_uses_complete_aggregate_and_is_single_use() -> None:
         await binding._activate()
         await binding.wait_until_active()
         with pytest.raises(EnvironmentError) as unavailable:
-            await environment.files.stat("/workspace/missing")
+            await _stat(environment, "/workspace/missing")
         assert unavailable.value.code == "environment_selection_invalid"
     with pytest.raises(EnvironmentError) as reused:
         async with binding.bind(thread_id="thread-1", run_id="run-2", instance=_instance(), host_refs={}):
@@ -290,7 +291,7 @@ async def test_environment_run_extensions_follow_aggregate_lifecycle_and_remain_
     ) as environment:
         await binding._activate()
         assert events == ["enter:first", "enter:second"]
-        await environment.files.stat("/workspace/prepare.txt")
+        await _stat(environment, "/workspace/prepare.txt")
         change = await binding.mount("added", _runtime_mount(added))
         assert change.kind == "mounted"
         assert [item.name for item in environment.snapshot.mounts] == ["workspace-1", "added"]
@@ -314,7 +315,7 @@ async def test_environment_run_callbacks_follow_the_extension_lifecycle() -> Non
         events.append(f"enter:first:{context.run_id}")
 
     async def exit_first(context: EnvironmentRunExtensionContext) -> None:
-        observation = await context.environment.files.stat("/workspace/callback.txt")
+        observation = await _stat(context.environment, "/workspace/callback.txt")
         events.append(f"exit:first:{observation.path}:{provider.exited}")
 
     async def enter_second(context: EnvironmentRunExtensionContext) -> None:
@@ -344,7 +345,7 @@ async def test_environment_run_callbacks_follow_the_extension_lifecycle() -> Non
         thread_id="thread-1", run_id="run-callbacks", instance=_instance(), host_refs={}
     ) as environment:
         await binding._activate()
-        await environment.files.stat("/workspace/prepare.txt")
+        await _stat(environment, "/workspace/prepare.txt")
         assert events == [
             "enter:first:run-callbacks",
             "enter:second:run-callbacks",
@@ -591,7 +592,7 @@ async def test_descriptor_facet_mismatch_fails_and_all_candidates_are_owned() ->
         async with binding.bind(
             thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}
         ) as environment:
-            await environment.files.stat("/workspace/bad.txt")
+            await _stat(environment, "/workspace/bad.txt")
     assert failure.value.code == "environment_provider_failure"
     assert invalid.entered == invalid.exited == 1
     assert never_entered.entered == 0
@@ -611,13 +612,13 @@ async def test_mount_validates_materialized_operations_before_publication() -> N
             async with runtime.bind(
                 thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}
             ) as environment:
-                assert (await environment.files.stat("note.txt")).kind == "file"
+                assert (await _stat(environment, "note.txt")).kind == "file"
         else:
             with pytest.raises(EnvironmentError) as failure:
                 async with runtime.bind(
                     thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}
                 ) as environment:
-                    await environment.files.stat("note.txt")
+                    await _stat(environment, "note.txt")
             assert failure.value.code == "environment_provider_failure"
         assert provider.entered == provider.exited == 1
 
@@ -634,100 +635,61 @@ async def test_partial_entry_failure_closes_entered_and_discards_remaining_candi
         async with binding.bind(
             thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}
         ) as environment:
-            await environment.files.stat("/workspace/value")
-            await environment.files.stat("/environment/workspace-2/value")
+            await _stat(environment, "/workspace/value")
+            await _stat(environment, "/value", alias="workspace-2")
     assert entered.exited == 1
     assert failed.discarded == later.discarded == later.entered == 0
 
 
-async def test_invalid_mount_set_is_rejected_before_provider_entry() -> None:
-    candidate = _Binding("one")
-    with pytest.raises(EnvironmentError) as exc_info:
-        create_environment_runtime(
-            mounts={
-                "one": _runtime_mount(candidate, mount_path="/same"),
-                "two": _runtime_mount(candidate, mount_path="/same"),
-            },
-        )
-    assert exc_info.value.code == "environment_request_invalid"
-    assert candidate.entered == candidate.discarded == 0
-
-
-async def test_direct_mount_paths_route_by_longest_prefix_without_legacy_aliases() -> None:
-    project = _Binding("project")
-    nested = _Binding("nested")
+async def test_alias_is_the_only_selector_for_relative_and_absolute_paths() -> None:
+    first, second = _Binding("first"), _Binding("second")
     runtime = create_environment_runtime(
         mounts={
-            "workspace": _runtime_mount(project, mount_path="/Users/example/project"),
-            "workspace-2": _runtime_mount(nested, mount_path="/Users/example/project/vendor"),
+            "one": _runtime_mount(first, working_directory="/project"),
+            "two": _runtime_mount(second, working_directory="/project"),
         },
-        default_mount="workspace",
+        default_mount="one",
     )
-
-    async with runtime.bind(
-        thread_id="thread-1",
-        run_id="run-1",
-        instance=_instance(),
-        host_refs={},
-    ) as environment:
-        root = environment.resolve_path("/Users/example/project/readme.md")
-        child = environment.resolve_path("/Users/example/project/./vendor//package.toml")
-        relative = environment.resolve_path("src/main.py")
-
-        assert root.mount_id == relative.mount_id
-        assert root.path == "/readme.md"
-        assert child.mount_id != root.mount_id
-        assert child.path == "/package.toml"
-        assert project.entered == nested.entered == 0
-        assert relative.path == "/src/main.py"
-        assert tuple(item.mount_path for item in environment.snapshot.mounts) == (
-            "/Users/example/project",
-            "/Users/example/project/vendor",
-        )
-        with pytest.raises(EnvironmentError) as legacy:
-            environment.resolve_path("/workspace/readme.md")
-        assert legacy.value.code == "environment_selection_invalid"
-        with pytest.raises(EnvironmentError) as mismatch:
-            environment.resolve_path("/Users/example/project/vendor/package.toml", alias="workspace")
-        assert mismatch.value.code == "environment_selection_invalid"
+    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as env:
+        initial = env.select_files("./nested//x")
+        assert initial.alias == "one"
+        assert initial.resolved_path.path == "/project/nested/x"
+        other = env.select_files("/project/nested/x", alias="two")
+        assert initial.resolved_path.mount_id != other.resolved_path.mount_id
+        assert other.resolved_path.path == initial.resolved_path.path
+        for path in ("/workspace/a", "/environment/two/a", "/mnt/two/a", "/platform-skills/a"):
+            assert env.select_files(path).alias == "one"
+            assert env.resolve_path(path).path == path
+        view = env.select_mounts(frozenset({"two"}), default_mount=None)
+        for alias in (None, "one", "unknown", ""):
+            with pytest.raises(EnvironmentError) as denied:
+                view.select_files("/project/x", alias=alias)
+            assert denied.value.code == "environment_selection_invalid"
+        assert first.entered == second.entered == 0
+        await runtime._activate()
+        await runtime.set_default("two")
+        async with env.open_files(initial) as files:
+            assert (await files.stat("x")).path == "/project/x"
+        assert env.select_files("x").alias == "two"
+        assert first.entered == 1 and second.entered == 0
 
 
-# Every root flavor, at and below its mount root, with each harmless spelling at least once.
-async def test_operation_paths_normalize_before_routing_and_scoped_io() -> None:
-    for root, suffix in (
-        ("/native/project", "src/"),
-        ("C:/Users/Example", "src//"),
-        ("//server/share/project", "./src/./"),
-        ("/", "src//./"),
-        ("C:/", "./src/./"),
-        ("//server/share/", "src//./"),
-    ):
-        received: list[str] = []
-
-        class RecordingFiles(_Files):
-            async def stat(self, path: str, *, received=received) -> FileMetadata:
-                received.append(path)
-                return await super().stat(path)
-
-        provider = _Binding("project", operations=EnvironmentProviderOperations(files=RecordingFiles()))
-        runtime = create_environment_runtime(
-            mounts={"project": _runtime_mount(provider, mount_path=root)}, default_mount="project"
-        )
-        async with runtime.bind(
-            thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}
-        ) as environment:
-            absolute = f"{root.rstrip('/')}/{suffix}"
-            selected = await environment.resolve_files(absolute)
-            assert selected.resolved_path.path == "/src"
-            assert environment.resolve_path(suffix) == selected.resolved_path
-            assert environment.resolve_path(f"{root.rstrip('/')}/").path == "/"
-            assert environment.resolve_path("./").path == "/"
-            assert environment.resolve_path("./C:/src").path == "/C:/src"
-            async with environment.open_files(selected) as files:
-                assert (await files.stat(absolute)).path == absolute
-                assert (await files.stat(suffix)).path == suffix
-            assert (await environment.files.stat(absolute)).path == absolute
-            assert received == ["/src", "/src", "/src"]
+async def test_windows_paths_are_normalized_for_the_selected_mount_only() -> None:
+    windows, linux = _Binding("windows"), _Binding("linux")
+    windows.bound.descriptor = windows.descriptor.model_copy(
+        update={"working_directory": "C:/repo", "path_style": "windows"}
+    )
+    runtime = create_environment_runtime(
+        mounts={"win": EnvironmentMount(source=windows), "linux": EnvironmentMount(source=linux)}, default_mount="win"
+    )
+    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as env:
+        assert env.resolve_path(r"D:\code\x").path == "D:/code/x"
+        assert env.resolve_path(r"dir\file").path == "C:/repo/dir/file"
+        assert env.resolve_path(r"\\server\share\f").path == "//server/share/f"
+        assert env.resolve_path("/C:/file", alias="linux").path == "/C:/file"
+        with pytest.raises(EnvironmentError):
+            env.resolve_path(r"dir\..\file")
+        assert (await _stat(env, r"C:\repo\x")).path == "C:/repo/x"
 
 
 async def test_deferred_directory_keeps_path_and_permission_rejection_inert() -> None:
@@ -739,24 +701,22 @@ async def test_deferred_directory_keeps_path_and_permission_rejection_inert() ->
     provider = Unprepared("lazy")
     provider.bound.descriptor = provider.bound.descriptor.model_copy(update={"working_directory": "/projects/demo"})
     runtime = create_environment_runtime(
-        mounts={"workspace": EnvironmentMount(source=provider, provider_root=None)}, default_mount="workspace"
+        mounts={"workspace": EnvironmentMount(source=provider)}, default_mount="workspace"
     )
     async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        selected = environment.select_files("/workspace/marker.txt")
+        selected = environment.select_files("marker.txt")
         assert selected.resolved_path.path is None
         assert environment.snapshot.mounts[0].default_working_directory is None
-        assert environment.snapshot.mounts[0].provider_root is None
         with pytest.raises(EnvironmentError) as invalid:
-            await environment.files.stat("/workspace/../marker.txt")
+            await _stat(environment, "/workspace/../marker.txt")
         assert invalid.value.code == "environment_request_invalid"
         with pytest.raises(EnvironmentError) as denied:
             async with environment.open_files(selected) as files:
-                await files.read_text("/workspace/marker.txt")
+                await files.read_text("marker.txt")
         assert denied.value.code == "environment_denied"
         assert provider.entered == 0
-        assert (await environment.files.stat("/workspace/marker.txt")).path == "/workspace/marker.txt"
+        assert (await _stat(environment, "marker.txt")).path == "/projects/demo/marker.txt"
         assert environment.resolve_path("marker.txt").path == "/projects/demo/marker.txt"
-        assert environment.snapshot.mounts[0].provider_root == "/projects/demo"
 
 
 async def test_live_execution_must_report_its_working_directory() -> None:
@@ -765,7 +725,7 @@ async def test_live_execution_must_report_its_working_directory() -> None:
     runtime = create_environment_runtime(mounts=_request(provider), default_mount="workspace-1")
     async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
         with pytest.raises(EnvironmentError) as error:
-            await environment.files.stat("marker.txt")
+            await _stat(environment, "marker.txt")
         assert error.value.code == "environment_provider_failure"
         assert environment.snapshot.mounts[0].descriptor.generation == "unprepared"
         assert provider.entered == provider.exited == 1
@@ -783,166 +743,6 @@ async def test_invalid_operation_paths_have_actionable_errors() -> None:
             assert invalid.value.details["field"] == "path"
             assert invalid.value.details["reason"] == "invalid_path"
             assert invalid.value.details["hint"]
-
-
-async def test_default_change_rejects_a_new_legacy_route_conflict() -> None:
-    legacy = _Binding("legacy")
-    direct = _Binding("direct")
-    runtime = create_environment_runtime(
-        mounts={
-            "legacy": _runtime_mount(legacy),
-            "direct": _runtime_mount(direct, mount_path="/workspace"),
-        },
-    )
-
-    async with runtime.bind(
-        thread_id="thread-1",
-        run_id="run-1",
-        instance=_instance(),
-        host_refs={},
-    ) as environment:
-        await runtime._activate()
-        before = environment.snapshot
-
-        with pytest.raises(EnvironmentError) as conflict:
-            await runtime.set_default("legacy")
-
-        assert conflict.value.code == "environment_request_invalid"
-        assert environment.snapshot == before
-        selected = environment.resolve_path("/workspace/value.txt")
-        assert selected == environment.resolve_path("value.txt", alias="direct")
-
-
-async def test_direct_mount_paths_support_drive_and_unc_roots() -> None:
-    drive = _Binding("drive")
-    unc = _Binding("unc")
-    runtime = create_environment_runtime(
-        mounts={
-            "drive": _runtime_mount(drive, mount_path="C:/Users/Example/Project"),
-            "unc": _runtime_mount(unc, mount_path="//server/share/project"),
-        },
-        default_mount="drive",
-    )
-
-    async with runtime.bind(
-        thread_id="thread-1",
-        run_id="run-1",
-        instance=_instance(),
-        host_refs={},
-    ) as environment:
-        drive_path = environment.resolve_path("c:/users/example/project/src/main.py")
-        unc_path = environment.resolve_path("//SERVER/SHARE/project/readme.md")
-
-        assert drive_path.mount_id != unc_path.mount_id
-        assert drive_path.path == "/src/main.py"
-        assert drive.entered == unc.entered == 0
-        assert unc_path.path == "/readme.md"
-
-
-async def test_direct_file_results_return_reusable_mount_paths() -> None:
-    class ListingFiles(_Files):
-        async def list(self, path: str, **kwargs: Any) -> FileEntriesResult:
-            del kwargs
-            return FileEntriesResult(
-                entries=(
-                    FileMetadata(
-                        path=f"{path.rstrip('/')}/child.txt",
-                        kind="file",
-                        size=1,
-                        writable=True,
-                    ),
-                ),
-                offset=0,
-                has_more=False,
-            )
-
-    for root, provider_root in (
-        ("/environment/3d_engine.v2", "/"),
-        ("/Users/example/project", "/"),
-        ("/Users/example/project", "/Users/example/project"),
-        ("/", "/"),
-        ("D:/project", "/D:/project"),
-        ("D:/", "/D:/"),
-        ("//server/share/project", "/UNC/server/share/project"),
-        ("//server/share/", "/UNC/server/share/"),
-    ):
-        provider = _Binding(
-            "listing",
-            operations=EnvironmentProviderOperations(files=ListingFiles()),
-            permissions=frozenset({EnvironmentAction.FILE_LIST, EnvironmentAction.FILE_STAT}),
-        )
-        runtime = create_environment_runtime(
-            mounts={
-                "3d_engine.v2": _runtime_mount(
-                    provider,
-                    mount_path=root,
-                    provider_root=provider_root,
-                    working_directory=provider_root,
-                    permissions=frozenset({EnvironmentAction.FILE_LIST, EnvironmentAction.FILE_STAT}),
-                )
-            },
-            default_mount="3d_engine.v2",
-        )
-        async with runtime.bind(
-            thread_id="thread-1",
-            run_id="run-1",
-            instance=_instance(),
-            host_refs={},
-        ) as environment:
-            assert environment.resolve_path(root).path == provider_root
-            assert environment.resolve_path(".", alias="3d_engine.v2").path == provider_root
-            for directory in ("", "src"):
-                aggregate_directory = f"{root.rstrip('/')}/{directory}" if directory else root
-                result = await environment.files.list(aggregate_directory)
-                returned = result.entries[0].path
-
-                assert returned == f"{aggregate_directory.rstrip('/')}/child.txt"
-                selected = environment.resolve_path(returned)
-                assert selected.mount_id == environment.resolve_path(".").mount_id
-                suffix = f"{directory}/child.txt" if directory else "child.txt"
-                assert selected.path == f"{provider_root.rstrip('/')}/{suffix}"
-                assert (await environment.files.stat(returned)).path == returned
-
-
-async def test_equivalent_direct_mount_paths_fail_before_provider_entry() -> None:
-    first = _Binding("first")
-    second = _Binding("second")
-
-    with pytest.raises(EnvironmentError) as invalid:
-        create_environment_runtime(
-            mounts={
-                "first": _runtime_mount(first, mount_path="C:/Users/Example/Project"),
-                "second": _runtime_mount(second, mount_path="c:/users/example/project"),
-            },
-            default_mount="first",
-        )
-
-    assert invalid.value.code == "environment_request_invalid"
-    assert first.entered == second.entered == 0
-
-
-async def test_dynamic_mount_path_conflict_does_not_consume_candidate() -> None:
-    initial = _Binding("initial")
-    candidate = _Binding("candidate")
-    runtime = create_environment_runtime(
-        mounts={"initial": _runtime_mount(initial, mount_path="/project")},
-        default_mount="initial",
-    )
-
-    async with runtime.bind(
-        thread_id="thread-1",
-        run_id="run-1",
-        instance=_instance(),
-        host_refs={},
-    ) as environment:
-        await runtime._activate()
-        before = environment.snapshot
-        with pytest.raises(EnvironmentError) as conflict:
-            await runtime.mount("candidate", _runtime_mount(candidate, mount_path="/project"))
-        assert conflict.value.code == "environment_request_invalid"
-        assert environment.snapshot == before
-
-    assert candidate.entered == candidate.discarded == 0
 
 
 async def test_closed_environment_rejects_new_provider_work() -> None:
@@ -996,7 +796,7 @@ async def test_unavailable_status_rejects_residual_ready_family() -> None:
     )
     async with binding.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
         with pytest.raises(EnvironmentError) as unavailable:
-            await environment.files.stat("/workspace/value")
+            await _stat(environment, "/workspace/value")
         assert unavailable.value.code == "environment_unavailable"
 
 
@@ -1020,7 +820,7 @@ async def test_accepted_operation_is_cancelled_before_provider_exit() -> None:
     )
     task: asyncio.Task[Any]
     async with binding.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        task = asyncio.create_task(environment.files.stat("/workspace/value"))
+        task = asyncio.create_task(_stat(environment, "/workspace/value"))
         await started.wait()
     assert cancelled.is_set()
     assert task.cancelled()
@@ -1045,7 +845,7 @@ async def test_file_operation_fallback_covers_readiness_and_backend(
     )
     async with binding.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
         with pytest.raises(EnvironmentError) as timed_out:
-            await environment.files.stat("/workspace/value")
+            await _stat(environment, "/workspace/value")
         assert timed_out.value.code == "environment_timeout"
 
 
@@ -1076,8 +876,8 @@ async def test_each_provider_exit_has_an_independent_cleanup_deadline(
         async with binding.bind(
             thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}
         ) as environment:
-            await environment.files.stat("/workspace/value")
-            await environment.files.stat("/environment/workspace-2/value")
+            await _stat(environment, "/workspace/value")
+            await _stat(environment, "/value", alias="workspace-2")
     assert reached == ["second-exit", "first-exit"]
 
 
@@ -1092,7 +892,7 @@ async def test_invalid_identity_does_not_transfer_or_consume_binding() -> None:
             pass
     assert provider.entered == provider.discarded == 0
     async with binding.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        await environment.files.stat("/workspace/value")
+        await _stat(environment, "/workspace/value")
     assert provider.entered == 1
 
 
@@ -1193,7 +993,7 @@ async def test_replace_preserves_default_and_changes_mount_incarnation() -> None
         assert before.mount_id != after.mount_id
         assert environment.snapshot.mounts[0].descriptor.generation == "unprepared"
         assert initial.entered == replacement.entered == 0
-        await environment.files.stat("/workspace/value")
+        await _stat(environment, "/workspace/value")
         assert environment.snapshot.mounts[0].descriptor.generation == "generation-replacement"
 
 
@@ -1231,10 +1031,10 @@ async def test_dynamic_activation_failure_closes_execution_and_keeps_other_mount
         await aggregate.mount("invalid", _runtime_mount(invalid))
         assert invalid.entered == 0
         with pytest.raises(EnvironmentError) as failed:
-            await environment.files.stat("/environment/invalid/value")
+            await _stat(environment, "/value", alias="invalid")
         assert failed.value.code == "environment_provider_failure"
         assert invalid.entered == invalid.exited == 1
-        assert (await environment.files.stat("/workspace/value")).kind == "file"
+        assert (await _stat(environment, "/workspace/value")).kind == "file"
 
 
 async def test_unmounted_scope_retires_after_accepted_operation_drains() -> None:
@@ -1258,7 +1058,7 @@ async def test_unmounted_scope_retires_after_accepted_operation_drains() -> None
         finish_caller = asyncio.Event()
 
         async def operation_caller() -> FileMetadata:
-            result = await environment.files.stat("/workspace/value")
+            result = await _stat(environment, "/workspace/value")
             operation_done.set()
             await finish_caller.wait()
             return result
@@ -1291,7 +1091,7 @@ async def test_dynamic_mount_registration_does_not_wait_for_another_mount_activa
     async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
         await runtime._activate()
         await runtime.mount("slow", _runtime_mount(slow))
-        operation = asyncio.create_task(environment.files.stat("/environment/slow/value"))
+        operation = asyncio.create_task(_stat(environment, "/value", alias="slow"))
         await started.wait()
         await asyncio.wait_for(runtime.mount("other", _runtime_mount(other)), timeout=1)
         assert other.entered == 0
@@ -1307,7 +1107,7 @@ async def test_terminal_fence_rejects_new_activation() -> None:
         await runtime.mount("terminal", _runtime_mount(source), make_default=True)
         runtime._begin_close()
         with pytest.raises(EnvironmentError) as closed:
-            await environment.files.stat("/workspace/value")
+            await _stat(environment, "/workspace/value")
         assert closed.value.code == "environment_closed"
         assert source.entered == source.exited == 0
 
@@ -1337,7 +1137,7 @@ async def test_cleanup_timeout_supervises_provider_exit_after_operation_drains(
     scope = aggregate.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={})
     environment = await scope.__aenter__()
     await aggregate._activate()
-    operation = asyncio.create_task(environment.files.stat("/workspace/value"))
+    operation = asyncio.create_task(_stat(environment, "/workspace/value"))
     await started.wait()
 
     with pytest.raises(BaseExceptionGroup):
@@ -1480,7 +1280,8 @@ async def test_provider_bound_artifacts_must_match_selected_mount() -> None:
     async with aggregate.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
         await aggregate._activate()
         with pytest.raises(EnvironmentError) as invalid:
-            await environment.files.write_text("value", "x", mode="upsert")
+            async with environment.open_files(environment.select_files("value")) as files:
+                await files.write_text("value", "x", mode="upsert")
         assert invalid.value.code == "environment_provider_failure"
 
 
@@ -1504,7 +1305,7 @@ async def test_dynamic_validation_and_scope_cleanup_errors_are_both_preserved() 
         await aggregate._activate()
         await aggregate.mount("invalid", _runtime_mount(candidate))
         with pytest.raises(BaseExceptionGroup) as raised:
-            await environment.files.stat("/environment/invalid/value")
+            await _stat(environment, "/value", alias="invalid")
 
     def flatten(error: BaseException) -> list[BaseException]:
         if isinstance(error, BaseExceptionGroup):
@@ -1779,7 +1580,7 @@ async def test_resolved_file_routes_cannot_acquire_a_new_lease_after_unmount() -
         assert (await runtime.unmount("workspace")).kind == "unmounted"
 
         with pytest.raises(EnvironmentError) as stale_route:
-            async with cast(Any, environment)._prepare_file(selected, EnvironmentAction.FILE_STAT):
+            async with environment.open_files(selected):
                 pass
         with pytest.raises(EnvironmentError) as stale_scope:
             async with environment.open_files(scoped):
@@ -1790,7 +1591,7 @@ async def test_resolved_file_routes_cannot_acquire_a_new_lease_after_unmount() -
     assert provider.bound.ready_calls == []
 
 
-async def test_file_list_keeps_captured_virtual_root_during_unmount() -> None:
+async def test_file_list_keeps_captured_scope_during_unmount() -> None:
     class BlockingFiles:
         def __init__(self) -> None:
             self.started = asyncio.Event()
@@ -1820,7 +1621,12 @@ async def test_file_list_keeps_captured_virtual_root_during_unmount() -> None:
 
     async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
         await runtime._activate()
-        listing = asyncio.create_task(environment.files.list("/workspace"))
+
+        async def list_files():
+            async with environment.open_files(environment.select_files("/workspace")) as scoped:
+                return await scoped.list("/workspace")
+
+        listing = asyncio.create_task(list_files())
         await files.started.wait()
         assert (await runtime.unmount("workspace")).kind == "unmounted"
         assert provider.exited == 0
@@ -1926,7 +1732,7 @@ async def test_readiness_publishes_permissions_before_operation_dispatch() -> No
     async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
         before = environment.snapshot
         with pytest.raises(EnvironmentError, match="denied"):
-            await environment.files.stat("/workspace/file")
+            await _stat(environment, "/workspace/file")
         assert not environment.snapshot.mounts[0].permission_ceiling.operations
         assert before.mounts[0].permission_ceiling.operations
 
@@ -1945,7 +1751,7 @@ async def test_readiness_rejects_target_replacement_without_publishing_it(update
         selection = environment.select_files("/workspace/file")
         binding.bound.check_ready = ready
         with pytest.raises(EnvironmentError) as caught:
-            await environment.files.stat("/workspace/file")
+            await _stat(environment, "/workspace/file")
         assert caught.value.code == "environment_stale_mount"
         assert environment.snapshot.mounts[0].descriptor.generation == "generation-rebuild"
         assert (await environment.describe("workspace-1")).mount == environment.snapshot.mounts[0]
@@ -2055,9 +1861,7 @@ async def test_foreground_entry_points_share_dispatch_and_reject_retained_output
 
 
 @pytest.mark.parametrize("rebuild", [False, True])
-@pytest.mark.parametrize("scoped_access", [False, True])
-async def test_copy_keeps_destination_generation_while_source_prepares(rebuild: bool, scoped_access: bool) -> None:
-    from a13n_harness.toolsets._scoped_files import ScopedFileAccess
+async def test_copy_keeps_destination_generation_while_source_prepares(rebuild: bool) -> None:
 
     source_started = asyncio.Event()
     release_source = asyncio.Event()
@@ -2114,14 +1918,17 @@ async def test_copy_keeps_destination_generation_while_source_prepares(rebuild: 
     destination.bound.check_ready = prepare_destination
     runtime = create_environment_runtime(
         mounts={
-            "source": _runtime_mount(source, permissions=source_actions, mount_path="/source"),
-            "destination": _runtime_mount(destination, permissions=destination_actions, mount_path="/destination"),
+            "source": _runtime_mount(source, permissions=source_actions),
+            "destination": _runtime_mount(destination, permissions=destination_actions),
         },
         default_mount="source",
     )
     async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        files = ScopedFileAccess(environment.files, environment) if scoped_access else environment.files
-        copying = asyncio.create_task(files.copy("/source/input", "/destination/output", replace=False))
+        copying = asyncio.create_task(
+            environment.copy_files(
+                environment.select_files("/input"), environment.select_files("/output", alias="destination")
+            )
+        )
         try:
             await asyncio.wait_for(source_started.wait(), timeout=2)
             requirement = EnvironmentReadinessRequirement(mounts=("destination",), operations=frozenset({"files"}))
@@ -2175,37 +1982,19 @@ async def test_archive_requires_both_file_permissions_without_shell_authority(mi
     )
     archive = FileArchive(b"provider validates ZIP", (("nested/SKILL.md", 1),))
     async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        if missing is None:
-            result = await environment.files.write_archive("/workspace/candidate", archive)
-            assert result.path == "/workspace/candidate"
-            assert writes == [("/candidate", archive)]
-        else:
-            with pytest.raises(EnvironmentError) as error:
-                await environment.files.write_archive("/workspace/candidate", archive)
-            assert error.value.code == "environment_denied"
-            assert not writes
+        async with environment.open_files(environment.select_files("/workspace/candidate")) as files:
+            if missing is None:
+                result = await files.write_archive("/workspace/candidate", archive)
+                assert result.path == "/workspace/candidate"
+                assert writes == [("/workspace/candidate", archive)]
+            else:
+                with pytest.raises(EnvironmentError) as error:
+                    await files.write_archive("/workspace/candidate", archive)
+                assert error.value.code == "environment_denied"
+                assert not writes
 
 
-@pytest.mark.anyio
-async def test_archive_rejects_nested_mount_before_any_write():
-    actions = frozenset({EnvironmentAction.FILE_MKDIR, EnvironmentAction.FILE_WRITE_BYTES})
-    parent, nested = _Binding("parent", permissions=actions), _Binding("nested", permissions=actions)
-    runtime = create_environment_runtime(
-        mounts={
-            "workspace": _runtime_mount(parent, permissions=actions),
-            "nested": _runtime_mount(nested, permissions=actions, mount_path="/workspace/candidate/nested"),
-        },
-        default_mount="workspace",
-    )
-    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        with pytest.raises(EnvironmentError) as error:
-            await environment.files.write_archive("/workspace/candidate", FileArchive(b"", (("nested/file", 1),)))
-        assert error.value.code == "environment_selection_invalid"
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("cross_mount", [False, True])
-async def test_batch_authorizes_every_operation_before_dispatch(cross_mount):
+async def test_batch_authorizes_every_operation_before_dispatch():
     calls = []
 
     class BatchFiles(_Files):
@@ -2213,27 +2002,14 @@ async def test_batch_authorizes_every_operation_before_dispatch(cross_mount):
             calls.append(operations)
             return ()
 
-    all_actions = frozenset({EnvironmentAction.FILE_STAT, EnvironmentAction.FILE_MKDIR})
-    permitted = all_actions if cross_mount else frozenset({EnvironmentAction.FILE_STAT})
-    parent = _Binding("parent", operations=EnvironmentProviderOperations(files=BatchFiles()), permissions=permitted)
-    nested = _Binding("nested", permissions=all_actions)
-    runtime = create_environment_runtime(
-        mounts={
-            "workspace": _runtime_mount(parent, permissions=permitted),
-            "nested": _runtime_mount(nested, permissions=all_actions, mount_path="/workspace/nested"),
-        },
-        default_mount="workspace",
-    )
+    provider = _Binding("parent", operations=EnvironmentProviderOperations(files=BatchFiles()))
+    runtime = create_environment_runtime(mounts={"workspace": _runtime_mount(provider)}, default_mount="workspace")
     async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        with pytest.raises(EnvironmentError) as error:
-            await environment.files.batch(
-                [
-                    FileStatOperation(path="/workspace/cache"),
-                    FileMkdirOperation(path="/workspace/nested/new" if cross_mount else "/workspace/new"),
-                ]
-            )
-        assert error.value.code == ("environment_selection_invalid" if cross_mount else "environment_denied")
-        assert calls == []
+        async with environment.open_files(environment.select_files(".")) as files:
+            with pytest.raises(EnvironmentError) as error:
+                await files.batch([FileStatOperation(path="/cache"), FileMkdirOperation(path="/new")])
+            assert error.value.code == "environment_denied"
+            assert calls == []
 
 
 async def test_command_defaults_follow_each_selected_mount_case_rules() -> None:

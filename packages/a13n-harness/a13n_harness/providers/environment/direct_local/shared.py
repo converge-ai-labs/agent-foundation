@@ -15,6 +15,7 @@ from a13n_harness.environment.errors import (
 )
 from a13n_harness.environment.models import (
     FILE_ACTIONS,
+    FILE_READ_ACTIONS,
     EnvironmentAction,
     EnvironmentDescriptor,
     EnvironmentMountDescriptor,
@@ -30,6 +31,7 @@ _PROVIDER_KEY = "direct_local"
 @dataclass(frozen=True, slots=True)
 class _DirectLocalFilePolicy:
     max_value_bytes: int
+    private_package: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,7 +112,8 @@ def _descriptor(
     process_enabled = configuration.allowed_executables is None or bool(
         configuration.allowed_executables or configuration.shell_profiles
     )
-    permissions = set(FILE_ACTIONS)
+    permissions = set(FILE_READ_ACTIONS if configuration.private_package else FILE_ACTIONS)
+    root = "/" if configuration.private_package else configuration.root.path.as_posix()
     families: set[EnvironmentOperationFamily] = {"files"}
     if process_enabled:
         permissions.add(EnvironmentAction.SHELL_EXEC)
@@ -134,11 +137,12 @@ def _descriptor(
         )
     return EnvironmentDescriptor(
         generation=generation,
-        working_directory="/",
+        working_directory=root,
+        path_style="windows" if os.name == "nt" and not configuration.private_package else "posix",
         backing_identity=backing_identity,
         environment_case_sensitive=os.name != "nt",
         operation_families=frozenset(families),
         permissions=EnvironmentPermissionSet(operations=frozenset(permissions)),
         limits=limits,
-        mounts=(EnvironmentMountDescriptor(name="root", path="/"),),
+        mounts=(EnvironmentMountDescriptor(name="root", path=root),),
     )

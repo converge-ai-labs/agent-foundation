@@ -60,9 +60,9 @@ async def test_guest_publication_preserves_existing_file_permissions(tmp_path, g
         target.write_text("old\n")
         target.chmod(original_mode)
         if operation == "patch":
-            await guest_files.patch_text("/target", "@@ -1 +1 @@\n-old\n+new\n")
+            await guest_files.patch_text((tmp_path / "target").as_posix(), "@@ -1 +1 @@\n-old\n+new\n")
         else:
-            await guest_files.write_text("/target", "new\n", mode=operation)
+            await guest_files.write_text((tmp_path / "target").as_posix(), "new\n", mode=operation)
         assert target.read_text() == ("old\nnew\n" if operation == "append" else "new\n")
         assert stat.S_IMODE(target.stat().st_mode) == original_mode
         assert not list(tmp_path.glob(".a13n-write-*"))
@@ -71,7 +71,7 @@ async def test_guest_publication_preserves_existing_file_permissions(tmp_path, g
 async def test_guest_new_file_permissions_retain_guest_umask(tmp_path, guest_files):
     for mode in ("create", "upsert", "append"):
         name = f"new-{mode}"
-        await guest_files.write_text(f"/{name}", "new\n", mode=mode)
+        await guest_files.write_text((tmp_path / name).as_posix(), "new\n", mode=mode)
         target = tmp_path / name
         assert target.read_text() == "new\n"
         assert stat.S_IMODE(target.stat().st_mode) == 0o640
@@ -84,7 +84,7 @@ async def test_guest_replacement_preserves_symlink_and_target_permissions(tmp_pa
     target.chmod(0o755)
     link = tmp_path / "link"
     symlink(link, target.name)
-    await guest_files.write_text("/link", "new\n", mode="replace")
+    await guest_files.write_text((tmp_path / "link").as_posix(), "new\n", mode="replace")
     assert link.is_symlink()
     assert target.read_text() == "new\n"
     assert stat.S_IMODE(target.stat().st_mode) == 0o755
@@ -94,14 +94,14 @@ async def test_guest_replacement_drops_special_permission_bits(tmp_path, guest_f
     target = tmp_path / "target"
     target.write_text("old\n")
     target.chmod(0o6755)
-    await guest_files.write_text("/target", "new\n", mode="replace")
+    await guest_files.write_text((tmp_path / "target").as_posix(), "new\n", mode="replace")
     assert target.read_text() == "new\n"
     assert stat.S_IMODE(target.stat().st_mode) == 0o755
 
 
 async def test_guest_replace_missing_file_does_not_publish_and_cleans_stage(tmp_path, guest_files):
     with pytest.raises(EnvironmentError) as caught:
-        await guest_files.write_text("/missing", "new\n", mode="replace")
+        await guest_files.write_text((tmp_path / "missing").as_posix(), "new\n", mode="replace")
     assert caught.value.code == "environment_not_found"
     assert not list(tmp_path.iterdir())
 
@@ -111,7 +111,7 @@ async def test_guest_replaces_complete_nonempty_directory(tmp_path, guest_files)
         (tmp_path / name).mkdir()
         (tmp_path / name / "SKILL.md").write_text(name)
     (tmp_path / "destination" / "obsolete").write_text("old")
-    await guest_files.move("/source", "/destination", replace=True)
+    await guest_files.move((tmp_path / "source").as_posix(), (tmp_path / "destination").as_posix(), replace=True)
     assert (tmp_path / "destination" / "SKILL.md").read_text() == "source"
     assert not (tmp_path / "destination" / "obsolete").exists()
     assert not (tmp_path / "source").exists()
@@ -122,7 +122,7 @@ async def test_guest_directory_no_replace_preserves_winner(tmp_path, guest_files
         (tmp_path / name).mkdir()
         (tmp_path / name / "SKILL.md").write_text(name)
     with pytest.raises(EnvironmentError) as error:
-        await guest_files.move("/source", "/destination")
+        await guest_files.move((tmp_path / "source").as_posix(), (tmp_path / "destination").as_posix())
     assert error.value.code == "environment_conflict"
     assert (tmp_path / "destination" / "SKILL.md").read_text() == "destination"
 
@@ -151,8 +151,10 @@ async def test_guest_archive_uploads_once_and_extracts_only_manifest(tmp_path, g
 
     monkeypatch.setattr(guest_files.commands, "files", record)
     monkeypatch.setattr(guest_files.commands, "write_stream", transfer)
-    result = await guest_files.write_archive("/staging/skill", archive(content, root="uploaded/"))
-    assert result.path == "/staging/skill"
+    result = await guest_files.write_archive(
+        (tmp_path / "staging/skill").as_posix(), archive(content, root="uploaded/")
+    )
+    assert result.path == (tmp_path / "staging/skill").as_posix()
     assert calls == ["stage", "archive"]
     assert len(uploads) == 1
     assert {
@@ -173,7 +175,7 @@ async def test_guest_archive_never_overwrites_existing_destination(tmp_path, gue
     symlink(tmp_path / "existing-link", target, target_is_directory=True)
     for name in ("existing-dir", "existing-file", "existing-link"):
         with pytest.raises(EnvironmentError) as error:
-            await guest_files.write_archive(f"/{name}", archive({"SKILL.md": b"new"}))
+            await guest_files.write_archive((tmp_path / name).as_posix(), archive({"SKILL.md": b"new"}))
         assert error.value.code == "environment_conflict"
     assert (target / "keep").read_bytes() == b"keep"
     assert not (target / "SKILL.md").exists()
@@ -195,7 +197,7 @@ async def test_guest_rejects_invalid_archive_before_creating_destination(tmp_pat
         FileArchive(symlink_buf.getvalue(), base.entries),
     ):
         with pytest.raises(EnvironmentError) as error:
-            await guest_files.write_archive("/candidate", value)
+            await guest_files.write_archive((tmp_path / "candidate").as_posix(), value)
         assert error.value.code == "environment_request_invalid"
         assert not (tmp_path / "candidate").exists()
         assert not list(tmp_path.glob(".a13n-archive-*"))
@@ -209,11 +211,11 @@ async def test_guest_detects_corrupt_upload_and_retry_succeeds(tmp_path, guest_f
 
     monkeypatch.setattr(guest_files.commands, "write_stream", corrupt)
     with pytest.raises(EnvironmentError) as error:
-        await guest_files.write_archive("/candidate", archive({"SKILL.md": b"ok"}))
+        await guest_files.write_archive((tmp_path / "candidate").as_posix(), archive({"SKILL.md": b"ok"}))
     assert error.value.code == "environment_request_invalid"
     assert not (tmp_path / "candidate").exists()
     monkeypatch.setattr(guest_files.commands, "write_stream", upload)
-    await guest_files.write_archive("/candidate", archive({"SKILL.md": b"ok"}))
+    await guest_files.write_archive((tmp_path / "candidate").as_posix(), archive({"SKILL.md": b"ok"}))
     assert (tmp_path / "candidate/SKILL.md").read_bytes() == b"ok"
 
 
@@ -227,7 +229,7 @@ async def test_guest_archive_enforces_transfer_and_member_limits_before_dispatch
     guest_files.commands.configuration = guest_files.commands.configuration.model_copy(update={"max_file_bytes": 128})
     for value in (FileArchive(b"x" * 129, ()), FileArchive(b"x", (("large", 129),))):
         with pytest.raises(EnvironmentError) as error:
-            await guest_files.write_archive("/candidate", value)
+            await guest_files.write_archive((tmp_path / "candidate").as_posix(), value)
         assert error.value.code == "environment_too_large"
     assert not list(tmp_path.iterdir())
 
@@ -243,12 +245,12 @@ async def test_guest_batch_runs_ordered_operations_with_one_command(tmp_path, gu
     monkeypatch.setattr(guest_files.commands, "files", record)
     results = await guest_files.batch(
         [
-            FileMkdirOperation(path="/cache"),
-            FileWriteTextOperation(path="/cache/pin", text="first", mode="create"),
-            FileWriteTextOperation(path="/cache/pin", text="first second", mode="upsert"),
-            FileStatOperation(path="/cache/pin"),
-            FileStatOperation(path="/cache/absent", missing_ok=True),
-            FileRemoveOperation(path="/cache/absent", missing_ok=True),
+            FileMkdirOperation(path=(tmp_path / "cache").as_posix()),
+            FileWriteTextOperation(path=(tmp_path / "cache/pin").as_posix(), text="first", mode="create"),
+            FileWriteTextOperation(path=(tmp_path / "cache/pin").as_posix(), text="first second", mode="upsert"),
+            FileStatOperation(path=(tmp_path / "cache/pin").as_posix()),
+            FileStatOperation(path=(tmp_path / "cache/absent").as_posix(), missing_ok=True),
+            FileRemoveOperation(path=(tmp_path / "cache/absent").as_posix(), missing_ok=True),
         ]
     )
     assert calls == ["batch"]
@@ -264,9 +266,9 @@ async def test_guest_batch_stops_on_failure_without_replaying_prefix(tmp_path, g
     with pytest.raises(EnvironmentError) as error:
         await guest_files.batch(
             [
-                FileWriteTextOperation(path="/pin", text="once", mode="create"),
-                FileWriteTextOperation(path="/pin", text="conflict", mode="create"),
-                FileWriteTextOperation(path="/later", text="never", mode="create"),
+                FileWriteTextOperation(path=(tmp_path / "pin").as_posix(), text="once", mode="create"),
+                FileWriteTextOperation(path=(tmp_path / "pin").as_posix(), text="conflict", mode="create"),
+                FileWriteTextOperation(path=(tmp_path / "later").as_posix(), text="never", mode="create"),
             ]
         )
     assert error.value.code == "environment_conflict"
@@ -277,7 +279,9 @@ async def test_guest_batch_stops_on_failure_without_replaying_prefix(tmp_path, g
 
 async def test_guest_batch_rejects_oversize_and_nul_text(tmp_path, guest_files, monkeypatch):
     with pytest.raises(EnvironmentError) as nul_error:
-        await guest_files.batch([FileWriteTextOperation(path="/target", text="new\x00", mode="create")])
+        await guest_files.batch(
+            [FileWriteTextOperation(path=(tmp_path / "target").as_posix(), text="new\x00", mode="create")]
+        )
     assert nul_error.value.code == "environment_unsupported"
     assert not list(tmp_path.iterdir())
 
@@ -286,7 +290,9 @@ async def test_guest_batch_rejects_oversize_and_nul_text(tmp_path, guest_files, 
 
     monkeypatch.setattr(guest_files.commands, "files", forbidden)
     with pytest.raises(EnvironmentError) as size_error:
-        await guest_files.batch([FileWriteTextOperation(path="/large", text="x" * 65536, mode="create")])
+        await guest_files.batch(
+            [FileWriteTextOperation(path=(tmp_path / "large").as_posix(), text="x" * 65536, mode="create")]
+        )
     assert size_error.value.code == "environment_too_large"
 
 
@@ -301,7 +307,7 @@ async def test_guest_binary_publication_verifies_size_and_checksum_before_replac
 
         monkeypatch.setattr(guest_files.commands, "write_stream", damaged)
         with pytest.raises(EnvironmentError) as caught:
-            await guest_files.write_text("/target", "change", mode="replace")
+            await guest_files.write_text((tmp_path / "target").as_posix(), "change", mode="replace")
         assert caught.value.code == "environment_request_invalid"
         assert target.read_bytes() == b"winner"
         assert not list(tmp_path.glob(".a13n-*"))
@@ -317,7 +323,7 @@ async def test_guest_archive_failed_upload_cleans_candidate(tmp_path, guest_file
 
     monkeypatch.setattr(guest_files.commands, "write_stream", fail)
     with pytest.raises(asyncio.CancelledError if failure == "cancel" else EnvironmentError):
-        await guest_files.write_archive("/candidate", archive({"SKILL.md": b"ok"}))
+        await guest_files.write_archive((tmp_path / "candidate").as_posix(), archive({"SKILL.md": b"ok"}))
     assert not list(tmp_path.glob(".a13n-*"))
     assert not (tmp_path / "candidate").exists()
 
@@ -336,7 +342,7 @@ async def test_guest_append_does_not_publish_after_existing_prefix_read_fails(tm
 
     monkeypatch.setattr(guest_files, "read_bytes_stream", interrupted)
     with pytest.raises(EnvironmentError) as caught:
-        await guest_files.write_bytes_stream("/target", source(), mode="append")
+        await guest_files.write_bytes_stream((tmp_path / "target").as_posix(), source(), mode="append")
     assert caught.value is failure
     assert target.read_bytes() == b"old-prefix-and-suffix"
     assert not list(tmp_path.glob(".a13n-*"))

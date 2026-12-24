@@ -86,7 +86,7 @@ class E2BProcesses:
             request.require_configured_network()
         if len(request.initial_stdin or b"") > 1024 * 1024:
             raise EnvironmentError("Initial stdin exceeds its request limit.", code="environment_too_large")
-        cwd = (await self.commands.files("resolve", {"path": request.cwd or "/"}))["path"]
+        cwd = (await self.commands.files("resolve", {"path": request.cwd or config.root}))["path"]
         if not isinstance(cwd, str):
             raise EnvironmentError("E2B returned an invalid working directory.", code="environment_provider_failure")
         async with self._lock:

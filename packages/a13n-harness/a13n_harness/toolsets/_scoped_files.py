@@ -6,12 +6,11 @@ from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 
-from a13n_harness.environment._mount_path import normalize_operation_path, operation_path_parent, parse_mount_path
+from a13n_harness.environment._mount_path import operation_path_parent
 from a13n_harness.environment.files import FileCopyResult, FileMutationResult, FileOperator
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.mounts import EnvironmentPath
 from a13n_harness.environment.providers import FileScopeProvider, FileScopeSelection
-from a13n_harness.environment.virtual_files import VirtualFileOperator
 
 
 class ScopedFileAccess:
@@ -74,25 +73,7 @@ class ScopedFileAccess:
         destination_selection = scopes.select_files(destination)
         if guard is not None:
             guard()
-        if isinstance(self._files, VirtualFileOperator):
-            return await self._files._copy_resolved(
-                source,
-                destination,
-                source_selected=source_selection,
-                destination_selected=destination_selection,
-                replace=replace,
-            )
-        same_mount = (
-            source_selection.resolved_path.mount_id == destination_selection.resolved_path.mount_id
-            and source_selection.observed_generation == destination_selection.observed_generation
-        )
-        if not same_mount:
-            raise EnvironmentError(
-                "Cross-mount copy requires a provider-neutral virtual file router.",
-                code="environment_unsupported",
-            )
-        async with scopes.open_files(source_selection) as source_files:
-            return await source_files.copy(source, destination, replace=replace)
+        return await scopes.copy_files(source_selection, destination_selection, replace=replace)
 
     def resolved_path(self, path: str) -> EnvironmentPath | None:
         """Return the execution-local path, or project the current route outside a scope."""
@@ -118,19 +99,10 @@ class ScopedFileAccess:
         if selection is None or selection.logical_path != path:
             return False
         resolved = self.resolved_path(path)
-        if resolved is not None:
-            parent = operation_path_parent(resolved.path)
-            if parent == "/":
-                return True
-            if selection.mount_path is None:
-                return parent != resolved.path and operation_path_parent(parent) == parent
-        if selection.mount_path is None:
+        if resolved is None:
             return False
-        logical_parent = operation_path_parent(normalize_operation_path(path))
-        try:
-            return parse_mount_path(logical_parent).suffix_below(parse_mount_path(selection.mount_path)) == ()
-        except ValueError:
-            return False
+        parent = operation_path_parent(resolved.path)
+        return parent == "/" or (parent != resolved.path and operation_path_parent(parent) == parent)
 
     @asynccontextmanager
     async def scope(self, path: str, *, selection: FileScopeSelection | None = None) -> AsyncGenerator[FileOperator]:

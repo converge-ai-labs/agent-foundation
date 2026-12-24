@@ -38,7 +38,7 @@ from a13n_harness.environment.computer import (
     ComputerZoom,
 )
 from a13n_harness.environment.execution import EnvironmentExecution
-from a13n_harness.environment.files import FileOperator
+from a13n_harness.environment.files import FileCopyResult, FileOperator
 from a13n_harness.environment.models import (
     EnvironmentAction,
     EnvironmentError,
@@ -76,7 +76,7 @@ class DeferredFilePath:
 
     mount_id: str
     execution_id: str
-    mount_relative_path: str | None = None
+    relative_path: str | None = None
 
     @property
     def path(self) -> None:
@@ -84,11 +84,11 @@ class DeferredFilePath:
 
     def is_within(self, root: DeferredFilePath) -> bool:
         """Compare offsets only when both paths share the deferred mount root."""
-        if self.mount_id != root.mount_id or self.mount_relative_path is None or root.mount_relative_path is None:
+        if self.mount_id != root.mount_id or self.relative_path is None or root.relative_path is None:
             return False
         try:
-            path = parse_mount_path(f"/{self.mount_relative_path}")
-            return path.suffix_below(parse_mount_path(f"/{root.mount_relative_path}")) is not None
+            path = parse_mount_path(f"/{self.relative_path}")
+            return path.suffix_below(parse_mount_path(f"/{root.relative_path}")) is not None
         except ValueError:
             return False
 
@@ -100,7 +100,7 @@ class FileScopeSelection:
     logical_path: str
     resolved_path: EnvironmentPath | DeferredFilePath
     observed_generation: str
-    mount_path: str | None = None
+    alias: str
     backing_identity: str | None = None
 
     def require_resolved_path(self) -> EnvironmentPath:
@@ -112,11 +112,15 @@ class FileScopeSelection:
 class FileScopeProvider(Protocol):
     """Select and hold one mount-incarnation-pinned FileOperator for compound operations."""
 
-    async def resolve_files(self, path: str) -> FileScopeSelection: ...
+    async def resolve_files(self, path: str, *, alias: str | None = None) -> FileScopeSelection: ...
 
-    def select_files(self, path: str) -> FileScopeSelection: ...
+    def select_files(self, path: str, *, alias: str | None = None) -> FileScopeSelection: ...
 
     def open_files(self, selection: FileScopeSelection) -> AbstractAsyncContextManager[FileOperator]: ...
+
+    async def copy_files(
+        self, source: FileScopeSelection, destination: FileScopeSelection, *, replace: bool = False
+    ) -> FileCopyResult: ...
 
 
 class BoundComputerOperations(Protocol):
@@ -319,11 +323,9 @@ class BoundEnvironment(ABC):
     @abstractmethod
     def snapshot(self) -> EnvironmentSnapshot: ...
 
-    @property
-    @abstractmethod
-    def files(self) -> FileOperator: ...
-
-    def bootstrap_context(self, path: str, actions: frozenset[EnvironmentAction]) -> BootstrapContext | None:
+    def bootstrap_context(
+        self, path: str, actions: frozenset[EnvironmentAction], *, alias: str | None = None
+    ) -> BootstrapContext | None:
         """Return bootstrap context for a Host that supports deferred observation."""
         return None
 
@@ -349,6 +351,11 @@ class BoundEnvironment(ABC):
     @abstractmethod
     def open_files(self, selection: FileScopeSelection) -> AbstractAsyncContextManager[FileOperator]:
         """Hold the selected mount incarnation and route all scoped paths through it."""
+
+    @abstractmethod
+    async def copy_files(
+        self, source: FileScopeSelection, destination: FileScopeSelection, *, replace: bool = False
+    ) -> FileCopyResult: ...
 
     @property
     @abstractmethod

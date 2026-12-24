@@ -16,7 +16,7 @@ from pydantic import JsonValue
 
 from a13n_harness._json import dump_json_bytes
 from a13n_harness.environment.commands import BoundProcessHandle, CommandRequest, ProcessIdentity
-from a13n_harness.environment.files import FileOperator
+from a13n_harness.environment.files import FileCopyResult, FileOperator
 from a13n_harness.environment.models import (
     DEFAULT_ENVIRONMENT_CLEANUP_TIMEOUT_SECONDS,
     DEFAULT_ENVIRONMENT_OPERATION_TIMEOUT_SECONDS,
@@ -45,13 +45,7 @@ from a13n_harness.identity import AgentInstanceContext
 
 from ._activation import _MountExecution, _validate_operation_facets
 from ._cleanup import _await_cleanup_shielded, _supervise_cleanup_task
-from ._mount_path import (
-    mount_path_from_provider_path,
-    normalize_operation_path,
-    parse_mount_path,
-    provider_path_from_suffix,
-    provider_path_suffix,
-)
+from ._mount_path import operation_path, parse_mount_path
 from .bootstrap import BootstrapContext, Observation, ObservationReader
 from .changes import EnvironmentChangeJournal
 from .execution import EnvironmentExecution
@@ -67,8 +61,8 @@ from .providers import (
     EnvironmentRuntime,
     FileScopeSelection,
 )
+from .scoped_files import ScopedFileOperator, _PreparedFile, copy_prepared
 from .sources import BootstrapEnvironmentSource, EnvironmentEntry, EnvironmentMount, EnvironmentScope, _normalize_entry
-from .virtual_files import VirtualFileOperator, _PreparedFile
 
 if TYPE_CHECKING:
     from a13n_harness.model_context import ModelContextProjection, ModelContextProjectionRequest
@@ -79,7 +73,6 @@ from ._mount import (
     _MountKey,
     _MountRequest,
     _OwnedProviderScope,
-    _ResolvedPath,
     _validate_artifact_identity,
     _validate_provider_artifacts,
 )
@@ -172,10 +165,6 @@ class CompositeBoundEnvironment(BoundEnvironment):
         self._bind_facades()
 
     def _bind_facades(self) -> None:
-        self._files = VirtualFileOperator(
-            self.select_files,
-            self._prepare_file,
-        )
         self._computer = _ComputerFacade(self)
         self._shell = _ShellFacade(self)
         self._processes = _ProcessFacade(self)
@@ -200,10 +189,6 @@ class CompositeBoundEnvironment(BoundEnvironment):
             raise EnvironmentInvocationError("Unknown Environment mount.", code="environment_selection_invalid")
         return _MountView(self, names, default_mount)
 
-    @property
-    def files(self) -> FileOperator:
-        return self._files
-
     async def project_model_context(
         self,
         request: ModelContextProjectionRequest,
@@ -216,7 +201,9 @@ class CompositeBoundEnvironment(BoundEnvironment):
         )
 
         snapshot = self.snapshot
-        selected = snapshot.mounts[:_MAX_MODEL_CONTEXT_BINDINGS]
+        selected = sorted(snapshot.mounts, key=lambda mount: mount.name != snapshot.default_mount)[
+            :_MAX_MODEL_CONTEXT_BINDINGS
+        ]
         mounts: list[dict[str, JsonValue]] = []
         for mount in selected:
             availability = "unavailable"
@@ -235,8 +222,9 @@ class CompositeBoundEnvironment(BoundEnvironment):
                 if family != "state":
                     operations.setdefault(family, []).append(action.value.rsplit(".", 1)[-1])
             projected: dict[str, JsonValue] = {
-                "name": mount.name,
-                "root": _preferred_mount_path(mount, snapshot.default_mount),
+                "alias": mount.name,
+                "working_directory": mount.default_working_directory,
+                "path_style": mount.descriptor.path_style,
                 "operations": cast(JsonValue, operations),
                 "operations_source": "configured" if mount.descriptor.generation == "unprepared" else "execution",
                 "availability": availability,
@@ -269,29 +257,26 @@ class CompositeBoundEnvironment(BoundEnvironment):
             return ModelContextProjection()
         return ModelContextProjection(blocks=(block,))
 
-    def bootstrap_context(self, path: str, actions: frozenset[EnvironmentAction]) -> BootstrapContext | None:
-        route = self._resolve_path(path)
-        entered, mount_path = route.entered, route.mount_path
+    def bootstrap_context(
+        self, path: str, actions: frozenset[EnvironmentAction], *, alias: str | None = None
+    ) -> BootstrapContext | None:
+        entered = self._select_entered(alias)
         source = entered.provider.source
         if not isinstance(source, BootstrapEnvironmentSource):
             return None
         if not actions <= entered.public.permission_ceiling.operations:
             raise EnvironmentInvocationError("File observation is not permitted.", code="environment_permission_denied")
-        root = entered.public.provider_root
-        try:
-            if root is not None and route.provider_path is not None:
-                suffix = provider_path_suffix(route.provider_path, root)
-            elif _is_absolute_path(path := _normalize_operation_path(path)):
-                suffix = _scoped_suffix(path, mount_path)
-            elif root is None and entered.public.default_working_directory is None:
-                # Both paths are based on the same deferred directory.
-                suffix = () if path == "." else tuple(path.split("/"))
-            else:
+        cwd = entered.public.default_working_directory
+        resolved = _file_selection(path, entered).resolved_path.path
+        if cwd is not None and resolved is not None:
+            suffix = parse_mount_path(resolved).suffix_below(parse_mount_path(cwd))
+            if suffix is None:
                 return None
-        except ValueError as exc:
-            raise EnvironmentInvocationError(
-                "File observation is outside the mount root.", code="environment_selection_invalid"
-            ) from exc
+            relative = "/".join(suffix) or "."
+        elif path.startswith("/"):
+            return None
+        else:
+            relative = path
 
         def observe(key: tuple[str, ...], read: ObservationReader) -> None:
             async def capture(execution: EnvironmentExecution) -> Observation | None:
@@ -302,18 +287,15 @@ class CompositeBoundEnvironment(BoundEnvironment):
                 # The enclosing mount has detached its execution before close-time capture.
                 generation = execution.descriptor.generation
                 cwd = entered.configured.default_working_directory or execution.descriptor.require_working_directory()
-                live_root = entered.configured.provider_root or cwd
 
                 def select(path: str) -> FileScopeSelection:
+                    resolved = _operation_path(path, cwd, execution.descriptor)
+                    assert resolved is not None
                     return FileScopeSelection(
                         path,
-                        EnvironmentPath(
-                            mount_id=entered.mount_id,
-                            execution_id=execution.execution_id,
-                            path=_scoped_provider_path(path, mount_path, live_root, cwd),
-                        ),
+                        EnvironmentPath(mount_id=entered.mount_id, execution_id=execution.execution_id, path=resolved),
                         generation,
-                        mount_path,
+                        entered.public.name,
                     )
 
                 @asynccontextmanager
@@ -329,16 +311,16 @@ class CompositeBoundEnvironment(BoundEnvironment):
                             selection.require_resolved_path(),
                             backend,
                             lambda value: _validate_artifact_identity(execution.execution_id, generation, value),
-                            lambda value: mount_path_from_provider_path(mount_path, value, live_root),
                         )
 
-                return await read(VirtualFileOperator(select, prepare))
+                return await read(ScopedFileOperator(select, prepare))
 
             source.observe_bootstrap(key, capture)
 
         return BootstrapContext(
-            "/".join(suffix) or ".",
-            _append_mount_suffix(mount_path, suffix),
+            relative,
+            entered.public.name,
+            cwd,
             source.defer_bootstrap and entered.provider.execution_id == "unprepared",
             source.bootstrap_snapshot,
             observe,
@@ -355,34 +337,47 @@ class CompositeBoundEnvironment(BoundEnvironment):
         )
 
     def select_files(self, path: str, *, alias: str | None = None) -> FileScopeSelection:
-        route = self._resolve_path(path, alias=alias)
-        return _file_selection(path, route.entered, route.mount_path, route.provider_path)
+        return _file_selection(path, self._select_entered(alias))
 
     async def resolve_files(self, path: str, *, alias: str | None = None) -> FileScopeSelection:
-        route = self._resolve_path(path, alias=alias)
-        async with self._operation_scope(route.entered, "files") as entered:
-            return self._select_scoped_file(path, entered, route.mount_path)
+        target = self._select_entered(alias)
+        _file_selection(path, target)
+        async with self._operation_scope(target, "files") as entered:
+            return _file_selection(path, entered)
 
-    @asynccontextmanager
-    async def open_files(self, selection: FileScopeSelection) -> AsyncGenerator[FileOperator]:
-        if not isinstance(selection, FileScopeSelection) or not isinstance(selection.mount_path, str):
-            raise EnvironmentInvocationError("File scope selection is invalid.", code="environment_request_invalid")
-        mount_path = selection.mount_path
+    def _file_mount(self, selection: FileScopeSelection) -> _EnteredMount:
         entered = self._routes_by_id.get(selection.resolved_path.mount_id)
         if (
             entered is None
-            or self._routes.get(entered.public.name) is not entered
+            or self._routes.get(selection.alias) is not entered
+            or selection.resolved_path.execution_id not in {"unprepared", entered.provider.execution_id}
             or selection.observed_generation not in {"unprepared", entered.public.descriptor.generation}
         ):
             raise EnvironmentInvocationError("File scope selection is stale.", code="environment_stale_mount")
+        return entered
+
+    async def copy_files(
+        self, source: FileScopeSelection, destination: FileScopeSelection, *, replace: bool = False
+    ) -> FileCopyResult:
+        src, dst = self._file_mount(source), self._file_mount(destination)
+        async with self._mount_slot(src), self._mount_slot(dst):
+            async with self._prepare_scoped_file(src, source, EnvironmentAction.FILE_COPY_SOURCE) as reader:
+                async with self._prepare_scoped_file(
+                    dst, destination, EnvironmentAction.FILE_COPY_DESTINATION
+                ) as writer:
+                    return await copy_prepared(reader, writer, replace=replace)
+
+    @asynccontextmanager
+    async def open_files(self, selection: FileScopeSelection) -> AsyncGenerator[FileOperator]:
+        entered = self._file_mount(selection)
         async with self._mount_slot(entered):
             if entered.provider.execution_id != "unprepared":
                 await self._ensure_provider_family(entered, "files")
                 entered = self._current_publication(entered)
                 self._validate_live_observation(entered, entered.provider.availability, frozenset({"files"}))
-            yield VirtualFileOperator(
-                lambda path: self._select_scoped_file(path, self._current_publication(entered), mount_path),
-                lambda selection, action: self._prepare_scoped_file(entered, mount_path, selection, action),
+            yield ScopedFileOperator(
+                lambda path: _file_selection(path, self._current_publication(entered)),
+                lambda selection, action: self._prepare_scoped_file(entered, selection, action),
             )
 
     @property
@@ -500,13 +495,6 @@ class CompositeBoundEnvironment(BoundEnvironment):
                 raise EnvironmentInvocationError("Environment mount already exists.", code="environment_conflict")
             previous_default = self._snapshot.default_mount
             current_default = name if make_default else previous_default
-            _validate_route_paths(
-                (
-                    *((item.public.name, item.public.mount_path) for item in self._entered.values()),
-                    (name, mount.mount_path),
-                ),
-                current_default,
-            )
             owned = await self._prepare_runtime_mount(name, mount)
             try:
                 async with self._operation_lock:
@@ -539,17 +527,6 @@ class CompositeBoundEnvironment(BoundEnvironment):
             current = self._entered.get(name)
             if current is None:
                 raise EnvironmentInvocationError("Environment mount does not exist.", code="environment_not_found")
-            _validate_route_paths(
-                (
-                    *(
-                        (item.public.name, item.public.mount_path)
-                        for item in self._entered.values()
-                        if item is not current
-                    ),
-                    (name, mount.mount_path),
-                ),
-                self._snapshot.default_mount,
-            )
             owned = await self._prepare_runtime_mount(name, mount)
             old_key = self._mount_key(current)
             try:
@@ -612,10 +589,6 @@ class CompositeBoundEnvironment(BoundEnvironment):
             self._assert_mutable()
             if name is not None and name not in self._entered:
                 raise EnvironmentInvocationError("Environment mount does not exist.", code="environment_not_found")
-            _validate_route_paths(
-                tuple((item.public.name, item.public.mount_path) for item in self._entered.values()),
-                name,
-            )
             previous_default = self._snapshot.default_mount
             async with self._operation_lock:
                 self._assert_mutable()
@@ -640,8 +613,6 @@ class CompositeBoundEnvironment(BoundEnvironment):
             name=name,
             permission_ceiling=mount.permission_ceiling.model_copy(deep=True),
             default_working_directory=mount.working_directory,
-            mount_path=mount.mount_path,
-            provider_root=mount.provider_root,
             mount=mount,
         )
         mount_id = _new_mount_id()
@@ -691,89 +662,12 @@ class CompositeBoundEnvironment(BoundEnvironment):
         return entered.provider.execution_id, entered.public.descriptor.generation
 
     def resolve_path(self, path: str, *, alias: str | None = None) -> EnvironmentPath:
-        """Resolve one aggregate or relative path to a provider-local path."""
+        """Resolve one path within the selected Environment."""
         return self.select_files(path, alias=alias).require_resolved_path()
-
-    def _resolve_path(self, path: str, *, alias: str | None = None) -> _ResolvedPath:
-        self._assert_open()
-        path = _normalize_operation_path(path)
-
-        if _is_absolute_path(path):
-            try:
-                parsed = parse_mount_path(path)
-            except ValueError as exc:
-                raise _invalid_operation_path(
-                    "Use an absolute POSIX, Windows drive, or UNC path with forward-slash separators."
-                ) from exc
-            matches: list[tuple[int, _EnteredMount, str, tuple[str, ...]]] = []
-            default = self.snapshot.default_mount
-            # An excluded nested mount still shadows its parent. Resolve the most
-            # specific route before enforcing the selected view.
-            for entered in self._owner._entered.values():
-                for root in _mount_paths(entered.public, default):
-                    parsed_root = parse_mount_path(root)
-                    suffix = parsed.suffix_below(parsed_root)
-                    if suffix is not None:
-                        matches.append((parsed_root.depth, entered, root, suffix))
-            best_depth = max((item[0] for item in matches), default=-1)
-            selected_matches = [item for item in matches if item[0] == best_depth]
-            if not selected_matches or selected_matches[0][1].mount_id not in self._routes_by_id:
-                raise EnvironmentInvocationError(
-                    "The absolute path is outside the available Environment mounts.",
-                    code="environment_selection_invalid",
-                    details={
-                        "field": "path",
-                        "reason": "path_outside_mounts",
-                        "hint": (
-                            "Path is outside mounted roots; existence was not checked. Check the active Environment roots. "
-                            "If Shell access to this location is authorized, use Shell with cwd inside a mounted root. "
-                            "Do not move files or worktrees just to make file-tool routing succeed."
-                        ),
-                    },
-                )
-            selected_ids = {item[1].mount_id for item in selected_matches}
-            if len(selected_ids) != 1:
-                raise EnvironmentInvocationError(
-                    "The absolute path matches multiple Environment mounts.",
-                    code="environment_selection_invalid",
-                )
-            _depth, selected, mount_path, suffix = selected_matches[0]
-            if alias is not None and alias != selected.public.name:
-                raise EnvironmentInvocationError(
-                    "The mount name and absolute path select different mounts.",
-                    code="environment_selection_invalid",
-                    details={
-                        "field": "alias",
-                        "reason": "alias_path_mismatch",
-                        "hint": (
-                            f"The absolute path selects mount '{selected.public.name}'. "
-                            "Use that alias or a path under the intended mount's root. "
-                            "An alias cannot reinterpret an absolute path as provider-local."
-                        ),
-                    },
-                )
-            return _ResolvedPath(
-                entered=selected,
-                provider_path=_absolute_provider_path(suffix, selected),
-                mount_path=mount_path,
-            )
-
-        selected = self._select_entered(alias)
-        return _ResolvedPath(
-            entered=selected,
-            provider_path=_relative_provider_path(path, selected),
-            mount_path=_preferred_mount_path(selected.public, self.snapshot.default_mount),
-        )
 
     def _select_entered(self, alias: str | None) -> _EnteredMount:
         self._assert_open()
-        if alias is None:
-            entered = self._routes.get(self.snapshot.default_mount or "")
-        else:
-            entered = next(
-                (item for item in self._routes.values() if item.public.name == alias),
-                None,
-            )
+        entered = self._routes.get((self.snapshot.default_mount or "") if alias is None else alias)
         if entered is None:
             raise EnvironmentInvocationError(
                 "The selected Environment mount is unavailable.",
@@ -782,8 +676,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
                     "field": "alias",
                     "reason": "default_mount_unavailable" if alias is None else "mount_selection_unavailable",
                     "hint": (
-                        "No default mount is configured. Select an existing alias explicitly, or use an absolute "
-                        "path under the intended mount's root for file/cwd routing."
+                        "No default mount is configured. Select an existing alias explicitly."
                         if alias is None
                         else "Select an existing mount name from the latest Environment context, not a process label. "
                         "Do not invent an alias. Omit it only when the default mount is the intended target."
@@ -798,23 +691,11 @@ class CompositeBoundEnvironment(BoundEnvironment):
         *,
         alias: str | None,
     ) -> tuple[str, frozenset[EnvironmentAction]]:
-        entered, _ = self._route_command(request, alias=alias)
+        entered = self._select_entered(alias)
         return entered.mount_id, entered.public.permission_ceiling.operations
 
-    def _route_command(self, request: CommandRequest, *, alias: str | None) -> tuple[_EnteredMount, str | None]:
-        if request.cwd is None:
-            return self._select_entered(alias), None
-        route = self._resolve_path(request.cwd, alias=alias)
-        return route.entered, route.mount_path
-
-    def _prepare_command(
-        self, request: CommandRequest, entered: _EnteredMount, mount_path: str | None
-    ) -> CommandRequest:
-        if request.cwd is None:
-            cwd = entered.public.default_working_directory
-        else:
-            assert mount_path is not None
-            cwd = self._select_scoped_file(request.cwd, entered, mount_path).require_resolved_path().path
+    def _prepare_command(self, request: CommandRequest, entered: _EnteredMount) -> CommandRequest:
+        cwd = _file_selection(request.cwd if request.cwd is not None else ".", entered).require_resolved_path().path
         if cwd is None:
             raise EnvironmentInvocationError(
                 "The mount working directory is missing.", code="environment_provider_failure"
@@ -981,17 +862,10 @@ class CompositeBoundEnvironment(BoundEnvironment):
             raise _action_denied(entered, action)
         return entered
 
-    def _select_scoped_file(self, path: str, entered: _EnteredMount, mount_path: str) -> FileScopeSelection:
-        provider_path = _scoped_provider_path(
-            path, mount_path, entered.public.provider_root, entered.public.default_working_directory
-        )
-        return _file_selection(path, entered, mount_path, provider_path)
-
     @asynccontextmanager
     async def _prepare_scoped_file(
         self,
         entered: _EnteredMount,
-        mount_path: str,
         selection: FileScopeSelection,
         action: EnvironmentAction,
     ) -> AsyncGenerator[_PreparedFile]:
@@ -1009,17 +883,11 @@ class CompositeBoundEnvironment(BoundEnvironment):
                     raise EnvironmentInvocationError(
                         "File operation facet is unavailable.", code="environment_unsupported"
                     )
-                selected = self._select_scoped_file(selection.logical_path, entered, mount_path).require_resolved_path()
+                selected = _file_selection(selection.logical_path, entered).require_resolved_path()
                 yield _PreparedFile(
                     selected=selected,
                     backend=entered.operations.files,
                     validate_result=lambda value: _validate_provider_artifacts(entered, value),
-                    virtualize_path=lambda provider_path: self._virtualize_scoped_file_path(
-                        entered,
-                        mount_path,
-                        selected,
-                        provider_path,
-                    ),
                 )
         except TimeoutError as exc:
             raise EnvironmentInvocationError(
@@ -1028,63 +896,6 @@ class CompositeBoundEnvironment(BoundEnvironment):
                 details={"timeout_seconds": DEFAULT_ENVIRONMENT_OPERATION_TIMEOUT_SECONDS},
                 retry_hint="dependency_change",
             ) from exc
-
-    @staticmethod
-    def _virtualize_scoped_file_path(
-        entered: _EnteredMount,
-        mount_path: str,
-        selected: EnvironmentPath,
-        provider_path: str,
-    ) -> str:
-        if selected.mount_id != entered.mount_id:
-            raise EnvironmentInvocationError(
-                "Provider returned a path for another scoped mount incarnation.",
-                code="environment_provider_failure",
-            )
-        try:
-            return mount_path_from_provider_path(mount_path, provider_path, _require_provider_root(entered))
-        except ValueError as exc:
-            raise EnvironmentInvocationError(
-                "Provider returned an invalid file path.",
-                code="environment_provider_failure",
-            ) from exc
-
-    @asynccontextmanager
-    async def _prepare_file(
-        self,
-        selection: FileScopeSelection,
-        action: EnvironmentAction,
-    ) -> AsyncGenerator[_PreparedFile]:
-        selected = selection.resolved_path
-        entered = self._routes_by_id.get(selected.mount_id)
-        if entered is None or selection.observed_generation not in {"unprepared", entered.public.descriptor.generation}:
-            raise EnvironmentInvocationError(
-                "Environment mount incarnation is unavailable.",
-                code="environment_stale_mount",
-            )
-        async with self._operation_lease(entered, action, "files") as entered:
-            if entered.operations.files is None:
-                raise EnvironmentInvocationError("File operation facet is unavailable.", code="environment_unsupported")
-            assert selection.mount_path is not None
-            selected = self._select_scoped_file(
-                selection.logical_path, entered, selection.mount_path
-            ).require_resolved_path()
-            default = self.snapshot.default_mount
-            root = _preferred_mount_path(entered.public, default)
-            provider_root = _require_provider_root(entered)
-            logical_root = parse_mount_path(_virtualize_path(root, selected.path, provider_root))
-            single_scope = not any(
-                parse_mount_path(child).suffix_below(logical_root)
-                for mount in self._owner._entered.values()
-                for child in _mount_paths(mount.public, default)
-            )
-            yield _PreparedFile(
-                selected=selected,
-                backend=entered.operations.files,
-                discovery_single_scope=single_scope,
-                validate_result=lambda value: _validate_provider_artifacts(entered, value),
-                virtualize_path=lambda provider_path: _virtualize_path(root, provider_path, provider_root),
-            )
 
     def _assert_open(self) -> None:
         if self._owner._closed:
@@ -1778,119 +1589,25 @@ def _validate_initial_mounts(
             "default_mount is not present in mounts.",
             code="environment_request_invalid",
         )
-    _validate_route_paths(tuple((item.name, item.mount_path) for item in mounts), default_mount)
 
 
-def _validate_route_paths(
-    mounts: Sequence[tuple[str, str | None]],
-    default_mount: str | None,
-) -> None:
-    owners: dict[tuple[str, ...], str] = {}
-    for name, mount_path in mounts:
-        for path in _mount_paths_for_values(name, mount_path, default_mount):
-            try:
-                key = parse_mount_path(path).comparison_key
-            except ValueError as exc:
-                raise EnvironmentInvocationError(
-                    "Environment mount path is invalid.",
-                    code="environment_request_invalid",
-                    details={"name": name},
-                ) from exc
-            previous = owners.setdefault(key, name)
-            if previous != name:
-                raise EnvironmentInvocationError(
-                    "Environment mount paths must be unique.",
-                    code="environment_request_invalid",
-                    details={"name": name, "conflict": previous},
-                )
-
-
-def _mount_paths(info: EnvironmentMountInfo, default_mount: str | None) -> tuple[str, ...]:
-    return _mount_paths_for_values(info.name, info.mount_path, default_mount)
-
-
-def _mount_paths_for_values(
-    name: str,
-    mount_path: str | None,
-    default_mount: str | None,
-) -> tuple[str, ...]:
-    if mount_path is not None:
-        return (mount_path,)
-    named = f"/environment/{name}"
-    return ("/workspace", named) if name == default_mount else (named,)
-
-
-def _preferred_mount_path(info: EnvironmentMountInfo, default_mount: str | None) -> str:
-    if info.mount_path is not None:
-        return info.mount_path
-    return "/workspace" if info.name == default_mount else f"/environment/{info.name}"
-
-
-def _file_selection(
-    path: str, entered: _EnteredMount, mount_path: str, provider_path: str | None
-) -> FileScopeSelection:
-    mount_id, execution_id = entered.mount_id, entered.provider.execution_id
-    selected: EnvironmentPath | DeferredFilePath
-    if provider_path is None:
-        normalized = _normalize_operation_path(path)
-        mount_relative_path = None
-        if _is_absolute_path(normalized):
-            mount_relative_path = "/".join(_scoped_suffix(normalized, mount_path))
-        elif entered.public.provider_root is None:
-            mount_relative_path = "" if normalized == "." else normalized
-        selected = DeferredFilePath(mount_id, execution_id, mount_relative_path)
-    else:
-        selected = EnvironmentPath(mount_id=mount_id, execution_id=execution_id, path=provider_path)
-    return FileScopeSelection(
-        path, selected, entered.public.descriptor.generation, mount_path, entered.public.descriptor.backing_identity
-    )
-
-
-def _append_mount_suffix(root: str, suffix: tuple[str, ...]) -> str:
-    return root if not suffix else f"{root.rstrip('/')}/{'/'.join(suffix)}"
-
-
-def _absolute_provider_path(suffix: tuple[str, ...], entered: _EnteredMount) -> str | None:
-    root = entered.public.provider_root
-    return None if root is None else provider_path_from_suffix(suffix, root)
-
-
-def _relative_provider_path(path: str, entered: _EnteredMount) -> str | None:
-    base = entered.public.default_working_directory
-    if base is None:
-        return None
-    return base if path == "." else normalize_operation_path(f"{base.rstrip('/')}/{path}")
-
-
-def _require_provider_root(entered: _EnteredMount) -> str:
-    root = entered.public.provider_root
-    if root is None:
-        raise EnvironmentInvocationError("The mount provider root is missing.", code="environment_provider_failure")
-    return root
-
-
-def _scoped_provider_path[Directory: str | None](
-    path: str, mount_path: str, root: Directory, cwd: Directory
-) -> Directory | str:
-    normalized = _normalize_operation_path(path)
-    if _is_absolute_path(normalized):
-        suffix = _scoped_suffix(normalized, mount_path)
-        return root if root is None else provider_path_from_suffix(suffix, root)
-    return cwd if cwd is None or normalized == "." else normalize_operation_path(f"{cwd.rstrip('/')}/{normalized}")
-
-
-def _scoped_suffix(path: str, mount_path: str) -> tuple[str, ...]:
+def _operation_path(path: str, cwd: str | None, descriptor: EnvironmentDescriptor) -> str | None:
     try:
-        suffix = parse_mount_path(path).suffix_below(parse_mount_path(mount_path))
+        return operation_path(path, cwd, descriptor.path_style)
     except ValueError as exc:
-        raise _invalid_operation_path(
-            "Use an absolute POSIX, Windows drive, or UNC path with forward-slash separators."
-        ) from exc
-    if suffix is None:
-        raise EnvironmentInvocationError(
-            "The scoped file path selects another mount.", code="environment_selection_invalid"
-        )
-    return suffix
+        raise _invalid_operation_path(str(exc)) from exc
+
+
+def _file_selection(path: str, entered: _EnteredMount) -> FileScopeSelection:
+    info = entered.public
+    resolved = _operation_path(path, info.default_working_directory, info.descriptor)
+    execution_id = entered.provider.execution_id
+    selected: EnvironmentPath | DeferredFilePath
+    if resolved is None:
+        selected = DeferredFilePath(entered.mount_id, execution_id, path if not path.startswith("/") else None)
+    else:
+        selected = EnvironmentPath(mount_id=entered.mount_id, execution_id=execution_id, path=resolved)
+    return FileScopeSelection(path, selected, info.descriptor.generation, info.name, info.descriptor.backing_identity)
 
 
 def _invalid_operation_path(hint: str) -> EnvironmentError:
@@ -1900,17 +1617,6 @@ def _invalid_operation_path(hint: str) -> EnvironmentError:
         details={"field": "path", "reason": "invalid_path", "hint": hint},
         retry_hint="request_change",
     )
-
-
-def _normalize_operation_path(path: str) -> str:
-    try:
-        return normalize_operation_path(path)
-    except ValueError as exc:
-        raise _invalid_operation_path(str(exc)) from exc
-
-
-def _is_absolute_path(path: str) -> bool:
-    return path.startswith("/") or (len(path) >= 3 and path[0].isalpha() and path[1:3] == ":/")
 
 
 def _validate_mount_name(name: str) -> None:
@@ -1986,8 +1692,6 @@ def _validate_entered(
         default_working_directory=requested.default_working_directory
         if requested.default_working_directory is not None
         else descriptor.working_directory,
-        mount_path=requested.mount_path,
-        provider_root=requested.provider_root,
     )
     return _EnteredMount(
         mount_id=mount_id,
@@ -2131,16 +1835,6 @@ def _normalize_environment_run_extensions(
     return tuple(captured)
 
 
-def _virtualize_path(root: str, provider_path: str, provider_root: str) -> str:
-    try:
-        return mount_path_from_provider_path(root, provider_path, provider_root)
-    except ValueError as exc:
-        raise EnvironmentInvocationError(
-            "Provider returned an invalid file path.",
-            code="environment_provider_failure",
-        ) from exc
-
-
 def create_environment_runtime(
     *,
     mounts: Mapping[str, EnvironmentEntry],
@@ -2156,8 +1850,6 @@ def create_environment_runtime(
                 name=name,
                 permission_ceiling=mount.permission_ceiling.model_copy(deep=True),
                 default_working_directory=mount.working_directory,
-                mount_path=mount.mount_path,
-                provider_root=mount.provider_root,
                 mount=mount,
             )
             for name, mount in normalized.items()

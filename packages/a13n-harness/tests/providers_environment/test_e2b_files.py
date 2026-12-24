@@ -35,22 +35,24 @@ def filesystem(tmp_path):
 
 def test_file_paths_preserve_hidden_names_and_reject_escape(tmp_path, filesystem, symlink):
     (tmp_path / ".hidden").write_text("hello")
-    assert filesystem("stat", path="/.hidden")["path"] == "/.hidden"
+    assert filesystem("stat", path=(tmp_path / ".hidden").as_posix())["path"] == (tmp_path / ".hidden").as_posix()
     with pytest.raises(ValueError):
-        filesystem("stat", path="/../outside")
+        filesystem("stat", path=(tmp_path / "../outside").as_posix())
     symlink(tmp_path / "escape", tmp_path.parent)
     with pytest.raises(PermissionError):
-        filesystem("read", path="/escape/file", offset=0, length=10)
-    assert filesystem("stat", path="/escape")["kind"] == "symlink"
+        filesystem("read", path=(tmp_path / "escape/file").as_posix(), offset=0, length=10)
+    assert filesystem("stat", path=(tmp_path / "escape").as_posix())["kind"] == "symlink"
 
 
 def test_no_replace_publication_and_staging(tmp_path, filesystem):
     (tmp_path / "target").write_text("old")
     (tmp_path / "stage").write_text("new")
     with pytest.raises(FileExistsError):
-        filesystem("publish", path="/target", staged="/stage", mode="create")
+        filesystem(
+            "publish", path=(tmp_path / "target").as_posix(), staged=(tmp_path / "stage").as_posix(), mode="create"
+        )
     assert (tmp_path / "target").read_text() == "old"
-    filesystem("publish", path="/target", staged="/stage", mode="replace")
+    filesystem("publish", path=(tmp_path / "target").as_posix(), staged=(tmp_path / "stage").as_posix(), mode="replace")
     assert (tmp_path / "target").read_text() == "new"
     assert not (tmp_path / "stage").exists()
 
@@ -61,7 +63,7 @@ def test_permission_update_failure_preserves_original_file(tmp_path, filesystem,
     target = tmp_path / "target"
     target.write_text("old")
     target.chmod(0o755)
-    filesystem("stage", path="/stage")
+    filesystem("stage", path=(tmp_path / "stage").as_posix())
     stage = tmp_path / "stage"
     stage.write_text("new")
 
@@ -71,7 +73,9 @@ def test_permission_update_failure_preserves_original_file(tmp_path, filesystem,
 
     monkeypatch.setattr(Path, "chmod", denied)
     with pytest.raises(PermissionError):
-        filesystem("publish", path="/target", staged="/stage", mode="replace")
+        filesystem(
+            "publish", path=(tmp_path / "target").as_posix(), staged=(tmp_path / "stage").as_posix(), mode="replace"
+        )
     assert target.read_text() == "old"
     assert target.stat().st_mode & 0o777 == 0o755
     assert stage.read_text() == "new"
@@ -80,11 +84,11 @@ def test_permission_update_failure_preserves_original_file(tmp_path, filesystem,
 def test_query_paging_and_bounded_scan(tmp_path, filesystem):
     for name in ("one.py", "two.py", "three.txt", ".hidden.py"):
         (tmp_path / name).write_text(name)
-    result = filesystem("query", path="/", pattern="**/*.py", max_results=1, offset=0)
-    assert [item["path"] for item in result["entries"]] == ["/one.py"]
+    result = filesystem("query", path=tmp_path.as_posix(), pattern="**/*.py", max_results=1, offset=0)
+    assert [item["path"] for item in result["entries"]] == [(tmp_path / "one.py").as_posix()]
     assert result["has_more"]
-    result = filesystem("query", path="/", pattern="**/*.py", max_results=1, offset=1)
-    assert [item["path"] for item in result["entries"]] == ["/two.py"]
+    result = filesystem("query", path=tmp_path.as_posix(), pattern="**/*.py", max_results=1, offset=1)
+    assert [item["path"] for item in result["entries"]] == [(tmp_path / "two.py").as_posix()]
     assert not result["has_more"]
     with pytest.raises(OverflowError):
         list(files.entries(tmp_path, tmp_path, {}, 1))
@@ -103,10 +107,10 @@ def test_regular_file_operations_distinguish_missing_targets_from_wrong_types(
     arguments = {
         "read": {"offset": 0, "length": 10},
         "resolve": {"regular_file": True},
-        "publish": {"staged": "/stage", "mode": "replace"},
+        "publish": {"staged": (tmp_path / "stage").as_posix(), "mode": "replace"},
     }
     with pytest.raises(ValueError if kind == "directory" else FileNotFoundError):
-        filesystem(action, path="/target", **arguments[action])
+        filesystem(action, path=(tmp_path / "target").as_posix(), **arguments[action])
     assert (tmp_path / "stage").read_text() == "candidate"
     if kind == "directory":
         assert (tmp_path / "target").is_dir()
@@ -130,16 +134,16 @@ def test_stream_resolution_authorizes_read_before_returning_native_path(tmp_path
 
     monkeypatch.setattr(Path, "open", denied)
     with pytest.raises(PermissionError):
-        filesystem("resolve", path="/private", regular_file=True)
+        filesystem("resolve", path=(tmp_path / "private").as_posix(), regular_file=True)
 
 
 def test_upload_stage_creation_is_exclusive(tmp_path, filesystem):
-    result = filesystem("stage", path="/stage")
+    result = filesystem("stage", path=(tmp_path / "stage").as_posix())
     assert result == {"path": str(tmp_path / "stage")}
     assert (tmp_path / "stage").read_bytes() == b""
     (tmp_path / "stage").write_text("EXISTING")
     with pytest.raises(FileExistsError):
-        filesystem("stage", path="/stage")
+        filesystem("stage", path=(tmp_path / "stage").as_posix())
     assert (tmp_path / "stage").read_text() == "EXISTING"
 
 
@@ -156,7 +160,7 @@ async def test_rejected_stage_creation_never_uploads_or_deletes_an_unowned_entry
         sandbox=SimpleNamespace(files=SimpleNamespace(write=upload)),
     )
     with pytest.raises(EnvironmentError) as caught:
-        await GuestFiles(commands).write_text("/target", "CHANGED", mode="replace")
+        await GuestFiles(commands).write_text((tmp_path / "target").as_posix(), "CHANGED", mode="replace")
     assert caught.value.code == code
     assert [call.args[0] for call in operations.await_args_list] == ["resolve", "stage"]
     upload.assert_not_awaited()

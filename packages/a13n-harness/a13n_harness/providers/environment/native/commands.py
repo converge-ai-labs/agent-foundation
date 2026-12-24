@@ -5,7 +5,6 @@ import itertools
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from importlib.resources import files
-from pathlib import PurePosixPath
 from typing import BinaryIO, Protocol
 
 from pydantic import JsonValue, TypeAdapter
@@ -147,7 +146,7 @@ class NativeCommands:
             argv = [config.shell, "-lc" if command.login else "-c", command.script]
         else:
             argv = [command.executable, *command.arguments]
-        cwd = str(PurePosixPath(config.root) / (request.cwd or "").lstrip("/"))
+        cwd = (await self.files("resolve", {"path": request.cwd or config.root}))["path"]
         timeout = min(
             request.limits.wall_time_seconds or config.request_timeout_seconds, config.request_timeout_seconds
         )

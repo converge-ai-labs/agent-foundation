@@ -37,8 +37,6 @@ class EnvironmentMountInfo(BaseModel):
     descriptor: EnvironmentDescriptor
     permission_ceiling: EnvironmentPermissionSet
     default_working_directory: str | None
-    mount_path: str | None = None
-    provider_root: str | None = "/"
 
     @field_validator("name")
     @classmethod
@@ -86,6 +84,17 @@ class EnvironmentReadinessRequirement(BaseModel):
         if self.timeout_seconds is not None:
             _positive_finite(self.timeout_seconds, "timeout_seconds")
         return self
+
+
+class EnvironmentFileRef(BaseModel):
+    """A model-facing address in a named Environment."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    alias: str
+    path: str = Field(min_length=1)
+
+    _valid_alias = field_validator("alias")(_require_mount_name)
 
 
 class EnvironmentPath(BaseModel):

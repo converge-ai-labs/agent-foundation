@@ -200,11 +200,13 @@ async def test_ready_eip_operations_do_not_probe_readiness_or_replay_failures(co
         thread_id="thread-1", run_id="run-1", instance=RunBindings.embedded().instance, host_refs={}
     ) as bound:
         with pytest.raises(EnvironmentError) as caught:
-            await bound.files.stat("note.txt")
+            async with bound.open_files(bound.select_files("note.txt")) as files:
+                await files.stat("note.txt")
         assert caught.value.code == code
         assert stat.await_count == 1
         for _ in range(2):
-            assert (await bound.files.stat("note.txt")).size == 4
+            async with bound.open_files(bound.select_files("note.txt")) as files:
+                assert (await files.stat("note.txt")).size == 4
         readiness.assert_not_awaited()
         assert stat.await_count == 3
         assert closed == []

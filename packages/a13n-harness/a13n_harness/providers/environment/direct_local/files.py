@@ -256,7 +256,7 @@ class LocalFileOperator:
                     path=path,
                     kind="file",
                     size=metadata.st_size,
-                    writable=native != self._root,
+                    writable=not self._policy.private_package and native != self._root,
                     revision=revision
                     if stat_module.S_ISREG(after.st_mode) and revision == _regular_file_revision(after)
                     else None,
@@ -315,23 +315,26 @@ class LocalFileOperator:
         )
 
     def _logical(self, native: Path) -> str:
-        relative = native.relative_to(self._root)
-        return "/" if not relative.parts else f"/{relative.as_posix()}"
+        if self._policy.private_package:
+            return "/" + "/".join(native.relative_to(self._root).parts)
+        return native.as_posix()
 
-    def _lexical(self, path: str) -> tuple[str, ...]:
-        if not path.startswith("/") or path.startswith("//") or "\x00" in path:
-            raise EnvironmentError("Provider-local file paths must be absolute.", code="environment_request_invalid")
-        pure = PurePosixPath(path)
+    def _lexical(self, path: str) -> Path:
+        pure = PurePosixPath(path) if self._policy.private_package else Path(path)
+        if not pure.is_absolute() or "\x00" in path or ".." in pure.parts:
+            raise EnvironmentError(
+                "Expected an absolute file path without traversal.", code="environment_request_invalid"
+            )
         if os.name == "nt" and any("\\" in part or ":" in part or ntpath.isreserved(part) for part in pure.parts[1:]):
             raise EnvironmentError("Invalid Windows file path.", code="environment_request_invalid")
-        if any(part == ".." for part in pure.parts):
-            raise EnvironmentError("File path traversal is invalid.", code="environment_request_invalid")
-        return tuple(part for part in pure.parts if part != "/")
+        candidate = self._root.joinpath(*pure.parts[1:]) if self._policy.private_package else Path(path)
+        if not candidate.is_relative_to(self._root):
+            raise EnvironmentError("File path escapes the configured root.", code="environment_denied")
+        return candidate
 
     def _resolve(self, path: str, *, follow_final: bool = True, require_exists: bool = True) -> Path:
         self._require_open()
-        parts = self._lexical(path)
-        candidate = self._root.joinpath(*parts)
+        candidate = self._lexical(path)
         try:
             if follow_final:
                 if require_exists:
@@ -359,9 +362,11 @@ class LocalFileOperator:
             raise _environment_error_from_os(exc, action="verify a file path is confined") from exc
         return resolved
 
-    async def resolve_native_directory(self, path: str) -> Path:
+    async def resolve_native_directory(self, path: str | None) -> Path:
         """Resolve a provider-local cwd without exposing native-path fallback publicly."""
-        return await asyncio.to_thread(self._resolve_directory, path, "Command cwd", field="cwd")
+        return await asyncio.to_thread(
+            self._resolve_directory, path or self._root.as_posix(), "Command cwd", field="cwd"
+        )
 
     def _resolve_directory(self, path: str, subject: str, *, field: str = "path") -> Path:
         native = self._resolve(path)
@@ -397,6 +402,8 @@ class LocalFileOperator:
 
     def _require_writable(self, path: Path) -> None:
         self._require_open()
+        if self._policy.private_package:
+            raise EnvironmentError("Private packages are read-only.", code="environment_denied")
         if path == self._root:
             raise EnvironmentError("The provider root cannot be mutated.", code="environment_denied")
 
@@ -660,7 +667,7 @@ class LocalFileOperator:
             path=logical_path,
             kind=kind,
             size=metadata.st_size if kind == "file" else None,
-            writable=native != self._root,
+            writable=not self._policy.private_package and native != self._root,
             revision=_regular_file_revision(metadata) if kind == "file" else None,
         )
 

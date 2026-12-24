@@ -488,7 +488,7 @@ class LocalProcessManager(NativeProcessTrees):
                 if self._closed:
                     raise EnvironmentError("Direct Local process manager is closed.", code="environment_closed")
             argv = await asyncio.to_thread(self._argv, request)
-            cwd = await self._files.resolve_native_directory(request.cwd or "/")
+            cwd = await self._files.resolve_native_directory(request.cwd)
             environment = os.environ.copy() if self._policy.inherit_environment else {}
             # Windows environment names are case-insensitive, including PATH/Path.
             for key in request.environment.unset:

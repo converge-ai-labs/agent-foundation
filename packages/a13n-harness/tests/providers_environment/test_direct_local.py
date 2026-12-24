@@ -44,7 +44,7 @@ async def test_direct_local_entry_exposes_provider_owned_file_operations(tmp_pat
 
     await environment.open(execution_id="workspace")
 
-    await environment.operations.files.write_text("/created.txt", "created", mode="create")  # type: ignore[union-attr]
+    await environment.operations.files.write_text((tmp_path / "created.txt").as_posix(), "created", mode="create")  # type: ignore[union-attr]
 
     assert environment.environment_id == "local-test"
     assert environment.availability.status == "available"
@@ -85,7 +85,7 @@ async def test_move_preserves_destination_published_after_precheck(
         files = environment.operations.files
         assert files is not None
         with pytest.raises(EnvironmentError) as captured:
-            await files.move("/source", "/destination")
+            await files.move((tmp_path / "source").as_posix(), (tmp_path / "destination").as_posix())
         assert captured.value.code == "environment_conflict"
         assert (source / "content" if directory else source).read_bytes() == b"candidate"
         assert (destination / "content" if directory else destination).read_bytes() == b"winner"
@@ -120,8 +120,8 @@ async def test_independent_moves_publish_one_winner_without_overwriting(
         first_files, second_files = first.operations.files, second.operations.files
         assert first_files is not None and second_files is not None
         results = await asyncio.gather(
-            first_files.move("/first", "/destination"),
-            second_files.move("/second", "/destination"),
+            first_files.move((tmp_path / "first").as_posix(), (tmp_path / "destination").as_posix()),
+            second_files.move((tmp_path / "second").as_posix(), (tmp_path / "destination").as_posix()),
             return_exceptions=True,
         )
         failures = [result for result in results if isinstance(result, BaseException)]
@@ -223,3 +223,28 @@ def test_direct_local_configuration_does_not_require_root_existence(tmp_path: Pa
         root=DirectLocalRootConfiguration(path=tmp_path / "missing"),
     )
     assert configuration.root.path == tmp_path / "missing"
+
+
+async def test_local_paths_and_explicit_private_package(tmp_path: Path) -> None:
+    (tmp_path / "file").write_text("content")
+    for private in (False, True):
+        configuration = DirectLocalEnvironmentConfiguration(
+            root=DirectLocalRootConfiguration(path=tmp_path), private_package=private
+        )
+        execution = DirectLocalExecution(configuration, environment_id="root")
+        await execution.open(execution_id="test")
+        try:
+            files = execution.operations.files
+            assert files is not None
+            directory = "/" if private else tmp_path.as_posix()
+            assert execution.descriptor.working_directory == directory
+            path = (await files.list(directory, max_results=1)).entries[0].path
+            assert path == ("/file" if private else (tmp_path / "file").as_posix())
+            assert (await files.read_text(path)).text == "content"
+            with pytest.raises(EnvironmentError) as denied:
+                await files.write_text(
+                    "/file" if private else (tmp_path.parent / "outside").as_posix(), "bad", mode="upsert"
+                )
+            assert denied.value.code == "environment_denied"
+        finally:
+            await execution.close()

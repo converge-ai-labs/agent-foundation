@@ -35,7 +35,7 @@ def decode_state(key: str, state: EnvironmentState | None) -> RemoteEnvdStateDat
 def describe_environment(configuration: BaseModel) -> EnvironmentDescriptor:
     if not isinstance(configuration, RemoteEnvdEnvironmentConfiguration):
         raise TypeError("Remote Envd requires its target configuration")
-    return configured_descriptor(working_directory=configuration.working_directory)
+    return configured_descriptor(path_style=None)
 
 
 def target_identity(provider_type: str, *, configuration: BaseModel, state: EnvironmentState | None) -> str:
@@ -62,7 +62,7 @@ class RemoteEnvdExecution(ExecutionBackend):
         self._session_context = session_context
         self._entered_session = False
         self._bound: EIPEnvironmentSession | None = None
-        self._descriptor = configured_descriptor(working_directory=working_directory)
+        self._descriptor = configured_descriptor(path_style=None)
         self._availability = EnvironmentAvailability(status="preparing")
         self._operations = EnvironmentOperations()
         self._attempted = False

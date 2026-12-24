@@ -27,6 +27,7 @@ from a13n_harness.providers.environment.eip._common import (
     new_context,
     session_client,
 )
+from a13n_harness.providers.environment.eip.paths import from_eip_path
 
 
 def _invalid() -> Never:
@@ -109,7 +110,7 @@ async def discover_documents(
                 }:
                     raise failure
                 outcome: FileDocument = FileDocumentFailure(
-                    item.path.path,
+                    from_eip_path(item.path.path, windows=session.descriptor.path_style == eip.PathStyle.WINDOWS),
                     "probe" if item.phase == eip.FileDocumentFailurePhase.PROBE else "read",
                     failure,
                 )
@@ -145,7 +146,9 @@ async def discover_documents(
                 outcome = FileDocumentText(
                     metadata(prefix.info),
                     FileTextResult(
-                        path=prefix.info.path.path,
+                        path=from_eip_path(
+                            prefix.info.path.path, windows=session.descriptor.path_style == eip.PathStyle.WINDOWS
+                        ),
                         text=text,
                         line_offset=0,
                         lines_read=prefix.lines_read,

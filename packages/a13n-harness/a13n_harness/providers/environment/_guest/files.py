@@ -28,7 +28,7 @@ from a13n_harness.providers.environment._file_text import UnsupportedTextError, 
 def resolve(root: Path, value: str, *, follow: bool = True) -> Path:
     if not value.startswith("/") or ".." in Path(value).parts or "\x00" in value:
         raise ValueError("invalid path")
-    candidate = root / value.lstrip("/")
+    candidate = Path(value)
     candidate = candidate.resolve() if follow else candidate.parent.resolve() / candidate.name
     if not candidate.is_relative_to(root):
         raise PermissionError("path escapes root")
@@ -55,7 +55,7 @@ def metadata(root: Path, path: Path) -> dict:
             kind = name
             break
     return {
-        "path": "/" if path == root else "/" + path.relative_to(root).as_posix(),
+        "path": path.as_posix(),
         "kind": kind,
         "size": mode.st_size if kind == "file" else None,
         "writable": path != root,
@@ -242,7 +242,7 @@ def execute(request: dict) -> dict:
     if not root.is_dir():
         raise NotADirectoryError()
     arguments = request["arguments"]
-    path = resolve(root, arguments.get("path", "/"), follow=action not in {"stat", "remove", "move", "archive"})
+    path = resolve(root, arguments.get("path", str(root)), follow=action not in {"stat", "remove", "move", "archive"})
     mutations = {
         "stage",
         "publish",
@@ -347,7 +347,7 @@ def execute(request: dict) -> dict:
                     "action": "publish",
                     "arguments": {
                         "path": arguments["path"],
-                        "staged": "/" + staged.relative_to(root).as_posix(),
+                        "staged": staged.as_posix(),
                         "mode": mode,
                     },
                 }

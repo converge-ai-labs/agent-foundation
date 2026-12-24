@@ -73,6 +73,7 @@ from a13n_harness.environment.models import (
 )
 from a13n_harness.environment.mounts import (
     EnvironmentChange,
+    EnvironmentFileRef,
     EnvironmentMountInfo,
     EnvironmentMountObservation,
     EnvironmentPath,
@@ -109,7 +110,6 @@ from .extensions import (
 )
 from .providers import FileScopeSelection
 from .sources import EnvironmentEntry, EnvironmentMount, EnvironmentSource
-from .virtual_files import VirtualFileOperator
 
 if TYPE_CHECKING:
     from .configuration import DynamicEnvironmentConfiguration
@@ -157,6 +157,7 @@ __all__ = [
     "EnvironmentEntry",
     "EnvironmentError",
     "EnvironmentExecution",
+    "EnvironmentFileRef",
     "EnvironmentMount",
     "EnvironmentMountDescriptor",
     "EnvironmentMountInfo",
@@ -227,7 +228,6 @@ __all__ = [
     "ProcessWriteStdinResult",
     "ShellCommand",
     "ShellExecResult",
-    "VirtualFileOperator",
     "build_environment_run_extension_factory_catalog",
     "discover_environment_run_extension_factory_references",
 ]

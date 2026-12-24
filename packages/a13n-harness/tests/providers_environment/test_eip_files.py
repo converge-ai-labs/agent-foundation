@@ -19,6 +19,7 @@ pytestmark = pytest.mark.anyio
 def operator(*, methods=(), failure=None):
     session = SimpleNamespace(
         descriptor=SimpleNamespace(
+            path_style=eip.PathStyle.POSIX,
             working_directory="/",
             available_methods=methods,
         ),
@@ -106,7 +107,7 @@ async def test_text_read_budget_validation_and_forwarding():
 
 async def test_closed_session_control_setup_is_converted():
     class ClosedSession:
-        descriptor = SimpleNamespace(working_directory="/", available_methods=())
+        descriptor = SimpleNamespace(path_style=eip.PathStyle.POSIX, working_directory="/", available_methods=())
 
         @property
         def client(self):
@@ -148,7 +149,7 @@ async def test_large_text_writes_select_streaming_before_dispatch(monkeypatch, u
         coordinator.configure_limits(limits)
         device = EIPDeviceConnection(coordinator, eip.DeviceDescriptor.model_construct(limits=limits), max_in_flight=1)
         descriptor = eip.SessionDescriptor.model_construct(
-            limits=limits, available_methods=methods, working_directory="/"
+            limits=limits, available_methods=methods, path_style=eip.PathStyle.POSIX, working_directory="/"
         )
         session = EIPSession(device, Mock(effective_limits=coordinator.effective_limits), descriptor)
         assert session.max_request_bytes == 65_536

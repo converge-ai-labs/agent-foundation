@@ -36,8 +36,6 @@ class EnvironmentMount:
     source: EnvironmentSource
     permission_ceiling: EnvironmentPermissionSet = EnvironmentPermissionSet(operations=FILE_EXECUTION_ACTIONS)
     working_directory: str | None = None
-    mount_path: str | None = None
-    provider_root: str | None = "/"
     operation_guard: Callable[[EnvironmentAction], AbstractAsyncContextManager[None]] | None = None
     computer_guard: Callable[[ComputerCall], AbstractAsyncContextManager[None]] | None = None
 ```
@@ -56,13 +54,7 @@ Every mount supplies an `EnvironmentSource`, including mounts whose targets are 
 
 `EnvironmentMount.permission_ceiling` is an exact `EnvironmentPermissionSet` action ceiling. It defaults to `FILE_EXECUTION_ACTIONS`, preserving existing access to file operations and command execution but excluding `COMPUTER_ACTIONS`. A Host must explicitly include desktop actions; adding a desktop-capable Provider never silently grants them. A narrower ceiling can expose any combination, such as text read, text write, and remove without other file operations; `FILE_READ_ACTIONS` is the shared constant for file actions that only observe. The ceiling is intersected with configured support and then the live Provider descriptor and can never grant an operation the Provider does not offer. Reading the fixed target state and closing an `EnvironmentExecution` remain trusted lifecycle operations and are not model-authored permissions.
 
-`working_directory` defaults to `None`, selecting the source's configured default when known and the opened execution's directory otherwise. An inert descriptor can omit the directory; an opened execution reports a canonical absolute provider-local directory. An explicit override is a canonical absolute provider-local path. It contains no NUL, repeated separator, or `.`/`..` segment. A trailing separator is allowed only for a filesystem root: `/`, an EIP drive root such as `/C:/`, or an EIP UNC share root such as `/UNC/server/share/`.
-
-`provider_root` is the canonical absolute Provider path represented by the aggregate route root; it defaults to `/`; explicit `None` follows the effective working directory. Absolute aggregate suffixes append to this path, and returned Provider paths strip it before aggregate projection. Relative paths still start from `working_directory`, independently of this mapping. A Host-path-preserving envd mount sets both `mount_path` and `provider_root` to the captured native root; a whole-Device virtual route retains `provider_root="/"`. Mount selection, path syntax validation, and action authorization precede lazy activation. A relative path, an aggregate suffix, or an omitted shell cwd that depends on the live directory resolves in the selected execution before dispatch. This mapping controls file routing; it does not configure Sessions or confine shell commands.
-
-`mount_path` is an optional Host-selected root in the aggregate and model-facing path space. It does not change the Provider's root or filesystem authority. When present, it is a canonical absolute POSIX, Windows drive, or UNC path written with `/` separators; Windows matching is case-insensitive. A root contains no NUL, empty interior segment, or `.`/`..` segment and has no trailing separator except an absolute filesystem root. The Harness keeps Provider operations in their provider-local `/` namespace and translates at the aggregate boundary.
-
-`ExecutableAgent.run()` and `stream()` accept:
+`working_directory` selects the base for relative paths and the initial command directory. An explicit mount override takes precedence over the configured default. When neither is known, the mount uses the directory reported by the opened execution. Directories are canonical absolute target paths. The Provider or Session enforces access independently of this positioning choice. `ExecutableAgent.run()` and `stream()` accept:
 
 ```python
 run(
@@ -83,11 +75,9 @@ The rules are:
 3. Singular input normalizes to mount name `workspace` and becomes the default.
 4. A one-entry mapping selects its only mount as default.
 5. A mapping with several entries has no default unless explicit. Mapping order never selects authority.
-6. An empty mapping, invalid mount name or policy, equal aggregate route owned by different mounts, or conflict with `RunBindings` fails before opening connections. Each activated mount owns a distinct `EnvironmentExecution` even when `EnvironmentSource` objects select the same target.
+6. An empty mapping, invalid mount name or policy, or conflict with `RunBindings` fails before opening connections. Each activated mount owns a distinct `EnvironmentExecution` even when `EnvironmentSource` objects select the same target.
 7. Omitting all Environment input creates an empty bound facade and exposes no Environment tools.
 8. Inputs never accept an `EnvironmentProviderDefinition`, Provider configuration, Provider Resource, attachment, state envelope, or Provider type.
-
-A mount without `mount_path` retains the compatibility routes: every such mount is addressable at `/environment/{name}`, and the current default is also addressable at `/workspace`. Without a default, `/workspace` is unavailable. A mount with `mount_path` is addressable only at that explicit root; the Harness does not also expose `/workspace` or `/environment/{name}` for it. Relative paths still select the explicit alias or current default and begin at that mount's provider-local `working_directory`.
 
 A hosted worker supplies sources from Host-authoritative selection, state, and credentials. Embedded Hosts follow the same boundary. Registration, tool schemas, model-context projection, and continuation export do not invoke `ensure_ready()`. Input production, Skill materialization, an extension, or a file/command operation can be the first use, before any model tool call.
 
@@ -113,7 +103,7 @@ Validation of the complete initial mount set precedes source activation. Each ac
 | Current state, Thread association, retention                     | Host                                                             |
 | Fixed-target connection and single-target I/O                    | Harness execution providers                                      |
 | Entry metadata correlation                                       | Harness supplies ephemeral values from Host bindings             |
-| One Run's mount names, IDs, access, aggregate roots, and routing | Harness                                                          |
+| One Run's mount names, IDs, access, and selection                | Harness                                                          |
 | Entered multi-mount facade                                       | Harness-internal bound aggregate                                 |
 | Environment Run Extension protocol and ordering                  | Harness                                                          |
 | Extension selection and serializable configuration               | Host                                                             |
@@ -153,7 +143,7 @@ Harness-bound immutable values include:
 
 These wrappers add Harness mount correlation to the execution provider's target/execution-scoped results. The shared provider receives no mount ID.
 
-`EnvironmentMountInfo` contains the mount name, provider key, configured descriptor narrowed by available live observations, readiness summary, access ceiling, provider-local default working directory, mapped `provider_root`, and optional aggregate `mount_path`. It omits opaque mount ID and provider target identity from model context.
+`EnvironmentMountInfo` contains the mount name, provider key, configured descriptor narrowed by available live observations, readiness summary, access ceiling, and effective default working directory. It omits opaque mount ID and provider target identity from model context.
 
 ## Environment Run Extensions
 
@@ -248,19 +238,11 @@ A model request or tool batch already in flight keeps its inputs and captured op
 
 ## Routing and Operation Fencing
 
-Logical routing is:
+`alias` selects exactly one visible mount. Only an omitted or null alias uses the current view's `default_mount`. A missing default, unknown or empty alias, or an alias outside that view fails with `environment_selection_invalid`. Paths never select mounts. Different views can use the same directory and share an underlying Session while retaining independent permissions.
 
-- an absolute path under an explicit `mount_path` selects that mount;
-- overlapping explicit roots are valid, and the longest complete path-component prefix wins;
-- `/workspace/...` selects the current default mount only when that mount omits `mount_path`;
-- `/environment/{name}/...` selects a named mount only when it omits `mount_path`;
-- an explicit alias selects a named mount for shell/process/port operations;
-- an alias and absolute path supplied together must select the same mount;
-- relative file paths and command working directories resolve below the selected mount's configured provider-local directory.
+`select_files(path, *, alias=None)` synchronously captures the mount incarnation, generation, alias and operand. `open_files(selection)` pins one file scope. `resolve_files` prepares the selected mount when an absolute result is required. `copy_files(source, destination, *, replace=False)` consumes two captured selections and requires separate source and destination permissions. A move stays within one scope.
 
-Operation paths, unlike configured mount roots and working directories, accept trailing `/`, repeated separators within a path, and `.` segments. The aggregate boundary normalizes these spellings before resource metadata, route selection, and scoped file or command dispatch. POSIX, Windows drive, and UNC anchors retain their meaning; Windows paths use forward slashes. Empty inputs, NUL characters, and `..` segments are rejected with `environment_request_invalid` and actionable `field`, `reason`, and `hint` details. Parent traversal is not collapsed lexically across mount or symbolic-link boundaries. Normalization does not expand filesystem authority or change longest-component-prefix selection.
-
-Equal or Windows-equivalent routes owned by different mounts are invalid. Initial construction rejects them before Provider entry. Dynamic mount, replacement, and default changes validate the prospective complete route set before source registration or publication. An overlap at different path depths is not a conflict because component-prefix routing remains deterministic.
+Absolute paths retain their meaning in the selected Environment. Relative paths and command `cwd` resolve against its effective working directory. File and command operands accept `.` and redundant separators and reject NUL, empty paths and `..` components. On Windows, Harness normalizes backslashes before validation. Command scripts and argument strings pass through unchanged.
 
 Invocation authorization covers the tool operation and arguments. Resource metadata describes the Environment when it was resolved, not a reserved backend for later dispatch. After policy, review, credential, or approval waits, a new routed operation selects the current mount and checks its current permitted actions at the dispatch/readiness boundary. Replacement or default-route changes during those waits do not by themselves invalidate the invocation. A stale explicit selector still fails rather than granting access to another resource.
 
@@ -289,13 +271,13 @@ Current Environment mounts (trusted dynamic context):
 {"default_mount":"workspace","mounts":[...],"truncated":false}
 ```
 
-Each projected mount contains only name, effective aggregate root, effective operations, their source, readiness summary, availability, and an optional availability reason. `operations_source` is `configured` before activation and `execution` after an execution descriptor has been accepted; it reports action evidence, not native desktop readiness. An unactivated mount exposes configured operations intersected with its ceiling and explicitly reports unchecked readiness; it is not presented as ready or failed. Projection and tool composition never activate it. First use may narrow operations or report activation failure. `operations` maps each effective operation family to sorted action suffixes from the existing action catalog; for example, `{"computer":["observe"]}` distinguishes observation-only access from `{"computer":["observe","type_text"]}`. State actions are omitted. These are permitted Provider actions, not model tool names; Host tool filtering can further narrow the exposed tools. Readiness does not grant permission. There is no mount-wide `read_only` flag: file-write access does not describe shell or desktop effects. This model-context representation replaces the historical family-only list and file-derived `read_only` flag, without changing Provider descriptors, persisted state, or authorization values; historical overlays retain their original bytes.
+Each projected mount contains only `alias`, `working_directory`, `path_style`, effective operations, their source, readiness summary, availability, and an optional availability reason. `operations_source` is `configured` before activation and `execution` after an execution descriptor has been accepted; it reports action evidence, not native desktop readiness. An unactivated mount exposes configured operations intersected with its ceiling and explicitly reports unchecked readiness; it is not presented as ready or failed. Projection and tool composition never activate it. First use may narrow operations or report activation failure. `operations` maps each effective operation family to sorted action suffixes from the existing action catalog; for example, `{"computer":["observe"]}` distinguishes observation-only access from `{"computer":["observe","type_text"]}`. State actions are omitted. These are permitted Provider actions, not model tool names; Host tool filtering can further narrow the exposed tools. Readiness does not grant permission. There is no mount-wide `read_only` flag: file-write access does not describe shell or desktop effects. This model-context representation replaces the historical family-only list and file-derived `read_only` flag, without changing Provider descriptors, persisted state, or authorization values; historical overlays retain their original bytes.
 
-The root is the explicit `mount_path` when configured, otherwise the preferred compatibility alias. The projection excludes mount IDs, target IDs, provider-local paths, state payload, credentials, native handles, and lifecycle administration. It does not infer OS, shell dialect, or device identity from a mount name or root.
+`working_directory` and `path_style` can be null before activation. The projection prefers the default mount under truncation and excludes mount IDs, target IDs, state, credentials, native handles and lifecycle administration.
 
-When Environment tools are exposed and selection requires multiple mounts or an explicit selector because no default exists, their dynamic composition contributes one stable routing instruction block, governed by the ordinary Toolset-instruction switch. Exactly one mount selected as the default needs no routing instruction block. Composition reevaluates this condition at model-step boundaries, including transitions back to a single default mount. The bounded current-mount projection remains present for single and empty Environments: roots, effective permissions, availability, and removal of previous mounts are facts, not a routing tutorial.
+When Environment tools are exposed and selection requires multiple mounts or an explicit selector because no default exists, their dynamic composition contributes one stable routing instruction block, governed by the ordinary Toolset-instruction switch. Exactly one mount selected as the default needs no routing instruction block. Composition reevaluates this condition at model-step boundaries, including transitions back to a single default mount. The bounded current-mount projection remains present for single and empty Environments: directories, effective permissions, availability, and removal of previous mounts are facts, not a routing tutorial.
 
-The routing block explains latest-snapshot precedence, exact mount selection, per-mount permissions, path routing, and error recovery without embedding current mount values in instructions or schemas. Selector semantics live in tool parameter descriptions; operation-specific Toolsets own guidance such as observation-reference lifetime, foreground focus, and uncertain effects regardless of mount count. Selection and permission failures retain their existing codes and include bounded actionable details through the public error projection; internal exception text is not model guidance. Missing-default, unknown-alias, alias/path-conflict, and denied-action failures identify the reason and correction without leaking native identities or suggesting an authority bypass.
+The routing block explains latest-snapshot precedence, exact mount selection, per-mount permissions, target-local paths, and error recovery without embedding current mount values in instructions or schemas. Selector semantics live in tool parameter descriptions; operation-specific Toolsets own guidance such as observation-reference lifetime, foreground focus, and uncertain effects regardless of mount count. Selection and permission failures retain their existing codes and include bounded actionable details through the public error projection; internal exception text is not model guidance. Missing-default, unknown-alias, alias/path-conflict, and denied-action failures identify the reason and correction without leaking native identities or suggesting an authority bypass.
 
 At each eligible model-request boundary, `DynamicEnvironmentCapability` refreshes the effective tool surface and Environment projects the current bounded mount snapshot. A Host that publishes mounts at this boundary orders publication before projection so that the same request receives the current tools and trusted Environment context. Committed changes are independently observed through the typed `environment_changed` lifecycle payload owned by [Events and Usage](12-events-observability-and-usage.md). Harness does not add a synthetic user prompt or enqueue refresh notice; nested same-Agent compaction cannot consume the outer Run's change journal reader.
 
@@ -334,7 +316,7 @@ Export rules:
 4. omit `None` values;
 5. fail the complete export on cancellation or an Environment execution contract violation rather than silently dropping a stateful mount.
 
-The mapping contains no default mount, desired mount definition, access policy, working directory, aggregate mount path, mount ID, provider generation, credential, handle, lease, pending mutation, change sequence, Host Thread association, or retention policy.
+The mapping contains no default mount, desired mount definition, access policy, working directory, mount ID, provider generation, credential, handle, lease, pending mutation, change sequence, Host Thread association, or retention policy.
 
 Harness does not use this mapping to select or authorize targets. A Host supplies authorized sources before Run entry. For managed Environments, Host current state wins, including authoritative `None`, and suppresses stale portable fallback. A Host may adopt the mapping only through an explicit unmanaged/import flow where no Host authority exists.
 
@@ -352,9 +334,9 @@ Git-ignore discovery tolerates invalid rules without disabling the rest of the i
 
 Direct Local confines native paths beneath its configured root and keeps blocking filesystem work off the event loop. It makes no sandbox claim. EIP-backed Providers perform all Agent file operations through EIP.
 
-Provider file arguments remain provider-local after routing. Paths returned by stat, list, glob, query, and search are reprojected beneath the selected aggregate root, so a returned path can be reused in a later aggregate operation. Compound file scopes capture both mount incarnation and aggregate root; replacement or a changed route cannot retarget the operation.
+`EnvironmentFileRef(alias, path)` identifies a path in model and Host references. Both fields are required. A reference may use a relative path before activation. Provider metadata, discovery and search results use canonical absolute paths on the selected target. Internal `EnvironmentPath(mount_id, execution_id, path)` identifies the execution for operation fencing.
 
-Tool results use bounded disclosures and stable model-safe errors. An absolute path outside every available mount returns `environment_selection_invalid` with an actionable routing diagnostic: the path was not checked for existence, and relocating files or worktrees is not a routing remedy. Any Shell alternative remains subject to the selected Environment's authority and the user's task. A failed file lookup within a selected mount returns `environment_not_found` with path-verification guidance, rather than implying an unavailable route or global Host absence. Structured safe hints are preserved without exposing raw provider exceptions. Internal mount identity, generation, state, and receipts are not model-editable arguments.
+Tool results use bounded disclosures and stable model-safe errors. A failed file lookup within a selected mount returns `environment_not_found` with path-verification guidance, rather than implying an unavailable route or global Host absence. Structured safe hints are preserved without exposing raw provider exceptions. Internal mount identity, generation, state, and receipts are not model-editable arguments.
 
 [`read_skill`](09-context-and-memory.md#reading-selected-skills) uses the frozen Environment route for local skills. MCP entries use the same model-facing tool with a separate reader outside Environment file routing. Their URIs are not Environment paths or mount selectors, and reading them requires no writable workspace.
 
@@ -428,7 +410,7 @@ Each affected `stdout` or `stderr` projection adds `offload` with `path`, `bytes
 
 `shell_info(process_id=...)` inspects that reference without waiting or reading output. The reference selects its exact bound mount; a conflicting explicit alias fails. List and inspect require separate actions. A Provider can support inspection without listing. When entered mounts permit inspection but none permit listing, the model-facing `shell_info` schema requires `process_id` and omits the discovery `limit` argument. With listing available, discovery still checks the selected/default mount, not a union of permissions across mounts. Neither query refreshes, resets or reconnects output.
 
-The `alias` argument selects an existing public mount name from the active Environment context; it never labels a command or process. Schemas and model guidance make this distinction explicit. An omitted alias uses the default mount unless an absolute command `cwd` or an existing process reference selects its own mount. Unknown or conflicting selections remain errors; Harness does not silently retry on another mount.
+The `alias` argument selects an existing public mount name from the active Environment context; it never labels a command or process. Schemas and model guidance make this distinction explicit. An omitted alias uses the default mount for new commands. An existing process reference selects its own mount. Unknown or conflicting selections remain errors; Harness does not silently retry on another mount.
 
 `shell_wait` waits boundedly and reads available output at explicit caller offsets. Zero is a poll. Under [immediate steering](06-execution-context-and-lifecycle.md#immediate-steering), a top-level observation wait returns the current status and available output early without stopping the command. Queued steering and nested waits inside retained runners preserve their native wait behavior. Output provenance and evidence follow the [Provider observation contract](08a-environment-execution.md#process-and-output-observations). Returned `requested_offset`, `start_offset`, `next_offset`, available bounds and `omitted_before_bytes` describe this page only. `next_offset` advances only across returned bytes. Unknown producer totals are null rather than buffer lengths. Repeating offsets is valid; Harness has no hidden unread cursor.
 
@@ -478,7 +460,7 @@ Media `view` and detached media-understanding requests accept at most 100 MiB of
 
 `EnvironmentError` carries a stable code, bounded safe details, and optional retry hint. Core codes include invalid selection, denial, unsupported operation, unavailable dependency, not found, conflict, stale mount, invalid state, provider failure, activation failure, and closed Environment.
 
-Provider-native messages, credentials, target IDs, mount IDs, generations, raw Host paths outside the logical root, and backend handles are removed from model-facing errors unless a specific safe field belongs to the tool contract.
+Provider-native messages, credentials, target IDs, mount IDs, generations, unrelated Host paths, and backend handles are removed from model-facing errors unless a specific safe field belongs to the tool contract.
 
 Cancellation and timeout do not prove that a mutation failed. Receipts and provider evidence remain authoritative. Harness never automatically replays an uncertain external operation.
 
