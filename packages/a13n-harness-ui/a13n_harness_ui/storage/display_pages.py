@@ -13,6 +13,7 @@ from a13n_stream_protocol.display import ContentRef, DisplayContinuation, Item, 
 from anyio import to_thread
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model_validator
 
+from a13n_harness_ui.background_input import thread_message_metadata
 from a13n_harness_ui.display_history import DisplayHistory, ordinary_input
 from a13n_harness_ui.errors import ObjectIntegrityError
 from a13n_harness_ui.schedules.models import ScheduleOrigin
@@ -126,6 +127,7 @@ class DisplayTurn(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     turn_id: str
     input_ordinal: int
+    thread_message: bool | None = None
     end_ordinal: int
     final_ordinal: int | None = None
     output_ordinal: int | None = None
@@ -591,6 +593,7 @@ def _project_span(
             output_preview=turn.output_preview,
             timestamp=turn.timestamp,
             duration_ms=turn.duration_ms,
+            thread_message=turn.thread_message,
             schedule_origin=turn.schedule_origin,
             schedule_quiet=turn.schedule_quiet,
             steering_count=turn.steering_count,
@@ -708,6 +711,21 @@ async def write_tail(
             )
         ).ref
     return DisplayTail(**dict(span), parser_ref=parser_ref)
+
+
+def input_thread_message(page: DisplayPage, item: Item) -> bool | None:
+    """Classify a pre-flag input from the already opened page, before redaction."""
+    if thread_message_metadata(item.content.get("metadata")):
+        return True
+    # Imported rows may keep hidden context only in the original entry.
+    original = item.content.get("a13n.legacy_content")
+    entry = original.get("entry") if isinstance(original, dict) else None
+    if isinstance(entry, dict) and isinstance(parts := entry.get("parts"), list):
+        if any(isinstance(part, dict) and thread_message_metadata(part.get("metadata")) for part in parts):
+            return True
+    if any(edge.field == "metadata" for edge in page.fields.get(item.id, ())):
+        return None
+    return False
 
 
 async def read_page(objects: ImmutableObjectStore, pointer: DisplayPageRef) -> DisplayPage:

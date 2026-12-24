@@ -1485,6 +1485,11 @@ function Rows({
       data-reading-item={row.savedItem}
       data-reading-ordinal={row.position}
       data-message-id={row.kind === "input" ? row.id : undefined}
+      data-turn-input={
+        row.kind === "input" && row.position === turn?.input_position
+          ? ""
+          : undefined
+      }
       data-subagent-run-id={row.acpScope ? undefined : row.subagentRunId}
       className={
         row.kind === "tools" && row.nested ? styles.acpNestedTool : undefined

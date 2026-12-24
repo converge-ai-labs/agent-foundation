@@ -1,6 +1,12 @@
 import { useConnectivity } from "../shell/connection";
 import { useTranslation } from "../i18n";
-import { useCallback, useEffect, useState, type RefObject } from "react";
+import {
+  useEffectEvent,
+  useEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import {
   Button,
@@ -27,6 +33,26 @@ import styles from "./input-navigation.module.css";
 
 type InputItem = Schema<"InputPreview">;
 
+function isThreadMessage({ metadata }: Schema<"TranscriptPart">) {
+  const ui = metadata?.harness_ui;
+  return (
+    metadata?.source_id === "a13n-harness-ui.thread-message-context" ||
+    (!!ui && typeof ui === "object" && "thread_message" in ui)
+  );
+}
+
+// Unlike scrollIntoView, this never moves the transcript or the page.
+function revealCurrent(list: HTMLElement | null) {
+  const current = list?.querySelector<HTMLElement>("[aria-current]");
+  if (!list || !current || !list.clientHeight) return;
+  const top = current.offsetTop;
+  const bottom = top + current.offsetHeight;
+  if (top < list.scrollTop) list.scrollTop = top;
+  else if (bottom > list.scrollTop + list.clientHeight)
+    list.scrollTop = bottom - list.clientHeight;
+  return current;
+}
+
 export function InputNavigation({
   threadId,
   continuation,
@@ -35,7 +61,7 @@ export function InputNavigation({
   hasEarlier,
   hasLater = false,
   reader,
-  revision,
+  entries,
   onSelect,
 }: {
   threadId: string;
@@ -45,7 +71,7 @@ export function InputNavigation({
   hasEarlier: boolean;
   hasLater?: boolean;
   reader: RefObject<HTMLDivElement | null>;
-  revision: unknown;
+  entries: Schema<"TranscriptEntry">[];
   onSelect: (id: string) => void;
 }) {
   const { t } = useTranslation();
@@ -61,9 +87,27 @@ export function InputNavigation({
   // On phones the trigger floats over prose, so it appears while reading moves.
   const [scrolling, setScrolling] = useState(false);
   const waveOrigin = hovered ?? focused;
-  const needsDirectory = !!continuation && (hasEarlier || hasLater);
+  const rail = useRef<HTMLElement>(null);
+  const menu = useRef<HTMLElement>(null);
+  const inputs = new Map(
+    entries
+      .filter((entry) => entry.message_kind === "request")
+      .map((entry) => [entry.position, entry]),
+  );
+  const excluded = new Set<string>();
+  const unknown = new Set<string>();
+  for (const turn of turns) {
+    if (turn.schedule_origin || turn.thread_message) excluded.add(turn.turn_id);
+    else if (turn.thread_message == null) {
+      const input = inputs.get(turn.input_position);
+      if (input?.parts.some(isThreadMessage)) excluded.add(turn.turn_id);
+      else unknown.add(turn.turn_id);
+    }
+  }
+  const needsDirectory =
+    !!continuation && (hasEarlier || hasLater || unknown.size > 0);
   const query = useInfiniteQuery({
-    queryKey: ["thread", threadId, "inputs", continuation],
+    queryKey: ["thread", threadId, "inputs", continuation, inputsPath],
     enabled: needsDirectory,
     staleTime: Infinity,
     retry: retryHistoryRead,
@@ -76,6 +120,7 @@ export function InputNavigation({
             query: {
               expected_continuation_id: continuation ?? undefined,
               cursor: pageParam,
+              ...(shareId ? { navigation_only: true } : {}),
             },
           },
           signal: historySignal(signal),
@@ -96,10 +141,15 @@ export function InputNavigation({
     turns.map((turn) => [turn.turn_id, turn]),
   );
   const directoryItems: InputItem[] = [];
-  const seen = new Set<string>();
+  const seen = new Set(excluded);
   for (const page of query.data?.pages ?? []) {
     for (const turn of page.turns) {
-      if (seen.has(turn.turn_id)) continue;
+      if (
+        seen.has(turn.turn_id) ||
+        ("thread_message" in turn && turn.thread_message) ||
+        ("schedule_origin" in turn && turn.schedule_origin)
+      )
+        continue;
       seen.add(turn.turn_id);
       const loaded = loadedById.get(turn.turn_id);
       directoryItems.push(
@@ -111,7 +161,7 @@ export function InputNavigation({
   }
   const tailItems: InputItem[] = [];
   for (const turn of turns) {
-    if (seen.has(turn.turn_id)) continue;
+    if (seen.has(turn.turn_id) || unknown.has(turn.turn_id)) continue;
     seen.add(turn.turn_id);
     tailItems.push(turn);
   }
@@ -140,34 +190,56 @@ export function InputNavigation({
           .slice(0, 512) || t("Attachment"),
     });
   }
-  const update = useCallback(() => {
+  const navigable = new Set(
+    [...directoryItems, ...tailItems].map((item) => item.turn_id),
+  );
+  const update = useEffectEvent(() => {
     const element = reader.current;
     if (!element) return;
-    const top = element.getBoundingClientRect().top + 80;
-    const sections = [
-      ...element.querySelectorAll<HTMLElement>("[data-turn-id]"),
-    ];
-    const current =
-      sections.find(
-        (section) => section.getBoundingClientRect().bottom > top,
-      ) ?? sections.at(-1);
-    setActive(current?.dataset.turnId);
-  }, [reader]);
-  useEffect(update, [update, revision]);
+    const top = element.getBoundingClientRect().top;
+    let current: string | undefined;
+    for (const section of element.querySelectorAll<HTMLElement>(
+      "[data-turn-id]",
+    )) {
+      const id = section.dataset.turnId!;
+      if (!navigable.has(id)) continue;
+      const rect = section.getBoundingClientRect();
+      if (rect.top >= top + element.clientHeight) break;
+      if (rect.bottom <= top || !rect.height) continue;
+      if (rect.top > top + 80) {
+        current ??= id;
+        break;
+      }
+      current = id;
+    }
+    // A stretch of reports has no tick of its own. Keep the last direct input.
+    setActive(
+      (previous) =>
+        current ?? (previous && navigable.has(previous) ? previous : undefined),
+    );
+  });
+  useEffect(() => {
+    update();
+  }, [entries, turns, localInputs, query.data]);
   useEffect(() => {
     const element = reader.current;
     if (!element) return;
-    element.addEventListener("scroll", update, { passive: true });
+    const sync = () => update();
+    element.addEventListener("scroll", sync, { passive: true });
     const resize =
       typeof ResizeObserver === "undefined"
         ? undefined
-        : new ResizeObserver(update);
+        : new ResizeObserver(sync);
     if (element.firstElementChild) resize?.observe(element.firstElementChild);
     return () => {
-      element.removeEventListener("scroll", update);
+      element.removeEventListener("scroll", sync);
       resize?.disconnect();
     };
-  }, [reader, threadId, update]);
+  }, [reader, threadId]);
+  useEffect(() => {
+    if (!rail.current?.matches(":hover, :focus-within"))
+      revealCurrent(rail.current);
+  }, [active, query.data, waveOrigin]);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let revealed = false;
@@ -208,7 +280,6 @@ export function InputNavigation({
   }, [reader]);
   const select = (id: string) => {
     setOpen(false);
-    setActive(id);
     onSelect(id);
   };
   const totalCount = directoryItems.length + tailItems.length;
@@ -236,6 +307,16 @@ export function InputNavigation({
     : localError
       ? ArrowClockwise
       : DotsThree;
+  const preview = (item: InputItem) => item.preview.trim() || t("Input");
+  const label = (item: InputItem, number?: number) => {
+    if (number !== undefined && !item.preview.trim())
+      return t("Input {{number}}", { number });
+    const text = preview(item).replace(/\s+/g, " ");
+    const short = text.length > 96 ? `${text.slice(0, 95)}…` : text;
+    return number === undefined
+      ? short
+      : t("Input {{number}}: {{preview}}", { number, preview: short });
+  };
   const renderTick = (
     item: InputItem,
     visualIndex: number,
@@ -244,14 +325,7 @@ export function InputNavigation({
     <Tooltip key={item.turn_id}>
       <TooltipTrigger
         render={<button type="button" className={styles.tick} />}
-        aria-label={
-          number !== undefined
-            ? t("Input {{number}}: {{preview}}", {
-                number,
-                preview: item.preview,
-              })
-            : item.preview
-        }
+        aria-label={label(item, number)}
         aria-current={active === item.turn_id ? "location" : undefined}
         data-proximity={
           waveOrigin === undefined
@@ -272,7 +346,7 @@ export function InputNavigation({
             ? t("Input {{number}}", { number })
             : t("Input history")}
         </small>
-        <p>{item.preview}</p>
+        <p>{preview(item)}</p>
         <div className={styles.output}>
           <small>{t("Output")}</small>
           <p className={!item.output_preview ? styles.emptyOutput : undefined}>
@@ -286,12 +360,13 @@ export function InputNavigation({
     <button
       type="button"
       key={item.turn_id}
+      aria-label={label(item, number)}
       aria-current={active === item.turn_id ? "location" : undefined}
       onClick={() => select(item.turn_id)}
     >
       {number !== undefined && <small>{number}</small>}
       <span className={styles.menuPreview}>
-        <span>{item.preview}</span>
+        <span>{preview(item)}</span>
         <span className={styles.menuOutput}>
           {t("Output: {{output}}", {
             output: item.output_preview || t("No saved output"),
@@ -325,6 +400,7 @@ export function InputNavigation({
   return (
     <>
       <nav
+        ref={rail}
         className={styles.rail}
         aria-label={t("Input timeline")}
         onMouseLeave={() => setHovered(undefined)}
@@ -360,9 +436,14 @@ export function InputNavigation({
           >
             <ListBullets aria-hidden="true" />
           </PopoverTrigger>
-          <PopoverPopup side="bottom" align="start" className={styles.menu}>
+          <PopoverPopup
+            side="bottom"
+            align="start"
+            className={styles.menu}
+            initialFocus={() => revealCurrent(menu.current) ?? true}
+          >
             <PopoverTitle>{t("Input history")}</PopoverTitle>
-            <nav aria-label={t("Input history")}>
+            <nav ref={menu} aria-label={t("Input history")}>
               {directoryItems.length === 0 && menuMore}
               {directoryItems.map((item, index) =>
                 renderMenuButton(item, index + 1),

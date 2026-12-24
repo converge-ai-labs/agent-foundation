@@ -330,6 +330,7 @@ export function projectDisplay(
     }),
     turns: window.turns.map((turn) => ({
       ...turn,
+      thread_message: turn.thread_message ?? undefined,
       input_position: turn.input_ordinal,
       end_position: turn.end_ordinal,
       output_position: turn.output_ordinal,

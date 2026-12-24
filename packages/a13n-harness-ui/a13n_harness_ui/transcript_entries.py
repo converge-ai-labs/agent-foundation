@@ -29,7 +29,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-from a13n_harness_ui.background_input import ACTIVITY_SOURCES, BACKGROUND_NOTICE_SOURCES
+from a13n_harness_ui.background_input import ACTIVITY_SOURCES, BACKGROUND_NOTICE_SOURCES, thread_message_metadata
 from a13n_harness_ui.conversation import (
     TRANSCRIPT_PREFIX_LIMIT,
     TRANSCRIPT_TEXT_LIMIT,
@@ -79,8 +79,8 @@ def additional_input_count(messages: tuple[ModelMessage, ...]) -> int:
     return len(identities)
 
 
-def transcript_inputs(history: tuple[ModelMessage, ...], position_offset: int = 0) -> list[tuple[int, str, str]]:
-    inputs: list[tuple[int, str, str]] = []
+def transcript_inputs(history: tuple[ModelMessage, ...], position_offset: int = 0) -> list[tuple[int, str, str, bool]]:
+    inputs: list[tuple[int, str, str, bool]] = []
     for position, message in enumerate(history):
         metadata = message.metadata or {}
         if (
@@ -104,7 +104,10 @@ def transcript_inputs(history: tuple[ModelMessage, ...], position_offset: int = 
             ),
             None,
         )
-        inputs.append((position, source or f"entry:{position_offset + position}", excerpt_text(preview, 512)))
+        thread_message = any(thread_message_metadata(item.metadata.model_dump()) for item in content)
+        inputs.append(
+            (position, source or f"entry:{position_offset + position}", excerpt_text(preview, 512), thread_message)
+        )
     return inputs
 
 
@@ -118,7 +121,7 @@ def transcript_turns(
     inputs = transcript_inputs(history, position_offset)
     turns: list[TranscriptTurn] = []
     completed_set = set(completed)
-    for index, (position, identity, preview) in enumerate(inputs):
+    for index, (position, identity, preview, thread_message) in enumerate(inputs):
         end = inputs[index + 1][0] if index + 1 < len(inputs) else len(history)
         # Completion is recorded only by successful saved execution. A later
         # resume/checkpoint makes an old result provisional, not a completed turn.
@@ -148,6 +151,7 @@ def transcript_turns(
         turns.append(
             TranscriptTurn(
                 turn_id=identity,
+                thread_message=thread_message,
                 input_position=position,
                 end_position=end,
                 final_position=final_position,

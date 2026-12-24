@@ -49,6 +49,7 @@ from a13n_harness_ui.storage.display_pages import (
     DisplayField,
     DisplayPage,
     DisplayTurn,
+    input_thread_message,
     read_page,
     read_value,
     scope_preview,
@@ -81,6 +82,13 @@ class DisplayAccess:
 
     authorize: Callable[[str], Awaitable[None]]
     guest: bool = False
+
+
+def _window_turn(turn: DisplayTurn, page: DisplayPage, item: Item) -> DisplayTurn:
+    if turn.thread_message is not None or turn.input_ordinal != item.ordinal:
+        return turn
+    marked = input_thread_message(page, item)
+    return turn if marked is None else turn.model_copy(update={"thread_message": marked})
 
 
 class DisplayWindow(BaseModel):
@@ -731,10 +739,18 @@ class DisplayReader:
 
             index = bisect_right(page_turns, ordinal, key=lambda turn: turn.input_ordinal)
             turn = page_turns[index - 1] if index else None
-            if turn is not None and (ordinal >= turn.end_ordinal or turn.turn_id in turns):
+            if turn is not None and ordinal >= turn.end_ordinal:
                 turn = None
-            if turn is not None and scope.guest:
-                turn = turn.model_copy(update={"preview": "", "output_preview": None})
+            previous = turns.get(turn.turn_id) if turn is not None else None
+            if previous is not None:
+                # Backward scans see the answer before the input.
+                turn = _window_turn(previous, page, raw)
+                if turn is previous:
+                    turn = None
+            elif turn is not None:
+                turn = _window_turn(turn, page, raw)
+                if scope.guest:
+                    turn = turn.model_copy(update={"preview": "", "output_preview": None})
 
             first = min(ordinal, envelope.covered_first or ordinal)
             last = max(ordinal, envelope.covered_last or ordinal)
@@ -755,7 +771,11 @@ class DisplayReader:
                 }
             )
             envelope_bytes = len(candidate.model_dump_json().encode())
-            turn_bytes = (len(turn.model_dump_json().encode()) + bool(turns)) if turn is not None else 0
+            turn_bytes = 0
+            if turn is not None:
+                turn_bytes = len(turn.model_dump_json().encode()) + bool(turns)
+                if previous is not None:
+                    turn_bytes -= len(previous.model_dump_json().encode()) + 1
 
             unhydrated: Item | None = None
             metadata = projected.content.get("metadata")
@@ -938,9 +958,16 @@ class DisplayReader:
                 last = min(count, first + limit - 1)
             else:
                 first = max(1, count - limit + 1)
-            result = [
-                await self._project(scope, page, value)
-                async for page, value in self._range(display, first, last, turns)
+            result = []
+            inputs: dict[int, tuple[DisplayPage, Item]] = {}
+            async for page, value in self._range(display, first, last, turns):
+                inputs[value.ordinal] = page, value
+                result.append(await self._project(scope, page, value))
+            turns = [
+                _window_turn(turn, *inputs[turn.input_ordinal])
+                if turn.thread_message is None and turn.input_ordinal in inputs
+                else turn
+                for turn in turns
             ]
             if item is not None and not any((value.id, value.ordinal) == item for value in result):
                 raise _missing()

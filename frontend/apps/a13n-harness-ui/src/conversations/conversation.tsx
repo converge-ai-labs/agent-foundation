@@ -440,11 +440,14 @@ function ConversationContent({
   const draft = useDraft(threadId, "history");
   useDirectSubmissionRecovery(threadId, draft);
   const [selectedTurn, setSelectedTurn] = useState<string>();
+  const lastRenderedWindow = useRef(selectedTurn);
   const [historyReset, setHistoryReset] =
     useState<ReturnType<typeof rewindHistory>>();
   const [messageEditPending, setMessageEditPending] = useState(false);
   const [composerPreparing, setComposerPreparing] = useState(false);
-  const pendingJump = useRef<string | undefined>(undefined);
+  const pendingJump = useRef<{ id: string; inbox: boolean } | undefined>(
+    undefined,
+  );
   const pendingLivePost = useRef<{ runId: string; callId: string }>(undefined);
   const reader = useRef<HTMLDivElement>(null);
   const readingAnchor = useRef<ReadingAnchor | undefined>(undefined);
@@ -689,11 +692,16 @@ function ConversationContent({
     ? latestPage?.newer_cursor
     : latestPage.later_turns_cursor);
   const findTurn = useCallback(
-    (id: string) =>
-      [
-        ...(reader.current?.querySelectorAll<HTMLElement>("[data-turn-id]") ??
-          []),
-      ].find((element) => element.dataset.turnId === id),
+    ({ id, inbox }: { id: string; inbox: boolean }) => {
+      const sections =
+        reader.current?.querySelectorAll<HTMLElement>("[data-turn-id]") ?? [];
+      for (const section of sections) {
+        if (section.dataset.turnId !== id) continue;
+        // A partial window can contain only the answer or a later steer.
+        if (inbox || section.querySelector(":scope > [data-turn-input]"))
+          return section;
+      }
+    },
     [],
   );
   // An Inbox jump lands on its post inside the turn when that post is rendered.
@@ -704,7 +712,7 @@ function ConversationContent({
       element.scrollTop +=
         anchor.getBoundingClientRect().top -
         element.getBoundingClientRect().top -
-        16;
+        24;
       scrollIntent.sync(element);
       anchor.focus({ preventScroll: true });
       if (highlight) flashInboxPost(anchor);
@@ -723,19 +731,38 @@ function ConversationContent({
     },
     [landJump],
   );
-  const jumpToInput = (id: string) => {
+  const jumpToInput = (id: string, inbox = false) => {
     interruptScroll();
     earlierRead.current = null;
-    const target = findTurn(id);
-    pendingJump.current = id;
-    if (!target) setSelectedTurn(id);
-    else landSavedJump(target);
+    restoreScroll.current = "";
+    if (!inbox) pendingPost.current = undefined;
+    const jump = { id, inbox };
+    const target = findTurn(jump);
+    pendingJump.current = jump;
+    if (target) {
+      if (history.isPreviousHistory)
+        setSelectedTurn(lastRenderedWindow.current);
+      landSavedJump(target);
+    } else if (selectedTurn === id && history.isError) void history.retryRead();
+    else setSelectedTurn(id);
   };
   useLayoutEffect(() => {
-    if (!pendingJump.current || history.isPreviousHistory) return;
+    if (!pendingJump.current || history.isPending) return;
+    if (history.isPreviousHistory) {
+      if (history.isError) pendingJump.current = undefined;
+      return;
+    }
     const target = findTurn(pendingJump.current);
     if (target && reader.current) landSavedJump(target);
-  }, [entries, history.isPreviousHistory, findTurn, landSavedJump]);
+    else pendingJump.current = undefined;
+  }, [
+    entries,
+    history.isPreviousHistory,
+    history.isPending,
+    history.isError,
+    findTurn,
+    landSavedJump,
+  ]);
   const inboxItem = guest ? null : search.get("inbox");
   const [inboxProblem, setInboxProblem] = useState<unknown>();
   const [openingInboxItem, setOpeningInboxItem] = useState(false);
@@ -784,7 +811,7 @@ function ConversationContent({
               ),
             );
           pendingPost.current = item.tool_call_id ?? undefined;
-          jumpToInput(location.turn_id);
+          jumpToInput(location.turn_id, true);
         },
         (error: unknown) => setInboxProblem(error),
       )
@@ -1092,7 +1119,6 @@ function ConversationContent({
     ready: boolean;
   }>({ tail: undefined, end: 0, ready: false });
   const observedLiveSizes = useRef(new Map<string, number>());
-  const lastRenderedWindow = useRef(selectedTurn);
   const layoutTranscript = (liveBlocks?: DisplayBlock[]) => {
     const element = reader.current;
     if (!pageReady || !element || (!history.data && !publication)) return;
@@ -1520,8 +1546,14 @@ function ConversationContent({
       inline
       error={pageError}
       retry={() => {
-        if (history.error) void history.retryRead();
-        else reconcile();
+        if (history.error) {
+          if (selectedTurn && history.isPreviousHistory)
+            pendingJump.current = {
+              id: selectedTurn,
+              inbox: !!pendingPost.current,
+            };
+          void history.retryRead();
+        } else reconcile();
         if (selectors.error) void selectors.refetch();
         if (!rename && !inspection && metadata.error)
           void detail.refetch().then((updated) => {
@@ -1910,7 +1942,7 @@ function ConversationContent({
               hasEarlier={!!hasEarlier}
               hasLater={!!hasLater}
               reader={reader}
-              revision={entries}
+              entries={entries}
               onSelect={jumpToInput}
             />
           )}

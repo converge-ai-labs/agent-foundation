@@ -1531,6 +1531,53 @@ function mockConversationWindows() {
   });
 }
 
+it("opens the input window when the visible section has only the end of that turn", async () => {
+  mockConversationWindows();
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (request) => {
+    const url = new URL((request as Request).url);
+    if (!url.pathname.endsWith("/display") || url.searchParams.get("turn_id"))
+      return original(request);
+    return json(
+      displayFixture({
+        continuation_id: "initial:one",
+        earlier_turns_cursor: "before",
+        turns: [
+          {
+            turn_id: "old",
+            input_position: 0,
+            end_position: 2,
+            preview: "Earlier task",
+          },
+        ],
+        entries: [
+          {
+            position: 1,
+            message_kind: "response",
+            parts: [{ kind: "assistant", text: "Partial answer" }],
+          },
+        ],
+      }),
+    );
+  });
+  const { reader } = mountCheckpointReader();
+  expect(
+    (await screen.findByText("Partial answer"))
+      .closest("[data-turn-id]")
+      ?.getAttribute("data-turn-id"),
+  ).toBe("old");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Input 1: Earlier task" }),
+  );
+  await screen.findByText("Earlier answer");
+  expect(
+    reader.querySelector('[data-turn-id="old"] [data-turn-input]')?.textContent,
+  ).toContain("Earlier task");
+  expect(document.activeElement).toBe(
+    reader.querySelector('[data-turn-id="old"]'),
+  );
+});
+
 it("returns from a historical input without treating changes to that window as new tail output", async () => {
   mockConversationWindows();
   const { container } = mount(`/threads/${id}`);

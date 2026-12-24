@@ -471,6 +471,7 @@ class TranscriptTurn(SurfaceModel):
     """One ordinary input and its execution, including steering and resumes."""
 
     turn_id: str
+    thread_message: bool = False
     schedule_origin: ScheduleOrigin | None = None
     schedule_quiet: bool = False
     content_revision: str | None = None

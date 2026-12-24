@@ -6,6 +6,7 @@
   max-height: 65%;
   width: 34px;
   overflow-y: auto;
+  scroll-behavior: smooth;
   scrollbar-width: none;
   z-index: 2;
   display: flex;
@@ -105,11 +106,14 @@
   width: min(340px, calc(100vw - 32px));
 }
 .menu nav {
+  position: relative;
+  overscroll-behavior: contain;
   max-height: 50dvh;
   overflow-y: auto;
   margin-top: 12px;
 }
 .menu nav button {
+  min-height: 44px;
   display: flex;
   gap: 12px;
   width: 100%;
@@ -161,6 +165,9 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .rail {
+    scroll-behavior: auto;
+  }
   .tick span,
   .preview,
   .mobile {

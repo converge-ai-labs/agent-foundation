@@ -12,7 +12,7 @@ from a13n_stream_protocol.citations import project_citations
 from a13n_stream_protocol.display import Item
 
 from a13n_harness_ui.app_cards import APP_CARD_EVENT, parse_app_card
-from a13n_harness_ui.background_input import TOOL_COMPLETION_SOURCE
+from a13n_harness_ui.background_input import TOOL_COMPLETION_SOURCE, thread_message_metadata
 from a13n_harness_ui.conversation import (
     TRANSCRIPT_PREFIX_LIMIT,
     TRANSCRIPT_TEXT_LIMIT,
@@ -376,6 +376,7 @@ def display_turns(display: DisplayHistory, *, rows: list[_Row] | None = None) ->
         turns.append(
             TranscriptTurn(
                 turn_id=display_turn_key(first.items[0]),
+                thread_message=any(thread_message_metadata(part.get("metadata")) for part in first.parts),
                 schedule_origin=ScheduleOrigin.model_validate(origin)
                 if isinstance(origin := source.get("schedule_origin"), dict)
                 else None,

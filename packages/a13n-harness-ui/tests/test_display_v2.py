@@ -155,6 +155,114 @@ async def test_input_previews_skip_pages_and_externalized_tool_values(tmp_path, 
         ]
 
 
+def navigation_history():
+    original = history(210)
+    for index, item in enumerate(original.items[::2]):
+        if index in {3, 5}:
+            item.content.update(
+                schedule_origin={"schedule_id": "s", "occurrence_id": "o", "name_snapshot": "Daily"},
+                schedule_quiet=index == 5,
+            )
+        elif index % 2 or index >= 204:
+            item.content["entry"]["parts"][0]["metadata"] = {
+                "harness_ui": {"thread_message": {"source_thread_id": "other"}}
+            }
+    return original
+
+
+async def test_input_directory_pages_direct_inputs_across_report_only_suffix_without_message_reads(
+    tmp_path, monkeypatch
+):
+    async with selected(tmp_path, monkeypatch, navigation_history()) as (app, store, thread_id, ref, _):
+        read_model = store.objects.read_model
+
+        async def manifest_only(reference, model):
+            assert reference.object_kind not in {ObjectKind.display_page, ObjectKind.display_content}
+            return await read_model(reference, model)
+
+        monkeypatch.setattr(store.objects, "read_model", manifest_only)
+        first = await app.get_thread_input_previews(thread_id=thread_id, expected_continuation_id=ref.logical_digest)
+        assert len(first.turns) == 100 and first.next_cursor
+        last = await app.get_thread_input_previews(thread_id=thread_id, cursor=first.next_cursor, limit=2)
+        assert last.next_cursor is None
+        assert [turn.preview for turn in first.turns + last.turns] == [f"input {i}" for i in range(0, 204, 2)]
+        with pytest.raises(ThreadError, match="Cursor belongs"):
+            await app.get_thread_inputs(thread_id=thread_id, cursor=first.next_cursor, navigation_only=True)
+        with pytest.raises(ThreadError, match="Cursor belongs"):
+            await app.get_thread_input_previews(thread_id="another", cursor=first.next_cursor)
+
+
+@pytest.mark.parametrize("missing_overlay", [False, True])
+async def test_pre_flag_input_directory_reads_only_legacy_spans(tmp_path, monkeypatch, missing_overlay):
+    write = display_pages._write_span
+
+    def old_prefix(*args, **kwargs):
+        span = write(*args, **kwargs)
+        if kwargs["first_ordinal"] != 1:
+            return span
+        turns = tuple(
+            display_pages.DisplayTurn.model_validate(turn.model_dump(exclude={"thread_message"})) for turn in span.turns
+        )
+        return span.model_copy(update={"turns": () if missing_overlay else turns})
+
+    monkeypatch.setattr(display_pages, "_write_span", old_prefix)
+    original = history(4)
+    original.items[2].content["entry"]["parts"][0]["metadata"] = {
+        "harness_ui": {"thread_message": {"source_thread_id": "other"}},
+        "large": "private" * 5000,
+    }
+    original.items[4].content["entry"]["parts"].insert(
+        0,
+        {
+            "kind": "user",
+            "text": "Context",
+            "metadata": {"display": False, "source_id": "a13n-harness-ui.thread-message-context"},
+        },
+    )
+    original.items[1].content["entry"]["parts"][0]["text"] = "Long prose" * 5000
+    async with selected(tmp_path, monkeypatch, original) as (app, store, thread_id, ref, _):
+        seen = []
+        read_model = store.objects.read_model
+
+        async def record(reference, model):
+            seen.append(reference)
+            return await read_model(reference, model)
+
+        monkeypatch.setattr(store.objects, "read_model", record)
+        page = await app.get_thread_input_previews(thread_id=thread_id)
+        assert [turn.preview for turn in page.turns] == ["input 0", "input 3"]
+        assert sum(ref.object_kind == ObjectKind.display_page for ref in seen) == 1
+        if not missing_overlay:
+            (metadata,) = [ref for ref in seen if ref.object_kind == ObjectKind.display_content]
+            for window in ("raw", "conversation"):
+                seen.clear()
+                result = await store.display_reader.read_window(
+                    DisplayAccess(allowed), thread_id, ref.logical_digest, window=window
+                )
+                assert [turn.thread_message for turn in result.turns] == [False, None, True, False]
+                assert metadata not in seen
+
+
+async def test_guest_navigation_keeps_the_scoped_route_and_default_all_turns(tmp_path, monkeypatch):
+    from .test_sharing_webui import create_link, shared_server
+
+    monkeypatch.setattr(HarnessUiApp, "_migrate_display_sidecars", allowed)
+    async with shared_server(tmp_path) as (_, app, client):
+        _, thread_id, _, _ = await select_history(app, navigation_history(), legacy=False)
+        prefix, guest = await create_link(client, "thread", thread_id)
+        path = f"{prefix}/threads/{thread_id}"
+        assert (await client.get(path + "/display/inputs", headers=guest)).status_code == 404
+        all_turns = (await client.get(path + "/inputs", headers=guest, params={"limit": 6})).json()
+        assert len(all_turns["turns"]) == 6 and all_turns["turns"][1]["thread_message"]
+        assert all_turns["turns"][5]["schedule_quiet"]
+        navigation = (
+            await client.get(path + "/inputs", headers=guest, params={"navigation_only": True, "limit": 4})
+        ).json()
+        assert [turn["preview"] for turn in navigation["turns"]] == ["input 0", "input 2", "input 4", "input 6"]
+        mismatch = await client.get(path + "/inputs", headers=guest, params={"cursor": navigation["next_cursor"]})
+        assert mismatch.status_code >= 400 and "thread_history_cursor_mismatch" in mismatch.text
+
+
 async def test_window_walk_and_exact_hydration_do_not_pin_or_expand_unrequested_content(tmp_path, monkeypatch):
     suffix, full, arguments = calls_and_text()
     older = history(200)
