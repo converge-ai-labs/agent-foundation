@@ -3,7 +3,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 from a13n_harness.capabilities import BrowserUseCapability
-from a13n_harness.capabilities.browser import BrowserBackend, BrowserElement, BrowserError, BrowserObservation
+from a13n_harness.capabilities.browser import (
+    BrowserBackend,
+    BrowserElement,
+    BrowserError,
+    BrowserObservation,
+    BrowserTab,
+)
 from a13n_harness.capabilities.browser.actions import Click, Press, Ref
 from pydantic_ai import ToolReturn
 from pydantic_ai.exceptions import ModelRetry
@@ -103,6 +109,16 @@ async def test_unavailable_ref_is_not_forwarded_to_backend(tool, args, backend_m
         ("act", {"action": {"kind": "click", "target": {"kind": "visual", "screenshot": "", "x": 0.5, "y": 0.5}}}),
         ("wait", {"condition": {"kind": "element", "target": {"kind": "ref", "ref": ""}}}),
         ("tabs", {"action": "select"}),
+        ("tabs", {"action": "close"}),
+        ("tabs", {"tab": "t1"}),
+        ("tabs", {"url": "https://example.test"}),
+        ("tabs", {"action": "new", "tab": "t1"}),
+        ("tabs", {"action": "select", "tab": "t1", "url": "https://example.test"}),
+        ("tabs", {"action": "close", "tab": "t1", "url": "https://example.test"}),
+        ("dialog", {"text": "answer"}),
+        ("dialog", {"action": "dismiss", "text": "answer"}),
+        ("read", {"ref": "e1", "frame_index": 0}),
+        ("read", {"ref": "e1", "frame_index": 1}),
         ("files", {"action": "upload", "paths": ["/host/file"]}),
         ("files", {"action": "upload", "ref": "e9"}),
         ("files", {"ref": "e9"}),
@@ -115,6 +131,55 @@ async def test_handle_and_operation_argument_validation_still_requests_retry(too
     with pytest.raises(ModelRetry):
         await schema.call(schema.validator.validate_python(args), None)
     assert not backend.mock_calls
+
+
+async def test_tabs_dispatch_only_the_arguments_for_each_action():
+    backend = AsyncMock(spec=BrowserBackend)
+    backend.tabs.return_value = (BrowserTab(target="page", title="Example", url="about:blank", selected=True),)
+    schema = BrowserUseCapability(backend).get_toolset().tools["browser_tabs"].function_schema
+    for args, expected in (
+        ({}, ("list", "", "")),
+        ({"action": "new"}, ("new", "", "")),
+        ({"action": "new", "url": "https://example.test"}, ("new", "", "https://example.test")),
+        ({"action": "select", "tab": "t1"}, ("select", "page", "")),
+        ({"action": "close", "tab": "t1"}, ("close", "page", "")),
+    ):
+        action, target, url = expected
+        assert "[t1]" in await schema.call(schema.validator.validate_python(args), None)
+        backend.tabs.assert_awaited_with(action, target=target, url=url)
+    assert backend.tabs.await_count == 5
+
+
+@pytest.mark.parametrize(
+    "args,action,text",
+    [
+        ({}, "inspect", ""),
+        ({"action": "dismiss"}, "dismiss", ""),
+        ({"action": "accept"}, "accept", ""),
+        ({"action": "accept", "text": "answer"}, "accept", "answer"),
+    ],
+)
+async def test_dialog_dispatches_valid_actions(args, action, text):
+    backend = AsyncMock(spec=BrowserBackend)
+    schema = BrowserUseCapability(backend).get_toolset().tools["browser_dialog"].function_schema
+    await schema.call(schema.validator.validate_python(args), None)
+    backend.dialog.assert_awaited_once_with(action, text=text)
+
+
+@pytest.mark.parametrize(
+    "args,target,frame",
+    [({}, "", 0), ({"frame_index": 0}, "", 0), ({"frame_index": 2}, "", 2), ({"ref": "e1"}, "node", 0)],
+)
+async def test_read_dispatches_the_default_frame_explicit_frame_or_reference(args, target, frame):
+    backend = AsyncMock(spec=BrowserBackend)
+    backend.observe.return_value = BrowserObservation("Page", "revision", (BrowserElement("node", "Section"),))
+    tools = BrowserUseCapability(backend).get_toolset().tools
+    await tools["browser_observe"].function_schema.call({}, None)
+    schema = tools["browser_read"].function_schema
+    await schema.call(schema.validator.validate_python(args), None)
+    backend.read.assert_awaited_once_with(
+        "text", target=target, revision="revision", frame_index=frame, offset=0, limit=100
+    )
 
 
 async def test_target_discriminator_is_required_in_both_tool_schema_and_validation():

@@ -422,13 +422,15 @@ async def test_screenshot_hit_test_and_projection_keep_original_mount_and_coordi
             computer._observations[reference] = observation
             computer._accessibility.register_observation(observation, "one")
         tools = computer.get_toolset().tools
-        roots = await tools["computer_accessibility_roots"].function(
-            scope={
-                "kind": "screenshot_point",
-                "observation_id": reference,
-                "point": {"x": 500, "y": 250},
-            }
+        point = {"x": 500, "y": 250}
+        scope = {"kind": "screenshot_point", "observation_id": reference, "point": point}
+        rejected = await tools["computer_accessibility_roots"].function(
+            scope={**scope, "point": {**point, "unknown": True}}
         )
+        assert not rejected["ok"] and rejected["error"]["code"] == "environment_request_invalid"
+        assert calls == observed == []
+
+        roots = await tools["computer_accessibility_roots"].function(scope=scope)
         assert roots["ok"] and roots["alias"] == "one", roots
         assert calls == [(observation, ComputerPoint(x=400, y=100))]
         projected = await tools["computer_accessibility_inspect"].function(

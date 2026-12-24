@@ -538,15 +538,18 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
         async def browser_read(
             kind: BrowserReadKind = "text",
             ref: str = "",
-            frame_index: Annotated[int, Field(ge=0, le=31)] = 0,
+            frame_index: Annotated[int, Field(ge=0, le=31)] | None = None,
             offset: Annotated[int, Field(ge=0)] = 0,
             limit: Annotated[int, Field(ge=1, le=500)] = 100,
             browser: str | None = None,
         ) -> str:
             """Read rendered text, links, table rows or form values from one frame or referenced region.
+            Supply either ref or frame_index. Without either, reads frame 0.
             Preserves actionable refs. Follow next_offset for more items and next_frame for other frames.
             Table cells identify headers and spans. Password values are redacted. No HTTP fetching.
             """
+            if ref and frame_index is not None:
+                raise ModelRetry("Supply either ref or frame_index, not both.")
             state = select(browser, "read")
             backend = state.binding.backend
             target = state.target(ref) if ref else ""
@@ -558,7 +561,7 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
                     kind,
                     target=target,
                     revision=state.revision,
-                    frame_index=frame_index,
+                    frame_index=0 if frame_index is None else frame_index,
                     offset=offset,
                     limit=limit,
                 ),
@@ -672,15 +675,19 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
         async def browser_tabs(
             action: BrowserTabAction = "list", tab: str = "", url: str = "", browser: str | None = None
         ) -> str:
-            """List, open, select or close tabs accessible to this binding. Use returned t references."""
+            """List, open, select or close tabs accessible to this binding.
+            Supply a returned tab reference for select or close, and an optional URL only for new.
+            """
+            uses_tab = action in {"select", "close"}
+            if uses_tab != bool(tab):
+                raise ModelRetry("Supply a tab reference for select or close; omit it for list or new.")
+            if url and action != "new":
+                raise ModelRetry("Supply a URL only for new.")
             state = select(browser, "tabs")
             backend = state.binding.backend
             target = state.tabs.get(tab)
-            if action in {"select", "close"}:
-                if not tab:
-                    raise ModelRetry("Supply a tab reference for select or close.")
-                if target is None:
-                    return _handle_unavailable("tab")
+            if uses_tab and target is None:
+                return _handle_unavailable("tab")
             result = await guarded(state, backend.tabs(action, target=target or "", url=url))
             if isinstance(result, str):
                 return result
@@ -704,7 +711,11 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
             text: Annotated[str, Field(max_length=4096)] = "",
             browser: str | None = None,
         ) -> str:
-            """Inspect or answer a pending JavaScript alert/confirm/prompt. Handle native OS dialogs directly in the browser."""
+            """Inspect or answer a pending JavaScript alert/confirm/prompt.
+            Supply optional prompt text only for accept. Handle native OS dialogs directly in the browser.
+            """
+            if text and action != "accept":
+                raise ModelRetry("Supply prompt text only for accept.")
             state = select(browser, "dialog")
             backend = state.binding.backend
             result = await guarded(state, backend.dialog(action, text=text))

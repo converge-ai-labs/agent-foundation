@@ -64,7 +64,7 @@ class ComputerScreenshot:
 class ComputerRegion(BaseModel):
     """Half-open rectangle edges in the source observation's coordinate frame."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
     left: int = Field(ge=0)
     top: int = Field(ge=0)
     right: int = Field(ge=0)
@@ -97,7 +97,7 @@ class ComputerZoom:
 
 
 class ComputerPoint(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
     x: int = Field(ge=0)
     y: int = Field(ge=0)
 

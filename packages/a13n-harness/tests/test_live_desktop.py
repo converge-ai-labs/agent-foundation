@@ -784,6 +784,33 @@ async def test_unknown_click_option_rejects_the_batch_before_any_input():
             await asyncio.wait_for(consume, 3)
 
 
+@pytest.mark.parametrize("batch", [False, True], ids=["click", "batch"])
+async def test_unknown_point_field_rejects_input_before_dispatch(batch):
+    computer = _ScreenComputer("desktop")
+    model = _Model(supports_image_input=True)
+    stream = _executable().live(
+        model=model, environments={"desktop": computer.mount()}, desktop=LiveDesktopConfig("control", "desktop")
+    )
+    async with stream:
+        consume = asyncio.create_task(_collect(stream))
+        try:
+            computer.frames.put_nowait((b"desktop", (640, 480)))
+            await _image(model)
+            point = {"x": 125, "y": 550, "unknown": True}
+            if batch:
+                tool = "computer_batch"
+                args = {"steps": [{"kind": "type_text", "text": "Sample"}, {"kind": "click", "point": point}]}
+            else:
+                tool = "computer_click"
+                args = {"point": point}
+            result = await _call(model, tool, json.dumps({"observation_id": "live", **args}), call_id="bad-point")
+            assert result.failed and "unknown" in result.output
+            assert not computer.inputs
+        finally:
+            await stream.close()
+            await asyncio.wait_for(consume, 3)
+
+
 async def test_native_tool_call_dispatches_batch_with_typed_steps():
     computer = _ScreenComputer("desktop")
     model = _Model(supports_image_input=True)
