@@ -51,7 +51,7 @@ dependencies = [
 boxd = ["boxd>=0.3.1,<0.4"]
 docker = ["docker>=7.2,<7.3"]
 e2b = [
-    "e2b>=2.46.4,<2.69",
+    "e2b>=2.46.4,<2.67",
 ]
 modal = ["modal>=1.5.5,<1.8"]
 kubernetes = [
