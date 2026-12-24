@@ -263,19 +263,22 @@ def test_prompt_rejects_malformed_media_and_limits_before_staging(monkeypatch):
         assert error.value.code == -32602
 
 
-def test_tool_paths_resolve_from_cwd_and_allow_only_active_roots(tmp_path):
+def test_tool_paths_require_absolute_paths_inside_the_observed_alias_root(tmp_path):
     first, second = tmp_path / "one", tmp_path / "two"
     first.mkdir()
     second.mkdir()
-    tool = AcpTool("edit", "edit", (first, second))
-    tool.add_location("local.py")
-    tool.applied_edit({"file_path": "../two/change.py", "before": "a", "after": "b"})
-    tool.add_location(str(tmp_path / "outside"))
+    tool = AcpTool("edit", "edit", {"one": first, "two": second})
+    change = (second / "change.py").as_posix()
+    for alias, path in (("two", "change.py"), ("one", change), ("device", change), (None, change)):
+        tool.add_location(alias, path)
+        tool.applied_edit({"alias": alias, "file_path": path, "before": "a", "after": "b"})
+        assert not tool.locations and tool.diff is None
+
+    tool.add_location("one", (first / "local.py").as_posix())
+    tool.applied_edit({"alias": "two", "file_path": change, "before": "a", "after": "b"})
     assert [location.path for location in tool.locations] == [str(first / "local.py"), str(second / "change.py")]
     assert tool.diff.path == str(second / "change.py")
-    remote = AcpTool("edit", "edit", ())
-    remote.applied_edit({"file_path": str(second / "change.py"), "before": "a", "after": "b"})
-    assert not remote.locations and remote.diff is None
+    assert (tool.diff.old_text, tool.diff.new_text) == ("a", "b")
 
 
 @pytest.mark.anyio
@@ -588,3 +591,64 @@ async def test_failed_load_keeps_previous_session_and_late_refresh_cannot_reopen
         await refresh
         client.session_update.assert_not_awaited()
         assert (await agent.session_status(sid)).status == "saved"
+
+
+@pytest.mark.parametrize(
+    ("root", "nested", "file"),
+    [
+        ("/work", "/work/config", "/work/config/a"),
+        ("C:/Work", "C:/Work/config", r"c:\work\CONFIG\a"),
+        ("//server/share/Work", "//server/share/Work/config", r"\\Server\share\work\config\a"),
+    ],
+)
+def test_acp_peer_requires_native_absolute_paths_and_checks_the_deepest_mount(root, nested, file):
+    from a13n_harness.environment.models import (
+        ENVIRONMENT_ACTION_DISPATCH,
+        FILE_EXECUTION_ACTIONS,
+        FILE_READ_ACTIONS,
+        EnvironmentDescriptor,
+        EnvironmentPermissionSet,
+    )
+    from a13n_harness.environment.mounts import EnvironmentMountInfo, EnvironmentSnapshot
+    from a13n_harness_ui.environment_paths import AcpLocalPaths
+
+    def mount(name, directory, actions):
+        permissions = EnvironmentPermissionSet(operations=actions)
+        descriptor = EnvironmentDescriptor(
+            generation="one",
+            permissions=permissions,
+            operation_families=frozenset(ENVIRONMENT_ACTION_DISPATCH[action].family for action in actions),
+            working_directory=directory,
+            path_style="posix" if root == "/work" else "windows",
+        )
+        return EnvironmentMountInfo(
+            name=name,
+            provider_type="direct_local",
+            descriptor=descriptor,
+            permission_ceiling=permissions,
+            default_working_directory=directory,
+        )
+
+    paths = AcpLocalPaths(
+        EnvironmentSnapshot(
+            mounts=(mount("main", root, FILE_EXECUTION_ACTIONS), mount("configuration", nested, FILE_READ_ACTIONS)),
+            default_mount="main",
+        )
+    )
+    assert paths(None, "terminal").path == root
+    assert paths(file, "read").alias == "configuration"
+    assert paths(root + "/config-other", "write").alias == "main"
+    for operation in ("write", "terminal"):
+        with pytest.raises(ValueError, match="permit"):
+            paths(file, operation)
+    for invalid in ("a", root + "-other/a", root + "/config/../a"):
+        with pytest.raises(ValueError, match="absolute path"):
+            paths(invalid, "read")
+
+
+def test_acp_grep_location_requires_a_registered_local_alias(tmp_path):
+    results = {"matches": {"a:3": {"file_path": str(tmp_path / "a"), "line_number": 3}}}
+    for alias in (None, "build", "primary"):
+        tool = AcpTool("one", "grep", {"primary": tmp_path}, tool_id="filesystem.grep")
+        tool.finish({"alias": alias, **results}, outcome="success")
+        assert [location.line for location in tool.locations] == ([3] if alias == "primary" else [])

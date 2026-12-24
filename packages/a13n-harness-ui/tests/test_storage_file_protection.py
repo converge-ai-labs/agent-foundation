@@ -128,9 +128,9 @@ async def test_native_reads_preserve_sqlite_locks_across_external_connection_clo
                 # database and SHM, dropping this process's SQLite locks.
                 if surface == "search":
                     result = await files.search_text(
-                        FileTextSearchRequest(root="/", pattern="checkpoint marker", max_matches=10)
+                        FileTextSearchRequest(root=tmp_path.as_posix(), pattern="checkpoint marker", max_matches=10)
                     )
-                    assert [match.path for match in result.matches] == ["/notes.txt"]
+                    assert [match.path for match in result.matches] == [(tmp_path / "notes.txt").as_posix()]
                 elif surface == "preview":
                     host = HostFiles(enabled=True)
                     for target in (path, Path(f"{path}-shm")):
@@ -257,7 +257,7 @@ async def test_other_project_sqlite_files_remain_readable(tmp_path: Path, protec
     files = _files(tmp_path)
     host = HostFiles(enabled=True)
     try:
-        assert await files.read_bytes("/project.sqlite3", length=len(header)) == header
+        assert await files.read_bytes(project_path.as_posix(), length=len(header)) == header
         assert (await host.info(FileReadRequest(path=str(project_path)))).entry.kind == "file"
         assert (await host.read_text(FileReadRequest(path=str(project_path)))).presentation == "binary"
         assert attachments.read_attachment(project_path).data.startswith(header)

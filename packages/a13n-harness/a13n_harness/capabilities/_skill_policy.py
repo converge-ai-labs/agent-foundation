@@ -88,6 +88,7 @@ class FilePathTrigger(_TriggerValue):
     """Match a logical path or a glob anchored by a literal component."""
 
     kind: Literal["file_path"] = "file_path"
+    alias: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     path: str = Field(min_length=1, max_length=1024)
 
     @field_validator("path")
@@ -248,6 +249,9 @@ def parse_skill_frontmatter_policy(frontmatter: Mapping[Any, object]) -> _SkillF
         raise ValueError(f"triggers must be a list of at most {MAX_SKILL_TRIGGERS} entries")
     rules: list[SkillTrigger] = []
     for rule in raw:
+        if isinstance(rule, dict) and rule.keys() == {"alias", "path"}:
+            rules.append(FilePathTrigger.model_validate(rule))
+            continue
         if not isinstance(rule, dict) or len(rule) != 1:
             raise ValueError("Each skill trigger must contain exactly one shell, path, tool, or tool_group entry")
         kind, value = next(iter(rule.items()))

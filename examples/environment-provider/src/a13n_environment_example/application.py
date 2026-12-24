@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +10,7 @@ from pathlib import Path
 from a13n_harness.environment.execution import EnvironmentExecution
 from a13n_harness.environment.models import EnvironmentState
 from a13n_harness.providers.environment.direct_local.provider import DIRECT_LOCAL
+from a13n_harness.providers.environment.local_envd.configuration import local_envd_path
 from a13n_harness.providers.environment.local_envd.provider import LOCAL_ENVD
 from a13n_harness.providers.environment.local_envd.runtime import (
     LocalEnvdProviderRuntime,
@@ -21,7 +21,6 @@ from a13n_service.providers.environment.errors import observed_environment_state
 from a13n_service.providers.environments.docker.definition import DOCKER
 
 DEFAULT_EXAMPLE_DOCKER_IMAGE = "a13n-sandbox:local"
-_MESSAGE_PATH = "/provider-example.txt"
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,12 +64,12 @@ async def run_local_envd(workspace: Path, *, executable: Path | None = None) -> 
         allocate_private_runtime=TemporaryLocalEnvdRuntimeAllocator(),
     ) as runtime:
         connector = LOCAL_ENVD.execution_connector(
-            {"working_directory": _device_path(root)},
+            {"working_directory": local_envd_path(root)},
             environment_id="local-envd-example",
             runtime=runtime,
         )
         async with await connector.open() as execution:
-            text = await _write_and_read(execution, path=_device_path(root / "provider-example.txt"))
+            text = await _write_and_read(execution)
     return StatelessExampleResult(
         connector.provider_key, connector.environment_id, text, root, root.is_dir(), connector.state
     )
@@ -101,7 +100,7 @@ async def run_docker(*, image: str = DEFAULT_EXAMPLE_DOCKER_IMAGE) -> DockerExam
                 first_text = await _write_and_read(first)
             async with await connector.open() as second:
                 assert second.operations.files is not None
-                reentered_text = (await second.operations.files.read_text(_MESSAGE_PATH)).text
+                reentered_text = (await second.operations.files.read_text(_message_path(second))).text
 
         async def destroy():
             if state is not None:
@@ -130,12 +129,12 @@ async def _run_with_cleanup[T](operation: Callable[[], Awaitable[T]], cleanup: C
                 raise BaseExceptionGroup("Target use and cleanup failed", [primary, error]) from None
 
 
-def _device_path(path: Path) -> str:
-    value = path.as_posix()
-    return f"/{value}" if os.name == "nt" else value
+def _message_path(execution: EnvironmentExecution) -> str:
+    return f"{execution.descriptor.require_working_directory().rstrip('/')}/provider-example.txt"
 
 
-async def _write_and_read(execution: EnvironmentExecution, *, path: str = _MESSAGE_PATH) -> str:
+async def _write_and_read(execution: EnvironmentExecution) -> str:
+    path = _message_path(execution)
     files = execution.operations.files
     assert files is not None
     await files.write_text(path, f"hello from {execution.provider_key}\n", mode="upsert")

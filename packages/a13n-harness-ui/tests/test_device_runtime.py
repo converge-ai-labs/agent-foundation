@@ -258,7 +258,7 @@ async def test_device_browsing_and_independent_sessions_share_carrier(tmp_path, 
                     assert len(set(opened)) == 2
                     assert first.descriptor.generation != second.descriptor.generation
                     assert first.operations.files is not None and second.operations.files is not None
-                    path = device_path(root / "retained.txt")
+                    path = (root / "retained.txt").as_posix()
                     await first.operations.files.write_text(path, "retained", mode="create")
                     await first.close()
                     assert (await second.operations.files.read_text(path)).text == "retained"
@@ -298,8 +298,10 @@ async def test_device_browsing_and_independent_sessions_share_carrier(tmp_path, 
                         host_refs={},
                     ) as bound:
                         await plan.runtime._activate()
-                        assert bound.resolve_path("retained.txt").path == device_path(root / "retained.txt")
-                        assert (await bound.files.read_text("retained.txt")).text == "retained"
+                        selection = await bound.resolve_files("retained.txt")
+                        assert selection.require_resolved_path().path == (root / "retained.txt").as_posix()
+                        async with bound.open_files(selection) as files:
+                            assert (await files.read_text("retained.txt")).text == "retained"
                 finally:
                     finalized = plan.finalization
                 assert finalized.cleanup_errors == ()
@@ -389,22 +391,25 @@ async def test_root_runs_use_remote_tools_skills_and_continue_session(
                 device_id=recipe.id, alias="build", working_directory=device_path(root)
             )
             thread = await app.create_thread(defaults=NewThreadDefaults(project_id="project-main"))
-            # Explicit aggregate paths prove these calls use EIP even though the
-            # fixture daemon and Host happen to share this machine's filesystem.
-            remote_output = f"/environment/build{device_path(root / 'output.txt')}"
+            from a13n_harness_ui.directory_aliases import local_root_aliases
+
+            local = local_root_aliases((str(workspace),), reserved=("build",))[0]
+            remote_output = (root / "output.txt").as_posix()
             outside = root.parent / "outside-working-directory.txt"
             outside.write_text("Device files are not confined to the selected cwd")
             calls = (
                 ("view", {"file_path": "source.txt"}),
-                ("view", {"file_path": f"/environment/build{device_path(skill)}"}),
-                ("view", {"file_path": str(workspace / "source.txt")}),
-                ("write", {"file_path": remote_output, "content": "Written through a model tool"}),
-                ("view", {"file_path": remote_output}),
-                ("view", {"file_path": f"/environment/build{device_path(outside)}"}),
+                ("view", {"alias": "build", "file_path": skill.as_posix()}),
+                ("view", {"alias": local, "file_path": str(workspace / "source.txt")}),
+                ("view", {"alias": "build", "file_path": str(workspace / "source.txt")}),
+                ("write", {"alias": "build", "file_path": remote_output, "content": "Written through a model tool"}),
+                ("view", {"alias": "build", "file_path": remote_output}),
+                ("view", {"alias": "build", "file_path": outside.as_posix()}),
             )
             expected = (
                 "Remote device source" if default_environment == "build" else "Local workspace source",
                 "Remote build instructions from the Device.",
+                "Local workspace source",
                 "Local workspace source",
                 "output.txt",
                 "Written through a model tool",
@@ -476,6 +481,12 @@ async def test_root_runs_use_remote_tools_skills_and_continue_session(
                 assert (root / "output.txt").read_text() == "Written through a model tool"
                 assert not (workspace / "output.txt").exists()
             assert (await app.get_thread(thread.thread_id)).thread.configuration == thread.configuration
+            page = await app.get_thread_transcript(thread_id=thread.thread_id)
+            results = {
+                part.tool_call_id: part for entry in page.entries for part in entry.parts if part.kind == "tool_result"
+            }
+            assert [loc.alias for loc in results["call-3"].host_locations] == [local]
+            assert not results["call-4"].host_locations
             assert observed == [name for name, _ in calls] * (4 if mode == "goal" else 2)
             assert (await app.get_thread(thread.thread_id)).continuation_id is not None
             assert (await app.device_info(recipe.id)).available
@@ -577,7 +588,7 @@ async def test_optional_remote_is_offline_then_recovers_on_the_same_device(tmp_p
         assert capture.default_environment == "build"
         assert await repository.get(thread.thread_id, recipe.id) == previous
         instructions, mount_context = requests[-1]
-        (build,) = (mount for mount in mount_context["mounts"] if mount["name"] == "build")
+        (build,) = (mount for mount in mount_context["mounts"] if mount["alias"] == "build")
         assert "build-fixture" not in instructions
         assert mount_context["default_mount"] == "build"
         assert build["availability"] == "unavailable"
@@ -613,7 +624,7 @@ async def test_optional_remote_is_offline_then_recovers_on_the_same_device(tmp_p
             assert current.session.descriptor.generation != previous.session.descriptor.generation
             assert current.session.descriptor.session_id != previous.session.descriptor.session_id
             instructions, mount_context = requests[-1]
-            (build,) = (mount for mount in mount_context["mounts"] if mount["name"] == "build")
+            (build,) = (mount for mount in mount_context["mounts"] if mount["alias"] == "build")
             assert "build-fixture" in instructions
             assert build["reason"] == "session_replaced"
 
@@ -684,7 +695,7 @@ async def test_restart_reuses_captured_device_recipe_and_session(tmp_path, monke
                     parts=[
                         ToolCallPart(
                             "view",
-                            {"file_path": f"/environment/build{device_path(root / 'proof.txt')}"},
+                            {"alias": "build", "file_path": (root / "proof.txt").as_posix()},
                             tool_call_id="remote",
                         )
                     ]
@@ -905,9 +916,10 @@ async def test_acp_device_tools_and_local_callbacks(tmp_path, monkeypatch, mixed
     async def resolve(self, model_id, **kwargs):
         return TestModel()
 
-    async def permission(self, call, options):
+    async def permission(self, call, options, *, targets):
+        assert targets == ("build: .",)
         self.require_active()
-        approvals.append(call.raw_input)
+        approvals.append(targets)
         return "allow"
 
     monkeypatch.setattr(AgentToolReviewer, "review", review)
@@ -915,7 +927,7 @@ async def test_acp_device_tools_and_local_callbacks(tmp_path, monkeypatch, mixed
     monkeypatch.setattr(AcpInputs, "permission", permission)
     monkeypatch.setenv("DEVICE_TOKEN", TOKEN)
     config = _ui_peer_config(
-        tmp_path, "option-defaults", "unique-session", f"device-root={device_path(tmp_path / 'remote')}"
+        tmp_path, "option-defaults", "unique-session", f"device-root={(tmp_path / 'remote').as_posix()}"
     )
     if mixed:
         config.write_text(config.read_text() + "tools:\n  execution: {mode: auto, foreground_wait_seconds: 0}\n")
@@ -989,22 +1001,23 @@ async def test_acp_device_tools_and_local_callbacks(tmp_path, monkeypatch, mixed
             assert "Device source" in str(payload["remote"])
             assert "device-shell" in str(payload["shell"])
             assert payload["retained"] == mixed
-            assert Path(payload["spill"]).is_relative_to(scratch)
-            assert len(approvals) == 1 and "device-shell" in str(approvals[0])
-            assert approvals[0]["alias"] == "build"
+            assert payload["spill"]["alias"] == "thread-files" and Path(payload["spill"]["path"]).is_relative_to(
+                scratch
+            )
+            assert approvals == [("build: .",)]
             # The one remote command is reviewed again after inline approval.
             assert [request.approved for request in remote_reviews] == [False, True]
             assert len({request.tool_call_id for request in remote_reviews}) == 1
             for request in remote_reviews:
-                assert [mount["name"] for mount in request.context["mounts"]] == ["build"]
+                assert [mount["alias"] for mount in request.context["mounts"]] == ["build"]
                 assert request.context["default_mount"] == (None if mixed else "build")
             assert len(local_reviews) == (2 if mixed else 1)
             for request in local_reviews:
-                names = {mount["name"] for mount in request.context["mounts"]}
+                names = {mount["alias"] for mount in request.context["mounts"]}
                 assert "build" not in names
                 assert ({"primary", "second"} if mixed else {"thread-files"}) <= names
                 assert request.context["default_mount"] == ("primary" if mixed else "thread-files")
-            assert "/environment/build" in str(payload["context"])
+            assert "build" in str(payload["context"]) and "/environment/build" not in str(payload["context"])
             assert "summarize" not in payload["tools"]
             assert {item.id: item.value for item in await app.acp_options(thread.thread_id)}["mode"] == "plan"
             if mixed:

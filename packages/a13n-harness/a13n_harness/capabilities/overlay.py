@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from time import monotonic
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai import RunContext
@@ -15,6 +15,9 @@ from pydantic_ai.toolsets import FunctionToolset
 from a13n_harness.context import AgentContext
 from a13n_harness.errors import DefinitionError
 from a13n_harness.tools.metadata import HarnessTool, HarnessToolMetadata, ToolOutputPolicy
+
+if TYPE_CHECKING:
+    from a13n_harness.toolsets.codeact import CodeActToolPolicy
 
 OVERLAY_CAPABILITY_ID = "a13n.overlay"
 type _Coordinate = Annotated[int, Field(strict=True, ge=0, le=1000)]
@@ -119,6 +122,14 @@ class OverlayCapability(AbstractCapability[AgentContext]):
         return active
 
 
+class _OverlayToolset(FunctionToolset[AgentContext]):
+    @property
+    def codeact_policy(self) -> CodeActToolPolicy:
+        from a13n_harness.toolsets.codeact import CodeActToolPolicy
+
+        return CodeActToolPolicy(default=True)
+
+
 @dataclass(init=False)
 class _OverlayRunCapability(OverlayCapability):
     def __init__(self, context: AgentContext, *, target: OverlayTarget | None = None) -> None:
@@ -131,7 +142,7 @@ class _OverlayRunCapability(OverlayCapability):
         self._expires_at: float | None = None
 
     def get_toolset(self) -> FunctionToolset[AgentContext]:
-        return FunctionToolset(
+        return _OverlayToolset(
             tools=[
                 HarnessTool(
                     self.overlay_set,
@@ -164,6 +175,9 @@ class _OverlayRunCapability(OverlayCapability):
         ttl_ms: Annotated[int | None, Field(ge=0)] = 3000,
     ) -> dict[str, int | bool | str]:
         """Draw, replace or remove application-rendered desktop annotations in normalized 0-1000 coordinates."""
+        live = self._context._live_desktop if isinstance(self._context, AgentContext) else None
+        if live is not None and not live.tool_entry_current():
+            return {"ok": False, "message": "Desktop control was interrupted."}
         if self.updates_paused:
             return {"ok": False, "message": "Desktop annotations are paused."}
         self._expire()

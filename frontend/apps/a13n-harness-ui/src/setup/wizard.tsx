@@ -1,3 +1,4 @@
+import { useModelChoices, ModelChoicesStatus } from "./model-choices";
 import { LanguageChoice } from "../i18n/language";
 import { useTranslation } from "../i18n";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -139,11 +140,7 @@ export function SetupWizard({
     configureDefaults &&
     !!selection.shell_review &&
     !selection.shell_review_model;
-  const connectionsQuery = useQuery({
-    queryKey: ["model-choices"],
-    queryFn: ({ signal }) =>
-      result(client.GET("/api/models/choices", { signal })),
-  });
+  const connectionsQuery = useModelChoices();
   const [acpOpen, setAcpOpen] = useState(!!acp);
   const [additionalAcpOpen, setAdditionalAcpOpen] = useState(false);
   const findPresets =
@@ -680,10 +677,8 @@ export function SetupWizard({
                 )}
                 {draft.step === 1 && draft.track && (
                   <>
-                    <ErrorNotice error={connectionsQuery.error} />
-                    {connectionsQuery.isPending ? (
-                      <p role="status">{t("Loading model connections…")}</p>
-                    ) : (
+                    <ModelChoicesStatus query={connectionsQuery} />
+                    {connectionsQuery.data && (
                       <SetupConnections
                         track={draft.track}
                         engine={

@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import urljoin
 
+import anyio
 import httpx2
 import pytest
 from a13n_harness import HarnessInstrumentation, HarnessTraceContent
@@ -24,7 +25,7 @@ from a13n_service.infra.db import transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.telemetry import correlation_attributes, open_instrumentation
-from a13n_service.providers.traces import MAX_RESPONSE_BYTES, TraceProvider
+from a13n_service.providers.traces import MAX_RESPONSE_BYTES, SpanPage, SpanQuery, TraceProvider
 from a13n_service.providers.traces.langfuse import Langfuse
 from a13n_service.providers.traces.logfire import Logfire
 from a13n_service.resources.agents.routes import router as agents_router
@@ -381,7 +382,11 @@ async def test_tracing_exports_to_the_configured_backend(
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "5.5")
     with patch.object(Session, "post", autospec=True, side_effect=Session.post) as post:
         async with open_instrumentation(
-            configure(backend), metered=False, content=HarnessTraceContent.NONE
+            configure(backend),
+            metered=False,
+            content=HarnessTraceContent.NONE,
+            environment="staging",
+            release="2026.12",
         ) as instrumentation:
             assert instrumentation is not None and instrumentation.trace_content is HarnessTraceContent.NONE
             tracer = instrumentation.get_tracer("test")
@@ -402,6 +407,9 @@ async def test_tracing_exports_to_the_configured_backend(
         decoded = decompress(request.content)
         assert len(decoded) <= budget
         message = ExportTraceServiceRequest.FromString(decoded)
+        resource = {a.key: a.value.string_value for a in message.resource_spans[0].resource.attributes}
+        assert resource["deployment.environment.name"] == "staging"
+        assert resource["langfuse.release"] == "2026.12"
         names.extend(
             span.name for resource in message.resource_spans for scope in resource.scope_spans for span in scope.spans
         )
@@ -427,6 +435,14 @@ def test_telemetry_settings_select_one_complete_backend() -> None:
     ).trace_config()
     assert selected == Langfuse("https://cloud.langfuse.com", "pk-lf-1", "sk-lf-1", 10)
     assert "sk-lf-1" not in repr(selected)
+    config = {"trace_backend": "langfuse", "trace_url": "https://cloud.langfuse.com", "langfuse_secret_key": "sk-lf-1"}
+    for fields in ({}, {"langfuse_public_key": "pk", "langfuse_project_id": "project"}):
+        with pytest.raises(ValidationError, match="exactly one"):
+            Telemetry.model_validate({**config, **fields})
+    for field in ("trace_environment", "trace_release", "langfuse_project_id"):
+        for value in (" ", "x" * 257):
+            with pytest.raises(ValidationError, match=field):
+                Telemetry.model_validate({field: value})
 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])
@@ -583,6 +599,93 @@ async def test_workspace_traces_page_through_langfuse_within_scope(
     assert [item["id"] for item in spans["items"]] == ["obs-root", "obs-child"]
     assert (spans["items"][1]["status"], spans["items"][1]["model"]) == ("error", "gpt-5.5")
     assert (await api.client.get(f"{api.api}/traces/not-a-trace")).status_code == 400
+
+
+@pytest.mark.parametrize("root", [True, False])
+async def test_exact_langfuse_reads_continue_empty_and_out_of_scope_pages(trace_http, backend: Backend, root: bool):
+    identity = "b" * 16
+    provider = Telemetry.model_validate(
+        {
+            "trace_backend": "langfuse",
+            "trace_url": backend.url + "/base/",
+            "langfuse_project_id": "project",
+            "langfuse_secret_key": "sk-lf-1",
+        }
+    ).trace_config()
+    assert isinstance(provider, Langfuse)
+    assert provider.otlp_headers == {
+        "Authorization": "Bearer sk-lf-1",
+        "langfuse-project-id": "project",
+        "x-langfuse-ingestion-version": "4",
+    }
+    assert replace(provider, project_id="other").query_identity != provider.query_identity
+    query_through(trace_http, provider)
+    row = langfuse_row(identity, {"attributes": scope(trace_http)}, parent=None if root else "a" * 16)
+    row.update(
+        projectId="project",
+        sessionId="session/1",
+        traceName="attempt",
+        userId="operator",
+        tags=["revision"],
+        environment="test",
+        version="v1",
+        release="release-1",
+        completionStartTime="2026-09-23T10:00:00.250Z",
+        timeToFirstToken=0 if root else None,
+        costDetails={"input": "0.0001"},
+        modelParameters={"api_key": "secret", "temperature": 0},
+    )
+    foreign = {**row, "metadata": {"attributes": scope(trace_http, "ws_other")}}
+    backend.answer(
+        httpx2.Response(200, json={"data": [], "meta": {"cursor": "p2"}}),
+        httpx2.Response(200, json={"data": [foreign], "meta": {"cursor": "p3"}}),
+        httpx2.Response(200, json={"data": [row], "meta": {}}),
+    )
+    path = f"{trace_http.api}/traces/{TRACE}" + ("" if root else f"/spans/{identity}")
+    response = await trace_http.client.get(path)
+    assert response.status_code == 200, response.text
+    span = response.json()
+    assert span["time_to_first_token_seconds"] == (0 if root else 0.25)
+    assert span["model_parameters"] == {"api_key": "[REDACTED]", "temperature": 0}
+    assert span["cost_details"] == {"input": "0.0001"}
+    assert [
+        span[key] for key in ("environment", "version", "release", "trace_name", "session_id", "user_id", "tags")
+    ] == ["test", "v1", "release-1", "attempt", "session/1", "operator", ["revision"]]
+    base = f"{backend.url}/base/project/project"
+    assert span["session_url"] == f"{base}/sessions/session%2F1"
+    assert span["source_url"] == f"{base}/traces/{TRACE}" + ("" if root else f"?observation={identity}")
+    assert [r.url.params.get("cursor") for r in backend.requests] == [None, "p2", "p3"]
+    assert len({r.url.params["filter"] for r in backend.requests}) == 1
+    request = backend.requests[0]
+    assert request.headers["authorization"] == "Bearer sk-lf-1"
+    assert request.headers["langfuse-project-id"] == "project"
+    assert {"time", "trace_context", "metrics"} <= set(request.url.params["fields"].split(","))
+
+
+@pytest.mark.parametrize("cursors,limit", [(["a", "a"], 4), (["a", "b"], 2)])
+async def test_exact_read_cursor_loop_or_limit_is_unavailable(
+    trace_http, backend: Backend, monkeypatch, cursors, limit
+):
+    monkeypatch.setattr(traces, "MAX_PAGES", limit)
+    query_through(trace_http, backend.langfuse())
+    backend.answer(*(httpx2.Response(200, json={"data": [], "meta": {"cursor": cursor}}) for cursor in cursors))
+    response = await trace_http.client.get(f"{trace_http.api}/traces/{TRACE}")
+    assert response.status_code == 503
+    assert response.json()["error"]["details"]["dependency"] == "trace:langfuse"
+    assert len(backend.requests) == 2
+
+
+async def test_exact_read_deadline_spans_distinct_continuations(trace_http, backend: Backend, monkeypatch):
+    async def slow_page(self: Langfuse, query: SpanQuery) -> SpanPage:
+        await anyio.sleep(0.01)
+        return SpanPage(items=[], next_cursor={None: "a", "a": "b", "b": "c", "c": None}[query.cursor])
+
+    monkeypatch.setattr(traces, "EXACT_READ_SECONDS", 0.02)
+    monkeypatch.setattr(Langfuse, "query", slow_page)
+    query_through(trace_http, backend.langfuse())
+    response = await trace_http.client.get(f"{trace_http.api}/traces/{TRACE}")
+    assert response.status_code == 503
+    assert response.json()["error"]["details"]["dependency"] == "trace:langfuse"
 
 
 async def test_workspace_traces_select_a_session_and_root_attributes(
@@ -756,6 +859,74 @@ async def test_attribute_selectors_never_name_correlation_or_credentials(
     assert backend.requests == []
 
 
+async def test_logfire_maps_native_gen_ai_observations(trace_http, backend: Backend):
+    own = scope(trace_http)
+    root = logfire_row(
+        "a" * 16,
+        {
+            **own,
+            "gen_ai.operation.name": "invoke_agent",
+            "gen_ai.usage.cached": False,
+            "gen_ai.aggregated_usage.input_tokens": 20,
+            "gen_ai.aggregated_usage.output_tokens": 8,
+            "a13n.input": None,
+            "pydantic_ai.all_messages": '["hello"]',
+            "final_result": "done",
+            "a13n.observation.name": "attempt",
+            "a13n.observation.labels": ["snapshot", None, 1],
+            "session.id": "thread",
+            "user.id": "operator",
+        },
+    )
+    root["otel_resource_attributes"] = {
+        "deployment.environment.name": "test",
+        "service.version": "v1",
+        "langfuse.release": "r1",
+    }
+    generation = logfire_row(
+        "b" * 16,
+        {
+            **own,
+            "gen_ai.operation.name": "chat",
+            "langfuse.observation.type": "span",
+            "langfuse.trace.tags": "snapshot",
+            "gen_ai.usage.input_tokens": 12,
+            "gen_ai.aggregated_usage.input_tokens": 20,
+            "gen_ai.aggregated_usage.output_tokens": 8,
+            "a13n.input": "",
+            "a13n.output": False,
+            "gen_ai.response.time_to_first_chunk": 0,
+            "gen_ai.client.operation.time_to_first_chunk": 0.25,
+        },
+        parent=root["span_id"],
+    )
+    tool = logfire_row(
+        "c" * 16,
+        {
+            **own,
+            "gen_ai.operation.name": "execute_tool",
+            "gen_ai.tool.call.arguments": '{"query":"hello"}',
+            "gen_ai.tool.call.result": "false",
+        },
+        parent=root["span_id"],
+    )
+    backend.answer(httpx2.Response(200, json={"data": [root, generation, tool]}))
+    query_through(trace_http, backend.logfire())
+    response = await trace_http.client.get(f"{trace_http.api}/traces/{TRACE}/spans")
+    assert response.status_code == 200, response.text
+    agent, model, call = response.json()["items"]
+    assert (agent["kind"], agent["input"], agent["output"]) == ("agent", ["hello"], "done")
+    assert [
+        agent[key] for key in ("environment", "version", "release", "trace_name", "session_id", "user_id", "tags")
+    ] == ["test", "v1", "r1", "attempt", "thread", "operator", ["snapshot"]]
+    assert (model["kind"], model["time_to_first_token_seconds"]) == ("generation", 0)
+    assert agent["usage"] == {"input_tokens": 20, "output_tokens": 8}
+    assert model["usage"] == {"input_tokens": 12}
+    assert model["tags"] == ["snapshot"]
+    assert model["input"] == "" and model["output"] is False
+    assert (call["kind"], call["input"], call["output"]) == ("tool", {"query": "hello"}, False)
+
+
 async def test_logfire_spans_carry_level_scope_resource_events_and_links_redacted(
     trace_http: SimpleNamespace, backend: Backend
 ) -> None:
@@ -807,7 +978,12 @@ async def test_langfuse_spans_carry_level_resource_scope_and_a_source_url(
         "scope.name": "a13n-harness",
         "scope.version": "1.2.0",
     }
-    row = {**langfuse_row("obs-root", metadata), "projectId": "project/1", "level": "WARNING"}
+    row = {
+        **langfuse_row("obs-root", metadata),
+        "projectId": "project/1",
+        "level": "WARNING",
+        "completionStartTime": "",
+    }
     backend.answer(httpx2.Response(200, json={"data": [row], "meta": {}}))
     query_through(api, backend.langfuse())
 
@@ -815,6 +991,7 @@ async def test_langfuse_spans_carry_level_resource_scope_and_a_source_url(
     assert response.status_code == 200, response.text
     span = response.json()
     assert (span["level"], span["status"]) == ("warning", "ok")
+    assert span["time_to_first_token_seconds"] is None
     assert span["resource_attributes"] == {"service.name": "a13n-service", "client_secret": "[REDACTED]"}
     assert span["scope"] == {"name": "a13n-harness", "version": "1.2.0"}
     assert (span["events"], span["links"]) == ([], [])
@@ -1032,7 +1209,7 @@ async def test_oversized_backend_responses_are_size_errors_not_outages(
     provider = backend.answer(OVERSIZED, OVERSIZED).logfire()
     storage, actor, workspace_id = api.runtime.storage, admin(api), api.tenant.workspace_id
     with pytest.raises(ServiceError) as error:
-        await traces.list_trace_spans(storage, provider, actor, workspace_id, TRACE, limit=10, cursor=None)
+        await traces.list_trace_spans(storage, provider, actor, workspace_id, TRACE, limit=1, cursor=None)
     assert (error.value.code, error.value.details) == (
         "payload_too_large",
         {"dependency": "trace:logfire", "limit": MAX_RESPONSE_BYTES},

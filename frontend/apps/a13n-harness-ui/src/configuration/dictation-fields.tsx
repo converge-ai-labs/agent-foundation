@@ -1,13 +1,12 @@
+import { useModelChoices, ModelChoicesStatus } from "../setup/model-choices";
 import { SettingsDisclosure } from "../shell/settings";
-import { useQuery } from "@tanstack/react-query";
 import { Input } from "a13n-ui";
 import { useTranslation } from "../i18n";
-import { useSubscriptions } from "../setup/subscriptions";
+import { useSubscriptions } from "../setup/subscription-catalog";
 import { ModelIcon } from "../shell/model-identity";
 import { SettingsRow, SettingsSection } from "../shell/settings";
 import { ErrorNotice } from "../shell/ui";
-import { useSelectors, useTransport } from "../transport/context";
-import { result } from "../transport/client";
+import { useSelectors } from "../transport/context";
 import { readDocument, updateDocument } from "./documents";
 import { ResourceChoice } from "./resource-choice";
 
@@ -21,18 +20,12 @@ export function DictationFields({
   onChange: (source: string) => void;
 }) {
   const { t } = useTranslation();
-  const { client } = useTransport();
   const selectors = useSelectors();
   const doc = readDocument(source);
   const get = (path: string[]) => doc?.getIn(["dictation", ...path]);
   const codex = get(["backend"]) === "codex";
   const subscriptions = useSubscriptions(codex);
-  const choices = useQuery({
-    queryKey: ["model-choices"],
-    enabled: codex,
-    queryFn: ({ signal }) =>
-      result(client.GET("/api/models/choices", { signal })),
-  });
+  const choices = useModelChoices(codex);
   function patch(values: [string[], unknown][]) {
     let next = source;
     for (const [path, value] of values)
@@ -150,7 +143,7 @@ export function DictationFields({
                     patch([[["codex", "model"], value || undefined]])
                   }
                 />
-                {choices.error && <ErrorNotice error={choices.error} />}
+                <ModelChoicesStatus query={choices} />
               </>
             )}
             <SettingsRow

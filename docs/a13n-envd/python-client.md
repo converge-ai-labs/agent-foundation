@@ -114,7 +114,7 @@ Descriptor refresh can narrow methods and limits. A not-ready response or Sessio
 
 ## Read and write binary files
 
-Pass absolute paths in the **Device filesystem namespace** (for example, `/work/report.txt` on POSIX, or `/C:/work/report.txt` and `/UNC/server/share/report.txt` on Windows); mount aliases and virtual aggregate paths belong to the higher-level Harness Environment layer. The working directory supplies a default, while the execution account and configured boundary determine access.
+Pass absolute paths in the **Device filesystem namespace** (for example, `/work/report.txt` on POSIX, or `/C:/work/report.txt` and `/UNC/server/share/report.txt` on Windows); higher-level Harness tools take a separate `alias` and use `C:/work/report.txt` or `//server/share/report.txt` on Windows. The working directory supplies a default, while the execution account and configured boundary determine access.
 
 Given a ready Session with the required methods and filesystem access, write and read a file:
 

@@ -102,7 +102,7 @@ async def test_direct_file_reads_denied_before_open(
         alias = protected
     lease = protect_local_files((protected,))
     files = _files(tmp_path)
-    selected = "/" + alias.name
+    selected = alias.as_posix()
     try:
         for operation in ("text", "bytes", "stream", "search", "patch", "append", "copy"):
             with pytest.raises(EnvironmentError) as failure:
@@ -120,7 +120,7 @@ async def test_direct_file_reads_denied_before_open(
                 elif operation == "append":
                     await files.write_text(selected, "extra", mode="append")
                 elif operation == "copy":
-                    await files.copy(selected, "/copy.txt")
+                    await files.copy(selected, (tmp_path / "copy.txt").as_posix())
             assert failure.value.code == "environment_denied", operation
             assert not (tmp_path / "copy.txt").exists()
             assert not list(tmp_path.glob(".a13n-write-*"))
@@ -145,13 +145,20 @@ async def test_recursive_search_and_gitignore_skip_protected_aliases(tmp_path: P
     try:
         result = await files.search_text(
             FileTextSearchRequest(
-                root="/", pattern="needle", include_hidden=True, ignore_mode="git", max_files=1, max_matches=10
+                root=tmp_path.as_posix(),
+                pattern="needle",
+                include_hidden=True,
+                ignore_mode="git",
+                max_files=1,
+                max_matches=10,
             )
         )
-        assert [match.path for match in result.matches] == ["/project.sqlite3"]
-        query = await files.query(FileQueryRequest(root="/", pattern="**", ignore_mode="git", max_results=10))
-        assert any(entry.path == "/project.sqlite3" for entry in query.entries)
-        assert await files.read_bytes("/project.sqlite3") == b"needle public\n"
+        assert [match.path for match in result.matches] == [(tmp_path / "project.sqlite3").as_posix()]
+        query = await files.query(
+            FileQueryRequest(root=tmp_path.as_posix(), pattern="**", ignore_mode="git", max_results=10)
+        )
+        assert any(entry.path == (tmp_path / "project.sqlite3").as_posix() for entry in query.entries)
+        assert await files.read_bytes((tmp_path / "project.sqlite3").as_posix()) == b"needle public\n"
     finally:
         files.close()
         lease.close()
@@ -163,18 +170,22 @@ async def test_metadata_and_filtered_reads_do_not_open_protected_files(tmp_path:
     lease = protect_local_files((path,))
     files = _files(tmp_path)
     try:
-        assert (await files.stat("/metadata.sqlite3")).size == 1025
-        assert [entry.path for entry in (await files.list("/", max_results=10)).entries] == ["/metadata.sqlite3"]
+        assert (await files.stat((tmp_path / "metadata.sqlite3").as_posix())).size == 1025
+        assert [entry.path for entry in (await files.list(tmp_path.as_posix(), max_results=10)).entries] == [
+            (tmp_path / "metadata.sqlite3").as_posix()
+        ]
         with pytest.raises(EnvironmentError) as failure:
-            await files.read_bytes("/metadata.sqlite3")
+            await files.read_bytes((tmp_path / "metadata.sqlite3").as_posix())
         assert failure.value.code == "environment_too_large"
         for filters in ({"max_file_bytes": 1024}, {"include": "*.py"}):
             result = await files.search_text(
-                FileTextSearchRequest(root="/metadata.sqlite3", pattern="x", max_matches=10, **filters)
+                FileTextSearchRequest(
+                    root=(tmp_path / "metadata.sqlite3").as_posix(), pattern="x", max_matches=10, **filters
+                )
             )
             assert result.matches == ()
         with pytest.raises(EnvironmentError) as failure:
-            await files.read_bytes("/metadata.sqlite3", length=1)
+            await files.read_bytes((tmp_path / "metadata.sqlite3").as_posix(), length=1)
         assert failure.value.code == "environment_denied"
     finally:
         files.close()
@@ -192,7 +203,7 @@ async def test_existing_case_alias_is_protected(tmp_path: Path, prevent_protecte
     files = _files(tmp_path)
     try:
         with pytest.raises(EnvironmentError) as failure:
-            await files.read_bytes("/" + alias.name)
+            await files.read_bytes(alias.as_posix())
         assert failure.value.code == "environment_denied"
     finally:
         files.close()

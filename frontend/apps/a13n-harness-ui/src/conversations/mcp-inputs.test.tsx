@@ -290,6 +290,7 @@ it("renders ACP command permissions with structured evidence and direct option b
       tool_name: "run_command",
       command: "ps aux | grep -iE 'a13n|harness' | grep -v grep",
       cwd: "/home/wh1isper/code/oss/agent-foundation",
+      targets: ["device-a · /work"],
       environment_keys: ["API_KEY", "PATH"],
       locations: ["/home/wh1isper/code/oss/agent-foundation/Makefile:12"],
       arguments: { SafeToAutoRun: false },
@@ -313,6 +314,7 @@ it("renders ACP command permissions with structured evidence and direct option b
     await screen.findByRole("heading", { name: "Command permission" }),
   ).toBeTruthy();
   expect(screen.getByText("Antigravity")).toBeTruthy();
+  expect(screen.getByText("device-a · /work")).toBeTruthy();
   expect(screen.queryByText("acp-antigravity")).toBeNull();
   expect(screen.queryByText(/MCP server/)).toBeNull();
   expect(screen.queryByRole("combobox")).toBeNull();

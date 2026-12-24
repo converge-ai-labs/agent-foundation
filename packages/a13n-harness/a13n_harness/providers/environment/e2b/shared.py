@@ -90,11 +90,11 @@ def descriptor(
     actions -= {EnvironmentAction.PROCESS_SIGNAL, EnvironmentAction.OUTPUT_READ, EnvironmentAction.OUTPUT_RELEASE}
     return EnvironmentDescriptor(
         generation=generation,
-        working_directory="/",
+        working_directory=configuration.root,
         backing_identity=identity,
         operation_families=frozenset(ENVIRONMENT_ACTION_DISPATCH[action].family for action in actions),
         permissions=EnvironmentPermissionSet(operations=frozenset(actions)),
-        mounts=(EnvironmentMountDescriptor(name="root", path="/"),),
+        mounts=(EnvironmentMountDescriptor(name="root", path=configuration.root),),
         limits={
             "max_value_bytes": configuration.max_file_bytes,
             "max_observation_bytes": configuration.max_observation_bytes,

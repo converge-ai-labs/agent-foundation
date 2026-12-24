@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from types import MappingProxyType
+from typing import Literal
 
 from a13n_envd_client import EIPSession
 from a13n_envd_client.eip import v1 as eip
@@ -25,6 +26,7 @@ from a13n_harness.providers.environment.eip._common import session_client
 from a13n_harness.providers.environment.eip.computer import EIPComputerOperations
 from a13n_harness.providers.environment.eip.files import EIPFileOperator
 from a13n_harness.providers.environment.eip.output import EIPOutputOperations, EIPOutputRegistry
+from a13n_harness.providers.environment.eip.paths import from_eip_path
 from a13n_harness.providers.environment.eip.processes import (
     EIPPortOperations,
     EIPProcessOperations,
@@ -271,7 +273,10 @@ def _convert_descriptor(session: EIPSession, *, working_directory: str | None = 
         generation=f"{descriptor.generation}:{descriptor.session_id}",
         execution_boundary=descriptor.boundary.model_dump(mode="json"),
         environment_case_sensitive=descriptor.path_style != eip.PathStyle.WINDOWS,
-        working_directory=working_directory or descriptor.working_directory,
+        path_style="windows" if descriptor.path_style == eip.PathStyle.WINDOWS else "posix",
+        working_directory=from_eip_path(
+            working_directory or descriptor.working_directory, windows=descriptor.path_style == eip.PathStyle.WINDOWS
+        ),
         operation_families=frozenset(families),
         permissions=EnvironmentPermissionSet(operations=frozenset(actions)),
         limits={
@@ -290,14 +295,19 @@ def _convert_descriptor(session: EIPSession, *, working_directory: str | None = 
     )
 
 
-def configured_descriptor(*, working_directory: str | None = None) -> EnvironmentDescriptor:
+def configured_descriptor(
+    *, working_directory: str | None = None, path_style: Literal["posix", "windows"] | None = "posix"
+) -> EnvironmentDescriptor:
     actions = {action for values in EIP_METHOD_ACTIONS.values() for action in values}
     actions.add(EnvironmentAction.PROCESS_READ_OUTPUT)
     from a13n_harness.environment.models import ENVIRONMENT_ACTION_DISPATCH
 
     return EnvironmentDescriptor(
         generation="unprepared",
-        working_directory=working_directory,
+        path_style=path_style,
+        working_directory=from_eip_path(working_directory, windows=path_style == "windows")
+        if working_directory and path_style
+        else None,
         operation_families=frozenset(ENVIRONMENT_ACTION_DISPATCH[action].family for action in actions),
         permissions=EnvironmentPermissionSet(operations=frozenset(actions)),
         limits={},

@@ -39,6 +39,7 @@ from a13n_harness.capabilities import (
 from a13n_harness.capabilities.subagents import SUBAGENT_CAPABILITY_ID
 from a13n_harness.capabilities.working_state import WORKING_STATE_CAPABILITY_ID
 from a13n_harness.content import request_input_content
+from a13n_harness.environment import EnvironmentFileRef
 from a13n_harness.environment.advanced import (
     EmptyEnvironmentRuntime,
 )
@@ -341,7 +342,7 @@ async def test_inline_children_receive_fresh_search_bindings_without_parent_inhe
             raise AssertionError("Only search is enabled")
 
     def fresh(bindings):
-        assert bindings.tool_result_directory == "/scratch/tool-results"
+        assert bindings.tool_result_directory == EnvironmentFileRef(alias="workspace", path="/scratch/tool-results")
         provider = Search()
         attachment = WebBinding(
             client=provider, policy=provider, search_backends=(WebSearchBackendBinding("default", provider),)
@@ -391,7 +392,12 @@ async def test_inline_children_receive_fresh_search_bindings_without_parent_inhe
             SubagentDefinition(name="researcher", description="Find evidence", agent=child, run_bindings_factory=fresh),
         ),
     )
-    parent_binding = fresh(replace(_bindings_factory(), tool_result_directory="/scratch/tool-results"))
+    parent_binding = fresh(
+        replace(
+            _bindings_factory(),
+            tool_result_directory=EnvironmentFileRef(alias="workspace", path="/scratch/tool-results"),
+        )
+    )
     result = await HarnessBuilder().build(parent).run("delegate", bindings=parent_binding)
     assert result.output_or_raise() == "parent-done"
     assert len(created) == 3 and len({id(item) for item in created}) == 3

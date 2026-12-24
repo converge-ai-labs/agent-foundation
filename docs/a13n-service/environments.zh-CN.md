@@ -208,7 +208,7 @@ curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/threads/$THREAD/environments" \
   -d "{\"name\":\"data\",\"environment_id\":\"$ENVIRONMENT\"}"
 ```
 
-- `workspace` 挂载在 `/workspace`；命名挂载（如 `data`）位于 `/mnt/data`。
+- 工具按别名选择挂载。例如，`view(alias="data", file_path="report.csv")` 从 `data` 的工作目录读取文件。绝对路径也指向所选环境。省略 `alias` 时使用默认挂载；没有默认挂载时须显式指定。
 - 通过 `DELETE /api/v1/threads/{thread_id}/environments/{name}` 移除挂载。
 - 默认 `lazy_environment: true`，仅在首次使用时准备实例；传入 `{"options":{"overrides":{"lazy_environment":false}}}` 可在执行前预热所有挂载。
 - 分叉线程默认共享挂载（除非指定 `fresh_environments`）；异步[子智能体](agent-configuration.md#subagents)遵循其边配置的环境策略。

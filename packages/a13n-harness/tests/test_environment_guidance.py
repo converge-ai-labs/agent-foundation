@@ -53,8 +53,8 @@ def _example_mounts(root: Path):
         "desktop-observer", frozenset({EnvironmentAction.COMPUTER_DESCRIBE, EnvironmentAction.COMPUTER_OBSERVE})
     )
     return {
-        "workspace": _local_mount(root, mount_path="/project", process_output=True),
-        "reference": _local_mount(root, mount_path="/reference", operations=FILE_READ_ACTIONS),
+        "workspace": _local_mount(root, process_output=True),
+        "reference": _local_mount(root, operations=FILE_READ_ACTIONS),
         "desktop-primary": primary,
         "desktop-editor": editor,
         "desktop-observer": observer,
@@ -125,15 +125,16 @@ async def test_model_gets_one_routing_guide_exact_actions_and_described_selector
     assert "this Run" in tools["computer_click"]["parameters"]["properties"]["observation_id"]["description"]
     assert "default target" in tools["computer_observe"]["parameters"]["properties"]["target_id"]["description"]
     assert "UTF-8 bytes" in tools["computer_type_text"]["parameters"]["properties"]["text"]["description"]
-    assert "must agree with alias" in tools["shell_exec"]["parameters"]["properties"]["cwd"]["description"]
+    assert "on the selected mount" in tools["shell_exec"]["parameters"]["properties"]["cwd"]["description"]
     payload = json.loads(captured["environment"].split("\n", 1)[1])
-    mounts = {mount["name"]: mount for mount in payload["mounts"]}
+    mounts = {mount["alias"]: mount for mount in payload["mounts"]}
     assert mounts["desktop-observer"]["operations"] == {"computer": ["describe", "observe"]}
     assert "type_text" in mounts["desktop-editor"]["operations"]["computer"]
     assert "write_text" not in mounts["reference"]["operations"]["files"]
     assert "write_text" in mounts["workspace"]["operations"]["files"]
     assert "computer" not in mounts["workspace"]["operations"]
     for mount in mounts.values():
+        assert "root" not in mount and "working_directory" in mount and "path_style" in mount
         assert "read_only" not in mount
         assert "state" not in mount["operations"]
         assert "mount_id" not in mount
@@ -163,7 +164,7 @@ async def test_single_desktop_needs_routing_only_without_a_default(default_mount
         assert "most recent 16" in guide
     payload = json.loads(captured["environment"].split("\n", 1)[1])
     assert payload["default_mount"] == default_mount
-    assert payload["mounts"][0]["name"] == "desktop"
+    assert payload["mounts"][0]["alias"] == "desktop"
     assert "type_text" in payload["mounts"][0]["operations"]["computer"]
     assert "computer_batch" in {tool["name"] for tool in captured["tools"]}
 
@@ -191,11 +192,9 @@ async def test_routing_guide_tracks_empty_single_multiple_and_default_changes(tm
         captured.append(_model_view(messages, info))
         step = len(captured)
         if step == 1:
-            await runtime.mount("workspace", _local_mount(tmp_path, mount_path="/project"), make_default=True)
+            await runtime.mount("workspace", _local_mount(tmp_path), make_default=True)
         elif step == 2:
-            await runtime.mount(
-                "reference", _local_mount(tmp_path, mount_path="/reference", operations=FILE_READ_ACTIONS)
-            )
+            await runtime.mount("reference", _local_mount(tmp_path, operations=FILE_READ_ACTIONS))
         elif step == 3:
             await runtime.unmount("reference")
         elif step == 4:
@@ -251,7 +250,7 @@ async def test_routing_guide_tracks_empty_single_multiple_and_default_changes(tm
         names = {tool["name"] for tool in request["tools"]} - {"advance"}
         assert bool(names) == bool(count)
         if count:
-            assert payload["mounts"][0]["root"] == "/project"
+            assert payload["mounts"][0]["working_directory"] == tmp_path.as_posix()
             assert "read_text" in payload["mounts"][0]["operations"]["files"]
         else:
             assert "<tool-name>environment-" not in request["instructions"]
@@ -291,10 +290,9 @@ async def test_public_errors_explain_selection_denial_and_observation_recovery(t
         assert "environment.computer.type_text" in denied["error"]["details"]["hint"]
         assert "mount_id" not in denied["error"]["details"]
         with pytest.raises(EnvironmentError) as conflict:
-            env.resolve_path("/reference/file", alias="workspace")
+            env.resolve_path("/reference/file", alias="")
         public = conflict.value.safe_projection()
-        assert public["details"]["reason"] == "alias_path_mismatch"
-        assert "reference" in public["details"]["hint"]
+        assert public["details"]["reason"] == "mount_selection_unavailable"
         missing = await tools.computer_click("obs-missing", ComputerPoint(x=0, y=0))
         assert missing["error"]["details"]["field"] == "observation_id"
         assert "computer_observe" in missing["error"]["details"]["hint"]

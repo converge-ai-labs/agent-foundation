@@ -38,6 +38,7 @@ from a13n_harness.content import (
     merge_request_history,
     replace_request_parts,
 )
+from a13n_harness.environment import EnvironmentFileRef
 from a13n_harness.model_context import ModelContextBlock, ModelContextPlacement, user_prompt_content
 from pydantic_ai import Tool
 from pydantic_ai.agent.spec import AgentSpec
@@ -1001,7 +1002,7 @@ async def test_retained_history_is_readable_after_run_and_failures_do_not_block(
                     0: DeltaToolCall(
                         name="view",
                         json_args=json.dumps(
-                            {"file_path": "/workspace/history/" + path.name, "line_offset": 2, "line_limit": 20}
+                            {"alias": "local", "file_path": path.as_posix(), "line_offset": 2, "line_limit": 20}
                         ),
                         tool_call_id="read-history",
                     )
@@ -1018,7 +1019,12 @@ async def test_retained_history_is_readable_after_run_and_failures_do_not_block(
         text = "original evidence " + "x" * (11 * 1024 * 1024 if storage == "too-large" else 40000)
         result = await executable.run(
             text,
-            bindings=RunBindings.embedded(environment=environment, retained_history_directory="/workspace/history"),
+            bindings=RunBindings.embedded(
+                environment=environment,
+                retained_history_directory=EnvironmentFileRef(
+                    alias="local", path="history" if storage == "readable" else (root / "history").as_posix()
+                ),
+            ),
         )
         assert result.output_or_raise() == "done"
         assert "Context recovery" in str(calls[2])
@@ -1029,6 +1035,7 @@ async def test_retained_history_is_readable_after_run_and_failures_do_not_block(
             assert max(map(len, content.splitlines())) <= 1002
             assert "Historical evidence" in content
             if storage == "readable":
+                assert retained.as_posix() in str(calls[2])
                 returns = [p for m in calls[3] for p in m.parts if isinstance(p, ToolReturnPart)]
                 assert returns and "original evidence" in str(returns[-1].content)
             else:

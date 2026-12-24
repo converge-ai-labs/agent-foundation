@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Iterator
 from decimal import Decimal
@@ -232,7 +233,8 @@ def _execution(api: Api, index: dict[str, str]) -> Iterator[Check]:
     ]
     yield (
         "The shared workspace shows a skill read, a file write and a command",
-        [name for name, _ in calls] == ["view", "write", "shell_exec"] and "/.agents/skills/" in calls[0][1],
+        [name for name, _ in calls] == ["view", "write", "shell_exec"]
+        and json.loads(calls[0][1]) == {"alias": "workspace", "file_path": ".agents/skills/release-notes/SKILL.md"},
     )
     native, inline, placed = (api.get(f"/api/v1/runs/{index[name]}/items")["items"] for name in DELIVERIES)
     media_types = {
@@ -244,7 +246,7 @@ def _execution(api: Api, index: dict[str, str]) -> Iterator[Check]:
         "Attachments reach the model natively, as inline text, and placed in the environment",
         media_types == {example.content_type for example in examples() if example.name in NATIVE}
         and _attached(inline, " bytes):") == {example.name for example in examples()} - {*NATIVE, *PLACED}
-        and _attached(placed, "placed in the environment at: /workspace/.a13n/attachments/") == set(PLACED),
+        and _attached(placed, "placed in the environment at: alias=workspace, path=") == set(PLACED),
     )
     writer_runs = thread_runs(index["conversation"])
     yield (

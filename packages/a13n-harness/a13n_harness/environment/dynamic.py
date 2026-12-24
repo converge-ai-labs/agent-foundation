@@ -102,7 +102,6 @@ class _DynamicEnvironmentRunCapability(DynamicEnvironmentCapability):
             live=live,
         )
         self._file_toolset = FileToolset(
-            environment.files,
             file_scopes=environment,
             media_understanding=resolve_media_understanding,
         )

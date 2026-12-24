@@ -1,3 +1,4 @@
+import { sourceQuery } from "./credential-sources";
 import { useContext, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
@@ -48,6 +49,7 @@ export function useSourceDocument(
   backFor: (kind: string) => string,
   localEdits: boolean,
   embedded: boolean,
+  createdPath?: (content: string) => string,
 ) {
   const { client } = useTransport();
   const queries = useQueryClient();
@@ -67,14 +69,7 @@ export function useSourceDocument(
     setSourcePublishState(drafts, path, { notice: nextNotice });
   };
   const source = useQuery({
-    queryKey: ["source", path],
-    queryFn: ({ signal }) =>
-      result(
-        client.GET("/api/configuration/sources/{relative_path}", {
-          params: { path: { relative_path: path } },
-          signal,
-        }),
-      ),
+    ...sourceQuery(client, path),
     enabled: !!path && !isNew,
   });
   const isDirty = (
@@ -234,7 +229,7 @@ export function useSourceDocument(
         throw error;
       }
     },
-    onSuccess: () => {
+    onSuccess: (_, { content }) => {
       setLocalNotice("Saved");
       setLocalRejectedDigest(null);
       setSourcePublishState(drafts, path, {
@@ -244,9 +239,13 @@ export function useSourceDocument(
         rejectedDigest: null,
       });
       if (isNew)
-        navigate(`/settings/source?path=${encodeURIComponent(path)}`, {
-          replace: true,
-        });
+        navigate(
+          createdPath?.(content) ??
+            `/settings/source?path=${encodeURIComponent(path)}`,
+          {
+            replace: true,
+          },
+        );
     },
   });
   const remove = useMutation({

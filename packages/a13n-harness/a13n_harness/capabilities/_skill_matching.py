@@ -18,7 +18,6 @@ from a13n_harness.capabilities._skill_policy import (
     ToolGroupTrigger,
     ToolTrigger,
 )
-from a13n_harness.environment._mount_path import parse_mount_path
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.providers import BoundEnvironment, DeferredFilePath
 
@@ -44,15 +43,16 @@ def file_read_path(tool_id: str, args: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _file_paths(tool_id: str, args: Mapping[str, Any]) -> Iterator[str]:
+def _file_paths(tool_id: str, args: Mapping[str, Any]) -> Iterator[tuple[str, str | None]]:
+    alias = args.get("alias")
     if key := _FILE_ARGUMENTS.get(tool_id):
         path = args.get(key, "." if key == "root" else None)
         if isinstance(path, str):
-            yield path
+            yield path, alias
     elif tool_id in {"filesystem.mkdir", "filesystem.remove"}:
         paths = args.get("paths")
         if isinstance(paths, (tuple, list)):
-            yield from (path for path in paths if isinstance(path, str))
+            yield from ((path, alias) for path in paths if isinstance(path, str))
     elif tool_id in {"filesystem.move", "filesystem.copy"}:
         from a13n_harness.toolsets.files import FilePathPair
 
@@ -60,16 +60,15 @@ def _file_paths(tool_id: str, args: Mapping[str, Any]) -> Iterator[str]:
         if isinstance(pairs, (tuple, list)):
             for pair in pairs:
                 if isinstance(pair, FilePathPair):
-                    yield pair.src
-                    yield pair.dst
-                elif isinstance(pair, dict):
+                    pair = pair.model_dump()
+                if isinstance(pair, dict):
                     for key in ("src", "dst"):
                         if isinstance(path := pair.get(key), str):
-                            yield path
+                            yield path, pair.get(f"{key}_alias") if tool_id == "filesystem.copy" else alias
 
 
-def file_path_key(path: str, mount_path: str | None) -> str:
-    return path.casefold() if mount_path is not None and parse_mount_path(mount_path).flavor == "windows" else path
+def file_path_key(path: str, path_style: str | None) -> str:
+    return path.casefold() if path_style == "windows" else path
 
 
 def _command_segments(command: str) -> Iterator[list[str]]:
@@ -162,17 +161,19 @@ def _shell_calls(command: str) -> Iterator[tuple[str, tuple[str, ...]]]:
 type _FileRouteSpace = tuple[str, bool]  # Mount ID and whether paths are mount-relative until activation.
 
 
-def _resolved_file_path(environment: BoundEnvironment, path: str) -> tuple[_FileRouteSpace, str] | None:
+def _resolved_file_path(
+    environment: BoundEnvironment, path: str, alias: str | None
+) -> tuple[_FileRouteSpace, str] | None:
     try:
-        selection = environment.select_files(path)
+        selection = environment.select_files(path, alias=alias)
     except EnvironmentError:
         return None
     resolved = selection.resolved_path
     if isinstance(resolved, DeferredFilePath):
-        if resolved.mount_relative_path is None:
+        if resolved.relative_path is None:
             return None
-        return (resolved.mount_id, True), file_path_key(f"/{resolved.mount_relative_path}", selection.mount_path)
-    return (resolved.mount_id, False), file_path_key(resolved.path, selection.mount_path)
+        return (resolved.mount_id, True), file_path_key(f"/{resolved.relative_path}", selection.path_style)
+    return (resolved.mount_id, False), file_path_key(resolved.path, selection.path_style)
 
 
 def _glob_path(path: str) -> str:
@@ -180,8 +181,10 @@ def _glob_path(path: str) -> str:
     return str(normalized) if normalized.parts else ""
 
 
-def _resolved_file_glob(environment: BoundEnvironment, path: str) -> tuple[_FileRouteSpace, re.Pattern[str]] | None:
-    if (resolved := _resolved_file_path(environment, path)) is None:
+def _resolved_file_glob(
+    environment: BoundEnvironment, rule: FilePathTrigger
+) -> tuple[_FileRouteSpace, re.Pattern[str]] | None:
+    if (resolved := _resolved_file_path(environment, rule.path, rule.alias)) is None:
         return None
     mount, pattern = resolved
     # Compile with the same component glob semantics as PurePosixPath.full_match.
@@ -201,7 +204,7 @@ class _SkillTriggerIndex:
     prefixes: Mapping[str, tuple[int, ...]]
     groups: Mapping[str, tuple[int, ...]]
     shell: Mapping[str, tuple[tuple[int, tuple[str, ...]], ...]]
-    files: tuple[tuple[int, str, tuple[_FileRouteSpace, re.Pattern[str]] | None], ...]
+    files: tuple[tuple[int, FilePathTrigger, tuple[_FileRouteSpace, re.Pattern[str]] | None], ...]
     file_route_stamp: Hashable | None
 
     @classmethod
@@ -210,7 +213,7 @@ class _SkillTriggerIndex:
         prefixes: dict[str, list[int]] = defaultdict(list)
         groups: dict[str, list[int]] = defaultdict(list)
         shell: dict[str, list[tuple[int, tuple[str, ...]]]] = defaultdict(list)
-        files: list[tuple[int, str, tuple[_FileRouteSpace, re.Pattern[str]] | None]] = []
+        files: list[tuple[int, FilePathTrigger, tuple[_FileRouteSpace, re.Pattern[str]] | None]] = []
         file_route_stamp = environment._file_route_stamp
         for index, triggers in enumerate(rules.values()):
             for rule in triggers:
@@ -224,7 +227,7 @@ class _SkillTriggerIndex:
                 elif isinstance(rule, ShellCommandTrigger):
                     shell[rule.executable].append((index, rule.subcommands))
                 elif isinstance(rule, FilePathTrigger):
-                    files.append((index, rule.path, _resolved_file_glob(environment, rule.path)))
+                    files.append((index, rule, _resolved_file_glob(environment, rule)))
         return cls(
             tuple(rules),
             _freeze_buckets(exact),
@@ -253,20 +256,22 @@ class _SkillTriggerIndex:
             self._match_files(environment, _file_paths(tool_id, args), matched)
         return tuple(self.names[index] for index in sorted(matched))
 
-    def _match_files(self, environment: BoundEnvironment, paths: Iterator[str], matched: set[int]) -> None:
+    def _match_files(
+        self, environment: BoundEnvironment, paths: Iterator[tuple[str, str | None]], matched: set[int]
+    ) -> None:
         candidates: dict[_FileRouteSpace, list[str]] = defaultdict(list)
-        for path in paths:
-            if (resolved := _resolved_file_path(environment, path)) is not None:
+        for path, alias in paths:
+            if (resolved := _resolved_file_path(environment, path, alias)) is not None:
                 mount, relative_path = resolved
                 candidates[mount].append(_glob_path(relative_path))
         if not candidates:
             return
         same_routes = self.file_route_stamp is not None and self.file_route_stamp == environment._file_route_stamp
-        for index, path, resolved in self.files:
+        for index, rule, resolved in self.files:
             if index in matched:
                 continue
             if not same_routes:
-                resolved = _resolved_file_glob(environment, path)
+                resolved = _resolved_file_glob(environment, rule)
             if resolved is not None:
                 mount, pattern = resolved
                 if any(pattern.match(candidate) for candidate in candidates.get(mount, ())):

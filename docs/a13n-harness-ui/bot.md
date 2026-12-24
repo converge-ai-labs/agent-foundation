@@ -44,7 +44,7 @@ Bot can access all configured Project Environments directly without creating a T
 
 1. Use `list_environment_targets` to discover targets captured for the current Run.
 2. Use `open_environment_target` with the chosen target ID.
-3. Use the returned virtual paths for Files and explicit aliases for Shell or Computer. Bot's default directory stays unchanged.
+3. Pass the returned alias to Files, Shell or Computer. File paths and shell working directories refer to that target. Bot's default directory stays unchanged.
 
 Each Project target uses its configured roots, local profile, Device bindings and default. The Project's Agent, MCP selections and Run Extensions do not replace Bot's execution policy. Connections open only when the target is used; one unavailable target does not block unrelated work. Separate targets retain separate Sessions, even when they point to the same directory. Configuration changes affect later Runs. The `host-desktop` target provides Host Computer Use when enabled and available. Browser remains Host-owned and independent of Project targets. Existing tool permissions and Environment limits still apply; access does not authorize consequential work.
 

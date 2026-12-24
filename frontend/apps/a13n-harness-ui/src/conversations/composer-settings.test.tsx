@@ -616,8 +616,8 @@ it("refreshes draft skill preview with coordinator=true when enabling Coordinate
                   name: "coordinate-worktree-pr",
                   description: "Guide worker PR",
                   source_id: "a13n-harness-ui:builtin-coordinator-skills",
-                  logical_path:
-                    "/environment/builtin-coordinator-skills/coordinate-worktree-pr",
+                  alias: "builtin-coordinator-skills",
+                  logical_path: "/coordinate-worktree-pr",
                 },
               ]
             : [],

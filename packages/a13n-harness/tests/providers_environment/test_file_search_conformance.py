@@ -45,6 +45,8 @@ def test_content_pattern_conformance():
 
 @pytest.fixture(params=["local", "guest"])
 async def search_files(request, tmp_path):
+    if request.param == "guest" and sys.platform == "win32":
+        pytest.skip("Guest filesystem helpers execute on POSIX sandboxes")
     provider = DIRECT_LOCAL
     configuration = provider.validate_environment({"root": {"path": str(tmp_path)}})
     environment = DirectLocalExecution(
@@ -54,7 +56,7 @@ async def search_files(request, tmp_path):
     await environment.open(execution_id="mount")
 
     async def operation(action, **arguments):
-        root = arguments.pop("root", "/")
+        root = (tmp_path / arguments.pop("root", "/").lstrip("/")).as_posix()
         model = (
             FileQueryRequest(root=root, max_results=arguments.pop("max_results", 100), **arguments)
             if action == "query"
@@ -64,20 +66,25 @@ async def search_files(request, tmp_path):
             files = environment.operations.files
             assert files is not None
             result = await (files.query(model) if action == "query" else files.search_text(model))
-            return result.model_dump(mode="json")
-        values = model.model_dump(mode="json")
-        values["path"] = values.pop("root")
-        return execute(
-            {
-                "configuration": {
-                    "root": str(tmp_path),
-                    "max_query_entries": 1000,
-                    "max_file_bytes": 16384,
-                },
-                "action": action,
-                "arguments": values,
-            }
-        )
+            response = result.model_dump(mode="json")
+        else:
+            values = model.model_dump(mode="json")
+            values["path"] = values.pop("root")
+            response = execute(
+                {
+                    "configuration": {
+                        "root": str(tmp_path),
+                        "max_query_entries": 1000,
+                        "max_file_bytes": 16384,
+                    },
+                    "action": action,
+                    "arguments": values,
+                }
+            )
+
+        for entry in response["matches" if action == "search" else "entries"]:
+            entry["path"] = "/" + Path(entry["path"]).relative_to(tmp_path).as_posix()
+        return response
 
     try:
         yield operation
@@ -289,6 +296,7 @@ def test_guest_embedded_source_compiles_with_posix_configuration():
 )
 def test_guest_embedded_source_executes_and_returns_diagnostics(tmp_path, arguments, field, reason):
     (tmp_path / "Makefile").write_text("needle")
+    arguments = {**arguments, "path": (tmp_path / arguments["path"].lstrip("/")).as_posix()}
     configuration = E2BEnvironmentConfiguration(root=str(tmp_path), python=sys.executable)
     commands = GuestCommands(None, configuration)
     command = commands.command(

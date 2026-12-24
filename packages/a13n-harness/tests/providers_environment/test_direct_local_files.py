@@ -58,11 +58,11 @@ async def test_document_discovery_matches_stat_revision(tmp_path, monkeypatch, d
         # Exercise differing descriptor and path timestamps on all platforms.
         monkeypatch.setattr(local_files.os, "fstat", descriptor_stat)
 
-    request = FileDocumentRequest(root="/", basename=path.name)
+    request = FileDocumentRequest(root=tmp_path.as_posix(), basename=path.name)
     (document,) = [result async for result in files.discover_documents(request)]
     assert isinstance(document, FileDocumentText)
     assert document.info.revision is not None
-    assert document.info.revision == (await files.stat(f"/{path.name}")).revision
+    assert document.info.revision == (await files.stat(path.as_posix())).revision
 
 
 @pytest.mark.parametrize("invalid_line", ["!", "trailing\\"])
@@ -117,11 +117,15 @@ async def test_copy_replacement_permission_does_not_require_existing_destination
     try:
         if exists and not replace:
             with pytest.raises(EnvironmentError) as error:
-                await files.copy("/source", "/destination", replace=replace)
+                await files.copy(
+                    (tmp_path / "source").as_posix(), (tmp_path / "destination").as_posix(), replace=replace
+                )
             assert error.value.code == "environment_conflict"
             assert (tmp_path / "destination").read_bytes() == b"original"
         else:
-            result = await files.copy("/source", "/destination", replace=replace)
+            result = await files.copy(
+                (tmp_path / "source").as_posix(), (tmp_path / "destination").as_posix(), replace=replace
+            )
             assert result.bytes_copied == len(payload)
             assert (tmp_path / "destination").read_bytes() == payload
         assert (tmp_path / "source").read_bytes() == payload
@@ -132,7 +136,9 @@ async def test_copy_replacement_permission_does_not_require_existing_destination
 
 async def test_small_file_accepts_large_requested_page(tmp_path: Path) -> None:
     (tmp_path / "SKILL.md").write_bytes(b"# Skill\nRead the guide.\n")
-    result = await _files(tmp_path, 64).read_text("/SKILL.md", line_limit=1000, max_line_length=20_000)
+    result = await _files(tmp_path, 64).read_text(
+        (tmp_path / "SKILL.md").as_posix(), line_limit=1000, max_line_length=20_000
+    )
     assert result.text == "# Skill\nRead the guide.\n"
     assert result.lines_read == 2
     assert result.has_more is False
@@ -155,7 +161,9 @@ async def test_replacement_move_preserves_incompatible_entries(tmp_path: Path, d
         str(path.relative_to(tmp_path)): path.read_bytes() if path.is_file() else None for path in tmp_path.rglob("*")
     }
     with pytest.raises(EnvironmentError) as error:
-        await _files(tmp_path).move("/source", "/destination", replace=True)
+        await _files(tmp_path).move(
+            (tmp_path / "source").as_posix(), (tmp_path / "destination").as_posix(), replace=True
+        )
     assert error.value.code == "environment_request_invalid"
     assert {
         str(path.relative_to(tmp_path)): path.read_bytes() if path.is_file() else None for path in tmp_path.rglob("*")
@@ -165,14 +173,14 @@ async def test_replacement_move_preserves_incompatible_entries(tmp_path: Path, d
 async def test_replacement_move_publishes_complete_file_without_backup(tmp_path: Path) -> None:
     (tmp_path / "source").write_bytes(b"new")
     (tmp_path / "destination").write_bytes(b"old")
-    await _files(tmp_path).move("/source", "/destination", replace=True)
+    await _files(tmp_path).move((tmp_path / "source").as_posix(), (tmp_path / "destination").as_posix(), replace=True)
     assert list(tmp_path.iterdir()) == [tmp_path / "destination"]
     assert (tmp_path / "destination").read_bytes() == b"new"
 
 
 async def test_remove_missing_file_reports_absence(tmp_path: Path) -> None:
     with pytest.raises(EnvironmentError) as error:
-        await _files(tmp_path).remove("/missing")
+        await _files(tmp_path).remove((tmp_path / "missing").as_posix())
     assert error.value.code == "environment_not_found"
     assert not list(tmp_path.iterdir())
 
@@ -180,16 +188,16 @@ async def test_remove_missing_file_reports_absence(tmp_path: Path) -> None:
 async def test_ensuring_existing_root_allows_child_writes_without_mutating_root(tmp_path: Path) -> None:
     files = _files(tmp_path, 64)
     root_identity = tmp_path.stat().st_ino
-    await files.mkdir("/", parents=True, exist_ok=True)
-    await files.write_text("/download.txt", "downloaded", mode="create")
+    await files.mkdir(tmp_path.as_posix(), parents=True, exist_ok=True)
+    await files.write_text((tmp_path / "download.txt").as_posix(), "downloaded", mode="create")
     assert (tmp_path / "download.txt").read_bytes() == b"downloaded"
     assert tmp_path.stat().st_ino == root_identity
     with pytest.raises(EnvironmentError, match="root cannot be mutated"):
-        await files.mkdir("/", exist_ok=False)
+        await files.mkdir(tmp_path.as_posix(), exist_ok=False)
     (tmp_path / "download.txt").unlink()
     tmp_path.rmdir()
     with pytest.raises(EnvironmentError):
-        await files.mkdir("/", parents=True, exist_ok=True)
+        await files.mkdir(tmp_path.as_posix(), parents=True, exist_ok=True)
     assert not tmp_path.exists()
 
 
@@ -206,7 +214,9 @@ async def test_byte_budget_pages_complete_lines_without_skipping(
     offset = 0
     pages = []
     while True:
-        page = await files.read_text("/text", line_offset=offset, line_limit=1000, max_line_length=20_000, **options)
+        page = await files.read_text(
+            (tmp_path / "text").as_posix(), line_offset=offset, line_limit=1000, max_line_length=20_000, **options
+        )
         assert page.lines_read > 0
         assert len(page.text.encode()) <= budget
         assert not page.truncated_lines
@@ -216,7 +226,7 @@ async def test_byte_budget_pages_complete_lines_without_skipping(
             break
     assert "".join(pages) == content
     assert offset == 8
-    end = await files.read_text("/text", line_offset=offset)
+    end = await files.read_text((tmp_path / "text").as_posix(), line_offset=offset)
     assert (end.text, end.lines_read, end.has_more) == ("", 0, False)
 
 
@@ -227,7 +237,7 @@ async def test_single_line_byte_clipping_is_utf8_safe_and_explicit(
 ) -> None:
     (tmp_path / "text").write_bytes(("中文𐐀" * 10 + terminator).encode())
     page = await _files(tmp_path, 1024 if caller_budget else 8).read_text(
-        "/text", line_limit=1000, max_line_length=20_000, max_bytes=8 if caller_budget else None
+        (tmp_path / "text").as_posix(), line_limit=1000, max_line_length=20_000, max_bytes=8 if caller_budget else None
     )
     assert page.text == "中文" + terminator
     assert page.lines_read == 1
@@ -239,9 +249,9 @@ async def test_single_line_byte_clipping_is_utf8_safe_and_explicit(
 async def test_clipped_line_preserves_source_number_and_later_lines(tmp_path: Path) -> None:
     (tmp_path / "text").write_bytes(b"skip\n" + b"x" * 100 + b"\nnext\n")
     files = _files(tmp_path, 8)
-    page = await files.read_text("/text", line_offset=1, line_limit=1000, max_line_length=20_000)
+    page = await files.read_text((tmp_path / "text").as_posix(), line_offset=1, line_limit=1000, max_line_length=20_000)
     assert (page.text, page.lines_read, page.has_more, page.truncated_lines) == ("xxxxxxx\n", 1, True, (2,))
-    next_page = await files.read_text("/text", line_offset=page.line_offset + page.lines_read)
+    next_page = await files.read_text((tmp_path / "text").as_posix(), line_offset=page.line_offset + page.lines_read)
     assert (next_page.text, next_page.has_more) == ("next\n", False)
 
 
@@ -249,27 +259,27 @@ async def test_clipped_line_preserves_source_number_and_later_lines(tmp_path: Pa
 async def test_clipping_does_not_hide_invalid_source_text(tmp_path: Path, data: bytes) -> None:
     (tmp_path / "text").write_bytes(data)
     with pytest.raises(EnvironmentError) as error:
-        await _files(tmp_path, 8).read_text("/text")
+        await _files(tmp_path, 8).read_text((tmp_path / "text").as_posix())
     assert error.value.code == "environment_unsupported"
 
 
 @pytest.mark.parametrize("maximum", [0, -1])
 async def test_invalid_caller_text_budget_is_rejected(tmp_path: Path, maximum: int) -> None:
     with pytest.raises(EnvironmentError) as error:
-        await _files(tmp_path).read_text("/missing", max_bytes=maximum)
+        await _files(tmp_path).read_text((tmp_path / "missing").as_posix(), max_bytes=maximum)
     assert error.value.code == "environment_request_invalid"
 
 
 async def test_caller_text_budget_cannot_raise_provider_limit(tmp_path: Path) -> None:
     (tmp_path / "text").write_bytes(b"abc\n" * 4)
-    page = await _files(tmp_path, 8).read_text("/text", max_bytes=1024)
+    page = await _files(tmp_path, 8).read_text((tmp_path / "text").as_posix(), max_bytes=1024)
     assert page.text == "abc\n" * 2
     assert page.lines_read == 2 and page.has_more
 
 
 async def test_large_bounds_do_not_mask_a_missing_file(tmp_path: Path) -> None:
     with pytest.raises(EnvironmentError) as error:
-        await _files(tmp_path, 8).read_text("/missing", line_limit=1000, max_line_length=20_000)
+        await _files(tmp_path, 8).read_text((tmp_path / "missing").as_posix(), line_limit=1000, max_line_length=20_000)
     assert error.value.code == "environment_not_found"
 
 
@@ -280,13 +290,13 @@ async def test_default_value_budget_accepts_larger_files_but_rejects_actual_over
     path = tmp_path / "binary"
     with path.open("wb") as stream:
         stream.truncate(17 * 1024 * 1024)
-    assert len(await files.read_bytes("/binary")) == 17 * 1024 * 1024
+    assert len(await files.read_bytes((tmp_path / "binary").as_posix())) == 17 * 1024 * 1024
     with path.open("wb") as stream:
         stream.truncate(configuration.max_value_bytes + 1)
     with pytest.raises(EnvironmentError) as error:
-        await files.read_bytes("/binary")
+        await files.read_bytes((tmp_path / "binary").as_posix())
     assert error.value.code == "environment_too_large"
-    assert await files.read_bytes("/binary", length=8) == b"\0" * 8
+    assert await files.read_bytes((tmp_path / "binary").as_posix(), length=8) == b"\0" * 8
 
 
 @pytest.mark.parametrize("action", ["read", "stat", "write"])
@@ -296,11 +306,11 @@ async def test_closed_file_facet_rejects_native_access(tmp_path: Path, action: s
     files.close()
     with pytest.raises(EnvironmentError) as error:
         if action == "read":
-            await files.read_bytes("/file")
+            await files.read_bytes((tmp_path / "file").as_posix())
         elif action == "stat":
-            await files.stat("/file")
+            await files.stat((tmp_path / "file").as_posix())
         else:
-            await files.write_text("/file", "replacement", mode="replace")
+            await files.write_text((tmp_path / "file").as_posix(), "replacement", mode="replace")
     assert error.value.code == "environment_stale_mount"
     assert (tmp_path / "file").read_bytes() == b"original"
 
@@ -316,17 +326,19 @@ async def test_content_update_preserves_existing_permissions(tmp_path: Path) -> 
                 path.write_bytes(b"old\n")
                 path.chmod(permissions)
                 if operation == "patch":
-                    await files.patch_text("/file", "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+new\n")
+                    await files.patch_text(
+                        (tmp_path / "file").as_posix(), "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+new\n"
+                    )
                 elif operation == "stream":
 
                     async def chunks():
                         yield b"new\n"
 
-                    await files.write_bytes_stream("/file", chunks(), mode="replace")
+                    await files.write_bytes_stream((tmp_path / "file").as_posix(), chunks(), mode="replace")
                 elif operation == "copy":
-                    await files.copy("/source", "/file", replace=True)
+                    await files.copy((tmp_path / "source").as_posix(), (tmp_path / "file").as_posix(), replace=True)
                 else:
-                    await files.write_text("/file", "new\n", mode=operation)
+                    await files.write_text((tmp_path / "file").as_posix(), "new\n", mode=operation)
                 assert path.read_bytes() == (b"old\nnew\n" if operation == "append" else b"new\n"), (
                     operation,
                     oct(permissions),
@@ -348,7 +360,7 @@ async def test_failed_permission_preservation_does_not_publish(tmp_path: Path, m
 
     monkeypatch.setattr(local_files.os, "chmod", deny_chmod)
     with pytest.raises(EnvironmentError) as error:
-        await _files(tmp_path).write_text("/file", "new\n", mode="replace")
+        await _files(tmp_path).write_text((tmp_path / "file").as_posix(), "new\n", mode="replace")
     assert error.value.code == "environment_denied"
     assert path.read_bytes() == b"old\n"
     assert stat.S_IMODE(path.stat().st_mode) == 0o644
@@ -360,7 +372,7 @@ async def test_content_update_does_not_transfer_special_mode_bits(tmp_path: Path
     path = tmp_path / "file"
     path.write_bytes(b"old\n")
     path.chmod(0o6755)
-    await _files(tmp_path).write_text("/file", "new\n", mode="replace")
+    await _files(tmp_path).write_text((tmp_path / "file").as_posix(), "new\n", mode="replace")
     assert stat.S_IMODE(path.stat().st_mode) == 0o755
 
 
@@ -385,14 +397,14 @@ async def main():
                 for operation in ['text', 'stream', 'copy']:
                     name = f'{mode}-{operation}'
                     if operation == 'text':
-                        await files.write_text('/' + name, 'new', mode=mode)
+                        await files.write_text((root / name).as_posix(), 'new', mode=mode)
                     elif operation == 'stream':
                         async def chunks():
                             yield b'new'
-                        await files.write_bytes_stream('/' + name, chunks(), mode=mode)
+                        await files.write_bytes_stream((root / name).as_posix(), chunks(), mode=mode)
                     else:
                         (root / 'source').write_bytes(b'new')
-                        await files.copy('/source', '/' + name, replace=mode == 'upsert')
+                        await files.copy((root / 'source').as_posix(), (root / name).as_posix(), replace=mode == 'upsert')
                     assert (root / name).read_bytes() == b'new'
                     assert stat.S_IMODE((root / name).stat().st_mode) == 0o666 & ~mask
             assert not list(root.glob('.a13n-write-*'))
@@ -426,7 +438,7 @@ async def test_staging_is_private_and_aborted_stream_is_removed(tmp_path: Path, 
         raise failure_type("incomplete stream")
 
     with pytest.raises(failure_type, match="incomplete stream"):
-        await _files(tmp_path).write_bytes_stream("/file", chunks(), mode="replace")
+        await _files(tmp_path).write_bytes_stream((tmp_path / "file").as_posix(), chunks(), mode="replace")
     assert list(tmp_path.iterdir()) == [path]
     assert path.read_bytes() == b"original"
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
@@ -442,7 +454,7 @@ async def test_directory_replacement_publishes_complete_tree_and_removes_old_fil
     destination.mkdir()
     (destination / "SKILL.md").write_text("old")
     (destination / "obsolete").write_text("old")
-    await files.move("/source", "/destination", replace=True)
+    await files.move((tmp_path / "source").as_posix(), (tmp_path / "destination").as_posix(), replace=True)
     assert not source.exists()
     assert (destination / "SKILL.md").read_text() == "new"
     assert (destination / "scripts" / "run.py").read_text() == "new script"
@@ -472,7 +484,9 @@ async def test_concurrent_directory_replacements_never_expose_a_partial_document
 
     reader = asyncio.create_task(observe())
     try:
-        await asyncio.gather(*(files.move("/" + source.name, "/published", replace=True) for source in sources))
+        await asyncio.gather(
+            *(files.move(source.as_posix(), (tmp_path / "published").as_posix(), replace=True) for source in sources)
+        )
     finally:
         finished.set()
         await reader
@@ -493,7 +507,7 @@ async def test_windows_directory_replacement_preserves_destination_on_unrelated_
     monkeypatch.setattr(local_files, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(local_files.os, "replace", fail_rename)
     with pytest.raises(OSError) as failed:
-        files._move_native("/source", "/destination", True)
+        files._move_native((tmp_path / "source").as_posix(), (tmp_path / "destination").as_posix(), True)
     assert failed.value is failure
     assert (tmp_path / "source" / "SKILL.md").read_text() == "source"
     assert (tmp_path / "destination" / "SKILL.md").read_text() == "destination"
@@ -519,7 +533,7 @@ async def test_windows_directory_replacement_removes_existing_tree_before_retry(
 
     monkeypatch.setattr(local_files, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(local_files.os, "replace", replace_after_removal)
-    files._move_native("/source", "/destination", True)
+    files._move_native((tmp_path / "source").as_posix(), (tmp_path / "destination").as_posix(), True)
     assert calls == 2
     assert not source.exists()
     assert (destination / "SKILL.md").read_text() == "source"
@@ -531,7 +545,7 @@ async def test_directory_no_replace_preserves_existing_tree(tmp_path):
         (tmp_path / name).mkdir()
         (tmp_path / name / "SKILL.md").write_text(name)
     with pytest.raises(EnvironmentError) as failed:
-        await files.move("/source", "/destination")
+        await files.move((tmp_path / "source").as_posix(), (tmp_path / "destination").as_posix())
     assert failed.value.code == "environment_conflict"
     assert (tmp_path / "destination" / "SKILL.md").read_text() == "destination"
     assert (tmp_path / "source" / "SKILL.md").read_text() == "source"
@@ -550,7 +564,7 @@ async def test_unsupported_exchange_preserves_both_directories(tmp_path, monkeyp
 
     monkeypatch.setattr(local_files, "_rename_atomic", unavailable)
     with pytest.raises(EnvironmentError) as failed:
-        await files.move("/source", "/destination", replace=True)
+        await files.move((tmp_path / "source").as_posix(), (tmp_path / "destination").as_posix(), replace=True)
     assert failed.value.code == "environment_unsupported"
     for name in ("source", "destination"):
         assert (tmp_path / name / "SKILL.md").read_text() == name
@@ -569,7 +583,7 @@ async def test_displaced_cleanup_failure_reports_unknown_after_publication(tmp_p
 
     monkeypatch.setattr(local_files.shutil, "rmtree", failed_cleanup)
     with pytest.raises(EnvironmentError) as failed:
-        await files.move("/source", "/destination", replace=True)
+        await files.move((tmp_path / "source").as_posix(), (tmp_path / "destination").as_posix(), replace=True)
     assert failed.value.code == "environment_unknown_outcome"
     assert (tmp_path / "destination" / "SKILL.md").read_text() == "source"
     assert (tmp_path / "source" / "SKILL.md").read_text() == "destination"
@@ -590,14 +604,14 @@ async def test_windows_replacement_failure_after_removal_leaves_candidate(tmp_pa
     monkeypatch.setattr(local_files, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(local_files.os, "replace", fail_replace)
     with pytest.raises(OSError) as failed:
-        files._move_native("/source", "/destination", True)
+        files._move_native((tmp_path / "source").as_posix(), (tmp_path / "destination").as_posix(), True)
     assert failed.value.errno == errno.EIO
     assert calls == 2
     assert not (tmp_path / "destination").exists()
     assert (tmp_path / "source" / "SKILL.md").read_text() == "source"
 
 
-@pytest.mark.parametrize("path", [r"/folder\name", "/folder/C:other", "//server/share", "/folder/.. "])
+@pytest.mark.parametrize("path", [r"/folder\name", "/folder/C:other", "/folder/.. "])
 def test_windows_provider_paths_reject_ambiguous_native_components(tmp_path, monkeypatch, path):
     files = _files(tmp_path)
     monkeypatch.setattr(local_files, "os", SimpleNamespace(name="nt"))
@@ -612,7 +626,7 @@ def test_windows_provider_paths_reject_ambiguous_native_components(tmp_path, mon
 async def test_windows_move_changes_only_the_case(tmp_path, replace):
     (tmp_path / "Mixed").mkdir()
     (tmp_path / "Mixed" / "content.txt").write_bytes(b"preserved")
-    await _files(tmp_path).move("/Mixed", "/mixed", replace=replace)
+    await _files(tmp_path).move((tmp_path / "Mixed").as_posix(), (tmp_path / "mixed").as_posix(), replace=replace)
     assert [entry.name for entry in tmp_path.iterdir()] == ["mixed"]
     assert (tmp_path / "mixed" / "content.txt").read_bytes() == b"preserved"
 
@@ -627,11 +641,11 @@ async def test_windows_junction_is_a_link_and_remove_preserves_target(tmp_path):
         [os.environ.get("COMSPEC", "cmd.exe"), "/c", "mklink", "/J", str(root / "junction"), str(outside)], check=True
     )
     files = _files(root)
-    assert (await files.stat("/junction")).kind == "symlink"
+    assert (await files.stat((root / "junction").as_posix())).kind == "symlink"
     with pytest.raises(EnvironmentError) as failure:
-        await files.stat("/junction/data.txt")
+        await files.stat((root / "junction/data.txt").as_posix())
     assert failure.value.code == "environment_denied"
-    await files.remove("/junction", recursive=True)
+    await files.remove((root / "junction").as_posix(), recursive=True)
     assert not (root / "junction").exists()
     assert (outside / "data.txt").read_bytes() == b"preserved"
 
@@ -651,6 +665,6 @@ async def test_windows_directory_replacement_does_not_remove_source_ancestor(tmp
     monkeypatch.setattr(local_files, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(local_files.os, "replace", cannot_replace)
     with pytest.raises(EnvironmentError) as failure:
-        await files.move("/parent/source", "/parent", replace=True)
+        await files.move((tmp_path / "parent/source").as_posix(), (tmp_path / "parent").as_posix(), replace=True)
     assert failure.value.code == "environment_request_invalid"
     assert payload.read_bytes() == b"preserved"

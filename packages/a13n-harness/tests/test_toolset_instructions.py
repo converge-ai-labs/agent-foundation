@@ -14,6 +14,7 @@ from a13n_harness.capabilities import (
     HandoffCapability,
     HandoffConfiguration,
 )
+from a13n_harness.environment import EnvironmentFileRef
 from fastmcp import FastMCP
 from pydantic_ai.agent.spec import AgentSpec as PydanticAgentSpec
 from pydantic_ai.capabilities import MCP, Capability
@@ -145,7 +146,12 @@ async def _capture_instructions(
     )
     result = await executable.run(
         "inspect",
-        bindings=RunBindings.embedded(toolset_instructions=run_override, instruction_reference_root=reference_root),
+        bindings=RunBindings.embedded(
+            toolset_instructions=run_override,
+            instruction_reference_root=EnvironmentFileRef(alias="builtin-skills", path=reference_root)
+            if reference_root
+            else None,
+        ),
     )
 
     assert result.output_or_raise() == "done"
@@ -224,7 +230,9 @@ def test_operational_instructions_use_flat_attribute_free_xml_sections(root: str
         if not path.name.endswith(".md"):
             continue
         name = path.name.removesuffix(".md")
-        instruction = tool_instruction(name, reference_root=root)
+        instruction = tool_instruction(
+            name, reference_root=EnvironmentFileRef(alias="builtin-skills", path=root) if root else None
+        )
         identity = f"<tool-name>{name}</tool-name>\n"
         assert instruction.startswith(identity)
         # Inline code can quote runtime XML such as `<memory-context>`; it is not section markup.
@@ -250,7 +258,9 @@ def test_operational_instructions_use_flat_attribute_free_xml_sections(root: str
 def test_file_guidance_scopes_grouped_sections_in_both_delivery_modes(root: str | None) -> None:
     from a13n_harness.toolsets._instructions import tool_instruction
 
-    instruction = tool_instruction("files", reference_root=root)
+    instruction = tool_instruction(
+        "files", reference_root=EnvironmentFileRef(alias="builtin-skills", path=root) if root else None
+    )
     assert "apply only the sections for tools exposed in this Run" in instruction
     assert ("/release-guidance/harness/files.md" in instruction) is (root is not None)
 
@@ -258,7 +268,7 @@ def test_file_guidance_scopes_grouped_sections_in_both_delivery_modes(root: str 
 @pytest.mark.parametrize("path", ["relative", "/guidance/../other", "/guidance/"])
 def test_instruction_reference_root_requires_a_canonical_environment_path(path: str) -> None:
     with pytest.raises(ValueError):
-        RunBindings.embedded(instruction_reference_root=path)
+        RunBindings.embedded(instruction_reference_root=EnvironmentFileRef(alias="builtin-skills", path=path))
 
 
 @pytest.mark.parametrize("inline,programs", [(True, True), (True, False), (False, True)])
@@ -278,7 +288,12 @@ async def test_codeact_reference_delivery_changes_guidance_not_runner_schemas(in
         capabilities=(CodeActCapability(CodeActConfig(inline=inline, programs=programs)),),
     )
     for root in (None, "/release-guidance"):
-        result = await executable.run("inspect", bindings=RunBindings.embedded(instruction_reference_root=root))
+        result = await executable.run(
+            "inspect",
+            bindings=RunBindings.embedded(
+                instruction_reference_root=EnvironmentFileRef(alias="builtin-skills", path=root) if root else None
+            ),
+        )
         assert result.output_or_raise() == "done"
     assert observed[0].keys() == observed[1].keys()
     first = "run_code" if inline else "run_program"
@@ -353,7 +368,9 @@ def test_formatted_guidance_has_no_reference_replacement_fields(page, kwargs) ->
     if marker:
         assert all(field is None for _, field, _, _ in Formatter().parse(reference))
     for root in (None, "/release-guidance"):
-        rendered = tool_instruction(page, reference_root=root).format(**kwargs)
+        rendered = tool_instruction(
+            page, reference_root=EnvironmentFileRef(alias="builtin-skills", path=root) if root else None
+        ).format(**kwargs)
         assert kwargs[next(iter(kwargs))] in rendered
 
 
@@ -369,7 +386,9 @@ def test_reference_pages_keep_essentials_and_inline_delivery_keeps_details(page,
     from a13n_harness.toolsets._instructions import tool_instruction
 
     inline = tool_instruction(page)
-    reference = tool_instruction(page, reference_root="/release-guidance")
+    reference = tool_instruction(
+        page, reference_root=EnvironmentFileRef(alias="builtin-skills", path="/release-guidance")
+    )
     assert essential in inline and essential in reference
     assert detail in inline and detail not in reference
     assert f"/release-guidance/harness/{page}.md" in reference
@@ -478,7 +497,10 @@ async def test_guidance_cache_projects_to_relevant_tools_and_gates_reference() -
     owner = FunctionToolset()
     fallback = ("read_item", "write_item")
     ctx = SimpleNamespace(
-        deps=SimpleNamespace(toolset_instructions=True, instruction_reference_root="/release-guidance"),
+        deps=SimpleNamespace(
+            toolset_instructions=True,
+            instruction_reference_root=EnvironmentFileRef(alias="builtin-skills", path="/release-guidance"),
+        ),
         tool_manager=SimpleNamespace(tools={}),
     )
 

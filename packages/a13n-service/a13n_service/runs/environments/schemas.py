@@ -272,7 +272,7 @@ class MountCreate(BaseModel):
     session_binding: SessionBindingName = "default"
     # Omission selects the existing binding, or creates it with Device defaults.
     session_configuration: SessionConfiguration | None = None
-    # The mount's default directory inside the environment and the root of its route.
+    # The mount's default directory inside the selected environment.
     working_directory: WorkingDirectory | None = None
     permission_ceiling: EnvironmentPermissionSet = DEFAULT_MOUNT_PERMISSIONS
 

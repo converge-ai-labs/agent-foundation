@@ -37,6 +37,7 @@ from a13n_harness.environment.models import (
 )
 from a13n_harness.environment.operations import EnvironmentOperations
 from a13n_harness.toolsets.computer import ComputerToolset
+from pydantic import ValidationError
 from pydantic_ai import BinaryContent, ToolReturn
 
 from .test_environment_core import _Binding, _instance
@@ -635,6 +636,26 @@ async def test_zoom_keeps_full_frame_reference_and_converts_exclusive_edges():
             assert computer.inputs[-1].observation.height == 480
 
 
+async def test_unknown_region_field_rejects_zoom_before_dispatch():
+    runtime, computer = mount(COMPUTER_ACTIONS)
+    async with runtime.bind(thread_id="t", run_id="r", instance=_instance(), host_refs={}) as environment:
+        tools = ComputerToolset(environment)
+        reference = (await tools.computer_observe()).return_value["observation_id"]
+        schema = tools.get_toolset().tools["computer_zoom"].function_schema
+        region = {"left": 0, "top": 0, "right": 100, "bottom": 100}
+        args = {"observation_id": reference, "region": {**region, "unknown": True}}
+        with pytest.raises(ValidationError) as exc:
+            await schema.call(schema.validator.validate_python(args), None)
+        assert exc.value.errors()[0]["loc"] == ("region", "unknown")
+        assert exc.value.errors()[0]["type"] == "extra_forbidden"
+        assert not computer.zooms
+
+        args["region"] = region
+        result = await schema.call(schema.validator.validate_python(args), None)
+        assert isinstance(result, ToolReturn)
+        assert len(computer.zooms) == 1
+
+
 async def test_zoom_permission_binding_and_invalid_regions_reject_before_provider():
     region = ComputerRegion(left=0, top=0, right=640, bottom=480)
     runtime, computer = mount(frozenset({EnvironmentAction.COMPUTER_OBSERVE}))
@@ -658,6 +679,63 @@ async def test_zoom_permission_binding_and_invalid_regions_reject_before_provide
             await environment.computer.zoom(observation, region, max_dimension=2049)
         assert not computer.zooms
         assert not (await ComputerToolset(environment).computer_zoom(reference, region))["ok"]
+
+
+async def test_eip_zoom_round_trips_the_region_through_the_provider():
+    from types import SimpleNamespace
+
+    from a13n_envd_client.eip import v1 as eip
+    from a13n_harness.providers.environment.eip.computer import EIPComputerOperations
+
+    captured_at = datetime.now(UTC)
+    observation = ComputerObservation(
+        execution_id="desktop",
+        observed_generation="one",
+        observation_id="obs-one",
+        target_id="display-one",
+        width=100,
+        height=100,
+        mime_type="image/jpeg",
+        captured_at=captured_at,
+    )
+    region = ComputerRegion(left=10, top=20, right=30, bottom=50)
+
+    @asynccontextmanager
+    async def zoom_computer(*, observation_id, region, max_dimension):
+        assert observation_id == observation.observation_id
+        assert region == eip.ComputerRegion(left=10, top=20, right=30, bottom=50)
+        assert max_dimension == 1280
+        image = eip.ComputerZoomImage(
+            source_observation_id=observation_id,
+            target_id=observation.target_id,
+            source_width=100,
+            source_height=100,
+            region=region,
+            image_width=20,
+            image_height=30,
+            mime_type="image/jpeg",
+            captured_at=captured_at,
+        )
+
+        async def chunks():
+            yield b"detail-image"
+
+        yield _ZoomReader(image, chunks())
+
+    class _ZoomReader:
+        def __init__(self, image, chunks):
+            self.opened = SimpleNamespace(image=image, size_bytes=len(b"detail-image"))
+            self._chunks = chunks
+
+        def __aiter__(self):
+            return self._chunks
+
+    provider = EIPComputerOperations(
+        SimpleNamespace(zoom_computer=zoom_computer), execution_id="desktop", generation="one"
+    )
+    zoom = await provider.zoom(observation, region)
+    assert zoom.image.region == region
+    assert zoom.data == b"detail-image"
 
 
 def test_eip_zoom_advertisement_requires_exact_method_and_reader_cleanup():
@@ -697,7 +775,7 @@ def test_eip_zoom_advertisement_requires_exact_method_and_reader_cleanup():
                 ),
                 owner_epoch=1,
                 generation=1,
-                working_directory="/",
+                working_directory="/C:/" if path_style == "windows" else "/",
                 lifecycle=eip.SessionLifecyclePolicy(idle_timeout_ms=30000),
                 available_methods=methods,
                 limits=eip.EIPLimits(

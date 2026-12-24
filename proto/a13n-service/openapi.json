@@ -12955,6 +12955,18 @@
         "additionalProperties": false,
         "description": "Match a logical path or a glob anchored by a literal component.",
         "properties": {
+          "alias": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alias"
+          },
           "kind": {
             "const": "file_path",
             "title": "Kind",
@@ -21087,6 +21099,18 @@
       "OccurrenceSnapshot": {
         "additionalProperties": false,
         "properties": {
+          "environment_paths": {
+            "anyOf": [
+              {
+                "const": "alias",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment Paths"
+          },
           "invocation": {
             "$ref": "#/components/schemas/ScheduleInvocation-Output"
           },
@@ -30182,6 +30206,13 @@
             "title": "Attributes",
             "type": "object"
           },
+          "cost_details": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Cost Details",
+            "type": "object"
+          },
           "cost_usd": {
             "anyOf": [
               {
@@ -30204,6 +30235,17 @@
               }
             ],
             "title": "Ended At"
+          },
+          "environment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment"
           },
           "events": {
             "items": {
@@ -30252,6 +30294,13 @@
             ],
             "title": "Model"
           },
+          "model_parameters": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Model Parameters",
+            "type": "object"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -30270,6 +30319,17 @@
             ],
             "title": "Parent Id"
           },
+          "release": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release"
+          },
           "resource_attributes": {
             "additionalProperties": {
               "$ref": "#/components/schemas/JsonValue"
@@ -30286,6 +30346,28 @@
                 "type": "null"
               }
             ]
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "session_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Url"
           },
           "source_url": {
             "anyOf": [
@@ -30322,9 +30404,38 @@
             ],
             "title": "Status Message"
           },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "time_to_first_token_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time To First Token Seconds"
+          },
           "trace_id": {
             "title": "Trace Id",
             "type": "string"
+          },
+          "trace_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Name"
           },
           "usage": {
             "additionalProperties": {
@@ -30332,6 +30443,28 @@
             },
             "title": "Usage",
             "type": "object"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
           }
         },
         "required": [
@@ -30499,6 +30632,17 @@
             "title": "Status",
             "type": "string"
           },
+          "time_to_first_token_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time To First Token Seconds"
+          },
           "trace_id": {
             "title": "Trace Id",
             "type": "string"
@@ -30651,6 +30795,8 @@
               "output",
               "attributes",
               "resource_attributes",
+              "model_parameters",
+              "cost_details",
               "events",
               "links",
               "usage"
@@ -30684,6 +30830,17 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "time_to_first_token_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time To First Token Seconds"
           },
           "trace_id": {
             "title": "Trace Id",

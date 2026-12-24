@@ -107,7 +107,7 @@ class _ToolContext:
     async def record_provider_usage(self, *args: Any, **kwargs: Any) -> None:
         del args, kwargs
 
-    async def _spill_tool_result(self, data: bytes, *, suffix: str) -> str:
+    async def _spill_tool_result(self, data: bytes, *, suffix: str) -> dict[str, str]:
         del data, suffix
         raise AssertionError("unexpected tool-result spill")
 

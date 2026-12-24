@@ -70,7 +70,7 @@ async def _run_extension_demo(
         configuration, environment_id="extension-workspace", state=None, runtime=None
     )
     extension_id = f"marker-{selection_mode}"
-    marker_path = "/workspace/.example-run"
+    marker_path = ".example-run"
     extension = catalog.create_extension(
         EnvironmentRunExtensionFactoryContext(
             extension_key=EXTENSION_KEY,
@@ -82,7 +82,9 @@ async def _run_extension_demo(
 
     async def read_marker(context: RunPreparationContext) -> str:
         nonlocal marker_text
-        marker_text = (await context.environment.files.read_text(marker_path)).text
+        env = context.environment
+        async with env.open_files(env.select_files(marker_path)) as files:
+            marker_text = (await files.read_text(marker_path)).text
         return "Confirm that the Environment run extension is active."
 
     executable = HarnessBuilder().build(
@@ -103,7 +105,6 @@ async def _run_extension_demo(
                         }
                     )
                 ),
-                working_directory="/",
             )
         },
         default_mount="workspace",

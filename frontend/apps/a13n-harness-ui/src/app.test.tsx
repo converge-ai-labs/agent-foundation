@@ -101,11 +101,34 @@ function json(body: unknown, code = 200) {
     headers: { "Content-Type": "application/json" },
   });
 }
+const subscriptionConnections = [
+  {
+    id: "codex",
+    account: {
+      provider: "codex",
+      label: "Codex",
+      managed_accounts: true,
+      login_methods: ["device", "browser"],
+    },
+  },
+  {
+    id: "grok-subscription",
+    account: {
+      provider: "grok",
+      label: "Grok",
+      managed_accounts: true,
+      login_methods: ["device", "browser"],
+    },
+  },
+];
 function fixture(request: Request): Response | Promise<Response> {
   const path = decodeURIComponent(new URL(request.url).pathname);
   if (path === "/api/web-providers") return json({ types: [], accounts: [] });
   if (path === "/api/subscriptions")
     return json({
+      providers: subscriptionConnections.map(
+        (connection) => connection.account,
+      ),
       accounts: [
         {
           account: {
@@ -183,26 +206,7 @@ function fixture(request: Request): Response | Promise<Response> {
     });
   if (path === "/api/models/choices")
     return json({
-      connections: [
-        {
-          id: "codex",
-          account: {
-            provider: "codex",
-            label: "Codex",
-            managed_accounts: true,
-            login_methods: ["device", "browser"],
-          },
-        },
-        {
-          id: "grok-subscription",
-          account: {
-            provider: "grok",
-            label: "Grok",
-            managed_accounts: true,
-            login_methods: ["device", "browser"],
-          },
-        },
-      ],
+      connections: subscriptionConnections,
     });
   if (path === "/api/agents/agent-assistant/tool-search")
     return json({
@@ -1799,7 +1803,11 @@ it("works without browser storage", async () => {
 });
 
 it("restores the native account login across navigation and respects completed cancellation", async () => {
-  window.history.replaceState(null, "", "/settings/accounts");
+  window.history.replaceState(
+    null,
+    "",
+    "/settings/subscriptions?tab=accounts#login",
+  );
   const starts: Record<string, unknown>[] = [];
   let succeeded = false;
   let login = {
@@ -1839,12 +1847,13 @@ it("restores the native account login across navigation and respects completed c
   );
   render(<BrowserApp />);
   await screen.findByRole("heading", { name: "Accounts & keys" });
+  expect(
+    window.location.pathname + window.location.search + window.location.hash,
+  ).toBe("/settings/accounts?tab=accounts#login");
   fireEvent.click(
     await screen.findByRole("button", { name: "Manage account" }),
   );
-  fireEvent.click(
-    await screen.findByRole("menuitem", { name: "Sign-in & logout" }),
-  );
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Sign in…" }));
   fireEvent.click(
     await screen.findByRole("button", { name: "Connect account" }),
   );
@@ -1856,9 +1865,7 @@ it("restores the native account login across navigation and respects completed c
   fireEvent.click(
     await screen.findByRole("button", { name: "Manage account" }),
   );
-  fireEvent.click(
-    await screen.findByRole("menuitem", { name: "Sign-in & logout" }),
-  );
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Sign in…" }));
   fireEvent.click(await screen.findByRole("button", { name: "Cancel login" }));
   await screen.findByText("Login: succeeded");
   expect(starts).toHaveLength(1);

@@ -91,9 +91,7 @@ async def test_submission_preview_resolves_next_agent_and_complete_environment_w
     (tmp_path / "agents" / "other.yaml").write_text(
         agent.read_text()
         .replace("agent-assistant", "agent-other")
-        .replace(
-            "  - capability: skills", "  - capability: skills\n    configuration:\n      roots: [/workspace/extra]"
-        )
+        .replace("  - capability: skills", "  - capability: skills\n    configuration:\n      roots: [extra]")
     )
     selected = tmp_path / "selected"
     _skill(selected, "selected")
@@ -107,10 +105,6 @@ async def test_submission_preview_resolves_next_agent_and_complete_environment_w
             expected_version=thread.configuration.version,
             patch=ThreadConfigurationPatch(agent_source=AgentResourceSource(id="agent-other")),
         )
-        # Virtual layout is selected by the actual adapter, not Host path rewriting.
-        from a13n_harness_ui.extensions.environment_adapters import NativeProjectAdapter
-
-        monkeypatch.setattr(NativeProjectAdapter, "preserves_host_paths", property(lambda self: False))
         preview = await app._terminal_projections.skill_catalog(
             thread_id=thread.thread_id,
             mutation=mutation,
@@ -234,11 +228,13 @@ async def test_device_preview_borrows_carrier_without_publishing_or_disrupting_o
                 catalog = await app.skill_catalog(defaults=defaults)
                 item = next(item for item in catalog.items if item.name == "device-skill")
                 assert item.source_id == "a13n-harness-ui:device:build"
-                assert item.logical_path == f"/environment/build{device_path(remote)}/.agents/skills/device-skill"
+                assert (
+                    item.alias == "build" and item.logical_path == (remote / ".agents/skills/device-skill").as_posix()
+                )
                 # The daemon allows only two Sessions. A second preview needs the first one's slot released.
                 assert (await app.skill_catalog(defaults=defaults)).catalog_id == catalog.catalog_id
                 text = await opened.operations.files.read_text(
-                    device_path(remote / ".agents/skills/device-skill/SKILL.md")
+                    (remote / ".agents/skills/device-skill/SKILL.md").as_posix()
                 )
                 assert "Preview instructions." in text.text
                 assert (await app.device_info(recipe.id)).available

@@ -45,14 +45,12 @@ import {
   activityKind,
   stepKind,
   activitySummary,
-  hostLookupPath,
   parsed,
   record,
   sourceText,
   acpContent,
   acpDiffs,
   acpEdit,
-  acpLocations,
   type AppliedEdit,
   type ToolView,
 } from "./tool-presentation";
@@ -555,6 +553,10 @@ function HydratedToolDetails({
           typeof data.value.after === "string"
         ) {
           hydrated.edit = {
+            alias:
+              typeof data.value.alias === "string"
+                ? data.value.alias
+                : undefined,
             file_path: data.value.file_path,
             before: data.value.before,
             after: data.value.after,
@@ -928,16 +930,12 @@ function ToolActions({ tool }: { tool: ToolView }) {
       ? info.threadId
       : undefined;
   const paths = new Map<string, { path: string; line?: number }>();
-  const locations = acpLocations(tool.acp);
-  for (const { path, line } of [
-    ...locations,
-    ...(!locations.some((location) => location.path === info.path)
-      ? [{ path: info.path, line: undefined }]
-      : []),
-  ]) {
-    const mapped = hostLookupPath(path);
-    if (mapped)
-      paths.set(JSON.stringify([mapped, line]), { path: mapped, line });
+  for (const { alias, path, line } of tool.hostLocations ?? []) {
+    if (alias && path)
+      paths.set(JSON.stringify([path, line]), {
+        path,
+        line: line ?? undefined,
+      });
   }
   const sessions = acpContent(tool.acp).flatMap((item) =>
     item.type === "session" && typeof item.sessionId === "string"

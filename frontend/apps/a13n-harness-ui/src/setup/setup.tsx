@@ -2,7 +2,7 @@ import { useTranslation } from "../i18n";
 import { SettingsRow, SettingsSection } from "../shell/settings";
 import { Link, useSearchParams } from "react-router";
 import { Button } from "a13n-ui";
-import { useSetup } from "../transport/context";
+import { useSetup, useSources, useSelectors } from "../transport/context";
 import { ErrorNotice, PageHeader } from "../shell/ui";
 import { SetupWizard } from "./wizard";
 import { readWizardDraft } from "./wizard-state";
@@ -89,15 +89,9 @@ export function SetupPage() {
         </SettingsRow>
         <SettingsRow
           label={t("Agent connections")}
-          description={t("Fix an agent whose model or account is missing.")}
+          description={t("Review the default agent’s model and account.")}
         >
-          <Button
-            variant="outline"
-            size="sm"
-            render={<Link to="/settings/agents" />}
-          >
-            {t("Fix connection")}
-          </Button>
+          <FixConnection agentId={status?.default_agent} />
         </SettingsRow>
         <SettingsRow
           label={t("Configuration files")}
@@ -161,5 +155,37 @@ export function SetupPage() {
         </SettingsRow>
       </SettingsSection>
     </>
+  );
+}
+
+function FixConnection({ agentId }: { agentId?: string | null }) {
+  const { t } = useTranslation();
+  const selectors = useSelectors();
+  const sources = useSources();
+  const agent = selectors.data?.agents.find(
+    (item) => item.agent_id === agentId,
+  );
+  const target =
+    sources.data?.sources.find(
+      (item) =>
+        item.resource_kind === "model" &&
+        agent?.model_id &&
+        item.resource_ids.includes(agent.model_id),
+    ) ??
+    sources.data?.sources.find(
+      (item) =>
+        ["agent", "acp_agent"].includes(item.resource_kind) &&
+        agent &&
+        item.resource_ids.includes(agent.agent_id),
+    );
+  const fixPath = target
+    ? `/settings/source?path=${encodeURIComponent(target.relative_path)}`
+    : agentId
+      ? "/settings/models"
+      : "/settings/defaults";
+  return (
+    <Button variant="outline" size="sm" render={<Link to={fixPath} />}>
+      {t("Fix connection")}
+    </Button>
   );
 }

@@ -46,7 +46,7 @@ class RunBindings:
     metadata: Mapping[str, JsonValue] = {}
     model_context: ModelContextMiddleware | None = None
     context_recovery_scope_id: str | None = None
-    retained_history_directory: str | None = None
+    retained_history_directory: EnvironmentFileRef | None = None
 ```
 
 The trusted caller may supply fresh bindings for a logical run; an embedded call that omits them receives fresh embedded bindings. The Harness:

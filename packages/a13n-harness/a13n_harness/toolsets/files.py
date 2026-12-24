@@ -17,7 +17,7 @@ from pydantic_ai.toolsets import FunctionToolset
 from a13n_harness._json import redact_bearer_lines, redact_json
 from a13n_harness.audio_input import AUDIO_OVERSIZE_GUIDANCE
 from a13n_harness.context import AgentContext, SkillPath, ToolMetadataKey
-from a13n_harness.environment._mount_path import normalize_operation_path, operation_path_parent
+from a13n_harness.environment._mount_path import is_path_within, operation_path_parent
 from a13n_harness.environment._streams import closing_stream
 from a13n_harness.environment.files import (
     FileMetadata,
@@ -28,7 +28,8 @@ from a13n_harness.environment.files import (
 )
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError
 from a13n_harness.environment.mounts import EnvironmentPath
-from a13n_harness.environment.providers import BoundEnvironment, DeferredFilePath, FileScopeProvider
+from a13n_harness.environment.providers import BoundEnvironment, DeferredFilePath, FileScopeProvider, FileScopeSelection
+from a13n_harness.environment.scoped_files import ScopedFileOperator
 from a13n_harness.events import FileChangeProjection, FilesystemChangedValue, emit_capability_event, emit_tool_event
 from a13n_harness.filters.cold_start import COLD_START_RETENTION_METADATA_KEY
 from a13n_harness.image_formats import raster_mime_for_extension
@@ -42,7 +43,7 @@ from a13n_harness.tools.metadata import (
 from ._instructions import InstructionFunctionToolset, section, tool_guidance
 from ._media import audio_source_byte_limit, dispatch_media
 from ._results import ToolError, ToolFailure, environment_failure, environment_precheck_failure, tool_failure
-from ._scoped_files import ScopedFileAccess
+from ._scoped_files import ScopedFileAccess, selected_alias
 from .events import FileEditAppliedEvent
 from .file_media import (
     MAX_MEDIA_UNDERSTANDING_BYTES,
@@ -181,6 +182,13 @@ class FilePathPair(BaseModel):
     dst: str = Field(min_length=1, description="Logical destination path")
 
 
+class FileCopyPair(FilePathPair):
+    """Copy endpoints independently select the current default when omitted."""
+
+    src_alias: str | None = None
+    dst_alias: str | None = None
+
+
 _FILES_GUIDANCE = tool_guidance(
     "files",
     section("files", "essential-rules"),
@@ -199,7 +207,7 @@ class FileToolset:
 
     def __init__(
         self,
-        files: FileOperator,
+        files: FileOperator | None = None,
         *,
         execution_guard: Callable[[], None] | None = None,
         file_scopes: FileScopeProvider | None = None,
@@ -209,7 +217,6 @@ class FileToolset:
             | None
         ) = None,
     ) -> None:
-        self._files = files
         self._file_access = ScopedFileAccess(files, file_scopes)
         self._has_file_scopes = file_scopes is not None
         self._file_scopes = file_scopes
@@ -353,26 +360,40 @@ class FileToolset:
             description=description,
         )
 
-    async def _precheck_batch(self, paths: Iterable[str]) -> ToolFailure | None:
+    async def _precheck_batch(
+        self, targets: Iterable[tuple[str, str | None, EnvironmentAction]]
+    ) -> list[FileScopeSelection | None]:
+        # Freeze every endpoint before the first await, including both defaults on copy.
         scopes = self._file_scopes
+        selected: list[FileScopeSelection | None] = []
+        permissions = (
+            {mount.name: mount.permission_ceiling.operations for mount in scopes.snapshot.mounts}
+            if isinstance(scopes, BoundEnvironment)
+            else None
+        )
+        for path, alias, action in targets:
+            if not path:
+                raise EnvironmentError("File path must not be empty.", code="environment_request_invalid")
+            target = self._file_access.select(path, alias)
+            if permissions is not None and action not in permissions[selected_alias(target)]:
+                raise EnvironmentError("File operation is not permitted.", code="environment_denied")
+            selected.append(target)
+        # A lazy target may only reveal its path style after preparation.
         if scopes is not None:
-            try:
-                for path in dict.fromkeys(paths):
-                    if not path:
-                        raise EnvironmentError("File path must not be empty.", code="environment_request_invalid")
-                    await scopes.resolve_files(path)
-            except EnvironmentError as exc:
-                return environment_precheck_failure(exc)
-        return None
+            for i, target in enumerate(selected):
+                if target is not None and isinstance(target.resolved_path, DeferredFilePath):
+                    current = scopes.select_files(target.logical_path, alias=target.alias)
+                    if current.resolved_path.mount_id != target.resolved_path.mount_id:
+                        raise EnvironmentError("File scope selection is stale.", code="environment_stale_mount")
+                    selected[i] = await scopes.resolve_files(target.logical_path, alias=target.alias)
+        return selected
 
     async def view(
         self,
         ctx: RunContext[AgentContext],
         file_path: Annotated[
             str,
-            Field(
-                description="Logical file path; use an advertised absolute mount root to select a non-default Environment."
-            ),
+            Field(description="File path on the selected Environment mount."),
         ],
         line_offset: Annotated[int | None, Field(default=None, ge=0)] = None,
         line_limit: Annotated[int, Field(default=300, gt=0, le=_MAX_MODEL_RESULTS)] = 300,
@@ -381,6 +402,7 @@ class FileToolset:
             str | None,
             Field(default=None, max_length=64 * 1024, description="Focused media analysis instructions"),
         ] = None,
+        alias: str | None = None,
     ) -> FileViewResult:
         """Read bounded text or attach a common media file natively."""
         extension = posixpath.splitext(file_path)[1].casefold()
@@ -391,7 +413,7 @@ class FileToolset:
                 retry_hint="request_change",
                 details={"tool": "pdf_convert"},
             )
-        profile = _file_view_profile(ctx.deps, file_path)
+        profile = _file_view_profile(ctx.deps, file_path, alias)
         retention_metadata = {COLD_START_RETENTION_METADATA_KEY: "preserve"} if profile.preserve_on_cold_start else None
         media_type = (
             raster_mime_for_extension(extension)
@@ -402,7 +424,8 @@ class FileToolset:
             kind = cast(NativeInputMediaKind, media_type.split("/", maxsplit=1)[0])
             maximum = audio_source_byte_limit(ctx, media_type) if kind == "audio" else media_source_byte_limit(kind)
             try:
-                async with self._file_access.scope(file_path) as files:
+                selection = self._file_access.select(file_path, alias)
+                async with self._file_access.scope(selection) as files:
                     self._guard_execution()
                     metadata = await files.stat(file_path)
                     if metadata.kind != "file":
@@ -426,7 +449,13 @@ class FileToolset:
                                 )
                             content.extend(chunk)
                     data = bytes(content)
-                    source = self._file_access.resolved_path(file_path)
+                    source = (
+                        files.select_files(file_path).require_resolved_path()
+                        if isinstance(files, ScopedFileOperator)
+                        else selection.require_resolved_path()
+                        if selection is not None
+                        else None
+                    )
             except EnvironmentError as exc:
                 if kind == "audio" and exc.code == "environment_too_large":
                     return tool_failure(
@@ -436,7 +465,7 @@ class FileToolset:
                     )
                 return _environment_error_result(exc)
 
-            return await dispatch_media(
+            media = await dispatch_media(
                 ctx,
                 MediaUnderstandingRequest(
                     kind=kind,
@@ -452,6 +481,15 @@ class FileToolset:
                 metadata=retention_metadata,
             )
 
+            if isinstance(media, ToolReturn):
+                media.return_value = {
+                    "ok": True,
+                    "alias": selected_alias(selection),
+                    "file_path": metadata.path,
+                    "content": media.return_value,
+                }
+            return media
+
         effective_line_limit = line_limit
         if line_offset in {None, 0}:
             effective_line_limit = max(effective_line_limit, profile.initial_line_limit)
@@ -466,6 +504,7 @@ class FileToolset:
 
         viewed = await self._execute(
             file_path,
+            alias,
             lambda files: self._read_text_page(
                 files,
                 file_path,
@@ -540,10 +579,11 @@ class FileToolset:
         ctx: RunContext[AgentContext],
         file_path: Annotated[
             str,
-            Field(description="Logical destination path; an advertised absolute mount root selects the Environment."),
+            Field(description="Logical destination path on the selected mount."),
         ],
         content: Annotated[str, Field(description="Complete text to write or text to append")],
         mode: Annotated[Literal["w", "a"], Field(default="w")] = "w",
+        alias: str | None = None,
     ) -> FileWriteResult:
         """Write or append text, creating parent directories when needed."""
 
@@ -560,6 +600,7 @@ class FileToolset:
 
         result = await self._execute(
             file_path,
+            alias,
             operation,
             lambda result: {"file_path": result.path, "bytes_written": result.bytes_written},
         )
@@ -567,47 +608,47 @@ class FileToolset:
             await _emit_filesystem_changed(
                 ctx,
                 tool_id="filesystem.write",
-                changes=(FileChangeProjection(path=result["file_path"], action="written"),),
+                changes=(FileChangeProjection(alias=result["alias"], path=result["file_path"], action="written"),),
             )
         return result
 
     async def edit(
         self,
         ctx: RunContext[AgentContext],
-        file_path: Annotated[
-            str, Field(description="Logical file path; an advertised absolute mount root selects the Environment.")
-        ],
+        file_path: Annotated[str, Field(description="Logical file path on the selected mount.")],
         old_string: Annotated[
             str,
             Field(description="Exact text to replace; an empty value creates a new file"),
         ],
         new_string: Annotated[str, Field(description="Replacement text")],
         replace_all: Annotated[bool, Field(default=False)] = False,
+        alias: str | None = None,
     ) -> FileEditResult:
         """Apply one exact replacement without requiring a unified diff."""
         return await self._apply_edits(
             ctx,
             file_path,
             (FileTextEdit(old_string=old_string, new_string=new_string, replace_all=replace_all),),
+            alias=alias,
             tool_id="filesystem.edit",
         )
 
     async def multi_edit(
         self,
         ctx: RunContext[AgentContext],
-        file_path: Annotated[
-            str, Field(description="Logical file path; an advertised absolute mount root selects the Environment.")
-        ],
+        file_path: Annotated[str, Field(description="Logical file path on the selected mount.")],
         edits: Annotated[
             Sequence[FileTextEdit],
             Field(description="Exact replacements applied in order", min_length=1, max_length=256),
         ],
+        alias: str | None = None,
     ) -> FileEditResult:
         """Validate all replacements in memory, then publish one final file write."""
         return await self._apply_edits(
             ctx,
             file_path,
             tuple(edits),
+            alias=alias,
             tool_id="filesystem.multi_edit",
         )
 
@@ -619,23 +660,36 @@ class FileToolset:
             Field(description="Directory paths to create", min_length=1, max_length=256),
         ],
         parents: Annotated[bool, Field(description="Create missing parent directories")] = False,
+        alias: str | None = None,
     ) -> FileMkdirResult | ToolFailure:
         """Create a bounded batch of directories and report each outcome."""
         results: list[FileMutationItem] = []
+        created_paths: list[str] = []
+        try:
+            selected = await self._precheck_batch((path, alias, EnvironmentAction.FILE_MKDIR) for path in paths)
+        except EnvironmentError as exc:
+            return environment_precheck_failure(exc)
+        effective_alias = selected_alias(selected[0])
         async with self._mutation_lock:
-            if failure := await self._precheck_batch(paths):
-                return failure
-            for path in paths:
+            for path, target in zip(paths, selected, strict=True):
                 try:
-                    async with self._file_access.scope(path) as files:
+                    async with self._file_access.scope(target) as files:
                         self._guard_execution()
-                        await files.mkdir(path, parents=parents, exist_ok=False)
+                        created = await files.mkdir(path, parents=parents, exist_ok=False)
+                    created_paths.append(created.path)
                     results.append({"ok": True, "path": path})
                 except EnvironmentError as exc:
                     results.append({"ok": False, "path": path, "error": _environment_tool_error(exc)})
-        changes = tuple(FileChangeProjection(path=item["path"], action="created") for item in results if item["ok"])
+        changes = tuple(
+            FileChangeProjection(alias=effective_alias, path=path, action="created") for path in created_paths
+        )
         await _emit_filesystem_changed(ctx, tool_id="filesystem.mkdir", changes=changes)
-        return {"ok": all(item["ok"] for item in results), "results": results, "count": len(results)}
+        return {
+            "alias": effective_alias,
+            "ok": all(item["ok"] for item in results),
+            "results": results,
+            "count": len(results),
+        }
 
     async def move(
         self,
@@ -645,19 +699,33 @@ class FileToolset:
             Field(description="Source and destination pairs to move", min_length=1, max_length=256),
         ],
         overwrite: Annotated[bool, Field(description="Replace existing destinations")] = False,
+        alias: str | None = None,
     ) -> FileMoveResult | ToolFailure:
         """Move a bounded batch of files or directories within their mounts."""
         results: list[FilePathPairItem] = []
+        changes: list[FileChangeProjection] = []
+        try:
+            selected = await self._precheck_batch(
+                (path, alias, EnvironmentAction.FILE_MOVE) for pair in pairs for path in (pair.src, pair.dst)
+            )
+        except EnvironmentError as exc:
+            return environment_precheck_failure(exc)
+        effective_alias = selected_alias(selected[0])
         async with self._mutation_lock:
-            if failure := await self._precheck_batch(path for pair in pairs for path in (pair.src, pair.dst)):
-                return failure
-            for pair in pairs:
+            for pair, target in zip(pairs, selected[::2], strict=True):
                 try:
-                    await self._file_access.move(
-                        pair.src,
-                        pair.dst,
-                        replace=overwrite,
-                        guard=self._guard_execution,
+                    async with self._file_access.scope(target) as files:
+                        self._guard_execution()
+                        source = target.require_resolved_path().path if target is not None else pair.src
+                        moved = await files.move(pair.src, pair.dst, replace=overwrite)
+                    changes.append(
+                        FileChangeProjection(
+                            alias=effective_alias,
+                            path=source,
+                            action="moved",
+                            destination_alias=effective_alias,
+                            destination=moved.path,
+                        )
                     )
                     results.append({"ok": True, "src": pair.src, "dst": pair.dst})
                 except EnvironmentError as exc:
@@ -669,59 +737,70 @@ class FileToolset:
                             "error": _environment_tool_error(exc),
                         }
                     )
-        changes = tuple(
-            FileChangeProjection(path=item["src"], action="moved", destination=item["dst"])
-            for item in results
-            if item["ok"]
-        )
-        await _emit_filesystem_changed(ctx, tool_id="filesystem.move", changes=changes)
-        return {"ok": all(item["ok"] for item in results), "results": results, "count": len(results)}
+        await _emit_filesystem_changed(ctx, tool_id="filesystem.move", changes=tuple(changes))
+        return {
+            "alias": effective_alias,
+            "ok": all(item["ok"] for item in results),
+            "results": results,
+            "count": len(results),
+        }
 
     async def copy(
         self,
         ctx: RunContext[AgentContext],
         pairs: Annotated[
-            Sequence[FilePathPair],
+            Sequence[FileCopyPair],
             Field(description="Source and destination pairs to copy", min_length=1, max_length=256),
         ],
         overwrite: Annotated[bool, Field(description="Replace existing destinations")] = False,
     ) -> FileCopyToolResult | ToolFailure:
         """Copy a bounded batch of files, including across Environment mounts."""
         results: list[FileCopyItem] = []
+        changes: list[FileChangeProjection] = []
+        try:
+            selected = await self._precheck_batch(
+                endpoint
+                for pair in pairs
+                for endpoint in (
+                    (pair.src, pair.src_alias, EnvironmentAction.FILE_COPY_SOURCE),
+                    (pair.dst, pair.dst_alias, EnvironmentAction.FILE_COPY_DESTINATION),
+                )
+            )
+        except EnvironmentError as exc:
+            return environment_precheck_failure(exc)
         async with self._mutation_lock:
-            if failure := await self._precheck_batch(path for pair in pairs for path in (pair.src, pair.dst)):
-                return failure
-            for pair in pairs:
+            for pair, src, dst in zip(pairs, selected[::2], selected[1::2], strict=True):
+                item: FileCopyItem = {
+                    "ok": False,
+                    "src": pair.src,
+                    "src_alias": selected_alias(src),
+                    "dst": pair.dst,
+                    "dst_alias": selected_alias(dst),
+                }
                 try:
-                    result = await self._file_access.copy(
-                        pair.src,
-                        pair.dst,
-                        replace=overwrite,
-                        guard=self._guard_execution,
-                    )
-                    results.append(
-                        {
-                            "ok": True,
-                            "src": pair.src,
-                            "dst": pair.dst,
-                            "bytes_copied": result.bytes_copied,
-                        }
+                    self._guard_execution()
+                    source = src.require_resolved_path().path if src is not None else pair.src
+                    if self._file_scopes is None:
+                        async with self._file_access.scope(src) as files:
+                            result = await files.copy(pair.src, pair.dst, replace=overwrite)
+                    else:
+                        assert src is not None and dst is not None
+                        result = await self._file_scopes.copy_files(src, dst, replace=overwrite)
+                    item["ok"] = True
+                    item["bytes_copied"] = result.bytes_copied
+                    changes.append(
+                        FileChangeProjection(
+                            alias=item["src_alias"],
+                            path=source,
+                            action="copied",
+                            destination_alias=item["dst_alias"],
+                            destination=result.path,
+                        )
                     )
                 except EnvironmentError as exc:
-                    results.append(
-                        {
-                            "ok": False,
-                            "src": pair.src,
-                            "dst": pair.dst,
-                            "error": _environment_tool_error(exc),
-                        }
-                    )
-        changes = tuple(
-            FileChangeProjection(path=item["src"], action="copied", destination=item["dst"])
-            for item in results
-            if item["ok"]
-        )
-        await _emit_filesystem_changed(ctx, tool_id="filesystem.copy", changes=changes)
+                    item["error"] = _environment_tool_error(exc)
+                results.append(item)
+        await _emit_filesystem_changed(ctx, tool_id="filesystem.copy", changes=tuple(changes))
         return {"ok": all(item["ok"] for item in results), "results": results, "count": len(results)}
 
     async def delete(
@@ -733,28 +812,39 @@ class FileToolset:
         ],
         recursive: Annotated[bool, Field(description="Delete non-empty directories recursively")] = False,
         force: Annotated[bool, Field(description="Treat missing paths as successful no-ops")] = False,
+        alias: str | None = None,
     ) -> FileDeleteResult | ToolFailure:
         """Delete a bounded batch while preserving provider root protections."""
         results: list[FileMutationItem] = []
         deleted_paths: list[str] = []
+        try:
+            selected = await self._precheck_batch((path, alias, EnvironmentAction.FILE_REMOVE) for path in paths)
+        except EnvironmentError as exc:
+            return environment_precheck_failure(exc)
+        effective_alias = selected_alias(selected[0])
         async with self._mutation_lock:
-            if failure := await self._precheck_batch(paths):
-                return failure
-            for path in paths:
+            for path, target in zip(paths, selected, strict=True):
                 try:
-                    async with self._file_access.scope(path) as files:
+                    async with self._file_access.scope(target) as files:
                         self._guard_execution()
-                        await files.remove(path, recursive=recursive)
+                        removed = await files.remove(path, recursive=recursive)
                     results.append({"ok": True, "path": path})
-                    deleted_paths.append(path)
+                    deleted_paths.append(removed.path)
                 except EnvironmentError as exc:
                     if force and exc.code == "environment_not_found":
                         results.append({"ok": True, "path": path})
                     else:
                         results.append({"ok": False, "path": path, "error": _environment_tool_error(exc)})
-        changes = tuple(FileChangeProjection(path=path, action="deleted") for path in deleted_paths)
+        changes = tuple(
+            FileChangeProjection(alias=effective_alias, path=path, action="deleted") for path in deleted_paths
+        )
         await _emit_filesystem_changed(ctx, tool_id="filesystem.remove", changes=changes)
-        return {"ok": all(item["ok"] for item in results), "results": results, "count": len(results)}
+        return {
+            "alias": effective_alias,
+            "ok": all(item["ok"] for item in results),
+            "results": results,
+            "count": len(results),
+        }
 
     async def ls(
         self,
@@ -763,6 +853,7 @@ class FileToolset:
         ignore: Annotated[Sequence[str] | None, Field(default=None)] = None,
         offset: Annotated[int, Field(default=0, ge=0)] = 0,
         max_results: _UnlimitedOrPositiveResults = 500,
+        alias: str | None = None,
     ) -> FileListResult:
         """List one directory and optionally omit matching entry names."""
         limit = _MAX_MODEL_RESULTS if max_results == -1 else max_results
@@ -806,6 +897,7 @@ class FileToolset:
 
         return await self._execute(
             path,
+            alias,
             lambda files: files.list(
                 path,
                 offset=offset,
@@ -828,6 +920,7 @@ class FileToolset:
         include_hidden: Annotated[bool, Field(default=False)] = False,
         offset: Annotated[int, Field(default=0, ge=0)] = 0,
         max_results: _UnlimitedOrPositiveResults = 500,
+        alias: str | None = None,
     ) -> FileGlobResult:
         """Find matching paths through one provider-neutral Environment query operation."""
         limit = _MAX_MODEL_RESULTS if max_results == -1 else max_results
@@ -864,6 +957,7 @@ class FileToolset:
 
         return await self._execute(
             root,
+            alias,
             lambda files: files.query(request),
             lambda result: {
                 "files": [entry.path for entry in result.entries],
@@ -902,6 +996,7 @@ class FileToolset:
         max_results: _UnlimitedOrPositiveResults = 100,
         max_matches_per_file: _UnlimitedOrPositiveResults = 20,
         max_files: _UnlimitedOrPositiveResults = -1,
+        alias: str | None = None,
     ) -> FileGrepResult:
         """Search bounded UTF-8 text through one provider-neutral Environment operation."""
         result_limit = _MAX_MODEL_RESULTS if max_results == -1 else max_results
@@ -967,6 +1062,7 @@ class FileToolset:
 
         return await self._execute(
             root,
+            alias,
             lambda files: files.search_text(request),
             project,
             disclose=disclose,
@@ -978,6 +1074,7 @@ class FileToolset:
         file_path: str,
         edits: tuple[FileTextEdit, ...],
         *,
+        alias: str | None,
         tool_id: Literal["filesystem.edit", "filesystem.multi_edit"],
     ) -> FileEditResult:
         async def operation(files: FileOperator) -> _FileEditOutcome:
@@ -1017,7 +1114,13 @@ class FileToolset:
                     2 if create else 1,
                 )
                 if original_content is not None and content == original_content:
-                    return _FileEditOutcome(path=file_path, bytes_written=0, before=content, after=content)
+                    self._guard_unscoped_step()
+                    path = (
+                        files.select_files(file_path).require_resolved_path().path
+                        if isinstance(files, ScopedFileOperator)
+                        else (await files.stat(file_path)).path
+                    )
+                    return _FileEditOutcome(path=path, bytes_written=0, before=content, after=content)
                 if create:
                     await self._ensure_parent(files, file_path)
                 self._guard_unscoped_step()
@@ -1029,7 +1132,7 @@ class FileToolset:
                     after=content,
                 )
 
-        async def observe(outcome: _FileEditOutcome) -> None:
+        async def observe(outcome: _FileEditOutcome, effective_alias: str) -> None:
             if not outcome.changed:
                 return
             await _emit_filesystem_changed(
@@ -1037,6 +1140,7 @@ class FileToolset:
                 tool_id=tool_id,
                 changes=(
                     FileChangeProjection(
+                        alias=effective_alias,
                         path=outcome.path,
                         action="created" if outcome.before is None else "modified",
                     ),
@@ -1047,6 +1151,7 @@ class FileToolset:
                     ctx,
                     FileEditAppliedEvent(
                         tool_call_id=ctx.tool_call_id,
+                        alias=effective_alias,
                         file_path=outcome.path,
                         before=outcome.before or "",
                         after=outcome.after,
@@ -1055,6 +1160,7 @@ class FileToolset:
 
         return await self._execute(
             file_path,
+            alias,
             operation,
             lambda outcome: {
                 "file_path": outcome.path,
@@ -1066,19 +1172,13 @@ class FileToolset:
         )
 
     async def _ensure_parent(self, files: FileOperator, file_path: str) -> None:
-        # Derive the parent from dispatch spelling, but keep the original input
-        # for exact scope matching so root-level writes need no mkdir permission.
-        normalized_path = (
-            normalize_operation_path(file_path) if isinstance(self._file_scopes, BoundEnvironment) else file_path
-        )
-        parent = operation_path_parent(normalized_path)
-        parts = tuple(part for part in parent.split("/") if part)
-        is_binding_root = (
-            self._file_access.has_mount_root_parent(file_path)
-            if self._has_file_scopes
-            else parent == "/workspace" or (len(parts) == 2 and parts[0] == "environment")
-        )
-        if parent and parent != "." and not is_binding_root:
+        path = file_path
+        if isinstance(files, ScopedFileOperator):
+            path = await files.resolve_write_path(file_path)
+            if operation_path_parent(path) == files.select_files(".").resolved_path.path:
+                return
+        parent = operation_path_parent(path)
+        if parent and parent != "." and operation_path_parent(parent) != parent:
             await files.mkdir(parent, parents=True, exist_ok=True)
 
     @staticmethod
@@ -1093,22 +1193,26 @@ class FileToolset:
     async def _execute[T](
         self,
         path: str,
+        alias: str | None,
         operation: Callable[[FileOperator], Awaitable[T]],
         project: Callable[[T], Mapping[str, object]],
         *,
         disclose: Callable[[Mapping[str, JsonValue]], Awaitable[Mapping[str, JsonValue]]] | None = None,
-        observe: Callable[[T], Awaitable[None]] | None = None,
+        observe: Callable[[T, str], Awaitable[None]] | None = None,
     ) -> Any:
         try:
-            async with self._file_access.scope(path) as files:
+            selection = self._file_access.select(path, alias)
+            async with self._file_access.scope(selection) as files:
                 self._guard_execution()
                 result = await operation(files)
         except EnvironmentError as exc:
             return _environment_error_result(exc)
         # Observation cannot turn an already completed write into an execution failure.
         if observe is not None:
-            await observe(result)
-        projected = cast(dict[str, JsonValue], {"ok": True, **dict(project(result))})
+            await observe(result, selected_alias(selection))
+        projected = cast(
+            dict[str, JsonValue], {"ok": True, "alias": selected_alias(selection), **dict(project(result))}
+        )
         if disclose is not None:
             return await disclose(projected)
         return projected
@@ -1165,7 +1269,7 @@ def _restart_unspilled_page(
     if shown >= total:
         return
     disclosure = result.get("disclosure")
-    if not isinstance(disclosure, dict) or disclosure.get("output_file_path") is not None:
+    if not isinstance(disclosure, dict) or disclosure.get("output_file") is not None:
         return
     result[cursor_field] = restart_cursor
     if "has_more" in result:
@@ -1173,7 +1277,7 @@ def _restart_unspilled_page(
     disclosure["hint"] = hint
 
 
-def _file_view_profile(context: AgentContext, file_path: str) -> _FileViewProfile:
+def _file_view_profile(context: AgentContext, file_path: str, alias: str | None = None) -> _FileViewProfile:
     initial_line_limit = 0
     max_line_length = 0
     page_bytes = _MAX_MODEL_TEXT_PAGE_BYTES
@@ -1187,7 +1291,8 @@ def _file_view_profile(context: AgentContext, file_path: str) -> _FileViewProfil
             semantic_output_chars=semantic_output_chars,
         )
     try:
-        candidate = context.environment.select_files(file_path).resolved_path
+        selection = context.environment.select_files(file_path, alias=alias)
+        candidate = selection.resolved_path
     except EnvironmentError:
         return _FileViewProfile(
             preserve_on_cold_start=False,
@@ -1198,6 +1303,8 @@ def _file_view_profile(context: AgentContext, file_path: str) -> _FileViewProfil
         )
 
     def is_skill_root(skill: SkillPath) -> bool:
+        if selection.alias != skill.alias:
+            return False
         root = skill.directory
         if isinstance(candidate, DeferredFilePath):
             return isinstance(root, DeferredFilePath) and candidate.is_within(root)
@@ -1205,13 +1312,13 @@ def _file_view_profile(context: AgentContext, file_path: str) -> _FileViewProfil
             if candidate.mount_id != root.mount_id or skill.logical_path is None:
                 return False
             try:
-                root = context.environment.resolve_path(skill.logical_path)
+                root = context.environment.resolve_path(skill.logical_path, alias=alias)
             except EnvironmentError:
                 return False
         return _is_within_environment_root(candidate, root)
 
     is_skill_file = any(is_skill_root(skill) for skill in context.skill_paths.values)
-    path = candidate.mount_relative_path if isinstance(candidate, DeferredFilePath) else candidate.path
+    path = candidate.relative_path if isinstance(candidate, DeferredFilePath) else candidate.path
     suffix = PurePosixPath(path or "").suffix.casefold()
     if suffix == ".md" and is_skill_file:
         initial_line_limit = _SKILL_MARKDOWN_LINE_LIMIT
@@ -1249,9 +1356,7 @@ def _file_view_profile(context: AgentContext, file_path: str) -> _FileViewProfil
 def _is_within_environment_root(candidate: EnvironmentPath, root: EnvironmentPath) -> bool:
     if candidate.mount_id != root.mount_id:
         return False
-    normalized_root = root.path.rstrip("/")
-    prefix = f"{normalized_root}/" if normalized_root else "/"
-    return candidate.path == root.path or candidate.path.startswith(prefix)
+    return is_path_within(candidate.path, root.path)
 
 
 async def _disclose_line_preserving_file_page(
@@ -1438,4 +1543,4 @@ def _apply_text_edits(
     return content
 
 
-__all__ = ["FILE_VIEW_RULES", "FilePathPair", "FileTextEdit", "FileToolset", "FileViewRule"]
+__all__ = ["FILE_VIEW_RULES", "FileCopyPair", "FilePathPair", "FileTextEdit", "FileToolset", "FileViewRule"]

@@ -9,7 +9,7 @@ from a13n_harness import HarnessEvent
 from a13n_harness.toolsets.events import FileEditAppliedEvent
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
-from a13n_harness_ui.tool_evidence import ToolEvidenceCollector, applied_edit
+from a13n_harness_ui.tool_evidence import ToolEvidenceCollector, applied_edit, local_path
 from a13n_harness_ui.transcript_entries import _request_parts, _response_part
 from pydantic_ai.messages import (
     FunctionToolResultEvent,
@@ -26,12 +26,24 @@ from .test_app import _settings, _write_configuration
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
+def test_host_locations_require_absolute_paths_inside_the_resolved_root(tmp_path: Path) -> None:
+    root = tmp_path / "files"
+    root.mkdir()
+    alias = tmp_path / "linked"
+    alias.symlink_to(root, target_is_directory=True)
+    (root / "escape").symlink_to(tmp_path, target_is_directory=True)
+    roots = {"thread-files": alias}
+    assert local_path(roots, "thread-files", "note.txt") is None
+    assert local_path(roots, "thread-files", (root / "note.txt").as_posix()) == str(root.resolve() / "note.txt")
+    assert local_path(roots, "thread-files", (alias / "escape" / "outside").as_posix()) is None
+
+
 def envelope(event, *, run_id="run-one"):
     return HarnessEvent(thread_id="thread-one", run_id=run_id, sequence=1, occurred_at=datetime.now(UTC), event=event)
 
 
 def edit_event(call_id="call-one", *, before="before\n", after="after\n"):
-    return FileEditAppliedEvent(tool_call_id=call_id, file_path="/work/a", before=before, after=after)
+    return FileEditAppliedEvent(alias="work", tool_call_id=call_id, file_path="/work/a", before=before, after=after)
 
 
 def test_applied_evidence_round_trips_without_changing_model_facing_result_or_other_metadata() -> None:
@@ -157,6 +169,8 @@ async def test_real_file_edit_evidence_survives_completed_run_and_app_restart(
         assert results[0].applied_edit is not None, page.model_dump_json()
         assert results[0].applied_edit.before == padding + "original\n"
         assert results[0].applied_edit.after == padding + "changed\n"
+        assert results[0].applied_edit.alias == json.loads(results[0].value)["alias"]
+        assert [loc.path for loc in results[0].host_locations] == [str(path)]
         assert "before" not in results[0].value
     path.write_text("subsequent user change\n")
     async with open_harness_ui_app(
@@ -164,4 +178,5 @@ async def test_real_file_edit_evidence_survives_completed_run_and_app_restart(
     ) as app:
         page = await app.get_thread_transcript(thread_id=thread.thread_id)
         saved = next(part for entry in page.entries for part in entry.parts if part.applied_edit is not None)
+        assert saved.host_locations == results[0].host_locations
         assert saved.applied_edit.before == padding + "original\n" and saved.applied_edit.after == padding + "changed\n"

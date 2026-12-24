@@ -12,12 +12,9 @@ from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.composition import AgentReconstructor, ThreadCompositionSelection
 from a13n_harness_ui.environment_bindings import local_root_aliases
 from a13n_harness_ui.environment_paths import (
-    BUILTIN_COORDINATOR_SKILLS_PATH,
     BUILTIN_COORDINATOR_SKILLS_SOURCE_ID,
-    BUILTIN_SKILLS_PATH,
     BUILTIN_SKILLS_SOURCE_ID,
 )
-from a13n_harness_ui.extensions.environment_adapters import NativeProjectAdapter
 from a13n_harness_ui.surfaces import NewThreadDefaults
 
 from .test_app import _settings, _write_configuration
@@ -26,19 +23,10 @@ pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 SKILL_NAME = "harness-ui-configuration"
 
 
-@pytest.mark.parametrize(
-    ("with_project", "canonical_paths", "skills_enabled"),
-    [(False, False, False), (True, True, True), (True, False, True)],
-)
+@pytest.mark.parametrize("with_project,skills_enabled", [(False, False), (True, True)])
 async def test_builtin_skill_discovery_and_read_only_environment(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    with_project: bool,
-    canonical_paths: bool,
-    skills_enabled: bool,
+    tmp_path: Path, with_project: bool, skills_enabled: bool
 ) -> None:
-    # Exercise virtual-layout composition with the real local file provider, without a remote service.
-    monkeypatch.setattr(NativeProjectAdapter, "preserves_host_paths", property(lambda self: canonical_paths))
     path = _write_configuration(tmp_path)
     agent = tmp_path / "agents/assistant.yaml"
     if skills_enabled:
@@ -91,37 +79,40 @@ async def test_builtin_skill_discovery_and_read_only_environment(
                     for item in reconstructed.executable.definition.capabilities
                     if isinstance(item, SkillsCapability)
                 )
-                catalog = await skills.manager.scan(files=environment.files)
+                catalog = (await skills.manager.scan_environment(environment=environment)).items
                 selected = next(item for item in catalog if item.name == SKILL_NAME)
                 item = next(item for item in preview.items if item.name == SKILL_NAME)
                 assert item.source_id == selected.source_id == BUILTIN_SKILLS_SOURCE_ID
-                assert item.logical_path == f"{BUILTIN_SKILLS_PATH}/{SKILL_NAME}"
+                assert item.alias == "builtin-skills"
+                assert item.logical_path == f"/{SKILL_NAME}"
                 skill_path = f"{item.logical_path}/SKILL.md"
-                skill = await environment.files.read_text(skill_path)
-                assert "## Documentation map" in skill.text
-                index = await environment.files.read_text(f"{item.logical_path}/references/navigation.md")
-                assert "lines " in index.text
-                assert (
-                    "title: Configuration reference"
-                    in (await environment.files.read_text(f"{item.logical_path}/docs/configuration.md")).text
-                )
-                mount = next(mount for mount in plan._mounts if mount.alias == "builtin-skills")
-                assert EnvironmentAction.FILE_READ_TEXT in mount.permission_ceiling.operations
-                assert EnvironmentAction.FILE_WRITE_TEXT not in mount.permission_ceiling.operations
-                assert EnvironmentAction.SHELL_EXEC not in mount.permission_ceiling.operations
-                with pytest.raises(EnvironmentError):
-                    await environment.files.write_text(skill_path, "overwrite", mode="overwrite")
-                with pytest.raises(EnvironmentError):
-                    await environment.shell.exec_captured(
-                        CommandRequest(
-                            command=ShellCommand(profile_id="default", script="echo forbidden"),
-                            cwd=item.logical_path,
-                            output_policy=EnvironmentOutputPolicy(
-                                max_inline_bytes=4096, max_output_bytes=4096, overflow="truncate"
-                            ),
-                        )
+                async with environment.open_files(environment.select_files(skill_path, alias=item.alias)) as files:
+                    skill = await files.read_text(skill_path)
+                    assert "## Documentation map" in skill.text
+                    index = await files.read_text(f"{item.logical_path}/references/navigation.md")
+                    assert "lines " in index.text
+                    assert (
+                        "title: Configuration reference"
+                        in (await files.read_text(f"{item.logical_path}/docs/configuration.md")).text
                     )
-                assert (await environment.files.read_text(skill_path)).text == skill.text
+                    mount = next(mount for mount in plan._mounts if mount.alias == "builtin-skills")
+                    assert EnvironmentAction.FILE_READ_TEXT in mount.permission_ceiling.operations
+                    assert EnvironmentAction.FILE_WRITE_TEXT not in mount.permission_ceiling.operations
+                    assert EnvironmentAction.SHELL_EXEC not in mount.permission_ceiling.operations
+                    with pytest.raises(EnvironmentError):
+                        await files.write_text(skill_path, "overwrite", mode="overwrite")
+                    with pytest.raises(EnvironmentError):
+                        await environment.shell.exec_captured(
+                            CommandRequest(
+                                command=ShellCommand(profile_id="default", script="echo forbidden"),
+                                cwd=item.logical_path,
+                                output_policy=EnvironmentOutputPolicy(
+                                    max_inline_bytes=4096, max_output_bytes=4096, overflow="truncate"
+                                ),
+                            ),
+                            alias=item.alias,
+                        )
+                    assert (await files.read_text(skill_path)).text == skill.text
         finally:
             finalization = plan.finalization
             assert not finalization.cleanup_errors
@@ -195,7 +186,7 @@ async def test_user_and_project_skills_override_builtin_in_preview_and_runtime(
                 ),
                 host_refs={},
             ) as environment:
-                catalog = await skills.manager.scan(files=environment.files)
+                catalog = (await skills.manager.scan_environment(environment=environment)).items
                 assert next(item for item in catalog if item.name == skill_name).source_id == expected_source
         finally:
             assert not (plan.finalization).cleanup_errors
@@ -303,9 +294,9 @@ async def test_root_run_reads_builtin_skill_navigation_and_documentation(
         ]
         step = len(returns)
         if step == 0:
-            assert f"{BUILTIN_SKILLS_PATH}/{skill_name}" in str(messages) + str(info)
+            assert f"/{skill_name}" in str(messages) + str(info)
             assert any(tool.name == "view" for tool in info.function_tools)
-            assert f"{BUILTIN_SKILLS_PATH}/harness-ui-operations/harness/files.md" in info.instructions
+            assert "alias=builtin-skills, path=/harness-ui-operations/harness/files.md" in info.instructions
             assert "Use brace alternatives" not in info.instructions
             assert "Your current Thread:" in info.instructions
             assert "admission only" in info.instructions
@@ -318,7 +309,7 @@ async def test_root_run_reads_builtin_skill_navigation_and_documentation(
             yield {
                 0: DeltaToolCall(
                     name="view",
-                    json_args=json.dumps({"file_path": f"{BUILTIN_SKILLS_PATH}/{skill_name}/{documents[step]}"}),
+                    json_args=json.dumps({"alias": "builtin-skills", "file_path": f"/{skill_name}/{documents[step]}"}),
                     tool_call_id=f"read-{step}",
                 )
             }
@@ -443,7 +434,7 @@ async def test_async_child_selects_and_reads_its_own_guidance_bundle(tmp_path, m
     child.pop("subagents")
     (tmp_path / "agents/child.yaml").write_text(yaml.safe_dump(child))
     calls = {"parent": 0, "child": 0}
-    guidance_path = f"{BUILTIN_SKILLS_PATH}/harness-ui-operations/harness/files.md"
+    guidance_path = "alias=builtin-skills, path=/harness-ui-operations/harness/files.md"
 
     async def model(messages, info):
         is_parent = "delegate" in {tool.name for tool in info.function_tools}
@@ -473,7 +464,11 @@ async def test_async_child_selects_and_reads_its_own_guidance_bundle(tmp_path, m
         elif child_references and calls[owner] == 1:
             yield {
                 0: DeltaToolCall(
-                    name="view", json_args=json.dumps({"file_path": guidance_path}), tool_call_id="read-guidance"
+                    name="view",
+                    json_args=json.dumps(
+                        {"alias": "builtin-skills", "file_path": "/harness-ui-operations/harness/files.md"}
+                    ),
+                    tool_call_id="read-guidance",
                 )
             }
         else:
@@ -549,7 +544,7 @@ async def test_coordinator_builtin_skills_are_isolated_to_coordinator_roots(tmp_
         assert COORDINATOR_SKILL_NAMES <= {item.name for item in coordinator_draft.items}
         draft_item = next(item for item in coordinator_draft.items if item.name == "coordinate-worktree-pr")
         assert draft_item.source_id == BUILTIN_COORDINATOR_SKILLS_SOURCE_ID
-        assert draft_item.logical_path == f"{BUILTIN_COORDINATOR_SKILLS_PATH}/coordinate-worktree-pr"
+        assert draft_item.logical_path == "/coordinate-worktree-pr"
 
         # An ordinary Thread sees them only in coordinator=True preview, never on submission.
         ordinary = await app.create_thread(defaults=NewThreadDefaults(project_id="project-main"))
@@ -617,13 +612,15 @@ async def test_coordinator_builtin_skills_are_isolated_to_coordinator_roots(tmp_
                     for item in reconstructed.executable.definition.capabilities
                     if isinstance(item, SkillsCapability)
                 )
-                assert (BUILTIN_COORDINATOR_SKILLS_PATH in skills.manager.roots) is (role == "coordinator")
+                assert (any(src.alias == "builtin-coordinator-skills" for src in skills.manager._sources)) is (
+                    role == "coordinator"
+                )
                 child_skills = next(
                     item
                     for item in reconstructed.executable.definition.subagents[0].agent.capabilities
                     if isinstance(item, SkillsCapability)
                 )
-                assert BUILTIN_COORDINATOR_SKILLS_PATH not in child_skills.manager.roots
+                assert all(src.alias != "builtin-coordinator-skills" for src in child_skills.manager._sources)
                 if role == "coordinator":
                     async with plan.runtime.bind(
                         thread_id=thread.thread_id,
@@ -634,14 +631,13 @@ async def test_coordinator_builtin_skills_are_isolated_to_coordinator_roots(tmp_
                         ),
                         host_refs={},
                     ) as environment:
-                        catalog = await skills.manager.scan(files=environment.files)
+                        catalog = (await skills.manager.scan_environment(environment=environment)).items
                         assert COORDINATOR_SKILL_NAMES <= {item.name for item in catalog}
                         with pytest.raises(EnvironmentError) as write_error:
-                            await environment.files.write_text(
-                                f"{BUILTIN_COORDINATOR_SKILLS_PATH}/coordinate-parallel/extra.md",
-                                "mutated",
-                                mode="overwrite",
-                            )
+                            async with environment.open_files(
+                                environment.select_files("/", alias="builtin-coordinator-skills")
+                            ) as files:
+                                await files.write_text("/coordinate-parallel/extra.md", "mutated", mode="overwrite")
                         assert write_error.value.code == "environment_denied"
             finally:
                 assert not plan.finalization.cleanup_errors

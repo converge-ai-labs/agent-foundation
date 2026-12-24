@@ -548,11 +548,9 @@ async def test_secret_rotation_preserves_exact_work_and_reconciles_retirement(
             # opted-in integration tool using the same lazy BoundEnvironment API.
             async def slow(ctx: RunContext[AgentContext]):
                 try:
-                    return (
-                        await ctx.deps.environment.files.read_text(
-                            "/environment/build" + device_path(root / "rotation.txt")
-                        )
-                    ).text
+                    env = ctx.deps.environment
+                    async with env.open_files(env.select_files("rotation.txt", alias="build")) as files:
+                        return (await files.read_text("rotation.txt")).text
                 except EnvironmentError as error:
                     return {"code": error.code}
 

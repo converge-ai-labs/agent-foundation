@@ -21,14 +21,14 @@ class WorkspaceMarkerConfiguration(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    marker_path: str = Field(default="/workspace/.a13n-run", min_length=1, max_length=256)
+    marker_path: str = Field(default=".a13n-run", min_length=1, max_length=256)
     label: str = Field(default="example", min_length=1, max_length=64)
 
     @field_validator("marker_path")
     @classmethod
     def _workspace_path(cls, value: str) -> str:
-        if not value.startswith("/workspace/") or "\x00" in value:
-            raise ValueError("marker_path must be beneath /workspace")
+        if value in {".", ".."} or any(char in value for char in "/\\:\x00"):
+            raise ValueError("marker_path must be a file name")
         return value
 
 
@@ -48,16 +48,17 @@ class WorkspaceMarkerExtension(EnvironmentRunExtension):
     @asynccontextmanager
     async def bind(self, *, context: EnvironmentRunExtensionContext) -> AsyncGenerator[None]:
         content = f"{self.configuration.label}:{context.run_id}\n"
-        await context.environment.files.write_text(
-            self.configuration.marker_path,
-            content,
-            mode="create",
-        )
+        env = context.environment
+        path = self.configuration.marker_path
+        selected = env.select_files(path, alias="workspace")
+        async with env.open_files(selected) as files:
+            await files.write_text(path, content, mode="create")
         self.entered = True
         try:
             yield
         finally:
-            await context.environment.files.remove(self.configuration.marker_path)
+            async with env.open_files(selected) as files:
+                await files.remove(path)
             self.exited = True
 
 

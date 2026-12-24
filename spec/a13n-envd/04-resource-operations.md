@@ -25,6 +25,8 @@ class EIPPath(BaseModel):
 
 Paths are absolute in the operation's execution namespace and use `/` separators. Device discovery addresses the Host namespace; Session operations address the prepared native or guest namespace. POSIX paths retain their native spelling. Windows drive paths use `/C:/path`; UNC paths use `/UNC/server/share/path`. On Windows, `/` is a virtual volume-listing root, valid for directory enumeration but not ordinary file mutation or command cwd. Conversion uses the applicable Device or Session descriptor's `path_style`, never the requester's operating system. Drive-relative paths, NUL, empty interior segments and `.`/`..` segments are invalid. A trailing separator is allowed only for a filesystem root.
 
+Harness translates Windows drive and UNC paths at the [execution adapter boundary](../a13n-harness/08a-environment-execution.md). EIP requests and responses retain the wire format above.
+
 The daemon resolves its native startup cwd and configured default into this format. Discovery and Session descriptors return Device paths. Hosts retain Device identity with every path and translate aggregate aliases before EIP dispatch. A path on a remote Device never implicitly names a Host file. Relative Host tool inputs resolve against the captured Session working directory; EIP file operands are explicit absolute paths.
 
 Ordinary Sessions may address paths outside their working directory. Session configuration selects an immutable boundary within Device authority; matching paths do not imply Session sharing. Effective Sandbox grants or VM mounts apply equally to file RPCs, transfers and command execution. Host action ceilings can disable file mutations or shell execution without changing native filesystem ownership.

@@ -21,13 +21,15 @@ definition = load_provider_plugins(("acme",))[0].manifest.environment[0]
 recipe = {"directory": "notes"}
 from pathlib import Path
 
-Path("/srv/acme/notes/env_notes").mkdir(parents=True, exist_ok=True)
+workspace = Path("/srv/acme/notes/env_notes")
+workspace.mkdir(parents=True, exist_ok=True)
+path = (workspace / "hello.txt").as_posix()
 connector = definition.execution_connector(recipe, configuration={"root": "/srv/acme"}, environment_id="env_notes")
 
 async with await connector.open() as execution:
-    await execution.operations.files.write_text("/hello.txt", "persistent", mode="create")
+    await execution.operations.files.write_text(path, "persistent", mode="create")
 async with await connector.open() as execution:
-    assert (await execution.operations.files.read_text("/hello.txt")).text == "persistent"
+    assert (await execution.operations.files.read_text(path)).text == "persistent"
 ```
 
 Execution close preserves the directory. This sample provider does not support stop, destruction, or renewal; those actions belong to its Host.

@@ -4,6 +4,7 @@ import type { Schema } from "../transport/client";
 
 export type ResourceKind =
   | "model"
+  | "subscription_group"
   | "web_provider"
   | "agent"
   | "acp_agent"
@@ -21,6 +22,12 @@ export const resourceKinds: {
   prefix: string;
 }[] = [
   { value: "model", label: "Model", directory: "models", prefix: "model" },
+  {
+    value: "subscription_group",
+    label: "Account group",
+    directory: "subscription_groups",
+    prefix: "group",
+  },
   {
     value: "web_provider",
     label: "Web provider",
@@ -72,6 +79,12 @@ export function template(kind: ResourceKind, id: string): string {
     return `---\nname: ${id.replace(/^subagent-/, "")}\nid: ${id}\ndescription: Describe when to delegate to this subagent.\n---\n\nWrite the subagent instructions here.\n`;
   const fields: Record<Exclude<ResourceKind, "subagent">, object> = {
     model: {},
+    subscription_group: {
+      provider: "",
+      strategy: "ordered",
+      allow_credits: false,
+      accounts: [],
+    },
     web_provider: { type: "", configuration: {} },
     device: {
       device_id: "",

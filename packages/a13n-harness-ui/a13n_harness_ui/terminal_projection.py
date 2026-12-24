@@ -1119,10 +1119,11 @@ def _skill_catalog_view(
 ) -> SkillCatalogView:
     items = tuple(
         SkillCatalogItemView(
-            item_id=_digest(item.name, item.description, item.source_id, item.path),
+            item_id=_digest(item.name, item.description, item.source_id, item.alias, item.path),
             name=item.name,
             description=item.description,
             source_id=item.source_id,
+            alias=item.alias,
             logical_path=item.path,
         )
         for item in catalog.items

@@ -182,7 +182,9 @@ async def test_model_control_requires_review_and_survives_resume(skill_service, 
         toolsets={"execution_control": {"enabled": True}},
     )
     scripted_model.call(
-        "view", {"file_path": "/platform-skills/platform-operations/references/conversations.md"}, call_id="guide"
+        "view",
+        {"alias": "builtin-skills", "file_path": "/platform-operations/references/conversations.md"},
+        call_id="guide",
     )
     scripted_model.call(
         "create_thread",

@@ -1179,7 +1179,7 @@ async def test_wire_work_previews_hydrate_only_authorized_exact_fields(tmp_path,
         "stdout": {"text": thought, "content_complete": False, "omitted_before_bytes": 200},
     }
     parts = [{"type": "text", "text": thought}]
-    edit = {"file_path": path, "before": thought, "after": thought[::-1]}
+    edit = {"alias": "workspace", "file_path": path, "before": thought, "after": thought[::-1]}
     downloads = [{"ok": True, "url": f"https://example.com/{index}/" + "x" * 250} for index in range(16)]
     executions = [{"execution_id": f"exec-{index}", "tool_name": "shell_exec", "error": "x" * 80} for index in range(8)]
     original = work_history(
@@ -1229,6 +1229,7 @@ async def test_wire_work_previews_hydrate_only_authorized_exact_fields(tmp_path,
         assert tool.content["arguments"]["command"].startswith("printf ")
         assert tool.content["value"] == {**body, "stdout": {"content_complete": False, "omitted_before_bytes": 200}}
         assert tool.content["result_parts"] == [] and tool.content["applied_edit"] == {
+            "alias": "workspace",
             "file_path": path,
             "omitted": True,
         }

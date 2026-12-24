@@ -48,7 +48,6 @@ _OVERVIEW_COLUMNS = (
 _ORDER = "start_timestamp DESC, trace_id DESC, span_id DESC"
 _TRACE_ID = re.compile(r"^[0-9a-f]{32}$")
 _SPAN_ID = re.compile(r"^[0-9a-f]{16}$")
-_USAGE = "gen_ai.usage."
 
 
 class _Rows(BaseModel):
@@ -229,13 +228,31 @@ def _after(cursor: str) -> str:
     )
 
 
+def _kind(name: JsonValue, attributes: Mapping[str, JsonValue]) -> JsonValue:
+    operation = attributes.get("gen_ai.operation.name")
+    if operation == "invoke_agent" or name == "harness.run":
+        return "agent"
+    if operation in ("chat", "text_completion", "generate_content"):
+        return "generation"
+    if operation == "execute_tool":
+        return "tool"
+    return attributes.get("langfuse.observation.type") or "span"
+
+
 def _span(row: Mapping[str, JsonValue]) -> Span:
     attributes = parse_json_map(row.get("attributes"))
-    usage = {
-        key.removeprefix(_USAGE): value
-        for key, value in attributes.items()
-        if key.startswith(_USAGE) and isinstance(value, int)
-    }
+    resource = parse_json_map(row.get("otel_resource_attributes"))
+
+    def first(*keys: str) -> JsonValue:
+        return next((attributes[key] for key in keys if attributes.get(key) is not None), None)
+
+    def usage(prefix: str) -> dict[str, int]:
+        return {
+            key.removeprefix(prefix): value
+            for key, value in attributes.items()
+            if key.startswith(prefix) and not isinstance(value, bool) and isinstance(value, int)
+        }
+
     scope = row.get("otel_scope_name")
     return Span.model_validate(
         {
@@ -243,19 +260,33 @@ def _span(row: Mapping[str, JsonValue]) -> Span:
             "id": row.get("span_id"),
             "parent_id": row.get("parent_span_id"),
             "name": row.get("span_name"),
-            "kind": attributes.get("langfuse.observation.type") or "span",
+            "kind": _kind(row.get("span_name"), attributes),
             "started_at": row.get("start_timestamp"),
             "ended_at": row.get("end_timestamp"),
             "status": "error" if row.get("otel_status_code") == "ERROR" else "ok",
             "status_message": row.get("otel_status_message"),
             "level": row.get("level"),
             "model": attributes.get("gen_ai.response.model") or attributes.get("gen_ai.request.model"),
-            "usage": usage,
+            "usage": usage("gen_ai.usage.") or usage("gen_ai.aggregated_usage."),
             "cost_usd": attributes.get("gen_ai.usage.cost"),
-            "input": parse_json_text(attributes.get("a13n.input", attributes.get("gen_ai.input.messages"))),
-            "output": parse_json_text(attributes.get("a13n.output", attributes.get("gen_ai.output.messages"))),
+            "input": parse_json_text(
+                first("a13n.input", "gen_ai.input.messages", "gen_ai.tool.call.arguments", "pydantic_ai.all_messages")
+            ),
+            "output": parse_json_text(
+                first("a13n.output", "gen_ai.output.messages", "gen_ai.tool.call.result", "final_result")
+            ),
             "attributes": attributes,
-            "resource_attributes": parse_json_map(row.get("otel_resource_attributes")),
+            "resource_attributes": resource,
+            "environment": resource.get("deployment.environment.name") or resource.get("deployment.environment"),
+            "version": resource.get("service.version"),
+            "release": resource.get("langfuse.release"),
+            "trace_name": first("langfuse.trace.name", "a13n.observation.name"),
+            "session_id": first("session.id", "langfuse.session.id", "a13n.observation.session.id"),
+            "user_id": first("user.id", "langfuse.user.id", "a13n.user.id"),
+            "tags": _tags(first("a13n.observation.labels", "langfuse.trace.tags")),
+            "time_to_first_token_seconds": first(
+                "gen_ai.response.time_to_first_chunk", "gen_ai.client.operation.time_to_first_chunk"
+            ),
             "scope": {"name": scope, "version": row.get("otel_scope_version")} if scope is not None else None,
             "events": [_event(event) for event in _objects(row.get("otel_events"))],
             "links": [_link(link) for link in _objects(row.get("otel_links"))],
@@ -263,6 +294,13 @@ def _span(row: Mapping[str, JsonValue]) -> Span:
             "source_url": None,
         }
     )
+
+
+def _tags(value: JsonValue) -> list[str]:
+    decoded = parse_json_text(value)
+    if isinstance(decoded, list):
+        return [tag for tag in decoded if isinstance(tag, str)]
+    return [decoded] if isinstance(decoded, str) and decoded else []
 
 
 def _objects(value: JsonValue) -> list[dict[str, JsonValue]]:

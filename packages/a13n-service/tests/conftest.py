@@ -48,7 +48,7 @@ from a13n_service.runs.checkpoints import TailPointer
 from a13n_service.runs.claim import claim
 from a13n_service.runs.display import Tail
 from a13n_service.runs.execute import execute
-from a13n_service.runs.platform_files import INSTANCE_ROOT, PlatformFiles, _mount
+from a13n_service.runs.platform_files import PlatformFiles, _mount
 from a13n_service.runs.platform_tokens import RunAuthenticator
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.stream import stream_key
@@ -967,8 +967,8 @@ def _cache_static_runtime_components() -> Iterator[None]:
             (root / "catalog.json").write_bytes(catalog_bytes)
             cached = PlatformFiles(
                 mounts={
-                    "builtin-skills": _mount(PACKAGE_ROOT, "/platform-skills"),
-                    "builtin-instance": _mount(root, INSTANCE_ROOT),
+                    "builtin-skills": _mount(PACKAGE_ROOT),
+                    "builtin-instance": _mount(root),
                 },
                 skills=skills,
             )
@@ -2138,7 +2138,7 @@ QUESTION = {
 
 
 # All Agents read built-in guides from the host read-only mount.
-GUIDE = "/platform-skills/platform-operations/SKILL.md"
+GUIDE = "/platform-operations/SKILL.md"
 LOOKUP: dict[str, Any] = {
     "builtin_skills": ["platform-operations"],
     "toolsets": {"files": {"enabled": True}, "shell": {"enabled": False}},
@@ -2147,7 +2147,7 @@ LOOKUP: dict[str, Any] = {
 
 def lookup(model: ScriptedModel, *, call_id: str, gate: asyncio.Event | None = None, to: str | None = None) -> None:
     """Script a call that reads the builtin platform guide, the tool an agent configured with `LOOKUP` has."""
-    model.call("view", {"file_path": GUIDE}, call_id=call_id, gate=gate, to=to)
+    model.call("view", {"alias": "builtin-skills", "file_path": GUIDE}, call_id=call_id, gate=gate, to=to)
 
 
 async def create_model(service: SimpleNamespace, model: ScriptedModel) -> str:

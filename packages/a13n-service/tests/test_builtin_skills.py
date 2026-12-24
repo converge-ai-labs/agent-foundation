@@ -26,7 +26,7 @@ def test_portable_package_contains_release_schema_and_deployment_catalog():
     for path, data in content.files.items():
         if not path.endswith(".md"):
             continue
-        assert b"/platform-instance" not in data
+        assert b"builtin-instance" not in data and b"builtin-skills" not in data
         for target in re.findall(r"\]\(([^)]+)\)", data.decode()):
             assert posixpath.normpath(posixpath.join(posixpath.dirname(path), target.split("#", 1)[0])) in content.files
     assert b"../instance/catalog.json" in content.files["references/providers.md"]
@@ -117,9 +117,11 @@ async def test_custom_agent_uses_host_builtin_and_publishes_only_workspace_skill
         skills=[{"skill_id": skill["id"]}],
         skill_sync=config,
     )
-    directory = f"/platform-skills/{NAME}"
-    scripted_model.call("view", {"file_path": f"{directory}/SKILL.md"}, call_id="guide")
-    scripted_model.call("view", {"file_path": "/platform-instance/catalog.json", "line_limit": 10}, call_id="catalog")
+    directory = f"/{NAME}"
+    scripted_model.call("view", {"alias": "builtin-skills", "file_path": f"{directory}/SKILL.md"}, call_id="guide")
+    scripted_model.call(
+        "view", {"file_path": "/catalog.json", "alias": "builtin-instance", "line_limit": 10}, call_id="catalog"
+    )
     scripted_model.say("Read both files")
     submitted = await runs_kit.start_thread(service, agent, "Read the platform guide")
     await (await runs_kit.attempt(service))
@@ -129,11 +131,11 @@ async def test_custom_agent_uses_host_builtin_and_publishes_only_workspace_skill
     first = json.dumps(requests[0])
     assert first.count("<available-skills>") == 1
     assert NAME in first and "code-review" in first
-    assert "/platform-skills" in first and "/platform-instance" in first
+    assert "builtin-skills" in first and "builtin-instance" in first
     assert "# Platform operations" in json.dumps(requests[-1])
     root = service.runtime.settings.provisioning.local.root / run["environment_mounts"][0]["environment_id"]
     assert not root.exists()
-    [document] = re.findall(r"<path>(/workspace/[^<>\s]+/code-review)</path>", first)
+    [document] = re.findall(r"<path>(\.agents/[^<>\s]+/code-review)</path>", first)
     scripted_model.call("view", {"file_path": f"{document}/SKILL.md"}, call_id="workspace-skill")
     scripted_model.say("Read the workspace skill")
     submitted = await runs_kit.start_thread(service, agent, "Read the workspace skill")
@@ -150,13 +152,13 @@ async def test_custom_agent_uses_host_builtin_and_publishes_only_workspace_skill
 async def test_custom_agent_reads_host_skills_without_primary_environment(service, scripted_model, runs_kit):
     await runs_kit.pause_sweeps(service)
     agent = await runs_kit.create_agent(service, scripted_model, builtin_skills=[NAME])
-    scripted_model.call("view", {"file_path": f"/platform-skills/{NAME}/SKILL.md"}, call_id="guide")
+    scripted_model.call("view", {"alias": "builtin-skills", "file_path": f"/{NAME}/SKILL.md"}, call_id="guide")
     scripted_model.say("Read on Host")
     submitted = await runs_kit.start_thread(service, agent, "Read the guide")
     await (await runs_kit.attempt(service))
     run = await runs_kit.get_run(service, submitted["run"]["id"])
     assert run["status"] == "completed" and run["environment_mounts"] == [], run
-    assert "/platform-skills" in json.dumps(await scripted_model.request())
+    assert "builtin-skills" in json.dumps(await scripted_model.request())
     assert "# Platform operations" in json.dumps(await scripted_model.request())
 
 
@@ -173,14 +175,16 @@ async def test_builtin_review_checkpoint_reads_the_text_only_host_mount(service,
                 NAME: {
                     "trigger_override": {
                         "mode": "append",
-                        "rules": [{"kind": "file_path", "path": "/platform-instance/catalog.json"}],
+                        "rules": [{"kind": "file_path", "path": "/catalog.json", "alias": "builtin-instance"}],
                     }
                 }
             },
         },
     )
     for call_id in ("first", "again"):
-        scripted_model.call("view", {"file_path": "/platform-instance/catalog.json", "line_limit": 10}, call_id=call_id)
+        scripted_model.call(
+            "view", {"file_path": "/catalog.json", "alias": "builtin-instance", "line_limit": 10}, call_id=call_id
+        )
     scripted_model.say("Reviewed")
     submitted = await runs_kit.start_thread(service, agent, "Check the catalog")
     await (await runs_kit.attempt(service))
@@ -198,7 +202,7 @@ async def test_composer_and_custom_copy_share_host_skill_mounts(service, scripte
     prepared = await service.client.post(f"{service.api}/agent-composer")
     assert prepared.status_code == 200, prepared.text
     composer = prepared.json()
-    scripted_model.call("view", {"file_path": f"/platform-skills/{NAME}/SKILL.md"}, call_id="guide")
+    scripted_model.call("view", {"alias": "builtin-skills", "file_path": f"/{NAME}/SKILL.md"}, call_id="guide")
     scripted_model.say("Read on Host")
     submitted = await runs_kit.start_thread(service, composer, "Read the guide")
     async with runs_kit.platform_runtime(service) as runtime:
@@ -208,19 +212,19 @@ async def test_composer_and_custom_copy_share_host_skill_mounts(service, scripte
         run,
         (await service.client.get(f"{service.api}/runs/{run['id']}/attempts")).json(),
     )
-    assert "/platform-skills" in json.dumps(await scripted_model.request())
+    assert "builtin-skills" in json.dumps(await scripted_model.request())
     assert "# Platform operations" in json.dumps(await scripted_model.request())
     copied = await service.client.post(f"{service.api}/agents/{composer['id']}/duplicate", json={"name": "My composer"})
     assert copied.status_code == 201, copied.text
     assert copied.json()["source"] == "custom"
-    scripted_model.call("view", {"file_path": f"/platform-skills/{NAME}/SKILL.md"}, call_id="copied-guide")
+    scripted_model.call("view", {"alias": "builtin-skills", "file_path": f"/{NAME}/SKILL.md"}, call_id="copied-guide")
     scripted_model.say("Copied agent read on Host")
     submitted = await runs_kit.start_thread(service, copied.json(), "Read the guide")
     async with runs_kit.platform_runtime(service) as runtime:
         await (await runs_kit.attempt(service, runtime=runtime))
     run = await runs_kit.get_run(service, submitted["run"]["id"])
     assert run["status"] == "completed" and run["environment_mounts"] == [], run
-    assert "/platform-skills" in json.dumps(await scripted_model.request())
+    assert "builtin-skills" in json.dumps(await scripted_model.request())
     assert "# Platform operations" in json.dumps(await scripted_model.request())
 
 

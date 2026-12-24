@@ -11,6 +11,7 @@ from a13n_harness import (
     HarnessBuilder,
     RunBindings,
 )
+from a13n_harness.environment import EnvironmentFileRef
 from a13n_harness.errors import DefinitionError
 from a13n_harness.tools import (
     ClientToolsCapability,
@@ -445,7 +446,7 @@ async def test_acknowledged_result_still_obeys_final_hard_ceiling() -> None:
 
     assert isinstance(projected, dict)
     assert projected["truncated"] is True
-    assert projected["output_file_path"] is None
+    assert projected["output_file"] is None
     assert projected["output_chars"] > FINAL_TOOL_OUTPUT_HARD_CHARS
     assert projected["output_bytes"] > FINAL_TOOL_OUTPUT_HARD_CHARS
     assert len(tool_output_text(projected)) <= FINAL_TOOL_OUTPUT_HARD_CHARS
@@ -616,7 +617,11 @@ async def test_model_retry_guidance_preserves_native_results_and_retry_budget(st
     )
     result = await executable.run(
         "go",
-        bindings=RunBindings.embedded(instruction_reference_root=None if delivery == "inline" else "/release-guidance"),
+        bindings=RunBindings.embedded(
+            instruction_reference_root=None
+            if delivery == "inline"
+            else EnvironmentFileRef(alias="builtin-skills", path="/release-guidance")
+        ),
     )
     assert result.output_or_raise() == "done"
     retry = next(
@@ -642,7 +647,7 @@ async def test_model_retry_guidance_preserves_native_results_and_retry_budget(st
         assert calls == [2]
     else:
         assert retry.retry.cause == "model_retry"
-        hint = "Guidance: `/release-guidance/harness/files.md`. Read with view before deciding whether to retry."
+        hint = "Guidance: `alias=builtin-skills, path=/release-guidance/harness/files.md`. Read with view before deciding whether to retry."
         assert retry.content == "Choose another value" + ("\n" + hint if delivery == "reference" else "")
         if stage == "execution":
             assert len(observed) == 1
@@ -668,7 +673,12 @@ async def test_guidance_does_not_change_terminal_failures(failure) -> None:
             ToolPermissionsCapability(ToolPermissions(default="deny" if failure == "denied" else "allow")),
         ),
     )
-    result = await executable.run("go", bindings=RunBindings.embedded(instruction_reference_root="/release-guidance"))
+    result = await executable.run(
+        "go",
+        bindings=RunBindings.embedded(
+            instruction_reference_root=EnvironmentFileRef(alias="builtin-skills", path="/release-guidance")
+        ),
+    )
     assert result.output_or_raise()
     part = next(
         part
@@ -717,7 +727,10 @@ async def test_guidance_rebuild_preserves_all_native_retry_fields(structured) ->
         raise error
 
     ctx = SimpleNamespace(
-        deps=SimpleNamespace(instruction_reference_root="/release-guidance", _run_capability=lambda _: None)
+        deps=SimpleNamespace(
+            instruction_reference_root=EnvironmentFileRef(alias="builtin-skills", path="/release-guidance"),
+            _run_capability=lambda _: None,
+        )
     )
     with pytest.raises(ToolRetryError) as raised:
         await ToolExecutionBoundaryCapability().wrap_tool_execute(
@@ -732,7 +745,7 @@ async def test_guidance_rebuild_preserves_all_native_retry_fields(structured) ->
         content
         if structured
         else (
-            "Choose another value\nGuidance: `/release-guidance/harness/files.md`. "
+            "Choose another value\nGuidance: `alias=builtin-skills, path=/release-guidance/harness/files.md`. "
             "Read with view before deciding whether to retry."
         )
     )

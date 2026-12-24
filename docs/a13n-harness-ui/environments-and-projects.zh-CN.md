@@ -20,6 +20,8 @@ a13n-harness-ui --environment-mode sandbox
 - 在 TUI 中使用 `/environment`，或在 WebUI 输入框打开「对话选项 → 环境」，切换后续轮次的运行模式。
 - 使用 `--environment-profile <id>` 选择自定义配置集（通过 `a13n-harness-ui environment list --format json` 查看）。
 
+多个目录或设备上可能有同名文件。告诉智能体要操作哪个目录或设备，例如“读取 `data` 上的 `reports/june.csv`，复制到 `build` 上的 `input.csv`”。智能体按挂载别名选择目标，即使使用绝对路径也一样。只有当 Harness UI 能确认文件在本机的位置时，WebUI 工具卡片才会提供「在主机上打开」操作。
+
 ## 执行权限
 
 | 内置配置集            | 运行时与权限范围                                     |

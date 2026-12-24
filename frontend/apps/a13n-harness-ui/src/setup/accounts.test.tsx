@@ -501,3 +501,17 @@ it("reports partial save and retries only the client update", async () => {
     "/api/auth/google-ai-plan/client",
   ]);
 });
+
+it("explains a sign-in in progress for another account at the same provider", async () => {
+  login.account_id = "acct-other";
+  mount();
+  await screen.findByText(/Another codex account is signing in/);
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "Connect account",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+  expect(screen.queryByText("Cancel login")).toBeNull();
+});

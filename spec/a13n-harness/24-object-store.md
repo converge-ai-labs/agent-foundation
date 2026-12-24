@@ -34,15 +34,15 @@ When `capture_media` is enabled, the Capability captures native binary user inpu
 
 The Capability contributes five tools:
 
-| Tool                             | Behavior                                                                          |
-| -------------------------------- | --------------------------------------------------------------------------------- |
-| `asset_ref(path, media_type?)`   | Snapshot an authorized regular Environment file into temporary storage.           |
-| `asset_store(ref?, path?)`       | Promote a reference, or import and promote a file; exactly one input is required. |
-| `asset_info(ref)`                | Return payload-free metadata.                                                     |
-| `asset_list(offset=0, limit=50)` | Return a bounded page, with a maximum limit of 100.                               |
-| `asset_delete(ref)`              | Remove the entry from future lookup.                                              |
+| Tool                                   | Behavior                                                                          |
+| -------------------------------------- | --------------------------------------------------------------------------------- |
+| `asset_ref(path, media_type?, alias?)` | Snapshot an authorized regular Environment file into temporary storage.           |
+| `asset_store(ref?, path?, alias?)`     | Promote a reference, or import and promote a file; exactly one input is required. |
+| `asset_info(ref)`                      | Return payload-free metadata.                                                     |
+| `asset_list(offset=0, limit=50)`       | Return a bounded page, with a maximum limit of 100.                               |
+| `asset_delete(ref)`                    | Remove the entry from future lookup.                                              |
 
-File import resolves one authorized Environment route, opens that selection, checks regular-file metadata, and bounds the byte stream. It does not reinterpret a path as a Host path or bypass mount permissions. Management tools consume references directly and never expand their own arguments.
+File import selects the supplied alias or current default, reports the effective alias, opens that selection, checks regular-file metadata, and bounds the byte stream. It does not reinterpret a path as a Host path or bypass mount permissions. Reference-only calls reject `alias`. Management tools consume references directly and never expand their own arguments.
 
 ## Object Reference Transport
 

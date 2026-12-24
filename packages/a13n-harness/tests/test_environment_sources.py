@@ -122,7 +122,8 @@ async def test_environment_input_is_entered_as_workspace_and_closed_non_destruct
         snapshot = context.environment.snapshot
         assert snapshot.default_mount == "workspace"
         assert [mount.name for mount in snapshot.mounts] == ["workspace"]
-        await context.environment.files.write_text("/workspace/value.txt", "preserved", mode="create")
+        async with context.environment.open_files(context.environment.select_files(".")) as files:
+            await files.write_text("value.txt", "preserved", mode="create")
         return "use environment"
 
     result = await _executable().run(
@@ -143,27 +144,25 @@ async def test_environment_input_is_entered_as_workspace_and_closed_non_destruct
     assert [event for event, _scope in observed] == ["started", "ready", "closed"]
 
 
-async def test_environment_mount_exposes_an_explicit_aggregate_path(tmp_path: Path) -> None:
+async def test_environment_mount_exposes_real_local_working_directory(tmp_path: Path) -> None:
     native_root = tmp_path.as_posix()
 
     async def prepare(context) -> str:
         snapshot = context.environment.snapshot
-        assert snapshot.mounts[0].mount_path == native_root
-        await context.environment.files.write_text(
-            f"{native_root}/value.txt",
-            "preserved",
-            mode="create",
-        )
-        with pytest.raises(EnvironmentError) as legacy:
-            context.environment.resolve_path("/workspace/value.txt")
-        assert legacy.value.code == "environment_selection_invalid"
+        assert snapshot.mounts[0].default_working_directory == native_root
+        async with context.environment.open_files(context.environment.select_files(".")) as files:
+            await files.write_text(
+                f"{native_root}/value.txt",
+                "preserved",
+                mode="create",
+            )
+        assert context.environment.resolve_path("value.txt").path == f"{native_root}/value.txt"
         return "use direct environment"
 
     result = await _executable().run(
         input_factory=prepare,
         environment=EnvironmentMount(
             _environment(tmp_path, "direct-environment"),
-            mount_path=native_root,
         ),
     )
 
@@ -182,15 +181,18 @@ async def test_multiple_environments_apply_permission_ceiling_and_explicit_defau
         snapshot = context.environment.snapshot
         assert snapshot.default_mount == "build"
         assert [mount.name for mount in snapshot.mounts] == ["build", "data"]
-        await context.environment.files.write_text("/workspace/output.txt", "result", mode="create")
-        source = await context.environment.files.read_text("/environment/data/input.txt")
+        async with context.environment.open_files(context.environment.select_files(".")) as files:
+            await files.write_text("output.txt", "result", mode="create")
+        async with context.environment.open_files(context.environment.select_files(".", alias="data")) as files:
+            source = await files.read_text("input.txt")
         assert source.text == "source"
         with pytest.raises(EnvironmentError) as exc_info:
-            await context.environment.files.write_text(
-                "/environment/data/denied.txt",
-                "denied",
-                mode="create",
-            )
+            async with context.environment.open_files(context.environment.select_files(".", alias="data")) as files:
+                await files.write_text(
+                    "denied.txt",
+                    "denied",
+                    mode="create",
+                )
         assert exc_info.value.code == "environment_denied"
         return "mixed"
 
@@ -222,9 +224,9 @@ async def test_multiple_environments_do_not_infer_default_from_mapping_order(tmp
         with pytest.raises(EnvironmentError) as exc_info:
             context.environment.resolve_path("/workspace/value.txt")
         assert exc_info.value.code == "environment_selection_invalid"
-        resolved = context.environment.resolve_path("/environment/second/value.txt")
+        resolved = context.environment.resolve_path("value.txt", alias="second")
         assert resolved.mount_id
-        assert resolved.path == "/value.txt"
+        assert resolved.path == (second_root / "value.txt").as_posix()
         return "no default"
 
     result = await _executable().run(
@@ -257,8 +259,10 @@ async def test_one_connector_can_be_mounted_twice(tmp_path: Path) -> None:
     connector = _TrackingConnector(tmp_path, "duplicate")
 
     async def prepare(context):
-        await context.environment.files.stat("/environment/one")
-        await context.environment.files.stat("/environment/two")
+        async with context.environment.open_files(context.environment.select_files(".", alias="one")) as files:
+            await files.stat(".")
+        async with context.environment.open_files(context.environment.select_files(".", alias="two")) as files:
+            await files.stat(".")
         return "hello"
 
     result = await _executable().run(input_factory=prepare, environments={"one": connector, "two": connector})
@@ -267,37 +271,21 @@ async def test_one_connector_can_be_mounted_twice(tmp_path: Path) -> None:
     assert connector.opened[0].execution_id != connector.opened[1].execution_id
 
 
-@pytest.mark.parametrize(
-    "mount_path",
-    ["relative", "/with/../parent", "/double//slash", "/trailing/", "C:\\native\\path"],
-)
-def test_environment_mount_rejects_noncanonical_mount_path(
-    tmp_path: Path,
-    mount_path: str,
-) -> None:
-    with pytest.raises(ValueError, match="mount_path"):
-        EnvironmentMount(
-            _environment(tmp_path, "invalid-mount-path"),
-            mount_path=mount_path,
-        )
-
-
 def test_environment_mount_rejects_noncanonical_provider_paths(tmp_path: Path) -> None:
     env = _environment(tmp_path, "invalid-provider-path")
-    for field in ("working_directory", "provider_root"):
-        for path in (
-            "relative",
-            "/with/../parent",
-            "/double//slash",
-            "/trailing/",
-            "/D:/project/",
-            "/UNC/server/share/project/",
-            "/UNC/server/",
-            "/UNC/server/../",
-            "/D://",
-        ):
-            with pytest.raises(ValueError, match="canonical absolute path"):
-                EnvironmentMount(env, **{field: path})  # type: ignore[arg-type]
+    for path in (
+        "relative",
+        "/with/../parent",
+        "/double//slash",
+        "/trailing/",
+        "/D:/project/",
+        "/UNC/server/share/project/",
+        "/UNC/server/",
+        "/UNC/server/../",
+        "/D://",
+    ):
+        with pytest.raises(ValueError):
+            EnvironmentMount(env, working_directory=path)
 
 
 def test_high_level_sources_conflict_with_advanced_run_binding(tmp_path: Path) -> None:
@@ -317,7 +305,8 @@ async def test_connector_opens_fresh_executions_across_runs(tmp_path: Path) -> N
     connector = _TrackingConnector(tmp_path, "repeated")
 
     async def prepare(context):
-        await context.environment.files.stat("/workspace")
+        async with context.environment.open_files(context.environment.select_files(".")) as files:
+            await files.stat(".")
         return "hello"
 
     for _ in range(2):
@@ -343,9 +332,12 @@ async def test_entered_environments_close_in_reverse_order_when_later_preparatio
             thread_id="thread-test", run_id="run-test", instance=RunBindings.embedded().instance, host_refs={}
         ) as bound:
             await runtime._activate()
-            await bound.files.stat("/environment/second")
-            await bound.files.stat("/environment/first")
-            await bound.files.stat("/environment/failed")
+            async with bound.open_files(bound.select_files(".", alias="second")) as files:
+                await files.stat(".")
+            async with bound.open_files(bound.select_files(".", alias="first")) as files:
+                await files.stat(".")
+            async with bound.open_files(bound.select_files(".", alias="failed")) as files:
+                await files.stat(".")
 
     assert events == [
         "enter:second",
@@ -365,11 +357,13 @@ async def test_runtime_accepts_environments_with_exact_mount_policy(tmp_path: Pa
     runtime = create_environment_runtime(mounts={"workspace": mount}, default_mount="workspace")
 
     async def prepare(context) -> str:
-        assert (await context.environment.files.read_text("/workspace/value.txt")).text == "preserved"
+        async with context.environment.open_files(context.environment.select_files(".")) as files:
+            assert (await files.read_text("value.txt")).text == "preserved"
         if explicit_ceiling:
             assert context.environment.snapshot.mounts[0].permission_ceiling == permissions
             with pytest.raises(EnvironmentError) as denied:
-                await context.environment.files.write_text("/workspace/other.txt", "denied", mode="create")
+                async with context.environment.open_files(context.environment.select_files(".")) as files:
+                    await files.write_text("other.txt", "denied", mode="create")
             assert denied.value.code == "environment_denied"
         return "use environment"
 
@@ -387,12 +381,14 @@ async def test_connector_can_open_another_run_without_closing_the_active_one(tmp
     ) as bound:
 
         async def prepare(context):
-            await context.environment.files.stat("/workspace")
+            async with context.environment.open_files(context.environment.select_files(".")) as files:
+                await files.stat(".")
             return "another run"
 
         assert (await _executable().run(input_factory=prepare, environment=connector)).output_or_raise() == "ok"
         assert connector.close_calls == 1
-        await bound.files.write_text("/workspace/still-active.txt", "preserved", mode="create")
+        async with bound.open_files(bound.select_files(".")) as files:
+            await files.write_text("still-active.txt", "preserved", mode="create")
     assert connector.close_calls == 2
     assert (tmp_path / "still-active.txt").read_text() == "preserved"
 
@@ -409,8 +405,10 @@ async def test_dynamic_environment_inputs_preserve_transfer_and_replacement(tmp_
         await runtime._activate()
         await runtime.mount("mounted", mounted)
         await runtime.replace("workspace", EnvironmentMount(replacement))
-        await bound.files.write_text("/workspace/replaced.txt", "new target", mode="create")
-        await bound.files.write_text("/environment/mounted/added.txt", "added target", mode="create")
+        async with bound.open_files(bound.select_files(".")) as files:
+            await files.write_text("replaced.txt", "new target", mode="create")
+        async with bound.open_files(bound.select_files(".", alias="mounted")) as files:
+            await files.write_text("added.txt", "added target", mode="create")
     assert [item.close_calls for item in (first, mounted, replacement)] == [0, 1, 1]
     assert not (roots[0] / "replaced.txt").exists()
     assert (roots[2] / "replaced.txt").read_text() == "new target"
@@ -427,9 +425,11 @@ async def test_failed_initial_open_leaves_unopened_connectors_usable(tmp_path: P
     ) as bound:
         await runtime._activate()
         with pytest.raises(RuntimeError, match="opening failed"):
-            await bound.files.stat("/environment/failed")
+            async with bound.open_files(bound.select_files(".", alias="failed")) as files:
+                await files.stat(".")
         assert [item.close_calls for item in (first, failed, later)] == [0, 0, 0]
-        await bound.files.stat("/environment/later")
+        async with bound.open_files(bound.select_files(".", alias="later")) as files:
+            await files.stat(".")
     assert later.close_calls == 1
 
 
@@ -446,20 +446,19 @@ async def test_opened_execution_is_not_a_high_level_connector(tmp_path: Path) ->
 async def test_rejected_dynamic_route_does_not_consume_an_environment(tmp_path: Path) -> None:
     first = _TrackingConnector(tmp_path, "first")
     candidate = _TrackingConnector(tmp_path, "candidate")
-    runtime = create_environment_runtime(
-        mounts={"workspace": EnvironmentMount(first, mount_path="/project")}, default_mount="workspace"
-    )
+    runtime = create_environment_runtime(mounts={"workspace": EnvironmentMount(first)}, default_mount="workspace")
     async with runtime.bind(
         thread_id="thread-1", run_id="run-1", instance=RunBindings.embedded().instance, host_refs={}
     ) as bound:
         await runtime._activate()
         with pytest.raises(EnvironmentError) as conflict:
-            await runtime.mount("conflicting", EnvironmentMount(candidate, mount_path="/project"))
-        assert conflict.value.code == "environment_request_invalid"
+            await runtime.mount("workspace", EnvironmentMount(candidate))
+        assert conflict.value.code == "environment_conflict"
         assert candidate.close_calls == 0
         assert candidate.opened == []
-        await runtime.replace("workspace", EnvironmentMount(candidate, mount_path="/project"))
-        await bound.files.write_text("/project/value.txt", "accepted", mode="create")
+        await runtime.replace("workspace", EnvironmentMount(candidate))
+        async with bound.open_files(bound.select_files(".")) as files:
+            await files.write_text("value.txt", "accepted", mode="create")
     assert first.close_calls == 0
     assert candidate.close_calls == 1
     assert (tmp_path / "value.txt").read_text() == "accepted"

@@ -14,9 +14,10 @@ from typing import TYPE_CHECKING, ClassVar, Literal, Protocol
 
 import anyio
 import httpx2
+from a13n_harness.observation import redact_json
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_logging import exception_details, get_logger
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.outbound import open_http
@@ -28,6 +29,7 @@ logger = get_logger(__name__)
 
 # One page of spans; the Harness bounds each span's recorded input and output to 8 KiB.
 MAX_RESPONSE_BYTES = 8388608
+MAX_PAGES = 500
 
 
 TraceBackendType = Literal["langfuse", "logfire"]
@@ -93,8 +95,33 @@ class Span(BaseModel):
     scope: InstrumentationScope | None
     events: list[SpanEvent]
     links: list[SpanLink]
-    # The span's trace in the backend's own UI.
     source_url: str | None
+    session_url: str | None = None
+    environment: str | None = None
+    version: str | None = None
+    release: str | None = None
+    trace_name: str | None = None
+    session_id: str | None = None
+    user_id: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    time_to_first_token_seconds: float | None = None
+    cost_details: dict[str, Decimal] = Field(default_factory=dict)
+    model_parameters: dict[str, JsonValue] = Field(default_factory=dict)
+
+    def redacted_context(self) -> dict[str, JsonValue]:
+        """Keep promoted context as safe as its copies in span and resource attributes."""
+        session = redact_json(self.session_id)
+        return {
+            "status_message": redact_json(self.status_message),
+            "environment": redact_json(self.environment),
+            "version": redact_json(self.version),
+            "release": redact_json(self.release),
+            "trace_name": redact_json(self.trace_name),
+            "session_id": session,
+            "session_url": self.session_url if session == self.session_id else None,
+            "user_id": redact_json(self.user_id),
+            "tags": [redact_json(tag) for tag in self.tags],
+        }
 
 
 class SpanPage(BaseModel):

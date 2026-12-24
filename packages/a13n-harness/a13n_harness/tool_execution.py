@@ -834,14 +834,16 @@ class ToolExecutionRuntime:
         if live.started and live.task is not None:
             live.task.cancel()
 
-    async def _spill_tool_result(self, data: bytes, *, suffix: str) -> str:
+    async def _spill_tool_result(self, data: bytes, *, suffix: str) -> dict[str, str]:
         """Retain recovered output without requiring a live Run's file area."""
         artifacts = _TOOL_EXECUTION_ARTIFACTS.get()
         if artifacts is None:
             raise RuntimeError("No active execution owns this artifact")
-        path = f"tool-execution-artifact://{uuid4().hex}{suffix}"
-        artifacts.append(ToolExecutionArtifact(path, data, suffix))
-        return path
+        # A recovered execution has no live mount. Replace this internal marker
+        # with a fresh Environment file reference on delivery.
+        marker = {"artifact_id": f"{uuid4().hex}{suffix}"}
+        artifacts.append(ToolExecutionArtifact(dump_json_text(marker), data, suffix))
+        return marker
 
     async def publish_shell_result(self, result: Any) -> None:
         """Save captured output before its native process/output records are released."""

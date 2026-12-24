@@ -194,8 +194,6 @@ async def test_shared_sandbox_sessions_preserve_host_paths_and_hide_unrelated_fi
                 mounts={
                     "workspace": EnvironmentMount(
                         _PreparedMount("workspace", first_connector, EnvironmentPermissionSet(), None),
-                        mount_path=project.as_posix(),
-                        provider_root=project.as_posix(),
                     )
                 },
                 default_mount="workspace",
@@ -206,8 +204,9 @@ async def test_shared_sandbox_sessions_preserve_host_paths_and_hide_unrelated_fi
                 await runtime._activate()
                 assert bound.resolve_path("result").path == (project / "result").as_posix()
                 assert bound.resolve_path((project / "result").as_posix()).path == (project / "result").as_posix()
-                await bound.files.write_text((project / "result").as_posix(), "kept", mode="create")
-                assert (await bound.files.stat((project / "result").as_posix())).path == (project / "result").as_posix()
+                async with bound.open_files(bound.select_files(".")) as files:
+                    await files.write_text((project / "result").as_posix(), "kept", mode="create")
+                    assert (await files.stat((project / "result").as_posix())).path == (project / "result").as_posix()
                 selected = bound.select_files((project / "result").as_posix())
                 async with bound.open_files(selected) as files:
                     assert (await files.read_text((project / "result").as_posix())).text == "kept"
@@ -368,7 +367,6 @@ async def test_idle_sandbox_recovers_after_local_owner_replacement(binary, tmp_p
             runtime._reconstructor.reconstruct(profile),
             root=root,
             alias="local",
-            mount_path=root.as_posix(),
             local_runtime=await runtime._reconstructor.sandbox_runtime(profile=profile),
             original_session_id=exact,
         )

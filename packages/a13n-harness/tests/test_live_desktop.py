@@ -8,7 +8,16 @@ from dataclasses import replace
 from typing import cast
 
 import pytest
-from a13n_harness import AgentDefinition, AgentSpec, HarnessBuilder, HarnessEvent, LiveDesktopConfig, OverlayCapability
+from a13n_harness import (
+    AgentDefinition,
+    AgentSpec,
+    HarnessBuilder,
+    HarnessEvent,
+    HarnessModelCharacteristics,
+    LiveDesktopConfig,
+    OverlayCapability,
+)
+from a13n_harness.capabilities.codeact import CodeActCapability
 from a13n_harness.capabilities.overlay import (
     OVERLAY_CAPABILITY_ID,
     DesktopOverlayEvent,
@@ -31,6 +40,7 @@ from a13n_harness.environment.computer import (
 )
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError, EnvironmentPermissionSet
 from a13n_harness.environment.operations import EnvironmentOperations
+from a13n_harness.image_input import ImageInputPolicy
 from a13n_harness.live_desktop import LiveControlGate
 from a13n_harness.providers.model.realtime import (
     google_live_profile,
@@ -40,7 +50,7 @@ from a13n_harness.providers.model.realtime import (
 from a13n_harness.tools import permission_gate
 from a13n_harness.tools.permissions import ToolPermissionsCapability
 from pydantic import TypeAdapter
-from pydantic_ai import BinaryImage, ToolReturn
+from pydantic_ai import BinaryContent, BinaryImage, ToolReturn
 from pydantic_ai.capabilities import HandleDeferredToolCalls
 from pydantic_ai.messages import CapabilityEvent
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
@@ -754,6 +764,181 @@ async def test_overlay_stays_paused_when_live_session_opens_during_takeover():
         and item.event.kind == "a13n.desktop.overlay"
     ]
     assert snapshots and all(snap.target.mount == "desktop" for snap in snapshots)
+
+
+async def test_unknown_click_option_rejects_the_batch_before_any_input():
+    computer = _ScreenComputer("desktop")
+    model = _Model(supports_image_input=True)
+    stream = _executable().live(
+        model=model, environments={"desktop": computer.mount()}, desktop=LiveDesktopConfig("control", "desktop")
+    )
+    async with stream:
+        consume = asyncio.create_task(_collect(stream))
+        try:
+            computer.frames.put_nowait((b"desktop", (640, 480)))
+            await _image(model)
+            click = {"kind": "click", "point": {"x": 125, "y": 550}, "mouse_button": "right"}
+            batch = {"observation_id": "live", "steps": [{"kind": "type_text", "text": "Sample"}, click]}
+            rejected = await _call(model, "computer_batch", json.dumps(batch), call_id="bad")
+            assert not computer.inputs
+            assert rejected.failed and "mouse_button" in rejected.output
+
+            click["button"] = click.pop("mouse_button")
+            accepted = await _call(model, "computer_batch", json.dumps(batch), call_id="fixed")
+            assert json.loads(accepted.output)["completed_steps"] == 2
+            typed, clicked = computer.inputs
+            assert typed.kind == "type_text" and typed.text == "Sample"
+            assert clicked.kind == "click" and clicked.button == "right"
+        finally:
+            await stream.close()
+            await asyncio.wait_for(consume, 3)
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["click", "batch"])
+async def test_unknown_point_field_rejects_input_before_dispatch(batch):
+    computer = _ScreenComputer("desktop")
+    model = _Model(supports_image_input=True)
+    stream = _executable().live(
+        model=model, environments={"desktop": computer.mount()}, desktop=LiveDesktopConfig("control", "desktop")
+    )
+    async with stream:
+        consume = asyncio.create_task(_collect(stream))
+        try:
+            computer.frames.put_nowait((b"desktop", (640, 480)))
+            await _image(model)
+            point = {"x": 125, "y": 550, "unknown": True}
+            if batch:
+                tool = "computer_batch"
+                args = {"steps": [{"kind": "type_text", "text": "Sample"}, {"kind": "click", "point": point}]}
+            else:
+                tool = "computer_click"
+                args = {"point": point}
+            result = await _call(model, tool, json.dumps({"observation_id": "live", **args}), call_id="bad-point")
+            assert result.failed and "unknown" in result.output
+            assert not computer.inputs
+        finally:
+            await stream.close()
+            await asyncio.wait_for(consume, 3)
+
+
+async def test_computer_program_preserves_pixel_geometry_and_dispatches_input(tmp_path, monkeypatch):
+    from .test_codeact import _tool_returns
+    from .test_dynamic_environment import _local_mount
+    from .test_image_filter import _images, _png
+
+    computer = _ScreenComputer("desktop")
+    observe = computer.observe
+    png = _png(computer.dimensions)
+
+    async def capture(**kwargs):
+        return replace(await observe(**kwargs), data=png)
+
+    monkeypatch.setattr(computer, "observe", capture)
+    (tmp_path / "click.codeact.py").write_text(
+        "async def main(inputs):\n"
+        "    shot = await computer_observe(alias='desktop')\n"
+        "    return await computer_click(observation_id=shot['observation_id'], point=inputs['point'])\n"
+    )
+
+    async def respond(messages, info):
+        if not _tool_returns(messages, "run_program"):
+            args = {"path": "click.codeact.py", "inputs": {"point": {"x": 400, "y": 275}}}
+            yield {0: DeltaToolCall(name="run_program", json_args=json.dumps(args))}
+        else:
+            (image,) = _images(messages)
+            assert isinstance(image, BinaryContent) and image.data == png
+            yield "Done"
+
+    policy = ImageInputPolicy(image_split_max_height=200, image_split_overlap=0)
+    executable = HarnessBuilder().build(
+        AgentSpec(model_characteristics=HarnessModelCharacteristics(image_input=policy)),
+        model=FunctionModel(stream_function=respond),
+        output_type=str,
+        capabilities=(
+            dynamic.DynamicEnvironmentCapability(dynamic.DynamicEnvironmentConfiguration()),
+            CodeActCapability(),
+        ),
+    )
+    result = await executable.run(
+        "Run the program",
+        environments={"local": _local_mount(tmp_path), "desktop": computer.mount()},
+        default_environment="local",
+    )
+    assert result.output_or_raise() == "Done"
+    assert [request.point for request in computer.inputs] == [ComputerPoint(x=400, y=275)]
+
+
+async def test_live_codeact_guide_returns_one_image_and_projects_only_the_outer_result():
+    from .test_accessibility_environment import _mount
+
+    computer = _ScreenComputer("desktop")
+    model = _Model(supports_image_input=True)
+    ax, provider = _mount("ax")
+    stream = _executable(CodeActCapability(), overlay=True).live(
+        model=model,
+        environments={"desktop": computer.mount(), "ax": ax},
+        default_environment="desktop",
+        desktop=LiveDesktopConfig("guide", "desktop"),
+    )
+    async with stream, asyncio.timeout(5):
+        consume = asyncio.create_task(_collect(stream))
+        computer.frames.put_nowait((b"desktop", computer.dimensions))
+        await _image(model)
+        code = """await store(key='checked', value=True)
+await computer_observe()
+roots = await computer_accessibility_roots(alias='ax')
+mark = await overlay_set(upsert=[{'kind':'point','id':'p','x':50,'y':100}])
+write = await computer_type_text(text='blocked')
+[roots['ok'], mark['ok'], write['error']['code']]"""
+        result = await _call(model, "run_code", json.dumps({"code": code}))
+        assert json.loads(result.output)[0] == [True, True, "environment_denied"]
+        assert result.content and [item.data for item in result.content if isinstance(item, BinaryContent)] == [
+            b"image"
+        ]
+        assert provider.calls == ["roots"] and not computer.inputs
+        binding = stream.desktop._binding
+        overlay = stream.context._run_capability(OVERLAY_CAPABILITY_ID)
+        with binding.tool_entry(binding.snapshot(stream.context.environment)):
+            await stream.desktop.yield_control()
+            assert not (await overlay.overlay_set(clear=True))["ok"]
+        await stream.close()
+        await consume
+        assert not stream._bridge.pending and not stream._bridge.unordered
+
+
+@pytest.mark.parametrize("reason", ["barge_in", "yield"])
+async def test_live_codeact_interrupt_drains_input_and_releases_the_sequential_barrier(reason):
+    computer = _ScreenComputer("desktop")
+    computer.hold_step = 1
+    model = _Model()
+    stream = _executable(CodeActCapability()).live(
+        model=model, environments={"desktop": computer.mount()}, desktop=LiveDesktopConfig("control", "desktop")
+    )
+    async with stream, asyncio.timeout(5):
+        consume = asyncio.create_task(_collect(stream))
+        code = """import asyncio
+await asyncio.gather(computer_type_text(text='first'), asyncio.sleep(60))
+await computer_type_text(text='second')"""
+        runner = asyncio.create_task(_call(model, "run_code", json.dumps({"code": code})))
+        try:
+            await computer.input_started.wait()
+            if reason == "barge_in":
+                await stream.barge_in()
+            else:
+                await stream.desktop.yield_control()
+        finally:
+            computer.release_input.set()
+        result = await runner
+        assert result.failed
+        failure = json.loads(json.loads(result.output)["error"])
+        assert reason in failure["error"]["message"] and failure["error"]["inline_state"] == "reset"
+        (call,) = failure["codeact"]["calls"]
+        assert call["canonical_tool_name"] == "computer_type_text" and call["outcome"] == "completed"
+        assert failure["codeact"]["side_effect_uncertain"]
+        assert [request.text for request in computer.inputs] == ["first"]
+        assert not (await _call(model, "computer_describe", call_id="next")).failed
+        await stream.close()
+        await consume
 
 
 async def test_native_tool_call_dispatches_batch_with_typed_steps():

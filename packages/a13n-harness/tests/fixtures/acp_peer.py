@@ -539,13 +539,13 @@ for line in sys.stdin.buffer:
             assert "error" in callback("fs/read_text_file", sessionId=SESSION, path="/environment/build/source.txt")
             target = {"alias": "build"} if ADDITIONAL else {}
             root = next(flag.removeprefix("device-root=") for flag in FLAGS if flag.startswith("device-root="))
-            prefix = f"/environment/build{root}/" if ADDITIONAL else ""
+            prefix = f"{root}/" if ADDITIONAL else ""
             shell = host_tool("shell_exec", {"command": "echo device-shell", **target})
             retained = "execution_id" in shell
             if retained:
                 shell = host_tool("tool_execution_wait", {"execution_id": shell["execution_id"], "timeout_seconds": 10})
             large = host_tool(
-                "view", {"file_path": prefix + "large.txt", "max_line_length": 50000}, call_id="large-view"
+                "view", {"file_path": prefix + "large.txt", **target, "max_line_length": 50000}, call_id="large-view"
             )
             text(
                 json.dumps(
@@ -556,10 +556,10 @@ for line in sys.stdin.buffer:
                         "additional": additional,
                         "context": [block for block in blocks if "Current Environment mounts" in block],
                         "tools": sorted(entry["name"] for entry in mcp("tools/list")["tools"]),
-                        "remote": host_tool("view", {"file_path": prefix + "source.txt"}),
+                        "remote": host_tool("view", {"file_path": prefix + "source.txt", **target}),
                         "shell": shell,
                         "retained": retained,
-                        "spill": large.get("disclosure", {}).get("output_file_path"),
+                        "spill": large.get("disclosure", {}).get("output_file"),
                     }
                 )
             )
@@ -1003,7 +1003,7 @@ for line in sys.stdin.buffer:
             assert "reviewed" in session_call("terminal/output", terminalId=terminal)["output"]
             session_call("terminal/release", terminalId=terminal)
         if message == "callbacks":
-            path = "/workspace/sample.txt"
+            path = str(Path.cwd() / "sample.txt")
             for line_ending in ("\n", "\r\n"):
                 second_line = "twö 界"
                 contents = line_ending.join(("one", second_line, "three", ""))
@@ -1018,7 +1018,7 @@ for line in sys.stdin.buffer:
                     "terminal/create",
                     command=sys.executable,
                     args=["-c", f"import sys; sys.stdout.buffer.write({terminal_bytes!r})"],
-                    cwd="/workspace",
+                    cwd=str(Path.cwd()),
                     outputByteLimit=5,
                 )["terminalId"]
                 assert session_call("terminal/wait_for_exit", terminalId=terminal)["exitCode"] == 0

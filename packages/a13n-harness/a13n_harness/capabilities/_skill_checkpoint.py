@@ -39,6 +39,7 @@ class _SkillDecision:
 class _SkillReviewTarget(BaseModel):
     name: str
     source_id: str
+    alias: str | None = None
     path: str | None = None
 
 

@@ -28,8 +28,6 @@ async def test_read_only_attachment_preserves_secure_token_and_rejects_unsafe_ta
         "memoryMB": 512,
         "diskSizeMB": 512,
         "state": "paused" if case == "paused" else "running",
-        "pausedRetentionSeconds": None,
-        "expiresAt": None,
         "envdAccessToken": "" if case == "missing_token" else "execution-token",
         "lifecycle": {"autoResume": case == "auto_resume", "onTimeout": "kill"},
     }

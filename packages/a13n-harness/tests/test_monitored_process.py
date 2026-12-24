@@ -130,7 +130,6 @@ async def _bound_process_environment(
                 permission_ceiling=EnvironmentPermissionSet(
                     operations=frozenset(EnvironmentAction) if operations is None else operations,
                 ),
-                working_directory="/",
             )
         },
         default_mount="local",
@@ -428,7 +427,7 @@ async def test_final_wait_withdraws_completion_notice_in_either_order(tmp_path: 
                 execution_timeout_seconds=None,
                 keep_stdin_open=True,
             )
-            started = await controller.start(request, alias=None, yield_time_seconds=0)
+            started = await controller.start(request, alias="local", yield_time_seconds=0)
             process_id = started["process_id"]
             await controller.write_input(process_id, data="go\n", close_stdin=True)
             await asyncio.wait_for(callback_started.wait(), timeout=3)
@@ -459,7 +458,7 @@ async def test_partial_wait_keeps_notice_until_last_available_page(tmp_path: Pat
                 execution_timeout_seconds=None,
                 keep_stdin_open=True,
             )
-            started = await controller.start(request, alias=None, yield_time_seconds=0)
+            started = await controller.start(request, alias="local", yield_time_seconds=0)
             process_id = started["process_id"]
             await controller.write_input(process_id, data="go\n", close_stdin=True)
             await asyncio.wait_for(ctx.deps._steering.notified.wait(), timeout=3)
@@ -500,7 +499,7 @@ async def test_terminal_wait_keeps_notice_while_output_observation_is_open(
                     execution_timeout_seconds=None,
                     keep_stdin_open=True,
                 ),
-                alias=None,
+                alias="local",
                 yield_time_seconds=0,
             )
             process_id = started["process_id"]
@@ -561,7 +560,7 @@ async def test_final_wait_prevents_native_final_drain_followup(tmp_path: Path) -
                         execution_timeout_seconds=None,
                         keep_stdin_open=True,
                     ),
-                    alias=None,
+                    alias="local",
                     yield_time_seconds=0,
                 )
             process_id = result["process_id"]
@@ -657,7 +656,7 @@ async def test_cancellation_after_publication_releases_observation_without_killi
 
         monkeypatch.setattr(controller, "_observe", gated_observe)
         async with asyncio.timeout(5):
-            start_task = asyncio.create_task(controller.start(request, alias=None, yield_time_seconds=30))
+            start_task = asyncio.create_task(controller.start(request, alias="local", yield_time_seconds=30))
             try:
                 await observing.wait()
             finally:
@@ -697,7 +696,7 @@ async def test_cancellation_during_admission_settles_original_process(
         request = ShellToolset._command_request(
             "sleep 30", cwd=None, environment=None, execution_timeout_seconds=None, keep_stdin_open=True
         )
-        task = asyncio.create_task(controller.start(request, alias=None, yield_time_seconds=30))
+        task = asyncio.create_task(controller.start(request, alias="local", yield_time_seconds=30))
         await started.wait()
         task.cancel()
         await asyncio.sleep(0)
@@ -768,7 +767,7 @@ async def test_process_references_are_run_local_and_cleanup_is_idempotent(tmp_pa
             execution_timeout_seconds=None,
             keep_stdin_open=True,
         )
-        started = await first.start(request, alias=None, yield_time_seconds=0)
+        started = await first.start(request, alias="local", yield_time_seconds=0)
         process_id = cast(str, started["process_id"])
 
         with pytest.raises(EnvironmentError) as foreign:
@@ -831,7 +830,7 @@ async def test_admission_failure_after_start_releases_without_implying_kill(
         )
 
         with pytest.raises(RuntimeError, match="entry publication failed"):
-            await controller.start(request, alias=None, yield_time_seconds=0)
+            await controller.start(request, alias="local", yield_time_seconds=0)
 
         assert len(handles) == 1
         assert killed == []
@@ -929,9 +928,9 @@ async def test_quick_large_output_is_recoverable_through_disclosure(tmp_path: Pa
         spilled: list[bytes] = []
 
         class SpillDeps(_ToolDeps):
-            async def _spill_tool_result(self, data: bytes, *, suffix: str) -> str:
+            async def _spill_tool_result(self, data: bytes, *, suffix: str) -> dict[str, str]:
                 spilled.append(data)
-                return f"/workspace/.a13n/tool-results/quick{suffix}"
+                return {"alias": "workspace", "path": f"/workspace/.a13n/tool-results/quick{suffix}"}
 
         toolset = ShellToolset(environment)
         ctx = SimpleNamespace(deps=SpillDeps(), tool_call_id="call_quick")
@@ -941,8 +940,13 @@ async def test_quick_large_output_is_recoverable_through_disclosure(tmp_path: Pa
 
         assert result["ok"] is True
         assert "process_id" not in result
-        assert result["disclosure"]["output_file_path"] == "/workspace/.a13n/tool-results/quick.json"
-        assert result["disclosure"]["text_file_paths"] == {"/stdout/text": "/workspace/.a13n/tool-results/quick.txt"}
+        assert result["disclosure"]["output_file"] == {
+            "alias": "workspace",
+            "path": "/workspace/.a13n/tool-results/quick.json",
+        }
+        assert result["disclosure"]["text_files"] == {
+            "/stdout/text": {"alias": "workspace", "path": "/workspace/.a13n/tool-results/quick.txt"}
+        }
         assert len(spilled) == 2
         assert spilled[0].count(b"x") >= 30_000
         assert spilled[1] == b"x" * 30_000
@@ -994,7 +998,7 @@ async def test_stale_running_snapshot_cannot_replace_terminal_status(tmp_path: P
             execution_timeout_seconds=None,
             keep_stdin_open=True,
         )
-        started = await controller.start(request, alias=None, yield_time_seconds=0)
+        started = await controller.start(request, alias="local", yield_time_seconds=0)
         process_id = cast(str, started["process_id"])
         entry = controller._entries[process_id]
         running = entry.latest
@@ -1141,7 +1145,7 @@ async def test_input_close_permission_is_checked_before_writing(tmp_path: Path, 
             execution_timeout_seconds=None,
             keep_stdin_open=True,
         )
-        started = await toolset._process_controller.start(request, alias=None, yield_time_seconds=0)
+        started = await toolset._process_controller.start(request, alias="local", yield_time_seconds=0)
         result = await toolset.shell_input(_ctx(), started["process_id"], "not-written", close_stdin=True)
         assert not result["ok"]
         assert result["error"]["code"] == "environment_denied"

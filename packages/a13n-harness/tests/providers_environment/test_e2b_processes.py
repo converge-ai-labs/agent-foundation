@@ -765,21 +765,20 @@ async def test_project_mount_routes_guest_files_and_default_command_cwd(tmp_path
         adapter = E2B.execution_connector(config, environment_id="shared", state=state, runtime=owner)
         runtime = create_environment_runtime(
             mounts={
-                "workspace": EnvironmentMount(
-                    Source(adapter), working_directory=f"/{directory}", provider_root=f"/{directory}"
-                )
+                "workspace": EnvironmentMount(Source(adapter), working_directory=(tmp_path / directory).as_posix())
             },
             default_mount="workspace",
         )
         async with runtime.bind(
             thread_id=f"thread-{directory}", run_id="run", instance=RunBindings.embedded().instance, host_refs={}
         ) as bound:
-            assert (await bound.files.read_text("README")).text == directory
-            assert (await bound.files.read_text("/workspace/README")).text == directory
-            downloads.assert_not_called()
-
-            assert await bound.files.read_bytes("README") == directory.encode()
-            assert await bound.files.read_bytes("/workspace/README") == directory.encode()
+            absolute = (tmp_path / directory / "README").as_posix()
+            async with bound.open_files(bound.select_files("README")) as files:
+                assert (await files.read_text("README")).text == directory
+                assert (await files.read_text(absolute)).text == directory
+                downloads.assert_not_called()
+                assert await files.read_bytes("README") == directory.encode()
+                assert await files.read_bytes(absolute) == directory.encode()
             assert [call.args[0] for call in downloads.await_args_list] == [str(tmp_path / directory / "README")] * 2
             started = await bound.processes.start(request())
             call = native.calls[-1]

@@ -14,7 +14,6 @@ import yaml
 from a13n_harness import RunBindings
 from a13n_harness.capabilities import ToolSearchPlan, ToolSearchSelection
 from a13n_harness.codeact.config import CodeActConfig
-from a13n_harness.environment.virtual_files import VirtualFileOperator
 from a13n_harness.toolsets.codeact_state import CodeActStateToolset
 from a13n_harness.toolsets.files import FileToolset
 from a13n_harness_ui.composition import AgentCompositionResolver, AgentReconstructor
@@ -230,12 +229,9 @@ async def test_openviking_tools_coexist_with_files_and_codeact_state(tmp_path, p
     for name in names:
         server.tool(remote_tool, name=name)
 
-    def unused(*_args):
-        pytest.fail("The model should only call the MCP server")
-
     class LocalTools(AbstractCapability):
         async def for_run(self, ctx):
-            files = FileToolset(VirtualFileOperator(unused, unused)).get_toolset()
+            files = FileToolset(file_scopes=ctx.deps.environment).get_toolset()
             state = CodeActStateToolset(ctx.deps, CodeActConfig()).get_toolset()
             return Capability(toolsets=[files, state])
 

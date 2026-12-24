@@ -78,6 +78,16 @@ it("extracts retained OTel messages, tool arguments and results without losing r
   expect(screen.getByRole("heading", { name: "Release" })).toBeTruthy();
 });
 
+it("renders the OTel response as the tool result rather than hiding it in extra fields", () => {
+  mount({
+    type: "tool_call_response",
+    name: "lookup",
+    response: "**In stock**",
+  });
+  expect(screen.getByText("In stock").tagName).toBe("STRONG");
+  expect(screen.queryByText("Additional fields")).toBeNull();
+});
+
 it("renders root content blocks, Chat Completions calls, and preserves unknown media", () => {
   const { container } = mount([
     {

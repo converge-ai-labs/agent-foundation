@@ -1,3 +1,4 @@
+import { settingsTabSections } from "../configuration/settings-tabs";
 import { useAppearance } from "../appearance/react";
 import {
   isDesktop,
@@ -934,7 +935,20 @@ function WorkbenchContent({
                       />
                       <Route path="/settings/source" element={<SourcePage />} />
                       <Route
-                        path="/settings/accounts"
+                        path="/settings/subscriptions"
+                        element={
+                          <Navigate
+                            replace
+                            to={{
+                              pathname: settingsTabSections.accounts.path,
+                              search: location.search,
+                              hash: location.hash,
+                            }}
+                          />
+                        }
+                      />
+                      <Route
+                        path={settingsTabSections.accounts.path}
                         element={<AccountsPage />}
                       />
                       <Route

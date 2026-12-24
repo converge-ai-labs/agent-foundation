@@ -213,7 +213,7 @@ def test_kosa8_roundtrip_lifecycle_and_reconstruction(tmp_path, fake):
             )
 
         first = await connector().open()
-        await first.operations.files.write_text("/hello", "persisted", mode="upsert")
+        await first.operations.files.write_text(str(tmp_path / "hello"), "persisted", mode="upsert")
         assert ("PUT", f"/v1/sandboxes/{sandbox_id}/files/raw") in fake.calls
         result = await first.operations.shell.exec(
             CommandRequest(
@@ -243,7 +243,7 @@ def test_kosa8_roundtrip_lifecycle_and_reconstruction(tmp_path, fake):
         state = EnvironmentState.model_validate_json(state.model_dump_json())
         second = await connector().open()
         assert second.descriptor.backing_identity == identity
-        assert (await second.operations.files.read_text("/hello")).text == "persisted"
+        assert (await second.operations.files.read_text(str(tmp_path / "hello"))).text == "persisted"
         await second.close()
 
         await provider.destroy(config, environment_id="env-test", state=state, operation_id="op-delete")
@@ -388,7 +388,7 @@ def test_kosa8_long_helper_arguments_are_split_and_rejoined(tmp_path, fake):
         ).open()
         # The file helper's source alone is past one kosa8 argument.
         text = "x" * 20_000 + "\n"
-        await execution.operations.files.write_text("/long", text, mode="upsert")
+        await execution.operations.files.write_text(str(tmp_path / "long"), text, mode="upsert")
         counted = await execution.operations.shell.exec(
             CommandRequest(command=ShellCommand(profile_id="default", script="wc -c < long"), output_policy=OUTPUT)
         )

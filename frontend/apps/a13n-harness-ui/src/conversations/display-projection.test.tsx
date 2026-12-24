@@ -382,7 +382,7 @@ it("renders ACP tool headers immediately and loads peer diffs and terminal outpu
   ).toEqual([["/api/threads/chat/display/items/edit/content/acp", "ref-edit"]]);
 });
 
-it("keeps preview peer sessions reachable and offers all locations after tool hydration", async () => {
+it("keeps preview peer sessions reachable without treating hydrated peer locations as Host evidence", async () => {
   const session = { type: "session", sessionId: "peer" };
   const header = {
     title: "Inspect checkout",
@@ -396,6 +396,7 @@ it("keeps preview peer sessions reachable and offers all locations after tool hy
       ...header.locations,
       { path: "/project/src/retry.ts", line: 48 },
     ],
+    terminalPreview: { text: "Checkout history available" },
     rawOutput: "Checkout history ".repeat(1200),
   };
   const { reads, container, openFile } = renderSaved(
@@ -419,11 +420,11 @@ it("keeps preview peer sessions reachable and offers all locations after tool hy
   card.scrollIntoView = vi.fn();
   expect(reads).toHaveLength(0);
   fireEvent.click(screen.getByRole("button", { name: /src\/checkout\.ts/ }));
-  await screen.findByRole("button", { name: "/project/src/retry.ts:48" });
-  fireEvent.click(
-    screen.getByRole("button", { name: "/project/src/retry.ts:48" }),
-  );
-  expect(openFile).toHaveBeenCalledWith("/project/src/retry.ts", 48);
+  await screen.findByText("Checkout history available");
+  expect(
+    screen.queryByRole("button", { name: "/project/src/retry.ts:48" }),
+  ).toBeNull();
+  expect(openFile).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "View peer session" }));
   expect(card.open).toBe(true);
   expect(card.scrollIntoView).toHaveBeenCalledOnce();
@@ -687,4 +688,30 @@ it("keeps the saved child thought separate from the child reply and hydrates bot
     "/api/threads/chat/display/items/reply/content/text",
     "/api/threads/chat/display/items/thought/content/text",
   ]);
+});
+
+it("only opens paths with independent Host evidence, even when aliases share the same path", () => {
+  const path = "/project/src/index.ts";
+  const { openFile } = renderSaved(
+    ["workspace", "remote", undefined].map((alias, index) =>
+      displayItem(`view-${index}`, index + 1, "tool_call", {
+        toolCallId: `call-${index}`,
+        toolCallName: "view",
+        arguments: { alias, file_path: path },
+        value: {
+          alias,
+          file_path: path,
+          ok: true,
+          host_locations: [{ alias, path }],
+        },
+        host_locations:
+          alias === "workspace" ? [{ alias, path, line: 42 }] : undefined,
+      }),
+    ),
+    {},
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Explored/ }));
+  fireEvent.click(screen.getByRole("button", { name: `${path}:42` }));
+  expect(openFile).toHaveBeenCalledWith(path, 42);
+  expect(screen.queryByRole("button", { name: "Open on host" })).toBeNull();
 });

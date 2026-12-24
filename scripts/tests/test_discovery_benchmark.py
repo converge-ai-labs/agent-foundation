@@ -1,5 +1,4 @@
 import asyncio
-from pathlib import PurePosixPath
 
 from a13n_harness.providers.environment.direct_local.files import LocalFileOperator
 from a13n_harness.providers.environment.direct_local.shared import _DirectLocalFilePolicy
@@ -20,7 +19,7 @@ def test_guidance_benchmark_counts_discovered_entrypoints(tmp_path):
     rows = []
     asyncio.run(
         benchmark_discovery.suite(
-            rows, benchmark_discovery.Meter(0), files, PurePosixPath("/"), "local", None, None, 1, {"guidance"}
+            rows, benchmark_discovery.Meter(0), files, tmp_path, "local", None, None, 1, {"guidance"}
         )
     )
     assert {row["shape"]: row["result_count"] for row in rows} == {"shallow": 2, "wide": 1, "nested": 0}

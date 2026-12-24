@@ -124,6 +124,12 @@ async def process(runtime: Runtime, schedule_id: str) -> None:
                 return
             occurrence_id = item.id
             current = await now(session)
+            if item.snapshot.get("environment_paths") != "alias":
+                await lifecycle.finish(
+                    session, runtime, row, item, current, status="failed", reason="environment_path_format_changed"
+                )
+                log_after_commit(session, row, item)
+                return
             if current >= item.deadline_at:
                 await lifecycle.finish(session, runtime, row, item, current, status="skipped", reason="missed_deadline")
                 log_after_commit(session, row, item)

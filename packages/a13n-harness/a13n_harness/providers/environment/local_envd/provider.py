@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from contextlib import AbstractAsyncContextManager
 from functools import partial
 from pathlib import Path
@@ -28,7 +29,6 @@ from a13n_harness.providers.environment.eip import EIPEnvironmentSession, open_e
 from a13n_harness.providers.environment.eip.binding import configured_descriptor
 from a13n_harness.providers.environment.local_envd.configuration import (
     LocalEnvdEnvironmentConfiguration,
-    local_envd_native_path,
 )
 from a13n_harness.providers.environment.local_envd.runtime import LocalEnvdProviderRuntime
 
@@ -38,7 +38,9 @@ _PROVIDER_KEY = "local_envd"
 def _describe(configuration: LocalEnvdEnvironmentConfiguration) -> EnvironmentDescriptor:
     if not isinstance(configuration, LocalEnvdEnvironmentConfiguration):
         raise TypeError("Local Envd requires LocalEnvdEnvironmentConfiguration")
-    return configured_descriptor(working_directory=configuration.working_directory)
+    return configured_descriptor(
+        working_directory=configuration.working_directory, path_style="windows" if os.name == "nt" else "posix"
+    )
 
 
 def _identity(*, configuration: LocalEnvdEnvironmentConfiguration, state: EnvironmentState | None) -> str | None:
@@ -98,7 +100,9 @@ class LocalEnvdExecution(ExecutionBackend):
         self._configuration = configuration.model_copy(deep=True)
         self._runtime = runtime
         self._session_recovery = session_recovery
-        self._descriptor = configured_descriptor(working_directory=configuration.working_directory)
+        self._descriptor = configured_descriptor(
+            working_directory=configuration.working_directory, path_style="windows" if os.name == "nt" else "posix"
+        )
         self._availability = EnvironmentAvailability(status="preparing")
         self._operations = EnvironmentOperations()
         self._eip_scope: AbstractAsyncContextManager[EIPEnvironmentSession] | None = None
@@ -149,7 +153,7 @@ class LocalEnvdExecution(ExecutionBackend):
                 local_backing_identity,
                 provider_key=self.provider_key,
                 roots=(
-                    _native_directory(self._bound.descriptor.require_working_directory()),
+                    Path(self._bound.descriptor.require_working_directory()),
                     *launch.trusted_executable_roots,
                 ),
                 policy={
@@ -193,8 +197,3 @@ class LocalEnvdExecution(ExecutionBackend):
                 raise provider_error(
                     self.provider_key, "provider_session_close_failed", Category.UNAVAILABLE
                 ) from error
-
-
-def _native_directory(directory: str) -> Path:
-    """Device paths are slash-rooted; Windows drive and UNC paths regain native form."""
-    return local_envd_native_path(directory)

@@ -1,3 +1,6 @@
+import { groupDraftPath, groupPath } from "./settings-tabs";
+import { SubscriptionGroupFields, GroupModelLinks } from "./subscription-group";
+import { useSubscriptions } from "../setup/subscription-catalog";
 import {
   SettingsDisclosure,
   SettingsSection,
@@ -98,6 +101,12 @@ function resourceLocation(kind: ResourceKind, suffix: string) {
   };
 }
 
+function newDraftPath(path: string) {
+  return path.startsWith("subscription_groups/")
+    ? groupDraftPath(path)
+    : `/settings/source?path=${encodeURIComponent(path)}&new=1`;
+}
+
 function openResourceDraft(
   drafts: Map<string, SourceDraft>,
   navigate: ReturnType<typeof useNavigate>,
@@ -105,7 +114,7 @@ function openResourceDraft(
   content: string,
 ) {
   drafts.set(path, { content, base: null, digest: null, replacement: true });
-  navigate(`/settings/source?path=${encodeURIComponent(path)}&new=1`);
+  navigate(newDraftPath(path));
 }
 
 export function GlobalInstructions() {
@@ -210,7 +219,7 @@ export function DraftLinks({
           <Link
             key={path}
             className={styles.resourceRow}
-            to={`/settings/source?path=${encodeURIComponent(path)}&new=1`}
+            to={newDraftPath(path)}
           >
             <div>
               <strong>
@@ -566,6 +575,7 @@ export function SourcePage() {
 export function SourceDocument({
   path,
   isNew = false,
+  accountGroup = false,
   initialTab,
   initialTabKey,
   title,
@@ -577,6 +587,7 @@ export function SourceDocument({
 }: {
   path: string;
   isNew?: boolean;
+  accountGroup?: boolean;
   initialTab?: string;
   initialTabKey?: string;
   title?: string | null;
@@ -615,7 +626,9 @@ export function SourceDocument({
       setFolderEdited(target.value !== target.dataset.folderDraft);
   };
   const [deleting, setDeleting] = useState(false);
-  const [replacing, setReplacing] = useState<"reload" | "discard" | null>(null);
+  const [replacing, setReplacing] = useState<
+    "reload" | "discard" | "leave" | null
+  >(null);
   const [reloading, setReloading] = useState(false);
   const [sharing, setSharing] = useState(false);
   const directory = resourceKinds.find(({ directory }) =>
@@ -649,6 +662,9 @@ export function SourceDocument({
     (kind) => backFor(kind || directory?.value || "")[0],
     invalidQuantity || folderEdited,
     embedded,
+    accountGroup
+      ? (content) => groupPath(String(readDocument(content)?.get("id")))
+      : undefined,
   );
   const sourceInfo = source.data;
   const markdown =
@@ -683,7 +699,16 @@ export function SourceDocument({
     (currentTab === "defaults" && !modelDefaultsAvailable)
       ? "connection"
       : currentTab;
-  const ready = !model || !draftDocument || modelReady;
+  const newGroup = isNew && kind === "subscription_group";
+  const subscriptionCatalog = useSubscriptions(newGroup);
+  const ready =
+    (!model || !draftDocument || modelReady) &&
+    (!newGroup ||
+      !!subscriptionCatalog.data?.providers?.some(
+        (item) =>
+          item.supports_groups &&
+          item.provider === draftDocument?.get("provider"),
+      ));
   const checkFields = () => {
     const folder = configurationForm.current?.querySelector<HTMLInputElement>(
       "[data-folder-draft]",
@@ -1048,7 +1073,13 @@ export function SourceDocument({
             )}
           </>
         )}
-        {section === "browser" ? (
+        {kind === "subscription_group" ? (
+          <SubscriptionGroupFields
+            doc={draftDocument}
+            isNew={isNew}
+            onChange={changeField}
+          />
+        ) : section === "browser" ? (
           <BrowserConfigurationFields
             source={draft!.content}
             onChange={changeField}
@@ -1223,7 +1254,17 @@ export function SourceDocument({
               setFolderEdited(false);
           }}
         >
-          {embedded ? (
+          {accountGroup && draftDocument ? (
+            <>
+              {structuredFields}
+              <Link
+                className={layout.hint}
+                to={`/settings/source?path=${encodeURIComponent(path)}&view=yaml${isNew ? "&new=1" : ""}`}
+              >
+                {t("Edit YAML")}
+              </Link>
+            </>
+          ) : embedded ? (
             structuredFields
           ) : structured ? (
             <ResourceEditorTabs
@@ -1257,15 +1298,31 @@ export function SourceDocument({
           )}
         </div>
       )}
-      {sourceInfo?.content_available && !writable && (
-        <Panel>
-          <CopyableValue value={path} label={t("Copy source path")} />
-          <SourceEditor
-            {...sourceAppearance}
-            value={sourceInfo.content ?? ""}
-            readOnly
-          />
-        </Panel>
+      {sourceInfo?.content_available &&
+      !writable &&
+      accountGroup &&
+      draftDocument ? (
+        <>
+          <fieldset disabled>{structuredFields}</fieldset>
+          <Link
+            className={layout.hint}
+            to={`/settings/source?path=${encodeURIComponent(path)}&view=yaml`}
+          >
+            {t("YAML")}
+          </Link>
+        </>
+      ) : (
+        sourceInfo?.content_available &&
+        !writable && (
+          <Panel>
+            <CopyableValue value={path} label={t("Copy source path")} />
+            <SourceEditor
+              {...sourceAppearance}
+              value={sourceInfo.content ?? ""}
+              readOnly
+            />
+          </Panel>
+        )
       )}
       {useHeaderActions && (showActions || feedback) ? (
         <SettingsHeaderActions active={showActions}>
@@ -1288,9 +1345,11 @@ export function SourceDocument({
         open={deleting}
         onOpenChange={setDeleting}
         title={
-          kind === "project"
-            ? t("Delete this project?")
-            : t("Delete this configuration?")
+          kind === "subscription_group"
+            ? t("Delete group?")
+            : kind === "project"
+              ? t("Delete this project?")
+              : t("Delete this configuration?")
         }
         description={
           kind === "project"
@@ -1319,6 +1378,12 @@ export function SourceDocument({
           </>
         }
       >
+        {deleting && savedKind === "subscription_group" && savedDocument && (
+          <GroupModelLinks
+            id={String(savedDocument.get("id"))}
+            provider={String(savedDocument.get("provider"))}
+          />
+        )}
         <ErrorNotice error={remove.error} />
       </ModalFrame>
       <ModalFrame
@@ -1351,6 +1416,7 @@ export function SourceDocument({
                 const discarded = await discard(reload);
                 if (reload) setReloading(false);
                 if (!discarded) return;
+                if (replacing === "leave" && !isNew) navigate(back);
                 setInvalidQuantity(false);
                 setFolderEdited(false);
                 setEditorRevision((value) => value + 1);
@@ -1405,6 +1471,9 @@ export function SourceDocument({
   ) : (
     <ResourceEditorShell
       back={back}
+      confirmBack={
+        accountGroup && localEdits ? () => setReplacing("leave") : undefined
+      }
       backLabel={t(backLabel)}
       title={displayTitle}
       readOnly={!!sourceInfo && !writable}

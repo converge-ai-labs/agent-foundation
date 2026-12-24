@@ -18,7 +18,7 @@ RUNTIME_CONTEXT = (
     "<file-context ",
 )
 # All Agents read this builtin guide through the host read-only mount, without a primary environment.
-GUIDE = "/platform-skills/platform-operations/SKILL.md"
+GUIDE = "/platform-operations/SKILL.md"
 LOOKUP = {
     "builtin_skills": ["platform-operations"],
     "toolsets": {"files": {"enabled": True}, "shell": {"enabled": False}},

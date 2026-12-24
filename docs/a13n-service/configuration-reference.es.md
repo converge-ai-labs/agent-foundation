@@ -369,7 +369,10 @@ Las tablas se generan a partir de `Settings`. Si modificas esas definiciones, vu
 | `telemetry.metrics_port`        | `A13N_TELEMETRY__METRICS_PORT`        | entero o null                       | minimum=1; maximum=65535; default=null                          |
 | `telemetry.trace_backend`       | `A13N_TELEMETRY__TRACE_BACKEND`       | "none", "langfuse", "logfire"       | default="none"                                                  |
 | `telemetry.trace_url`           | `A13N_TELEMETRY__TRACE_URL`           | cadena o null                       | maxLength=2048; `pattern="^https?://[^\\s?#@]+$"`; default=null |
-| `telemetry.langfuse_public_key` | `A13N_TELEMETRY__LANGFUSE_PUBLIC_KEY` | cadena o null                       | maxLength=256; default=null                                     |
+| `telemetry.trace_environment`   | `A13N_TELEMETRY__TRACE_ENVIRONMENT`   | cadena o null                       | maxLength=256; `pattern="\\S"`; default=null                    |
+| `telemetry.trace_release`       | `A13N_TELEMETRY__TRACE_RELEASE`       | cadena o null                       | maxLength=256; `pattern="\\S"`; default=null                    |
+| `telemetry.langfuse_project_id` | `A13N_TELEMETRY__LANGFUSE_PROJECT_ID` | cadena o null                       | maxLength=256; `pattern="^\\S+$"`; default=null                 |
+| `telemetry.langfuse_public_key` | `A13N_TELEMETRY__LANGFUSE_PUBLIC_KEY` | cadena o null                       | maxLength=256; `pattern="^\\S+$"`; default=null                 |
 | `telemetry.langfuse_secret_key` | `A13N_TELEMETRY__LANGFUSE_SECRET_KEY` | cadena o null                       | format="password"; default=null                                 |
 | `telemetry.logfire_write_token` | `A13N_TELEMETRY__LOGFIRE_WRITE_TOKEN` | cadena o null                       | format="password"; default=null                                 |
 | `telemetry.logfire_read_token`  | `A13N_TELEMETRY__LOGFIRE_READ_TOKEN`  | cadena o null                       | format="password"; default=null                                 |

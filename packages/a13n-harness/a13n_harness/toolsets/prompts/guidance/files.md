@@ -1,5 +1,6 @@
 <essential-rules>
 - This handbook covers the file Toolset; apply only the sections for tools exposed in this Run.
+- Use the file’s `alias` and `path` together. Pass the path as `file_path` to `view`.
 - Read large text files in focused chunks.
 - Read an existing target before overwriting it.
 - Read the target snippet immediately before editing when context may be stale.
@@ -10,13 +11,13 @@
 </essential-rules>
 
 <move>
-- Use explicit source and destination pairs and review broad batches before moving them.
+- `move` uses one `alias` for both paths in every pair. Review broad batches before moving them.
 - Enable overwrite only when replacement is intentional.
 - Use a targeted edit for content changes rather than moving files through temporary paths.
 </move>
 
 <copy>
-- Use explicit source and destination pairs and review broad batches before copying them.
+- Each `copy` pair takes `src`, `dst`, `src_alias`, and `dst_alias`. Each omitted alias independently selects the default mount.
 - Use `copy` when data must cross Environment mounts; shell commands operate within one selected mount.
 - Enable overwrite only when replacement is intentional.
 </copy>

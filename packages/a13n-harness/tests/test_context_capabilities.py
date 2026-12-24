@@ -116,7 +116,9 @@ def _local_binding(root: Path, *, default_working_directory: str = "/"):
             "local": EnvironmentMount(
                 source=provider,
                 permission_ceiling=EnvironmentPermissionSet(operations=frozenset(EnvironmentAction)),
-                working_directory=default_working_directory,
+                working_directory=(root / default_working_directory.lstrip("/")).as_posix()
+                if default_working_directory
+                else None,
             )
         },
         default_mount="local",
@@ -233,7 +235,7 @@ async def test_handoff_replaces_history_and_carries_only_escaped_file_reminders(
                     json_args=json.dumps(
                         {
                             "content": "## Current State\nImplementation is ready.",
-                            "files_to_inspect": ['src/<unsafe>&"file.py'],
+                            "files_to_inspect": [{"alias": "local", "path": 'src/<unsafe>&"file.py'}],
                         }
                     ),
                     tool_call_id="summary-1",
@@ -1664,7 +1666,10 @@ async def test_file_context_reads_short_lines_in_one_bounded_page(
     monkeypatch.setattr(files, "read_text", read)
     configuration = FileContextConfiguration()
     try:
-        assert await _read_file_context(files, "/guidance", configuration, configuration.max_bytes) == content
+        assert (
+            await _read_file_context(files, (tmp_path / "guidance").as_posix(), configuration, configuration.max_bytes)
+            == content
+        )
     finally:
         files.close()
     assert len(reads) == 1
@@ -1684,7 +1689,9 @@ async def test_file_context_byte_budget_preserves_paging_and_truncation(tmp_path
     try:
         for content in ("", "tail", "中文\r\n" * 30 + "tail", "😀" * 300 + "\nnext\n"):
             (tmp_path / "guidance").write_bytes(content.encode())
-            result = await _read_file_context(files, "/guidance", configuration, configuration.max_bytes)
+            result = await _read_file_context(
+                files, (tmp_path / "guidance").as_posix(), configuration, configuration.max_bytes
+            )
             assert len(result.encode()) <= 512
             if len(content.encode()) <= 512:
                 assert result == content
@@ -1699,9 +1706,7 @@ async def test_file_context_byte_budget_preserves_paging_and_truncation(tmp_path
 async def test_required_file_context_resolves_a_deferred_directory(tmp_path: Path) -> None:
     (tmp_path / "AGENTS.md").write_text("Required workspace guidance\n", encoding="utf-8")
     source = DeferredDirectLocalSource(tmp_path)
-    runtime = create_environment_runtime(
-        mounts={"local": EnvironmentMount(source=source, provider_root=None)}, default_mount="local"
-    )
+    runtime = create_environment_runtime(mounts={"local": EnvironmentMount(source=source)}, default_mount="local")
     seen: list[list[ModelMessage]] = []
 
     async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
@@ -1712,11 +1717,49 @@ async def test_required_file_context_resolves_a_deferred_directory(tmp_path: Pat
         HarnessAgentSpec(),
         output_type=str,
         model=FunctionModel(stream_function=stream),
-        capabilities=(FileContextCapability(FileContextConfiguration(paths=("/workspace/AGENTS.md",), required=True)),),
+        capabilities=(FileContextCapability(FileContextConfiguration(paths=("AGENTS.md",), required=True)),),
     )
     await executable.run("Inspect", bindings=RunBindings.embedded(environment=runtime))
     assert _user_text(seen[0]).count("Required workspace guidance") == 1
     assert source.ready_calls == 1
+
+
+async def test_deferred_guidance_capture_uses_live_root_and_replays_like_a_scan(tmp_path: Path) -> None:
+    from a13n_harness.capabilities.context import _render_project_guidance
+
+    captures = {}
+
+    class LazySource(DeferredDirectLocalSource):
+        defer_bootstrap = True
+        bootstrap_snapshot = None
+
+        def observe_bootstrap(self, key, capture):
+            captures[key] = capture
+
+    (tmp_path / ".agents/skills").mkdir(parents=True)
+    (tmp_path / "child").mkdir()
+    (tmp_path / "child/AGENTS.md").touch()
+    source = LazySource(tmp_path)
+    runtime = create_environment_runtime(mounts={"local": EnvironmentMount(source=source)}, default_mount="local")
+
+    async def stream(messages, info):
+        yield "done"
+
+    executable = HarnessBuilder().build(
+        HarnessAgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=stream),
+        capabilities=(FileContextCapability(),),
+    )
+    result = await executable.run("Inspect", bindings=RunBindings.embedded(environment=runtime))
+    assert result.output_or_raise() == "done" and source.ready_calls == 0
+    async with await source.connector.open() as execution:
+        observation = await captures[("project_guidance",)](execution)
+    assert observation.agents_md == ("child/AGENTS.md",)
+    assert observation.skill_directories == (".agents/skills",)
+    root = tmp_path.as_posix()
+    replayed = _render_project_guidance(observation, root, alias="local")
+    assert f"{root}/.agents/skills" in replayed and f"{root}/child/AGENTS.md" in replayed
 
 
 async def test_file_context_pre_read_budget_is_utf8_byte_safe(tmp_path: Path) -> None:
@@ -1732,7 +1775,7 @@ async def test_file_context_pre_read_budget_is_utf8_byte_safe(tmp_path: Path) ->
         AgentSpec(),
         output_type=str,
         model=FunctionModel(stream_function=stream),
-        capabilities=(FileContextCapability(FileContextConfiguration(paths=("/workspace/AGENTS.md",), max_bytes=512)),),
+        capabilities=(FileContextCapability(FileContextConfiguration(paths=("AGENTS.md",), max_bytes=512)),),
     )
     await executable.run(
         "Inspect",
@@ -1740,7 +1783,7 @@ async def test_file_context_pre_read_budget_is_utf8_byte_safe(tmp_path: Path) ->
     )
 
     text = _user_text(seen[0])
-    content = text.split('<file path="/workspace/AGENTS.md">', 1)[1].split("</file>", 1)[0]
+    content = text.split('<file alias="local" path="AGENTS.md">', 1)[1].split("</file>", 1)[0]
     assert len(content.strip().encode("utf-8")) <= 512
     assert "File context truncated by configured limits" in content
     assert len(content.split("\n[File context", 1)[0].strip()) <= 127
@@ -1790,13 +1833,14 @@ async def test_project_guidance_discovers_only_entrypoints_in_the_selected_direc
     text = seen[0]
     payload = json.loads(text.split("<project-guidance>\n", 1)[1].split("\n</project-guidance>", 1)[0].splitlines()[-1])
     assert payload == {
-        "agents_md": ["/workspace/selected/backend/AGENTS.md", "/workspace/selected/frontend/AGENTS.md"],
-        "skill_directories": [".agents/skills", "/workspace/selected/backend/.agents/skills"],
+        "alias": "local",
+        "agents_md": [(workspace / name / "AGENTS.md").as_posix() for name in ("backend", "frontend")],
+        "skill_directories": [(workspace / name / ".agents/skills").as_posix() for name in (".", "backend")],
         "incomplete": False,
     }
     assert ("ROOT BODY" in text) is root_guidance
     assert "ANCESTOR BODY" not in text and "CHILD BODY" not in text and "INVALID SKILL BODY" not in text
-    assert reads == ["/selected/AGENTS.md"]
+    assert reads == [(workspace / "AGENTS.md").as_posix()]
 
 
 async def test_project_guidance_can_be_disabled_without_disabling_root_contents(tmp_path: Path) -> None:
@@ -1876,7 +1920,7 @@ async def test_project_guidance_marks_failed_probes_and_skips_symlink_children(
     text = await _project_guidance_text(tmp_path)
     assert text is not None
     payload = json.loads(text.splitlines()[-1])
-    assert payload["agents_md"] == ["/workspace/allowed/AGENTS.md"]
+    assert payload["agents_md"] == [(tmp_path / "allowed/AGENTS.md").as_posix()]
     assert payload["incomplete"] is True
 
 
@@ -1910,7 +1954,10 @@ async def test_file_context_caches_live_failures_after_activation(tmp_path: Path
         context = SimpleNamespace(environment=environment)
         initial = environment.select_files("AGENTS.md")
         for _ in range(2):
-            assert await capability._file_observation(context, "AGENTS.md", False, 512) == "environment_unavailable"
+            assert (
+                await capability._file_observation(context, "AGENTS.md", "local", False, 512)
+                == "environment_unavailable"
+            )
             assert await capability._project_guidance(context) == (
                 "Project guidance discovery is unavailable (environment_unavailable)."
             )
@@ -2177,7 +2224,7 @@ async def test_notes_workspace_and_file_context_are_input_only_while_runtime_and
     assert len(seen) == 2
     input_text = _user_text(seen[0])
     assert "Workspace file outline (content not loaded)" in input_text
-    assert '"path":"/workspace/project/src/module.py"' in input_text
+    assert f'"path":"{workspace.as_posix()}/src/module.py"' in input_text
     assert "Default repository guidance" in input_text
     assert "Explicit file guidance" in input_text
     assert "<project-guidance>" in input_text and "LOCAL BODY" not in input_text
@@ -2214,7 +2261,7 @@ async def test_runtime_and_file_context_preserve_history_and_refresh_current_val
         model=FunctionModel(stream_function=stream),
         capabilities=(
             RuntimeContextCapability(RuntimeContextConfiguration(metadata_keys=("tenant",))),
-            FileContextCapability(FileContextConfiguration(paths=("/workspace/AGENTS.md",))),
+            FileContextCapability(FileContextConfiguration(paths=("AGENTS.md",))),
         ),
     )
     first = await executable.run(
@@ -2243,8 +2290,8 @@ async def test_runtime_and_file_context_preserve_history_and_refresh_current_val
     )
     assert "Repository guidance v1" in second_text
     assert "Repository guidance v2" in second_text
-    assert "/workspace/new-project/AGENTS.md" not in first_text
-    assert "/workspace/new-project/AGENTS.md" in second_text
+    assert (tmp_path / "new-project/AGENTS.md").as_posix() not in first_text
+    assert (tmp_path / "new-project/AGENTS.md").as_posix() in second_text
     assert "NEW PROJECT BODY" not in second_text
     assert '"tenant":"alpha"' in second_text
     assert '"tenant":"beta"' in second_text
@@ -2335,9 +2382,9 @@ async def test_handoff_repeat_preserves_the_pending_summary_and_operation() -> N
         if steps == 1:
             # Unresolved provider work keeps the first handoff pending across the next tool step.
             yield {0: NativeToolCallPart("web_search", {}, tool_call_id="native")}
-            content, files = "first summary", ["first.md"]
+            content, files = "first summary", [{"alias": "local", "path": "first.md"}]
         elif steps == 2:
-            content, files = "replacement summary", ["replacement.md"]
+            content, files = "replacement summary", [{"alias": "local", "path": "replacement.md"}]
         else:
             [duplicate] = [
                 part
@@ -2381,7 +2428,7 @@ async def test_handoff_repeat_preserves_the_pending_summary_and_operation() -> N
     assert state == {
         "operation_id": handoff_events[0]["operation_id"],
         "summary": "# Context Summary\n\nfirst summary",
-        "files": ["first.md"],
+        "files": [{"alias": "local", "path": "first.md"}],
     }
     assert state["operation_id"] == handoff_events[1]["operation_id"]
 
@@ -2474,7 +2521,7 @@ async def test_workspace_outline_owner_reports_a_b_a_and_skips_unchanged(tmp_pat
         AgentSpec(),
         output_type=str,
         model=FunctionModel(stream_function=stream),
-        capabilities=(WorkspaceOutlineCapability(WorkspaceOutlineConfiguration(root="/workspace")),),
+        capabilities=(WorkspaceOutlineCapability(WorkspaceOutlineConfiguration(root=tmp_path.as_posix())),),
     )
     previous = None
     for present in (False, False, True, False):
@@ -2489,4 +2536,4 @@ async def test_workspace_outline_owner_reports_a_b_a_and_skips_unchanged(tmp_pat
     assert [len(items) for items in seen] == [1, 0, 1, 1]
     assert seen[0][0].value == seen[3][0].value
     assert seen[0][0].value != seen[2][0].value
-    assert seen[0][0].metadata.model_extra["model_context"]["key"] == "/workspace"
+    assert seen[0][0].metadata.model_extra["model_context"]["key"] == tmp_path.as_posix()

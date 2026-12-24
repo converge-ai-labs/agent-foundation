@@ -42,6 +42,46 @@ import styles from "./traces.module.css";
 
 const TABS = ["observations", "content", "metadata"] as const;
 
+function ProviderLink({
+  provider,
+  url,
+  target = "trace",
+}: {
+  provider?: string | null;
+  url?: string | null;
+  target?: "trace" | "session" | "observation";
+}) {
+  const { t } = useTranslation();
+  const hint = useId();
+  const href = safeTraceSource(url);
+  if (!href || !provider) return null;
+  return (
+    <>
+      <Button
+        variant={target === "trace" ? "outline" : "ghost"}
+        size={target === "observation" ? "sm" : undefined}
+        render={
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={t("Opens in a new tab")}
+            aria-describedby={hint}
+          />
+        }
+      >
+        {target === "session"
+          ? t("View session in {{provider}}", { provider })
+          : t("View in {{provider}}", { provider })}
+        <ArrowSquareOutIcon aria-hidden="true" />
+      </Button>
+      <span id={hint} className="sr-only">
+        {t("Opens in a new tab")}
+      </span>
+    </>
+  );
+}
+
 export function TraceDetailPage() {
   const { traceId = "" } = useParams();
   return <TraceDetail key={traceId} traceId={traceId} />;
@@ -56,7 +96,6 @@ export function TraceDetail({ traceId }: { traceId: string }) {
   const [tab, setTab] = useTabParam(TABS);
   // Wide screens keep the inspector beside the timeline, so rows stay clickable.
   const wide = useMediaQuery("lg");
-  const sourceHintId = useId();
   const backend = useTraceBackend();
   const path = { trace_id: traceId };
   const query = useQuery({
@@ -149,7 +188,6 @@ export function TraceDetail({ traceId }: { traceId: string }) {
     ...observations.map((item) => Date.parse(item.ended_at ?? item.started_at)),
   );
   const duration = Math.max(1, latest - start);
-  const source = safeTraceSource(root.source_url);
   const [field, direction] = order.split(":");
   const rows: TimelineRow[] =
     order === "tree"
@@ -161,6 +199,7 @@ export function TraceDetail({ traceId }: { traceId: string }) {
           .map((observation) => ({ observation, depth: 0, childCount: 0 }));
   const selected =
     tab === "observations" && selectedId ? byId.get(selectedId) : undefined;
+  const provider = backend.data?.type && backendName(backend.data.type);
   const inspector = selected && (
     <Panel
       open
@@ -168,6 +207,17 @@ export function TraceDetail({ traceId }: { traceId: string }) {
       resizable={!wide}
       label={t("Observation")}
       title={<ObservationTitle observation={selected} />}
+      actions={
+        <ProviderLink
+          provider={provider}
+          url={
+            selected.id === root.id
+              ? root.source_url
+              : selectedQuery.data?.source_url
+          }
+          target="observation"
+        />
+      }
       onClose={() => setSelectedId(null)}
     >
       {selected.id === root.id ? (
@@ -187,7 +237,6 @@ export function TraceDetail({ traceId }: { traceId: string }) {
       )}
     </Panel>
   );
-  const provider = backend.data?.type && backendName(backend.data.type);
   const run = runPath(basePath, correlation);
   return (
     <DetailPage
@@ -221,28 +270,12 @@ export function TraceDetail({ traceId }: { traceId: string }) {
                   <ArrowRightIcon aria-hidden="true" />
                 </Button>
               )}
-              {source && provider && (
-                <Button
-                  variant="outline"
-                  render={
-                    <a
-                      href={source}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      title={t("Opens in a new tab")}
-                      aria-describedby={sourceHintId}
-                    />
-                  }
-                >
-                  {t("View in {{provider}}", { provider })}
-                  <ArrowSquareOutIcon aria-hidden="true" />
-                </Button>
-              )}
-              {source && provider && (
-                <span id={sourceHintId} className="sr-only">
-                  {t("Opens in a new tab")}
-                </span>
-              )}
+              <ProviderLink provider={provider} url={root.source_url} />
+              <ProviderLink
+                provider={provider}
+                url={root.session_url}
+                target="session"
+              />
             </>
           }
         />

@@ -294,6 +294,7 @@ class WebStatusFailure(ToolFailure):
 
 
 class WebDownloadSuccess(TypedDict):
+    alias: str
     ok: Literal[True]
     url: str
     final_url: str

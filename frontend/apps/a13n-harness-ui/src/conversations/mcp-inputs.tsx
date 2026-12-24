@@ -228,7 +228,10 @@ function PermissionCard({
     return "ghost";
   };
   const hasContext = Boolean(
-    detail.cwd || detail.locations?.length || detail.environment_keys?.length,
+    detail.cwd ||
+    detail.targets?.length ||
+    detail.locations?.length ||
+    detail.environment_keys?.length,
   );
   const extraArguments = record(detail.arguments);
   return (
@@ -271,6 +274,16 @@ function PermissionCard({
               <>
                 <dt>{t("Working directory")}</dt>
                 <dd className={styles.pathValue}>{detail.cwd}</dd>
+              </>
+            )}
+            {!!detail.targets?.length && (
+              <>
+                <dt>{t("Target")}</dt>
+                <dd className={styles.locations}>
+                  {detail.targets.map((target, index) => (
+                    <span key={index}>{target}</span>
+                  ))}
+                </dd>
               </>
             )}
             {!!detail.locations?.length && (

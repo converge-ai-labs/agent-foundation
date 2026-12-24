@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import secrets
 from dataclasses import dataclass, field
 from typing import Literal
@@ -70,10 +71,11 @@ def convert_command_request(request: CommandRequest, *, files: EIPFileOperator) 
     request.require_configured_network()
     command = request.command
     if isinstance(command, ArgvCommand):
+        name = command.executable
         executable = (
-            eip.ExecutablePath(kind="path", path=files.to_eip_path(command.executable))
-            if command.executable.startswith("/")
-            else eip.ExecutableName(kind="name", name=command.executable)
+            eip.ExecutablePath(kind="path", path=files.to_eip_path(name))
+            if "/" in name or (files._windows and ("\\" in name or re.match(r"^[A-Za-z]:", name)))
+            else eip.ExecutableName(kind="name", name=name)
         )
         converted_command: eip.CommandSpec = eip.ArgvCommand(
             kind="argv",

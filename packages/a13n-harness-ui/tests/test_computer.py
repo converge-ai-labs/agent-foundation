@@ -277,8 +277,10 @@ async def test_computer_duplex_checkpoint_and_resume(tmp_path, monkeypatch):
                 assert state["mode"] == "control" and not state["native_overlay"]
                 assert state["target_id"] == DISPLAY.target_id
                 assert {"computer_batch", "computer_zoom", "memory_file_view"} <= model.tools
-                assert all(name.startswith(("computer_", "accessibility_", "memory_file_")) for name in model.tools), (
-                    model.tools
+                codeact = {"run_code", "store", "load", "forget"}
+                assert codeact <= model.tools
+                assert all(
+                    name.startswith(("computer_", "accessibility_", "memory_file_")) for name in model.tools - codeact
                 )
                 assert "overlay_set" not in model.instructions
                 start_native.assert_not_awaited()
@@ -315,11 +317,15 @@ async def test_computer_duplex_checkpoint_and_resume(tmp_path, monkeypatch):
             assert transcript.status_code == 200, transcript.text
             assert "The chart is on the right." in transcript.text
             assert "Find the chart." in transcript.text
+            disabled = root.replace("enabled: true", "enabled: true, model: model-gemini-4-live")
+            disabled += "tools: {enable_codeact: false}\n"
+            (await client.put("/api/configuration/sources/config.yaml", json={"content": disabled})).raise_for_status()
             async with connect(f"{ws}/api/computer/ws", origin=http, additional_headers=forwarded) as socket:
                 await socket.send(json.dumps({"api_key": key}))
                 await socket.send('{"type":"start","mode":"guide","target_id":"display-one"}')
                 await receive_frame(socket, "state")
                 assert "Find the chart." in str(second.messages)
+                assert second.tools.isdisjoint(codeact | {"run_program"})
                 off = root.replace("enabled: true", "enabled: true, model: model-gemini-4-live, native_overlay: 'off'")
                 (await client.put("/api/configuration/sources/config.yaml", json={"content": off})).raise_for_status()
                 await receive_frame(socket, "stopped")
@@ -500,6 +506,7 @@ async def test_native_loss_yields_and_inflight_switches_preserve_physical_takeov
             first_state = await receive_frame(socket, "state")
             assert first_state["mode"] == "control" and first_state["native_overlay"]
             assert "overlay_set" in model.tools and "overlay_set" in model.instructions
+            assert {"run_code", "run_program"} <= model.tools
             run = await session
             helper = run._overlay
             assert helper is not None

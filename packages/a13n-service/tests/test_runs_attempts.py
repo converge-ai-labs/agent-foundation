@@ -808,7 +808,7 @@ async def test_takeover_keeps_external_answer_without_replaying_local_approval(
         toolsets={"files": {"tools": {"view": {"permission": "ask"}}}, "shell": {"enabled": False}},
     )
     calls = [
-        ("view", {"file_path": runs_kit.GUIDE}, "call_view"),
+        ("view", {"alias": "builtin-skills", "file_path": runs_kit.GUIDE}, "call_view"),
         ("ask_user_question", {"questions": [runs_kit.QUESTION]}, "call_lookup")
         if question
         else ("lookup", {}, "call_lookup"),

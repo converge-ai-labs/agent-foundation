@@ -101,7 +101,7 @@ def scenarios(talk: Talk, cast: Cast, environment: Json, assets: dict[str, Json]
 
     def workspace() -> dict[str, str]:
         skill = talk.start(cast.writer, "[workspace] Draft the notes with the release-notes skill.", mount=environment)
-        note = "/workspace/notes/review.md"
+        note = "notes/review.md"
         published = talk.start(cast.writer, f"[publish] {note}\nPublish the review notes.", mount=environment)
         analyst = talk.start(cast.analyst, "[workspace] Check the review notes for accessibility.")
         return {"skill_and_files": skill["id"], "published_asset": published["id"], "own_environment": analyst["id"]}

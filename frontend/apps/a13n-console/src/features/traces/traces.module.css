@@ -412,7 +412,8 @@
 }
 .panelIdentityMeta {
   display: flex;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 2px 4px;
   min-width: 0;
   overflow: hidden;
   color: var(--a13n-secondary);

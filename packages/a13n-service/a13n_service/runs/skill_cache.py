@@ -24,7 +24,7 @@ from a13n_harness.environment.files import (
 from a13n_harness.environment.models import EnvironmentError
 from a13n_logging import get_logger
 
-ROOT = "/workspace/.agents/skill-cache"
+ROOT = ".agents/skill-cache"
 _STATE = f"{ROOT}/.cache"
 # Skills per file batch: three pin operations each stay within the Harness batch limit.
 FILE_BATCH = 32

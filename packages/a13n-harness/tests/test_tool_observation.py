@@ -60,8 +60,6 @@ def _environment(root: Path):
                     environment_id="tool-observation-test",
                 ),
                 permission_ceiling=EnvironmentPermissionSet(operations=frozenset(EnvironmentAction)),
-                working_directory="/",
-                mount_path="/workspace",
             )
         },
         default_mount="workspace",
@@ -88,16 +86,18 @@ async def test_environment_failures_mark_only_owning_native_tool_span(
             if nested:
                 code = (
                     "import asyncio\n"
-                    "await asyncio.gather(view(file_path='/workspace/missing.txt'), "
-                    "view(file_path='/workspace/existing.txt'), view(file_path='/unmounted/file.txt'))"
+                    "await asyncio.gather(view(file_path='missing.txt'), "
+                    "view(file_path='existing.txt'), view(file_path='file.txt', alias='unknown'))"
                 )
                 yield {0: DeltaToolCall(name="run_code", json_args=json.dumps({"code": code}), tool_call_id="runner")}
             else:
                 yield {
-                    i: DeltaToolCall(name="view", json_args=json.dumps({"file_path": path}), tool_call_id=f"view-{i}")
-                    for i, path in enumerate(
-                        ("/workspace/missing.txt", "/workspace/existing.txt", "/unmounted/file.txt")
+                    i: DeltaToolCall(
+                        name="view",
+                        json_args=json.dumps({"file_path": path, "alias": "unknown" if i == 2 else None}),
+                        tool_call_id=f"view-{i}",
                     )
+                    for i, path in enumerate(("missing.txt", "existing.txt", "file.txt"))
                 }
         else:
             returned.extend(
@@ -135,7 +135,10 @@ async def test_environment_failures_mark_only_owning_native_tool_span(
     failed = [span for span in tools if span.attributes.get("a13n.tool.result.status") == "operation_failed"]
     assert len(failed) == 2
     assert {span.attributes["a13n.tool.failure.stage"] for span in failed} == {"execution"}
-    assert {span.attributes["a13n.tool.failure.reason"] for span in failed} == {"path_not_found", "path_outside_mounts"}
+    assert {span.attributes["a13n.tool.failure.reason"] for span in failed} == {
+        "path_not_found",
+        "mount_selection_unavailable",
+    }
     for span in failed:
         assert span.status.status_code is StatusCode.ERROR
         assert span.status.description is None
@@ -258,7 +261,7 @@ async def test_batch_precheck_failure_is_reported_before_mutation(tmp_path: Path
         yield {
             0: DeltaToolCall(
                 name="mkdir",
-                json_args=json.dumps({"paths": ["/workspace/untouched", "/unmounted/path"]}),
+                json_args=json.dumps({"alias": "unknown", "paths": ["untouched", "path"]}),
                 tool_call_id="mkdir-1",
             )
         }
@@ -274,7 +277,7 @@ async def test_batch_precheck_failure_is_reported_before_mutation(tmp_path: Path
     assert not (tmp_path / "untouched").exists()
     span = next(span for span in exporter.get_finished_spans() if span.attributes.get("gen_ai.tool.name") == "mkdir")
     assert span.attributes["a13n.tool.failure.stage"] == "preparation"
-    assert span.attributes["a13n.tool.failure.reason"] == "path_outside_mounts"
+    assert span.attributes["a13n.tool.failure.reason"] == "mount_selection_unavailable"
     assert span.status.status_code is StatusCode.ERROR
 
 

@@ -285,6 +285,8 @@ async def open_runtime(
             telemetry.trace_config() if executes else None,
             metered=telemetry.metrics_port is not None,
             content=HarnessTraceContent(telemetry.trace_content),
+            environment=telemetry.trace_environment,
+            release=telemetry.trace_release,
         )
     )
     platform_files = await stack.enter_async_context(open_platform_files(registry, config))

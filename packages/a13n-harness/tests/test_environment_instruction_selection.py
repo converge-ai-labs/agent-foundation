@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
-from a13n_harness.environment import EnvironmentReadinessRequirement
+from a13n_harness.environment import EnvironmentFileRef, EnvironmentReadinessRequirement
 from a13n_harness.environment.advanced import create_environment_runtime
 from a13n_harness.environment.configuration import DynamicEnvironmentConfiguration
 from a13n_harness.environment.dynamic import DynamicEnvironmentCapability
@@ -241,7 +241,7 @@ async def test_lazy_support_narrows_context_tools_schemas_and_guidance(reference
         assert source.entered == 1
 
 
-@pytest.mark.parametrize("reference_root", [None, "/release-guidance"])
+@pytest.mark.parametrize("reference_root", [None, EnvironmentFileRef(alias="builtin-skills", path="/release-guidance")])
 async def test_shell_and_routing_guidance_use_run_reference_root_without_activation(reference_root):
     names, instructions = await capture(
         {Action.SHELL_EXEC},

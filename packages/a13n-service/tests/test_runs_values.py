@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 import pytest
 from a13n_harness import HarnessEvent
+from a13n_service.runs.checkpoints import FORMAT
 from a13n_service.runs.display import DisplayFold, Item, Tail
 from a13n_service.runs.schemas import Outcome, Pending, PendingCall
 from pydantic import ValidationError
@@ -141,7 +142,7 @@ def test_public_pending_preserves_approval_details_without_exposing_call_metadat
             },
         },
     )
-    restored = load(dump(native))
+    restored = load(dump(native), checkpoint_format=FORMAT)
     assert restored == native
     public = pending(restored)
     assert public.approvals[0].tool_call_id == "approval"
@@ -183,7 +184,7 @@ def test_pending_approval_projects_the_proxy_target_without_changing_the_checkpo
     [approval] = pending(requests).approvals
     assert approval.tool_name == (name if source == "service-platform" and encoding != "unrelated" else canonical)
     assert approval.tool_call_id == "target" and approval.arguments == arguments
-    assert dump(requests) == checkpoint and load(checkpoint) == requests
+    assert dump(requests) == checkpoint and load(checkpoint, checkpoint_format=FORMAT) == requests
 
 
 @pytest.mark.parametrize("source", ["user", "steering", "context", "recovery", "async_subagent", "background_process"])

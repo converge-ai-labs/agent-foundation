@@ -209,10 +209,14 @@ def workspace_agents_instructions(
     return tuple(sections)
 
 
-def _format_acp_skills_index(catalog: BoundSkillCatalog | None, preset: AcpAgentPreset) -> str | None:
+def _format_acp_skills_index(
+    catalog: BoundSkillCatalog | None, preset: AcpAgentPreset, primary_alias: str
+) -> str | None:
     # agy acp discovers these two roots itself. Composer still uses the full catalog.
     native_sources = (
-        {"a13n-harness-ui:user-skills", "a13n-harness-ui:project:workspace"} if preset == "antigravity" else set()
+        {"a13n-harness-ui:user-skills", f"a13n-harness-ui:project:{primary_alias}"}
+        if preset == "antigravity"
+        else set()
     )
     items = tuple(
         item
@@ -228,7 +232,7 @@ def _format_acp_skills_index(catalog: BoundSkillCatalog | None, preset: AcpAgent
         "read its SKILL.md in full from the listed Host path before following its workflow.",
     ]
     for item in items:
-        host_path = acp_skill_host_path(item.path).rstrip("/") + "/SKILL.md"
+        host_path = acp_skill_host_path(item.alias, item.path).rstrip("/") + "/SKILL.md"
         summary = " ".join(item.description.split())
         lines.append(
             f"<skill name={quoteattr(item.name)} source={quoteattr(item.source_id)} "
@@ -250,9 +254,10 @@ def _host_framing(available_tools: frozenset[str], *, devices: bool = False) -> 
     if devices:
         hints.append(
             "Your built-in tools and ACP file and terminal callbacks run locally. Use harness-host file and shell "
-            "tools only for attached remote Devices. Select the advertised /environment/<alias> root or shell alias; "
+            "tools only for attached remote Devices. Set alias and use paths on that Device; "
             "omit the selector only for a listed default_mount. Inside commands use target-native paths. "
-            "Read local output spill files with your built-in tools."
+            "Read local output spill files with your built-in tools. run_program selects its source separately "
+            "from the full Run by alias; tools inside the program retain the Device view."
         )
     if runners := [name for name in _CODEACT_RUNNERS if name in available_tools]:
         hints.append(
@@ -449,6 +454,7 @@ class _ExecutePermissionInput(BaseModel):
     command: str
     args: list[str] = []
     cwd: str | None = None
+    alias: str | None = None
     env: dict[str, str] = {}
 
 
@@ -466,6 +472,27 @@ def _device_tool_kind(name: str) -> schema.ToolKind:
     if name == "delete":
         return "delete"
     return "other"
+
+
+def _device_targets(name: str, arguments: dict[str, Any], default: str | None) -> tuple[str, ...]:
+    def label(alias: str | None, path: str | None) -> str:
+        target = alias if alias is not None else default
+        return f"{target or '(no alias)'}: {path or '.'}"[:256]
+
+    if name == "copy":
+        pairs = arguments.get("pairs", [])
+        targets = [
+            f"{role}: {label(pair.get(role + '_alias'), pair.get(role))}"[:256]
+            for pair in pairs[:16]
+            for role in ("src", "dst")
+        ]
+        if len(pairs) > 16:
+            targets.append(f"+{len(pairs) - 16} more pairs")
+        return tuple(targets)
+    if arguments.get("process_id"):
+        return (f"Process: {arguments['process_id']}"[:256],)
+    path = next((arguments[key] for key in ("file_path", "path", "root", "cwd") if arguments.get(key)), None)
+    return (label(arguments.get("alias"), path),)
 
 
 @dataclass
@@ -487,21 +514,13 @@ class _DeviceApprovals(AbstractCapability[AgentContext]):
             arguments = call.args_as_dict()
             approved = False
             if self.interactions is not None and not ctx.deps.unattended:
-                if call.tool_name == "shell_exec" and not arguments.get("alias") and not arguments.get("cwd"):
-                    default = tool_environment(ctx.deps).snapshot.default_mount
-                    if default in self.aliases:
-                        arguments = {**arguments, "alias": default}
-                locations = [
-                    schema.ToolCallLocation(path=path)
-                    for key in ("file_path", "path", "source_path", "destination_path")
-                    if isinstance(path := arguments.get(key), str) and path
-                ]
+                default = tool_environment(ctx.deps).snapshot.default_mount
+                targets = _device_targets(call.tool_name, arguments, default if default in self.aliases else None)
                 try:
                     selected = await self.interactions.permission(
                         schema.ToolCallUpdate(
                             tool_call_id=call.tool_call_id,
                             kind=_device_tool_kind(call.tool_name),
-                            locations=locations,
                             name=call.tool_name,
                             title=f"Allow remote Device tool {call.tool_name}?",
                             raw_input=arguments,
@@ -510,6 +529,7 @@ class _DeviceApprovals(AbstractCapability[AgentContext]):
                             schema.PermissionOption(option_id="allow", name="Allow once", kind="allow_once"),
                             schema.PermissionOption(option_id="reject", name="Reject", kind="reject_once"),
                         ),
+                        targets=targets,
                     )
                     self.interactions.require_active()
                 except HarnessUiError as exc:
@@ -527,9 +547,14 @@ def _bind_shell_review(
     local_environment: BoundEnvironment,
 ) -> None:
     async def review(
-        tool_call_id: str, command: ArgvCommand, cwd: str | None, environment: dict[str, str]
+        tool_call_id: str, command: ArgvCommand, cwd: str | None, environment: dict[str, str], alias: str
     ) -> bool | None:
-        arguments = {"command": [command.executable, *command.arguments], "cwd": cwd, "environment": environment}
+        arguments = {
+            "command": [command.executable, *command.arguments],
+            "cwd": cwd,
+            "environment": environment,
+            "alias": alias,
+        }
         try:
             await check_permission(
                 replace(context, tool_call_id=tool_call_id, tool_name=_SHELL.name),
@@ -550,11 +575,11 @@ def _bind_shell_review(
             f"\nEnvironment overrides: {', '.join(sorted(environment)) or 'none'}"
         )
 
-    async def terminal(request: CommandRequest) -> bool:
+    async def terminal(request: CommandRequest, alias: str) -> bool:
         assert isinstance(request.command, ArgvCommand)
         environment = dict(request.environment.set)
         tool_call_id = f"call-{uuid4().hex}"
-        decision = await review(tool_call_id, request.command, request.cwd, environment)
+        decision = await review(tool_call_id, request.command, request.cwd, environment, alias)
         if decision is not None:
             return decision
         message = summary(request.command, request.cwd, environment)
@@ -568,6 +593,7 @@ def _bind_shell_review(
                 raw_input={
                     "command": request.command.executable,
                     "args": list(request.command.arguments),
+                    "alias": alias,
                     "cwd": request.cwd,
                     "env": environment,
                 },
@@ -576,6 +602,7 @@ def _bind_shell_review(
                 schema.PermissionOption(option_id="allow", name="Allow once", kind="allow_once"),
                 schema.PermissionOption(option_id="reject", name="Reject", kind="reject_once"),
             ),
+            targets=(alias,),
         )
         return selected == "allow"
 
@@ -583,10 +610,15 @@ def _bind_shell_review(
         try:
             raw = _ExecutePermissionInput.model_validate(call.raw_input)
             command = ArgvCommand(executable=raw.command, arguments=tuple(raw.args))
-        except ValidationError:
+            if binding.resolve_local_path is None:
+                return None
+            ref = binding.resolve_local_path(raw.cwd, "terminal")
+            if raw.alias is not None and raw.alias != ref.alias:
+                return None
+        except ValueError:
             return None
-        decision = await review(call.tool_call_id, command, raw.cwd, raw.env)
-        message = summary(command, raw.cwd, raw.env)
+        decision = await review(call.tool_call_id, command, ref.path, raw.env, ref.alias)
+        message = summary(command, ref.path, raw.env)
         if decision is False or interactions is None or len(message) > 8192:
             return None
         # A reviewed execute request can authorize this invocation only.
@@ -601,12 +633,13 @@ def _bind_shell_review(
                 "raw_input": {
                     "command": raw.command,
                     "args": raw.args,
-                    "cwd": raw.cwd,
+                    "alias": ref.alias,
+                    "cwd": ref.path,
                     "env": raw.env,
                 },
             }
         )
-        return await interactions.permission(reviewed_call, options)
+        return await interactions.permission(reviewed_call, options, targets=(ref.alias,))
 
     binding.review_command = terminal
     binding.review_permission_command = permission
@@ -743,6 +776,7 @@ class AcpTurn(AbstractHarnessPlugin):
     setup: AcpSessionSetup
     policy_digest: str | None = field(default=None, kw_only=True)
     scratch: bool = field(default=False, kw_only=True)
+    primary_alias: str = field(default="thread-files", kw_only=True)
     device_aliases: frozenset[str] = field(default=frozenset(), kw_only=True)
     emit: Callable[[dict[str, Any]], None] | None = None
     capabilities: Sequence[AbstractCapability[AgentContext]] = ()
@@ -802,15 +836,16 @@ class AcpTurn(AbstractHarnessPlugin):
         selected = namespace.get("selected_skills") if isinstance(namespace, dict) else None
         if not isinstance(selected, list) or not selected:
             return fallback
-        entries: list[tuple[str, str, str]] = []
+        entries: list[tuple[str, str, str, str]] = []
         for entry in selected:
             if (
                 isinstance(entry, dict)
                 and isinstance(name := entry.get("name"), str)
                 and isinstance(source_id := entry.get("source_id"), str)
+                and isinstance(alias := entry.get("alias"), str)
                 and isinstance(logical_path := entry.get("logical_path"), str)
             ):
-                entries.append((name, source_id, logical_path))
+                entries.append((name, source_id, alias, logical_path))
         return format_skill_selection(entries, host_paths=True) if entries else fallback
 
     def _attachment_blocks(
@@ -1448,7 +1483,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         runtime.initialization.agent_info,
                         abandon_on_cancel=True,
                     )
-                    skills_index = _format_acp_skills_index(skill_catalog, self.resource.preset)
+                    skills_index = _format_acp_skills_index(skill_catalog, self.resource.preset, self.primary_alias)
                     session_instructions = (
                         _host_framing(tool_names, devices=bool(self.device_aliases)),
                         *self.setup.instructions,

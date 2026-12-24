@@ -166,6 +166,7 @@ class _MountExecution:
                 descriptor.generation != previous.generation
                 or descriptor.backing_identity != previous.backing_identity
                 or descriptor.working_directory != previous.working_directory
+                or descriptor.path_style != previous.path_style
             ):
                 raise EnvironmentError(
                     "Environment target changed within an execution.", code="environment_stale_mount"

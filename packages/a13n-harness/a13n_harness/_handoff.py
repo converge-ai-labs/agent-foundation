@@ -6,6 +6,7 @@ import re
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from a13n_harness.environment.mounts import EnvironmentFileRef
 from a13n_harness.errors import HarnessError
 
 HANDOFF_CAPABILITY_ID = "a13n.handoff"
@@ -18,7 +19,7 @@ class _HandoffState(BaseModel):
 
     operation_id: str | None = Field(default=None, min_length=1, max_length=128)
     summary: str | None = None
-    files: tuple[str, ...] = Field(default=(), max_length=64)
+    files: tuple[EnvironmentFileRef, ...] = Field(default=(), max_length=64)
 
     @model_validator(mode="before")
     @classmethod
@@ -38,10 +39,10 @@ class _HandoffState(BaseModel):
 
     @field_validator("files")
     @classmethod
-    def _validate_files(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+    def _validate_files(cls, value: tuple[EnvironmentFileRef, ...]) -> tuple[EnvironmentFileRef, ...]:
         if len(set(value)) != len(value):
             raise ValueError("file references must be unique")
-        if any(not path.strip() or "\x00" in path for path in value):
+        if any(not path.path.strip() or "\x00" in path.path for path in value):
             raise ValueError("file reference is invalid")
         return tuple(value)
 

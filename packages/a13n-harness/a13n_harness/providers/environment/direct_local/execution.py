@@ -72,7 +72,9 @@ class DirectLocalExecution(DirectLocalReference, ExecutionBackend):
         generation = f"generation-{uuid4().hex[:16]}"
         files = LocalFileOperator(
             root=root,
-            policy=_DirectLocalFilePolicy(max_value_bytes=self._configuration.max_value_bytes),
+            policy=_DirectLocalFilePolicy(
+                max_value_bytes=self._configuration.max_value_bytes, private_package=self._configuration.private_package
+            ),
             execution_id=execution_id,
             generation=generation,
         )

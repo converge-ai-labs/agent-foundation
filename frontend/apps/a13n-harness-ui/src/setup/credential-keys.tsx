@@ -1,21 +1,12 @@
 import { SettingsRow } from "../shell/settings";
 import { useState } from "react";
 import { useTranslation } from "../i18n";
-import {
-  useMutation,
-  useQueries,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
-import { parseDocument } from "yaml";
+import { useCredentialSources } from "../configuration/credential-sources";
 import { Button, ModalFrame } from "a13n-ui";
 import { PlusIcon } from "@phosphor-icons/react";
-import {
-  useSources,
-  useTransport,
-  useWebProviders,
-} from "../transport/context";
+import { useTransport, useWebProviders } from "../transport/context";
 import { result, type Schema } from "../transport/client";
 import { ErrorNotice, SearchField, TextField } from "../shell/ui";
 import styles from "./subscriptions.module.css";
@@ -29,37 +20,21 @@ export function CredentialKeys({
   const { t } = useTranslation();
   const { client } = useTransport();
   const queries = useQueryClient();
-  const sources = useSources();
-  const credentialSources = (sources.data?.sources ?? []).filter(
-    (source) =>
-      source.resource_kind === "model" || source.resource_kind === "device",
-  );
-  const resources = useQueries({
-    queries: credentialSources.map((source) => ({
-      queryKey: ["source", source.relative_path],
-      enabled: source.content_available,
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        result(
-          client.GET("/api/configuration/sources/{relative_path}", {
-            params: { path: { relative_path: source.relative_path } },
-            signal,
-          }),
-        ),
-    })),
-  });
+  const {
+    sources,
+    documents,
+    incomplete,
+    error: sourceError,
+  } = useCredentialSources(true);
   const hasWebAccounts =
     sources.data?.sources.some(
       (item) => item.resource_kind === "web_provider",
     ) ?? false;
   const web = useWebProviders(hasWebAccounts);
-  const associations = resources
-    .flatMap((resource, index) => {
-      if (!resource.data?.content) return [];
-      const kind = credentialSources[index].resource_kind;
-      const document = parseDocument(resource.data.content);
+  const associations = documents
+    .flatMap(({ document, kind, name, path }) => {
       const reference = document.getIn(["authentication", "credential_ref"]);
       const route = document.get("route");
-      const name = document.get("name");
       if (typeof reference !== "string") return [];
       const provider =
         kind === "model" && typeof route === "string"
@@ -70,8 +45,8 @@ export function CredentialKeys({
           reference,
           provider,
           kind,
-          name: typeof name === "string" ? name : resource.data.relative_path,
-          path: resource.data.relative_path,
+          name,
+          path,
         },
       ];
     })
@@ -99,15 +74,7 @@ export function CredentialKeys({
       ),
     );
   const unresolved =
-    (hasWebAccounts && (web.isPending || !!web.error)) ||
-    sources.isPending ||
-    !!sources.error ||
-    credentialSources.some(
-      (source, i) =>
-        !source.content_available ||
-        resources[i].isPending ||
-        !!resources[i].error,
-    );
+    (hasWebAccounts && (web.isPending || !!web.error)) || incomplete;
   const [editing, setEditing] = useState<"new" | { reference: string } | null>(
     null,
   );
@@ -213,13 +180,7 @@ export function CredentialKeys({
           <PlusIcon /> {t("Add API key")}
         </Button>
       </div>
-      <ErrorNotice
-        error={
-          keys.error ||
-          sources.error ||
-          resources.find((resource) => resource.error)?.error
-        }
-      />
+      <ErrorNotice error={keys.error || sourceError} />
       {saved && (
         <p role="status">{t("Saved {{reference}}.", { reference: saved })}</p>
       )}

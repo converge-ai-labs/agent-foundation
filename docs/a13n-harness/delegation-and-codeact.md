@@ -91,6 +91,8 @@ calculator = HarnessBuilder().build(
 
 Inside `run_code`, the Model can fan out with `await asyncio.gather(double(value=10), double(value=20))`, execute workspace `.codeact.py` scripts via `run_program`, and persist JSON values across turns in `HarnessState` using `await store(key, value)`, `await load(key)`, and `await forget(key)`.
 
+`run_program(path="jobs/report.codeact.py", alias="shared")` reads the script from `shared`. Tool calls inside the script select their own mounts and use the current default when they omit `alias`.
+
 ### Submit structured output directly
 
 Set `CodeActConfig(allow_final_output=True)` to let CodeAct submit a structured result in the same model round-trip. For example, configure the Agent with a Pydantic output model:

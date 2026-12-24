@@ -19,6 +19,7 @@ from a13n_harness.environment.files import FileOperator
 from a13n_harness.environment.models import EnvironmentAction as Action
 from a13n_harness.environment.models import EnvironmentError, EnvironmentPermissionSet
 from a13n_harness.environment.session_recovery import resolve_configuration
+from a13n_harness.providers.environment.eip.paths import from_eip_path
 from pydantic import BaseModel, ConfigDict, Field
 from redis.exceptions import RedisError
 
@@ -313,7 +314,11 @@ async def instance_files(
     async with await target.connector(runtime, caller, None).open() as execution:
         if execution.operations.files is None:
             raise conflict("environment", environment_id, "file_access_unavailable")
-        yield execution.operations.files, root, binding
+        yield (
+            execution.operations.files,
+            from_eip_path(root, windows=execution.descriptor.path_style == "windows"),
+            binding,
+        )
 
 
 @asynccontextmanager
@@ -380,7 +385,11 @@ async def mounted_files(
         ).hexdigest()
         if body.binding is not None and binding != body.binding:
             raise conflict("mount", name, "mount_changed")
-        yield execution.operations.files, root, binding
+        yield (
+            execution.operations.files,
+            from_eip_path(root, windows=execution.descriptor.path_style == "windows"),
+            binding,
+        )
 
 
 async def document(

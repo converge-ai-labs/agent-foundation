@@ -26,9 +26,8 @@ from a13n_service.resources.providers.service import list_provider_types
 from a13n_service.resources.skills.builtin import PACKAGE_ROOT, load_packages
 from a13n_service.settings import Settings
 
-ROOT = "/platform-skills/platform-operations"
-INSTANCE_ROOT = "/platform-instance"
-SOURCE = FileSkillSource("a13n-service-builtin-skills", (ROOT,))
+ROOT = "/platform-operations"
+SOURCE = FileSkillSource("a13n-service-builtin-skills", (ROOT,), alias="builtin-skills")
 _READ_TEXT = EnvironmentPermissionSet(
     operations=frozenset(
         {
@@ -72,9 +71,11 @@ class _LocalSource:
         return self.connector
 
 
-def _mount(root: Path, path: str) -> EnvironmentMount:
-    connector = DIRECT_LOCAL.execution_connector({"root": {"path": root}, "max_value_bytes": 4 * 1024 * 1024})
-    return EnvironmentMount(_LocalSource(connector), permission_ceiling=_READ_TEXT, mount_path=path)
+def _mount(root: Path) -> EnvironmentMount:
+    connector = DIRECT_LOCAL.execution_connector(
+        {"root": {"path": root}, "private_package": True, "max_value_bytes": 4 * 1024 * 1024}
+    )
+    return EnvironmentMount(_LocalSource(connector), permission_ceiling=_READ_TEXT)
 
 
 @asynccontextmanager
@@ -96,8 +97,8 @@ async def open_platform_files(registry: Registry, settings: Settings) -> AsyncGe
         await asyncio.to_thread((root / "catalog.json").write_bytes, catalog_bytes)
         yield PlatformFiles(
             mounts={
-                "builtin-skills": _mount(PACKAGE_ROOT, "/platform-skills"),
-                "builtin-instance": _mount(root, INSTANCE_ROOT),
+                "builtin-skills": _mount(PACKAGE_ROOT),
+                "builtin-instance": _mount(root),
             },
             skills=skills,
         )

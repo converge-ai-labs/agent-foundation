@@ -34,7 +34,7 @@ def private_tool_payload(value: JsonValue) -> bool:
 def uncorrelated_tool_observation(payload: dict[str, JsonValue]) -> bool:
     """Raw argument deltas may precede a tool's stable presentation identity."""
     name, value = payload.get("name"), payload.get("value")
-    if name in {"a13n.stream.fragment", APP_CARD_EVENT} or (
+    if name in {"a13n.stream.fragment", "a13n.harness-ui.host_locations", APP_CARD_EVENT} or (
         isinstance(name, str) and name.startswith("a13n.acp.") and name != "a13n.acp.compaction"
     ):
         return True
@@ -84,6 +84,10 @@ def guest_item(item: Item) -> Item | None:
                     },
                     "content_refs": {},
                 }
+            )
+        if "host_locations" in content:
+            return item.model_copy(
+                update={"content": {key: value for key, value in content.items() if key != "host_locations"}}
             )
     elif item.kind in {"text_message", "reasoning_message"}:
         if private_tool_payload(content.get("metadata")):

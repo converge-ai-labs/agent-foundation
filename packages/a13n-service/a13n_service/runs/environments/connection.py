@@ -20,7 +20,7 @@ class ConnectionPlan:
 
 
 def resolve(definition: EnvironmentManagementDefinition, handle: Handle, mount: EnvironmentMount) -> ConnectionPlan:
-    recipe = definition.validate_environment(handle.recipe)
+    recipe = definition.validate_instance(handle.recipe, mount.environment_id, handle.state)
     directory = mount.directory_override
     if directory is None:
         directory = definition.describe_environment(recipe).require_working_directory()

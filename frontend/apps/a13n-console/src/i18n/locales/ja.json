@@ -2501,6 +2501,8 @@
   "Trace level": "トレース",
   "Trace query disabled": "トレースの照会は無効です",
   "Value": "値",
+  "Release": "リリース",
+  "View session in {{provider}}": "{{provider}} でセッションを表示",
   "View in {{provider}}": "{{provider}} で表示",
   "Warning": "警告",
   "by": "実行者：",

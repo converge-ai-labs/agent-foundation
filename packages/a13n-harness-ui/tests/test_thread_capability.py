@@ -92,11 +92,11 @@ async def test_thread_history_discloses_large_edit_evidence_without_losing_statu
 
     files: dict[str, bytes] = {}
 
-    async def spill(data: bytes, *, suffix: str) -> str | None:
+    async def spill(data: bytes, *, suffix: str) -> dict[str, str] | None:
         if not spill_available:
             return None
         files["/history.json"] = data
-        return "/history.json"
+        return {"alias": "history", "path": "/history.json"}
 
     evidence = {"path": "example.py", "before": "before 界\n" * 20000, "after": "after 界\n" * 20000}
     page = {
@@ -132,9 +132,9 @@ async def test_thread_history_discloses_large_edit_evidence_without_losing_statu
     assert disclosure["output_chars"] > 169801
     assert disclosure["output_bytes"] > disclosure["output_chars"]
     if spill_available:
-        saved = json.loads(files[disclosure["output_file_path"]])
+        saved = json.loads(files[disclosure["output_file"]["path"]])
         assert saved["transcript"] == page
     else:
-        assert disclosure["output_file_path"] is None
+        assert disclosure["output_file"] is None
         assert "narrow the request" in disclosure["hint"]
     assert page[field][0]["parts"][0]["applied_edit"] == evidence

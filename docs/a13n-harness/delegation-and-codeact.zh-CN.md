@@ -91,6 +91,8 @@ calculator = HarnessBuilder().build(
 
 在 `run_code` 内，模型可使用 `await asyncio.gather(double(value=10), double(value=20))` 并发调用工具，通过 `run_program` 执行工作区中的 `.codeact.py` 脚本，并使用 `await store(key, value)`、`await load(key)` 与 `await forget(key)` 在 `HarnessState` 中跨轮次持久化 JSON 状态。
 
+`run_program(path="jobs/report.codeact.py", alias="shared")` 从 `shared` 读取脚本。脚本内的工具调用各自选择挂载；省略 `alias` 时使用当前默认挂载。
+
 ### 直接提交结构化输出
 
 设置 `CodeActConfig(allow_final_output=True)`，即可在同一轮模型调用中通过 CodeAct 提交结构化结果。下面的示例为 Agent 配置了一个 Pydantic 输出模型：

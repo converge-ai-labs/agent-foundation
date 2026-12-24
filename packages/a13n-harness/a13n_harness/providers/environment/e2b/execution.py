@@ -93,7 +93,7 @@ class E2BExecution(E2BReference, ExecutionBackend):
         commands.generation = "generation-" + hashlib.sha256(sandbox.sandbox_id.encode()).hexdigest()[:24]
         commands.execution_id = execution_id
         files = GuestFiles(commands)
-        await files.stat("/")
+        await files.stat(self._configuration.root)
         self._commands = commands
         processes = E2BProcesses(commands, self.environment_id)
         self._processes = processes

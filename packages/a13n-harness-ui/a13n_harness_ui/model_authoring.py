@@ -197,6 +197,21 @@ SUBSCRIPTION_CONNECTIONS = (
 )
 
 
+def plugin_account_connection(registration: Registration) -> AccountConnection:
+    declaration = registration.declaration
+    return AccountConnection(
+        provider=declaration.provider_key,
+        label=declaration.display_name,
+        login_methods=declaration.login_methods,
+        model_discovery=declaration.supports_model_discovery,
+        brand=declaration.brand,
+        logo_url=declaration.logo_url,
+        managed_accounts=True,
+        supports_groups=True,
+        supports_usage=declaration.supports_usage,
+    )
+
+
 def plugin_connection(registration: Registration) -> ModelConnection:
     declaration = registration.declaration
     return ModelConnection(
@@ -207,17 +222,7 @@ def plugin_connection(registration: Registration) -> ModelConnection:
         source=registration.source,
         distribution_name=registration.distribution_name,
         configuration_schema=registration.configuration_schema,
-        account=AccountConnection(
-            provider=declaration.provider_key,
-            label=declaration.display_name,
-            login_methods=declaration.login_methods,
-            model_discovery=declaration.supports_model_discovery,
-            brand=declaration.brand,
-            logo_url=declaration.logo_url,
-            managed_accounts=True,
-            supports_groups=True,
-            supports_usage=declaration.supports_usage,
-        ),
+        account=plugin_account_connection(registration),
         models=tuple(plugin_model_choice(item) for item in declaration.models),
         default_model=declaration.default_model,
     )

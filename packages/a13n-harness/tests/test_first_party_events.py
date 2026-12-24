@@ -248,7 +248,11 @@ def test_cancelled_or_harness_failure_carries_no_detail(error: BaseException, co
 
 def test_tool_extra_event_payload_is_typed_and_bounds_file_changes() -> None:
     value = FilesystemChangedValue(
-        changes=(FileChangeProjection(path="source.txt", action="moved", destination="target.txt"),)
+        changes=(
+            FileChangeProjection(
+                alias="local", path="source.txt", action="moved", destination="target.txt", destination_alias="local"
+            ),
+        )
     )
     payload = ToolExtraEventPayload(
         tool_call_id="call-1",
@@ -266,14 +270,20 @@ def test_tool_extra_event_payload_is_typed_and_bounds_file_changes() -> None:
         "name": "filesystem.changed",
         "value": {
             "changes": [
-                {"path": "source.txt", "action": "moved", "destination": "target.txt"},
+                {
+                    "alias": "local",
+                    "destination_alias": "local",
+                    "path": "source.txt",
+                    "action": "moved",
+                    "destination": "target.txt",
+                },
             ]
         },
     }
     with pytest.raises(ValidationError):
-        FileChangeProjection(path="source.txt", action="moved")
+        FileChangeProjection(alias="local", path="source.txt", action="moved")
     with pytest.raises(ValidationError):
-        FileChangeProjection(path="source.txt", action="modified", destination="target.txt")
+        FileChangeProjection(alias="local", path="source.txt", action="modified", destination="target.txt")
     with pytest.raises(ValidationError):
         ToolExtraEventPayload(
             tool_call_id="call-1",

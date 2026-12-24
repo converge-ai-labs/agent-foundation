@@ -82,6 +82,8 @@ class McpInteraction:
                 lines.append(f"Command: {detail.command}")
             if detail.cwd:
                 lines.append(f"Working directory: {detail.cwd}")
+            if detail.targets:
+                lines.append("Targets: " + ", ".join(detail.targets))
             if detail.locations:
                 lines.append("Locations: " + ", ".join(detail.locations))
             if detail.environment_keys:

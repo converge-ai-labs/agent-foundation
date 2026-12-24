@@ -473,7 +473,7 @@ async def test_native_platform_read_and_write_review_survive_resume(
             "agents": {"enabled": True, "tools": {disabled: {"enabled": False}}},
         },
     )
-    scripted_model.call("view", {"file_path": runs_kit.GUIDE}, call_id="guide")
+    scripted_model.call("view", {"alias": "builtin-skills", "file_path": runs_kit.GUIDE}, call_id="guide")
     scripted_model.call(read_name, {}, call_id="read")
     scripted_model.call(
         write_name,
@@ -605,7 +605,7 @@ async def test_inline_child_reads_builtin_skill_in_parent_environment_without_pa
     scripted_model.call(
         "delegate", {"subagent": "helper", "prompt": "read the guide"}, call_id="delegate", to="coordinator"
     )
-    scripted_model.call("view", {"file_path": runs_kit.GUIDE}, call_id="guide", to="worker")
+    scripted_model.call("view", {"alias": "builtin-skills", "file_path": runs_kit.GUIDE}, call_id="guide", to="worker")
     scripted_model.say("Guide read", to="worker")
     scripted_model.say("Done", to="coordinator")
     submitted = await runs_kit.start_thread(service, agent, "ask the helper")

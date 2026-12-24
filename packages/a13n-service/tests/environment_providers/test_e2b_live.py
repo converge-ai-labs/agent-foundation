@@ -92,7 +92,7 @@ async def test_volume_file_survives_sandbox_deletion():
     key = os.environ["A13N_TEST_E2B_API_KEY"]
     volume = await AsyncVolume.create("a13n-test-" + secrets.token_hex(8), api_key=key)
     try:
-        config = E2BRecipe(timeout_seconds=300, volume_mounts={"/mnt/data": volume.name})
+        config = E2BRecipe(timeout_seconds=300, root="/mnt/data", volume_mounts={"/mnt/data": volume.name})
         async with _sandbox(config) as first:
             files = first.environment.operations.files
             assert files is not None
@@ -116,32 +116,33 @@ def request(script: str, *, maximum=65536, overflow="retain", **kwargs):
 async def test_files_binary_transfer_patch_search_and_conflicts(sandbox):
     files = sandbox.environment.operations.files
     assert files is not None
-    await files.mkdir("/work")
+    work = f"{sandbox.configuration.root}/work"
+    await files.mkdir(work)
     payload = bytes(range(256)) * 1000
 
     async def chunks():
         for offset in range(0, len(payload), 17001):
             yield payload[offset : offset + 17001]
 
-    await files.write_bytes_stream("/work/binary", chunks(), mode="create")
-    assert await files.read_bytes("/work/binary", offset=250, length=200) == payload[250:450]
-    assert b"".join([chunk async for chunk in files.read_bytes_stream("/work/binary", chunk_size=1024)]) == payload
+    await files.write_bytes_stream(f"{work}/binary", chunks(), mode="create")
+    assert await files.read_bytes(f"{work}/binary", offset=250, length=200) == payload[250:450]
+    assert b"".join([chunk async for chunk in files.read_bytes_stream(f"{work}/binary", chunk_size=1024)]) == payload
     with pytest.raises(EnvironmentError):
-        await files.read_text("/work/binary")
-    await files.write_text("/work/text", "first\nsecond\n", mode="create")
-    await files.patch_text("/work/text", "@@ -1,2 +1,2 @@\n first\n-second\n+changed\n")
-    await files.write_text("/work/text", "third\n", mode="append")
-    assert (await files.read_text("/work/text", line_offset=1)).text == "changed\nthird\n"
+        await files.read_text(f"{work}/binary")
+    await files.write_text(f"{work}/text", "first\nsecond\n", mode="create")
+    await files.patch_text(f"{work}/text", "@@ -1,2 +1,2 @@\n first\n-second\n+changed\n")
+    await files.write_text(f"{work}/text", "third\n", mode="append")
+    assert (await files.read_text(f"{work}/text", line_offset=1)).text == "changed\nthird\n"
     with pytest.raises(EnvironmentError) as error:
-        await files.write_text("/work/text", "oops", mode="create")
+        await files.write_text(f"{work}/text", "oops", mode="create")
     assert error.value.code == "environment_conflict"
-    await files.copy("/work/text", "/work/copy")
-    await files.move("/work/copy", "/work/moved")
-    result = await files.query(FileQueryRequest(root="/work", pattern="*", max_results=10))
-    assert {entry.path for entry in result.entries} == {"/work/binary", "/work/text", "/work/moved"}
-    found = await files.search_text(FileTextSearchRequest(root="/work", pattern="changed", max_matches=10))
-    assert {match.path for match in found.matches} == {"/work/text", "/work/moved"}
-    await files.remove("/work/moved")
+    await files.copy(f"{work}/text", f"{work}/copy")
+    await files.move(f"{work}/copy", f"{work}/moved")
+    result = await files.query(FileQueryRequest(root=work, pattern="*", max_results=10))
+    assert {entry.path for entry in result.entries} == {f"{work}/binary", f"{work}/text", f"{work}/moved"}
+    found = await files.search_text(FileTextSearchRequest(root=work, pattern="changed", max_matches=10))
+    assert {match.path for match in found.matches} == {f"{work}/text", f"{work}/moved"}
+    await files.remove(f"{work}/moved")
 
 
 async def test_sdk_text_output_and_observation_limit_without_termination(sandbox):

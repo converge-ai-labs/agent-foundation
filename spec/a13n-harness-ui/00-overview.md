@@ -8,7 +8,7 @@ Human-editable files remain the desired-resource authority so Harness UI can be 
 
 Harness UI persists complete continuation boundaries and bounded current shared composers. Page presence and ordinary accepted-work intent remain transient. [Bot](12-bot-and-connector-ingress.md) additionally retains bounded input intent and automatic ingress without replaying uncertain execution. Process loss can discard a root receipt, uncheckpointed submitted message or deferred response, partial output, an active child segment, live events, and Run-local shell observations. Native command survival is Provider-owned. Retained Shell records let a successor App reconnect supervision to the original process, and retained results and eligible completion hints survive under the [local recovery contract](03-local-storage-and-recovery.md#retained-tool-executions). A later Agent operation resumes only from a previously selected complete checkpoint.
 
-Harness UI owns two built-in local execution modes. **Full Control** runs commands as the Host user, with Direct Local as the default runtime and local envd as an explicit alternative. Computer Use is an independent opt-in for local envd. **Sandbox** uses Local Envd over EIP with Envd-managed restricted Session workers and inherited Host networking, including localhost; it never falls back to Direct Local. Both preserve the local machine's canonical Project-root paths in Harness aggregate routing and model context while retaining different execution authority. Other adapters use provider-neutral virtual routes unless they explicitly declare that their path space preserves Host paths.
+Harness UI owns two built-in local execution modes. **Full Control** runs commands as the Host user, with Direct Local as the default runtime and local envd as an explicit alternative. Computer Use is an independent opt-in for local envd. **Sandbox** uses Local Envd over EIP with Envd-managed restricted Session workers and inherited Host networking, including localhost; it never falls back to Direct Local. Both expose real Host paths on separate aliases. File paths and command working directories stay local to the selected mount.
 
 ## Product Model
 
@@ -65,7 +65,7 @@ The core concepts are:
 | Mutable conversation defaults          | Harness UI Thread configuration               | Stores sticky selections and applies explicit partial changes                                                       |
 | Root and child continuation            | Harness `HarnessState` selected by Harness UI | Persists complete immutable checkpoints and current references                                                      |
 | Environment operations and state codec | Harness                                       | Supplies fixed-target connectors, execution scopes, state codecs, and local/remote Device support                   |
-| Local root grouping and path layout    | Harness UI Project and selected profile       | Supplies ordered roots and Host-path-preserving or virtual aggregate paths captured at Run admission                |
+| Local root grouping and path layout    | Harness UI Project and selected profile       | Supplies ordered roots and aliases captured at Run admission                                                        |
 | Current Environment state              | Harness UI                                    | Stores and publishes Host-authoritative state under a complete Thread/configuration/root key                        |
 | Async child admission and persistence  | `HarnessUiSubagentOperator`                   | Creates child Threads and runs the complete Harness Host-operator boundary                                          |
 | AG-UI conversion                       | Agent Stream Protocol                         | Uses one stream observer per root or asynchronous child Run, preserving inline-child attribution                    |
@@ -161,4 +161,4 @@ The [WebUI](webui/README.md) provides project navigation, page presence, collabo
 09. Root continuation, Environment state, and child checkpoint publication remain independent facts.
 10. Surface projections and streams are detached from storage and native runtime authority.
 11. The CLI, WebUI, and embedding integrations use the same App commands, projections, and immutable capture boundaries.
-12. Full Control and Sandbox expose canonical Host Project and user Skill paths while preserving Direct Local versus sandboxed EIP execution authority; other adapters retain virtual routes unless they explicitly preserve Host paths.
+12. Full Control and Sandbox expose canonical Host Project and user Skill paths while preserving Direct Local versus sandboxed EIP execution authority.

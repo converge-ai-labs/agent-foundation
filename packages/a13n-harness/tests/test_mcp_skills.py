@@ -44,7 +44,6 @@ def _binding(root, *, deny=()):
             environment_id="mcp-skills",
         ),
         permission_ceiling=EnvironmentPermissionSet(operations=frozenset(EnvironmentAction) - set(deny)),
-        working_directory="/",
     )
     return create_environment_runtime(mounts={"local": mount}, default_mount="local")
 
@@ -501,10 +500,16 @@ async def test_read_skill_reads_bounded_local_files_in_a_mixed_catalog(tmp_path)
     (skill / "large.md").write_bytes(("é" * 65).encode())
     (tmp_path / "outside.md").write_text("outside the skill")
     requests = [
-        ({}, {"source_id": "workspace", "name": "remote", "path": "SKILL.md", "content": _DOC}),
+        ({}, {"alias": "local", "source_id": "workspace", "name": "remote", "path": "SKILL.md", "content": _DOC}),
         (
             {"path": "references/guide.md"},
-            {"source_id": "workspace", "name": "remote", "path": "references/guide.md", "content": _GUIDE},
+            {
+                "alias": "local",
+                "source_id": "workspace",
+                "name": "remote",
+                "path": "references/guide.md",
+                "content": _GUIDE,
+            },
         ),
         ({"path": "../../../outside.md"}, "relative file path"),
         ({"path": "large.md"}, "environment_too_large"),
@@ -513,7 +518,7 @@ async def test_read_skill_reads_bounded_local_files_in_a_mixed_catalog(tmp_path)
 
     async def model(messages, info):
         assert {tool.name for tool in info.function_tools} == {"ping", "read_skill"}
-        assert "<path>/workspace/.agents/skills/remote</path>" in info.instructions
+        assert f"<path>{skill.as_posix()}</path>" in info.instructions
         returns = _parts(messages, ToolReturnPart)
         if returns:
             expected = requests[len(returns) - 1][1]
@@ -544,7 +549,8 @@ async def test_read_skill_reads_bounded_local_files_in_a_mixed_catalog(tmp_path)
         "type": "skill_accessed",
         "skill_name": "remote",
         "source_id": "workspace",
-        "path": "/workspace/.agents/skills/remote",
+        "alias": "local",
+        "path": skill.as_posix(),
         "tool_id": "read_skill",
     }
 
@@ -593,7 +599,7 @@ async def test_local_only_selection_keeps_existing_tool_inventory_and_guidance(t
             assert {tool.name for tool in info.function_tools} == {"ping"}
             assert "read_skill" not in info.instructions
             assert "use the ordinary Environment file tools" in info.instructions
-            assert "<path>/workspace/.agents/skills/local</path>" in info.instructions
+            assert f"<path>{skill.as_posix()}</path>" in info.instructions
             yield "done"
 
         async with _server() as (server, calls, _):

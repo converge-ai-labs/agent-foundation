@@ -137,7 +137,7 @@ async def test_local_mcp_oversized_results_use_unmanaged_truncation(kind: str) -
     content = returns[0].content
     assert isinstance(content, dict)
     assert content["truncated"] is True
-    assert content["output_file_path"] is None
+    assert content["output_file"] is None
     assert content["output_chars"] > FINAL_TOOL_OUTPUT_HARD_CHARS
     assert content["output_bytes"] > 256 * 1024
     assert len(tool_output_text(content)) <= FINAL_TOOL_OUTPUT_HARD_CHARS

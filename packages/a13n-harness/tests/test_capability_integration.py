@@ -138,7 +138,6 @@ def _environment(root: Path):
             "local": EnvironmentMount(
                 source=provider,
                 permission_ceiling=EnvironmentPermissionSet(operations=frozenset(EnvironmentAction)),
-                working_directory="/",
             )
         },
         default_mount="local",
@@ -160,11 +159,11 @@ def _bindings(root: Path) -> RunBindings:
 
 
 def _definition_capabilities():
-    skill_manager = SkillManager((FileSkillSource("workspace", ("/workspace/.agents/skills",)),))
+    skill_manager = SkillManager((FileSkillSource("workspace", (".agents/skills",)),))
     return (
         DynamicEnvironmentCapability(DynamicEnvironmentConfiguration()),
         RuntimeContextCapability(RuntimeContextConfiguration(metadata_keys=("tenant",))),
-        FileContextCapability(FileContextConfiguration(paths=("/workspace/AGENTS.md",), required=True)),
+        FileContextCapability(FileContextConfiguration(paths=("AGENTS.md",), required=True)),
         HandoffCapability(),
         CompactionCapability(CompactionPolicy(trigger_tokens=1_000_000)),
         SkillsCapability(skill_manager),

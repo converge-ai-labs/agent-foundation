@@ -12,7 +12,7 @@ from typing import Annotated, Literal, cast
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_serializer, field_validator, model_validator
 
 from a13n_harness.environment._json import JsonBoundaryError, detach_json
-from a13n_harness.environment._mount_path import validate_working_directory
+from a13n_harness.environment._mount_path import parse_mount_path, validate_working_directory
 from a13n_harness.environment.errors import EnvironmentProviderErrorCategory, operation_error_projection, provider_error
 from a13n_harness.providers.validation import PROVIDER_TYPE_PATTERN
 
@@ -335,8 +335,7 @@ class EnvironmentMountDescriptor(BaseModel):
     @field_validator("path")
     @classmethod
     def _valid_path(cls, value: str) -> str:
-        if not value.startswith("/") or "\x00" in value:
-            raise ValueError("mount path must be an absolute path")
+        parse_mount_path(value)
         return value
 
 
@@ -347,6 +346,7 @@ class EnvironmentDescriptor(BaseModel):
     backing_identity: str | None = Field(default=None, min_length=1, max_length=256)
     environment_case_sensitive: bool = Field(default=True, exclude_if=lambda value: value)
     execution_boundary: Mapping[str, JsonValue] = Field(default_factory=dict)
+    path_style: Literal["posix", "windows"] | None = "posix"
     working_directory: str | None = None
     operation_families: frozenset[EnvironmentOperationFamily]
     permissions: EnvironmentPermissionSet
@@ -356,9 +356,10 @@ class EnvironmentDescriptor(BaseModel):
     def require_working_directory(self) -> str:
         directory = self.working_directory
         try:
-            if directory is None:
+            if directory is None or self.path_style is None:
                 raise ValueError("Execution working directory is missing")
-            validate_working_directory(directory)
+            if parse_mount_path(directory).flavor != self.path_style:
+                raise ValueError("Execution path style does not match its working directory")
         except ValueError as exc:
             raise EnvironmentError(
                 "Execution must report a canonical absolute working directory.", code="environment_provider_failure"

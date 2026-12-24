@@ -29,6 +29,7 @@ def catalog() -> SkillCatalogView:
                 name=name,
                 description="Selected workflow",
                 source_id="project&local",
+                alias="work",
                 logical_path=f"/work/<skills>/{name}",
             )
             for index, name in enumerate(("review", "test"), 1)

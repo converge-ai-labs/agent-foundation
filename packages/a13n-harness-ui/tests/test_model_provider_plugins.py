@@ -195,6 +195,7 @@ async def test_plugin_login_and_discovery(tmp_path, method):
         choices = await app.model_choices()
         connection = next(item for item in choices.connections if item.id == "example-oauth")
         assert connection.account and connection.account.managed_accounts
+        assert connection.account in (await app.subscriptions()).providers
         assert choices.base_models
         request = LoginRequest.model_validate({"provider": connection.id, "method": method})
         status = await app.start_login(request)

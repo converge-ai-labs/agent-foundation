@@ -399,7 +399,7 @@ async def test_management_state_is_published_before_execution_and_after_partial_
             adapter_key=profile.adapter_key,
             normalized_root=str(composition.project_roots[0]),
         )
-        reconstructed = SimpleNamespace(profile=profile, adapter=SimpleNamespace(preserves_host_paths=False))
+        reconstructed = SimpleNamespace(profile=profile, adapter=SimpleNamespace())
         monkeypatch.setattr(service._reconstructor, "reconstruct", lambda profile: reconstructed)
         connector = Mock(
             spec=EnvironmentConnector,
@@ -428,7 +428,8 @@ async def test_management_state_is_published_before_execution_and_after_partial_
                     instance=RunBindings.embedded().instance,
                     host_refs={},
                 ) as environment:
-                    await environment.files.stat("/workspace/value.txt")
+                    async with environment.open_files(environment.select_files("value.txt")) as files:
+                        await files.stat("value.txt")
         else:
             with pytest.raises(asyncio.CancelledError if failure == "cancel" else EnvironmentBindingError):
                 await service.prepare(composition)
@@ -543,7 +544,7 @@ async def test_recovery_prepares_only_captured_target_without_unrelated_roots(tm
         target.mkdir()
         (target / "evidence.txt").write_text("original target")
         thread_root = await executor._environments._thread_files.touch(thread.thread_id)
-        (thread_root / "evidence.txt").write_text("original target")
+        (thread_root / "tmp/evidence.txt").write_text("original target")
         removed = tmp_path / "removed-root"
         removed.mkdir()
         root = target
@@ -570,7 +571,10 @@ async def test_recovery_prepares_only_captured_target_without_unrelated_roots(tm
             async with plan.runtime.bind(
                 thread_id=thread.thread_id, run_id="run-original", instance=instance, host_refs={}
             ) as bound:
-                assert (await bound.files.read_text(str(target / "evidence.txt"))).text == "original target"
+                async with bound.open_files(
+                    bound.select_files(".", alias=plan.path_layout.project_aliases[1])
+                ) as files:
+                    assert (await files.read_text(str(target / "evidence.txt"))).text == "original target"
             head = await app._store.envd_sessions.get(thread.thread_id, "local")
             assert head is not None and head.session is not None
             original_session_id = head.session.descriptor.session_id
@@ -590,7 +594,8 @@ async def test_recovery_prepares_only_captured_target_without_unrelated_roots(tm
             await runtime._activate()
             assert tuple(item.name for item in bound.snapshot.mounts) == (alias,)
             assert EnvironmentAction.SHELL_EXEC in bound.snapshot.mounts[0].permission_ceiling.operations
-            assert (await bound.files.read_text("evidence.txt")).text == "original target"
+            async with bound.open_files(bound.select_files(".")) as files:
+                assert (await files.read_text("evidence.txt")).text == "original target"
 
 
 @pytest.mark.parametrize("remove_management", [False, True])

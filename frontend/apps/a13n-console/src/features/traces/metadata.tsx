@@ -19,9 +19,12 @@ export function metadataChips(observation: Schema["Span"]) {
   add(
     "deployment.environment.name",
     "Environment",
-    resource["deployment.environment.name"],
+    observation.environment ?? resource["deployment.environment.name"],
   );
-  const labels = attributes["a13n.observation.labels"];
+  add("release", "Release", observation.release);
+  const labels = observation.tags?.length
+    ? observation.tags
+    : attributes["a13n.observation.labels"];
   if (Array.isArray(labels))
     labels.forEach((value, index) => add(`label:${index}`, "Label", value));
   for (const [key, value] of Object.entries(attributes)) {

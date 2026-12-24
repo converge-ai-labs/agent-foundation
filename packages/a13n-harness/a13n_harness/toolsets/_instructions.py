@@ -12,6 +12,7 @@ from pydantic_ai.tools import Tool, ToolDefinition
 from pydantic_ai.toolsets import ExternalToolset, FunctionToolset
 
 from a13n_harness.context import AgentContext
+from a13n_harness.environment.mounts import EnvironmentFileRef
 from a13n_harness.guidance import (
     REFERENCE_MARKER,
     GuidanceFragment,
@@ -24,7 +25,7 @@ from a13n_harness.guidance import (
 
 
 @cache
-def tool_instruction(name: str, *, reference_root: str | None = None) -> str:
+def tool_instruction(name: str, *, reference_root: EnvironmentFileRef | None = None) -> str:
     """Load a release-owned guidance template, including tool descriptions."""
     content = render_guidance(
         load_guidance(name),

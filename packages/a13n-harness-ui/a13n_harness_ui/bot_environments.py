@@ -138,10 +138,7 @@ class BotEnvironmentsCapability(AbstractModelContextCapability):
         return {
             "ok": True,
             "target_id": target_id,
-            "mounts": [
-                {"source_alias": local, "alias": alias, "path": f"/environment/{alias}"}
-                for local, alias in aliases.items()
-            ],
+            "mounts": [{"source_alias": local, "alias": alias} for local, alias in aliases.items()],
             "preferred_alias": aliases.get(
                 resolve_default_environment(
                     local_root_aliases(

@@ -29,7 +29,7 @@ def _runner_args(tmp_path, runner, code):
         return {"code": code}
     path = tmp_path / "check.codeact.py"
     path.write_text("async def main(inputs):\n    " + code + "\n")
-    return {"path": "/workspace/check.codeact.py"}
+    return {"path": "check.codeact.py"}
 
 
 @pytest.mark.parametrize("runner", ["run_code", "run_program"])
@@ -136,7 +136,7 @@ async def test_cross_step_program_overlaps_retained_runner_and_keeps_its_owner(t
             args = (
                 {"code": 'saved = await hold(label="A")\nawait store(key="A", value=saved)\nsaved'}
                 if first_runner == "run_code"
-                else {"path": "/workspace/hold.codeact.py", "inputs": {"label": "A"}}
+                else {"path": "hold.codeact.py", "inputs": {"label": "A"}}
             )
             yield {0: DeltaToolCall(name=first_runner, tool_call_id="A", json_args=json.dumps(args))}
         elif requests == 2:
@@ -146,7 +146,7 @@ async def test_cross_step_program_overlaps_retained_runner_and_keeps_its_owner(t
                 0: DeltaToolCall(
                     name="run_program",
                     tool_call_id="B",
-                    json_args=json.dumps({"path": "/workspace/hold.codeact.py", "inputs": {"label": "B"}}),
+                    json_args=json.dumps({"path": "hold.codeact.py", "inputs": {"label": "B"}}),
                 )
             }
         else:
