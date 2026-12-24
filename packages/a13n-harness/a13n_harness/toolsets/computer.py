@@ -6,7 +6,7 @@ import secrets
 from collections import OrderedDict
 from collections.abc import Mapping
 from string import ascii_lowercase, digits
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import Field
 from pydantic_ai import BinaryContent, Tool, ToolReturn
@@ -45,6 +45,9 @@ from a13n_harness.tools.metadata import HarnessTool, HarnessToolMetadata, ToolOu
 from ._instructions import InstructionFunctionToolset, section, tool_guidance
 from ._results import environment_failure
 from .accessibility import AccessibilityToolset
+
+if TYPE_CHECKING:
+    from .codeact import CodeActToolPolicy
 
 _ComputerAlias = Annotated[
     str | None,
@@ -105,6 +108,14 @@ _COMPUTER_GUIDANCE = (
     section(_COMPUTER_PAGE, "computer-uia", all_of=("computer_uia",)),
     section(_COMPUTER_PAGE, "computer-atspi", all_of=("computer_atspi",)),
 )
+
+
+class _ComputerToolset(InstructionFunctionToolset):
+    @property
+    def codeact_policy(self) -> CodeActToolPolicy:
+        from .codeact import CodeActToolPolicy
+
+        return CodeActToolPolicy(default=True)
 
 
 class ComputerToolset:
@@ -178,7 +189,7 @@ class ComputerToolset:
                     ),
                 )
             )
-        return InstructionFunctionToolset(
+        return _ComputerToolset(
             tools=tools,
             id="a13n-computer-tools",
             guidance=tool_guidance(
