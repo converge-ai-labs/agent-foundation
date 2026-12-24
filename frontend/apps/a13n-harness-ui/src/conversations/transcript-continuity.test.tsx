@@ -65,6 +65,29 @@ const props = {
 const readingAnchor = (node: HTMLElement) =>
   node.closest<HTMLElement>("[data-reading-anchor]")?.dataset.readingAnchor;
 
+it("keeps the visible answer mounted when a partial turn gains its input", () => {
+  const turns = [{ ...turn, end_position: 2 }];
+  const view = render(
+    <ConversationTranscript
+      {...props}
+      blocks={[]}
+      turns={turns}
+      entries={[output]}
+    />,
+  );
+  const answer = screen.getByText("Visible reply");
+  view.rerender(
+    <ConversationTranscript
+      {...props}
+      blocks={[]}
+      turns={turns}
+      entries={[input, output]}
+    />,
+  );
+  expect(screen.getByText("Prompt")).toBeTruthy();
+  expect(screen.getByText("Visible reply")).toBe(answer);
+});
+
 it("shows only the successful Inbox retry as a card in live output", () => {
   const args = {
     kind: "result",

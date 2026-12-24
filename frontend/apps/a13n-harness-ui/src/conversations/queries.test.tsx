@@ -552,7 +552,11 @@ it.each([
   const queryClient = new QueryClient();
   const transport = { client: { GET } } as unknown as Transport;
   const anchor: { current: ReadingAnchor | undefined } = {
-    current: { id: "row", item: { id: "saved-10", ordinal: 10 }, offset: 0 },
+    current: {
+      id: "row",
+      item: { id: "saved-10", ordinal: 10 },
+      contentTop: 0,
+    },
   };
   const hook = renderHook(
     ({ source }) =>

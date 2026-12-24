@@ -122,11 +122,10 @@ import { PauseConversationFollowing } from "./execution-details";
 import { inputSource, conversationTitle, type LocalInput } from "./local-input";
 import { InputNavigation } from "./input-navigation";
 import {
-  capturePrependAnchor,
   captureReadingAnchor,
-  restorePrependAnchor,
+  prependHeight,
   restoreReadingAnchor,
-  type PrependAnchor,
+  type EarlierRead,
   type ReadingAnchor,
 } from "./reading-anchor";
 import { AsyncQuestions } from "./async-questions";
@@ -601,7 +600,12 @@ function ConversationContent({
     follow.current = false;
     if (reader.current) rememberReadingPosition(reader.current);
   }, [rememberReadingPosition, stopScrolling]);
-  const olderAnchor = useRef<PrependAnchor | null>(null);
+  const earlierRead = useRef<EarlierRead | null>(null);
+  const earlierBoundary = JSON.stringify([
+    history.data?.pages.findLast((page) => page.entries.length)?.entries[0]
+      ?.position,
+    publication?.messages[0]?.message_id,
+  ]);
   const requestEarlier = useCallback(
     (trigger: "scroll" | "edge" | "retry") => {
       const element = reader.current;
@@ -612,7 +616,7 @@ function ConversationContent({
         !hasEarlier ||
         history.isPreviousHistory ||
         fetchingHistory ||
-        olderAnchor.current ||
+        earlierRead.current ||
         (trigger !== "retry" && earlierError) ||
         (trigger === "edge" && element.scrollTop > 0) ||
         (trigger === "scroll" &&
@@ -620,7 +624,11 @@ function ConversationContent({
             element.scrollTop >= earlierPrefetchEdge(element.clientHeight)))
       )
         return;
-      if (!follow.current) olderAnchor.current = capturePrependAnchor(element);
+      earlierRead.current = {
+        source: history.openingSource,
+        boundary: earlierBoundary,
+        height: element.scrollHeight,
+      };
       if (history.hasNextPage) void history.fetchNextPage();
       if (publicationHistory?.hasEarlier)
         void publicationHistory.fetchEarlier();
@@ -630,6 +638,8 @@ function ConversationContent({
       canSubmitNow,
       hasEarlier,
       fetchingHistory,
+      earlierBoundary,
+      history.openingSource,
       earlierError,
       history.hasNextPage,
       history.isPreviousHistory,
@@ -642,7 +652,7 @@ function ConversationContent({
   const backToLatest = useCallback(() => {
     pendingJump.current = undefined;
     pendingLivePost.current = undefined;
-    olderAnchor.current = null;
+    earlierRead.current = null;
     readingAnchor.current = undefined;
     clearAnchor();
     setSelectedTurn(undefined);
@@ -715,6 +725,7 @@ function ConversationContent({
   );
   const jumpToInput = (id: string) => {
     interruptScroll();
+    earlierRead.current = null;
     const target = findTurn(id);
     pendingJump.current = id;
     if (!target) setSelectedTurn(id);
@@ -822,7 +833,7 @@ function ConversationContent({
     if (latestLocalInput && latestLocalInput !== previousLocalInput.current) {
       setSelectedTurn(undefined);
       pendingJump.current = undefined;
-      olderAnchor.current = null;
+      earlierRead.current = null;
       readingAnchor.current = undefined;
       clearAnchor();
       follow.current = true;
@@ -877,7 +888,7 @@ function ConversationContent({
     const element = reader.current;
     if (!element) return;
     return observeSavedResult(element, () => {
-      if (!olderAnchor.current && !restoreScroll.current)
+      if (!earlierRead.current && !fetchingEarlier && !restoreScroll.current)
         void tracker.acknowledge(
           threadId,
           completionVersion,
@@ -898,10 +909,11 @@ function ConversationContent({
     hasLater,
     history.data,
     publication?.revision,
+    fetchingEarlier,
   ]);
   const inboxReadBlocked = useCallback(
-    () => !!olderAnchor.current || !!pendingJump.current,
-    [],
+    () => !!earlierRead.current || !!fetchingEarlier || !!pendingJump.current,
+    [fetchingEarlier],
   );
   const threadInbox = useThreadInbox({
     threadId,
@@ -1104,15 +1116,22 @@ function ConversationContent({
       clearAnchor();
       setNewOutput(false);
     }
+    const growth = prependHeight(
+      earlierRead,
+      element,
+      history.openingSource,
+      earlierBoundary,
+      !!fetchingEarlier,
+    );
     let anchorRestored = false;
     if (follow.current) {
-      olderAnchor.current = null;
       if (scrollFrame.current === null) scrollToLatest(true);
-    } else if (olderAnchor.current && !fetchingEarlier) {
-      restorePrependAnchor(element, olderAnchor.current);
-      olderAnchor.current = null;
-    } else if (!olderAnchor.current && !restored && !pendingJump.current) {
-      anchorRestored = restoreReadingAnchor(element, readingAnchor.current);
+    } else if (!restored && !pendingJump.current) {
+      anchorRestored = restoreReadingAnchor(
+        element,
+        readingAnchor.current,
+        growth,
+      );
     }
     const previousTail = lastSaved.current.tail;
     const seen = observedLiveSizes.current;
@@ -1212,6 +1231,8 @@ function ConversationContent({
     history.data,
     history.anchorUnavailable,
     publicationHistory?.revision,
+    publicationHistory?.error,
+    history.error,
     fetchingEarlier,
     responseNeeded,
     saved,
@@ -1234,11 +1255,23 @@ function ConversationContent({
       typeof ResizeObserver === "undefined"
     )
       return;
-    const observer = new ResizeObserver(() => scheduleReaderLayout());
+    const observer = new ResizeObserver(() => {
+      // ResizeObserver already runs immediately before paint. Only the state
+      // and live-follow work can wait until the next animation frame.
+      if (
+        !follow.current &&
+        !pendingJump.current &&
+        !restoreReadingAnchor(element, readingAnchor.current)
+      ) {
+        readingAnchor.current = captureReadingAnchor(element);
+        scrollIntent.sync(element);
+      }
+      scheduleReaderLayout();
+    });
     observer.observe(element);
     observer.observe(content);
     return () => observer.disconnect();
-  }, [pageReady, scheduleReaderLayout]);
+  }, [pageReady, scheduleReaderLayout, scrollIntent]);
   useLayoutEffect(() => {
     const element = reader.current;
     if (!pageReady) return;
@@ -1923,7 +1956,7 @@ function ConversationContent({
               if (upward && !atBottom) interruptScroll();
               if (atBottom && scrollFrame.current === null && !follow.current) {
                 follow.current = true;
-                olderAnchor.current = null;
+                earlierRead.current = null;
                 readingAnchor.current = undefined;
                 clearAnchor();
               }

@@ -1372,6 +1372,10 @@ it("shows cached history before replay and draft sync while keeping Send guarded
 });
 
 it("stops automatic history reads on failure and retries from the single boundary", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   const requests: string[] = [];
   const original = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation(async (request) => {
@@ -1379,11 +1383,13 @@ it("stops automatic history reads on failure and retries from the single boundar
     if (!url.pathname.endsWith("/display")) return original(request);
     const cursor = url.searchParams.get("cursor") ?? "latest";
     requests.push(cursor);
-    if (cursor === "previous" && requests.length === 2)
+    if (cursor === "previous" && requests.length === 2) {
+      await pending;
       return json(
         { error: { message: "History temporarily unavailable" } },
         503,
       );
+    }
     const earlier = cursor === "previous";
     const position = earlier ? 0 : 10;
     return json(
@@ -1445,9 +1451,19 @@ it("stops automatic history reads on failure and retries from the single boundar
   expect(
     screen.queryByRole("button", { name: "Retry loading earlier messages" }),
   ).toBeNull();
+  const boundary = screen.getByRole("button", { name: "Show more" });
   fireEvent.wheel(reader, { deltaY: -100 });
   reader.scrollTop = 40;
   fireEvent.scroll(reader);
+  await waitFor(() => expect(boundary.hasAttribute("disabled")).toBe(true));
+  expect(boundary.isConnected).toBe(true);
+  expect(boundary.textContent).toBe("Show more");
+  reader.scrollTop = 15;
+  fireEvent.scroll(reader);
+  expect(
+    await screen.findByRole("button", { name: "Loading earlier messages…" }),
+  ).toBe(boundary);
+  release();
   const retry = await screen.findByRole("button", {
     name: "Retry loading earlier messages",
   });
@@ -1455,10 +1471,11 @@ it("stops automatic history reads on failure and retries from the single boundar
   await act(async () => {});
   expect(requests).toEqual(["latest", "previous"]);
   expect(screen.getByText("Current answer")).toBeTruthy();
+  expect(top).toBe(15);
   fireEvent.click(retry);
   await screen.findByText("Previous answer");
   expect(requests).toEqual(["latest", "previous", "previous"]);
-  expect(top).toBe(940);
+  expect(top).toBe(915);
   expect(
     screen.queryByRole("button", { name: "Retry loading earlier messages" }),
   ).toBeNull();

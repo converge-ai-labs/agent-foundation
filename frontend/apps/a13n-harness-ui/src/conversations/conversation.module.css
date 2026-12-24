@@ -1502,9 +1502,6 @@ summary:is(:hover, :focus-visible) > .logCaret {
   height: 32px;
   flex: none;
 }
-.earlierHistoryBoundary > span {
-  cursor: default;
-}
 
 .composerHeader {
   margin-bottom: 8px;

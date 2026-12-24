@@ -2393,11 +2393,7 @@ function TurnSegments({
       textIndex = 0;
     } else if (row.kind === "assistant" && kind === "visible") textIndex++;
     const previous = segments.at(-1);
-    if (
-      previous?.kind === kind &&
-      (kind === "execution" ||
-        (!standalone(row) && !standalone(previous.rows.at(-1))))
-    )
+    if (kind === "execution" && previous?.kind === "execution")
       previous.rows.push(row);
     else {
       if (kind === "visible") {
@@ -2796,20 +2792,17 @@ export function EarlierHistoryBoundary({
   }, [loading]);
   return (
     <div className={styles.earlierHistoryBoundary} data-earlier-history>
-      {loading && showLoading ? (
-        <span className={styles.executionToggle} role="status">
-          {t("Loading earlier messages…")}
-        </span>
-      ) : !loading ? (
-        <button
-          type="button"
-          className={styles.executionToggle}
-          onClick={retry}
-          disabled={disabled}
-        >
-          {t(failed ? "Retry loading earlier messages" : "Show more")}
-        </button>
-      ) : null}
+      <button
+        type="button"
+        className={styles.executionToggle}
+        onClick={retry}
+        disabled={disabled || loading}
+        aria-live="polite"
+      >
+        {loading && showLoading
+          ? t("Loading earlier messages…")
+          : t(failed ? "Retry loading earlier messages" : "Show more")}
+      </button>
     </div>
   );
 }
