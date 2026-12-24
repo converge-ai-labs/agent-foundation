@@ -1,5 +1,6 @@
 """Standard-library bounded text scanner shared with the E2B guest."""
 
+import codecs
 import re
 from collections import deque
 from pathlib import Path
@@ -97,6 +98,14 @@ def search_text_file(
                 if stop_after_context and not pending:
                     break
             before.append((line_number, rendered))
+        if stop_after_context:
+            # A binary suffix must invalidate earlier matches regardless of the page size.
+            chunks = iter(lambda: file.read(65_536), b"")
+            try:
+                if any("\x00" in text for text in codecs.iterdecode(chunks, "utf-8")):
+                    return None
+            except UnicodeDecodeError:
+                return None
         for item in pending:
             selected.append(
                 (

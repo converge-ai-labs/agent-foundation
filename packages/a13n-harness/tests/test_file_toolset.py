@@ -244,6 +244,22 @@ async def test_exact_edits_are_agent_friendly_and_failed_batch_is_not_published(
     assert target.read_text() == "alpha\ngamma\ngamma\n"
 
 
+@pytest.mark.parametrize("suffix", [b"\x00", b"\xff"])
+async def test_grep_skips_binary_files_even_after_page_lookahead(tmp_path: Path, file_tools, suffix: bytes) -> None:
+    tools, ctx = file_tools
+    (tmp_path / "a.bin").write_bytes(b"needle\nneedle\n" + suffix)
+    (tmp_path / "b.txt").write_bytes(b"needle one\nneedle two\n")
+
+    first = await tools.grep(ctx, "needle", root=tmp_path.as_posix(), context_lines=0, max_results=1)
+    assert first["has_more"] and first["next_offset"] == 1
+    second = await tools.grep(ctx, "needle", root=tmp_path.as_posix(), context_lines=0, max_results=1, offset=1)
+    assert not second["has_more"]
+    assert [match["matching_line"] for page in (first, second) for match in page["matches"].values()] == [
+        "needle one",
+        "needle two",
+    ]
+
+
 @pytest.mark.parametrize("file_root", [False, True])
 async def test_grep_returns_requested_context_at_file_boundaries(tmp_path: Path, file_root: bool, file_tools) -> None:
     (tmp_path / "context.txt").write_bytes(
