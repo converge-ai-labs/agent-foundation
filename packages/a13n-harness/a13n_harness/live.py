@@ -67,7 +67,7 @@ from a13n_harness.model_context import (
 from a13n_harness.plugins import PluginRunExchange
 from a13n_harness.result import HarnessRunResult
 from a13n_harness.state import HarnessState
-from a13n_harness.tools._output import _render_tool_return
+from a13n_harness.tools._output import _NESTED_TOOL_EXECUTION, _render_tool_return
 from a13n_harness.tools.identity import TOOL_IDENTITY_KEY, ToolIdentity
 from a13n_harness.tools.permissions import ToolPermissionsCapability
 from a13n_harness.usage import BoundedRequestUsage, ModelUsageRecord, _stable_id
@@ -284,13 +284,17 @@ class _LiveCapability(AbstractCapability[AgentContext]):
         args: str | dict[str, Any],
         handler: WrapToolValidateHandler,
     ) -> dict[str, Any]:
-        identity = (tool_def.metadata or {}).get(TOOL_IDENTITY_KEY)
+        metadata = tool_def.metadata or {}
+        identity = metadata.get(TOOL_IDENTITY_KEY)
         desktop = self.stream.desktop
         if (
             desktop is not None
             and ctx.run_id == self.stream.run_id
-            and isinstance(identity, ToolIdentity)
-            and identity.tool_id.startswith("environment.computer.")
+            and not _NESTED_TOOL_EXECUTION.get()
+            and (
+                metadata.get("a13n.codeact.runner") is True
+                or (isinstance(identity, ToolIdentity) and identity.tool_id.startswith("environment.computer."))
+            )
         ):
             # Approval revalidates the same call. It must not select a new desktop.
             self._desktop_calls.setdefault(
@@ -316,11 +320,20 @@ class _LiveCapability(AbstractCapability[AgentContext]):
             result = await handler(args)
         else:
             with desktop._binding.tool_entry(entry):
-                result = await handler(args)
+                if (tool_def.metadata or {}).get("a13n.codeact.runner") is True:
+                    from a13n_harness.toolsets.codeact import _interruptible_runner
+
+                    with _interruptible_runner() as interrupt, desktop._binding.gate.watch(entry.epoch, interrupt):
+                        result = await handler(args)
+                else:
+                    result = await handler(args)
             self._desktop_calls.pop(key, None)
         return await self._with_context(ctx, call, result)
 
     async def _with_context(self, ctx: RunContext[AgentContext], call: ToolCallPart, result: Any) -> Any:
+        # Only the outer result is sent and receives a delivery confirmation.
+        if _NESTED_TOOL_EXECUTION.get():
+            return result
         projection = await _project_model_context(
             ctx,
             ModelContextProjectionRequest(

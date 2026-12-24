@@ -8,7 +8,9 @@ import json
 import keyword
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import partial
 from types import MappingProxyType
@@ -16,7 +18,15 @@ from typing import Annotated, Any, Protocol, Self, cast, runtime_checkable
 from uuid import uuid4
 
 from pydantic import Field, JsonValue, ValidationError
-from pydantic_ai import DeferredToolRequests, FunctionToolset, RunContext, Tool, ToolDefinition, ToolReturn
+from pydantic_ai import (
+    BinaryContent,
+    DeferredToolRequests,
+    FunctionToolset,
+    RunContext,
+    Tool,
+    ToolDefinition,
+    ToolReturn,
+)
 from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, ToolFailed, ToolRetryError, UserError
 from pydantic_ai.messages import AudioUrl, CachePoint, TextContent, ToolCallPart, UserContent
 from pydantic_ai.tools import ToolDenied
@@ -74,6 +84,30 @@ _RESERVED_TOOL_NAMES = frozenset({_RUN_CODE, _RUN_PROGRAM})
 _INVALID_IDENT_CHARS = re.compile(r"[^a-zA-Z0-9_]")
 _CODEACT_CONTRACT_VERSION = 1
 _MAX_DIAGNOSTIC_BYTES = 4096
+
+
+@dataclass
+class _RunnerInterrupt:
+    stop: asyncio.Event = field(default_factory=asyncio.Event)
+    reason: str | None = None
+
+    def interrupt(self, reason: str) -> None:
+        self.reason = reason
+        self.stop.set()
+
+
+_RUNNER_INTERRUPT: ContextVar[_RunnerInterrupt | None] = ContextVar("codeact_interrupt", default=None)
+
+
+@contextmanager
+def _interruptible_runner() -> Iterator[Callable[[str], None]]:
+    """Request a cooperative stop without cancelling the caller or losing its call ledger."""
+    interrupt = _RunnerInterrupt()
+    token = _RUNNER_INTERRUPT.set(interrupt)
+    try:
+        yield interrupt.interrupt
+    finally:
+        _RUNNER_INTERRUPT.reset(token)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -206,7 +240,7 @@ class _Catalog:
 class _FinalOutput:
     tool_name: str
     arguments: dict[str, Any]
-    supplemental: list[UserContent]
+    confirmation: ToolReturn
 
 
 @dataclass
@@ -233,6 +267,7 @@ class _ExecutionBudget:
     failed_deferral: bool = False
     records: list[_CallRecord] = field(default_factory=list)
     supplemental: list[tuple[int, list[UserContent]]] = field(default_factory=list)
+    image_geometries: dict[str, str] = field(default_factory=dict)
     nested_errors: list[dict[str, Any]] = field(default_factory=list)
     skill_checkpoints: list[tuple[int, str, _SkillReviewDelivery]] = field(default_factory=list)
 
@@ -291,8 +326,11 @@ class _ExecutionBudget:
         async with self.lock:
             self.supplemental.append((ordinal, content))
 
-    def ordered_supplemental(self) -> list[UserContent]:
-        return [item for _, content in sorted(self.supplemental) for item in content]
+    def result(self, value: Any, metadata: dict[str, Any] | None = None) -> ToolReturn:
+        content = [item for _, items in sorted(self.supplemental) for item in items]
+        if self.image_geometries:
+            metadata = {**(metadata or {}), "a13n.image.geometries": self.image_geometries}
+        return ToolReturn(return_value=value, content=content or None, metadata=metadata)
 
 
 def _runner_descriptions(guidance: str, *, inline: bool, programs: bool) -> dict[str, str]:
@@ -419,7 +457,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
                 result = await self._run_program(ctx, **tool_args)
         if isinstance(result, _FinalOutput):
             await ctx.submit_output(result.tool_name, result.arguments)
-            return ToolReturn(return_value="Final output submitted.", content=result.supplemental or None)
+            return result.confirmation
         return result
 
     async def _run_code(
@@ -511,7 +549,8 @@ class CodeActToolset(WrapperToolset[AgentContext]):
 
         decision = _skill_decision(ctx)
         budget = _ExecutionBudget(self.config)
-        stop = asyncio.Event()
+        interrupt = _RUNNER_INTERRUPT.get()
+        stop = interrupt.stop if interrupt is not None else asyncio.Event()
         await _emit(
             ctx,
             CodeActExecutionStartedPayload(
@@ -742,6 +781,8 @@ class CodeActToolset(WrapperToolset[AgentContext]):
                         )
                         result = await finish(execution)
                 except _StopFeed:
+                    if interrupt is not None and interrupt.reason is not None:
+                        raise
                     result = await _paused_for_skill_review(
                         ctx, budget, inline_state="reset" if source_path is None else "unchanged"
                     )
@@ -753,7 +794,12 @@ class CodeActToolset(WrapperToolset[AgentContext]):
                 error_type = type(error).__name__
                 return fail(error, str(error))
             status = "completed"
-            return _FinalOutput(call.tool_name, call.arguments, budget.ordered_supplemental())
+            return _FinalOutput(call.tool_name, call.arguments, budget.result("Final output submitted."))
+        except _StopFeed:
+            assert interrupt is not None
+            error = InterruptedError(f"CodeAct execution interrupted: {interrupt.reason}")
+            error_type = type(error).__name__
+            return fail(error, str(error))
         except asyncio.CancelledError as exc:
             status = "cancelled"
             error_type = type(exc).__name__
@@ -817,11 +863,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
         await budget.add_bytes(size, label="final output")
         metadata = page_metadata(budget.skill_pages) if budget.skill_pages else None
         retained = visible_pages(metadata, value)
-        return ToolReturn(
-            return_value=value,
-            content=budget.ordered_supplemental() or None,
-            metadata=page_metadata(retained) if retained else None,
-        )
+        return budget.result(value, page_metadata(retained) if retained else None)
 
     @staticmethod
     def _fail_execution(
@@ -1121,11 +1163,7 @@ async def _paused_for_skill_review(
     for delivery, inline in delivered:
         await _record_skill_checkpoint(ctx.deps, delivery, inline=inline)
     retained = visible_pages(page_metadata(pages, preserve=True), payload)
-    return ToolReturn(
-        return_value=payload,
-        content=budget.ordered_supplemental() or None,
-        metadata=page_metadata(retained, preserve=True) if retained else None,
-    )
+    return budget.result(payload, page_metadata(retained, preserve=True) if retained else None)
 
 
 async def _unwrap_tool_return(result: Any, *, ordinal: int, budget: _ExecutionBudget) -> Any:
@@ -1141,6 +1179,18 @@ async def _unwrap_tool_return(result: Any, *, ordinal: int, budget: _ExecutionBu
             raise TypeError("Unsupported ToolReturn supplemental content")
         size = _bounded_content_size(content, budget.config.max_output_bytes)
         await budget.add_supplemental(ordinal, content, size)
+        if isinstance(result.metadata, dict):
+            identifier = result.metadata.get("a13n.image.identifier")
+            geometry = result.metadata.get("a13n.image.geometry")
+            if (
+                isinstance(identifier, str)
+                and geometry in ("pixel", "normalized")
+                and any(
+                    isinstance(item, BinaryContent) and item.is_image and item.identifier == identifier
+                    for item in content
+                )
+            ):
+                budget.image_geometries[identifier] = geometry
     return result.return_value
 
 

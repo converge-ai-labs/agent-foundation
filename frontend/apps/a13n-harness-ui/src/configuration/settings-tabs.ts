@@ -156,3 +156,14 @@ export function resolveSettingsTab(
     section.tabs[0]
   ).key;
 }
+
+export function groupPath(id?: string) {
+  return `${settingsTabSections.accounts.path}?tab=groups${id ? `&group=${encodeURIComponent(id)}` : ""}`;
+}
+
+export function accountPath(id: string) {
+  return `${settingsTabSections.accounts.path}?account=${encodeURIComponent(id)}`;
+}
+export function groupDraftPath(path: string) {
+  return `${groupPath("new")}&draft=${encodeURIComponent(path)}`;
+}

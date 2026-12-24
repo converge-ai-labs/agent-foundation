@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field, ValidationError
 from pydantic_ai.realtime.google import _schema_from_json_schema
 
 from .test_accessibility_environment import _mount
-from .test_environment_core import _instance
+from .test_environment_core import _Binding, _instance
 
 
 def _assert_required_tag(variant, tag):
@@ -79,6 +79,11 @@ async def test_computer_batch_tags_agree_with_gemini_live_and_runtime_validation
         with pytest.raises(ValidationError) as exc:
             batch.validator.validate_python({"observation_id": "live", "steps": [args]})
         assert exc.value.errors()[0]["type"] == "union_tag_not_found"
+        with pytest.raises(ValidationError) as exc:
+            batch.validator.validate_python(
+                {"observation_id": "live", "steps": [{"kind": kind, **args, "unknown": True}]}
+            )
+        assert exc.value.errors()[0]["type"] == "extra_forbidden"
 
 
 @pytest.mark.anyio
@@ -185,3 +190,176 @@ async def test_desktop_and_browser_toolsets_publish_no_optional_discriminators(c
         "browser_act",
         "browser_wait",
     } <= tagged_tools
+
+
+def _object_schemas(schema, node, path, active_refs=frozenset()):
+    if not isinstance(node, dict):
+        return
+    if node.get("type") == "object":
+        yield path, node
+    if "$ref" in node and node["$ref"] not in active_refs:
+        ref = node["$ref"]
+        assert ref.startswith("#/$defs/"), ref
+        definition = ref.removeprefix("#/$defs/").replace("~1", "/").replace("~0", "~")
+        yield from _object_schemas(schema, schema["$defs"][definition], path, active_refs | {ref})
+    for key in ("properties", "patternProperties", "dependentSchemas"):
+        for name, child in node.get(key, {}).items():
+            yield from _object_schemas(schema, child, f"{path}/{key}/{name}", active_refs)
+    for key in ("anyOf", "oneOf", "allOf", "prefixItems"):
+        for index, child in enumerate(node.get(key, ())):
+            yield from _object_schemas(schema, child, f"{path}/{key}/{index}", active_refs)
+    for key in ("items", "additionalProperties", "contains", "not", "if", "then", "else"):
+        yield from _object_schemas(schema, node.get(key), f"{path}/{key}", active_refs)
+
+
+@pytest.mark.anyio
+async def test_harness_tool_input_objects_are_closed():
+    from a13n_harness import AgentDefinition, AgentSpec, HarnessBuilder, RunBindings, SubagentDefinition
+    from a13n_harness.capabilities import (
+        AsyncUserInteractionCapability,
+        CodeActCapability,
+        DocumentsCapability,
+        FileMemoryCapability,
+        FileMount,
+        OverlayCapability,
+        RecordMemoryCapability,
+        RecordMount,
+        SubagentCapability,
+        SubagentOperator,
+        ToolSearchPlan,
+        ToolSearchSelection,
+        UserInteractionCapability,
+        WebBinding,
+        WebCapability,
+        WorkingStateCapability,
+    )
+    from a13n_harness.capabilities.documents import DocumentConverter
+    from a13n_harness.environment import EnvironmentMount
+    from a13n_harness.environment.configuration import DynamicEnvironmentConfiguration
+    from a13n_harness.environment.dynamic import DynamicEnvironmentCapability
+    from a13n_harness.environment.models import ENVIRONMENT_ACTION_DISPATCH, EnvironmentAction
+    from a13n_harness.environment.operations import EnvironmentOperations
+    from a13n_harness.providers.web.contracts import WebClient, WebPolicy, WebScrapeProvider, WebSearchProvider
+    from a13n_harness.tool_execution import ToolExecutionRuntime
+    from a13n_harness.toolsets.web import (
+        WebConfiguration,
+        WebScrapeBackendBinding,
+        WebScrapeConfiguration,
+        WebSearchBackendBinding,
+        WebSearchConfiguration,
+    )
+    from pydantic_ai.capabilities import Capability
+    from pydantic_ai.models.function import FunctionModel
+
+    from .memory_helpers import FakeFileStore, FakeRecordStore
+
+    actions = frozenset(EnvironmentAction)
+    source = _Binding(
+        "test",
+        families=frozenset(ENVIRONMENT_ACTION_DISPATCH[action].family for action in actions),
+        permissions=actions,
+        operations=EnvironmentOperations(),
+    )
+    runtime = create_environment_runtime(
+        mounts={"test": EnvironmentMount(source, permission_ceiling=source.descriptor.permissions)},
+        default_mount="test",
+    )
+    backend = AsyncMock(spec=BrowserBackend)
+    backend.resize_viewport = AsyncMock()
+
+    schemas = {}
+
+    async def capture(_, info):
+        schemas.update((tool.name, tool.parameters_json_schema) for tool in info.function_tools)
+        yield "done"
+
+    def grouped_tool() -> str:
+        return "done"
+
+    grouped = Capability(tools=[grouped_tool])
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=capture),
+        capabilities=(
+            DynamicEnvironmentCapability(DynamicEnvironmentConfiguration()),
+            BrowserUseCapability(backend, on_human_control=AsyncMock()),
+            OverlayCapability(),
+            WebCapability(
+                WebConfiguration(
+                    search=WebSearchConfiguration(backends=("test",)),
+                    scrape=WebScrapeConfiguration(backends=("test",)),
+                )
+            ),
+            WorkingStateCapability(),
+            UserInteractionCapability(),
+            AsyncUserInteractionCapability(),
+            SubagentCapability(async_enabled=True, operator=Mock(spec=SubagentOperator)),
+            CodeActCapability(),
+            DocumentsCapability(),
+            FileMemoryCapability([FileMount("files", FakeFileStore(), "write")]),
+            RecordMemoryCapability([RecordMount("records", FakeRecordStore(), "write", recall=False)]),
+            grouped,
+        ),
+        subagents=(
+            SubagentDefinition("worker", "One test subagent.", AgentDefinition(agent=AgentSpec(), output_type=str)),
+        ),
+        tool_search=ToolSearchPlan(groups={"test": ToolSearchSelection("Schema test group", capabilities=(grouped,))}),
+    )
+    result = await executable.run(
+        "Inspect the tool schemas",
+        bindings=RunBindings.embedded(
+            environment=runtime,
+            document_converter=Mock(spec=DocumentConverter),
+            tool_execution=ToolExecutionRuntime(),
+            web=WebBinding(
+                client=Mock(spec=WebClient),
+                policy=Mock(spec=WebPolicy),
+                search_backends=(WebSearchBackendBinding("test", Mock(spec=WebSearchProvider)),),
+                scrape_backends=(WebScrapeBackendBinding("test", Mock(spec=WebScrapeProvider)),),
+            ),
+        ),
+    )
+    assert result.output_or_raise() == "done"
+    assert source.entered == 0
+    assert {
+        "computer_batch",
+        "computer_accessibility_roots",
+        "browser_act",
+        "browser_resize",
+        "overlay_set",
+        "view",
+        "shell_exec",
+        "search",
+        "scrape",
+        "task_create",
+        "ask_user_question",
+        "ask_user_question_async",
+        "delegate",
+        "run_code",
+        "run_program",
+        "pdf_convert",
+        "memory_file_view",
+        "memory_record_search",
+        "call_tool",
+    } <= schemas.keys()
+
+    # Only these parameters delegate key names to the caller or downstream contract.
+    open_maps = {
+        "browser_cdp/properties/params/anyOf/0",
+        "call_tool/properties/arguments",
+        "computer_accessibility_find/properties/query/properties/states",
+        "run_program/properties/inputs/anyOf/0",
+        "shell_exec/properties/environment/anyOf/0",
+        "task_create/properties/metadata/anyOf/0",
+        "task_update/properties/metadata/anyOf/0",
+    }
+    found_open = set()
+    for name, schema in schemas.items():
+        for path, node in _object_schemas(schema, schema, name):
+            if node.get("additionalProperties") is False:
+                continue
+            assert path in open_maps, f"Tool input object must declare additionalProperties: false at {path}"
+            assert "properties" not in node and "additionalProperties" in node, f"Expected a map at {path}"
+            found_open.add(path)
+    assert found_open == open_maps

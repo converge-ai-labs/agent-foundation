@@ -1,3 +1,6 @@
+import { GroupMember } from "./subscription-group";
+import { accountReadyForUse } from "../setup/account-status";
+import { useModelChoices, ModelChoicesStatus } from "../setup/model-choices";
 import { ModelAdvanced } from "./model-advanced";
 import { SettingsDisclosure } from "../shell/settings";
 import { SchemaForm } from "../forms/schema-form";
@@ -19,6 +22,7 @@ import {
 import management from "./management.module.css";
 import modelEditor from "./model-editor.module.css";
 import { Link } from "react-router";
+import { groupPath } from "./settings-tabs";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   Button,
@@ -34,7 +38,7 @@ import { useTransport } from "../transport/context";
 import { result, type Schema } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
 import { ProviderAccount } from "../setup/accounts";
-import { useSubscriptions } from "../setup/subscriptions";
+import { useSubscriptions } from "../setup/subscription-catalog";
 import { readDocument, updateDocument } from "./documents";
 import { ResourceChoice } from "./resource-choice";
 import { ResourceDescriptionField } from "./resource-description";
@@ -240,26 +244,20 @@ type ModelEditorProps = {
 };
 
 export function ModelEditor(props: ModelEditorProps) {
-  const { t } = useTranslation();
-  const { client } = useTransport();
-  const choices = useQuery({
-    queryKey: ["model-choices"],
-    queryFn: ({ signal }) =>
-      result(client.GET("/api/models/choices", { signal })),
-  });
-  if (!choices.data) {
-    const status = choices.error ? (
-      <ErrorNotice error={choices.error} />
-    ) : (
-      <p role="status">{t("Loading model connections…")}</p>
-    );
+  const choices = useModelChoices();
+  const status = <ModelChoicesStatus query={choices} />;
+  if (!choices.data)
     return props.onDefaultsAvailable ? (
       <TabsPanel value="connection">{status}</TabsPanel>
     ) : (
       status
     );
-  }
-  return <LoadedModelEditor {...props} choices={choices.data} />;
+  return (
+    <>
+      {!props.setup && status}
+      <LoadedModelEditor {...props} choices={choices.data} />
+    </>
+  );
 }
 
 function LoadedModelEditor({
@@ -361,8 +359,8 @@ function LoadedModelEditor({
     subscriptions.data?.accounts.some(
       (item) =>
         item.account.id === id &&
-        item.account.enabled &&
-        item.authentication.availability === "available",
+        item.account.provider === nativeProvider &&
+        accountReadyForUse(item),
     );
   const subscriptions = useSubscriptions(!!nativeProvider);
   const selectedGroup =
@@ -380,13 +378,20 @@ function LoadedModelEditor({
     (item) => item.id === groupId && item.provider === nativeProvider,
   );
   const groupReady = nativeGroup?.accounts?.some((member) =>
-    subscriptions.data?.accounts.some(
-      (item) =>
-        item.account.id === member.account &&
-        item.account.enabled &&
-        item.authentication.availability === "available",
-    ),
+    readyMember(member.account),
   );
+  const defaultAccountId = `acct-${nativeProvider}-default`;
+  const defaultEnabled =
+    subscriptions.data?.accounts.find(
+      (item) => item.account.id === defaultAccountId,
+    )?.account.enabled !== false;
+  const showDefaultAccount =
+    subscriptions.isSuccess &&
+    defaultEnabled &&
+    ((!selectedGroup && !adopted && !nativeGroup) ||
+      (!groupReady &&
+        nativeGroup?.accounts?.length === 1 &&
+        nativeGroup.accounts[0].account === defaultAccountId));
   const catalog = useQuery({
     queryKey: ["model-directory"],
     queryFn: ({ signal }) =>
@@ -475,7 +480,7 @@ function LoadedModelEditor({
     : nativeProvider
       ? nativeGroup
         ? !!groupReady
-        : !selectedGroup && !adopted && accountReady
+        : showDefaultAccount && accountReady
       : accountReady;
   // Publishing a recipe is independent of account login. Never publish the
   // previous recipe while the editor displays unapplied connection choices.
@@ -576,7 +581,7 @@ function LoadedModelEditor({
   const discoveryEpoch = useRef(0);
   useEffect(() => {
     discoveryEpoch.current += 1;
-  }, [connection, accountReady, accountIdentity, groupId]);
+  }, [connection, authReady, accountIdentity, groupId]);
   const discovery = useMutation({
     mutationFn: async () => {
       const epoch = discoveryEpoch.current;
@@ -597,7 +602,7 @@ function LoadedModelEditor({
     },
   });
   const currentDiscovery =
-    (accountReady || groupReady) &&
+    authReady &&
     discovery.data?.epoch === discoveryEpoch.current &&
     discovery.data.identity === accountIdentity &&
     discovery.data.connection === connection
@@ -756,10 +761,47 @@ function LoadedModelEditor({
       />
     </SettingsSection>
   );
+  const groupDetails = nativeProvider && selected?.account && (
+    <>
+      <ErrorNotice
+        error={subscriptions.error}
+        retry={() => void subscriptions.refetch()}
+      />
+      {subscriptions.isPending && <p role="status">{t("Loading accounts…")}</p>}
+      {nativeGroup?.accounts?.map((member) => (
+        <div key={member.account}>
+          <GroupMember id={member.account} catalog={subscriptions} />
+        </div>
+      ))}
+      {showDefaultAccount ? (
+        <ProviderAccount
+          key={connection}
+          connection={selected.account}
+          inline
+          onReady={setAccountReady}
+          onIdentity={setAccountIdentity}
+        />
+      ) : (
+        subscriptions.data &&
+        !nativeGroup?.accounts?.length && (
+          <p>
+            {nativeGroup
+              ? t("This group needs a connected member account.")
+              : t("Group missing")}
+          </p>
+        )
+      )}
+      {subscriptions.data && (
+        <Link to={groupPath(nativeGroup?.id)}>
+          {nativeGroup ? t("Manage group") : t("Account groups")}
+        </Link>
+      )}
+    </>
+  );
   const discoverModels = selected?.account?.model_discovery && (
     <>
       <Button
-        disabled={!accountReady && !groupReady}
+        disabled={!authReady}
         loading={discovery.isPending}
         onClick={() => discovery.mutate()}
       >
@@ -1203,20 +1245,8 @@ function LoadedModelEditor({
           </>
         ) : selected.account ? (
           <>
-            {nativeGroup?.accounts?.length &&
-            !nativeGroup.accounts.some(
-              (member) => member.account === `acct-${nativeProvider}-default`,
-            ) ? (
-              <div>
-                <p>
-                  {groupReady
-                    ? t("Group has a connected account.")
-                    : t("This group needs a connected member account.")}
-                </p>
-                <Link to="/settings/accounts?tab=groups">
-                  {t("Manage accounts")}
-                </Link>
-              </div>
+            {nativeProvider ? (
+              groupDetails
             ) : (
               <ProviderAccount
                 connection={selected.account}
@@ -1363,10 +1393,13 @@ function LoadedModelEditor({
                 />
               ) : nativeProvider && selected.account ? (
                 <div className={layout.accountConnection}>
-                  <ErrorNotice error={subscriptions.error} />
                   <ChoiceField
                     label={t("Account group")}
-                    value={selectedGroup ?? ""}
+                    value={
+                      selectedGroup === `${nativeProvider}-default`
+                        ? ""
+                        : (selectedGroup ?? "")
+                    }
                     onValueChange={(group) => {
                       const kind = selected.authentication;
                       if (kind === "plugin_subscription")
@@ -1393,7 +1426,11 @@ function LoadedModelEditor({
                             : undefined,
                       },
                       ...(subscriptions.data?.groups
-                        .filter((item) => item.provider === nativeProvider)
+                        .filter(
+                          (item) =>
+                            item.provider === nativeProvider &&
+                            item.id !== `${nativeProvider}-default`,
+                        )
                         .map((item) => ({
                           value: item.id,
                           label: item.name,
@@ -1407,30 +1444,7 @@ function LoadedModelEditor({
                         })) ?? []),
                     ]}
                   />
-                  {(!nativeGroup && !adopted) ||
-                  nativeGroup?.accounts?.some(
-                    (member) =>
-                      member.account === `acct-${nativeProvider}-default`,
-                  ) ? (
-                    <ProviderAccount
-                      key={connection}
-                      connection={selected.account}
-                      inline
-                      onReady={setAccountReady}
-                      onIdentity={setAccountIdentity}
-                    />
-                  ) : (
-                    <p>
-                      {groupReady
-                        ? t("Group has a connected account.")
-                        : t("This group needs a connected member account.")}
-                    </p>
-                  )}
-                  <Link
-                    to={`/settings/accounts?tab=groups${nativeGroup ? `&group=${encodeURIComponent(nativeGroup.id)}` : ""}`}
-                  >
-                    {t("Manage accounts")}
-                  </Link>
+                  {groupDetails}
                 </div>
               ) : selected.account ? (
                 <ProviderAccount

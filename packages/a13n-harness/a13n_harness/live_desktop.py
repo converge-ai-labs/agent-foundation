@@ -81,6 +81,7 @@ class LiveControlGate:
         self._busy = False
         self._dispatch: _PendingDispatch | None = None
         self._waiters: deque[asyncio.Future[_InterruptReason | None]] = deque()
+        self._watchers: set[Callable[[_InterruptReason], None]] = set()
 
     @property
     def epoch(self) -> _ControlEpoch:
@@ -90,9 +91,23 @@ class LiveControlGate:
         if epoch != self._epoch:
             raise _ControlInterrupted(self._reason)
 
+    @contextmanager
+    def watch(self, epoch: _ControlEpoch, notify: Callable[[_InterruptReason], None]) -> Iterator[None]:
+        if epoch != self._epoch:
+            notify(self._reason)
+        else:
+            self._watchers.add(notify)
+        try:
+            yield
+        finally:
+            self._watchers.discard(notify)
+
     def interrupt(self, reason: _InterruptReason, *, new_share: bool = False) -> None:
         self._epoch = _ControlEpoch(self._epoch.share_epoch + new_share, self._epoch.control_epoch + 1)
         self._reason = reason
+        while self._watchers:
+            notify = self._watchers.pop()
+            notify(reason)
         pending = self._dispatch
         if pending is not None and pending.task is not None and not pending.started:
             pending.interrupted = reason
@@ -269,6 +284,10 @@ class LiveDesktopBinding:
             yield
         finally:
             self._tool_entry.reset(token)
+
+    def tool_entry_current(self) -> bool:
+        entry = self._tool_entry.get()
+        return entry is None or entry.epoch == self.gate.epoch
 
     def admit(
         self,

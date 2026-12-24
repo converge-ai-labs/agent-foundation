@@ -337,7 +337,7 @@ function WorkspaceOptions({ group }: { group: RootSettingsGroup }) {
   );
   return (
     <>
-      <ErrorNotice error={sources.error} />
+      <ErrorNotice error={sources.error} retry={() => void sources.refetch()} />
       {sources.isPending ? (
         <Skeleton className="h-80 w-full" />
       ) : root ? (
@@ -350,7 +350,7 @@ function WorkspaceOptions({ group }: { group: RootSettingsGroup }) {
             embedded
           />
         </div>
-      ) : (
+      ) : sources.error ? null : (
         <Panel title={t("Set up your workspace")}>
           <p>{t("Add an agent to get started.")}</p>
           <Link to="/setup">{t("Start setup")}</Link>
@@ -606,19 +606,29 @@ export function ConnectionsPage() {
           </SettingsSection>
         </>
       )}
-      <p className={layout.hint}>
-        <Trans
-          i18nKey="Manage default connections for new chats in <defaults>Defaults</defaults>."
-          components={{
-            defaults: (
-              <Link
-                className="underline underline-offset-2"
-                to="/settings/defaults"
-              />
-            ),
-          }}
-        />
-      </p>
+      {selectedTab === "web-providers" ? (
+        <p className={layout.hint}>
+          <Link to={settingsTabSections.agents.path}>
+            {t("Choose Web routes in each agent’s settings.")}
+          </Link>
+        </p>
+      ) : (
+        selectedTab !== "connectors" && (
+          <p className={layout.hint}>
+            <Trans
+              i18nKey="Manage default connections for new chats in <defaults>Defaults</defaults>."
+              components={{
+                defaults: (
+                  <Link
+                    className="underline underline-offset-2"
+                    to="/settings/defaults"
+                  />
+                ),
+              }}
+            />
+          </p>
+        )
+      )}
     </div>
   );
 }
@@ -629,6 +639,9 @@ export function EnvironmentsPage() {
   const sources = useSources();
   const [params] = useSearchParams();
   const selectedTab = useSettingsTab(settingsTabSections.environments);
+  const root = sources.data?.sources.find(
+    (item) => item.resource_kind === "root",
+  );
   if (params.get("tab") === "local") {
     return <Navigate to="/settings/defaults" replace />;
   }
@@ -639,8 +652,19 @@ export function EnvironmentsPage() {
         section={settingsTabSections.environments}
         activeTab={selectedTab}
       />
-      <ErrorNotice errors={[selectors.error, sources.error]} />
-      {selectedTab === "runtime" && <RuntimePage embedded />}
+      {selectedTab === "profiles" && (
+        <ErrorNotice errors={[selectors.error, sources.error]} />
+      )}
+      {selectedTab === "runtime" && (
+        <>
+          <p className={layout.hint}>
+            {t(
+              "Runtime actions take effect immediately. Choose where new chats run in Defaults.",
+            )}
+          </p>
+          <RuntimePage embedded />
+        </>
+      )}
       {selectedTab === "devices" && <DevicesSection />}
       {selectedTab === "profiles" && (
         <>
@@ -657,7 +681,9 @@ export function EnvironmentsPage() {
               />
             </div>
             <p className={layout.hint}>
-              {t("Choose full access or a sandbox for local work.")}
+              {t(
+                "Save profiles in configuration files. Select a profile in Defaults or in a project.",
+              )}
             </p>
             <DraftLinks kinds={["environment_profile"]} />
             {selectors.isPending && <Skeleton className="h-32 w-full" />}
@@ -726,10 +752,15 @@ export function EnvironmentsPage() {
           />
         </>
       )}
-      {selectedTab === "browser" &&
-        sources.data?.sources
-          .filter((item) => item.resource_kind === "root")
-          .map((root) => (
+      {selectedTab === "browser" && (
+        <>
+          <ErrorNotice
+            error={sources.error}
+            retry={() => void sources.refetch()}
+          />
+          {sources.isPending ? (
+            <Skeleton className="h-32 w-full" />
+          ) : root ? (
             <SourceDocument
               key={root.relative_path}
               path={root.relative_path}
@@ -737,7 +768,15 @@ export function EnvironmentsPage() {
               embedded
               section="browser"
             />
-          ))}
+          ) : (
+            !sources.error && (
+              <Panel title={t("Set up your workspace")}>
+                <Link to="/setup">{t("Start setup")}</Link>
+              </Panel>
+            )
+          )}
+        </>
+      )}
     </div>
   );
 }

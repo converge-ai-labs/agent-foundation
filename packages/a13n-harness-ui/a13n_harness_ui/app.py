@@ -351,6 +351,7 @@ from a13n_harness_ui.model_authoring import (
     ModelRecipeRequest,
     model_connections,
     model_options,
+    plugin_account_connection,
     plugin_connection,
     plugin_model_choice,
     prepare_model,
@@ -6237,6 +6238,11 @@ class HarnessUiApp:
     async def subscriptions(self) -> SubscriptionCatalog:
         """Read native accounts and cached usage without contacting providers."""
         async with self._operation():
+            providers = (
+                *(item.account for item in SUBSCRIPTION_CONNECTIONS if item.account is not None),
+                *(plugin_account_connection(item) for item in self._catalog.model_providers.registrations.values()),
+            )
+            installed = {item.provider for item in providers}
             views = []
             for account in await self.subscription_accounts.list():
                 account = await self.subscription_accounts.get(account.id)
@@ -6244,12 +6250,14 @@ class HarnessUiApp:
                 views.append(
                     SubscriptionAccountView(
                         account=account,
+                        provider_installed=account.provider in installed,
                         authentication=authentication,
                         usage=usage,
                     )
                 )
             current = await self._configurations.current()
             return SubscriptionCatalog(
+                providers=providers,
                 accounts=tuple(views),
                 groups=tuple(current.subscription_groups.values()) if current else (),
                 adoption=await self.subscription_accounts.adoption(),

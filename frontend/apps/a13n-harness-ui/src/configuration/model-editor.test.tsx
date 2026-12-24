@@ -13,7 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { parse } from "yaml";
 import { MemoryRouter } from "react-router";
-import { ModelFields } from "./model-editor";
+import { ModelEditor, ModelFields } from "./model-editor";
 import { ResourceEditorTabs } from "./resource-editor-shell";
 import { normalizeModelSourceForSave } from "./documents";
 import { AddModelButton } from "./models";
@@ -22,7 +22,13 @@ import { i18n } from "../i18n";
 const mocks = vi.hoisted(() => ({
   prepare: vi.fn(),
   accountReady: false,
-  groups: [] as { id: string; name: string; provider: string; accounts: [] }[],
+  groups: [] as {
+    id: string;
+    name: string;
+    provider: string;
+    accounts: { account: string }[];
+  }[],
+  members: [] as unknown[],
   accountIdentity: "first-source",
   identityChanged: undefined as undefined | ((identity: string) => void),
   discover: vi.fn(async () => ({
@@ -157,7 +163,7 @@ const mocks = vi.hoisted(() => ({
             ],
           }
         : path === "/api/subscriptions"
-          ? { accounts: [], groups: mocks.groups, adoption: {} }
+          ? { accounts: mocks.members, groups: mocks.groups, adoption: {} }
           : path === "/api/auth/keys"
             ? [{ credential_ref: "key-saved" }]
             : { items: [], status: "unavailable" },
@@ -233,6 +239,7 @@ afterEach(async () => {
   vi.clearAllMocks();
   mocks.accountReady = false;
   mocks.groups = [];
+  mocks.members = [];
 });
 const original = `# Model comment
 schema_version: '1'
@@ -1175,3 +1182,69 @@ settings:
     extra_body: { service_tier: "auto" },
   });
 });
+
+it.each([
+  ["reauthenticate", true, false],
+  ["refresh", true, true],
+  ["refresh", false, false],
+] as const)(
+  "checks every member, including %s (enabled: %s), in setup",
+  async (action, enabled, ready) => {
+    const onReady = vi.fn();
+    const onRecipeReady = vi.fn();
+    mocks.groups = [
+      {
+        id: "codex-default",
+        provider: "codex",
+        name: "Studio",
+        accounts: [
+          { account: "acct-codex-default" },
+          { account: "acct-other" },
+        ],
+      },
+    ];
+    mocks.members = mocks.groups[0].accounts.map(({ account }, index) => ({
+      account: {
+        id: account,
+        provider: "codex",
+        enabled: index ? enabled : true,
+      },
+      authentication: {
+        availability: "available",
+        required_action: index ? action : "reauthenticate",
+        usable: false,
+      },
+    }));
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={new QueryClient()}>
+          <ModelEditor
+            value={{
+              route: "openai-codex:reviewed",
+              authentication: { kind: "codex_subscription" },
+              settings: {},
+              model_configuration: {},
+            }}
+            onChange={vi.fn()}
+            setup={{ detectedEnvKeys: [] }}
+            onReady={onReady}
+            onRecipeReady={onRecipeReady}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    const member = await screen.findByRole("link", { name: "acct-other" });
+    expect(member.getAttribute("href")).toBe(
+      "/settings/accounts?account=acct-other",
+    );
+    expect(member.parentElement?.textContent).toContain(
+      !enabled
+        ? "Paused"
+        : ready
+          ? "Refreshes on first use"
+          : "Reauthentication required",
+    );
+    await waitFor(() => expect(onReady).toHaveBeenLastCalledWith(ready));
+    expect(onRecipeReady).toHaveBeenLastCalledWith(true);
+  },
+);

@@ -1,11 +1,12 @@
 import { useTranslation } from "../i18n";
-import {
-  SettingsChoice as ChoiceField,
-  SettingsTextField as TextField,
-  SettingsSection,
-} from "../shell/settings";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useSearchParams } from "react-router";
+import { SettingsChoice as ChoiceField } from "../shell/settings";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { Link, useSearchParams } from "react-router";
+import { useSubscriptions } from "./subscription-catalog";
+import { LogoutDialog, useLogout } from "./logout";
+import { DraftContext } from "../configuration/drafts";
+import { groupPath } from "../configuration/settings-tabs";
+import { GroupOnboarding } from "./group-onboarding";
 import {
   useMutation,
   useQueries,
@@ -15,8 +16,6 @@ import {
 import {
   BrandIcon,
   Button,
-  FormField,
-  Input,
   Menu,
   MenuItem,
   MenuPopup,
@@ -25,11 +24,11 @@ import {
   ModalFrame,
 } from "a13n-ui";
 import {
-  ArrowLeftIcon,
   ArrowsClockwiseIcon,
   CaretRightIcon,
   DotsThreeIcon,
   KeyIcon,
+  SignOutIcon,
   PauseIcon,
   PencilSimpleIcon,
   PlayIcon,
@@ -39,13 +38,17 @@ import {
   WalletIcon,
   WarningCircleIcon,
 } from "@phosphor-icons/react";
-import { useTransport } from "../transport/context";
+import { useTransport, useSources } from "../transport/context";
+import {
+  DraftLinks,
+  NewResourceButton,
+  SourceDocument,
+} from "../configuration/sources";
 import { ApiError, result, type Schema } from "../transport/client";
 import { EmptyList, ErrorNotice, SearchField } from "../shell/ui";
 import { TextField as ModalTextField } from "../shell/ui";
 import styles from "./subscriptions.module.css";
-import { readDocument } from "../configuration/documents";
-import { accountStatus, subscriptionPollInterval } from "./account-status";
+import { accountStatus, accountReadyForUse } from "./account-status";
 import layout from "../configuration/settings.module.css";
 import {
   ChatGPTAllowance,
@@ -63,25 +66,11 @@ import {
 
 type Account = Schema<"SubscriptionAccount">;
 type AccountView = Schema<"SubscriptionAccountView">;
-type Group = Schema<"SubscriptionGroupResource">;
 type VoucherAttempt = {
   voucher: Schema<"ResetCredit">;
   accountId: string;
   requestId: string;
 };
-
-export function useSubscriptions(enabled = true) {
-  const { client } = useTransport();
-  return useQuery({
-    queryKey: ["subscriptions"],
-    enabled,
-    queryFn: ({ signal }) =>
-      result(client.GET("/api/subscriptions", { signal })),
-    // This reads the shared cache; provider polling belongs to the Host.
-    refetchInterval: (query) =>
-      subscriptionPollInterval(query.state.data?.accounts),
-  });
-}
 
 function WindowUsage({
   window,
@@ -357,6 +346,7 @@ function ConnectionStatus({
 function SubscriptionAccountRow({
   view,
   status,
+  membership,
   children,
   refreshing,
   onRefresh,
@@ -366,6 +356,7 @@ function SubscriptionAccountRow({
 }: {
   view: AccountView;
   status: ReturnType<typeof accountStatus>;
+  membership: ReactNode;
   children: ReactNode;
   refreshing: boolean;
   onRefresh?: () => void;
@@ -376,6 +367,12 @@ function SubscriptionAccountRow({
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const { account } = view;
+  const [params] = useSearchParams();
+  const targeted = params.get("account") === account.id;
+  const card = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (targeted) card.current?.scrollIntoView?.({ block: "center" });
+  }, [targeted]);
   const { reauthenticate, canRefresh, refreshFailed, stale, recovery } = status;
   const usage = view.usage.usage;
   const usageAvailable = !!usage || (!!onRefresh && canRefresh);
@@ -384,7 +381,11 @@ function SubscriptionAccountRow({
     ? view.usage.observed_at * 1000
     : null;
   return (
-    <article className={styles.accountCard}>
+    <article
+      className={styles.accountCard}
+      ref={card}
+      data-targeted={targeted || undefined}
+    >
       <header className={styles.accountHeader}>
         <div className={styles.identity}>
           <strong>{account.name}</strong>
@@ -418,9 +419,21 @@ function SubscriptionAccountRow({
               {t("Retry refresh")}
             </Button>
           ) : null}
+          {onRefresh && canRefresh && !refreshFailed && (
+            <Button
+              variant="ghost"
+              size="sm"
+              loading={refreshing}
+              onClick={onRefresh}
+            >
+              <ArrowsClockwiseIcon />
+              {t("Refresh")}
+            </Button>
+          )}
           {children}
         </div>
       </header>
+      {membership}
       {(usageAvailable || (canRefresh && refreshFailed)) && (
         <div className={styles.allowanceRow}>
           {usageAvailable && (
@@ -463,17 +476,6 @@ function SubscriptionAccountRow({
         <div className={styles.usageDetails}>
           <div className={styles.usageToolbar}>
             <span>{t("Usage & allowance")}</span>
-            {onRefresh && canRefresh && !refreshFailed && (
-              <Button
-                variant="ghost"
-                size="sm"
-                loading={refreshing}
-                onClick={onRefresh}
-              >
-                <ArrowsClockwiseIcon />
-                {t("Refresh")}
-              </Button>
-            )}
           </div>
           <AccountUsage view={view} onVouchers={onVouchers} />
         </div>
@@ -483,18 +485,17 @@ function SubscriptionAccountRow({
 }
 
 export function SubscriptionAccounts({
-  renderLogin,
-  connections,
   renderConnection,
 }: {
-  renderLogin: (account: Account) => ReactNode;
-  connections: Schema<"AccountConnection">[];
-  renderConnection: (connection: Schema<"AccountConnection">) => ReactNode;
+  renderConnection: (
+    connection: Schema<"AccountConnection">,
+    accountId?: string,
+  ) => ReactNode;
 }) {
   const { t } = useTranslation();
   const { client } = useTransport();
   const queries = useQueryClient();
-  const catalog = useSubscriptions();
+  const catalog = useSubscriptions(true, true);
   const activeLogin = useQuery({
     queryKey: ["active-login"],
     queryFn: ({ signal }) => result(client.GET("/api/auth/logins", { signal })),
@@ -517,7 +518,13 @@ export function SubscriptionAccounts({
     previousLogin.current = session;
   }, [activeLogin.data?.session_id, queries]);
   const [creating, setCreating] = useState(false);
-  const [provider, setProvider] = useState(connections[0]?.provider ?? "");
+  const connections = catalog.data?.providers ?? [];
+  const [selectedProvider, setProvider] = useState<string>();
+  const selected =
+    selectedProvider === undefined
+      ? connections[0]
+      : connections.find((item) => item.provider === selectedProvider);
+  const provider = selected?.provider ?? "";
   const [connectionLogin, setConnectionLogin] =
     useState<Schema<"AccountConnection"> | null>(null);
   const singleConnections = connections.filter(
@@ -541,10 +548,20 @@ export function SubscriptionAccounts({
       ? [{ connection, status }]
       : [];
   });
-  const namedProvider = connections.some(
-    (item) => item.provider === provider && item.managed_accounts,
-  );
-  const [name, setName] = useState("");
+  const namedProvider = selected?.managed_accounts;
+  const [newAccountId, setNewAccountId] = useState<string>();
+  const [onboarding, setOnboarding] = useState<Account | null>(null);
+  const [signingOut, setSigningOut] = useState<Account | null>(null);
+  const [editedName, setName] = useState<string>();
+  const [confirmation, setConfirmation] = useState("");
+  const providerAccounts =
+    catalog.data?.accounts.filter(
+      (view) => view.account.provider === provider,
+    ) ?? [];
+  const suggestion = selected
+    ? `${selected.label} ${providerAccounts.length + 1}`
+    : "";
+  const name = editedName ?? suggestion;
   const [editing, setEditing] = useState<Account | null>(null);
   const [login, setLogin] = useState<Account | null>(null);
   const [deleting, setDeleting] = useState<Account | null>(null);
@@ -571,8 +588,9 @@ export function SubscriptionAccounts({
       ),
     onSuccess: (account) => {
       setCreating(false);
+      setNewAccountId(account.id);
       setLogin(account);
-      setName("");
+      setName(undefined);
       void invalidate();
     },
   });
@@ -620,6 +638,64 @@ export function SubscriptionAccounts({
     },
   });
   const accounts = catalog.data?.accounts ?? [];
+  const groups = catalog.data?.groups ?? [];
+  const memberships = (account: Account) =>
+    groups.filter(
+      (group) =>
+        group.provider === account.provider &&
+        group.accounts?.some((item) => item.account === account.id),
+    );
+  const newView = accounts.find((view) => view.account.id === newAccountId);
+  useEffect(() => {
+    if (
+      !newView ||
+      !accountReadyForUse(newView) ||
+      (login && login.id !== newAccountId) ||
+      creating ||
+      onboarding ||
+      reset ||
+      editing ||
+      deleting ||
+      signingOut ||
+      connectionLogin
+    )
+      return;
+    setNewAccountId(undefined);
+    if (
+      connections.some(
+        (item) =>
+          item.provider === newView.account.provider && item.supports_groups,
+      )
+    ) {
+      setLogin((current) =>
+        current?.id === newView.account.id ? null : current,
+      );
+      setOnboarding(newView.account);
+    }
+  }, [
+    newView,
+    connections,
+    login,
+    newAccountId,
+    creating,
+    onboarding,
+    reset,
+    editing,
+    deleting,
+    signingOut,
+    connectionLogin,
+  ]);
+  const loginConnection = connections.find(
+    (item) => item.managed_accounts && item.provider === login?.provider,
+  );
+  const matches = (text: string) =>
+    text.toLowerCase().includes(filter.trim().toLowerCase());
+  const visibleAccounts = accounts.filter(({ account }) =>
+    matches(`${account.name} ${account.provider}`),
+  );
+  const visibleSingles = connected.filter(({ connection, status }) =>
+    matches(`${connection.label} ${status.account_id ?? ""}`),
+  );
   const pendingAccount = accounts.find(
     ({ account }) => account.id === activeLogin.data?.account_id,
   )?.account;
@@ -635,9 +711,10 @@ export function SubscriptionAccounts({
           onChange={setFilter}
         />
         <Button
+          disabled={!connections.length}
           onClick={() => {
-            setName("");
-            setProvider(connections[0]?.provider ?? "");
+            setName(undefined);
+            setProvider(undefined);
             create.reset();
             setCreating(true);
           }}
@@ -646,16 +723,28 @@ export function SubscriptionAccounts({
           {t("Add account")}
         </Button>
       </div>
+      <CatalogNotice catalog={catalog} />
+      {confirmation && (
+        <p role="status" className={styles.help}>
+          {confirmation}
+        </p>
+      )}
       <ErrorNotice
         error={
-          catalog.error ||
+          activeLogin.error ||
           update.error ||
           refresh.error ||
           singleAccounts.find((item) => item.error)?.error
         }
       />
       {activeLogin.data?.session_id &&
-        (pendingAccount || pendingConnection) && (
+        ((pendingAccount &&
+          connections.some(
+            (item) =>
+              item.managed_accounts &&
+              item.provider === pendingAccount.provider,
+          )) ||
+          pendingConnection) && (
           <div className={styles.row} role="status">
             <span>
               {t("Sign-in in progress - {{name}}", {
@@ -688,12 +777,8 @@ export function SubscriptionAccounts({
             (item) => item.provider === provider && item.managed_accounts,
           );
           const label = connection?.label ?? provider;
-          const providerAccounts = accounts.filter(
-            ({ account }) =>
-              account.provider === provider &&
-              `${account.name} ${account.provider}`
-                .toLowerCase()
-                .includes(filter.toLowerCase()),
+          const providerAccounts = visibleAccounts.filter(
+            ({ account }) => account.provider === provider,
           );
           if (!providerAccounts.length) return null;
           return (
@@ -720,7 +805,13 @@ export function SubscriptionAccounts({
                   />
                 )}
                 <h3>{label}</h3>
-                {!connection && <span>{t("Provider unavailable")}</span>}
+                {!connection &&
+                  providerAccounts.some(
+                    (view) => view.provider_installed === false,
+                  ) &&
+                  catalog.isSuccess && (
+                    <span>{t("Provider not installed")}</span>
+                  )}
                 <span>
                   {providerAccounts.length === 1
                     ? t("1 account")
@@ -737,6 +828,7 @@ export function SubscriptionAccounts({
                     account.enabled,
                     view.usage,
                   );
+                  const linked = memberships(account);
                   const refreshing =
                     refresh.isPending && refresh.variables === account.id;
                   return (
@@ -744,6 +836,33 @@ export function SubscriptionAccounts({
                       key={account.id}
                       view={view}
                       status={status}
+                      membership={
+                        <div className={styles.membership}>
+                          {linked.length ? (
+                            <>
+                              {t("Account groups")}
+                              {linked.map((group) => (
+                                <Link key={group.id} to={groupPath(group.id)}>
+                                  {group.name}
+                                </Link>
+                              ))}
+                            </>
+                          ) : (
+                            connection?.supports_groups && (
+                              <>
+                                {t("Not in any group yet")}
+                                <Button
+                                  variant="link"
+                                  size="sm"
+                                  onClick={() => setOnboarding(account)}
+                                >
+                                  {t("Add to group")}
+                                </Button>
+                              </>
+                            )
+                          )}
+                        </div>
+                      }
                       refreshing={refreshing}
                       onRefresh={
                         connection?.supports_usage
@@ -753,11 +872,8 @@ export function SubscriptionAccounts({
                       onSignIn={
                         connection ? () => setLogin(account) : undefined
                       }
-                      onEnable={
-                        connection
-                          ? () =>
-                              update.mutate({ id: account.id, enabled: true })
-                          : undefined
+                      onEnable={() =>
+                        update.mutate({ id: account.id, enabled: true })
                       }
                       onVouchers={
                         connection?.supports_reset_vouchers
@@ -778,15 +894,24 @@ export function SubscriptionAccounts({
                           <DotsThreeIcon />
                         </MenuTrigger>
                         <MenuPopup align="end">
+                          {connection && (
+                            <MenuItem onClick={() => setLogin(account)}>
+                              <KeyIcon />
+                              {status.reauthenticate
+                                ? t("Sign in again…")
+                                : view.authentication.availability ===
+                                    "available"
+                                  ? t("Reconnect…")
+                                  : t("Sign in…")}
+                            </MenuItem>
+                          )}
+                          {view.authentication.availability === "available" && (
+                            <MenuItem onClick={() => setSigningOut(account)}>
+                              <SignOutIcon />
+                              {t("Log out…")}
+                            </MenuItem>
+                          )}
                           <MenuItem
-                            disabled={!connection}
-                            onClick={() => setLogin(account)}
-                          >
-                            <KeyIcon />
-                            {t("Sign-in & logout")}
-                          </MenuItem>
-                          <MenuItem
-                            disabled={!connection}
                             onClick={() => {
                               setName(account.name);
                               setEditing(account);
@@ -796,7 +921,7 @@ export function SubscriptionAccounts({
                             {t("Rename")}
                           </MenuItem>
                           <MenuItem
-                            disabled={!connection || update.isPending}
+                            disabled={update.isPending}
                             onClick={() =>
                               update.mutate({
                                 id: account.id,
@@ -842,96 +967,92 @@ export function SubscriptionAccounts({
             </section>
           );
         })}
-        {connected
-          .filter(({ connection, status }) =>
-            `${connection.label} ${status.account_id ?? ""}`
-              .toLowerCase()
-              .includes(filter.toLowerCase()),
-          )
-          .map(({ connection, status }) => (
-            <section
-              key={connection.provider}
-              className={styles.providerSection}
-              aria-label={t("{{provider}} accounts", {
-                provider: connection.label,
-              })}
-            >
-              <header className={styles.providerHeading}>
-                <BrandIcon
-                  identity={connection.brand ?? connection.provider}
-                  size={20}
-                />
-                <h3>{connection.label}</h3>
-                <span>{t("1 account")}</span>
-              </header>
-              <div className={styles.accountList}>
-                <article className={styles.accountCard}>
-                  <header className={styles.accountHeader}>
-                    <div className={styles.accountIdentity}>
-                      <div className={styles.identity}>
-                        <strong>
-                          {status.account_id ?? t("Server account")}
-                        </strong>
-                        <span className={styles.accountMeta}>
-                          <ConnectionStatus status={accountStatus(status)} />
-                        </span>
-                      </div>
+        {visibleSingles.map(({ connection, status }) => (
+          <section
+            key={connection.provider}
+            className={styles.providerSection}
+            aria-label={t("{{provider}} accounts", {
+              provider: connection.label,
+            })}
+          >
+            <header className={styles.providerHeading}>
+              <BrandIcon
+                identity={connection.brand ?? connection.provider}
+                size={20}
+              />
+              <h3>{connection.label}</h3>
+              <span>{t("1 account")}</span>
+            </header>
+            <div className={styles.accountList}>
+              <article className={styles.accountCard}>
+                <header className={styles.accountHeader}>
+                  <div className={styles.accountIdentity}>
+                    <div className={styles.identity}>
+                      <strong>
+                        {status.account_id ?? t("Server account")}
+                      </strong>
+                      <span className={styles.accountMeta}>
+                        <ConnectionStatus status={accountStatus(status)} />
+                      </span>
                     </div>
-                    <Button
-                      variant={
-                        status.required_action === "reauthenticate"
-                          ? "default"
-                          : "ghost"
-                      }
-                      onClick={() => setConnectionLogin(connection)}
-                    >
-                      {status.required_action === "reauthenticate"
-                        ? t("Sign in again")
-                        : t("Manage account")}
-                    </Button>
-                  </header>
-                  <details className={styles.legacyUsage}>
-                    <summary>{t("Usage & allowance")}</summary>
-                    {connection.allowance_view === "copilot" ? (
-                      <CopilotAllowance
-                        identity={`${status.source_id ?? ""}:${status.account_id ?? ""}`}
-                        ready={
-                          status.usable || status.required_action === "refresh"
-                        }
-                      />
-                    ) : connection.allowance_view === "chatgpt" ? (
-                      <ChatGPTAllowance />
-                    ) : null}
-                  </details>
-                </article>
-              </div>
-            </section>
-          ))}
-        {!catalog.isPending &&
-          !accounts.length &&
-          !connected.length &&
-          !singleAccounts.some((item) => item.isPending) && (
+                  </div>
+                  <Button
+                    variant={
+                      status.required_action === "reauthenticate"
+                        ? "default"
+                        : "ghost"
+                    }
+                    onClick={() => setConnectionLogin(connection)}
+                  >
+                    {status.required_action === "reauthenticate"
+                      ? t("Sign in again")
+                      : t("Manage account")}
+                  </Button>
+                </header>
+                <details className={styles.legacyUsage}>
+                  <summary>{t("Usage & allowance")}</summary>
+                  {connection.allowance_view === "copilot" ? (
+                    <CopilotAllowance
+                      identity={`${status.source_id ?? ""}:${status.account_id ?? ""}`}
+                      ready={accountStatus(status).canRefresh}
+                    />
+                  ) : connection.allowance_view === "chatgpt" ? (
+                    <ChatGPTAllowance />
+                  ) : null}
+                </details>
+              </article>
+            </div>
+          </section>
+        ))}
+        {catalog.isSuccess &&
+          connections.length > 0 &&
+          !visibleAccounts.length &&
+          !visibleSingles.length &&
+          singleAccounts.every((item) => item.isSuccess) && (
             <EmptyList>
-              {t("No accounts connected. Add an account to get started.")}
+              {filter.trim()
+                ? t("No matching accounts.")
+                : t("No accounts connected. Add an account to get started.")}
             </EmptyList>
           )}
       </div>
-      {!!catalog.data?.adoption && (
-        <details className={`${styles.migration} ${layout.disclosure}`}>
-          <summary>{t("Import existing CLI logins")}</summary>
-          <p>
-            {t(
-              "Imported once on first startup. CLI files stay unchanged. Signing out or deleting an account won't import it again.",
-            )}
-          </p>
-          {Object.entries(catalog.data.adoption).map(([key, value]) => (
-            <p key={key}>
-              {key}: {value.status}
-              {value.message ? ` - ${value.message}` : ""}
+      {catalog.data?.adoption &&
+        Object.keys(catalog.data.adoption).length > 0 && (
+          <details className={`${styles.migration} ${layout.disclosure}`}>
+            <summary>{t("CLI login import status")}</summary>
+            <p>
+              {t(
+                "Imported once on first startup. CLI files stay unchanged. Signing out or deleting an account won't import it again.",
+              )}
             </p>
-          ))}
-        </details>
-      )}
+            {Object.entries(catalog.data.adoption).map(([key, value]) => (
+              <p key={key}>
+                {key}: {value.status}
+                {value.message ? ` - ${value.message}` : ""}
+              </p>
+            ))}
+          </details>
+        )}
       <ModalFrame
         open={creating || !!editing}
         onOpenChange={(open) => {
@@ -943,55 +1064,54 @@ export function SubscriptionAccounts({
         title={editing ? t("Rename account") : t("Add account")}
         closeLabel={t("Close")}
         footer={
-          <>
-            <Button
-              variant="outline"
-              disabled={create.isPending || update.isPending}
-              onClick={() => {
-                setCreating(false);
-                setEditing(null);
-              }}
-            >
-              {t("Cancel")}
-            </Button>
-            <Button
-              loading={create.isPending || update.isPending}
-              disabled={
-                editing
-                  ? !name.trim()
-                  : !connections.some((item) => item.provider === provider) ||
-                    (namedProvider && !name.trim())
-              }
-              onClick={() => {
-                if (editing)
-                  update.mutate({ id: editing.id, name: name.trim() });
-                else if (namedProvider) create.mutate(provider);
-                else {
-                  const connection = connections.find(
-                    (item) => item.provider === provider,
-                  );
-                  if (connection) {
-                    setCreating(false);
-                    setConnectionLogin(connection);
-                  }
+          (editing || namedProvider) && (
+            <>
+              <Button
+                variant="outline"
+                disabled={create.isPending || update.isPending}
+                onClick={() => {
+                  setCreating(false);
+                  setEditing(null);
+                }}
+              >
+                {t("Cancel")}
+              </Button>
+              <Button
+                loading={create.isPending || update.isPending}
+                disabled={
+                  editing
+                    ? !name.trim()
+                    : !selected || (namedProvider && !name.trim())
                 }
-              }}
-            >
-              {editing ? t("Save name") : t("Continue")}
-            </Button>
-          </>
+                onClick={() => {
+                  if (editing)
+                    update.mutate({ id: editing.id, name: name.trim() });
+                  else if (namedProvider) create.mutate(provider);
+                }}
+              >
+                {editing ? t("Save name") : t("Continue")}
+              </Button>
+            </>
+          )
         }
       >
         <div className={styles.form}>
           <ErrorNotice errors={[create.error, update.error]} />
-          {!editing && (
+          {!editing && !connections.length && (
+            <CatalogNotice catalog={catalog} />
+          )}
+          {!editing && connections.length > 0 && (
             <ChoiceField
+              placeholder={t("Choose a provider")}
               label={t("Provider")}
               layout="stacked"
               value={provider}
-              onValueChange={(value) =>
-                setProvider(value as Schema<"AccountConnection">["provider"])
-              }
+              disabled={create.isPending}
+              onValueChange={(value) => {
+                setName(undefined);
+                setProvider(value);
+                create.reset();
+              }}
               options={connections.map((item) => ({
                 value: item.provider,
                 label: item.label,
@@ -1004,13 +1124,11 @@ export function SubscriptionAccounts({
               value={name}
               onChange={setName}
             />
-          ) : (
-            <p>
-              {t(
-                "This provider shares one account across the server. Continue to manage it.",
-              )}
-            </p>
-          )}
+          ) : selected ? (
+            renderConnection(selected)
+          ) : connections.length ? (
+            <p>{t("Choose a provider")}</p>
+          ) : null}
         </div>
       </ModalFrame>
       <ModalFrame
@@ -1031,7 +1149,12 @@ export function SubscriptionAccounts({
         title={login?.name ?? t("Sign in")}
         closeLabel={t("Done")}
       >
-        {login && renderLogin(login)}
+        {login &&
+          (loginConnection ? (
+            renderConnection(loginConnection, login.id)
+          ) : (
+            <p>{t("Provider details unavailable")}</p>
+          ))}
       </ModalFrame>
       <ModalFrame
         open={!!deleting}
@@ -1062,8 +1185,39 @@ export function SubscriptionAccounts({
           </>
         }
       >
+        {deleting && memberships(deleting).length > 0 && (
+          <p>
+            {t("Account groups")}:{" "}
+            {memberships(deleting)
+              .map((group) => group.name)
+              .join(", ")}
+          </p>
+        )}
         <ErrorNotice error={remove.error} />
       </ModalFrame>
+      {onboarding && (
+        <GroupOnboarding
+          account={onboarding}
+          groups={groups.filter(
+            (group) =>
+              group.provider === onboarding.provider &&
+              !memberships(onboarding).includes(group),
+          )}
+          onSaved={(group) => {
+            setConfirmation(
+              t("Added {{account}} to {{group}}.", {
+                account: onboarding.name,
+                group: group.name,
+              }),
+            );
+            setOnboarding(null);
+          }}
+          close={() => setOnboarding(null)}
+        />
+      )}
+      {signingOut && (
+        <ManagedLogout account={signingOut} close={() => setSigningOut(null)} />
+      )}
       {reset && (
         <ResetVoucher
           key={reset.id}
@@ -1077,24 +1231,63 @@ export function SubscriptionAccounts({
   );
 }
 
+function ManagedLogout({
+  account,
+  close,
+}: {
+  account: Account;
+  close: () => void;
+}) {
+  const logout = useLogout(account.provider, account.id, close);
+  return (
+    <LogoutDialog
+      open
+      setLogoutOpen={close}
+      provider={account.name}
+      managed
+      logout={logout}
+    />
+  );
+}
+
+function CatalogNotice({
+  catalog,
+}: {
+  catalog: ReturnType<typeof useSubscriptions>;
+}) {
+  const { t } = useTranslation();
+  if (catalog.error)
+    return (
+      <ErrorNotice error={catalog.error} retry={() => void catalog.refetch()} />
+    );
+  if (!catalog.data) return null;
+  const { providers, accounts } = catalog.data;
+  if (
+    providers?.length &&
+    accounts.every(
+      (view) =>
+        view.provider_installed === false ||
+        providers.some(
+          (provider) => provider.provider === view.account.provider,
+        ),
+    )
+  )
+    return null;
+  return (
+    <div className={styles.row} role="alert">
+      {t("Provider details unavailable")}
+      <Button variant="outline" onClick={() => void catalog.refetch()}>
+        {t("Retry")}
+      </Button>
+    </div>
+  );
+}
+
 export function AccountGroups() {
   const { t } = useTranslation();
-  const { client } = useTransport();
-  const choices = useQuery({
-    queryKey: ["model-choices"],
-    queryFn: ({ signal }) =>
-      result(client.GET("/api/models/choices", { signal })),
-  });
-  const connections = [
-    ...new Map(
-      (choices.data?.connections ?? []).flatMap((item) =>
-        item.account?.supports_groups
-          ? [[item.account.provider, item.account] as const]
-          : [],
-      ),
-    ).values(),
-  ];
-  const catalog = useSubscriptions();
+  const catalog = useSubscriptions(true, true);
+  const connections =
+    catalog.data?.providers?.filter((item) => item.supports_groups) ?? [];
   const [params, setParams] = useSearchParams();
   const [filter, setFilter] = useState("");
   const id = params.get("group");
@@ -1105,19 +1298,42 @@ export function AccountGroups() {
         .toLowerCase()
         .includes(filter.toLowerCase()),
     ) ?? [];
-  if (id)
+  const sources = useSources(!!id);
+  const drafts = useContext(DraftContext);
+  const draftPath = params.get("draft");
+  if (
+    id === "new" &&
+    draftPath?.startsWith("subscription_groups/") &&
+    drafts.has(draftPath)
+  ) {
+    const path = draftPath;
+    return <SourceDocument key={path} path={path} isNew accountGroup />;
+  }
+  if (id && id !== "new") {
+    const path = sources.data?.sources.find(
+      (item) =>
+        item.resource_kind === "subscription_group" &&
+        item.resource_ids.includes(id),
+    )?.relative_path;
+    if (path) return <SourceDocument key={path} path={path} accountGroup />;
     return (
-      <GroupEditorEntry
-        key={id}
-        id={id}
-        accounts={accounts}
-        connections={connections}
-        close={() => setParams({ tab: "groups" })}
-      />
+      <>
+        <Link to={groupPath()}>{t("Account groups")}</Link>
+        <ErrorNotice
+          error={sources.error}
+          retry={() => void sources.refetch()}
+        />
+        {!sources.error && (
+          <p role="status">
+            {sources.isPending ? t("Loading groups…") : t("Group not found.")}
+          </p>
+        )}
+      </>
     );
+  }
   return (
     <section className={styles.section} aria-label={t("Account groups")}>
-      <ErrorNotice error={catalog.error} />
+      <CatalogNotice catalog={catalog} />
       {catalog.isPending && <p role="status">{t("Loading groups…")}</p>}
       <div className={styles.listToolbar}>
         {!catalog.data?.groups.length && (
@@ -1132,24 +1348,35 @@ export function AccountGroups() {
             onChange={setFilter}
           />
         )}
-        <Button onClick={() => setParams({ tab: "groups", group: "new" })}>
-          <PlusIcon aria-hidden="true" />
-          {t("Add group")}
-        </Button>
+        {connections.length > 0 && (
+          <NewResourceButton
+            kind="subscription_group"
+            label={t("Add group")}
+            initial={{ provider: connections[0].provider }}
+          />
+        )}
       </div>
+      <DraftLinks kinds={["subscription_group"]} search={filter} />
       <div className={styles.rows}>
         {groups.map((item) => (
           <article key={item.id} className={styles.row}>
             <div className={styles.identity}>
               <strong>{item.name}</strong>
               <span>
-                {item.provider} -{" "}
+                {connections.find(
+                  (connection) => connection.provider === item.provider,
+                )?.label ?? item.provider}{" "}
+                ·{" "}
                 {item.strategy === "weighted" ? t("By weight") : t("In order")}{" "}
-                -{" "}
-                {t("{{count}} accounts", { count: item.accounts?.length ?? 0 })}
+                ·{" "}
+                {item.accounts?.length === 1
+                  ? t("1 account")
+                  : t("{{count}} accounts", {
+                      count: item.accounts?.length ?? 0,
+                    })}
                 {item.allow_credits
-                  ? ` - ${t("Credits allowed")}`
-                  : ` - ${t("Included allowance only")}`}
+                  ? ` · ${t("Credits allowed")}`
+                  : ` · ${t("Included allowance only")}`}
               </span>
               <div className={styles.members}>
                 {item.accounts?.map((member) => {
@@ -1175,7 +1402,12 @@ export function AccountGroups() {
                       : status && t(status.label);
                   return (
                     <span key={member.account} data-tone={status?.tone}>
-                      {view?.account.name ?? t("Deleted account")}
+                      {view?.account.name ??
+                        (catalog.isSuccess
+                          ? t("{{value}} (unavailable)", {
+                              value: member.account,
+                            })
+                          : member.account)}
                       {detail && (
                         <span className={styles.memberDetail}> · {detail}</span>
                       )}
@@ -1195,7 +1427,7 @@ export function AccountGroups() {
             </Button>
           </article>
         ))}
-        {!catalog.isPending && !groups.length && (
+        {catalog.isSuccess && !!connections.length && !groups.length && (
           <p className={layout.emptySection}>
             {catalog.data?.groups.length
               ? t("No matching groups.")
@@ -1392,420 +1624,5 @@ function VoucherDetails({ voucher }: { voucher: Schema<"ResetCredit"> }) {
           : t("Expiry not provided")}
       </span>
     </div>
-  );
-}
-
-type GroupEditorProps = {
-  accounts: AccountView[];
-  connections: Schema<"AccountConnection">[];
-  close: () => void;
-};
-type GroupSource = {
-  group: Group;
-  path: string;
-  digest: string;
-  writable: boolean;
-};
-
-function GroupEditorEntry({ id, ...props }: GroupEditorProps & { id: string }) {
-  const { t } = useTranslation();
-  const { client } = useTransport();
-  const sources = useQuery({
-    queryKey: ["configuration-sources"],
-    queryFn: ({ signal }) =>
-      result(client.GET("/api/configuration/sources", { signal })),
-    enabled: id !== "new",
-  });
-  const path = sources.data?.sources.find(
-    (item) =>
-      item.resource_kind === "subscription_group" &&
-      item.resource_ids.includes(id),
-  )?.relative_path;
-  const source = useQuery({
-    queryKey: ["subscription-group-source", id],
-    enabled: !!path,
-    gcTime: 0,
-    queryFn: async ({ signal }): Promise<GroupSource> => {
-      const saved = await result(
-        client.GET("/api/configuration/sources/{relative_path}", {
-          params: { path: { relative_path: path! } },
-          signal,
-        }),
-      );
-      const group = readDocument(saved.content ?? "")?.toJS() as
-        Group | undefined;
-      if (group?.id !== id || group.kind !== "subscription_group")
-        throw new Error(t("Group not found."));
-      return {
-        group,
-        path: path!,
-        digest: saved.source_digest,
-        writable: saved.writable,
-      };
-    },
-  });
-  if (id === "new" || source.data)
-    return <GroupEditor {...props} source={source.data} />;
-  return (
-    <section className={styles.groupDetail}>
-      <Button variant="ghost" className={styles.back} onClick={props.close}>
-        <ArrowLeftIcon />
-        {t("Account groups")}
-      </Button>
-      <ErrorNotice error={sources.error || source.error} />
-      {(sources.isPending || (path && source.isPending)) && (
-        <p role="status">{t("Loading groups…")}</p>
-      )}
-      {sources.isSuccess && !path && (
-        <p role="status">{t("Group not found.")}</p>
-      )}
-    </section>
-  );
-}
-
-function GroupEditor({
-  source,
-  accounts,
-  connections,
-  close,
-}: GroupEditorProps & { source?: GroupSource }) {
-  const { t } = useTranslation();
-  const { client } = useTransport();
-  const queries = useQueryClient();
-  // Freeze the source and its digest together when opening this edit session.
-  const [baseline] = useState(source);
-  const initial = baseline?.group;
-  const [draft, setDraft] = useState<Group>(
-    () =>
-      initial ?? {
-        schema_version: "1",
-        kind: "subscription_group",
-        id: `group-${crypto.randomUUID().slice(0, 8)}`,
-        name: "New group",
-        provider: connections[0]?.provider ?? "",
-        strategy: "ordered",
-        allow_credits: false,
-        accounts: [],
-      },
-  );
-  const [deleteConfirm, setDeleteConfirm] = useState(false);
-  const relativePath = baseline?.path ?? `subscription_groups/${draft.id}.yaml`;
-  const writable = baseline?.writable ?? true;
-  const saved = () => {
-    void queries.invalidateQueries();
-    close();
-  };
-  const save = useMutation({
-    mutationFn: () =>
-      result(
-        client.PUT("/api/configuration/sources/{relative_path}", {
-          params: { path: { relative_path: relativePath } },
-          body: {
-            content: JSON.stringify(draft, null, 2),
-            ...(baseline && { expected_source_digest: baseline.digest }),
-          },
-        }),
-      ),
-    onSuccess: saved,
-  });
-  const remove = useMutation({
-    mutationFn: () =>
-      result(
-        client.DELETE("/api/configuration/sources/{relative_path}", {
-          params: { path: { relative_path: relativePath } },
-        }),
-      ),
-    onSuccess: saved,
-  });
-  const members = draft.accounts ?? [];
-  const availableMembers = accounts.filter(
-    ({ account }) =>
-      account.provider === draft.provider &&
-      !members.some((item) => item.account === account.id),
-  );
-  const setMembers = (value: typeof members) =>
-    setDraft({ ...draft, accounts: value });
-  function move(index: number, offset: number) {
-    const next = [...members];
-    const other = index + offset;
-    [next[index], next[other]] = [next[other], next[index]];
-    setMembers(next);
-  }
-  const busy = save.isPending || remove.isPending;
-  return (
-    <section className={styles.groupDetail} aria-label={t("Group details")}>
-      <Button
-        variant="ghost"
-        className={styles.back}
-        onClick={close}
-        disabled={busy}
-      >
-        <ArrowLeftIcon />
-        {t("Account groups")}
-      </Button>
-      <header className={styles.heading}>
-        <div>
-          <h2>{initial ? initial.name : t("New account group")}</h2>
-          <p>{t("Choose accounts for future runs.")}</p>
-        </div>
-      </header>
-      <ErrorNotice
-        error={save.error || remove.error}
-        message={
-          save.error instanceof ApiError && save.error.status === 409
-            ? t(
-                "The group changed elsewhere. Your edits are still here. Reopen the group to edit the saved version.",
-              )
-            : undefined
-        }
-      />
-      <fieldset className={styles.groupFields} disabled={!writable || busy}>
-        <SettingsSection>
-          <TextField
-            label={t("Group name")}
-            value={draft.name}
-            onChange={(name) => setDraft({ ...draft, name })}
-          />
-          <ChoiceField
-            label={t("Provider")}
-            value={draft.provider}
-            disabled={!!initial}
-            onValueChange={(provider) =>
-              setDraft({
-                ...draft,
-                provider,
-                accounts: [],
-                allow_credits: false,
-              })
-            }
-            options={connections.map((item) => ({
-              value: item.provider,
-              label: item.label,
-            }))}
-          />
-          <ChoiceField
-            label={t("Scheduling")}
-            value={draft.strategy ?? "ordered"}
-            onValueChange={(strategy) =>
-              setDraft({
-                ...draft,
-                strategy: strategy as "ordered" | "weighted",
-              })
-            }
-            options={[
-              {
-                value: "ordered",
-                label: t("In order"),
-              },
-              {
-                value: "weighted",
-                label: t("By weight"),
-              },
-            ]}
-          />
-          {connections.some(
-            (item) =>
-              item.provider === draft.provider && item.supports_allow_credits,
-          ) && (
-            <ChoiceField
-              label={t("Rechargeable credits")}
-              value={draft.allow_credits ? "allow" : "deny"}
-              onValueChange={(value) =>
-                setDraft({ ...draft, allow_credits: value === "allow" })
-              }
-              options={[
-                { value: "deny", label: t("Included allowance only") },
-                {
-                  value: "allow",
-                  label: t("Allow extra credits"),
-                },
-              ]}
-            />
-          )}
-          {connections.some(
-            (item) =>
-              item.provider === draft.provider && item.supports_allow_credits,
-          ) &&
-            draft.allow_credits && (
-              <p className={styles.help}>
-                {t(
-                  "Uses credits after the included allowance. Usage may go slightly over the limit.",
-                )}
-              </p>
-            )}
-        </SettingsSection>
-        <SettingsSection
-          title={t("Accounts")}
-          description={
-            draft.strategy === "weighted"
-              ? t(
-                  "Higher weights get more runs. A run keeps its account while it remains eligible.",
-                )
-              : t(
-                  "Tries accounts from top to bottom. Put your preferred account first.",
-                )
-          }
-        >
-          <FormField
-            className={styles.memberField}
-            hideLabel
-            label={
-              draft.strategy === "weighted"
-                ? t("Members and weights")
-                : t("Members in selection order")
-            }
-          >
-            <div className={styles.form}>
-              {members.map((member, index) => (
-                <div className={styles.member} key={member.account}>
-                  <span className={styles.memberNumber}>{index + 1}</span>
-                  <span>
-                    {accounts.find((item) => item.account.id === member.account)
-                      ?.account.name ?? t("Deleted account")}
-                  </span>
-                  {draft.strategy === "weighted" && (
-                    <Input
-                      aria-label={t("Weight for member {{number}}", {
-                        number: index + 1,
-                      })}
-                      type="number"
-                      min={1}
-                      max={1000}
-                      value={member.weight ?? 1}
-                      onChange={(event) =>
-                        setMembers(
-                          members.map((item, i) =>
-                            i === index
-                              ? { ...item, weight: Number(event.target.value) }
-                              : item,
-                          ),
-                        )
-                      }
-                    />
-                  )}
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={index === 0}
-                    onClick={() => move(index, -1)}
-                  >
-                    {t("Up")}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={index === members.length - 1}
-                    onClick={() => move(index, 1)}
-                  >
-                    {t("Down")}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() =>
-                      setMembers(members.filter((_, i) => i !== index))
-                    }
-                  >
-                    {t("Remove")}
-                  </Button>
-                </div>
-              ))}
-              {!members.length && (
-                <p>
-                  {availableMembers.length
-                    ? t("Choose the accounts this group can use.")
-                    : t(
-                        "Connect an account in Subscription accounts before using this group.",
-                      )}
-                </p>
-              )}
-              {availableMembers.length > 0 && (
-                <ChoiceField
-                  label={t("Add member")}
-                  placeholder={t("Choose an account")}
-                  value=""
-                  onValueChange={(account) => {
-                    if (account)
-                      setMembers([...members, { account, weight: 1 }]);
-                  }}
-                  options={availableMembers.map(({ account }) => ({
-                    value: account.id,
-                    label: account.name,
-                  }))}
-                />
-              )}
-            </div>
-          </FormField>
-          {!writable && (
-            <p>
-              {t(
-                "This group is read-only here. Edit its configuration file instead.",
-              )}
-            </p>
-          )}
-        </SettingsSection>
-      </fieldset>
-      <div className={styles.editorFooter}>
-        <p className={styles.help}>
-          {JSON.stringify(draft) !== JSON.stringify(initial)
-            ? t("Unsaved changes")
-            : t("Saved configuration")}
-        </p>
-        <div className={styles.actions}>
-          {initial && (
-            <Button
-              variant="ghost"
-              disabled={!writable || save.isPending}
-              loading={remove.isPending}
-              onClick={() => setDeleteConfirm(true)}
-            >
-              {t("Delete group…")}
-            </Button>
-          )}
-          <Button variant="outline" disabled={busy} onClick={close}>
-            {t("Cancel")}
-          </Button>
-          <Button
-            loading={save.isPending}
-            disabled={!draft.name.trim() || !writable || remove.isPending}
-            onClick={() => save.mutate()}
-          >
-            {t("Save")}
-          </Button>
-        </div>
-      </div>
-      <ModalFrame
-        open={deleteConfirm}
-        onOpenChange={(open) => {
-          if (!busy) setDeleteConfirm(open);
-        }}
-        title={t("Delete account group?")}
-        description={t(
-          "Update models that reference this group before deleting it.",
-        )}
-        closeLabel={t("Close")}
-        footer={
-          <>
-            <Button
-              variant="outline"
-              disabled={busy}
-              onClick={() => setDeleteConfirm(false)}
-            >
-              {t("Cancel")}
-            </Button>
-            <Button
-              variant="destructive"
-              loading={remove.isPending}
-              disabled={!writable || save.isPending}
-              onClick={() => remove.mutate()}
-            >
-              {t("Delete group")}
-            </Button>
-          </>
-        }
-      >
-        <ErrorNotice error={remove.error} />
-      </ModalFrame>
-    </section>
   );
 }

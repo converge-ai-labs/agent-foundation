@@ -23,6 +23,11 @@ const ownershipByKind: Record<string, ResourceOwnership> = {
     backPath: "/settings/agents",
     backLabel: "Agents",
   },
+  subscription_group: {
+    navPath: "/settings/accounts",
+    backPath: "/settings/accounts?tab=groups",
+    backLabel: "Account groups",
+  },
   model: {
     navPath: "/settings/models",
     backPath: "/settings/models",

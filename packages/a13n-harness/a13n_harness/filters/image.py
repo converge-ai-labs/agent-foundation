@@ -177,6 +177,11 @@ def _screenshot_geometry(message: ModelRequest) -> dict[str, _ImageGeometry]:
     result: dict[str, _ImageGeometry] = {}
     for part in message.parts:
         if isinstance(part, ToolReturnPart) and isinstance(part.metadata, dict):
+            geometries = part.metadata.get("a13n.image.geometries")
+            if isinstance(geometries, dict):
+                for image_id, mode in geometries.items():
+                    if isinstance(image_id, str) and mode in ("pixel", "normalized"):
+                        result[image_id] = mode
             identifier = part.metadata.get("a13n.image.identifier")
             geometry = part.metadata.get("a13n.image.geometry")
             if isinstance(identifier, str) and geometry in ("pixel", "normalized"):

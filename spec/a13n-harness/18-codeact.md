@@ -94,6 +94,8 @@ The selector never infers eligibility from final name, description, JSON Schema,
 
 An effective true policy means only that the owner supports programmatic invocation from restricted CodeAct subject to normal runtime checks. It does not imply bypassed approval, inheritance to another Agent, read-only behavior, idempotency, retry safety, determinism, or transactional behavior.
 
+The Computer Toolset opts in its available desktop, batch, clipboard, and Accessibility tools. The optional Overlay Capability opts in `overlay_set`. Both runners preserve [Live Desktop admission](08-environment-integration.md#screen-streaming-and-live-control) when a share is active.
+
 The effective execution catalog is the intersection of:
 
 - tools present in the current run-step's final `ToolManager` directory;
@@ -233,11 +235,15 @@ A nested [skill review pause](09-context-and-memory.md#catalog-exposure-and-revi
 
 The runner settles successfully with `codeact.status: paused_for_skill_review`, the inline state, started and completed call information, and `skill_reviews` containing the nested checkpoints and call ordinals. It reports uncertain side effects when a started call failed, was cancelled, or deferred. An inline feed resets its interpreter; a program leaves the inline interpreter unchanged. Explicitly stored values persist. The return includes complete skill text with a read receipt when eligible and within the output limits; when the ordinary budget is exhausted, the 4 KiB diagnostic allowance retains an actionable, non-inline checkpoint.
 
-For a nested `ToolReturn`, `return_value` is the value visible to restricted code. Supported supplemental model content remains outside Monty and is appended to the successful outer `ToolReturn` in nested-call order. Harness lowers only this outer settlement into native multimodal tool-result content under the [tool-content contract](07-tool-execution.md#approval-and-deferred-calls); no supplement is integrated as authored user input. Nested metadata remains available to owning hooks and usage producers but is not exposed to Monty or merged into outer metadata. Unsupported supplemental content fails closed instead of being converted through object representation.
+For a nested `ToolReturn`, `return_value` is the value visible to restricted code. Supported supplemental model content remains outside Monty and is appended to the successful outer `ToolReturn` in nested-call order. Harness lowers only this outer settlement into native multimodal tool-result content under the [tool-content contract](07-tool-execution.md#approval-and-deferred-calls); no supplement is integrated as authored user input. Live projects supplemental context once, on the outer result. Unsupported supplemental content fails closed instead of being converted through object representation.
+
+Owning hooks and usage producers retain access to nested metadata; Monty receives none of it. For actionable screenshots, the runner records the matching image identifiers and `pixel` or `normalized` geometry in `a13n.image.geometries` on the outer result. This preserves [image preparation](16-input-model-and-output.md) rules without granting Host display permission for other images in the result.
 
 ## Timeout, Cancellation, and Cleanup
 
 `timeout_seconds` is the deadline that requests cancellation of the Monty feed and admitted Host calls. CodeAct cancels and drains its admitted callback tasks before releasing runtime ownership. Wall-clock completion may exceed the deadline when an in-process tool is slow to cooperate.
+
+Live Desktop revocation cooperatively stops an active `run_code` or `run_program` at a sandbox boundary. It wakes timer waits, stops queued callbacks, and lets dispatched callbacks settle under the existing timeout. The runner returns a bounded failure with the interruption reason and started-call ledger. An interrupted inline feed resets its interpreter; an interrupted program leaves the inline interpreter unchanged.
 
 External task cancellation follows the same drain rule and then re-raises `asyncio.CancelledError`. Timeout returns a bounded typed tool failure. Neither outcome implies rollback. A provider may have accepted a side effect before cancellation became observable.
 
