@@ -17211,10 +17211,16 @@ export interface components {
       attributes: {
         [key: string]: components["schemas"]["JsonValue"];
       };
+      /** Cost Details */
+      cost_details?: {
+        [key: string]: string;
+      };
       /** Cost Usd */
       cost_usd: string | null;
       /** Ended At */
       ended_at: string | null;
+      /** Environment */
+      environment?: string | null;
       /** Events */
       events: components["schemas"]["SpanEvent"][];
       /** Id */
@@ -17228,16 +17234,26 @@ export interface components {
       links: components["schemas"]["SpanLink"][];
       /** Model */
       model: string | null;
+      /** Model Parameters */
+      model_parameters?: {
+        [key: string]: components["schemas"]["JsonValue"];
+      };
       /** Name */
       name: string;
       output: components["schemas"]["JsonValue"];
       /** Parent Id */
       parent_id: string | null;
+      /** Release */
+      release?: string | null;
       /** Resource Attributes */
       resource_attributes: {
         [key: string]: components["schemas"]["JsonValue"];
       };
       scope: components["schemas"]["InstrumentationScope"] | null;
+      /** Session Id */
+      session_id?: string | null;
+      /** Session Url */
+      session_url?: string | null;
       /** Source Url */
       source_url: string | null;
       /**
@@ -17252,12 +17268,22 @@ export interface components {
       status: "ok" | "error";
       /** Status Message */
       status_message: string | null;
+      /** Tags */
+      tags?: string[];
+      /** Time To First Token Seconds */
+      time_to_first_token_seconds?: number | null;
       /** Trace Id */
       trace_id: string;
+      /** Trace Name */
+      trace_name?: string | null;
       /** Usage */
       usage: {
         [key: string]: number;
       };
+      /** User Id */
+      user_id?: string | null;
+      /** Version */
+      version?: string | null;
     };
     /**
      * SpanEvent
@@ -17321,6 +17347,8 @@ export interface components {
        * @enum {string}
        */
       status: "ok" | "error";
+      /** Time To First Token Seconds */
+      time_to_first_token_seconds?: number | null;
       /** Trace Id */
       trace_id: string;
       /**
@@ -17370,6 +17398,8 @@ export interface components {
        *       "output",
        *       "attributes",
        *       "resource_attributes",
+       *       "model_parameters",
+       *       "cost_details",
        *       "events",
        *       "links",
        *       "usage"
@@ -17388,6 +17418,8 @@ export interface components {
        * @enum {string}
        */
       status: "ok" | "error";
+      /** Time To First Token Seconds */
+      time_to_first_token_seconds?: number | null;
       /** Trace Id */
       trace_id: string;
       usage: components["schemas"]["Preview"];

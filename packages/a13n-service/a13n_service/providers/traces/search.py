@@ -132,21 +132,35 @@ def matches_root(span: Span, query: SpanQuery) -> bool:
     )
 
 
+_CONTENT_ATTRIBUTES = {
+    "a13n.input",
+    "a13n.output",
+    "gen_ai.input.messages",
+    "gen_ai.output.messages",
+    "gen_ai.system_instructions",
+    "gen_ai.tool.call.arguments",
+    "gen_ai.tool.call.result",
+    "langfuse.observation.input",
+    "langfuse.observation.output",
+    "langfuse.trace.input",
+    "langfuse.trace.output",
+    "pydantic_ai.all_messages",
+    "final_result",
+}
+
+
 def summary(span: Span) -> Span:
     return span.model_copy(
         update={
-            "status_message": redact_json(span.status_message),
+            **span.redacted_context(),
             "input": None,
             "output": None,
             "events": [],
             "links": [],
             "resource_attributes": {},
+            "model_parameters": {},
             "attributes": redact_json(
-                {
-                    key: value
-                    for key, value in span.attributes.items()
-                    if key not in {"a13n.input", "a13n.output", "gen_ai.input.messages", "gen_ai.output.messages"}
-                }
+                {key: value for key, value in span.attributes.items() if key not in _CONTENT_ATTRIBUTES}
             ),
         }
     )

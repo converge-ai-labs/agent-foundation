@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, JsonValue, SecretStr, ValidationError
 from a13n_service.infra import cursors
 from a13n_service.infra.errors import ServiceError
 from a13n_service.providers.traces import (
+    MAX_PAGES,
     Span,
     SpanPage,
     SpanQuery,
@@ -36,13 +37,12 @@ from a13n_service.providers.traces.search import (
 
 MAX_SUMMARY_BYTES = 8 * 1024 * 1024
 MAX_ROOTS = 5_000
-MAX_PAGES = 500
 METRIC_BATCH = 100
 METRIC_ROWS = 1_000
 
 _OBSERVATIONS = "/api/public/v2/observations"
-_FIELDS = "core,basic,io,metadata,model,usage,metrics"
-_OVERVIEW_FIELDS = "core,basic,metadata,model,usage"
+_FIELDS = "core,basic,io,metadata,model,usage,metrics,time,trace_context"
+_OVERVIEW_FIELDS = "core,basic,metadata,model,usage,metrics,time,trace_context"
 # The metadata namespaces holding the span's OTel attributes, resource attributes and instrumentation scope.
 _EXPANDED = "attributes,resourceAttributes,scope"
 
@@ -58,13 +58,14 @@ class _Page(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class Langfuse:
-    """One Langfuse project: its key pair both ingests spans and reads them back."""
+    """One Langfuse project, with the same credentials for ingestion and query."""
 
     type: ClassVar[TraceBackendType] = "langfuse"
     url: str
-    public_key: str
+    public_key: str | None
     secret_key: str = field(repr=False)
     timeout: float  # bounds each query
+    project_id: str | None = None
 
     @classmethod
     def configure(
@@ -74,10 +75,13 @@ class Langfuse:
         secret_key: SecretStr | None,
         *,
         timeout: float,
+        project_id: str | None = None,
     ) -> Self:
-        if url is None or public_key is None or secret_key is None:
-            raise ValueError("telemetry: Langfuse needs trace_url, langfuse_public_key and langfuse_secret_key")
-        return cls(url, public_key, secret_key.get_secret_value(), timeout)
+        if not url or secret_key is None or not secret_key.get_secret_value().strip():
+            raise ValueError("telemetry: Langfuse needs trace_url and langfuse_secret_key")
+        if (project_id is None) == (public_key is None):
+            raise ValueError("telemetry: Langfuse needs exactly one of langfuse_project_id and langfuse_public_key")
+        return cls(url, public_key, secret_key.get_secret_value(), timeout, project_id)
 
     @property
     def otlp_endpoint(self) -> str:
@@ -90,11 +94,15 @@ class Langfuse:
 
     @property
     def _auth_headers(self) -> dict[str, str]:
+        if self.project_id is not None:
+            return {"Authorization": f"Bearer {self.secret_key}", "langfuse-project-id": self.project_id}
         pair = base64.b64encode(f"{self.public_key}:{self.secret_key}".encode()).decode()
         return {"Authorization": f"Basic {pair}"}
 
     @property
     def query_identity(self) -> str:
+        if self.project_id is not None:
+            return cursors.query_owner(self.type, self.url, "bearer", self.project_id, self.secret_key)
         return cursors.query_owner(self.type, self.url, self.public_key, self.secret_key)
 
     async def search_traces(self, query: SearchQuery, owner: str) -> TraceSearchPage:
@@ -295,7 +303,6 @@ class Langfuse:
         }
         if query.cursor is not None:
             params["cursor"] = query.cursor
-        # The key pair that ingests spans also reads them.
         body = await read_json(
             self.type,
             "GET",
@@ -307,13 +314,13 @@ class Langfuse:
         try:
             page = _Page.model_validate(body)
             return SpanPage(items=[self._span(row) for row in page.data], next_cursor=page.meta.cursor)
-        except ValidationError as error:
+        except (ValueError, TypeError) as error:
             raise unavailable(self.type) from error
 
     def _span(self, row: Mapping[str, JsonValue]) -> Span:
         metadata, level = row.get("metadata"), row.get("level")
         scope = _namespace(metadata, "scope")
-        return Span.model_validate(
+        span = Span.model_validate(
             {
                 "trace_id": row.get("traceId"),
                 "id": row.get("id"),
@@ -328,6 +335,16 @@ class Langfuse:
                 "model": row.get("providedModelName") or row.get("model"),
                 "usage": row.get("usageDetails") or {},
                 "cost_usd": row.get("totalCost"),
+                "cost_details": row.get("costDetails") or {},
+                "model_parameters": parse_json_map(row.get("modelParameters")),
+                "environment": row.get("environment"),
+                "version": row.get("version"),
+                "release": row.get("release"),
+                "trace_name": row.get("traceName"),
+                "session_id": row.get("sessionId"),
+                "user_id": row.get("userId"),
+                "tags": row.get("tags") or [],
+                "time_to_first_token_seconds": row.get("timeToFirstToken"),
                 "input": parse_json_text(row.get("input")),
                 "output": parse_json_text(row.get("output")),
                 "attributes": _namespace(metadata, "attributes"),
@@ -337,15 +354,31 @@ class Langfuse:
                 "events": [],
                 "links": [],
                 "source_url": self._source_url(row),
+                "session_url": self._session_url(row),
             }
         )
+        completion = row.get("completionStartTime")
+        if span.time_to_first_token_seconds is None and isinstance(completion, str):
+            elapsed = datetime.fromisoformat(completion) - span.started_at
+            return span.model_copy(update={"time_to_first_token_seconds": elapsed.total_seconds()})
+        return span
 
     def _source_url(self, row: Mapping[str, JsonValue]) -> str | None:
         """The trace in the Langfuse UI, which shares the API origin; settings refuse credentials in that URL."""
         project, trace = row.get("projectId"), row.get("traceId")
         if not isinstance(project, str) or not isinstance(trace, str):
             return None
-        return f"{self.url}/project/{quote(project, safe='')}/traces/{quote(trace, safe='')}"
+        url = f"{self.url}/project/{quote(project, safe='')}/traces/{quote(trace, safe='')}"
+        span_id = row.get("id")
+        if row.get("parentObservationId") is not None and isinstance(span_id, str):
+            return f"{url}?observation={quote(span_id, safe='')}"
+        return url
+
+    def _session_url(self, row: Mapping[str, JsonValue]) -> str | None:
+        project, session = row.get("projectId"), row.get("sessionId")
+        if not isinstance(project, str) or not isinstance(session, str):
+            return None
+        return f"{self.url}/project/{quote(project, safe='')}/sessions/{quote(session, safe='')}"
 
 
 def _namespace(metadata: JsonValue, name: str) -> dict[str, JsonValue]:

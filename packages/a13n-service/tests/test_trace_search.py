@@ -508,6 +508,42 @@ def test_logfire_history_limits_deduplication_to_selected_traces() -> None:
         assert spans == [("child", "0.2"), ("root", "0.1")]
 
 
+async def test_logfire_search_omits_root_payloads_and_their_attribute_copies(service, backend: Backend) -> None:
+    configure(service, backend, "logfire")
+    attributes = {
+        **scope(service),
+        "run.label.order_id": "order-42",
+        "langfuse.trace.tags": ["Bearer private-token"],
+        "a13n.input": "private request",
+        "a13n.output": "private answer",
+        "langfuse.observation.input": '{"prompt":"private request"}',
+        "langfuse.observation.output": "private answer",
+        "langfuse.trace.input": "private request",
+        "langfuse.trace.output": "private answer",
+        "gen_ai.system_instructions": "private instructions",
+        "gen_ai.input.messages": "private request",
+        "gen_ai.output.messages": "private answer",
+        "gen_ai.tool.call.arguments": "private arguments",
+        "gen_ai.tool.call.result": "private result",
+        "pydantic_ai.all_messages": "private history",
+        "final_result": "private result",
+    }
+    row = logfire_row("1" * 16, attributes)
+    row.update(total=1, remaining=1, duration_seconds_text="1", trace_cost_text=None)
+    backend.answer(metrics_page(row))
+    result = await service.client.get(f"{service.api}/traces/search", params=PARAMS)
+    assert result.status_code == 200, result.text
+    root = result.json()["items"][0]["root"]
+    assert root["tags"] == ["Bearer [REDACTED]"]
+    assert root["attributes"] == {
+        **scope(service),
+        "run.label.order_id": "order-42",
+        "langfuse.trace.tags": root["tags"],
+    }
+    assert root["input"] is root["output"] is None
+    assert "private" not in result.text
+
+
 async def test_logfire_rechecks_roots_and_rejects_truncated_pages(service: SimpleNamespace, backend: Backend) -> None:
     configure(service, backend, "logfire")
     for attributes, total in (({}, 1), (scope(service), 2)):

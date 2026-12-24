@@ -2597,6 +2597,8 @@
   "Trace level": "Rastreamento",
   "Trace query disabled": "Consulta de rastros desativada",
   "Value": "Valor",
+  "Release": "Versão",
+  "View session in {{provider}}": "Ver sessão no {{provider}}",
   "View in {{provider}}": "Ver em {{provider}}",
   "Warning": "Alerta",
   "by": "por",

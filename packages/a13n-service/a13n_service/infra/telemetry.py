@@ -59,8 +59,13 @@ class Gauge:
         return [Observation(value, dict(attributes)) for attributes, value in list(self._values.items())]
 
 
-def _resource() -> Resource:
-    return Resource.create({"service.name": "a13n-service", "service.version": version("a13n-service")})
+def _resource(environment: str | None = None, release: str | None = None) -> Resource:
+    attributes = {"service.name": "a13n-service", "service.version": version("a13n-service")}
+    if environment is not None:
+        attributes["deployment.environment.name"] = environment
+    if release is not None:
+        attributes["langfuse.release"] = release
+    return Resource.create(attributes)
 
 
 def serve_metrics(host: str, port: int) -> None:
@@ -170,6 +175,8 @@ def attempt_observation(
         ):
             attributes[attribute] = value
     return HarnessObservationContext(
+        name="a13n_service.attempt",
+        labels=("a13n-service", "revision" if agent_revision_id is not None else "snapshot"),
         session_id=thread_id,
         metadata={key.removeprefix(_METADATA): value for key, value in metadata.items()},
         root_attributes=attributes,
@@ -178,7 +185,12 @@ def attempt_observation(
 
 @asynccontextmanager
 async def open_instrumentation(
-    target: ExportTarget | None, *, metered: bool, content: HarnessTraceContent
+    target: ExportTarget | None,
+    *,
+    metered: bool,
+    content: HarnessTraceContent,
+    environment: str | None = None,
+    release: str | None = None,
 ) -> AsyncGenerator[HarnessInstrumentation | None]:
     """The process's Harness instrumentation: spans exported to `target`, and the process's meter provider when
     `metered`; None when both are off.
@@ -194,7 +206,7 @@ async def open_instrumentation(
             else HarnessInstrumentation(meter_provider=meter_provider, trace_content=content)
         )
         return
-    provider = TracerProvider(resource=_resource(), shutdown_on_exit=False)
+    provider = TracerProvider(resource=_resource(environment, release), shutdown_on_exit=False)
     provider.add_span_processor(
         BatchSpanProcessor(create_otlp_span_exporter(endpoint=target.otlp_endpoint, headers=target.otlp_headers))
     )

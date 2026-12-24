@@ -20,7 +20,16 @@ from a13n_service.infra import cursors, reads
 from a13n_service.infra.db import Storage, short_session
 from a13n_service.infra.errors import ServiceError, invalid, not_found
 from a13n_service.infra.telemetry import correlation_attributes
-from a13n_service.providers.traces import Span, SpanPage, SpanQuery, TraceBackendType, TraceProvider, matches_skills
+from a13n_service.providers.traces import (
+    MAX_PAGES,
+    Span,
+    SpanPage,
+    SpanQuery,
+    TraceBackendType,
+    TraceProvider,
+    matches_skills,
+    unavailable,
+)
 from a13n_service.runs import MAX_READ_WINDOW as MAX_WINDOW
 from a13n_service.runs import trace_reads
 from a13n_service.runs.tables import AttemptRow
@@ -250,11 +259,7 @@ async def get_trace(
     """The trace's root span."""
     scope = await _read_scope(storage, actor, workspace_id)
     query = _trace_query(scope, trace_id, 1, roots=True)
-    page = await _read(_available(traces), query, cursor=None)
-    if not page.items:
-        raise not_found("trace", trace_id)
-    assert isinstance(page.items[0], Span)
-    return page.items[0]
+    return await _read_one(_available(traces), query)
 
 
 async def get_trace_span(
@@ -269,17 +274,33 @@ async def get_trace_span(
     scope = await _read_scope(storage, actor, workspace_id)
     query = replace(_trace_query(scope, trace_id, 1), span_id=span_id)
     try:
-        page = await _read(_available(traces), query, cursor=None)
+        return await _read_one(_available(traces), query)
     except ServiceError as error:
         if error.code != "payload_too_large":
             raise
         limit = error.details.get("limit")
         message = f"span {span_id} alone exceeds the {limit} byte trace response limit; inspect it in the trace backend"
         raise ServiceError("payload_too_large", message, {**error.details, "kind": "span", "id": span_id}) from error
-    if not page.items:
-        raise not_found("span", span_id)
-    assert isinstance(page.items[0], Span)
-    return page.items[0]
+
+
+async def _read_one(provider: TraceProvider, query: SpanQuery) -> Span:
+    """A backend scanning time windows can return a continuation even on an empty page."""
+    seen: set[str] = set()
+    for _ in range(MAX_PAGES):
+        page = await provider.query(query)
+        for span in page.items:
+            if _matches(span, query):
+                return _redact(span)
+        if page.next_cursor is None:
+            if query.span_id is not None:
+                raise not_found("span", query.span_id)
+            assert query.trace_id is not None
+            raise not_found("trace", query.trace_id)
+        if page.next_cursor in seen:
+            break
+        seen.add(page.next_cursor)
+        query = replace(query, cursor=page.next_cursor)
+    raise unavailable(provider.type)
 
 
 @overload
@@ -435,12 +456,7 @@ async def _read(
         try:
             page = await provider.query(query)
         except ServiceError as error:
-            if (
-                error.code != "payload_too_large"
-                or selection is None
-                or selection.view != "compact"
-                or query.limit <= 1
-            ):
+            if error.code != "payload_too_large" or query.limit <= 1:
                 raise
             query = replace(query, limit=query.limit // 2)
             continue
@@ -505,9 +521,10 @@ def _text(value: JsonValue) -> str | None:
 def _redact(span: Span) -> Span:
     return span.model_copy(
         update={
-            "status_message": redact_json(span.status_message),
+            **span.redacted_context(),
             "input": redact_json(span.input),
             "output": redact_json(span.output),
+            "model_parameters": redact_json(span.model_parameters),
             "attributes": redact_json(span.attributes),
             "resource_attributes": redact_json(span.resource_attributes),
             "events": [event.model_copy(update={"attributes": redact_json(event.attributes)}) for event in span.events],

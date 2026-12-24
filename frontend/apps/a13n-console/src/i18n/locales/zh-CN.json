@@ -2804,6 +2804,8 @@
   "Trace level": "跟踪",
   "Trace query disabled": "Trace 查询已停用",
   "Value": "值",
+  "Release": "发布版本",
+  "View session in {{provider}}": "在 {{provider}} 中查看会话",
   "View in {{provider}}": "在 {{provider}} 中查看",
   "Warning": "警告",
   "by": "数据来自",

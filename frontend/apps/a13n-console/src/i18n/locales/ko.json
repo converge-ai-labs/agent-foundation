@@ -2501,6 +2501,8 @@
   "Trace level": "트레이스",
   "Trace query disabled": "트레이스 쿼리 비활성화됨",
   "Value": "값",
+  "Release": "릴리스",
+  "View session in {{provider}}": "{{provider}}에서 세션 보기",
   "View in {{provider}}": "{{provider}}에서 보기",
   "Warning": "경고",
   "by": "작성자",

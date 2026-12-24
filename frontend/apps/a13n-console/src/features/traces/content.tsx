@@ -321,11 +321,8 @@ function ToolContent({ value, depth }: { value: unknown; depth: number }) {
     "function_call_output",
   ].includes(String(value.type));
   const key = isResult
-    ? "result" in value
-      ? "result"
-      : "output" in value
-        ? "output"
-        : "content"
+    ? (["response", "result", "output"].find((field) => field in call) ??
+      "content")
     : "arguments" in call
       ? "arguments"
       : "input";
