@@ -121,7 +121,7 @@ requires-dist = [
     { name = "cdp-use", specifier = ">=1.4.5,<1.5" },
     { name = "cryptography", specifier = ">=45,<51" },
     { name = "docker", marker = "extra == 'docker'", specifier = ">=7.2,<7.3" },
-    { name = "e2b", marker = "extra == 'e2b'", specifier = ">=2.46.4,<2.69" },
+    { name = "e2b", marker = "extra == 'e2b'", specifier = ">=2.46.4,<2.67" },
     { name = "fastmcp-slim", extras = ["client"], specifier = ">=4.1.5,<4.3" },
     { name = "filelock", specifier = ">=3.18,<4" },
     { name = "genai-prices", specifier = "==0.3.*" },

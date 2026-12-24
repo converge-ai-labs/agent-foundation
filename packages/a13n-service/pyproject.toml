@@ -8,7 +8,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
     "docker>=7.2,<7.3",
-    "e2b>=2.46.4,<2.69",
+    "e2b>=2.46.4,<2.67",
     "modal>=1.6.3,<1.8",
     "a13n-logging",
     "a13n-envd-client",
