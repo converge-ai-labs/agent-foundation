@@ -148,7 +148,10 @@ class LocalEnvdExecution(ExecutionBackend):
             identity = await asyncio.to_thread(
                 local_backing_identity,
                 provider_key=self.provider_key,
-                roots=(_native_directory(self._bound.descriptor.working_directory), *launch.trusted_executable_roots),
+                roots=(
+                    _native_directory(self._bound.descriptor.require_working_directory()),
+                    *launch.trusted_executable_roots,
+                ),
                 policy={
                     "executable": str(self._runtime.executable),
                     "launch": launch.model_dump(mode="json"),

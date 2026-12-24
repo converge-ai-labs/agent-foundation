@@ -73,7 +73,7 @@ class EnvironmentMount:
     permission_ceiling: EnvironmentPermissionSet = _DEFAULT_ACTIONS
     working_directory: str | None = None
     mount_path: str | None = None
-    provider_root: str = "/"
+    provider_root: str | None = "/"
     observer: Callable[[str, EnvironmentScope, BaseException | None], None] | None = None
     # Host admission spans the native operation, including failure/cancellation.
     # It may narrow authority, never broaden the frozen permission ceiling.
@@ -85,8 +85,6 @@ class EnvironmentMount:
             raise TypeError("EnvironmentMount source must implement EnvironmentSource")
         if not isinstance(self.permission_ceiling, EnvironmentPermissionSet):
             raise TypeError("EnvironmentMount permission_ceiling must be an EnvironmentPermissionSet")
-        if self.working_directory is None:
-            object.__setattr__(self, "working_directory", self.source.descriptor.working_directory)
         validate_working_directory(self.working_directory)
         validate_working_directory(self.provider_root)
         if self.mount_path is not None:

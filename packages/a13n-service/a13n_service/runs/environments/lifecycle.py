@@ -1089,6 +1089,11 @@ async def _execute_hooks(runtime: Runtime, operation: Operation, state: Environm
                 definition.validate_environment(target.recipe)
             ).working_directory
             if plan.outbound_device_id is not None:
+                if directory is None:
+                    raise OperationError(
+                        "Outbound lifecycle hook requires a configured working directory.",
+                        code="environment_provider_failure",
+                    )
                 connector = RoutedTarget(
                     operation.environment_id,
                     plan.outbound_device_id,
@@ -1111,7 +1116,7 @@ async def _execute_hooks(runtime: Runtime, operation: Operation, state: Environm
                     plan.replaces_environment_id,
                     operation.operation_id,
                     operation.generation,
-                    directory,
+                    directory or execution.descriptor.require_working_directory(),
                     execution,
                 )
             )

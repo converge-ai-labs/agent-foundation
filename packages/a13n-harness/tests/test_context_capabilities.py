@@ -98,7 +98,7 @@ from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.usage import RequestUsage, UsageLimits
 
-from .environment_helpers import DirectLocalSource
+from .environment_helpers import DeferredDirectLocalSource, DirectLocalSource
 
 pytestmark = pytest.mark.anyio
 
@@ -1694,6 +1694,29 @@ async def test_file_context_byte_budget_preserves_paging_and_truncation(tmp_path
                 assert "next\n" in result
     finally:
         files.close()
+
+
+async def test_required_file_context_resolves_a_deferred_directory(tmp_path: Path) -> None:
+    (tmp_path / "AGENTS.md").write_text("Required workspace guidance\n", encoding="utf-8")
+    source = DeferredDirectLocalSource(tmp_path)
+    runtime = create_environment_runtime(
+        mounts={"local": EnvironmentMount(source=source, provider_root=None)}, default_mount="local"
+    )
+    seen: list[list[ModelMessage]] = []
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        seen.append(messages)
+        yield "done"
+
+    executable = HarnessBuilder().build(
+        HarnessAgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=stream),
+        capabilities=(FileContextCapability(FileContextConfiguration(paths=("/workspace/AGENTS.md",), required=True)),),
+    )
+    await executable.run("Inspect", bindings=RunBindings.embedded(environment=runtime))
+    assert _user_text(seen[0]).count("Required workspace guidance") == 1
+    assert source.ready_calls == 1
 
 
 async def test_file_context_pre_read_budget_is_utf8_byte_safe(tmp_path: Path) -> None:

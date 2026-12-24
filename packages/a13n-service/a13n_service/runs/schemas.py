@@ -503,6 +503,10 @@ class EnvironmentMount(_Frozen):
     working_directory: str | None = None
     permission_ceiling: EnvironmentPermissionSet = DEFAULT_MOUNT_PERMISSIONS
 
+    @property
+    def directory_override(self) -> str | None:
+        return self.working_directory or self.session_configuration.working_directory
+
 
 class SpaceOrganizationStatus(_Frozen):
     session_id: str | None = None

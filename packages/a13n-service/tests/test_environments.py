@@ -2605,7 +2605,7 @@ async def test_bootstrap_storage_skips_equal_content_and_refreshes_only_director
         with monkeypatch.context() as patch:
             patch.setattr(execution, "lock_owner", lock_owner)
             source = SimpleNamespace(
-                environment_id=identity, working_directory=cwd, observation=(generation, early, unchanged), lease=None
+                environment_id=identity, observation=(cwd, generation, early, unchanged), lease=None
             )
             await execution._mark_used(env.runtime, [source])
         lock_owner.assert_not_awaited()

@@ -80,8 +80,8 @@ async def test_remote_catalog_codecs_are_inert_and_external_only(tmp_path, direc
             state=state(provider.type),
             runtime=runtime,
         )
-        assert provider.describe_environment(recipe).working_directory == (directory or "/")
-        assert environment.descriptor.working_directory == (directory or "/")
+        assert provider.describe_environment(recipe).working_directory == directory
+        assert environment.descriptor.working_directory == directory
         assert environment.environment_id == "env-logical"
         assert environment.state == state(provider.type)
         with pytest.raises(EnvironmentProviderError):

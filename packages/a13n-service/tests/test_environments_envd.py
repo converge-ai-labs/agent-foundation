@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import socket
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -347,6 +348,109 @@ async def test_a_registered_target_serves_runs_and_keeps_its_token_sealed(  # ty
     assert TOKEN not in caplog.text
 
 
+@pytest.mark.parametrize("first", ["shell", "relative", "virtual"])
+@pytest.mark.parametrize("directory", ["default", "override", "root", "session"])
+async def test_external_mount_resolves_working_directory_on_first_use(
+    service, daemons, scripted_model, runs_kit, directory, first
+):
+    from a13n_service.infra.db import short_session
+    from a13n_service.resources.environment_instances.tables import EnvironmentBootstrapSnapshotRow
+    from a13n_service.runs.environments.tables import ThreadSessionBindingRow
+
+    from .test_skills import DOCUMENT, archive, create
+
+    await runs_kit.pause_sweeps(service)
+    laptop = await daemons.start("device-cwd")
+    other = laptop.workspace.parent / "override"
+    other.mkdir()
+    for root, content in ((laptop.workspace, "daemon-default-marker"), (other, "override-marker")):
+        (root / "marker.txt").write_text(content + "\n")
+        (root / "AGENTS.md").write_text(content + "-guidance\n")
+
+    registered = await register(service, laptop.endpoint)
+    assert registered.status_code == 201, registered.text
+    environment_id = registered.json()["id"]
+    mount = {"name": "workspace", "environment_id": environment_id}
+    expected = str(laptop.workspace)
+    marker = "marker.txt"
+    content = "daemon-default-marker"
+    if directory in {"override", "session"}:
+        expected, content = str(other), "override-marker"
+        mount["session_configuration"] = {
+            "working_directory": str(other if directory == "session" else laptop.workspace)
+        }
+        if directory == "override":
+            mount["working_directory"] = expected
+    elif directory == "root":
+        # Exercise root routing without creating files directly in the host filesystem root.
+        expected = mount["working_directory"] = "/"
+        marker = (laptop.workspace / marker).as_posix().lstrip("/")
+
+    skills = directory == "default" and first == "relative"
+    config = {"lazy_environment": "on_demand"}
+    if skills:
+        skill = await create(service, archive({"SKILL.md": DOCUMENT}), "external-cwd-skill")
+        config.update(skills=[{"skill_id": skill["id"]}], skill_sync={"mode": "isolated"})
+    agent = await runs_kit.create_agent(service, scripted_model, **config)
+
+    steps = {
+        "shell": ("shell_exec", {"command": "pwd"}, expected),
+        "relative": ("view", {"file_path": marker}, content),
+        "virtual": ("view", {"file_path": f"/workspace/{marker}"}, content),
+    }
+    order = (first, *(step for step in steps if step != first))
+    gate = asyncio.Event()
+    for step in order:
+        tool, arguments, _ = steps[step]
+        scripted_model.call(tool, arguments, call_id=step, gate=gate if step == first else None)
+    if not skills:
+        scripted_model.say("Done")
+    submitted = await runs_kit.start_thread(service, agent, "Inspect the workspace", environments=[mount])
+    thread_id, run_id = submitted["thread"]["id"], submitted["run"]["id"]
+    attempt = await runs_kit.attempt(service)
+    try:
+        initial_request = await scripted_model.request()
+        if skills:
+            [skill_path] = re.findall(r"<path>(/workspace/[^<>\s]+/code-review)</path>", json.dumps(initial_request))
+            relative = skill_path.removeprefix("/workspace/")
+            scripted_model.call("view", {"file_path": f"{relative}/SKILL.md"}, call_id="skill")
+            scripted_model.say("Done")
+        async with short_session(service.runtime.storage) as session:
+            binding = await session.get(ThreadSessionBindingRow, (thread_id, environment_id, "default"))
+            assert binding is None or not binding.head or binding.head.get("session") is None
+    finally:
+        gate.set()
+        await attempt
+    run = await runs_kit.sealed(service, run_id)
+    assert run["status"] == "completed", run["failure"]
+    for step in order:
+        request = await scripted_model.request()
+        result = next(message for message in request["messages"] if message.get("tool_call_id") == step)
+        payload = json.loads(result["content"])
+        assert payload["ok"], payload
+        if step == "shell":
+            assert payload["stdout"]["text"].strip() == expected, payload
+        else:
+            assert payload["content"].strip() == steps[step][2]
+
+    if skills:
+        request = await scripted_model.request()
+        result = next(message for message in request["messages"] if message.get("tool_call_id") == "skill")
+        payload = json.loads(result["content"])
+        assert payload["ok"] and "# Review" in payload["content"]
+        cache = laptop.workspace / ".agents" / "skill-cache"
+        [document] = cache.rglob("SKILL.md")
+        assert document.read_bytes() == DOCUMENT
+        assert not list(cache.glob(".cache/pins/*/*"))
+
+    if directory != "root":
+        async with short_session(service.runtime.storage) as session:
+            snapshot = await session.get(EnvironmentBootstrapSnapshotRow, (environment_id, expected))
+            assert snapshot is not None
+            assert snapshot.snapshot["files"][0]["text"].strip() == f"{content}-guidance"
+            assert await session.get(EnvironmentBootstrapSnapshotRow, (environment_id, "/")) is None
+
+
 async def test_every_connection_expects_the_registered_device(service, daemons, scripted_model, runs_kit) -> None:
     from a13n_service.infra.db import transaction
     from a13n_service.runs.environments.bindings import SessionHead
@@ -597,9 +701,7 @@ async def test_thread_sessions_survive_attempt_and_run_replacement(
         service,
         agent,
         "Write proof",
-        environments=[
-            {"name": "workspace", "environment_id": environment_id, "working_directory": str(laptop.workspace)}
-        ],
+        environments=[{"name": "workspace", "environment_id": environment_id}],
     )
     run_id = submitted["run"]["id"]
 
@@ -613,6 +715,7 @@ async def test_thread_sessions_survive_attempt_and_run_replacement(
     await scripted_model.request()
     saved = await saved_state()
     original = saved.descriptor
+    assert original.working_directory == str(laptop.workspace)
     assert TOKEN not in saved.model_dump_json()
 
     async def lose_remote_cleanup(session):
@@ -656,6 +759,7 @@ async def test_thread_sessions_survive_attempt_and_run_replacement(
         current = restored.descriptor
         assert current.session_id == original.session_id
         assert current.generation == original.generation
+        assert current.working_directory == original.working_directory
         assert (laptop.workspace / "proof.txt").read_text() == "first\nsecond\n"
     finally:
         gate.set()
@@ -2521,7 +2625,7 @@ async def test_agent_connects_environment_between_tool_batches(service, daemons,
         )
         scripted_model.call(
             "shell_exec",
-            {"command": "printf connected > proof.txt", "alias": "dev", "cwd": f"/mnt/dev{extra.workspace}"},
+            {"command": "printf connected > proof.txt", "alias": "dev", "cwd": "/mnt/dev"},
             call_id="after",
         )
         scripted_model.say("Done")

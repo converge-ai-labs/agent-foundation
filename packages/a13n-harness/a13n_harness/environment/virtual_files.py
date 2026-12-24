@@ -60,6 +60,9 @@ class VirtualFileOperator:
         self._resolve = resolve
         self._prepare = prepare
 
+    def select_files(self, path: str) -> FileScopeSelection:
+        return self._resolve(path)
+
     @staticmethod
     def _document(prepared: _PreparedFile, document: FileDocument) -> FileDocument:
         if isinstance(document, FileDocumentFailure):
@@ -162,10 +165,15 @@ class VirtualFileOperator:
         selected = self._resolve(path)
         for name, _ in archive.entries:
             child = self._resolve(f"{path.rstrip('/')}/{name}")
-            expected = selected.resolved_path.model_copy(
-                update={"path": f"{selected.resolved_path.path.rstrip('/')}/{name}"}
-            )
-            if child.resolved_path != expected or child.observed_generation != selected.observed_generation:
+            root = selected.resolved_path
+            child_path = child.resolved_path
+            expected = None if root.path is None else f"{root.path.rstrip('/')}/{name}"
+            if (
+                child_path.mount_id != root.mount_id
+                or child_path.execution_id != root.execution_id
+                or child_path.path != expected
+                or child.observed_generation != selected.observed_generation
+            ):
                 raise EnvironmentError("Archive crosses a file scope.", code="environment_selection_invalid")
         async with self._prepare(selected, EnvironmentAction.FILE_MKDIR):
             async with self._prepare(selected, EnvironmentAction.FILE_WRITE_BYTES) as prepared:

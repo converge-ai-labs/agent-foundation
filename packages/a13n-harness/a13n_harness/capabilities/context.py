@@ -83,7 +83,7 @@ from a13n_harness.environment.bootstrap import (
 from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.files import FileOperator, FileTreeRequest
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError
-from a13n_harness.environment.providers import FileScopeSelection
+from a13n_harness.environment.providers import DeferredFilePath, FileScopeSelection
 from a13n_harness.environment.trees import tree_entry_value
 from a13n_harness.errors import DefinitionError
 from a13n_harness.events import (
@@ -687,14 +687,21 @@ class _FileContextRunCapability(FileContextCapability):
         blocks: list[ModelContextBlock] = []
         paths: list[str] = []
         failures: list[str] = []
-        selected_paths: set[tuple[str, str]] = set()
+        selected_paths: set[tuple[str, str, str]] = set()
         remaining = self.configuration.max_bytes
         deferred = False
         for path, explicit in _file_context_paths(self.configuration):
             key = f"file:{path}"
             try:
-                resolved = ctx.deps.environment.resolve_path(path)
-                identity = (resolved.mount_id, resolved.path)
+                env = ctx.deps.environment
+                resolved = env.select_files(path).resolved_path
+                if isinstance(resolved, DeferredFilePath):
+                    offset = resolved.mount_relative_path
+                    identity = (
+                        (resolved.mount_id, "logical", path) if offset is None else (resolved.mount_id, "mount", offset)
+                    )
+                else:
+                    identity = (resolved.mount_id, "provider", resolved.path)
                 if identity in selected_paths:
                     continue
                 selected_paths.add(identity)
@@ -703,6 +710,10 @@ class _FileContextRunCapability(FileContextCapability):
                     if remaining >= 5
                     else "file_context_budget_exhausted"
                 )
+                if isinstance(resolved, DeferredFilePath) and observed is not None:
+                    current = env.select_files(path).resolved_path
+                    if not isinstance(current, DeferredFilePath) and current.mount_id == resolved.mount_id:
+                        selected_paths.add((current.mount_id, "provider", current.path))
             except EnvironmentError as exc:
                 observed = exc.code
             if observed is None:

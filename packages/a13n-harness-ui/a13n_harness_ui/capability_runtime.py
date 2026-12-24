@@ -285,7 +285,7 @@ async def save_native_image(ctx: RunContext[AgentContext], image: FilePart) -> s
     environment = ctx.deps.environment
     selected = environment.select_files(name, alias="thread-files")
     assert selected.mount_path is not None
-    path = f"{selected.mount_path.rstrip('/')}{selected.resolved_path.path}"
+    path = f"{selected.mount_path.rstrip('/')}{selected.require_resolved_path().path}"
 
     async def chunks() -> AsyncIterator[bytes]:
         for offset in range(0, len(image.content.data), 65_536):

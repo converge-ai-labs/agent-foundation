@@ -67,6 +67,7 @@ class DesktopFixture(EnvironmentConnector, EnvironmentExecution):
     state = None
     descriptor = EnvironmentDescriptor(
         generation="desktop-1",
+        working_directory="/",
         operation_families=frozenset({"computer"}),
         permissions=EnvironmentPermissionSet(
             operations=COMPUTER_ACTIONS - ACCESSIBILITY_MUTATION_ACTIONS - ACCESSIBILITY_READ_ACTIONS

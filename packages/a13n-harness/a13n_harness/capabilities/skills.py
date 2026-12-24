@@ -87,7 +87,7 @@ from a13n_harness.environment.files import (
 )
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.mounts import EnvironmentPath
-from a13n_harness.environment.providers import BoundEnvironment, FileScopeSelection
+from a13n_harness.environment.providers import BoundEnvironment, DeferredFilePath, FileScopeSelection
 from a13n_harness.environment.trees import list_tree as list_tree_from_operations
 from a13n_harness.errors import DefinitionError
 from a13n_harness.events import HarnessExtensionEvent
@@ -168,8 +168,8 @@ class BoundSkillCatalogItem(_SkillFrontmatterPolicy):
     description: str = Field(min_length=1, max_length=16 * 1024)
     path: str = Field(min_length=1)
     source_id: str = Field(min_length=1, max_length=256)
-    directory: EnvironmentPath
-    document: EnvironmentPath
+    directory: EnvironmentPath | DeferredFilePath
+    document: EnvironmentPath | DeferredFilePath
     observed_generation: str = Field(min_length=1)
     document_digest: str | None = Field(default=None, max_length=128, exclude_if=lambda value: value is None)
     document_revision: str | None = Field(default=None, exclude=True)
@@ -232,7 +232,7 @@ class BoundSkillCatalog(BaseModel):
         for item in self.items:
             try:
                 current = environment.select_files(item.path)
-                document = environment.resolve_path(_join_logical_path(item.path, _SKILL_FILE_NAME))
+                document = environment.select_files(_join_logical_path(item.path, _SKILL_FILE_NAME)).resolved_path
             except EnvironmentError as exc:
                 raise DefinitionError(
                     "A bound skill catalog no longer resolves in the current Environment.",
@@ -242,9 +242,10 @@ class BoundSkillCatalog(BaseModel):
             directory = current.resolved_path
             if (
                 directory.mount_id != item.directory.mount_id
-                or directory.path != item.directory.path
+                or not _bound_path_matches(item.directory, directory)
                 or document.mount_id != item.document.mount_id
-                or document.path != item.document.path
+                or not _bound_path_matches(item.document, document)
+                or not _is_within_root(document, directory)
                 or document.execution_id != directory.execution_id
             ):
                 raise DefinitionError(
@@ -469,7 +470,7 @@ class _PinnedSkillFileOperator:
     def resolve_path(self, path: str) -> EnvironmentPath:
         route = self._route(path)
         relative = path[len(route.root) :].lstrip("/")
-        base = route.selection.resolved_path.path
+        base = route.selection.require_resolved_path().path
         provider_path = f"{base.rstrip('/')}/{relative}" if relative else base
         return EnvironmentPath(
             mount_id=route.selection.resolved_path.mount_id,
@@ -886,11 +887,17 @@ class SkillManager:
             pinned_files = _PinnedSkillFileOperator(routes, unavailable)
             catalog = await self._scan_files(pinned_files)
 
-            def resolve(item: SkillCatalogItem) -> tuple[EnvironmentPath, EnvironmentPath, str]:
+            def resolve(
+                item: SkillCatalogItem,
+            ) -> tuple[EnvironmentPath | DeferredFilePath, EnvironmentPath | DeferredFilePath, str]:
                 document = _join_logical_path(item.path, _SKILL_FILE_NAME)
                 if item.source_id in self._manifest_ids:
                     selected = environment.select_files(item.path)
-                    return selected.resolved_path, environment.resolve_path(document), selected.observed_generation
+                    return (
+                        selected.resolved_path,
+                        environment.select_files(document).resolved_path,
+                        selected.observed_generation,
+                    )
                 return (
                     pinned_files.resolve_path(item.path),
                     pinned_files.resolve_path(document),
@@ -1103,8 +1110,10 @@ class _SkillsRunCapability(SkillsCapability):
         self.catalog_measurement = self._render_catalog(exposed)
         keys: dict[tuple[str, str], BoundSkillCatalogItem] = {}
         for item in self._catalog.items:
-            selection = self._context.environment.select_files(_join_logical_path(item.path, _SKILL_FILE_NAME))
-            keys[(item.document.mount_id, file_path_key(item.document.path, selection.mount_path))] = item
+            if item.document.path is not None:
+                selection = self._context.environment.select_files(_join_logical_path(item.path, _SKILL_FILE_NAME))
+                keys[(item.document.mount_id, file_path_key(item.document.path, selection.mount_path))] = item
+        self._deferred_access_items = tuple(item for item in self._catalog.items if item.document.path is None)
         self._access_keys = MappingProxyType(keys)
         self._documents: dict[str, tuple[str, str]] = {}
         for item in self._local_skills.values():
@@ -1124,7 +1133,7 @@ class _SkillsRunCapability(SkillsCapability):
         self._context.skill_paths.publish(
             SKILLS_CAPABILITY_ID,
             [
-                SkillPath(name=item.name, source_id=item.source_id, directory=item.directory)
+                SkillPath(name=item.name, source_id=item.source_id, directory=item.directory, logical_path=item.path)
                 for item in self._catalog.items
             ],
         )
@@ -1481,7 +1490,23 @@ class _SkillsRunCapability(SkillsCapability):
         except EnvironmentError:
             return None
         selected = selection.resolved_path
-        return self._access_keys.get((selected.mount_id, file_path_key(selected.path, selection.mount_path)))
+        key = _file_access_key(selection)
+        if key is None:
+            return None
+        if selected.path is not None:
+            item = self._access_keys.get((selected.mount_id, key))
+            if item is not None:
+                return item
+        for item in self._deferred_access_items:
+            if item.document.mount_id != selected.mount_id:
+                continue
+            try:
+                current = self._context.environment.select_files(_join_logical_path(item.path, _SKILL_FILE_NAME))
+            except EnvironmentError:
+                continue
+            if current.resolved_path.mount_id == selected.mount_id and _file_access_key(current) == key:
+                return item
+        return None
 
     async def before_tool_execute(
         self,
@@ -1574,7 +1599,7 @@ async def _read_environment_skill_document(
     selection = environment.select_files(item.path)
     if (
         selection.resolved_path.mount_id != item.directory.mount_id
-        or selection.resolved_path.path != item.directory.path
+        or not _bound_path_matches(item.directory, selection.resolved_path)
         or item.observed_generation not in {"unprepared", selection.observed_generation}
     ):
         raise DefinitionError("The selected skill directory changed.", code="skill_catalog_stale")
@@ -1585,12 +1610,15 @@ async def _read_environment_skill_document(
         current = item.path
         if (await files.stat(current)).kind != "directory":
             raise EnvironmentError("The skill directory is unavailable.", code="environment_denied")
+        directory = environment.resolve_path(item.path)
+        if directory.mount_id != item.directory.mount_id or not _bound_path_matches(item.directory, directory):
+            raise DefinitionError("The selected skill directory changed.", code="skill_catalog_stale")
         before_revision: str | None = None
         for index, part in enumerate(parts, 1):
             current = _join_logical_path(current, part)
             resolved = environment.resolve_path(current)
-            expected = _join_logical_path(item.directory.path, "/".join(parts[:index]))
-            if not _is_within_root(resolved, item.directory) or resolved.path != expected:
+            expected = _join_logical_path(directory.path, "/".join(parts[:index]))
+            if not _is_within_root(resolved, directory) or resolved.path != expected:
                 raise EnvironmentError("The skill file selects another route.", code="environment_denied")
             info = await files.stat(current)
             if info.kind != ("file" if index == len(parts) else "directory"):
@@ -1739,12 +1767,33 @@ def _is_path_within_root(candidate: str, root: str) -> bool:
         return False
 
 
-def _is_within_root(candidate: EnvironmentPath, root: EnvironmentPath) -> bool:
+def _file_access_key(selection: FileScopeSelection) -> str | None:
+    path = selection.resolved_path
+    if isinstance(path, DeferredFilePath):
+        if path.mount_relative_path is None:
+            return None
+        return file_path_key(f"/{path.mount_relative_path}", selection.mount_path)
+    return file_path_key(path.path, selection.mount_path)
+
+
+def _bound_path_matches(
+    expected: EnvironmentPath | DeferredFilePath, current: EnvironmentPath | DeferredFilePath
+) -> bool:
+    if isinstance(expected, DeferredFilePath):
+        return isinstance(current, EnvironmentPath) or current.mount_relative_path == expected.mount_relative_path
+    return expected.path == current.path
+
+
+def _is_within_root(candidate: EnvironmentPath | DeferredFilePath, root: EnvironmentPath | DeferredFilePath) -> bool:
     if candidate.mount_id != root.mount_id:
         return False
-    normalized_root = root.path.rstrip("/")
-    prefix = f"{normalized_root}/" if normalized_root else "/"
-    return candidate.path == root.path or candidate.path.startswith(prefix)
+    if isinstance(candidate, DeferredFilePath) and isinstance(root, DeferredFilePath):
+        return candidate.is_within(root)
+    if isinstance(candidate, EnvironmentPath) and isinstance(root, EnvironmentPath):
+        normalized_root = root.path.rstrip("/")
+        prefix = f"{normalized_root}/" if normalized_root else "/"
+        return candidate.path == root.path or candidate.path.startswith(prefix)
+    return False
 
 
 def _require_skill_scan_roots_current(
@@ -1793,9 +1842,11 @@ def _require_skill_scan_roots_current(
 def _bind_skill_catalog(
     catalog: Sequence[SkillCatalogItem],
     *,
-    resolve: Callable[[SkillCatalogItem], tuple[EnvironmentPath, EnvironmentPath, str]],
+    resolve: Callable[
+        [SkillCatalogItem], tuple[EnvironmentPath | DeferredFilePath, EnvironmentPath | DeferredFilePath, str]
+    ],
 ) -> BoundSkillCatalog:
-    resolved_documents: dict[tuple[str, str], str] = {}
+    resolved_documents: dict[tuple[str, str | None, str | None], str] = {}
     bound: list[BoundSkillCatalogItem] = []
     for item in catalog:
         try:
@@ -1812,7 +1863,11 @@ def _bind_skill_catalog(
                 code="skill_path_unavailable",
                 details={"skill": item.name},
             )
-        key = (document.mount_id, document.path)
+        key = (
+            document.mount_id,
+            document.path,
+            document.mount_relative_path if isinstance(document, DeferredFilePath) else None,
+        )
         previous = resolved_documents.setdefault(key, item.name)
         if previous != item.name:
             raise DefinitionError(

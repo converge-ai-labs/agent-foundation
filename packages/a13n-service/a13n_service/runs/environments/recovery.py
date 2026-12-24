@@ -141,8 +141,8 @@ async def prepare(runtime: Runtime, lease: Lease, execution_id: str, mount_name:
                 source=_Source(connector),
                 operation_guard=guard,
                 permission_ceiling=mount.permission_ceiling,
-                working_directory=mount.working_directory,
-                provider_root=mount.working_directory or connector.descriptor.working_directory,
+                working_directory=mount.directory_override,
+                provider_root=mount.directory_override or connector.descriptor.working_directory,
             )
         },
         default_mount=mount.name,
