@@ -20,7 +20,7 @@ from a13n_harness.capabilities._skill_policy import (
 )
 from a13n_harness.environment._mount_path import parse_mount_path
 from a13n_harness.environment.models import EnvironmentError
-from a13n_harness.environment.providers import BoundEnvironment
+from a13n_harness.environment.providers import BoundEnvironment, DeferredFilePath
 
 _FILE_ARGUMENTS = {
     "filesystem.view": "file_path",
@@ -159,13 +159,20 @@ def _shell_calls(command: str) -> Iterator[tuple[str, tuple[str, ...]]]:
             yield words[index].rsplit("/", 1)[-1], tuple(words[index + 1 : index + 5])
 
 
-def _resolved_file_path(environment: BoundEnvironment, path: str) -> tuple[str, str] | None:
+type _FileRouteSpace = tuple[str, bool]  # Mount ID and whether paths are mount-relative until activation.
+
+
+def _resolved_file_path(environment: BoundEnvironment, path: str) -> tuple[_FileRouteSpace, str] | None:
     try:
         selection = environment.select_files(path)
     except EnvironmentError:
         return None
     resolved = selection.resolved_path
-    return resolved.mount_id, file_path_key(resolved.path, selection.mount_path)
+    if isinstance(resolved, DeferredFilePath):
+        if resolved.mount_relative_path is None:
+            return None
+        return (resolved.mount_id, True), file_path_key(f"/{resolved.mount_relative_path}", selection.mount_path)
+    return (resolved.mount_id, False), file_path_key(resolved.path, selection.mount_path)
 
 
 def _glob_path(path: str) -> str:
@@ -173,7 +180,7 @@ def _glob_path(path: str) -> str:
     return str(normalized) if normalized.parts else ""
 
 
-def _resolved_file_glob(environment: BoundEnvironment, path: str) -> tuple[str, re.Pattern[str]] | None:
+def _resolved_file_glob(environment: BoundEnvironment, path: str) -> tuple[_FileRouteSpace, re.Pattern[str]] | None:
     if (resolved := _resolved_file_path(environment, path)) is None:
         return None
     mount, pattern = resolved
@@ -194,7 +201,7 @@ class _SkillTriggerIndex:
     prefixes: Mapping[str, tuple[int, ...]]
     groups: Mapping[str, tuple[int, ...]]
     shell: Mapping[str, tuple[tuple[int, tuple[str, ...]], ...]]
-    files: tuple[tuple[int, str, tuple[str, re.Pattern[str]] | None], ...]
+    files: tuple[tuple[int, str, tuple[_FileRouteSpace, re.Pattern[str]] | None], ...]
     file_route_stamp: Hashable | None
 
     @classmethod
@@ -203,7 +210,7 @@ class _SkillTriggerIndex:
         prefixes: dict[str, list[int]] = defaultdict(list)
         groups: dict[str, list[int]] = defaultdict(list)
         shell: dict[str, list[tuple[int, tuple[str, ...]]]] = defaultdict(list)
-        files: list[tuple[int, str, tuple[str, re.Pattern[str]] | None]] = []
+        files: list[tuple[int, str, tuple[_FileRouteSpace, re.Pattern[str]] | None]] = []
         file_route_stamp = environment._file_route_stamp
         for index, triggers in enumerate(rules.values()):
             for rule in triggers:
@@ -247,7 +254,7 @@ class _SkillTriggerIndex:
         return tuple(self.names[index] for index in sorted(matched))
 
     def _match_files(self, environment: BoundEnvironment, paths: Iterator[str], matched: set[int]) -> None:
-        candidates: dict[str, list[str]] = defaultdict(list)
+        candidates: dict[_FileRouteSpace, list[str]] = defaultdict(list)
         for path in paths:
             if (resolved := _resolved_file_path(environment, path)) is not None:
                 mount, relative_path = resolved

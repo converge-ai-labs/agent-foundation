@@ -100,20 +100,32 @@ class ScopedFileAccess:
             return None
         selection = self._selection.get()
         if selection is None or selection.logical_path != path:
-            selection = self._scopes.select_files(path)
-        return selection.resolved_path
+            resolved = self._scopes.select_files(path).resolved_path
+            return resolved if isinstance(resolved, EnvironmentPath) else None
+        resolved = selection.resolved_path
+        if isinstance(resolved, EnvironmentPath):
+            return resolved
+        # Activation can resolve a pending path, but the scope can't follow a new mount.
+        try:
+            current = self._scopes.select_files(path).resolved_path
+        except EnvironmentError:
+            return None
+        return current if isinstance(current, EnvironmentPath) and current.mount_id == resolved.mount_id else None
 
     def has_mount_root_parent(self, path: str) -> bool:
         """Use the selected provider path, independent of aggregate root flavor or spelling."""
         selection = self._selection.get()
         if selection is None or selection.logical_path != path:
             return False
-        resolved = selection.resolved_path.path
-        parent = operation_path_parent(resolved)
-        if parent == "/":
-            return True
+        resolved = self.resolved_path(path)
+        if resolved is not None:
+            parent = operation_path_parent(resolved.path)
+            if parent == "/":
+                return True
+            if selection.mount_path is None:
+                return parent != resolved.path and operation_path_parent(parent) == parent
         if selection.mount_path is None:
-            return parent != resolved and operation_path_parent(parent) == parent
+            return False
         logical_parent = operation_path_parent(normalize_operation_path(path))
         try:
             return parse_mount_path(logical_parent).suffix_below(parse_mount_path(selection.mount_path)) == ()

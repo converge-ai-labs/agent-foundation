@@ -367,18 +367,19 @@ class _ShellFacade:
         expected_mount_id: str | None = None,
     ) -> ShellExecResult:
         """Dispatch bounded foreground execution under one exact mount-incarnation lease."""
-        entered, provider_request = self._environment._prepare_command(request, alias=alias)
+        entered, mount_path = self._environment._route_command(request, alias=alias)
         if expected_mount_id is not None and entered.mount_id != expected_mount_id:
             raise EnvironmentError("Shell mount changed before dispatch.", code="environment_stale_mount")
         async with self._environment._operation_lease(
             entered,
             EnvironmentAction.SHELL_EXEC,
             "shell",
-            timeout_seconds=provider_request.limits.wall_time_seconds,
+            timeout_seconds=request.limits.wall_time_seconds,
         ) as entered:
             shell = entered.operations.shell
             if shell is None:
                 raise EnvironmentError("Shell operation facet is unavailable.", code="environment_unsupported")
+            provider_request = self._environment._prepare_command(request, entered, mount_path)
             result = await shell.exec(provider_request)
             _validate_provider_artifacts(entered, result)
             if any(capture.reference is not None for capture in (result.output.stdout, result.output.stderr)):
@@ -425,7 +426,7 @@ class _ProcessFacade:
         required_actions: frozenset[EnvironmentAction] = frozenset({EnvironmentAction.PROCESS_START}),
         expected_mount_id: str | None = None,
     ) -> ProcessStartResult:
-        entered, provider_request = self._environment._prepare_command(request, alias=alias)
+        entered, mount_path = self._environment._route_command(request, alias=alias)
         if expected_mount_id is not None and entered.mount_id != expected_mount_id:
             raise EnvironmentError("Process mount changed before dispatch.", code="environment_stale_mount")
         for action in required_actions:
@@ -445,6 +446,7 @@ class _ProcessFacade:
             processes = entered.operations.processes
             if processes is None:
                 raise EnvironmentError("Process operation facet is unavailable.", code="environment_unsupported")
+            provider_request = self._environment._prepare_command(request, entered, mount_path)
             result = await processes.start(provider_request)
             if not isinstance(result, ProcessStartResult):
                 raise EnvironmentError(

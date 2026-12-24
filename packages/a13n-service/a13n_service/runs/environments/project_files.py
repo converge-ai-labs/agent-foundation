@@ -201,7 +201,7 @@ async def selection(
         raise conflict("environment", environment.id, "environment_not_ready")
     if mount.session_configuration.model_dump(exclude_none=True, exclude={"working_directory"}):
         raise conflict("environment", environment.id, "custom_session_policy")
-    directory = mount.working_directory or mount.session_configuration.working_directory
+    directory = mount.directory_override
     allowed = mount.permission_ceiling.operations
     if environment.kind == "external":
         config = await session.get(ClientSettingsRow, environment.id)

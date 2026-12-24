@@ -90,6 +90,7 @@ def descriptor(
     actions -= {EnvironmentAction.PROCESS_SIGNAL, EnvironmentAction.OUTPUT_READ, EnvironmentAction.OUTPUT_RELEASE}
     return EnvironmentDescriptor(
         generation=generation,
+        working_directory="/",
         backing_identity=identity,
         operation_families=frozenset(ENVIRONMENT_ACTION_DISPATCH[action].family for action in actions),
         permissions=EnvironmentPermissionSet(operations=frozenset(actions)),

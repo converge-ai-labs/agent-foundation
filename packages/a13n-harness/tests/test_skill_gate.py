@@ -55,6 +55,7 @@ from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.toolsets import ExternalToolset, FunctionToolset
 
+from .environment_helpers import DeferredDirectLocalSource
 from .test_codeact import _codeact_tools
 from .test_codeact_final_output import Answer
 from .test_codeact_final_output import _call as _code_call
@@ -848,6 +849,72 @@ async def test_mid_run_edit_separates_page_revisions(tmp_path: Path, pinned: boo
     blocked, passed = [part.content for part in capture if part.tool_name == "act"]
     assert blocked["code"] == "skill_review_required"
     assert passed == "ran"
+
+
+async def test_first_view_of_a_deferred_manifest_skill_uses_markdown_profile(tmp_path: Path) -> None:
+    long_line = "x" * 4_000
+    _skill(tmp_path, body=f"{long_line}\n" + "line\n" * 810)
+    root, path = _SKILL_PATH.rsplit("/", 2)[0], _SKILL_PATH.rsplit("/", 1)[0]
+    skill = SkillCatalogItem(name="alpha", description="Use alpha.", path=path)
+    source = DeferredDirectLocalSource(tmp_path)
+    runtime = create_environment_runtime(
+        mounts={"local": replace(_runtime_mount(tmp_path), source=source, working_directory=None, provider_root=None)},
+        default_mount="local",
+    )
+    capture: list[ToolReturnPart] = []
+    opens: list[int] = []
+    relative = _SKILL_PATH.removeprefix("/workspace/")
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=_model(
+            [[("view", {"file_path": relative})]], capture, inspect=lambda _: opens.append(source.ready_calls)
+        ),
+        output_type=str,
+        capabilities=(
+            SkillsCapability(SkillManager([ManifestSkillSource("pinned", (root,), (skill,))])),
+            DynamicEnvironmentCapability(DynamicEnvironmentConfiguration()),
+        ),
+    )
+    result = await executable.run("Read the skill", bindings=RunBindings.embedded(environment=runtime))
+    assert result.output_or_raise() == "done"
+    assert opens == [0, 1]
+    [view] = capture
+    assert view.content["lines_read"] == 800
+    assert view.content["has_more"]
+    assert long_line in view.content["content"]
+    assert (view.metadata or {}).get(COLD_START_RETENTION_METADATA_KEY) == "preserve"
+
+
+async def test_path_trigger_blocks_first_write_without_activating_the_mount(tmp_path: Path) -> None:
+    root, path = _SKILL_PATH.rsplit("/", 2)[0], _SKILL_PATH.rsplit("/", 1)[0]
+    skill = SkillCatalogItem(
+        name="alpha",
+        description="Use alpha.",
+        path=path,
+        triggers=(FilePathTrigger(path="/workspace/docs/**"),),
+        document_digest="pinned-package-digest",
+    )
+    source = DeferredDirectLocalSource(tmp_path)
+    runtime = create_environment_runtime(
+        mounts={"local": replace(_runtime_mount(tmp_path), source=source, working_directory=None, provider_root=None)},
+        default_mount="local",
+    )
+    capture = []
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=_model([[("write", {"file_path": "docs/a.md", "content": "blocked"})]], capture),
+        output_type=str,
+        capabilities=(
+            SkillsCapability(SkillManager([ManifestSkillSource("pinned", (root,), (skill,))])),
+            DynamicEnvironmentCapability(DynamicEnvironmentConfiguration()),
+        ),
+    )
+    result = await executable.run("Write", bindings=RunBindings.embedded(environment=runtime))
+    assert result.output_or_raise() == "done"
+    [blocked] = [part.content for part in capture if part.tool_name == "write"]
+    assert blocked["code"] == "skill_review_required"
+    assert source.ready_calls == 0
+    assert not (tmp_path / "docs" / "a.md").exists()
 
 
 @pytest.mark.parametrize("root", ["C:/Repo", "//Host/Share/Repo", "/Repo"])

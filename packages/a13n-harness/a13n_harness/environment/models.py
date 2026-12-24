@@ -12,6 +12,7 @@ from typing import Annotated, Literal, cast
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_serializer, field_validator, model_validator
 
 from a13n_harness.environment._json import JsonBoundaryError, detach_json
+from a13n_harness.environment._mount_path import validate_working_directory
 from a13n_harness.environment.errors import EnvironmentProviderErrorCategory, operation_error_projection, provider_error
 from a13n_harness.providers.validation import PROVIDER_TYPE_PATTERN
 
@@ -346,11 +347,29 @@ class EnvironmentDescriptor(BaseModel):
     backing_identity: str | None = Field(default=None, min_length=1, max_length=256)
     environment_case_sensitive: bool = Field(default=True, exclude_if=lambda value: value)
     execution_boundary: Mapping[str, JsonValue] = Field(default_factory=dict)
-    working_directory: str = Field(default="/", pattern=r"^/[^\x00]*$")
+    working_directory: str | None = None
     operation_families: frozenset[EnvironmentOperationFamily]
     permissions: EnvironmentPermissionSet
     limits: Mapping[str, JsonValue] = Field(default_factory=dict)
     mounts: tuple[EnvironmentMountDescriptor, ...] = ()
+
+    def require_working_directory(self) -> str:
+        directory = self.working_directory
+        try:
+            if directory is None:
+                raise ValueError("Execution working directory is missing")
+            validate_working_directory(directory)
+        except ValueError as exc:
+            raise EnvironmentError(
+                "Execution must report a canonical absolute working directory.", code="environment_provider_failure"
+            ) from exc
+        return directory
+
+    @field_validator("working_directory")
+    @classmethod
+    def _valid_working_directory(cls, value: str | None) -> str | None:
+        validate_working_directory(value)
+        return value
 
     @field_validator("generation")
     @classmethod

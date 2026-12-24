@@ -312,8 +312,8 @@ async def test_lazy_descriptor_preserves_recipe_working_directory(tmp_path, dire
     owner = runtime(tmp_path)
     recipe = LocalEnvdEnvironmentConfiguration(working_directory=directory)
     connector = LOCAL_ENVD.execution_connector(recipe, runtime=owner, environment_id="local-test")
-    assert LOCAL_ENVD.describe_environment(recipe).working_directory == (directory or "/")
-    assert connector.descriptor.working_directory == (directory or "/")
+    assert LOCAL_ENVD.describe_environment(recipe).working_directory == directory
+    assert connector.descriptor.working_directory == directory
     await owner.close()
 
 

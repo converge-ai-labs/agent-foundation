@@ -135,9 +135,7 @@ class EIPEnvironmentSession:
         self._session = session
         self._provider_key = provider_key
         self._environment_id = environment_id
-        self._descriptor = _convert_descriptor(session).model_copy(
-            update={"working_directory": working_directory or session.descriptor.working_directory}
-        )
+        self._descriptor = _convert_descriptor(session, working_directory=working_directory)
         self._generation = self._descriptor.generation
         methods = set(session.descriptor.available_methods)
         files = EIPFileOperator(
@@ -145,7 +143,7 @@ class EIPEnvironmentSession:
             environment_id=environment_id,
             execution_id=execution_id,
             generation=self._generation,
-            working_directory=self._descriptor.working_directory,
+            working_directory=self._descriptor.require_working_directory(),
         )
         outputs = EIPOutputRegistry(
             session=session,
@@ -245,7 +243,7 @@ class EIPEnvironmentSession:
             raise first_error
 
 
-def _convert_descriptor(session: EIPSession) -> EnvironmentDescriptor:
+def _convert_descriptor(session: EIPSession, *, working_directory: str | None = None) -> EnvironmentDescriptor:
     descriptor = session.descriptor
     methods = set(descriptor.available_methods)
     actions = {action for method in methods for action in EIP_METHOD_ACTIONS.get(method, ())}
@@ -273,7 +271,7 @@ def _convert_descriptor(session: EIPSession) -> EnvironmentDescriptor:
         generation=f"{descriptor.generation}:{descriptor.session_id}",
         execution_boundary=descriptor.boundary.model_dump(mode="json"),
         environment_case_sensitive=descriptor.path_style != eip.PathStyle.WINDOWS,
-        working_directory=descriptor.working_directory,
+        working_directory=working_directory or descriptor.working_directory,
         operation_families=frozenset(families),
         permissions=EnvironmentPermissionSet(operations=frozenset(actions)),
         limits={
@@ -299,7 +297,7 @@ def configured_descriptor(*, working_directory: str | None = None) -> Environmen
 
     return EnvironmentDescriptor(
         generation="unprepared",
-        working_directory=working_directory or "/",
+        working_directory=working_directory,
         operation_families=frozenset(ENVIRONMENT_ACTION_DISPATCH[action].family for action in actions),
         permissions=EnvironmentPermissionSet(operations=frozenset(actions)),
         limits={},

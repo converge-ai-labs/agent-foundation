@@ -8,6 +8,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
+from a13n_harness.environment._mount_path import parse_mount_path
 from a13n_harness.environment.commands import (
     BoundProcessHandle,
     CommandRequest,
@@ -41,6 +42,7 @@ from a13n_harness.environment.files import FileOperator
 from a13n_harness.environment.models import (
     EnvironmentAction,
     EnvironmentError,
+    EnvironmentInvocationError,
     EnvironmentOperationReceipt,
     EnvironmentState,
 )
@@ -69,14 +71,42 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True, slots=True)
+class DeferredFilePath:
+    """The selected mount is known but its provider-local path needs activation."""
+
+    mount_id: str
+    execution_id: str
+    mount_relative_path: str | None = None
+
+    @property
+    def path(self) -> None:
+        return None
+
+    def is_within(self, root: DeferredFilePath) -> bool:
+        """Compare offsets only when both paths share the deferred mount root."""
+        if self.mount_id != root.mount_id or self.mount_relative_path is None or root.mount_relative_path is None:
+            return False
+        try:
+            path = parse_mount_path(f"/{self.mount_relative_path}")
+            return path.suffix_below(parse_mount_path(f"/{root.mount_relative_path}")) is not None
+        except ValueError:
+            return False
+
+
+@dataclass(frozen=True, slots=True)
 class FileScopeSelection:
     """One exact aggregate file route captured before a compound operation."""
 
     logical_path: str
-    resolved_path: EnvironmentPath
+    resolved_path: EnvironmentPath | DeferredFilePath
     observed_generation: str
     mount_path: str | None = None
     backing_identity: str | None = None
+
+    def require_resolved_path(self) -> EnvironmentPath:
+        if isinstance(self.resolved_path, DeferredFilePath):
+            raise EnvironmentInvocationError("The file path needs mount activation.", code="environment_unavailable")
+        return self.resolved_path
 
 
 class FileScopeProvider(Protocol):

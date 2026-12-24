@@ -161,7 +161,12 @@ class _MountExecution:
         finally:
             descriptor = self._execution.descriptor
             previous = self._last_descriptor
-            if descriptor.generation != previous.generation or descriptor.backing_identity != previous.backing_identity:
+            descriptor.require_working_directory()
+            if (
+                descriptor.generation != previous.generation
+                or descriptor.backing_identity != previous.backing_identity
+                or descriptor.working_directory != previous.working_directory
+            ):
                 raise EnvironmentError(
                     "Environment target changed within an execution.", code="environment_stale_mount"
                 )
@@ -216,6 +221,7 @@ class _MountExecution:
                 or len(execution.execution_id) > 128
             ):
                 raise EnvironmentError("Execution returned an invalid identity.", code="environment_provider_failure")
+            execution.descriptor.require_working_directory()
             _validate_operation_facets(execution.descriptor, execution.availability, execution.operations)
             if execution.availability.status not in {"available", "degraded"}:
                 raise EnvironmentError("Connector returned an unready execution.", code="environment_unavailable")

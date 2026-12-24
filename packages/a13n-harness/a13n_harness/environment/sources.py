@@ -73,7 +73,7 @@ class EnvironmentMount:
     permission_ceiling: EnvironmentPermissionSet = _DEFAULT_ACTIONS
     working_directory: str | None = None
     mount_path: str | None = None
-    provider_root: str = "/"
+    provider_root: str | None = "/"
     observer: Callable[[str, EnvironmentScope, BaseException | None], None] | None = None
     # Host admission spans the native operation, including failure/cancellation.
     # It may narrow authority, never broaden the frozen permission ceiling.

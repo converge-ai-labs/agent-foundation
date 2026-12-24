@@ -37,7 +37,7 @@ if TYPE_CHECKING:
     from a13n_harness.capabilities.working_state import TaskStateBinding, WorkingStateObserver
     from a13n_harness.environment.mounts import EnvironmentPath
     from a13n_harness.environment.providers import BoundEnvironment as Environment
-    from a13n_harness.environment.providers import EnvironmentRuntime
+    from a13n_harness.environment.providers import DeferredFilePath, EnvironmentRuntime
     from a13n_harness.events import HarnessEvent, HarnessEventEmitter
     from a13n_harness.execution import ExecutableAgent
     from a13n_harness.live_desktop import LiveDesktopBinding
@@ -391,15 +391,19 @@ class SkillPath:
 
     name: str
     source_id: str
-    directory: EnvironmentPath
+    directory: EnvironmentPath | DeferredFilePath
+    logical_path: str | None = None
 
     def __post_init__(self) -> None:
         from a13n_harness.environment.mounts import EnvironmentPath
+        from a13n_harness.environment.providers import DeferredFilePath
 
         _validate_runtime_metadata_id(self.name, "skill name")
         _validate_runtime_metadata_id(self.source_id, "skill source_id")
-        if not isinstance(self.directory, EnvironmentPath):
-            raise TypeError("skill directory must be an EnvironmentPath")
+        if not isinstance(self.directory, EnvironmentPath | DeferredFilePath):
+            raise TypeError("skill directory must identify an Environment path")
+        if isinstance(self.directory, DeferredFilePath) and self.logical_path is None:
+            raise ValueError("A deferred skill directory requires its logical path")
 
 
 class RunSkillPaths:

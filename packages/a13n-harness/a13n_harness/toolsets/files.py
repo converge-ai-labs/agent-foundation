@@ -16,7 +16,7 @@ from pydantic_ai.toolsets import FunctionToolset
 
 from a13n_harness._json import redact_bearer_lines, redact_json
 from a13n_harness.audio_input import AUDIO_OVERSIZE_GUIDANCE
-from a13n_harness.context import AgentContext, ToolMetadataKey
+from a13n_harness.context import AgentContext, SkillPath, ToolMetadataKey
 from a13n_harness.environment._mount_path import normalize_operation_path, operation_path_parent
 from a13n_harness.environment._streams import closing_stream
 from a13n_harness.environment.files import (
@@ -28,7 +28,7 @@ from a13n_harness.environment.files import (
 )
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError
 from a13n_harness.environment.mounts import EnvironmentPath
-from a13n_harness.environment.providers import BoundEnvironment, FileScopeProvider
+from a13n_harness.environment.providers import BoundEnvironment, DeferredFilePath, FileScopeProvider
 from a13n_harness.events import FileChangeProjection, FilesystemChangedValue, emit_capability_event, emit_tool_event
 from a13n_harness.filters.cold_start import COLD_START_RETENTION_METADATA_KEY
 from a13n_harness.image_formats import raster_mime_for_extension
@@ -1187,7 +1187,7 @@ def _file_view_profile(context: AgentContext, file_path: str) -> _FileViewProfil
             semantic_output_chars=semantic_output_chars,
         )
     try:
-        candidate = context.environment.resolve_path(file_path)
+        candidate = context.environment.select_files(file_path).resolved_path
     except EnvironmentError:
         return _FileViewProfile(
             preserve_on_cold_start=False,
@@ -1197,28 +1197,45 @@ def _file_view_profile(context: AgentContext, file_path: str) -> _FileViewProfil
             semantic_output_chars=semantic_output_chars,
         )
 
-    is_skill_file = any(_is_within_environment_root(candidate, skill.directory) for skill in context.skill_paths.values)
-    suffix = PurePosixPath(candidate.path).suffix.casefold()
+    def is_skill_root(skill: SkillPath) -> bool:
+        root = skill.directory
+        if isinstance(candidate, DeferredFilePath):
+            return isinstance(root, DeferredFilePath) and candidate.is_within(root)
+        if isinstance(root, DeferredFilePath):
+            if candidate.mount_id != root.mount_id or skill.logical_path is None:
+                return False
+            try:
+                root = context.environment.resolve_path(skill.logical_path)
+            except EnvironmentError:
+                return False
+        return _is_within_environment_root(candidate, root)
+
+    is_skill_file = any(is_skill_root(skill) for skill in context.skill_paths.values)
+    path = candidate.mount_relative_path if isinstance(candidate, DeferredFilePath) else candidate.path
+    suffix = PurePosixPath(path or "").suffix.casefold()
     if suffix == ".md" and is_skill_file:
         initial_line_limit = _SKILL_MARKDOWN_LINE_LIMIT
         max_line_length = _SKILL_MARKDOWN_MAX_LINE_LENGTH
         page_bytes = _MAX_MODEL_TEXT_RULE_PAGE_BYTES
         semantic_output_chars = FINAL_TOOL_OUTPUT_HARD_CHARS
 
-    for rule in context.tool_metadata.values(FILE_VIEW_RULES):
-        if suffix not in rule.suffixes or not any(_is_within_environment_root(candidate, root) for root in rule.roots):
-            continue
-        if rule.initial_line_limit is not None:
-            initial_line_limit = max(initial_line_limit, min(rule.initial_line_limit, _MAX_MODEL_RESULTS))
-        if rule.max_line_length is not None:
-            max_line_length = max(max_line_length, min(rule.max_line_length, _MAX_MODEL_TEXT_BYTES))
-        if rule.page_bytes is not None:
-            page_bytes = max(page_bytes, min(rule.page_bytes, _MAX_MODEL_TEXT_RULE_PAGE_BYTES))
-        if rule.semantic_output_chars is not None:
-            semantic_output_chars = max(
-                semantic_output_chars,
-                min(rule.semantic_output_chars, FINAL_TOOL_OUTPUT_HARD_CHARS),
-            )
+    if isinstance(candidate, EnvironmentPath):
+        for rule in context.tool_metadata.values(FILE_VIEW_RULES):
+            if suffix not in rule.suffixes or not any(
+                _is_within_environment_root(candidate, root) for root in rule.roots
+            ):
+                continue
+            if rule.initial_line_limit is not None:
+                initial_line_limit = max(initial_line_limit, min(rule.initial_line_limit, _MAX_MODEL_RESULTS))
+            if rule.max_line_length is not None:
+                max_line_length = max(max_line_length, min(rule.max_line_length, _MAX_MODEL_TEXT_BYTES))
+            if rule.page_bytes is not None:
+                page_bytes = max(page_bytes, min(rule.page_bytes, _MAX_MODEL_TEXT_RULE_PAGE_BYTES))
+            if rule.semantic_output_chars is not None:
+                semantic_output_chars = max(
+                    semantic_output_chars,
+                    min(rule.semantic_output_chars, FINAL_TOOL_OUTPUT_HARD_CHARS),
+                )
 
     return _FileViewProfile(
         preserve_on_cold_start=is_skill_file,

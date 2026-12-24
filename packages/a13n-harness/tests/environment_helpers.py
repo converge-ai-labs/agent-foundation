@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from a13n_harness.environment.execution import EnvironmentConnector
-from a13n_harness.providers.environment.direct_local.configuration import DirectLocalEnvironmentConfiguration
+from a13n_harness.environment.models import EnvironmentDescriptor
+from a13n_harness.providers.environment.direct_local.configuration import (
+    DirectLocalEnvironmentConfiguration,
+    DirectLocalRootConfiguration,
+)
 from a13n_harness.providers.environment.direct_local.provider import DIRECT_LOCAL
 from a13n_harness.providers.environment.direct_local.shared import _DirectLocalFilePolicy as DirectLocalFilePolicy
 
-__all__ = ["DirectLocalFilePolicy", "DirectLocalSource", "Source"]
+__all__ = ["DeferredDirectLocalSource", "DirectLocalFilePolicy", "DirectLocalSource", "Source"]
 
 
 class Source:
@@ -39,3 +45,17 @@ class Source:
 class DirectLocalSource(Source):
     def __init__(self, configuration: DirectLocalEnvironmentConfiguration, *, environment_id: str):
         super().__init__(DIRECT_LOCAL.execution_connector(configuration, environment_id=environment_id))
+
+
+class DeferredDirectLocalSource(DirectLocalSource):
+    """Use a real file operator while keeping its configured directory unresolved."""
+
+    def __init__(self, root: Path):
+        super().__init__(
+            DirectLocalEnvironmentConfiguration(root=DirectLocalRootConfiguration(path=root)),
+            environment_id="lazy-local",
+        )
+
+    @property
+    def descriptor(self) -> EnvironmentDescriptor:
+        return self.connector.descriptor.model_copy(update={"working_directory": None})

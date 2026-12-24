@@ -46,6 +46,7 @@ def descriptor(
     )
     return EnvironmentDescriptor(
         generation=generation,
+        working_directory="/",
         backing_identity=identity,
         operation_families=frozenset(ENVIRONMENT_ACTION_DISPATCH[a].family for a in actions),
         permissions=EnvironmentPermissionSet(operations=frozenset(actions)),

@@ -164,7 +164,7 @@ class _OwnedProcess:
         mount = next(
             mount
             for mount in controller._environment.snapshot.mounts
-            if controller._environment.resolve_path(".", alias=mount.name).execution_id
+            if controller._environment.select_files(".", alias=mount.name).resolved_path.execution_id
             == controller._entry(process_id).handle.execution_id
         )
         self.mount_name = mount.name
@@ -343,7 +343,7 @@ class _ProcessController:
         mount_name = next(
             mount.name
             for mount in self._environment.snapshot.mounts
-            if self._environment.resolve_path(".", alias=mount.name).mount_id == expected_mount_id
+            if self._environment.select_files(".", alias=mount.name).resolved_path.mount_id == expected_mount_id
         )
 
         async def checkpoint(state: EnvdProcessState) -> None:
@@ -711,7 +711,7 @@ class _ProcessController:
         if process_id is not None:
             entry = self._entry(process_id)
             if alias is not None:
-                selected = self._environment.resolve_path(".", alias=alias)
+                selected = self._environment.select_files(".", alias=alias).resolved_path
                 if selected.execution_id != entry.handle.execution_id:
                     raise EnvironmentInvocationError(
                         "Process reference conflicts with alias.", code="environment_request_invalid"

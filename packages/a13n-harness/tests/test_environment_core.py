@@ -109,6 +109,7 @@ class _Binding(EnvironmentConnector):
             environment_id=f"environment:{name}",
             descriptor=EnvironmentDescriptor(
                 generation=f"generation-{name}",
+                working_directory="/",
                 operation_families=families,
                 permissions=EnvironmentPermissionSet(operations=selected_permissions),
                 limits={"nested": {"items": [1, 2]}},
@@ -727,6 +728,47 @@ async def test_operation_paths_normalize_before_routing_and_scoped_io() -> None:
                 assert (await files.stat(suffix)).path == suffix
             assert (await environment.files.stat(absolute)).path == absolute
             assert received == ["/src", "/src", "/src"]
+
+
+async def test_deferred_directory_keeps_path_and_permission_rejection_inert() -> None:
+    class Unprepared(_Binding):
+        @property
+        def descriptor(self) -> EnvironmentDescriptor:
+            return self.bound.descriptor.model_copy(update={"working_directory": None})
+
+    provider = Unprepared("lazy")
+    provider.bound.descriptor = provider.bound.descriptor.model_copy(update={"working_directory": "/projects/demo"})
+    runtime = create_environment_runtime(
+        mounts={"workspace": EnvironmentMount(source=provider, provider_root=None)}, default_mount="workspace"
+    )
+    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
+        selected = environment.select_files("/workspace/marker.txt")
+        assert selected.resolved_path.path is None
+        assert environment.snapshot.mounts[0].default_working_directory is None
+        assert environment.snapshot.mounts[0].provider_root is None
+        with pytest.raises(EnvironmentError) as invalid:
+            await environment.files.stat("/workspace/../marker.txt")
+        assert invalid.value.code == "environment_request_invalid"
+        with pytest.raises(EnvironmentError) as denied:
+            async with environment.open_files(selected) as files:
+                await files.read_text("/workspace/marker.txt")
+        assert denied.value.code == "environment_denied"
+        assert provider.entered == 0
+        assert (await environment.files.stat("/workspace/marker.txt")).path == "/workspace/marker.txt"
+        assert environment.resolve_path("marker.txt").path == "/projects/demo/marker.txt"
+        assert environment.snapshot.mounts[0].provider_root == "/projects/demo"
+
+
+async def test_live_execution_must_report_its_working_directory() -> None:
+    provider = _Binding("missing-cwd")
+    provider.bound.descriptor = provider.bound.descriptor.model_copy(update={"working_directory": None})
+    runtime = create_environment_runtime(mounts=_request(provider), default_mount="workspace-1")
+    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
+        with pytest.raises(EnvironmentError) as error:
+            await environment.files.stat("marker.txt")
+        assert error.value.code == "environment_provider_failure"
+        assert environment.snapshot.mounts[0].descriptor.generation == "unprepared"
+        assert provider.entered == provider.exited == 1
 
 
 async def test_invalid_operation_paths_have_actionable_errors() -> None:
@@ -1889,11 +1931,12 @@ async def test_readiness_publishes_permissions_before_operation_dispatch() -> No
         assert before.mounts[0].permission_ceiling.operations
 
 
-async def test_readiness_rejects_target_replacement_without_publishing_it() -> None:
+@pytest.mark.parametrize("update", [{"generation": "generation-new"}, {"working_directory": "/other"}])
+async def test_readiness_rejects_target_replacement_without_publishing_it(update) -> None:
     binding = _Binding("rebuild")
 
     async def ready(operations):
-        binding.bound.descriptor = binding.bound.descriptor.model_copy(update={"generation": "generation-new"})
+        binding.bound.descriptor = binding.bound.descriptor.model_copy(update=update)
         binding.bound.availability = EnvironmentAvailability(status="available", ready_families=frozenset({"files"}))
         raise EnvironmentError("Rebuilt", code="environment_rebuilt")
 

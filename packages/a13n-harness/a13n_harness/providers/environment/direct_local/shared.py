@@ -134,6 +134,7 @@ def _descriptor(
         )
     return EnvironmentDescriptor(
         generation=generation,
+        working_directory="/",
         backing_identity=backing_identity,
         environment_case_sensitive=os.name != "nt",
         operation_families=frozenset(families),
