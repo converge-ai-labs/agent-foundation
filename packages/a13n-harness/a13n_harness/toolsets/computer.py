@@ -631,7 +631,13 @@ class ComputerToolset:
                 mount = next((m for m in self._environment.snapshot.mounts if m.name == selected), None)
                 if mount is None or mount.descriptor.generation != observation.observed_generation:
                     raise EnvironmentError("Observation belongs to a stale mount.", code="environment_stale_mount")
-                requests = tuple(self._project(step, observation) for step in steps)
+                requests: list[ComputerInput] = []
+                for index, step in enumerate(steps, start=1):
+                    try:
+                        requests.append(self._project(step, observation))
+                    except EnvironmentError as error:
+                        error.details["step"] = index
+                        raise
                 for index, request in enumerate(requests, start=1):
                     action = COMPUTER_INPUT_ACTIONS[request.kind]
                     if action not in mount.permission_ceiling.operations:
@@ -641,7 +647,7 @@ class ComputerToolset:
                             details={"step": index, "action": action.value, "dispatch_stage": "pre_dispatch"},
                         )
                     self._validate_step(request, index)
-                return requests, selected, observation.execution_id
+                return tuple(requests), selected, observation.execution_id
 
             async def execute(prepared: tuple[tuple[ComputerInput, ...], str | None, str]) -> dict[str, Any]:
                 requests, selected, execution_id = prepared
@@ -681,7 +687,15 @@ class ComputerToolset:
                 return await live.gate.run(admission.epoch, prepare, execute)
             return await execute(await prepare())
         except EnvironmentError as error:
-            return environment_failure(error)
+            failure = environment_failure(error)
+            index = error.details.get("step")
+            if (
+                error.details.get("dispatch_stage") == "pre_dispatch"
+                and type(index) is int
+                and 1 <= index <= len(steps)
+            ):
+                failure["error"]["details"]["step"] = index
+            return failure
 
     @staticmethod
     def _validate_step(request: ComputerInput, index: int) -> None:
