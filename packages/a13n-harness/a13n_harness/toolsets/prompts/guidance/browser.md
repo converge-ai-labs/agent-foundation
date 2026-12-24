@@ -21,7 +21,7 @@ Use the latest references while the page is unchanged. A passed verification con
 </best-practices>
 
 <browser-tabs>
-Use `browser_tabs` to manage only this scope's tabs. If no page is selected, explicitly select or open a tab.
+Use `browser_tabs` to manage only this scope's tabs. Pass `tab` for select or close, and an optional `url` for new. If no page is selected, explicitly select or open a tab.
 </browser-tabs>
 
 <browser-observe>
@@ -29,7 +29,7 @@ Use `browser_tabs` to manage only this scope's tabs. If no page is selected, exp
 </browser-observe>
 
 <browser-read>
-Use `browser_read` to extract data and verify outcomes without changing references.
+Use `browser_read` to extract data and verify outcomes without changing references. Pass `ref` or `frame_index`; omit both to read frame 0.
 </browser-read>
 
 <browser-wait>
