@@ -196,7 +196,10 @@ async def test_yaml_to_run_mixed_proxy_uses_real_mcp_and_native_plugin_lifecycle
 
                 return FunctionModel(stream_function=model, profile=anthropic_model_profile("claude-sonnet-4-6"))
 
-            return await reconstructed.executable.run("test", bindings=RunBindings.embedded(model_resolver=resolve))
+            return await reconstructed.executable.run(
+                "test",
+                bindings=RunBindings.embedded(model_resolver=resolve, configuration=reconstructed.run_configuration),
+            )
 
         results = await asyncio.gather(run_one(), run_one())
     assert len(binds) == len(set(binds)) == 2
@@ -274,7 +277,9 @@ async def test_openviking_tools_coexist_with_files_and_codeact_state(tmp_path, p
         reconstructed = AgentReconstructor(catalog, configuration_root=tmp_path).reconstruct(
             composition, subagent_operator=None, root_capabilities=(LocalTools(),)
         )
-        result = await reconstructed.executable.run("test", bindings=RunBindings.embedded(model_resolver=resolve))
+        result = await reconstructed.executable.run(
+            "test", bindings=RunBindings.embedded(model_resolver=resolve, configuration=reconstructed.run_configuration)
+        )
     assert result.output_or_raise() == "done"
     assert [
         part.content
@@ -349,7 +354,9 @@ async def test_acp_session_mcp_prefix_disambiguates_host_and_sibling_sources(tmp
         reconstructed = AgentReconstructor(catalog, configuration_root=tmp_path).reconstruct(
             composition, subagent_operator=None, root_capabilities=session_capabilities
         )
-        result = await reconstructed.executable.run("test", bindings=RunBindings.embedded(model_resolver=resolve))
+        result = await reconstructed.executable.run(
+            "test", bindings=RunBindings.embedded(model_resolver=resolve, configuration=reconstructed.run_configuration)
+        )
     assert result.output_or_raise() == "done"
     assert [source.local_tool_prefix for source in session_capabilities] == ["github", "github"]
     assert [
@@ -486,7 +493,9 @@ async def test_inactive_plan_preserves_direct_tool_matching_control_name(tmp_pat
     async def resolve(ctx, model_id):
         return FunctionModel(stream_function=model)
 
-    result = await reconstructed.executable.run("test", bindings=RunBindings.embedded(model_resolver=resolve))
+    result = await reconstructed.executable.run(
+        "test", bindings=RunBindings.embedded(model_resolver=resolve, configuration=reconstructed.run_configuration)
+    )
     assert result.output_or_raise() == "done"
 
 
@@ -546,7 +555,9 @@ async def test_local_capability_group_uses_selected_source_without_activation(tm
     async def resolve(ctx, model_id):
         return FunctionModel(stream_function=model)
 
-    result = await reconstructed.executable.run("test", bindings=RunBindings.embedded(model_resolver=resolve))
+    result = await reconstructed.executable.run(
+        "test", bindings=RunBindings.embedded(model_resolver=resolve, configuration=reconstructed.run_configuration)
+    )
     assert result.output_or_raise() == "done"
     if enabled:
         returns = [
@@ -622,6 +633,9 @@ async def test_yaml_grouped_mcp_skip_preserves_canonical_allowlist(
         async def resolve(ctx, model_id):
             return FunctionModel(stream_function=model)
 
-        result = await reconstructed.executable.run("Continue", bindings=RunBindings.embedded(model_resolver=resolve))
+        result = await reconstructed.executable.run(
+            "Continue",
+            bindings=RunBindings.embedded(model_resolver=resolve, configuration=reconstructed.run_configuration),
+        )
         assert result.output_or_raise() == "continued"
         assert calls == ["status"]

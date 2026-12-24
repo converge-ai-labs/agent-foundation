@@ -9,13 +9,18 @@ from a13n_harness.providers.model.routes import ROUTE_ALIASES, ROUTES, build_api
 from pydantic import ValidationError
 from pydantic_ai.models.google import GoogleModel
 
+_LOCAL = RunConfiguration(private_network_access="allow_local")
+
 
 @pytest.mark.anyio
 # The gemini, google-gla and google-vertex aliases share one lookup into google-cloud; keep one alias.
 async def test_google_routes_preserve_developer_and_cloud_transports():
     for provider in ("google", "gemini", "google-cloud"):
         model = await build_api_key_model(
-            f"{provider}:gemini-2.5-pro", ApiKeyCredential(api_key="fixture"), base_url="https://127.0.0.1"
+            f"{provider}:gemini-2.5-pro",
+            ApiKeyCredential(api_key="fixture"),
+            base_url="https://127.0.0.1",
+            configuration=_LOCAL,
         )
         async with model:
             assert isinstance(model, GoogleModel)
@@ -83,7 +88,7 @@ class _AllowEndpoint:
 async def test_routes_without_a_host_endpoint_use_their_declared_default(monkeypatch):
     monkeypatch.setattr(routes, "EndpointPolicy", _AllowEndpoint)
     for name, model_type in (("zai", "ZaiModel"), ("moonshotai", "OpenAIChatModel"), ("grok", "OpenAIChatModel")):
-        model = await build_api_key_model(f"{name}:model-1", ApiKeyCredential(api_key="fixture"))
+        model = await build_api_key_model(f"{name}:model-1", ApiKeyCredential(api_key="fixture"), configuration=_LOCAL)
         async with model:
             assert type(model).__name__ == model_type
             assert model.provider is not None
@@ -131,6 +136,7 @@ async def test_route_media_profile_reaches_native_tool_serialization_without_lea
             route,
             credential,
             base_url=endpoint,
+            configuration=_LOCAL,
             media_profile=MediaProfileOverride(supports_image_input=True, supported_image_media_types=frozenset()),
         )
         fallback = await build_api_key_model(route, credential, base_url=endpoint)

@@ -215,6 +215,8 @@ async def test_restricted_web_run_does_not_expose_provider_native_navigation():
         (False, "denied.test", True),
         (True, "allowed.test", True),
         (True, "denied.test", False),
+        (False, "public.test", False),
+        (True, "public.test", True),
     ],
 )
 async def test_native_media_urls_are_rejected_before_sdk_download(monkeypatch, stream, host, precount):
@@ -236,14 +238,16 @@ async def test_native_media_urls_are_rejected_before_sdk_download(monkeypatch, s
         "anthropic:fixture" if precount else "openai-chat:fixture",
         ApiKeyCredential(api_key="fixture"),
         base_url="https://allowed.test/v1",
-        configuration=RunConfiguration(allowed_hosts={"allowed.test"}),
+        configuration=RunConfiguration(allowed_hosts=None if host == "public.test" else {"allowed.test"}),
     )
     async with model:
         error = HostNotAllowedError if host == "denied.test" else RunError
         with pytest.raises(error):
             agent = Agent(model, capabilities=[ImageFilterCapability()])
             limits = UsageLimits(count_tokens_before_request=precount)
-            prompt = [ImageUrl(f"https://{host}/image.png", force_download=True)]
+            prompt = [
+                ImageUrl(f"https://{host}/image.png", force_download="allow-local" if host == "public.test" else True)
+            ]
             if stream:
                 async with agent.run_stream_events(prompt, usage_limits=limits) as events:
                     async for _ in events:

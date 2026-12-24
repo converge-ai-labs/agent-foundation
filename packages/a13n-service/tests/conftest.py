@@ -2172,16 +2172,12 @@ async def create_model(service: SimpleNamespace, model: ScriptedModel) -> str:
         },
     )
     assert created.status_code == 201, created.text
-    key = created.json()["key"]
-    vars(service).setdefault("scripted_model_keys", set()).add(key)
-    return key
+    return created.json()["key"]
 
 
 async def add_agent(service: SimpleNamespace, name: str, model: str, **config: Any) -> dict[str, Any]:
     if hasattr(service, "skill_template_id"):
         config.setdefault("default_environment_template_id", service.skill_template_id)
-    if model in vars(service).get("scripted_model_keys", ()):
-        config.setdefault("private_network_access", "allow_local")
     agent = await service.client.post(
         f"{service.api}/agents", json={"name": name.title(), "config": {"model": model, **config}}
     )

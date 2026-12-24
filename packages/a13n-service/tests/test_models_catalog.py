@@ -32,7 +32,7 @@ from a13n_service.resources.models.schemas import CatalogModel, CatalogRef, Mode
 from fastapi import FastAPI, Response
 
 CHANNELS = frozenset({"openai", "anthropic", "amazon-bedrock", "google-vertex", "openrouter"})
-LOOPBACK = EndpointPolicy()
+LOOPBACK = EndpointPolicy(configuration=RunConfiguration(private_network_access="allow_local"))
 
 
 def model(**changes: Any) -> dict[str, Any]:

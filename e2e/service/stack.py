@@ -128,6 +128,7 @@ active_key_id = "e2e"
 e2e = {json.dumps(stores.encryption_key)}
 [providers]
 require_https = false
+private_network_access = "allow_local"
 [worker]
 slots = {worker_slots}
 lease_seconds = {LEASE_SECONDS}

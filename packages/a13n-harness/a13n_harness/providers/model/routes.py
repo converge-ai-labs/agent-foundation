@@ -94,7 +94,8 @@ async def build_api_key_model(
             )
         if configuration.allowed_hosts is not None:
             raise ValueError("This native Model route cannot enforce Run allowed hosts")
-        return await build_inferred_route(f"{provider_name}:{model_name}", credential, base_url=base_url)
+        inferred = await build_inferred_route(f"{provider_name}:{model_name}", credential, base_url=base_url)
+        return configured_model(inferred, configuration)
     return await _build_declared_route(
         selected,
         model_name,

@@ -16,7 +16,9 @@ from ..errors import RunError
 
 def configured_model(model: Model, configuration: RunConfiguration) -> Model:
     """Keep unrestricted native behavior; reject opaque media URL processing when restricted."""
-    if configuration.allowed_hosts is None or isinstance(model, _ConfiguredModel):
+    if configuration.allowed_hosts is None and configuration.private_network_access == "allow_local":
+        return model
+    if isinstance(model, _ConfiguredModel) and configuration == model._configuration:
         return model
     return _ConfiguredModel(model, configuration)
 

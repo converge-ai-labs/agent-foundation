@@ -33,6 +33,7 @@ def test_settings_describe_only_this_checkout(checkout_root: Path) -> None:
     assert settings.redis.url.get_secret_value() == f"redis://127.0.0.1:{ports.redis}/0"
     assert settings.objects.root == checkout_root / "var/dev/objects"
     assert settings.providers.require_https is False
+    assert settings.providers.private_network_access == "allow_local"
     assert settings.provisioning.local.enabled is True
     assert settings.provisioning.local.root == checkout.environments
     assert settings.browsers.root == checkout.state / "browsers"

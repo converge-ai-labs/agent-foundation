@@ -278,6 +278,12 @@ async def test_private_network_access_precedence_and_session_clear(service, scri
     assert (await start(options={"configuration": {}})).get("private_network_access", "deny") == "deny"
 
 
+async def test_unset_agent_and_session_inherit_deployment_default(service, scripted_model, runs_kit):
+    agent = await runs_kit.create_agent(service, scripted_model)
+    receipt = await runs_kit.start_thread(service, agent, "admit")
+    assert receipt["run"]["options"]["configuration"]["private_network_access"] == "allow_local"
+
+
 async def test_operator_ceiling_rejects_new_admissions_and_tightens_old_snapshots(
     serve, settings, scripted_model, runs_kit
 ):

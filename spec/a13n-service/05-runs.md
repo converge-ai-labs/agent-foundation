@@ -108,7 +108,7 @@ Authorized ordinary HTTP reads retain context. MCP responses omit it from typed 
 
 ## Run configuration
 
-Message `options.configuration` accepts the shared [Harness Run configuration](../a13n-harness/06-execution-context-and-lifecycle.md#run-configuration), independently of Agent revision overrides. Omission or null on a new Run selects `private_network_access` from the Session override, the effective Agent revision, then `deny`. Session create and update accept a nullable `private_network_access` override; null clears it, while omission on update keeps the existing value. Existing Sessions have no override. Steering retains the accepted snapshot on omission or null.
+Message `options.configuration` accepts the shared [Harness Run configuration](../a13n-harness/06-execution-context-and-lifecycle.md#run-configuration), independently of Agent revision overrides. Omission or null on a new Run selects `private_network_access` from the Session override, the effective Agent revision, then `providers.private_network_access`. Session create and update accept a nullable `private_network_access` override; null clears it, while omission on update keeps the existing value. Existing Sessions have no override. Steering retains the accepted snapshot on omission or null.
 
 An explicit object selects its entire value; `{}` selects Harness defaults, including `private_network_access: deny`. `{allowed_hosts: null}` explicitly clears a hostname restriction for a new Run, while `{allowed_hosts: []}` denies every destination.
 

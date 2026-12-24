@@ -98,6 +98,7 @@ from a13n_harness_ui.configuration.models import (
     AgentCreationConfiguration,
     NewRunSummaryReminderConfiguration,
     WebProviderResource,
+    default_ui_run_configuration,
 )
 
 from .app_attachments import reconstruct_app_attachments
@@ -125,7 +126,7 @@ class ReconstructedAgent:
     executable: ExecutableAgent[str | None]
     model_resolver: HarnessUiModelResolver
     definition_capability_ids: frozenset[str]
-    run_configuration: RunConfiguration = field(default_factory=RunConfiguration)
+    run_configuration: RunConfiguration = field(default_factory=default_ui_run_configuration)
     media_models: Mapping[NativeInputMediaKind, ResolvedModelRecipe] = field(default_factory=dict)
     memory_cursors: MemoryCursors = field(default_factory=MemoryCursors)
     compaction: CompactionRun | None = None

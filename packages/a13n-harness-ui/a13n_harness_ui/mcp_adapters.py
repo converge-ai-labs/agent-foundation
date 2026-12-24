@@ -43,6 +43,7 @@ from a13n_harness_ui.configuration.models import (
     McpPrivateValueSource,
     McpRemoteTransport,
     McpValueSource,
+    default_ui_run_configuration,
 )
 from a13n_harness_ui.errors import ConfigurationError
 from a13n_harness_ui.mcp_apps.connections import AppMCP, AppToolset, Connections
@@ -254,7 +255,7 @@ async def prepare_mcp_transport(
 ) -> tuple[ClientTransport, str, float]:
     """Resolve current credentials for a fresh Run or App operation; never persist the comparison value."""
     transport = recipe.transport
-    configuration = configuration or RunConfiguration()
+    configuration = configuration or default_ui_run_configuration()
     if isinstance(transport, McpRemoteTransport):
         configuration.authorize_url(transport.url)
         values = await resolve_mcp_values(transport.headers, configuration_root, private_values=private_values)
@@ -360,7 +361,7 @@ def _no_redirect_client(
 ) -> httpx2.AsyncClient:
     """Accept the transport factory contract while retaining Host redirect policy."""
     del follow_redirects
-    configuration = configuration or RunConfiguration()
+    configuration = configuration or default_ui_run_configuration()
 
     async def authorize(request: httpx2.Request) -> None:
         configuration.authorize_url(str(request.url))

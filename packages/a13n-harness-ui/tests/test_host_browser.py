@@ -739,7 +739,7 @@ async def test_reconnect_failure_retires_bindings_and_offers_retry(browsers, mon
     connect = AsyncMock(side_effect=BrowserError("endpoint unavailable"))
     monkeypatch.setattr(Chromium, "connect", connect)
     await browsers.watch_connection("ws://original-endpoint")
-    connect.assert_awaited_once_with("ws://original-endpoint")
+    connect.assert_awaited_once_with("ws://original-endpoint", endpoint_policy=None, use_proxy=False)
     assert browsers.runtime_state().status == "failed"
     assert "endpoint unavailable" in browsers.startup_error
     assert all(item.closed.is_set() for item in browsers.bindings.values())

@@ -114,7 +114,7 @@ class Checkout:
             "encryption": {"active_key_id": "local"},
             "encryption.keys": {"local": self._encryption_key()},
             # The scripted model and other local fixtures listen on loopback over plain HTTP.
-            "providers": {"require_https": False},
+            "providers": {"require_https": False, "private_network_access": "allow_local"},
             # Native clients dial this checkout's loopback Console proxy.
             "client_environments": {"allow_loopback_ws": True},
             # Development only: `local` environments are directories on this host, with no isolation boundary.

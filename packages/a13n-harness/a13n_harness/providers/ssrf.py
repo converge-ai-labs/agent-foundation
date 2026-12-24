@@ -50,8 +50,11 @@ def _embedded_ipv4(address: IPv6Address) -> tuple[IPv4Address, ...]:
     if (teredo := address.teredo) is not None:
         return teredo
     if address in _LOCAL_NAT64:
-        # RFC 6052 /48: the reserved octet at offset 8 splits the IPv4 value.
-        return (IPv4Address(packed[6:8] + packed[9:11]),)
+        # RFC 6052 places a reserved octet at offset 8 for prefixes shorter than /96.
+        return tuple(
+            IPv4Address(value)
+            for value in (packed[6:8] + packed[9:11], packed[7:8] + packed[9:12], packed[9:13], packed[12:])
+        )
     if address in _NAT64 or not any(packed[:12]) or packed[8:12] in (b"\0\0\x5e\xfe", b"\x02\0\x5e\xfe"):
         return (IPv4Address(packed[12:]),)
     return ()
@@ -79,7 +82,7 @@ async def resolve_and_validate_ips(
             raise OSError("No addresses for destination") from None
     else:
         _validate(literal, private_network_access)
-        return (str(literal),)
+        return (host,) if "%" in host else (str(literal),)
     for ip in ips:
         _validate(ip_address(ip.partition("%")[0]), private_network_access)
     return ips

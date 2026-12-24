@@ -126,3 +126,24 @@ async def test_direct_cdp_cancellation_closes_open_socket():
         assert cancelled.cancel_called
         async with asyncio.timeout(1):
             await disconnected.wait()
+
+
+@pytest.mark.parametrize("discover", [False, True])
+@pytest.mark.parametrize("use_proxy", [False, True])
+async def test_browser_endpoint_policy_applies_before_transport(monkeypatch, discover, use_proxy):
+    def unexpected(*args, **kwargs):
+        pytest.fail("An unauthorized CDP destination must not be dialed")
+
+    monkeypatch.setattr("a13n_harness.capabilities.browser.cdp.DirectBrowserWebSocket", unexpected)
+    policy = EndpointPolicy(
+        configuration=RunConfiguration(allowed_hosts={"other.test"}, private_network_access="allow_local"),
+        require_https=True,
+    )
+    with pytest.raises(BrowserError):
+        await Chromium.connect(
+            "wss://browser.test/devtools/browser/test", endpoint_policy=policy, discover=discover, use_proxy=use_proxy
+        )
+    with pytest.raises(BrowserError):
+        await Chromium.connect(
+            "ws://other.test/devtools/browser/test", endpoint_policy=policy, discover=discover, use_proxy=use_proxy
+        )

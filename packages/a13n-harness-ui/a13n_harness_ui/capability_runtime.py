@@ -42,7 +42,7 @@ from anyio import to_thread
 from pydantic_ai import RunContext
 from pydantic_ai.messages import FilePart
 
-from a13n_harness_ui.configuration.models import WebProviderResource
+from a13n_harness_ui.configuration.models import WebProviderResource, default_ui_run_configuration
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyStore
 from a13n_harness_ui.settings import ObjectStoreSettings
 
@@ -55,7 +55,7 @@ class HttpWebPolicy(WebPolicy):
     """Validate HTTP(S) URLs against the accepted Run's exact allowed hosts."""
 
     def __init__(self, configuration: RunConfiguration | None = None) -> None:
-        self.configuration = configuration or RunConfiguration()
+        self.configuration = configuration or default_ui_run_configuration()
 
     async def authorize(self, url: str, *, purpose: str) -> None:
         del purpose
@@ -74,7 +74,7 @@ class HttpxWebClient:
     """Bounded async HTTP transport with explicit per-hop policy checks."""
 
     def __init__(self, configuration: RunConfiguration | None = None) -> None:
-        self.configuration = configuration or RunConfiguration()
+        self.configuration = configuration or default_ui_run_configuration()
 
     async def request(self, request: WebRequest, *, policy: WebPolicy) -> WebResponse:
         verify = outbound_tls_verify()

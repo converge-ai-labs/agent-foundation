@@ -469,7 +469,14 @@ async def test_actual_transport_event_without_instrumentation(transport):
         assert (requests or http_requests)[0]["service_tier"] == "ultrafast"
 
 
-async def test_native_auto_continuation_reuses_socket_with_store_false():
+async def test_native_auto_continuation_reuses_socket_with_store_false(monkeypatch):
+    lookups = []
+
+    async def resolve(host, **options):
+        lookups.append((host, options["private_network_access"]))
+        return ("127.0.0.2", "127.0.0.1")
+
+    monkeypatch.setattr("a13n_harness.models.responses.resolve_and_validate_ips", resolve)
     async with endpoint() as (model, sockets, requests, http_requests):
         messages = [ModelRequest(parts=[UserPromptPart("One")])]
         async with model:
@@ -477,6 +484,7 @@ async def test_native_auto_continuation_reuses_socket_with_store_false():
             messages.extend([first, ModelRequest(parts=[UserPromptPart("Two")])])
             second = await consume(model, messages)
             assert second.provider_details["transport"] == "websocket"
+        assert lookups == [("127.0.0.1", "allow_local")]
         assert len(sockets) == 1
         assert len(requests) == 2
         assert requests[0]["store"] is False

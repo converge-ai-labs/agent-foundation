@@ -395,11 +395,13 @@ async def start_run(
     configuration = options.configuration
     if configuration is None:
         if inherited:
-            configuration = RunConfiguration()
+            configuration = RunConfiguration(private_network_access=runtime.settings.providers.private_network_access)
         else:
             owner = await session.get_one(SessionRow, thread.session_id)
             configuration = RunConfiguration(
-                private_network_access=owner.private_network_access or effective.private_network_access or "deny"
+                private_network_access=owner.private_network_access
+                or effective.private_network_access
+                or runtime.settings.providers.private_network_access
             )
         options = options.model_copy(update={"configuration": configuration})
     if (

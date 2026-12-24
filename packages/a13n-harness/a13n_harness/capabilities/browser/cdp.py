@@ -167,11 +167,11 @@ class Chromium:
         """Connect with a guarded direct route; pass None for a trusted managed link."""
         from cdp_use import CDPClient
 
+        from .discovery import authorize_cdp_url, discover_cdp
+
         # cdp-use start() logs the full endpoint and follows redirects. Keep the
         # bounded handshake here and use the same message loop as injected transports.
         if discover:
-            from .discovery import discover_cdp
-
             url = (await discover_cdp(endpoint, headers, timeout=min(timeout, 5), endpoint_policy=endpoint_policy)).url
         else:
             url = endpoint
@@ -187,6 +187,8 @@ class Chromium:
             loop = asyncio.get_running_loop()
             deadline = loop.time() + timeout
             async with asyncio.timeout_at(deadline):
+                if endpoint_policy is not None:
+                    await authorize_cdp_url(endpoint_policy, url)
                 proxy = get_proxy(parse_uri(url)) if use_proxy else None
                 addresses: tuple[str | None, ...] = (None,)
                 if endpoint_policy is not None and proxy is None:

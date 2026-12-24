@@ -34,13 +34,16 @@ async def test_non_public_addresses_are_denied(address):
 
 
 @pytest.mark.parametrize("access", ["deny", "allow_local"])
-@pytest.mark.parametrize("address", ["169.254.169.254", "168.63.129.16", "fd00:ec2::254", "::ffff:169.254.170.23"])
+@pytest.mark.parametrize(
+    "address",
+    ["169.254.169.254", "168.63.129.16", "fd00:ec2::254", "::ffff:169.254.170.23", "64:ff9b:1::169.254.169.254"],
+)
 async def test_metadata_is_denied_even_with_local_access(address, access):
     with pytest.raises(PrivateNetworkError, match="cloud metadata"):
         await resolve_and_validate_ips(address, private_network_access=access, timeout=1)
 
 
-@pytest.mark.parametrize("address", ["127.0.0.1", "192.168.2.3"])
+@pytest.mark.parametrize("address", ["127.0.0.1", "192.168.2.3", "fe80::1%fixture"])
 async def test_local_access_allows_non_metadata_addresses(address):
     assert await resolve_and_validate_ips(address, private_network_access="allow_local", timeout=1) == (address,)
 

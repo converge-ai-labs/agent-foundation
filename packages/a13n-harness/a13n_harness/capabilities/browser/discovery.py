@@ -5,6 +5,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from hashlib import sha256
 from urllib.parse import SplitResult, unquote, urlsplit
 
@@ -133,6 +134,13 @@ async def fetch_cdp_discovery(
         await response.aclose()
 
 
+async def authorize_cdp_url(policy: EndpointPolicy, url: str) -> None:
+    parsed = parse_cdp_url(url)
+    scheme = {"ws": "http", "wss": "https"}.get(parsed.scheme, parsed.scheme)
+    # CDP descriptors may carry a credential query, which is sent only to their authorized origin.
+    await policy.validate(parsed._replace(scheme=scheme, query="").geturl())
+
+
 async def discover_cdp(
     endpoint: str,
     headers: Mapping[str, str] | None = None,
@@ -148,6 +156,8 @@ async def discover_cdp(
         for name in headers or {}:
             validate_cdp_header(name)
         if parsed.scheme in {"ws", "wss"}:
+            if endpoint_policy is not None:
+                await authorize_cdp_url(endpoint_policy, endpoint)
             return CdpEndpoint(endpoint)
         verify = outbound_tls_verify()
         transport = (
@@ -159,6 +169,14 @@ async def discover_cdp(
             asyncio.timeout(timeout),
             EnvironmentProxyClient(transport, timeout=timeout, verify=verify) as client,
         ):
-            return await fetch_cdp_discovery(client, discovery_url(parsed), headers or {})
+            discovered = await fetch_cdp_discovery(
+                client,
+                discovery_url(parsed),
+                headers or {},
+                authorize=partial(authorize_cdp_url, endpoint_policy) if endpoint_policy is not None else None,
+            )
+            if endpoint_policy is not None:
+                await authorize_cdp_url(endpoint_policy, discovered.url)
+            return discovered
     except (ValueError, TypeError, OSError, TimeoutError, httpx2.HTTPError):
         raise BrowserError("Cannot discover the browser CDP endpoint.") from None

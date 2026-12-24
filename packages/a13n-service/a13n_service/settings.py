@@ -946,10 +946,11 @@ class Telemetry(Section):
             return None
         return LogFile(path=self.log_file, max_bytes=self.log_file_max_mb * 1024 * 1024, backups=self.log_file_backups)
 
-    def trace_config(self) -> TraceProvider | None:
+    def trace_config(self, policy: EndpointPolicy | None = None) -> TraceProvider | None:
         """The selected backend, for export and query; None when disabled. Each backend checks its own keys."""
         url = self.trace_url.rstrip("/") if self.trace_url else None
         timeout = self.trace_query_timeout
+        policy = policy or EndpointPolicy()
         match self.trace_backend:
             case "none":
                 return None
@@ -960,6 +961,7 @@ class Telemetry(Section):
                     self.langfuse_secret_key,
                     project_id=self.langfuse_project_id,
                     timeout=timeout,
+                    policy=policy,
                 )
             case "logfire":
                 return Logfire.configure(
@@ -967,6 +969,7 @@ class Telemetry(Section):
                     self.logfire_write_token,
                     self.logfire_read_token,
                     timeout=timeout,
+                    policy=policy,
                 )
 
 

@@ -64,6 +64,7 @@ active_key_id = "sdk"
 sdk = "{encryption_key}"
 [providers]
 http_origins = ["http://model:8080"]
+private_network_access = "allow_local"
 [telemetry]
 log_format = "json"
 log_stdout = false

@@ -83,7 +83,9 @@ async def run_demo(executable: Path, transport: Literal["http", "websocket"]) ->
                         writer.close()
                         await writer.wait_closed()
                         break
-                result = await run_http(f"http://127.0.0.1:{port}", token, native_id)
+                result = await run_http(
+                    f"http://127.0.0.1:{port}", token, native_id, private_network_access="allow_local"
+                )
             else:
                 result = await run_websocket(token=token, device_id=native_id, port=port)
             assert process.returncode is None, "Provider close must preserve the daemon"

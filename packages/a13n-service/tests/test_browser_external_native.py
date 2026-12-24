@@ -74,7 +74,7 @@ async def test_external_attach_native_tools_and_cross_run_reconnect(
         service.runtime, settings=service.runtime.settings.model_copy(update={"providers": providers})
     )
     service.app.state.runtime = service.runtime
-    observer = await Chromium.connect(endpoint, discover=False)
+    observer = await Chromium.connect(endpoint, discover=False, endpoint_policy=providers.endpoint_policy)
     try:
         original = {
             info["targetId"]

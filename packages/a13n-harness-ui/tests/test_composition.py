@@ -231,7 +231,8 @@ async def test_mcp_app_owner_checks_canonical_and_native_selections(tmp_path: Pa
     document["tools"] = ["knowledge__docs_lookup" if grouped else "docs_lookup"]
     agent.write_text(yaml.safe_dump(document))
     source = await load_harness_ui_configuration(path)
-    root = AgentCompositionResolver(_catalog()).resolve_run(source, _selection()).root
+    composition = AgentCompositionResolver(_catalog()).resolve_run(source, _selection())
+    root = composition.root
     recipe = root.mcp_servers[0]
     assert recipe.tool_prefix == "docs" and not recipe.tool_prefix_explicit
     captured = ResolvedMcpRecipe.model_validate(recipe.model_dump(exclude={"tool_prefix"}))
@@ -239,7 +240,9 @@ async def test_mcp_app_owner_checks_canonical_and_native_selections(tmp_path: Pa
     recipe = recipe.model_copy(
         update={"apps_enabled": True, "tools": ("lookup", "other"), "tool_prefix_explicit": True}
     )
-    owner = AppOwner("thread-1", "thread-1", root.model_copy(update={"mcp_servers": (recipe,)}), ())
+    owner = AppOwner(
+        "thread-1", "thread-1", root.model_copy(update={"mcp_servers": (recipe,)}), (), composition.run_configuration
+    )
     owner.require_tool("lookup", "mcp-docs")
     with pytest.raises(HarnessUiError, match="current Agent selection"):
         owner.require_tool("other", "mcp-docs")
