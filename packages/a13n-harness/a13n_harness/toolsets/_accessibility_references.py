@@ -10,7 +10,7 @@ from inspect import signature
 from typing import Any
 
 from pydantic import BaseModel, TypeAdapter
-from pydantic.json_schema import GenerateJsonSchema
+from pydantic_ai.tools import GenerateToolJsonSchema
 from pydantic_core import SchemaValidator, core_schema
 
 from a13n_harness.environment.accessibility import (
@@ -92,11 +92,34 @@ class AccessibilityReferences:
     def arguments(
         self, model: type[BaseModel], *, allowed_ops: frozenset[str] | None = None
     ) -> tuple[dict[str, Any], Callable[[Any], BaseModel]]:
-        """Reuse Pydantic's validators, replacing only native references and denied op tags.
+        """Project native references, permitted ops, and required union tags for tool arguments.
 
         Core schemas retain the owning models' field and cross-field validators.
         The model sees short strings instead of execution identities/native handles.
         """
+        source: dict[str, Any] = dict(TypeAdapter(model).core_schema)
+        definitions = {item["ref"]: item for item in source["definitions"]} if source["type"] == "definitions" else {}
+
+        def require_tag(choice: dict[str, Any], tag: str) -> dict[str, Any]:
+            if choice["type"] == "definition-ref":
+                ref = choice["schema_ref"]
+                definition = definitions[ref]
+                required = require_tag(definition, tag)
+                if required is definition:
+                    return choice
+                # Keep the original definition available to non-union arguments.
+                return {**required, "ref": f"{ref}:tool-tag-{tag}"}
+            if choice["type"] == "model-fields":
+                fields = choice["fields"]
+                field = fields.get(tag)
+                if field is not None and field["schema"]["type"] == "default":
+                    return {**choice, "fields": {**fields, tag: {**field, "schema": field["schema"]["schema"]}}}
+            elif isinstance(child := choice.get("schema"), dict):
+                # Keep model and validator wrappers around the variant's fields.
+                required = require_tag(child, tag)
+                if required is not child:
+                    return {**choice, "schema": required}
+            return choice
 
         def project(value: Any) -> Any:
             if isinstance(value, list):
@@ -113,6 +136,15 @@ class AccessibilityReferences:
                 if "ref" in value:
                     replacement["ref"] = value["ref"]
                 return replacement
+            if value.get("type") == "tagged-union" and isinstance(tag := value.get("discriminator"), str):
+                value = {
+                    **value,
+                    "choices": {
+                        key: require_tag(choice, tag)
+                        for key, choice in value["choices"].items()
+                        if tag != "op" or allowed_ops is None or key in allowed_ops
+                    },
+                }
             result = {key: project(item) for key, item in value.items()}
             if result.get("type") == "model-fields" and "op" in result["fields"] and allowed_ops is not None:
                 op_schema = result["fields"]["op"]["schema"]
@@ -120,15 +152,13 @@ class AccessibilityReferences:
                     op_schema = op_schema["schema"]
                 if op_schema.get("type") == "literal" and set(op_schema["expected"]) & allowed_ops:
                     op_schema["expected"] = [op for op in op_schema["expected"] if op in allowed_ops]
-            if result.get("type") == "tagged-union" and result.get("discriminator") == "op" and allowed_ops is not None:
-                result["choices"] = {key: item for key, item in result["choices"].items() if key in allowed_ops}
             return result
 
-        schema = project(TypeAdapter(model).core_schema)
+        schema = project(source)
         # Reusing the original model validator would discard the projected references.
         # Older core versions already rebuild the root schema and lack this option.
         if "_use_prebuilt" in signature(SchemaValidator).parameters:
             validator = SchemaValidator(schema, _use_prebuilt=False)
         else:
             validator = SchemaValidator(schema)
-        return GenerateJsonSchema().generate(schema), validator.validate_python
+        return GenerateToolJsonSchema().generate(schema), validator.validate_python

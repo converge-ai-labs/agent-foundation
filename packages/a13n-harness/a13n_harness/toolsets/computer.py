@@ -28,10 +28,12 @@ from a13n_harness.environment.computer import (
     ComputerObservation,
     ComputerPoint,
     ComputerPressKeys,
+    ComputerPressKeysStep,
     ComputerRegion,
     ComputerScroll,
     ComputerScrollStep,
     ComputerTypeText,
+    ComputerTypeTextStep,
 )
 from a13n_harness.environment.configuration import ComputerConfiguration, ComputerCoordinateSpace
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError
@@ -309,11 +311,13 @@ class ComputerToolset:
         count: Annotated[int, Field(ge=1, le=2)] = 1,
     ) -> Any:
         """Click a position in the configured coordinate space on a previously observed target. Never replay an unknown outcome."""
-        return await self._input(ComputerClickStep(point=point, button=button, count=count), observation_id)
+        return await self._input(
+            ComputerClickStep(kind="click", point=point, button=button, count=count), observation_id
+        )
 
     async def computer_move(self, observation_id: _ObservationReference, point: ComputerPoint) -> Any:
         """Move the pointer to a position in the configured coordinate space on the observed target."""
-        return await self._input(ComputerMoveStep(point=point), observation_id)
+        return await self._input(ComputerMoveStep(kind="move", point=point), observation_id)
 
     async def computer_drag(
         self,
@@ -326,7 +330,7 @@ class ComputerToolset:
     ) -> Any:
         """Perform one bounded drag with automatic button release, using the configured coordinate space."""
         return await self._input(
-            ComputerDragStep(start=start, end=end, button=button, duration_ms=duration_ms),
+            ComputerDragStep(kind="drag", start=start, end=end, button=button, duration_ms=duration_ms),
             observation_id,
         )
 
@@ -344,7 +348,7 @@ class ComputerToolset:
         X11 requires steps (at most 100 per axis); pixels remain the default (at most 10000 per axis).
         """
         return await self._input(
-            ComputerScrollStep(point=point, delta_x=delta_x, delta_y=delta_y, unit=unit), observation_id
+            ComputerScrollStep(kind="scroll", point=point, delta_x=delta_x, delta_y=delta_y, unit=unit), observation_id
         )
 
     async def computer_type_text(
@@ -510,8 +514,10 @@ class ComputerToolset:
         raise EnvironmentError("Source screenshot was evicted.", code="environment_not_found")
 
     def _project(self, step: ComputerBatchStep, observation: ComputerObservation | None) -> ComputerInput:
-        if isinstance(step, ComputerTypeText | ComputerPressKeys):
-            return step
+        if isinstance(step, ComputerTypeTextStep):
+            return ComputerTypeText(text=step.text)
+        if isinstance(step, ComputerPressKeysStep):
+            return ComputerPressKeys(keys=step.keys)
         assert observation is not None
         if isinstance(step, ComputerClickStep):
             return ComputerClick(

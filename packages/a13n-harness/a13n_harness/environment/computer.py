@@ -110,29 +110,31 @@ type ComputerButton = Literal["left", "right", "middle"]
 
 class ComputerClickStep(BaseModel):
     model_config = ConfigDict(frozen=True)
-    kind: Literal["click"] = "click"
+    kind: Literal["click"]
     point: ComputerPoint
     button: ComputerButton = "left"
     count: int = Field(default=1, ge=1, le=2)
 
 
 class ComputerClick(ComputerClickStep):
+    kind: Literal["click"] = "click"
     observation: ComputerObservation
 
 
 class ComputerMoveStep(BaseModel):
     model_config = ConfigDict(frozen=True)
-    kind: Literal["move"] = "move"
+    kind: Literal["move"]
     point: ComputerPoint
 
 
 class ComputerMove(ComputerMoveStep):
+    kind: Literal["move"] = "move"
     observation: ComputerObservation
 
 
 class ComputerDragStep(BaseModel):
     model_config = ConfigDict(frozen=True)
-    kind: Literal["drag"] = "drag"
+    kind: Literal["drag"]
     start: ComputerPoint
     end: ComputerPoint
     button: ComputerButton = "left"
@@ -140,12 +142,13 @@ class ComputerDragStep(BaseModel):
 
 
 class ComputerDrag(ComputerDragStep):
+    kind: Literal["drag"] = "drag"
     observation: ComputerObservation
 
 
 class ComputerScrollStep(BaseModel):
     model_config = ConfigDict(frozen=True)
-    kind: Literal["scroll"] = "scroll"
+    kind: Literal["scroll"]
     point: ComputerPoint
     delta_x: int = Field(default=0, ge=-10000, le=10000)
     delta_y: int = Field(default=0, ge=-10000, le=10000)
@@ -153,23 +156,37 @@ class ComputerScrollStep(BaseModel):
 
 
 class ComputerScroll(ComputerScrollStep):
+    kind: Literal["scroll"] = "scroll"
     observation: ComputerObservation
 
 
-class ComputerTypeText(BaseModel):
+class ComputerTypeTextStep(BaseModel):
     model_config = ConfigDict(frozen=True)
-    kind: Literal["type_text"] = "type_text"
+    kind: Literal["type_text"]
     text: str = Field(min_length=1, max_length=16384)
 
 
-class ComputerPressKeys(BaseModel):
+class ComputerTypeText(ComputerTypeTextStep):
+    kind: Literal["type_text"] = "type_text"
+
+
+class ComputerPressKeysStep(BaseModel):
     model_config = ConfigDict(frozen=True)
-    kind: Literal["press_keys"] = "press_keys"
+    kind: Literal["press_keys"]
     keys: tuple[str, ...] = Field(min_length=1, max_length=8)
 
 
+class ComputerPressKeys(ComputerPressKeysStep):
+    kind: Literal["press_keys"] = "press_keys"
+
+
 type ComputerBatchStep = Annotated[
-    ComputerClickStep | ComputerMoveStep | ComputerDragStep | ComputerScrollStep | ComputerTypeText | ComputerPressKeys,
+    ComputerClickStep
+    | ComputerMoveStep
+    | ComputerDragStep
+    | ComputerScrollStep
+    | ComputerTypeTextStep
+    | ComputerPressKeysStep,
     Field(discriminator="kind"),
 ]
 
