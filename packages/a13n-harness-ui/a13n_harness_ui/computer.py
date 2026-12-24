@@ -15,7 +15,7 @@ from uuid import uuid4
 from a13n_harness import AgentSpec, HarnessEvent, HarnessState, InputTextEvent, RunBindings
 from a13n_harness import __version__ as harness_version
 from a13n_harness.capabilities.memory import FileMemoryCapability
-from a13n_harness.environment import DynamicEnvironmentCapability
+from a13n_harness.environment import DynamicEnvironmentCapability, EnvironmentFileRef
 from a13n_harness.environment.configuration import DynamicEnvironmentConfiguration
 from a13n_harness.identity import AgentIdentityRef, AgentInstanceContext
 from a13n_logging import get_logger
@@ -334,7 +334,7 @@ class ComputerService:
                         agent_instance_id="computer",
                     ),
                     deferred_tools_supported=False,
-                    instruction_reference_root=workspace.as_posix(),
+                    instruction_reference_root=EnvironmentFileRef(alias=DESKTOP_MOUNT, path=workspace.as_posix()),
                 ),
             )
             run = ComputerRun(

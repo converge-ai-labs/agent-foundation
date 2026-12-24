@@ -469,22 +469,11 @@ class AgentReconstructor:
         try:
             plugin_catalog = self._catalog.plugin_catalog(plugin_keys)
             environment_profile = composition.environment_profile
-            environment_adapter = self._catalog.environment_adapter(
-                environment_profile.adapter_key,
-                environment_profile.provider_key,
-            )
             path_layout = EnvironmentPathLayout.resolve(
-                canonical_host_paths=environment_adapter.preserves_host_paths,
                 project_roots=composition.project_roots,
-                resolved_project_roots=composition.admitted_project_roots,
-                device_bindings=tuple(
-                    (item.selection.alias, item.selection.working_directory)
-                    for item in composition.environment_bindings
-                ),
+                device_aliases=tuple(item.selection.alias for item in composition.environment_bindings),
                 user_skills_root=self._user_skills_root,
-                content_plugins=tuple(
-                    (item.plugin_id, item.path, item.skills_path) for item in composition.content_plugins
-                ),
+                content_plugins=tuple((item.plugin_id, item.skills_path) for item in composition.content_plugins),
             )
             model_recipes = {model_recipe_id(recipe): recipe for recipe in composition.media_understanding.values()}
             execution_capabilities = () if bare_app else (ToolExecutionCapability(composition.tool_execution),)

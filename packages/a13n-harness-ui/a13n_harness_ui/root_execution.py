@@ -102,7 +102,7 @@ from a13n_harness_ui.display_history import (
     with_display_history,
 )
 from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
-from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID
+from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE, FULL_CONTROL_PROFILE_ID
 from a13n_harness_ui.environment_runtime import EnvironmentFinalization, EnvironmentRunService
 from a13n_harness_ui.errors import HarnessUiError, RunCoordinationError, ThreadError
 from a13n_harness_ui.extensions.catalog import create_skill_manager
@@ -417,6 +417,7 @@ class RootRunExecutor:
         from a13n_harness.acp import AcpRunBinding, AcpSessionSetup
 
         from a13n_harness_ui.acp_execution import AcpTurn
+        from a13n_harness_ui.environment_paths import AcpLocalPaths
 
         node = composition.root
         assert isinstance(node, ResolvedAcpNode)
@@ -435,14 +436,30 @@ class RootRunExecutor:
         else:
             raise RunCoordinationError("ACP scratch requires Thread files.", code="thread_files_unavailable")
         devices = frozenset(item.selection.alias for item in composition.environment_bindings)
-        primary = local_root_aliases(workspaces, reserved=devices)[0] if workspaces else "thread-files"
+        projects = local_root_aliases(workspaces, reserved=devices)
+        primary = projects[0] if projects else "thread-files"
+        captured = {
+            *projects,
+            "thread-files",
+            "configuration",
+            "user-skills",
+            "builtin-skills",
+            "builtin-coordinator-skills",
+            *(f"content-plugin-{index}" for index in range(1, len(composition.content_plugins) + 1)),
+        }
 
         def bind_environment(context: AgentContext) -> AcpRunBinding:
-            local = frozenset(mount.name for mount in context.environment.snapshot.mounts) - devices
-            return AcpRunBinding(environment=context.environment.select_mounts(local, default_mount=primary))
+            local = frozenset(
+                mount.name
+                for mount in context.environment.snapshot.mounts
+                if mount.name in captured and mount.provider_type == FULL_CONTROL_PROFILE.provider_key
+            )
+            view = context.environment.select_mounts(local, default_mount=primary)
+            return AcpRunBinding(environment=view, resolve_local_path=AcpLocalPaths(view.snapshot))
 
         return AcpTurn(
             scratch=not workspaces,
+            primary_alias=primary,
             device_aliases=devices,
             sessions=self.acp_sessions,
             resource=node.resource,
@@ -1356,7 +1373,7 @@ class RootRunExecutor:
                     await self._summary_hub.publish(kind="thread", thread_id=thread_id)
                 return selected.reference.logical_digest, str(frozen.position)
 
-            async def retain_tool_presentation(event: AgentStreamEvent) -> None:
+            async def retain_tool_presentation(ctx: RunContext[AgentContext], event: AgentStreamEvent) -> None:
                 if not isinstance(event, FunctionToolResultEvent):
                     return
                 assert stream is not None
@@ -1375,7 +1392,14 @@ class RootRunExecutor:
                     if self._mcp_apps is not None
                     else ()
                 )
-                display.supplement((*image_events, *app_events))
+                locations = (
+                    await tool_evidence.locations(
+                        event, ctx.tools.get(event.part.tool_name), ctx.deps.environment.snapshot
+                    )
+                    if event.part.tool_name
+                    else ()
+                )
+                display.supplement((*image_events, *app_events, *locations))
 
             run_composition = published.value
             if admission.schedule_origin is not None and run_composition.ask_user_question_mode == "async":
@@ -1590,6 +1614,7 @@ class RootRunExecutor:
                     and on_skill_catalog is not None
                 ):
                     on_skill_catalog(item.event.catalog)
+                tool_evidence.observe(item)
                 display.observe(item)
 
             side_resolver = (
@@ -1668,7 +1693,9 @@ class RootRunExecutor:
                 deferred_resume=deferred_resume,
             )
             excerpts = ExcerptCollector(thread.excerpt, run_id=stream.run_id)
-            tool_evidence = ToolEvidenceCollector(run_id=stream.run_id)
+            tool_evidence = ToolEvidenceCollector(
+                run_id=stream.run_id, host_roots=environment.host_roots if environment is not None else None
+            )
             tool_images = ToolImageCollector(run_id=stream.run_id, thread_id=thread.thread_id, files=self._thread_files)
             async with self._bind_subagent_parent(
                 thread_id=thread.thread_id,
@@ -1685,7 +1712,6 @@ class RootRunExecutor:
                     async for item in stream:
                         record_skill_event(item)
                         excerpts.observe(item)
-                        tool_evidence.observe(item)
                         await self._store.usage.observe(thread_id=thread.thread_id, item=item)
                         if isinstance(item, HarnessRunResultEvent):
                             display.observe(item)
@@ -2382,11 +2408,11 @@ class RootRunExecutor:
 class _ToolPresentationCapability(AbstractCapability[AgentContext]):
     """Join Host asset retention before the next native execution checkpoint."""
 
-    def __init__(self, retain: Callable[[AgentStreamEvent], Awaitable[None]]) -> None:
+    def __init__(self, retain: Callable[[RunContext[AgentContext], AgentStreamEvent], Awaitable[None]]) -> None:
         self._retain = retain
 
     async def on_event(self, ctx: RunContext[AgentContext], *, event: AgentStreamEvent) -> None:
-        await self._retain(event)
+        await self._retain(ctx, event)
 
 
 def _deferred_resume(

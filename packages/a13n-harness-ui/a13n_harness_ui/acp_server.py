@@ -186,7 +186,7 @@ class _Turn:
     tool_items: dict[str, AcpTool] = field(default_factory=dict)
     children: dict[str, _AcpChild] = field(default_factory=dict)
     cursor: LiveCursor | None = None
-    path_roots: tuple[Path, ...] = ()
+    path_roots: dict[str, Path] = field(default_factory=dict)
     done: asyncio.Event = field(default_factory=asyncio.Event)
     path_root_checked: bool = False
     approvals: set[asyncio.Future[ToolApproved | ToolDenied]] = field(default_factory=set)
@@ -1217,11 +1217,14 @@ class AcpAgent:
                 if capture is not None:
                     turn.path_root_checked = True
                     if capture.environment_adapter == "a13n.native-project-root" and not capture.environment_bindings:
-                        turn.path_roots = tuple(map(Path, self.sessions[session_id].roots))
+                        from a13n_harness_ui.directory_aliases import local_root_aliases
+
+                        roots = self.sessions[session_id].roots
+                        turn.path_roots = dict(zip(local_root_aliases(roots), map(Path, roots), strict=True))
             tool = turn.tools[session_id, call_id] = AcpTool(
                 call_id,
                 name,
-                turn.path_roots if session_id in self.sessions else (),
+                turn.path_roots if session_id in self.sessions else {},
             )
         return tool
 
@@ -1579,8 +1582,8 @@ class AcpAgent:
                 with suppress(ValidationError):
                     changes = FilesystemChangedValue.model_validate(native.get("value"))
                     for change in changes.changes:
-                        tool.add_location(change.path)
-                        tool.add_location(change.destination)
+                        tool.add_location(change.alias, change.path)
+                        tool.add_location(change.destination_alias or change.alias, change.destination)
                     await self._send_tool(session_id, tool)
             return
         if name == "a13n.harness.context":
@@ -1590,10 +1593,12 @@ class AcpAgent:
                 turn.reported_usage = None
                 if self.profile_events:
                     await self._event(session_id, turn, "context_invalidated", {"reason": "compaction"})
-            if event_type == "environment_changed":
-                turn.path_roots = ()
+            if event_type == "environment_changed" and native.get("kind") != "refreshed":
+                turn.path_root_checked = True
+                turn.path_roots.clear()
                 for tool in turn.tools.values():
-                    tool.roots = ()
+                    tool.locations.clear()
+                    tool.diff = None
             if not self.client_supports_compaction:
                 return
             operation_id = native.get("operation_id")

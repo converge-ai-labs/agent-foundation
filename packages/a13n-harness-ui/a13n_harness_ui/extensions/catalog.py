@@ -30,6 +30,7 @@ from a13n_harness.capability_types import CapabilityTypeCatalog, first_party_dec
 from a13n_harness.environment import (
     DynamicEnvironmentCapability,
     DynamicEnvironmentConfiguration,
+    EnvironmentFileRef,
     EnvironmentRunExtensionFactory,
     EnvironmentRunExtensionFactoryCatalog,
     build_environment_run_extension_factory_catalog,
@@ -52,9 +53,7 @@ from pydantic_ai.capabilities import CAPABILITY_TYPES, AbstractCapability, Nativ
 from pydantic_ai.native_tools import ImageGenerationTool
 
 from a13n_harness_ui.environment_paths import (
-    BUILTIN_COORDINATOR_SKILLS_PATH,
     BUILTIN_COORDINATOR_SKILLS_SOURCE_ID,
-    BUILTIN_SKILLS_PATH,
     BUILTIN_SKILLS_SOURCE_ID,
     EnvironmentPathLayout,
 )
@@ -94,7 +93,7 @@ class SkillsConfiguration(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
-    roots: tuple[str, ...] = Field(default=(), max_length=128)
+    roots: tuple[str | EnvironmentFileRef, ...] = Field(default=(), max_length=128)
 
     @model_validator(mode="before")
     @classmethod
@@ -551,11 +550,7 @@ def _construct_capability(
         return SkillsCapability(
             create_skill_manager(
                 configuration,
-                path_layout=path_layout
-                or EnvironmentPathLayout(
-                    project_mounts=(("workspace", "/workspace"),),
-                    user_skills="/environment/user-skills",
-                ),
+                path_layout=path_layout or EnvironmentPathLayout.resolve(project_roots=()),
                 include_coordinator_skills=include_coordinator_skills,
             )
         )
@@ -582,13 +577,14 @@ def create_skill_manager(
     include_coordinator_skills: bool = False,
 ) -> SkillManager:
     """Compose identical ordered sources for runtime freezing and short-lived previews."""
-    if len(path_layout.project_mounts) > 64:
+    if len(path_layout.project_aliases) > 64:
         raise ValueError("path_layout must contain at most 64 Project mounts")
     parsed = SkillsConfiguration.model_validate(configuration, strict=True)
     sources = [
         FileSkillSource(
             BUILTIN_SKILLS_SOURCE_ID,
-            (BUILTIN_SKILLS_PATH,),
+            ("/",),
+            alias="builtin-skills",
             required=True,
         ),
     ]
@@ -596,7 +592,8 @@ def create_skill_manager(
         sources.append(
             FileSkillSource(
                 BUILTIN_COORDINATOR_SKILLS_SOURCE_ID,
-                (BUILTIN_COORDINATOR_SKILLS_PATH,),
+                ("/",),
+                alias="builtin-coordinator-skills",
                 required=True,
             )
         )
@@ -604,6 +601,7 @@ def create_skill_manager(
         FileSkillSource(
             "a13n-harness-ui:user-skills",
             (path_layout.user_skills,),
+            alias="user-skills",
             required=False,
         )
     )
@@ -611,41 +609,40 @@ def create_skill_manager(
         FileSkillSource(
             f"a13n-harness-ui:content-plugin:{plugin_id}",
             (path,),
+            alias=alias,
             required=False,
             skip_invalid=True,
         )
-        for plugin_id, path in path_layout.content_plugin_skills
+        for plugin_id, alias, path in path_layout.content_plugin_skills
     )
     sources.extend(
         FileSkillSource(
             f"a13n-harness-ui:project:{alias}",
-            (_join_mount_path(path, ".agents/skills"),),
+            (".agents/skills",),
+            alias=alias,
             required=False,
         )
-        for alias, path in reversed(path_layout.project_mounts)
+        for alias in reversed(path_layout.project_aliases)
     )
     sources.extend(
         FileSkillSource(
             f"a13n-harness-ui:device:{alias}",
-            (_join_mount_path(root, ".agents/skills"),),
+            (".agents/skills",),
+            alias=alias,
             required=False,
         )
-        for alias, root in path_layout.device_working_directories
+        for alias in path_layout.device_aliases
     )
     sources.extend(
         FileSkillSource(
             f"a13n-harness-ui:explicit:{index}",
-            (root,),
+            (root if isinstance(root, str) else root.path,),
+            alias=None if isinstance(root, str) else root.alias,
             required=True,
         )
         for index, root in enumerate(parsed.roots, start=1)
     )
     return SkillManager(sources, policy=SkillsPolicy(conflict="prefer_later"))
-
-
-def _join_mount_path(root: str, suffix: str) -> str:
-    separator = "" if root.endswith("/") else "/"
-    return f"{root}{separator}{suffix}"
 
 
 def _capability_entry_points() -> dict[str, tuple[importlib.metadata.EntryPoint, ...]]:

@@ -1209,7 +1209,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
                         self._journal.publish(
                             EnvironmentChange(
                                 sequence=self._journal.current_sequence + 1,
-                                kind="replaced",
+                                kind="refreshed",
                                 name=current.public.name,
                                 previous_default=self._snapshot.default_mount,
                                 current_default=self._snapshot.default_mount,

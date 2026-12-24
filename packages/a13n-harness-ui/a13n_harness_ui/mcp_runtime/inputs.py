@@ -41,6 +41,7 @@ class PermissionRequestDetail(InputModel):
     command: str | None = None
     cwd: str | None = None
     environment_keys: tuple[str, ...] = ()
+    targets: tuple[str, ...] = ()
     locations: tuple[str, ...] = ()
     arguments: dict[str, JsonValue] | None = None
     options: tuple[PermissionOptionView, ...] = ()

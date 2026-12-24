@@ -475,7 +475,7 @@ async def test_tool_presentation_retention_finishes_before_next_checkpoint() -> 
     saved = []
     calls = 0
 
-    async def retain(event):
+    async def retain(ctx, event):
         if not isinstance(event, FunctionToolResultEvent):
             return
         retaining.set()

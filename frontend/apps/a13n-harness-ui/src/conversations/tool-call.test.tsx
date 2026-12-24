@@ -605,6 +605,7 @@ it("only links known guest chats in tool actions and lists, without host file ac
                 name: "view",
                 input: { file_path: "/tmp/hidden" },
                 result: "Recorded file",
+                hostLocations: [{ alias: "workspace", path: "/tmp/hidden" }],
               }}
             />
           </OpenHostFile>
@@ -631,7 +632,7 @@ it("only links known guest chats in tool actions and lists, without host file ac
   expect(screen.queryByRole("button", { name: "Open on host" })).toBeNull();
 });
 
-it("renders all ACP diffs, links to the reported source line, and shows read-only terminal output", () => {
+it("renders all ACP diffs, leaves reported paths inert, and shows read-only terminal output", () => {
   const open = vi.fn();
   render(
     <OpenHostFile value={open}>
@@ -671,8 +672,8 @@ it("renders all ACP diffs, links to the reported source line, and shows read-onl
   fireEvent.click(screen.getByRole("button", { name: /^Edit / }));
   expect(screen.getByText("+new file contents")).toBeTruthy();
   expect(screen.getByText("+changed line")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: /first\.txt:5/ }));
-  expect(open).toHaveBeenCalledWith("/project/first.txt", 5);
+  expect(screen.queryByRole("button", { name: /first\.txt:5/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open on host" })).toBeNull();
   const preview = screen.getByRole("region", { name: "Peer terminal output" });
   expect(preview.textContent).toContain("checked both files");
   expect(preview.textContent).toContain("SIGTERM");

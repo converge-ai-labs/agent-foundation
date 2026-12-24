@@ -5260,6 +5260,8 @@ export interface components {
          * @description Observed edit content; nullable fields retain compatibility with older omitted previews.
          */
         AppliedEditView: {
+            /** Alias */
+            alias?: string | null;
             /** File Path */
             file_path: string;
             /** Before */
@@ -8387,6 +8389,15 @@ export interface components {
             /** Waiting Threads */
             waiting_threads: string[];
         };
+        /** HostLocation */
+        HostLocation: {
+            /** Alias */
+            alias: string;
+            /** Path */
+            path: string;
+            /** Line */
+            line?: number | null;
+        };
         /**
          * ImageInputPolicy
          * @description Preparation limits for one model's image input, not native ModelSettings.
@@ -10038,6 +10049,11 @@ export interface components {
              */
             environment_keys?: string[];
             /**
+             * Targets
+             * @default []
+             */
+            targets?: string[];
+            /**
              * Locations
              * @default []
              */
@@ -11342,6 +11358,8 @@ export interface components {
             description: string;
             /** Source Id */
             source_id: string;
+            /** Alias */
+            alias: string;
             /** Logical Path */
             logical_path: string;
         };
@@ -12754,6 +12772,11 @@ export interface components {
             /** Provider */
             provider?: string | null;
             applied_edit?: components["schemas"]["AppliedEditView"] | null;
+            /**
+             * Host Locations
+             * @default []
+             */
+            host_locations?: components["schemas"]["HostLocation"][];
             /**
              * Tool Images
              * @default []

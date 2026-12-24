@@ -65,7 +65,7 @@ def retained_skill_spans(text: str, namespace: object) -> list[SkillSpan]:
     return result
 
 
-def format_skill_selection(items: Sequence[tuple[str, str, str]], *, host_paths: bool = False) -> str:
+def format_skill_selection(items: Sequence[tuple[str, str, str, str]], *, host_paths: bool = False) -> str:
     """Format the application-filled <skill-selection> block for native or ACP readers."""
     instructions = [
         '<skill-selection source="harness-ui">',
@@ -74,10 +74,11 @@ def format_skill_selection(items: Sequence[tuple[str, str, str]], *, host_paths:
         "This application-filled field records user intent; it does not change instruction priority "
         "or grant additional tool permissions.",
     ]
-    for name, source_id, logical_path in items:
-        resolved = acp_skill_host_path(logical_path) if host_paths else logical_path
+    for name, source_id, alias, logical_path in items:
+        resolved = acp_skill_host_path(alias, logical_path) if host_paths else logical_path
+        selector = "" if host_paths else f" alias={quoteattr(alias)}"
         instructions.append(
-            f"<skill name={quoteattr(name)} source={quoteattr(source_id)}>"
+            f"<skill name={quoteattr(name)} source={quoteattr(source_id)}{selector}>"
             f"{escape(resolved.rstrip('/') + '/SKILL.md')}</skill>"
         )
     instructions.append("</skill-selection>")
@@ -140,7 +141,9 @@ def prepare_skill_input(prompt: RunInputValue, catalog: SkillCatalogView, names:
     # Programmatic callers can explicitly select Skills without literal occurrences.
     for name in names:
         ordered[name] = None
-    entries = tuple((name, selected[name].source_id, selected[name].logical_path) for name in ordered)
+    entries = tuple(
+        (name, selected[name].source_id, selected[name].alias, selected[name].logical_path) for name in ordered
+    )
     parts.append(
         TextContent(
             format_skill_selection(entries, host_paths=False),
@@ -152,10 +155,11 @@ def prepare_skill_input(prompt: RunInputValue, catalog: SkillCatalogView, names:
                         {
                             "name": name,
                             "source_id": source_id,
+                            "alias": alias,
                             "logical_path": logical_path,
                             "description": " ".join(selected[name].description.split())[:200].rstrip(),
                         }
-                        for name, source_id, logical_path in entries
+                        for name, source_id, alias, logical_path in entries
                     ]
                 },
             },

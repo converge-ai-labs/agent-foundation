@@ -22,6 +22,7 @@ from acp.schema import (
 
 from a13n_harness_ui.public_tool_values import public_tool_value
 from a13n_harness_ui.session_mcp import PROFILE
+from a13n_harness_ui.tool_evidence import file_locations, local_path
 
 _INLINE_BYTES = 32 * 1024
 
@@ -90,23 +91,11 @@ def tool_kind(name: str, tool_id: str | None = None) -> ToolKind:
             return "other"
 
 
-def client_path(value: object, roots: tuple[Path, ...]) -> str | None:
-    if not roots or not isinstance(value, str) or len(value) > 4096 or "\x00" in value:
-        return None
-    path = Path(value)
-    # Resolve relative paths from cwd; only captured direct-local roots are client-visible.
-    try:
-        resolved = (roots[0] / path).resolve()
-    except (OSError, RuntimeError, ValueError):
-        return None
-    return str(resolved) if any(resolved.is_relative_to(root) for root in roots) else None
-
-
 @dataclass(slots=True)
 class AcpTool:
     call_id: str
     name: str
-    roots: tuple[Path, ...]
+    roots: dict[str, Path]
     tool_id: str | None = None
     display_id: str | None = None
     started_at: datetime | None = None
@@ -143,18 +132,9 @@ class AcpTool:
     def argument(self, value: Any) -> None:
         self.raw_input, clipped = json_preview(value, decode_json_text=True)
         self.truncated |= clipped
-        if isinstance(value := self.raw_input, dict) and tool_kind(self.name, self.tool_id) in {
-            "read",
-            "edit",
-            "move",
-            "delete",
-            "search",
-        }:
-            for key in ("file_path", "path", "source", "destination"):
-                self.add_location(value.get(key), line=value.get("offset") if key in {"file_path", "path"} else None)
 
-    def add_location(self, path_value: Any, *, line: Any = None) -> None:
-        if len(self.locations) >= 8 or (path := client_path(path_value, self.roots)) is None:
+    def add_location(self, alias: Any, path_value: Any, *, line: Any = None) -> None:
+        if len(self.locations) >= 8 or (path := local_path(self.roots, alias, path_value)) is None:
             return
         line = line if type(line) is int and line > 0 else None
         candidate = ToolCallLocation(path=path, line=line)
@@ -162,12 +142,12 @@ class AcpTool:
             self.locations.append(candidate)
 
     def applied_edit(self, value: dict[str, Any]) -> None:
-        self.add_location(value.get("file_path"))
+        self.add_location(value.get("alias"), value.get("file_path"))
         before, after = value.get("before"), value.get("after")
         if not isinstance(before, str) or not isinstance(after, str):
             self.truncated = True
             return
-        if (path := client_path(value.get("file_path"), self.roots)) is None:
+        if (path := local_path(self.roots, value.get("alias"), value.get("file_path"))) is None:
             return
         if json_size([before, after]) > _INLINE_BYTES:
             self.truncated = True
@@ -181,18 +161,9 @@ class AcpTool:
             self.duration_ms = max(0, int((ended_at - self.started_at).total_seconds() * 1000))
         self.output, self.output_truncated = json_preview(value, limit=_INLINE_BYTES // 4, decode_json_text=True)
         self.truncated |= self.output_truncated
-        if isinstance(value := self.output, dict) and tool_kind(self.name, self.tool_id) in {
-            "read",
-            "edit",
-            "move",
-            "delete",
-            "search",
-        }:
-            self.add_location(value.get("file_path"))
-            if isinstance(matches := value.get("matches"), list):
-                for match in matches[:8]:
-                    if isinstance(match, dict):
-                        self.add_location(match.get("file_path"), line=match.get("line_number"))
+        if self.tool_id and self.tool_id.startswith("filesystem.") and isinstance(self.output, dict):
+            for location in file_locations(self.output, self.roots):
+                self.add_location(location.alias, location.path, line=location.line)
 
     def fields(self, *, only_status: bool = False, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
         extra = {

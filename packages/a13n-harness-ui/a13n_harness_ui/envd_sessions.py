@@ -151,10 +151,15 @@ class SessionBinding:
         scope = AsyncExitStack()
         async with self._lock, self._ownership():
             head = self._validate(version)
-            replace = head.session_version != version
+            previous = head.session
+            replace = head.session_version != version or (
+                previous is not None
+                and previous.status == "active"
+                and isinstance(head.session_target, LocalEnvdLaunchConfiguration)
+                and previous.descriptor.device_id != device.descriptor.device_id
+            )
             if original_session_id is None:
                 configuration = await resolve_configuration(configuration)
-                previous = head.session
                 digest = configuration_digest(configuration)
                 if (
                     previous is not None
@@ -176,16 +181,7 @@ class SessionBinding:
                     previous is not None
                     and (
                         previous.status == "retiring"
-                        or (
-                            previous.status == "active"
-                            and (
-                                previous.configuration_digest != digest
-                                or (
-                                    isinstance(head.session_target, LocalEnvdLaunchConfiguration)
-                                    and previous.descriptor.device_id != device.descriptor.device_id
-                                )
-                            )
-                        )
+                        or (previous.status == "active" and previous.configuration_digest != digest)
                     )
                 )
             if replace:

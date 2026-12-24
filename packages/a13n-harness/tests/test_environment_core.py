@@ -994,6 +994,8 @@ async def test_replace_preserves_default_and_changes_mount_incarnation() -> None
         assert environment.snapshot.mounts[0].descriptor.generation == "unprepared"
         assert initial.entered == replacement.entered == 0
         await _stat(environment, "/workspace/value")
+        (refresh,) = await environment._read_changes(after_sequence=change.sequence, wait=False)
+        assert refresh.kind == "refreshed" and refresh.name == "workspace"
         assert environment.snapshot.mounts[0].descriptor.generation == "generation-replacement"
 
 

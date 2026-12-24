@@ -23,7 +23,7 @@ from a13n_harness_ui.composition import (
 )
 from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedMcpRecipe, ResolvedRunComposition
 from a13n_harness_ui.configuration import load_harness_ui_configuration
-from a13n_harness_ui.environment_paths import BUILTIN_SKILLS_PATH, EnvironmentPathLayout
+from a13n_harness_ui.environment_paths import EnvironmentPathLayout
 from a13n_harness_ui.environment_profiles import SANDBOX_PROFILE_ID
 from a13n_harness_ui.environment_runtime import EnvironmentSnapshotReconstructor
 from a13n_harness_ui.errors import CompositionError, HarnessUiError
@@ -668,38 +668,33 @@ def test_skills_capability_builds_deterministic_multi_mount_sources() -> None:
                 "skills",
                 {
                     "roots": [
-                        "/environment/main/team-skills",
-                        "/environment/product/product-skills",
+                        "team-skills",
+                        {"alias": "product", "path": "/product-skills"},
                     ]
                 },
             ),
         ),
         path_layout=EnvironmentPathLayout(
-            project_mounts=(
-                ("main", "/environment/main"),
-                ("product", "/environment/product"),
-                ("docs", "/environment/docs"),
-            ),
-            user_skills="/environment/user-skills",
+            project_aliases=("main", "product", "docs"),
+            user_skills="/home/user/.agents/skills",
             content_plugin_skills=(
-                ("plugin-alpha", "/environment/content-plugin-1"),
-                ("plugin-zeta", "/environment/content-plugin-2"),
+                ("plugin-alpha", "content-plugin-1", "/alpha"),
+                ("plugin-zeta", "content-plugin-2", "/zeta"),
             ),
         ),
     )[0]
-
     assert isinstance(selected.capability, SkillsCapability)
-    assert selected.capability.manager.roots == (
-        BUILTIN_SKILLS_PATH,
-        "/environment/user-skills",
-        "/environment/content-plugin-1",
-        "/environment/content-plugin-2",
-        "/environment/docs/.agents/skills",
-        "/environment/product/.agents/skills",
-        "/environment/main/.agents/skills",
-        "/environment/main/team-skills",
-        "/environment/product/product-skills",
-    )
+    assert [(source.alias, source.roots[0]) for source in selected.capability.manager._sources] == [
+        ("builtin-skills", "/"),
+        ("user-skills", "/home/user/.agents/skills"),
+        ("content-plugin-1", "/alpha"),
+        ("content-plugin-2", "/zeta"),
+        ("docs", ".agents/skills"),
+        ("product", ".agents/skills"),
+        ("main", ".agents/skills"),
+        (None, "team-skills"),
+        ("product", "/product-skills"),
+    ]
     assert selected.capability.manager.policy.conflict == "prefer_later"
 
 
@@ -707,17 +702,16 @@ def test_skills_capability_accepts_windows_native_mount_paths() -> None:
     selected = HarnessUiExtensionCatalog().capabilities(
         (("skills", {}),),
         path_layout=EnvironmentPathLayout(
-            project_mounts=(("project", "D:/work/project"), ("shared", "//server/share/shared")),
+            project_aliases=("project", "shared"),
             user_skills="C:/Users/example/.agents/skills",
         ),
     )[0]
 
     assert isinstance(selected.capability, SkillsCapability)
     assert selected.capability.manager.roots == (
-        BUILTIN_SKILLS_PATH,
+        "/",
         "C:/Users/example/.agents/skills",
-        "//server/share/shared/.agents/skills",
-        "D:/work/project/.agents/skills",
+        ".agents/skills",
     )
 
 

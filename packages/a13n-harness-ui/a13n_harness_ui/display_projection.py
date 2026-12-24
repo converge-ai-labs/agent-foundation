@@ -89,6 +89,7 @@ def _parts(item: Item) -> list[dict[str, Any]]:
                 "content_parts": content.get("result_parts", []),
                 "text": str(content.get("value", "")) if retry else None,
                 "applied_edit": content.get("applied_edit"),
+                "host_locations": content.get("host_locations", []),
                 "tool_images": content.get("tool_images", []),
                 "mcp_apps": content.get("mcp_apps", []),
                 "tool_image_unavailable": content.get("tool_image_unavailable", False),

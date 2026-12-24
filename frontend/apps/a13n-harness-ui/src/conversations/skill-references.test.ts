@@ -26,6 +26,7 @@ export const catalog: SkillCatalog = {
       name: "review",
       description: "Review code\n carefully.",
       source_id: "project",
+      alias: "workspace",
       logical_path: ".agents/skills/review",
     },
   ],

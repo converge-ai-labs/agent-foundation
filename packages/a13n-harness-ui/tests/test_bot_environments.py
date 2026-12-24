@@ -61,7 +61,7 @@ async def test_bot_opens_projects_and_uses_native_files_and_shell_without_new_th
             result = returned[-1].content
             assert result["ok"] and result["default_unchanged"]
             route.update(result["mounts"][0])
-            name, args = "write", {"file_path": f"{route['path']}/result.txt", "content": "native Bot write"}
+            name, args = "write", {"alias": route["alias"], "file_path": "result.txt", "content": "native Bot write"}
         elif step == 3:
             command = "(Get-Location).Path" if os.name == "nt" else "pwd -P"
             name, args = "shell_exec", {"alias": route["alias"], "command": command}
@@ -189,9 +189,8 @@ async def test_bot_recovery_uses_captured_target_alias_and_original_session_only
                     captured, selected, plan.runtime, existing_aliases={item.name for item in bound.snapshot.mounts}
                 )
             for selected_alias in (alias, twin_alias):
-                assert (
-                    await bound.files.read_text(f"/environment/{selected_alias}/evidence.txt")
-                ).text == "original Bot target"
+                async with bound.open_files(bound.select_files(".", alias=selected_alias)) as files:
+                    assert (await files.read_text("evidence.txt")).text == "original Bot target"
         original_session = "native"
         if profile == "environment-envd":
             assert len(set(opened)) == 2  # Same root and launcher, separate Project Session selections.
@@ -205,7 +204,8 @@ async def test_bot_recovery_uses_captured_target_alias_and_original_session_only
         ) as bound:
             await runtime._activate()
             assert [mount.name for mount in bound.snapshot.mounts] == [alias]
-            assert (await bound.files.read_text(f"/environment/{alias}/evidence.txt")).text == "original Bot target"
+            async with bound.open_files(bound.select_files(".", alias=alias)) as files:
+                assert (await files.read_text("evidence.txt")).text == "original Bot target"
         if profile == "environment-envd":
             assert len(set(opened)) == 2
             invalid = await service.prepare_recovery(captured, alias, original_session_id="not-the-original-session")
@@ -214,5 +214,6 @@ async def test_bot_recovery_uses_captured_target_alias_and_original_session_only
             ) as bound:
                 await invalid._activate()
                 with pytest.raises(EnvironmentError):
-                    await bound.files.read_text(f"/environment/{alias}/evidence.txt")
+                    async with bound.open_files(bound.select_files(".", alias=alias)) as files:
+                        await files.read_text("evidence.txt")
             assert len(set(opened)) == 2  # Recovery never creates a replacement Session.

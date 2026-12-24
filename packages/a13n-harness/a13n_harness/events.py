@@ -148,7 +148,7 @@ class _FirstPartyPayload(BaseModel):
 class EnvironmentChangedPayload(_FirstPartyPayload):
     type: Literal["environment_changed"] = "environment_changed"
     sequence: int = Field(ge=1)
-    kind: Literal["mounted", "replaced", "unmounted", "default_changed", "availability_changed"]
+    kind: Literal["mounted", "replaced", "refreshed", "unmounted", "default_changed", "availability_changed"]
     status: Literal["unavailable", "session_replaced"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

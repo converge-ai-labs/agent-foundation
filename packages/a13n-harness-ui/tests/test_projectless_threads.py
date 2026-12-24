@@ -126,9 +126,13 @@ async def test_scratch_cwd_and_selected_configuration_file_mount(tmp_path: Path,
         ) as environment:
             scratch = tmp_path / "state/threads" / thread.thread_id / "tmp"
             target = "note.txt" if not with_project else (scratch / "note.txt").as_posix()
-            await environment.files.write_text(target, "scratch", mode="create")
+            async with environment.open_files(
+                environment.select_files(target, alias="thread-files" if with_project else None)
+            ) as files:
+                await files.write_text(target, "scratch", mode="create")
             assert (scratch / "note.txt").read_text() == "scratch"
-            await environment.files.write_text((path.parent / "AGENTS.md").as_posix(), "Global guidance", mode="create")
+            async with environment.open_files(environment.select_files(".", alias="configuration")) as files:
+                await files.write_text((path.parent / "AGENTS.md").as_posix(), "Global guidance", mode="create")
             with pytest.raises(EnvironmentError):
                 await environment.shell.exec_captured(
                     CommandRequest(
@@ -137,7 +141,8 @@ async def test_scratch_cwd_and_selected_configuration_file_mount(tmp_path: Path,
                         output_policy=EnvironmentOutputPolicy(
                             max_inline_bytes=4096, max_output_bytes=4096, overflow="truncate"
                         ),
-                    )
+                    ),
+                    alias="configuration",
                 )
             if not with_project:
                 result = await environment.shell.exec_captured(

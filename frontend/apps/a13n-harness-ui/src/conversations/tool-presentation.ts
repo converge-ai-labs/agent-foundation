@@ -8,7 +8,12 @@ import { quietCompletionParts } from "./control-markers";
 import type { DisplayContentTarget, DisplayPart } from "./display-projection";
 import { readCodeAct, type CodeActExecutionView } from "./codeact";
 
-export type AppliedEdit = { file_path: string; before: string; after: string };
+export type AppliedEdit = {
+  alias?: string | null;
+  file_path: string;
+  before: string;
+  after: string;
+};
 export type ToolView = {
   live?: boolean;
   progress?: ToolProgress;
@@ -32,6 +37,8 @@ export type ToolView = {
   retry?: boolean;
   stopped?: boolean;
   edit?: AppliedEdit;
+  editAlias?: string | null;
+  hostLocations?: Schema<"HostLocation">[];
   images?: Schema<"ToolImageView">[];
   imageUnavailable?: boolean;
   editOmitted?: boolean;
@@ -88,28 +95,17 @@ export function acpEdit(
     return { file_path: args.Path, before: "", after: args.Content };
 }
 
-export function acpLocations(acp?: Record<string, unknown>) {
-  return Array.isArray(acp?.locations)
-    ? acp.locations.flatMap((location) =>
-        record(location) && typeof location.path === "string"
-          ? [
-              {
-                path: location.path,
-                line:
-                  typeof location.line === "number" &&
-                  Number.isSafeInteger(location.line) &&
-                  location.line > 0
-                    ? location.line
-                    : undefined,
-              },
-            ]
-          : [],
-      )
-    : [];
-}
-
 export function acpPaths(acp?: Record<string, unknown>): string[] {
-  return [...new Set(acpLocations(acp).map(({ path }) => path))];
+  if (!Array.isArray(acp?.locations)) return [];
+  return [
+    ...new Set(
+      acp.locations.flatMap((location) =>
+        record(location) && typeof location.path === "string"
+          ? [location.path]
+          : [],
+      ),
+    ),
+  ];
 }
 
 export function parsed(value: unknown): unknown {
@@ -270,7 +266,15 @@ export function describeTool(tool: ToolView) {
   const pending = phase === "Receiving input" || phase === "Awaiting result";
   let label = tool.name || "Tool";
   let generatedLabel = true;
-  let summary = path;
+  const alias =
+    tool.edit?.alias ||
+    tool.editAlias ||
+    text(result.alias) ||
+    text(args.alias);
+  const displayPath =
+    tool.name === "view" && alias ? text(args.file_path) || path : path;
+  let summary =
+    alias && displayPath ? `${alias} · ${displayPath}` : displayPath;
   let generatedSummary = false;
   let kind:
     "file" | "edit" | "shell" | "search" | "web" | "thread" | "code" | "tool" =
@@ -766,6 +770,7 @@ export function describeTool(tool: ToolView) {
     args,
     result,
     path,
+    alias,
     label,
     generatedLabel,
     showPhase: !pending && phase !== "Result received",
@@ -923,6 +928,7 @@ export function savedTools(entries: Schema<"TranscriptEntry">[]) {
             part.applied_edit?.before != null &&
             part.applied_edit?.after != null
               ? {
+                  alias: part.applied_edit.alias,
                   file_path: part.applied_edit.file_path,
                   before: part.applied_edit.before,
                   after: part.applied_edit.after,
@@ -935,7 +941,9 @@ export function savedTools(entries: Schema<"TranscriptEntry">[]) {
           images: part.tool_images,
           imageUnavailable: part.tool_image_unavailable,
           editOmitted: part.applied_edit?.omitted,
+          editAlias: part.applied_edit?.alias,
           editPath: part.applied_edit?.file_path,
+          hostLocations: part.host_locations,
           retry,
           ...(retry
             ? {
@@ -968,18 +976,6 @@ export function savedTools(entries: Schema<"TranscriptEntry">[]) {
     if (shellCommand) views.set(part, { ...tool, shellCommand });
   }
   return views;
-}
-
-/** Only offer a same-spelling Host lookup; never rebase an Environment path. */
-export function hostLookupPath(path: string): string | undefined {
-  if (!path || /[\0\r\n]/.test(path) || /^\/environment(?:\/|$)/.test(path))
-    return;
-  if (
-    path.startsWith("/") ||
-    /^[A-Za-z]:[\\/]/.test(path) ||
-    /^\\\\[^\\]+\\[^\\]+/.test(path)
-  )
-    return path;
 }
 
 export const MAX_ACTIVITY_TOOLS = 16;
@@ -1110,8 +1106,11 @@ export function activitySummary(tools: ToolView[]) {
   const files = new Set(
     tools
       .flatMap((tool, index) => [
-        infos[index].path,
-        ...acpDiffs(tool.acp).map((diff) => diff.file_path),
+        infos[index].path &&
+          JSON.stringify([infos[index].alias, infos[index].path]),
+        ...acpDiffs(tool.acp).map((diff) =>
+          JSON.stringify([infos[index].alias, diff.file_path]),
+        ),
       ])
       .filter(Boolean),
   ).size;

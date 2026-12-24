@@ -1,99 +1,113 @@
-"""Harness UI mapping from Project roots to Harness aggregate mount paths."""
+"""Captured directory aliases and local ACP path translation."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from a13n_harness.environment import EnvironmentFileRef
+    from a13n_harness.environment.mounts import EnvironmentSnapshot
 
 from a13n_harness_ui.directory_aliases import local_root_aliases
 
-# Package resources keep one logical route independently of Project path presentation.
-BUILTIN_SKILLS_PATH = "/environment/builtin-skills"
 BUILTIN_SKILLS_ROOT = Path(__file__).parent / "assets" / "builtin_skills"
 BUILTIN_SKILLS_SOURCE_ID = "a13n-harness-ui:builtin-skills"
-BUILTIN_COORDINATOR_SKILLS_PATH = "/environment/builtin-coordinator-skills"
 BUILTIN_COORDINATOR_SKILLS_ROOT = Path(__file__).parent / "assets" / "coordinator_skills"
 BUILTIN_COORDINATOR_SKILLS_SOURCE_ID = "a13n-harness-ui:builtin-coordinator-skills"
 
 
-def acp_skill_host_path(logical_path: str) -> str:
-    """Resolve a Skill directory path to its real Host absolute path for local ACP peers."""
-    for virtual_root, host_root in (
-        (BUILTIN_SKILLS_PATH, BUILTIN_SKILLS_ROOT),
-        (BUILTIN_COORDINATOR_SKILLS_PATH, BUILTIN_COORDINATOR_SKILLS_ROOT),
-    ):
-        if logical_path == virtual_root:
-            return host_root.resolve().as_posix()
-        prefix = f"{virtual_root}/"
-        if logical_path.startswith(prefix):
-            return (host_root.resolve() / logical_path[len(prefix) :]).as_posix()
-    return logical_path
+PACKAGE_ROOTS = {"builtin-skills": BUILTIN_SKILLS_ROOT, "builtin-coordinator-skills": BUILTIN_COORDINATOR_SKILLS_ROOT}
+
+
+def acp_skill_host_path(alias: str, path: str) -> str:
+    """Translate only registered private packages for local ACP peers."""
+    root = PACKAGE_ROOTS.get(alias)
+    if root is None:
+        return path
+    root = root.resolve()
+    target = (root / path.removeprefix("/")).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError("Skill path escapes its package")
+    return target.as_posix()
 
 
 @dataclass(frozen=True, slots=True)
 class EnvironmentPathLayout:
-    """Model-facing paths for one admitted Harness UI Environment profile."""
+    """One ordered alias per source, independent of the provider's path style."""
 
-    project_mounts: tuple[tuple[str, str], ...]
+    project_aliases: tuple[str, ...]
     user_skills: str
-    device_working_directories: tuple[tuple[str, str], ...] = ()
-    content_plugin_roots: tuple[tuple[str, str], ...] = ()
-    content_plugin_skills: tuple[tuple[str, str], ...] = ()
+    device_aliases: tuple[str, ...] = ()
+    content_plugin_skills: tuple[tuple[str, str, str], ...] = ()
 
     @classmethod
     def resolve(
         cls,
         *,
-        canonical_host_paths: bool,
         project_roots: tuple[str, ...],
-        resolved_project_roots: tuple[str | Path, ...] | None = None,
         user_skills_root: Path | None = None,
-        content_plugins: tuple[tuple[str, str, str | None], ...] = (),
-        device_bindings: tuple[tuple[str, str], ...] = (),
+        content_plugins: tuple[tuple[str, str | None], ...] = (),
+        device_aliases: tuple[str, ...] = (),
     ) -> EnvironmentPathLayout:
-        device_directories = tuple((alias, f"/environment/{alias}{cwd.rstrip('/')}") for alias, cwd in device_bindings)
-        aliases = local_root_aliases(project_roots, reserved=(alias for alias, _ in device_bindings))
-        if canonical_host_paths:
-            roots = project_roots if resolved_project_roots is None else resolved_project_roots
-            skills_root = (user_skills_root or Path.home() / ".agents" / "skills").expanduser().resolve(strict=False)
-            return cls(
-                project_mounts=tuple(
-                    (alias, Path(root).as_posix()) for alias, root in zip(aliases, roots, strict=True)
-                ),
-                device_working_directories=device_directories,
-                user_skills=skills_root.as_posix(),
-                content_plugin_roots=tuple(
-                    (plugin_id, Path(root).as_posix()) for plugin_id, root, _ in content_plugins
-                ),
-                content_plugin_skills=tuple(
-                    (plugin_id, Path(skills).as_posix())
-                    for plugin_id, _, skills in content_plugins
-                    if skills is not None
-                ),
-            )
+        skills_root = (user_skills_root or Path.home() / ".agents" / "skills").expanduser().resolve(strict=False)
         return cls(
-            project_mounts=tuple((alias, f"/environment/{alias}") for alias in aliases),
-            user_skills="/environment/user-skills",
-            device_working_directories=device_directories,
-            content_plugin_roots=tuple(
-                (plugin_id, f"/environment/content-plugin-{index}")
-                for index, (plugin_id, _, _) in enumerate(content_plugins, start=1)
-            ),
+            project_aliases=local_root_aliases(project_roots, reserved=device_aliases),
+            device_aliases=device_aliases,
+            user_skills=skills_root.as_posix(),
             content_plugin_skills=tuple(
-                (plugin_id, f"/environment/content-plugin-{index}/{Path(skills).relative_to(root).as_posix()}")
-                for index, (plugin_id, root, skills) in enumerate(content_plugins, start=1)
+                (plugin_id, f"content-plugin-{index}", Path(skills).as_posix())
+                for index, (plugin_id, skills) in enumerate(content_plugins, start=1)
                 if skills is not None
             ),
         )
 
 
-__all__ = [
-    "BUILTIN_COORDINATOR_SKILLS_PATH",
-    "BUILTIN_COORDINATOR_SKILLS_ROOT",
-    "BUILTIN_COORDINATOR_SKILLS_SOURCE_ID",
-    "BUILTIN_SKILLS_PATH",
-    "BUILTIN_SKILLS_ROOT",
-    "BUILTIN_SKILLS_SOURCE_ID",
-    "EnvironmentPathLayout",
-    "acp_skill_host_path",
-]
+class AcpLocalPaths:
+    """Resolve native peer paths only within the captured Full Control view."""
+
+    def __init__(self, snapshot: EnvironmentSnapshot):
+        self._mounts = {mount.name: mount for mount in snapshot.mounts}
+        self._primary = snapshot.default_mount
+        self._roots: dict[str, PurePath] = {}
+        for mount in snapshot.mounts:
+            if package := PACKAGE_ROOTS.get(mount.name):
+                self._roots[mount.name] = package.resolve()
+            else:
+                path_type = PureWindowsPath if mount.descriptor.path_style == "windows" else PurePosixPath
+                self._roots[mount.name] = path_type(mount.descriptor.require_working_directory())
+
+        self._roots = dict(sorted(self._roots.items(), key=lambda pair: len(pair[1].parts), reverse=True))
+
+    def __call__(self, path: str | None, operation: Literal["read", "write", "terminal"]) -> EnvironmentFileRef:
+        from a13n_harness.environment import EnvironmentAction, EnvironmentFileRef
+
+        if path is None and operation == "terminal":
+            alias = self._primary
+            if alias is not None:
+                path = self._mounts[alias].default_working_directory
+        else:
+            alias = None
+            for name, root in self._roots.items():
+                candidate = type(root)(path or "")
+                if ".." in candidate.parts or not candidate.is_absolute() or not candidate.is_relative_to(root):
+                    continue
+                alias = name
+                path = (
+                    (PurePosixPath("/") / candidate.relative_to(root).as_posix()).as_posix()
+                    if name in PACKAGE_ROOTS
+                    else candidate.as_posix()
+                )
+                break
+        if alias is None or path is None:
+            raise ValueError("ACP requires an absolute path in a captured local directory")
+        selected = self._mounts[alias]
+        action = {
+            "read": EnvironmentAction.FILE_READ_TEXT,
+            "write": EnvironmentAction.FILE_WRITE_TEXT,
+            "terminal": EnvironmentAction.PROCESS_START,
+        }[operation]
+        if action not in selected.permission_ceiling.operations:
+            raise ValueError("The selected local directory does not permit this ACP operation")
+        return EnvironmentFileRef(alias=alias, path=path)

@@ -195,11 +195,10 @@ async def test_legacy_mixed_project_and_thread_reserve_the_persisted_remote_alia
             assert capture.project_roots == (str(root),)
             assert capture.default_environment == "workspace"
             layout = EnvironmentPathLayout.resolve(
-                canonical_host_paths=False,
                 project_roots=capture.project_roots,
-                device_bindings=((remote_alias, "/C:/work"),),
+                device_aliases=(remote_alias,),
             )
-            assert layout.project_mounts == (("me-build", "/environment/me-build"),)
+            assert layout.project_aliases == ("me-build",)
             assert resolve_default_environment(("me-build",), capture.default_environment) == "me-build"
             assert default_local_root(configuration.local_roots, "me-build", reserved=(remote_alias,)) == str(root)
 

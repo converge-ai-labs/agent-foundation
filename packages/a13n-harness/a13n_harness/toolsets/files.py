@@ -485,7 +485,7 @@ class FileToolset:
                 media.return_value = {
                     "ok": True,
                     "alias": selected_alias(selection),
-                    "file_path": file_path,
+                    "file_path": metadata.path,
                     "content": media.return_value,
                 }
             return media

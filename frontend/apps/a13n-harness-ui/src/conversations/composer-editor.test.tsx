@@ -706,6 +706,7 @@ it("keeps Enter with Skill completion and retains the editor across context chan
         name: "review",
         description: "Review carefully",
         source_id: "project",
+        alias: "workspace",
         logical_path: ".agents/skills/review",
       },
     ],
@@ -811,6 +812,7 @@ it("renders manually typed and remote skill references, and discards stale catal
         name: "review",
         description: "Review",
         source_id: "project",
+        alias: "workspace",
         logical_path: "/skills/review",
       },
     ],
@@ -896,6 +898,7 @@ it("opens skill suggestions without a typing debounce and filters each edit sync
       name,
       description: name,
       source_id: "project",
+      alias: "workspace",
       logical_path: `/skills/${name}`,
     })),
   }));
@@ -1089,6 +1092,7 @@ it("merges peer ACP commands and Harness UI skills on slash and shows skills on 
         name: "plan",
         description: "Project planning workflow",
         source_id: "a13n-harness-ui:project:workspace",
+        alias: "workspace",
         logical_path: "/repo/.agents/skills/plan",
       },
       {
@@ -1096,7 +1100,8 @@ it("merges peer ACP commands and Harness UI skills on slash and shows skills on 
         name: "worktree-pr",
         description: "Open a PR from a fresh worktree",
         source_id: "a13n-harness-ui:builtin-skills",
-        logical_path: "/environment/builtin-skills/worktree-pr",
+        alias: "builtin-skills",
+        logical_path: "/worktree-pr",
       },
     ],
   }));

@@ -16124,6 +16124,17 @@
       },
       "AppliedEditView": {
         "properties": {
+          "alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alias"
+          },
           "file_path": {
             "type": "string",
             "title": "File Path"
@@ -24978,6 +24989,36 @@
         ],
         "title": "HostActivitySnapshot"
       },
+      "HostLocation": {
+        "properties": {
+          "alias": {
+            "type": "string",
+            "title": "Alias"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "alias",
+          "path"
+        ],
+        "title": "HostLocation"
+      },
       "ImageInputPolicy": {
         "properties": {
           "split_large_images": {
@@ -29497,6 +29538,14 @@
             "title": "Environment Keys",
             "type": "array"
           },
+          "targets": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Targets",
+            "type": "array"
+          },
           "locations": {
             "default": [],
             "items": {
@@ -33345,6 +33394,11 @@
             "minLength": 1,
             "title": "Source Id"
           },
+          "alias": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Alias"
+          },
           "logical_path": {
             "type": "string",
             "maxLength": 4096,
@@ -33359,6 +33413,7 @@
           "name",
           "description",
           "source_id",
+          "alias",
           "logical_path"
         ],
         "title": "SkillCatalogItemView"
@@ -37184,6 +37239,14 @@
                 "type": "null"
               }
             ]
+          },
+          "host_locations": {
+            "items": {
+              "$ref": "#/components/schemas/HostLocation"
+            },
+            "type": "array",
+            "title": "Host Locations",
+            "default": []
           },
           "tool_images": {
             "items": {

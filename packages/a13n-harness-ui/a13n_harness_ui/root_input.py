@@ -81,10 +81,8 @@ class RootInputFiles:
             )
         # Resolve through the entered Environment before retaining any input. This
         # also checks that a lazy Thread mount can actually be made ready.
-        selection = await environment.resolve_files(".", alias="thread-files")
-        if selection.mount_path is None:
-            raise RunCoordinationError("The Thread file mount has no aggregate path.", code="run_input_invalid")
-        root = selection.mount_path.rstrip("/")
+        root = self.files.directory(self.thread_id).as_posix()
+        await environment.resolve_files(root, alias="thread-files")
         encoded = [(index, text, text.encode("utf-8")) for index, text in candidates]
         attachments = _attachment_sizes(parts)
         if len(attachments) + len(encoded) > MAX_ATTACHMENTS:
@@ -107,7 +105,7 @@ class RootInputFiles:
             reference = (
                 f"The user's submitted text ({len(text)} characters) is saved in a retained input file.\n"
                 f"File: {path}\n"
-                "Mount: thread-files\n"
+                "Alias: thread-files\n"
                 "Read this file with view to understand the user's request before answering. "
                 "Read further sections as needed; no part of the original text is included inline."
             )

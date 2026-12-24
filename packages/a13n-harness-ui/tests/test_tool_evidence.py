@@ -31,7 +31,7 @@ def envelope(event, *, run_id="run-one"):
 
 
 def edit_event(call_id="call-one", *, before="before\n", after="after\n"):
-    return FileEditAppliedEvent(tool_call_id=call_id, file_path="/work/a", before=before, after=after)
+    return FileEditAppliedEvent(alias="work", tool_call_id=call_id, file_path="/work/a", before=before, after=after)
 
 
 def test_applied_evidence_round_trips_without_changing_model_facing_result_or_other_metadata() -> None:
@@ -157,6 +157,8 @@ async def test_real_file_edit_evidence_survives_completed_run_and_app_restart(
         assert results[0].applied_edit is not None, page.model_dump_json()
         assert results[0].applied_edit.before == padding + "original\n"
         assert results[0].applied_edit.after == padding + "changed\n"
+        assert results[0].applied_edit.alias == json.loads(results[0].value)["alias"]
+        assert [loc.path for loc in results[0].host_locations] == [str(path)]
         assert "before" not in results[0].value
     path.write_text("subsequent user change\n")
     async with open_harness_ui_app(
@@ -164,4 +166,5 @@ async def test_real_file_edit_evidence_survives_completed_run_and_app_restart(
     ) as app:
         page = await app.get_thread_transcript(thread_id=thread.thread_id)
         saved = next(part for entry in page.entries for part in entry.parts if part.applied_edit is not None)
+        assert saved.host_locations == results[0].host_locations
         assert saved.applied_edit.before == padding + "original\n" and saved.applied_edit.after == padding + "changed\n"

@@ -3580,16 +3580,14 @@ async def test_acp_skills_discovery_index_direct_slash_and_host_paths(
 ) -> None:
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.environment_paths import (
-        BUILTIN_COORDINATOR_SKILLS_PATH,
         BUILTIN_COORDINATOR_SKILLS_ROOT,
-        BUILTIN_SKILLS_PATH,
         BUILTIN_SKILLS_ROOT,
         acp_skill_host_path,
     )
     from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
     from a13n_harness_ui.surfaces import NewThreadDefaults, RootOperationStatus, SkillReference
 
-    assert acp_skill_host_path(f"{BUILTIN_COORDINATOR_SKILLS_PATH}/coordinate-worktree-pr") == str(
+    assert acp_skill_host_path("builtin-coordinator-skills", "/coordinate-worktree-pr") == str(
         (BUILTIN_COORDINATOR_SKILLS_ROOT.resolve() / "coordinate-worktree-pr").as_posix()
     )
 
@@ -3668,7 +3666,7 @@ async def test_acp_skills_discovery_index_direct_slash_and_host_paths(
         assert "personal-note" in joined
         assert "harness-ui-configuration" in joined
         assert 'name="harness-ui-operations"' not in joined
-        assert BUILTIN_SKILLS_PATH not in joined
+        assert "/environment/builtin-skills" not in joined
         assert str((BUILTIN_SKILLS_ROOT.resolve() / "harness-ui-configuration" / "SKILL.md").as_posix()) in joined
 
         # Direct leading /skill-name submits resolve built-in skills to real Host paths for ACP.
@@ -3720,7 +3718,7 @@ async def test_acp_skills_discovery_index_direct_slash_and_host_paths(
         assert (
             str((BUILTIN_SKILLS_ROOT.resolve() / "harness-ui-configuration" / "SKILL.md").as_posix()) in joined_prompt
         )
-        assert BUILTIN_SKILLS_PATH not in joined_prompt
+        assert "/environment/builtin-skills" not in joined_prompt
 
         # Active ACP Run publishes its frozen skill catalog for steering validation.
         async with app.live_events(root_thread_id=thread.thread_id) as live:
@@ -3755,7 +3753,7 @@ async def test_acp_skills_discovery_index_direct_slash_and_host_paths(
         assert (await app.wait_root_operation(coord_first.receipt_id)).status is RootOperationStatus.completed
         coord_system_prompt = json.loads(await _latest_reply_text(app, coord_thread.thread_id) or "{}")
         coord_joined = "\n".join(block["text"] for block in coord_system_prompt["content"])
-        assert BUILTIN_COORDINATOR_SKILLS_PATH not in coord_joined
+        assert "/environment/builtin-coordinator-skills" not in coord_joined
         assert (
             str((BUILTIN_COORDINATOR_SKILLS_ROOT.resolve() / "coordinate-worktree-pr" / "SKILL.md").as_posix())
             in coord_joined
@@ -4801,10 +4799,19 @@ async def test_device_write_approval_keeps_target_and_rechecks_prompt(size, stal
     inputs = Inputs(notify)
     interaction = AcpInputs(inputs, "thread-perm", "acp-test", require_active, run_id="run-1")
     handler = acp_execution._DeviceApprovals(interaction, frozenset({"build"}))
-    path = "/environment/build/work/report.txt"
-    call = ToolCallPart("write", {"file_path": path, "content": "a" * size}, tool_call_id="write-test")
+    path = "/work/report.txt"
+    call = ToolCallPart(
+        "write", {"alias": "build", "file_path": path, "content": "a" * size}, tool_call_id="write-test"
+    )
     definition = ToolDefinition(name="write", metadata={TOOL_IDENTITY_KEY: ToolIdentity("filesystem.write")})
-    ctx = SimpleNamespace(deps=SimpleNamespace(unattended=False), tools={"write": definition})
+    ctx = SimpleNamespace(
+        deps=SimpleNamespace(
+            unattended=False,
+            _run_capability=lambda _: None,
+            environment=SimpleNamespace(snapshot=SimpleNamespace(default_mount=None)),
+        ),
+        tools={"write": definition},
+    )
     try:
         async with asyncio.TaskGroup() as group:
             pending = group.create_task(
@@ -4814,7 +4821,8 @@ async def test_device_write_approval_keeps_target_and_rechecks_prompt(size, stal
                 await changed.wait()
             (view,) = inputs.requests({"thread-perm"})
             assert view.permission is not None and view.permission.tool_kind == "edit"
-            assert view.permission.locations == (path,)
+            assert view.permission.locations == ()
+            assert view.permission.targets == (f"build: {path}",)
             assert (view.permission.arguments is None) == (size > 16384)
             await inputs.respond(
                 {"thread-perm"}, view.request_id, McpInputResponse(action="accept", content={"option": "allow"})
@@ -4984,3 +4992,13 @@ async def test_acp_codeact_state_and_display_survive_host_reload_and_clear_conte
             for entry in after.entries
             for part in entry.parts
         )
+
+
+def test_device_copy_approval_labels_each_endpoint_independently():
+    pairs = [{"src": "/shared/a", "dst": "/shared/a", "src_alias": "remote"}]
+    assert acp_execution._device_targets("copy", {"pairs": pairs}, "other") == (
+        "src: remote: /shared/a",
+        "dst: other: /shared/a",
+    )
+    assert acp_execution._device_targets("copy", {"pairs": pairs}, None)[1] == "dst: (no alias): /shared/a"
+    assert acp_execution._device_targets("view", {"file_path": "/local"}, None) == ("(no alias): /local",)

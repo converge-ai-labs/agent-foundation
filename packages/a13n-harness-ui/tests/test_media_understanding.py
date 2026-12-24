@@ -357,7 +357,10 @@ async def test_media_native_first_with_configured_auxiliary_in_root_and_child(
         assert len(auxiliary_threads) == 1
         assert auxiliary_threads[0] in primary_threads
         assert (auxiliary_threads[0] != primary_threads[0]) is delegated
-        assert any(part.content == "label from auxiliary" for part in returns)
+        assert any(
+            (part.content.get("content") if isinstance(part.content, dict) else part.content) == "label from auxiliary"
+            for part in returns
+        )
 
 
 @pytest.mark.parametrize("policy, count", [(None, 1), ({"max_images": 0}, 0), ({}, 0)])

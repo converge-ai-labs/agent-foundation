@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from functools import wraps
 from inspect import isawaitable
 from math import isfinite
-from typing import Any, Concatenate
+from typing import Any, Concatenate, Literal
 from uuid import uuid4
 
 from a13n_logging import get_logger
@@ -23,6 +23,7 @@ from a13n_harness.environment.commands import (
     ProcessStatus,
 )
 from a13n_harness.environment.models import EnvironmentAction
+from a13n_harness.environment.mounts import EnvironmentFileRef
 from a13n_harness.environment.providers import BoundEnvironment
 from a13n_harness.providers.environment.direct_local.processes import _settle_task
 
@@ -64,7 +65,8 @@ class AcpRunBinding:
         None
     )
     elicitation: Callable[[str, str, dict[str, Any]], Awaitable[schema.CreateElicitationResponse]] | None = None
-    review_command: Callable[[CommandRequest], Awaitable[bool]] | None = None
+    resolve_local_path: Callable[[str | None, Literal["read", "write", "terminal"]], EnvironmentFileRef] | None = None
+    review_command: Callable[[CommandRequest, str], Awaitable[bool]] | None = None
     on_update: Callable[[AcpUpdate], Awaitable[None] | None] | None = None
     on_child_update: Callable[[str, AcpUpdate], Awaitable[None] | None] | None = None
     files_enabled: bool = True
@@ -169,6 +171,17 @@ class AcpEnvironmentClient:
                 {"code": "acp_environment_unavailable"},
             )
         return environment
+
+    def _local_path(
+        self, session_id: str, path: str | None, operation: Literal["read", "write", "terminal"]
+    ) -> EnvironmentFileRef:
+        resolve = self._active(session_id).resolve_local_path
+        if resolve is not None:
+            try:
+                return resolve(path, operation)
+            except ValueError:
+                pass
+        raise RequestError(-32602, "The local path is not available for this operation.", {"code": "acp_path_invalid"})
 
     async def ext_notification(self, method: str, params: dict[str, Any]) -> None:
         if self._on_ext_notification is not None:
@@ -383,7 +396,9 @@ class AcpEnvironmentClient:
         self, session_id: str, path: str, line: int | None = None, limit: int | None = None, **_: Any
     ) -> schema.ReadTextFileResponse:
         environment = self._environment(session_id)
-        selection = environment.select_files(path)
+        ref = self._local_path(session_id, path, "read")
+        path = ref.path
+        selection = environment.select_files(path, alias=ref.alias)
         if line is None and limit is None:
             async with environment.open_files(selection) as files:
                 data = await files.read_bytes(path, length=4 * 1024 * 1024 + 1)
@@ -418,7 +433,10 @@ class AcpEnvironmentClient:
 
     @_scoped_environment_callback
     async def write_text_file(self, session_id: str, path: str, content: str, **_: Any) -> None:
-        await self._environment(session_id).files.write_text(path, content, mode="upsert")
+        environment = self._environment(session_id)
+        ref = self._local_path(session_id, path, "write")
+        async with environment.open_files(environment.select_files(ref.path, alias=ref.alias)) as files:
+            await files.write_text(ref.path, content, mode="upsert")
 
     @_scoped_environment_callback
     async def create_terminal(
@@ -433,17 +451,17 @@ class AcpEnvironmentClient:
     ) -> schema.CreateTerminalResponse:
         binding = self._active(session_id)
         environment = self._environment(session_id, terminal=True)
+        ref = self._local_path(session_id, cwd, "terminal")
         request = CommandRequest(
             command=ArgvCommand(executable=command, arguments=tuple(args or ())),
             environment=CommandEnvironment(set={v.name: v.value for v in env or ()}),
-            cwd=cwd,
+            cwd=ref.path,
             output_policy=_PROCESS_OUTPUT,
         )
-        mount_id = None
+        mount_id, actions = environment._select_command_mount(request, alias=ref.alias)
         if binding.review_command is not None:
-            mount_id, actions = environment._select_command_mount(request, alias=None)
             if EnvironmentAction.PROCESS_START not in actions or not await self._interact(
-                binding.review_command(request), binding
+                binding.review_command(request, ref.alias), binding
             ):
                 raise RequestError(
                     -32600, "The Host did not authorize this terminal command.", {"code": "acp_command_denied"}
@@ -451,7 +469,7 @@ class AcpEnvironmentClient:
         if self.binding is not binding:
             raise _inactive_callback_run()
         started, cancellation = await _settle_task(
-            asyncio.create_task(environment.processes.start(request, alias=None, expected_mount_id=mount_id))
+            asyncio.create_task(environment.processes.start(request, alias=ref.alias, expected_mount_id=mount_id))
         )
         handle = started.process.handle
         terminal_id = f"terminal-{uuid4().hex}"

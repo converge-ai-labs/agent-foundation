@@ -527,9 +527,9 @@ async def test_environment_run_service_prepares_sandbox_with_canonical_host_path
             "thread-files",
         )
         assert isinstance(plan.environments["project"], EnvironmentConnector)
-        assert tuple(item.mount_path for item in plan._mounts) == (
+        assert tuple(item.descriptor.working_directory for item in plan._mounts) == (
             project_root,
-            "/environment/builtin-skills",
+            "/",
             user_skills.resolve().as_posix(),
             root.parent.resolve().as_posix(),
             (tmp_path / "state/threads" / published.value.thread_id).as_posix(),
@@ -540,7 +540,7 @@ async def test_environment_run_service_prepares_sandbox_with_canonical_host_path
         from a13n_harness.providers.environment.local_envd.configuration import local_envd_path
 
         assert local_envd.environment.working_directory == local_envd_path(Path(project_root))
-        assert plan._mounts[0].provider_root == local_envd_path(Path(project_root))
+        assert plan._mounts[0].descriptor.working_directory == project_root
         assert local_envd.runtime is plan.environments["thread-files"].runtime
         finalization = plan.finalization
 
@@ -577,10 +577,13 @@ async def test_environment_run_service_directly_prepares_and_finalizes_native_pr
             ),
             host_refs={},
         ) as environment:
-            assert environment.snapshot.mounts[0].mount_path == project_root
-            assert environment.resolve_path(f"{project_root}/readme.md").path == "/readme.md"
+            assert environment.snapshot.mounts[0].default_working_directory == project_root
+            assert environment.resolve_path(f"{project_root}/readme.md").path == f"{project_root}/readme.md"
             scratch = tmp_path / "state/threads" / stored.thread_id / "tmp"
-            assert environment.resolve_path(f"{scratch.as_posix()}/scratch.txt").path == "/tmp/scratch.txt"
+            assert (
+                environment.resolve_path("scratch.txt", alias="thread-files").path
+                == (scratch / "scratch.txt").as_posix()
+            )
             if os.name == "posix":
                 scratch_command = await environment.shell.exec_captured(
                     CommandRequest(
@@ -589,15 +592,16 @@ async def test_environment_run_service_directly_prepares_and_finalizes_native_pr
                         output_policy=EnvironmentOutputPolicy(
                             max_inline_bytes=4096, max_output_bytes=4096, overflow="truncate"
                         ),
-                    )
+                    ),
+                    alias="thread-files",
                 )
                 assert scratch_command.output.stdout.inline is not None
                 assert scratch_command.output.stdout.inline.decode().strip() == scratch.as_posix()
                 assert (scratch / "scratch.txt").read_text() == "scratch"
 
-            with pytest.raises(EnvironmentError) as legacy:
-                environment.resolve_path("/workspace/readme.md")
-            assert legacy.value.code == "environment_selection_invalid"
+            async with environment.open_files(environment.select_files(".")) as files:
+                with pytest.raises(EnvironmentError):
+                    await files.stat((scratch / "scratch.txt").as_posix())
             if os.name == "posix":
                 pwd = await environment.shell.exec_captured(
                     CommandRequest(
@@ -695,10 +699,10 @@ async def test_environment_run_service_mounts_plugin_files_read_write(tmp_path: 
             ("builtin-skills", "user-skills") if skills_enabled else ()
         )
         assert tuple(plan.environments) == (*expected_aliases, "configuration", "thread-files")
-        assert tuple(item.mount_path for item in plan._mounts) == (
+        assert tuple(item.descriptor.working_directory for item in plan._mounts) == (
             (tmp_path / "project").resolve().as_posix(),
             plugin_skills.parent.resolve().as_posix(),
-        ) + (("/environment/builtin-skills", user_skills.resolve().as_posix()) if skills_enabled else ()) + (
+        ) + (("/", user_skills.resolve().as_posix()) if skills_enabled else ()) + (
             root.parent.resolve().as_posix(),
             (tmp_path / "state/threads" / composition.thread_id).as_posix(),
         )
@@ -713,18 +717,19 @@ async def test_environment_run_service_mounts_plugin_files_read_write(tmp_path: 
             ),
             host_refs={},
         ) as environment:
-            await environment.files.write_text(
-                plugin_skill.resolve().as_posix(),
-                "---\nname: review\ndescription: Review an updated change.\n---\n\nUpdated by the Agent.\n",
-                mode="replace",
-            )
-            await environment.files.write_text(subagent.resolve().as_posix(), "Edited subagent", mode="replace")
-            with pytest.raises(EnvironmentError):
-                await environment.files.write_text(
-                    (tmp_path.parent / "outside.md").as_posix(),
-                    "Not allowed",
-                    mode="create",
+            async with environment.open_files(environment.select_files(".", alias="content-plugin-1")) as files:
+                await files.write_text(
+                    plugin_skill.resolve().as_posix(),
+                    "---\nname: review\ndescription: Review an updated change.\n---\n\nUpdated by the Agent.\n",
+                    mode="replace",
                 )
+                await files.write_text(subagent.resolve().as_posix(), "Edited subagent", mode="replace")
+                with pytest.raises(EnvironmentError):
+                    await files.write_text(
+                        (tmp_path.parent / "outside.md").as_posix(),
+                        "Not allowed",
+                        mode="create",
+                    )
         finalization = plan.finalization
 
     assert finalization.cleanup_errors == ()

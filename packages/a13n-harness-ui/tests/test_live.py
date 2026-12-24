@@ -239,7 +239,7 @@ async def test_large_fragment_batch_reaches_an_active_bounded_subscriber() -> No
         run_id="run-one",
         sequence=0,
         occurred_at=datetime.now(UTC),
-        event=FileEditAppliedEvent(file_path="large.txt", before=content, after=content + "final"),
+        event=FileEditAppliedEvent(alias="workspace", file_path="large.txt", before=content, after=content + "final"),
     )
     events = HarnessAguiObserver().observe(source)
     assert len(events) > 64

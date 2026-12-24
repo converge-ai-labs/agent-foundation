@@ -195,10 +195,10 @@ async def test_connect_command_approved_by_webui_and_live_revocation(tmp_path, c
                 )
                 environment = await app._devices.bind(captured, environment_id="paired-test")
                 try:
-                    await environment.prepare()
+                    environment = await environment.open()
                     files = environment.operations.files
                     assert files is not None
-                    await files.write_text(device_path(remote / "retained.txt"), "paired", mode="create")
+                    await files.write_text((remote / "retained.txt").as_posix(), "paired", mode="create")
                     # An already authenticated but not yet attached carrier must also be fenced.
                     secret = (tmp_path / "envd-state/instances/default/hosts/test-host/credential").read_text().strip()
                     attachment = await app.authenticate_device_attachment(resource_id, secret)
