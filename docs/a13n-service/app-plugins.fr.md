@@ -18,7 +18,7 @@ cd my-service-app
 make dev
 ```
 
-`make dev` démarre PostgreSQL, Redis et S3, applique les migrations et lance Service avec rechargement à chaud. Connectez-vous à Console, ouvrez **Settings → Organization → App plugins** et activez votre application. Consultez [`examples/service-app-plugin`](https://github.com/converge-ai-labs/agent-foundation/tree/main/examples/service-app-plugin) pour une implémentation de référence complète.
+`make dev` démarre PostgreSQL et Redis, applique les migrations et lance Service avec rechargement à chaud. Service stocke les objets en local dans `.a13n-dev/objects` et active votre application lors de la création de l’organisation locale. Vous pouvez ensuite activer ou désactiver l’application dans Console sous **Settings → Organization → App plugins**. Consultez [`examples/service-app-plugin`](https://github.com/converge-ai-labs/agent-foundation/tree/main/examples/service-app-plugin) pour une implémentation de référence complète.
 
 ## Enregistrer la définition d’une application
 
@@ -37,7 +37,11 @@ from a13n_service.tenancy.requests import Actor, WorkspaceId
 router = app_router("acme.reports")
 
 
-@router.get("/summary", name="get_acme_report_summary", openapi_extra={"x-a13n-mcp": True})
+@router.get(
+    "/summary",
+    name="get_acme_report_summary",
+    openapi_extra={"x-a13n-mcp": True, "x-a13n-mcp-effect": "read"},
+)
 async def summary(actor: Actor, workspace_id: WorkspaceId) -> dict[str, str]:
     return {"workspace_id": workspace_id, "requested_by": actor.id}
 
@@ -56,7 +60,7 @@ Importez `a13n_service.app_sdk` pour gérer les fils, les planifications et les 
 - **Fils et envois :** appelez `threads.prepare_admission(session, runtime, workspace_id, principal_id, app_id=...)` avant de verrouiller les lignes de l’application. Appelez ensuite `threads.create_thread_in_transaction` ou `threads.submit_message_in_transaction` en utilisant un compte de service d’espace de travail disposant de la permission `run`. Utilisez `threads.update_thread_resources` pour mettre à jour un fil racine et ses descendants qui partagent le même environnement.
 - **Identifiants du trafic sortant de l’application :** gérez les tokens avec `egress.create_app_credential`, `rotate_app_credential` et `revoke_app_credential`. Utilisez leurs variantes `*_in_transaction` pour valider les changements d’identifiants avec l’état de l’application. Les sessions actives reçoivent une notification après la validation de la transaction.
 - **Liaisons du trafic sortant des fils :** appelez `threads.update_app_egress_secrets` avec `set_secrets` (`egress.SecretReference`) ou `remove_envs` sur une arborescence inactive de fils partageant un environnement. L’appel conserve les destinations existantes et les secrets des autres propriétaires. Pour initialiser une liaison qui n’est pas encore définie, fournissez `initial_destinations`, par exemple `AllowlistDestinations(mode="allowlist", hosts=("api.example.com",))` de `a13n_envd_client.eip.v1`.
-- **Clôture des exécutions :** abonnez-vous aux clôtures sur un état terminal ou sur `waiting` avec `RunSealSubscription(callback, timeout=5)` dans `AppDefinition(run_seals=(...,))`. Ces signaux servent à déclencher le traitement : ils peuvent être livrés au moins une fois ou au mieux, selon le cas. Utilisez un `OrganizationSweep` pour rapprocher l’état durable.
+- **Clôture des exécutions :** enregistrez `RunSealSubscription(callback, timeout=5)` dans `AppDefinition(run_seals=(...,))`. Par défaut, vous recevez une notification lorsqu’une exécution se termine avec le statut `completed`, `failed` ou `cancelled`. Pour inclure `waiting`, passez `statuses=frozenset({"completed", "failed", "cancelled", "waiting"})` à `RunSealSubscription`. Les notifications peuvent se perdre ou arriver plusieurs fois. Utilisez un `OrganizationSweep` pour vérifier la cohérence des données persistantes et corriger les écarts.
 
 ## Enregistrer les données métier
 
@@ -118,7 +122,7 @@ Les jointures ORM natives et les clés étrangères sont facultatives. Utilisez 
 Générez un point d’entrée frontend au format ESM en laissant `@a13n/console` comme dépendance externe. Exportez un `AppContribution` par défaut et associez `Frontend` à `AppDefinition` :
 
 ```tsx
-import { React, useApp, useQuery } from "@a13n/console";
+import { React, bridgeVersion, useApp, useQuery } from "@a13n/console";
 import type { AppContribution } from "@a13n/console";
 
 function ReportsPage() {
@@ -131,7 +135,8 @@ function ReportsPage() {
 }
 
 export default {
-  pages: [{ path: "reports", label: { en: "Reports", "zh-CN": "报告" }, component: ReportsPage }],
+  bridge: bridgeVersion,
+  pages: [{ id: "reports", label: { en: "Reports", "zh-CN": "报告" }, component: ReportsPage }],
 } satisfies AppContribution;
 ```
 

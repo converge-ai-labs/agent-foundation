@@ -158,7 +158,7 @@ def _develop(
                         if ready and not announced:
                             announced = True
                             click.echo(f"Console: {console}\nApp plugins: {console}/organization/settings/app-plugins")
-                            click.echo(f"Local sign-in: {ADMIN_EMAIL} / {ADMIN_PASSWORD}. Enable {app} in App plugins.")
+                            click.echo(f"Local sign-in: {ADMIN_EMAIL} / {ADMIN_PASSWORD}. Manage {app} in App plugins.")
                         elif not ready and monotonic() >= deadline:
                             raise click.ClickException("Service did not become ready; see its output above.")
                     sleep(0.5)

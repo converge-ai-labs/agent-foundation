@@ -17,7 +17,11 @@ class Summary(BaseModel):
     completion: int
 
 
-@router.get("/summary", name="read_acme_report_summary", openapi_extra={"x-a13n-mcp": True})
+@router.get(
+    "/summary",
+    name="read_acme_report_summary",
+    openapi_extra={"x-a13n-mcp": True, "x-a13n-mcp-effect": "read"},
+)
 async def summary(workspace_id: WorkspaceId) -> Summary:
     # Deliberately fixed demo data, not measurements of the user's deployment.
     return Summary(workspace_id=workspace_id, snapshots=12, sources=3, completion=98)

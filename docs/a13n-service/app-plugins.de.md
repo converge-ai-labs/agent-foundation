@@ -18,7 +18,7 @@ cd my-service-app
 make dev
 ```
 
-`make dev` startet PostgreSQL, Redis und S3, führt die Migrationen aus und startet Service mit Hot Reload. Melde dich in der Console an, öffne **Settings → Organization → App plugins** und aktiviere deine App. Unter [`examples/service-app-plugin`](https://github.com/converge-ai-labs/agent-foundation/tree/main/examples/service-app-plugin) findest du eine vollständige Referenzimplementierung.
+`make dev` startet PostgreSQL und Redis, führt die Migrationen aus und startet Service mit Hot Reload. Service speichert Objekte lokal unter `.a13n-dev/objects` und aktiviert deine App beim erstmaligen Einrichten der lokalen Organisation. Danach kannst du die App in der Console unter **Settings → Organization → App plugins** aktivieren oder deaktivieren. Unter [`examples/service-app-plugin`](https://github.com/converge-ai-labs/agent-foundation/tree/main/examples/service-app-plugin) findest du eine vollständige Referenzimplementierung.
 
 ## Eine App-Definition registrieren
 
@@ -37,7 +37,11 @@ from a13n_service.tenancy.requests import Actor, WorkspaceId
 router = app_router("acme.reports")
 
 
-@router.get("/summary", name="get_acme_report_summary", openapi_extra={"x-a13n-mcp": True})
+@router.get(
+    "/summary",
+    name="get_acme_report_summary",
+    openapi_extra={"x-a13n-mcp": True, "x-a13n-mcp-effect": "read"},
+)
 async def summary(actor: Actor, workspace_id: WorkspaceId) -> dict[str, str]:
     return {"workspace_id": workspace_id, "requested_by": actor.id}
 
@@ -56,7 +60,7 @@ Importiere `a13n_service.app_sdk`, um native Threads und Zeitpläne sowie App-ei
 - **Threads und Nachrichteneinreichung:** Rufe `threads.prepare_admission(session, runtime, workspace_id, principal_id, app_id=...)` auf, bevor du App-Zeilen sperrst. Rufe dann `threads.create_thread_in_transaction` oder `threads.submit_message_in_transaction` mit einem Servicekonto des Workspace auf, das die Berechtigung `run` hat. Mit `threads.update_thread_resources` aktualisierst du einen Root-Thread und seine untergeordneten Threads, die dieselbe Ausführungsumgebung nutzen.
 - **App-eigene Zugangsdaten für ausgehende Verbindungen:** Verwalte Tokens mit `egress.create_app_credential`, `rotate_app_credential` und `revoke_app_credential`. Für einen gemeinsamen Commit mit dem App-Zustand nutzt du die jeweiligen `*_in_transaction`-Varianten. Aktive Sessions werden nach dem Commit benachrichtigt.
 - **Egress-Bindungen für Threads:** Rufe `threads.update_app_egress_secrets` für einen inaktiven Teilbaum von Threads mit gemeinsamer Ausführungsumgebung auf. Übergib dazu `set_secrets` (`egress.SecretReference`) oder `remove_envs`. Bestehende Ziele und Geheimnisse anderer Eigentümer bleiben erhalten. Wenn du eine Bindung zum ersten Mal einrichtest, übergib `initial_destinations`, zum Beispiel `AllowlistDestinations(mode="allowlist", hosts=("api.example.com",))` aus `a13n_envd_client.eip.v1`.
-- **Run Seals:** Abonniere mit `RunSealSubscription(callback, timeout=5)` in `AppDefinition(run_seals=(...,))` Benachrichtigungen, wenn ein Run einen Endzustand oder `waiting` erreicht. Behandle diese Benachrichtigungen als Aufwecksignale mit At-least-once-/Best-effort-Semantik und gleiche den dauerhaft gespeicherten Zustand in einem `OrganizationSweep` ab.
+- **Run Seals:** Registriere `RunSealSubscription(callback, timeout=5)` in `AppDefinition(run_seals=(...,))`. Standardmäßig erhältst du Hinweise zu Runs mit dem Status `completed`, `failed` oder `cancelled`. Um auch `waiting` zu abonnieren, übergib `statuses=frozenset({"completed", "failed", "cancelled", "waiting"})` an `RunSealSubscription`. Hinweise können verloren gehen oder mehrfach eintreffen. Gleiche deshalb den dauerhaft gespeicherten Zustand in einem `OrganizationSweep` ab.
 
 ## Fachdaten dauerhaft speichern
 
@@ -118,7 +122,7 @@ Native ORM-Joins und Fremdschlüssel sind optional. Mit `AppDatabase.reference(.
 Bündle einen ESM-Einstiegspunkt für das Frontend, wobei `@a13n/console` eine externe Abhängigkeit bleibt. Exportiere eine `AppContribution` als Default-Export und binde `Frontend` in `AppDefinition` ein:
 
 ```tsx
-import { React, useApp, useQuery } from "@a13n/console";
+import { React, bridgeVersion, useApp, useQuery } from "@a13n/console";
 import type { AppContribution } from "@a13n/console";
 
 function ReportsPage() {
@@ -131,7 +135,8 @@ function ReportsPage() {
 }
 
 export default {
-  pages: [{ path: "reports", label: { en: "Reports", "zh-CN": "报告" }, component: ReportsPage }],
+  bridge: bridgeVersion,
+  pages: [{ id: "reports", label: { en: "Reports", "zh-CN": "报告" }, component: ReportsPage }],
 } satisfies AppContribution;
 ```
 
