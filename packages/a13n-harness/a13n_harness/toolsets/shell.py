@@ -91,6 +91,7 @@ _MountAlias = Annotated[
 class _ShellDispatch:
     request: CommandRequest
     mount_id: str
+    alias: str
     process_capable: bool
 
 
@@ -188,12 +189,8 @@ class ShellToolset:
                 execution_timeout_seconds=execution_timeout_seconds,
                 keep_stdin_open=False,
             )
-            return await self._execute_foreground_request(
-                ctx,
-                request,
-                alias=alias,
-                expected_mount_id=None,
-            )
+            mount_id, mount = self._environment._select_command_mount(alias=alias)
+            return await self._execute_foreground_request(ctx, request, alias=mount.name, expected_mount_id=mount_id)
         except EnvironmentError as exc:
             return cast(ShellExecToolResult, _environment_error_result(exc, may_have_effects=True))
 
@@ -202,13 +199,12 @@ class ShellToolset:
         ctx: RunContext[AgentContext],
         request: CommandRequest,
         *,
-        alias: str | None,
-        expected_mount_id: str | None,
+        alias: str,
+        expected_mount_id: str,
     ) -> ShellExecToolResult:
-        target = self._environment.select_files(".", alias=alias)
         result = await self._environment.shell.exec_captured(
             request,
-            alias=target.alias,
+            alias=alias,
             expected_mount_id=expected_mount_id,
         )
         await emit_capability_event(
@@ -223,7 +219,7 @@ class ShellToolset:
             dict[str, JsonValue],
             {
                 "ok": True,
-                "alias": target.alias,
+                "alias": alias,
                 "status": _project_status(result.status),
                 "stdin_open": False,
                 "stdout": _project_capture(result.output.stdout),
@@ -262,7 +258,7 @@ class ShellToolset:
                 execution_timeout_seconds=execution_timeout_seconds,
                 alias=alias,
             )
-            request, mount_id = dispatch.request, dispatch.mount_id
+            request, mount_id, alias = dispatch.request, dispatch.mount_id, dispatch.alias
             if not dispatch.process_capable:
                 self._guard_execution()
                 return await self._execute_foreground_request(
@@ -511,13 +507,16 @@ class ShellToolset:
             execution_timeout_seconds=execution_timeout_seconds,
             keep_stdin_open=False,
         )
-        mount_id, actions = self._environment._select_command_mount(request, alias=alias)
+        mount_id, mount = self._environment._select_command_mount(alias=alias)
+        actions = mount.permission_ceiling.operations
         process_capable = _PROCESS_OBSERVATION_ACTIONS <= actions
         stdin_open = (
             process_capable
             and {EnvironmentAction.PROCESS_WRITE_STDIN, EnvironmentAction.PROCESS_CLOSE_STDIN} <= actions
         )
-        return _ShellDispatch(request.model_copy(update={"keep_stdin_open": stdin_open}), mount_id, process_capable)
+        return _ShellDispatch(
+            request.model_copy(update={"keep_stdin_open": stdin_open}), mount_id, mount.name, process_capable
+        )
 
     @staticmethod
     def _command_request(

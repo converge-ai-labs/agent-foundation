@@ -685,21 +685,12 @@ class CompositeBoundEnvironment(BoundEnvironment):
             )
         return entered
 
-    def _select_command_mount(
-        self,
-        request: CommandRequest,
-        *,
-        alias: str | None,
-    ) -> tuple[str, frozenset[EnvironmentAction]]:
+    def _select_command_mount(self, *, alias: str | None) -> tuple[str, EnvironmentMountInfo]:
         entered = self._select_entered(alias)
-        return entered.mount_id, entered.public.permission_ceiling.operations
+        return entered.mount_id, entered.public
 
     def _prepare_command(self, request: CommandRequest, entered: _EnteredMount) -> CommandRequest:
         cwd = _file_selection(request.cwd if request.cwd is not None else ".", entered).require_resolved_path().path
-        if cwd is None:
-            raise EnvironmentInvocationError(
-                "The mount working directory is missing.", code="environment_provider_failure"
-            )
         limits = request.limits
         ceiling = entered.public.descriptor.limits.get("max_wall_time_seconds")
         ceiling_value: float | None = None

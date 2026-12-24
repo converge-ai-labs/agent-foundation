@@ -275,7 +275,7 @@ class _ProcessController:
         self,
         request: CommandRequest,
         *,
-        alias: str | None,
+        alias: str,
         yield_time_seconds: float,
         context: AgentContext | None = None,
         expected_mount_id: str | None = None,
@@ -331,7 +331,7 @@ class _ProcessController:
         self,
         request: CommandRequest,
         *,
-        alias: str | None,
+        alias: str,
         expected_mount_id: str,
         runtime: ToolExecutionRuntime,
         execution_id: str,
@@ -340,14 +340,13 @@ class _ProcessController:
         """Keep the admitted command and observation alive until final capture."""
         self._guard_execution()
         request = _retain_shell_output(request)
-        mount_name = self._environment.select_files(".", alias=alias).alias
 
         async def checkpoint(state: EnvdProcessState) -> None:
-            await runtime.checkpoint_shell(ShellExecutionState(mount_name=mount_name, process=state))
+            await runtime.checkpoint_shell(ShellExecutionState(mount_name=alias, process=state))
 
         with process_checkpoint(checkpoint):
             admission = asyncio.create_task(
-                self._admit(request, alias=mount_name, expected_mount_id=expected_mount_id, watch=False)
+                self._admit(request, alias=alias, expected_mount_id=expected_mount_id, watch=False)
             )
         cancelled = False
         while not admission.done():
@@ -607,20 +606,19 @@ class _ProcessController:
                 raise ToolFailed("Shell cancellation could not confirm process termination.")
 
     async def _admit(
-        self, request: CommandRequest, *, alias: str | None, expected_mount_id: str | None, watch: bool = True
+        self, request: CommandRequest, *, alias: str, expected_mount_id: str | None, watch: bool = True
     ) -> _ProcessEntry:
         async with self._admission_lock:
             self._assert_open()
             process_id = self._reserve_reference()
-            target = self._environment.select_files(".", alias=alias)
             started = await self._environment.processes.start(
                 request,
-                alias=target.alias,
+                alias=alias,
                 required_actions=_PROCESS_OBSERVATION_ACTIONS,
                 expected_mount_id=expected_mount_id,
             )
             entry = _ProcessEntry(
-                alias=target.alias, process_id=process_id, handle=started.process.handle, latest=started.process
+                alias=alias, process_id=process_id, handle=started.process.handle, latest=started.process
             )
             try:
                 if watch:
@@ -712,8 +710,8 @@ class _ProcessController:
         if process_id is not None:
             entry = self._entry(process_id)
             if alias is not None:
-                selected = self._environment.select_files(".", alias=alias).resolved_path
-                if alias != entry.alias or selected.execution_id != entry.handle.execution_id:
+                execution_id, _ = self._environment._mount_execution(alias)
+                if alias != entry.alias or execution_id != entry.handle.execution_id:
                     raise EnvironmentInvocationError(
                         "Process reference conflicts with alias.", code="environment_request_invalid"
                     )
@@ -727,15 +725,15 @@ class _ProcessController:
             }
         async with self._admission_lock:
             self._assert_open()
-            target = self._environment.select_files(".", alias=alias)
-            result = await self._environment.processes.list(alias=target.alias, limit=limit)
+            _, mount = self._environment._select_command_mount(alias=alias)
+            result = await self._environment.processes.list(alias=mount.name, limit=limit)
             items: list[ProcessSummaryProjection] = []
             for info in result.processes:
                 entry = next((item for item in self._entries.values() if item.handle == info.handle), None)
                 if entry is None:
                     ref = self._reserve_reference()
                     entry = _ProcessEntry(
-                        alias=target.alias, process_id=ref, handle=info.handle, latest=info, discovered=True
+                        alias=mount.name, process_id=ref, handle=info.handle, latest=info, discovered=True
                     )
                     entry.model_visible.set()
                     self._entries[ref] = entry

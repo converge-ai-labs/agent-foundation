@@ -458,9 +458,9 @@ class AcpEnvironmentClient:
             cwd=ref.path,
             output_policy=_PROCESS_OUTPUT,
         )
-        mount_id, actions = environment._select_command_mount(request, alias=ref.alias)
+        mount_id, mount = environment._select_command_mount(alias=ref.alias)
         if binding.review_command is not None:
-            if EnvironmentAction.PROCESS_START not in actions or not await self._interact(
+            if EnvironmentAction.PROCESS_START not in mount.permission_ceiling.operations or not await self._interact(
                 binding.review_command(request, ref.alias), binding
             ):
                 raise RequestError(

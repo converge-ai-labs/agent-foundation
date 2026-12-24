@@ -2086,10 +2086,10 @@ async def test_managed_dispatch_selects_current_route_after_review(
     selections = 0
     select_command = CompositeBoundEnvironment._select_command_mount
 
-    def counted_selection(self, request, *, alias):
+    def counted_selection(self, *, alias):
         nonlocal selections
         selections += 1
-        return select_command(self, request, alias=alias)
+        return select_command(self, alias=alias)
 
     monkeypatch.setattr(CompositeBoundEnvironment, "_select_command_mount", counted_selection)
 

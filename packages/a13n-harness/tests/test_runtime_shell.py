@@ -49,7 +49,7 @@ async def _start_blocked_process(controller):
     request = ShellToolset._command_request(
         "read release", cwd=None, environment=None, execution_timeout_seconds=None, keep_stdin_open=True
     )
-    started = await controller.start(request, alias=None, yield_time_seconds=0)
+    started = await controller.start(request, alias="local", yield_time_seconds=0)
     return controller._entry(started["process_id"])
 
 

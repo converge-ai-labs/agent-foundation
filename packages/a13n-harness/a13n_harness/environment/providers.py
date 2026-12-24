@@ -48,6 +48,7 @@ from a13n_harness.environment.models import (
 )
 from a13n_harness.environment.mounts import (
     EnvironmentChange,
+    EnvironmentMountInfo,
     EnvironmentMountObservation,
     EnvironmentPath,
     EnvironmentReadinessRequirement,
@@ -379,13 +380,8 @@ class BoundEnvironment(ABC):
     def outputs(self) -> BoundOutputOperations: ...
 
     @abstractmethod
-    def _select_command_mount(
-        self,
-        request: CommandRequest,
-        *,
-        alias: str | None,
-    ) -> tuple[str, frozenset[EnvironmentAction]]:
-        """Select one command mount and return its effective actions for dispatch planning."""
+    def _select_command_mount(self, *, alias: str | None) -> tuple[str, EnvironmentMountInfo]:
+        """Capture the command mount ID and effective metadata before dispatch."""
 
     def _mount_execution(self, alias: str) -> tuple[str, str]:
         """Capture the selected mount's current execution ID and generation without I/O."""

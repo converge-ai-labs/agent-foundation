@@ -14,7 +14,6 @@ _DRIVE_PATH = re.compile(r"^(?P<drive>[A-Za-z]):/(?P<tail>.*)$")
 class ParsedMountPath:
     """A canonical absolute directory or file name."""
 
-    value: str
     flavor: Literal["posix", "windows"]
     anchor: tuple[str, ...]
     segments: tuple[str, ...]
@@ -25,10 +24,6 @@ class ParsedMountPath:
         if self.flavor == "windows":
             return tuple(value.casefold() for value in values)
         return values
-
-    @property
-    def depth(self) -> int:
-        return len(self.segments)
 
     def suffix_below(self, root: ParsedMountPath) -> tuple[str, ...] | None:
         if self.flavor != root.flavor:
@@ -54,7 +49,6 @@ def parse_mount_path(value: str) -> ParsedMountPath:
         tail = drive_match.group("tail")
         segments = _parse_segments(tail, allow_empty=True)
         return ParsedMountPath(
-            value=value,
             flavor="windows",
             anchor=(f"{drive}:",),
             segments=segments,
@@ -73,7 +67,6 @@ def parse_mount_path(value: str) -> ParsedMountPath:
         if value.endswith("/") and not canonical_root:
             raise ValueError("path must not have a trailing separator")
         return ParsedMountPath(
-            value=value,
             flavor="windows",
             anchor=("//", components[0], components[1]),
             segments=components[2:],
@@ -81,11 +74,10 @@ def parse_mount_path(value: str) -> ParsedMountPath:
 
     if value.startswith("/"):
         if value == "/":
-            return ParsedMountPath(value=value, flavor="posix", anchor=("/",), segments=())
+            return ParsedMountPath(flavor="posix", anchor=("/",), segments=())
         if value.endswith("/"):
             raise ValueError("path must not have a trailing separator")
         return ParsedMountPath(
-            value=value,
             flavor="posix",
             anchor=("/",),
             segments=_parse_segments(value[1:], allow_empty=False),
