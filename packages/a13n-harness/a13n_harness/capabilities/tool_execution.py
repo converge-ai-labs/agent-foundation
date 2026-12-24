@@ -11,6 +11,7 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.toolsets import DynamicToolset
 
+from a13n_harness._json import dump_json_text
 from a13n_harness._tool_execution import TOOL_EXECUTION_METADATA_KEY
 from a13n_harness.context import AgentContext
 from a13n_harness.errors import DefinitionError
@@ -198,7 +199,7 @@ async def _result(ctx: RunContext[AgentContext], execution: StoredToolExecution 
         return {"header": header, **execution.record.model_dump(mode="json"), "retry_prompt": execution.retry_prompt}
     if execution.record.result_available:
         assert ctx.tool_call_id is not None
-        paths: dict[str, str] = {}
+        paths: dict[str, dict[str, str]] = {}
         for artifact in execution.artifacts:
             path = await ctx.deps._spill_tool_result(artifact.data, suffix=artifact.suffix)
             if path is None:
@@ -216,7 +217,7 @@ async def _result(ctx: RunContext[AgentContext], execution: StoredToolExecution 
     return {"header": header, **execution.record.model_dump(mode="json")}
 
 
-def _replace_artifact_paths(value: Any, paths: dict[str, str]) -> Any:
+def _replace_artifact_paths(value: Any, paths: dict[str, dict[str, str]]) -> Any:
     if isinstance(value, ToolReturn):
         return replace(
             value,
@@ -225,9 +226,11 @@ def _replace_artifact_paths(value: Any, paths: dict[str, str]) -> Any:
         )
     if isinstance(value, str):
         for original, current in paths.items():
-            value = value.replace(original, current)
+            value = value.replace(original, dump_json_text(current))
         return value
     if isinstance(value, dict):
+        if value.keys() in ({"alias", "path"}, {"artifact_id"}):
+            return paths.get(dump_json_text(value, sort_keys=True), value)
         return {key: _replace_artifact_paths(item, paths) for key, item in value.items()}
     if isinstance(value, list):
         return [_replace_artifact_paths(item, paths) for item in value]

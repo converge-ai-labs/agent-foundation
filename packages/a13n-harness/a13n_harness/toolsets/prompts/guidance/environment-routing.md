@@ -3,7 +3,7 @@ Use the latest `Current Environment mounts` block for selection; older snapshots
 
 Choose the target before acting.
 
-`alias` is an existing mount name.
+`alias` is an existing mount name. Paths never select a mount.
 
 Omitting it selects `default_mount`, not the first capable mount or the last environment used.
 
@@ -22,6 +22,6 @@ Each mount's `operations` maps operation families to allowed action names, not t
 
 If there is no default, select explicitly.
 
-Absolute file paths and shell `cwd` select the longest matching mount root. If an alias is also supplied, it must select the same mount. Relative paths use the selected/default mount's working directory. Use the advertised roots; do not invent `/workspace` or `/environment/...` aliases. A root is a routing boundary, not proof of shell confinement or desktop ownership. A shell command runs on one mount; a path belonging to another mount does not make that storage accessible there. Use an exposed cross-mount file tool when needed.
+Absolute file paths and shell `cwd` stay on the selected mount. Relative paths use its `working_directory`. Follow `path_style`: for Windows use `C:/work` or `//server/share/work`. A missing working directory or path style can become known on first use. Shell commands run on one mount; use `copy` to transfer files between mounts.
 
 After a selection error, correct the selector using the error's `details.hint` and current context. </best-practices>

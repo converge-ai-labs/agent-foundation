@@ -143,7 +143,6 @@ def _binding(root: Path):
             "local": EnvironmentMount(
                 source=provider,
                 permission_ceiling=EnvironmentPermissionSet(operations=frozenset(EnvironmentAction)),
-                working_directory="/",
             )
         },
         default_mount="local",
@@ -160,7 +159,6 @@ def _replacement_mount(root: Path) -> EnvironmentMount:
     return EnvironmentMount(
         source=provider,
         permission_ceiling=EnvironmentPermissionSet(operations=frozenset(EnvironmentAction)),
-        working_directory="/",
     )
 
 
@@ -228,7 +226,7 @@ async def test_documents_capability_publishes_one_complete_environment_tree(tmp_
     executable = HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
-        model=_one_tool_model("pdf_convert", {"file_path": "/workspace/report.pdf"}, seen=seen),
+        model=_one_tool_model("pdf_convert", {"file_path": "report.pdf"}, seen=seen),
         capabilities=(DocumentsCapability(),),
     )
 
@@ -248,7 +246,7 @@ async def test_documents_capability_publishes_one_complete_environment_tree(tmp_
     assert tool_result["ok"] is True
     assert tool_result["page_range"] == "1-3"
     export = tmp_path / "export_report_pages_1_3"
-    assert tool_result["export_path"] == "/workspace/export_report_pages_1_3"
+    assert tool_result["export_path"] == (tmp_path / "export_report_pages_1_3").as_posix()
     assert (export / "report.md").read_text() == converter.result.markdown
     assert (export / "images" / "page.png").read_bytes() == b"png"
     assert not list(tmp_path.glob(".export_report_pages_1_3.a13n-*"))
@@ -289,7 +287,7 @@ async def test_pdf_page_ranges_publish_to_distinct_agent_usable_exports(tmp_path
             yield {
                 0: DeltaToolCall(
                     name="pdf_convert",
-                    json_args=json.dumps({"file_path": "/workspace/report.pdf", "page_start": 1, "page_end": 2}),
+                    json_args=json.dumps({"file_path": "report.pdf", "page_start": 1, "page_end": 2}),
                     tool_call_id="pdf-range-1",
                 )
             }
@@ -297,7 +295,7 @@ async def test_pdf_page_ranges_publish_to_distinct_agent_usable_exports(tmp_path
             yield {
                 0: DeltaToolCall(
                     name="pdf_convert",
-                    json_args=json.dumps({"file_path": "/workspace/report.pdf", "page_start": 3, "page_end": 4}),
+                    json_args=json.dumps({"file_path": "report.pdf", "page_start": 3, "page_end": 4}),
                     tool_call_id="pdf-range-2",
                 )
             }
@@ -320,8 +318,8 @@ async def test_pdf_page_ranges_publish_to_distinct_agent_usable_exports(tmp_path
 
     assert result.output_or_raise() == "done"
     assert [item["export_path"] for item in observed] == [
-        "/workspace/export_report_pages_1_2",
-        "/workspace/export_report_pages_3_4",
+        (tmp_path / "export_report_pages_1_2").as_posix(),
+        (tmp_path / "export_report_pages_3_4").as_posix(),
     ]
     assert (tmp_path / "export_report_pages_1_2" / "report.md").read_text() == "# Pages 1-2"
     assert (tmp_path / "export_report_pages_3_4" / "report.md").read_text() == "# Pages 3-4"
@@ -344,7 +342,7 @@ async def test_documents_capability_removes_partial_staging_tree(tmp_path: Path)
         output_type=str,
         model=_one_tool_model(
             "office_to_markdown",
-            {"file_path": "/workspace/broken.docx"},
+            {"file_path": "broken.docx"},
             seen=seen,
         ),
         capabilities=(DocumentsCapability(DocumentsConfiguration(max_asset_bytes=1024)),),
@@ -399,7 +397,7 @@ async def test_documents_retains_operation_scope_through_conversion_and_publicat
             output_type=str,
             model=_one_tool_model(
                 "pdf_convert" if kind == "pdf" else "office_to_markdown",
-                {"file_path": f"/workspace/{filename}"},
+                {"file_path": f"{filename}"},
                 seen=seen,
             ),
             capabilities=(DocumentsCapability(),),
@@ -452,7 +450,7 @@ async def test_web_download_retains_operation_scope_through_request_and_writing(
             output_type=str,
             model=_one_tool_model(
                 "download",
-                {"urls": ["https://example.com/file.txt"], "save_dir": "/workspace/downloads"},
+                {"urls": ["https://example.com/file.txt"], "save_dir": "downloads"},
                 seen=seen,
             ),
             capabilities=(WebCapability(WebConfiguration(search=WebSearchConfiguration(mode="off"))),),
@@ -616,7 +614,7 @@ async def test_web_download_enforces_stream_limit_and_removes_partial_file(tmp_p
         output_type=str,
         model=_one_tool_model(
             "download",
-            {"urls": ["https://example.com/file.bin?token=secret"], "save_dir": "/workspace/downloads"},
+            {"urls": ["https://example.com/file.bin?token=secret"], "save_dir": "downloads"},
             seen=seen,
         ),
         capabilities=(WebCapability(WebConfiguration(max_download_bytes=4)),),
@@ -666,7 +664,7 @@ async def test_web_download_isolates_batch_failures_and_uses_response_media_type
             "download",
             {
                 "urls": ["https://example.com/one.png", "https://example.com/unavailable.bin"],
-                "save_dir": "/workspace/downloads",
+                "save_dir": "downloads",
             },
             seen=seen,
         ),
@@ -686,7 +684,7 @@ async def test_web_download_isolates_batch_failures_and_uses_response_media_type
     assert batch[0]["ok"] is True
     assert batch[0]["final_url"] == "https://cdn.example.com/looks-like.png"
     assert batch[0]["save_path"].endswith(".txt")
-    assert (tmp_path / batch[0]["save_path"].removeprefix("/workspace/")).read_bytes() == b"saved"
+    assert (tmp_path / batch[0]["save_path"]).read_bytes() == b"saved"
     assert batch[1]["error"]["code"] == "web_http_status"
     assert batch[1]["error"]["status_code"] == 503
     assert "must-not-surface" not in json.dumps(batch[1])
@@ -773,9 +771,9 @@ async def test_content_tool_approval_is_independent_of_backing_identity(
         )
         is_download = tool_name == "download"
         arguments = (
-            {"urls": ["https://example.com/file.txt"], "save_dir": "/workspace/downloads"}
+            {"urls": ["https://example.com/file.txt"], "save_dir": "downloads"}
             if is_download
-            else {"file_path": f"/workspace/report.{extension}"}
+            else {"file_path": f"report.{extension}"}
         )
         capability = (
             WebCapability(WebConfiguration(search=WebSearchConfiguration(mode="off")))
@@ -843,7 +841,6 @@ async def test_content_dispatch_uses_current_route_after_review(tmp_path: Path) 
             mount = EnvironmentMount(
                 source=mount.source,
                 permission_ceiling=EnvironmentPermissionSet(operations=frozenset()),
-                working_directory="/",
             )
 
         class RefreshingReviewer:
@@ -878,9 +875,9 @@ async def test_content_dispatch_uses_current_route_after_review(tmp_path: Path) 
             output_type=str,
             model=_one_tool_model(
                 tool,
-                {"urls": ["https://example.com/file.txt"], "save_dir": "/workspace/downloads"}
+                {"urls": ["https://example.com/file.txt"], "save_dir": "downloads"}
                 if download
-                else {"file_path": f"/workspace/{filename}"},
+                else {"file_path": f"{filename}"},
                 seen=seen,
             ),
             capabilities=(
@@ -930,11 +927,9 @@ async def test_content_dispatch_uses_current_route_after_review(tmp_path: Path) 
         await run_case(tool, change)
 
 
-async def test_document_parent_generation_is_checked_before_conversion(
+async def test_document_output_uses_source_scope_without_routing_parent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from dataclasses import replace
-
     from a13n_harness.environment.coordinator import CompositeBoundEnvironment
     from a13n_harness.environment.providers import FileScopeSelection
 
@@ -942,8 +937,7 @@ async def test_document_parent_generation_is_checked_before_conversion(
 
     def select_files(self: CompositeBoundEnvironment, path: str, *, alias: str | None = None) -> FileScopeSelection:
         selection = original_select_files(self, path, alias=alias)
-        if path == "/workspace":
-            return replace(selection, observed_generation=f"{selection.observed_generation}-changed")
+        assert path != tmp_path.as_posix()
         return selection
 
     monkeypatch.setattr(CompositeBoundEnvironment, "select_files", select_files)
@@ -953,7 +947,7 @@ async def test_document_parent_generation_is_checked_before_conversion(
     executable = HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
-        model=_one_tool_model("office_to_markdown", {"file_path": "/workspace/report.docx"}, seen=seen),
+        model=_one_tool_model("office_to_markdown", {"file_path": "report.docx"}, seen=seen),
         capabilities=(DocumentsCapability(),),
     )
     result = await executable.run(
@@ -961,7 +955,6 @@ async def test_document_parent_generation_is_checked_before_conversion(
     )
     assert result.output_or_raise() == "done"
     (outcome,) = _tool_contents(seen)
-    assert outcome["error"]["code"] == "environment_stale_mount"
-    assert outcome["error"]["source"] == "system"
-    assert not converter.requests
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["report.docx"]
+    assert outcome["ok"] and outcome["alias"] == "local"
+    assert len(converter.requests) == 1
+    assert [p.read_text() for p in tmp_path.glob("export_*/report.md")] == ["# Report"]

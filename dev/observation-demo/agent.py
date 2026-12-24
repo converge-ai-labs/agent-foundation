@@ -239,7 +239,7 @@ def _summary_model() -> _UsageFunctionModel:
                                 "The synthetic analysis is complete. Preserve deterministic Observation "
                                 "identity, usage, cost, and continuation evidence."
                             ),
-                            "files_to_inspect": ["dev/observation-demo/agent.py"],
+                            "files_to_inspect": [{"alias": "workspace", "path": "dev/observation-demo/agent.py"}],
                         }
                     ),
                     tool_call_id="summary-demo-1",
@@ -279,7 +279,7 @@ def _view_model() -> _UsageFunctionModel:
                     name="view",
                     json_args=json.dumps(
                         {
-                            "file_path": "/workspace/observation.png",
+                            "file_path": "observation.png",
                             "instructions": "Transcribe the visible synthetic label and note uncertainty.",
                         }
                     ),
@@ -287,7 +287,7 @@ def _view_model() -> _UsageFunctionModel:
                 )
             }
             return
-        yield f"View completed through the media-understanding Agent: {returns[-1].content}"
+        yield f"View completed through the media-understanding Agent: {returns[-1].content['content']}"
 
     return _UsageFunctionModel(stream_function=stream, model_name="view-demo-model")
 

@@ -35,7 +35,6 @@ from a13n_harness.environment import (
     DynamicEnvironmentCapability,
     DynamicEnvironmentConfiguration,
     EnvironmentAction,
-    EnvironmentError,
     EnvironmentMount,
     EnvironmentPermissionSet,
 )
@@ -43,7 +42,6 @@ from a13n_harness.environment.advanced import (
     EnvironmentRuntime,
     create_environment_runtime,
 )
-from a13n_harness.environment.archives import FileArchive
 from a13n_harness.environment.files import FileOperator, FileStatOperation
 from a13n_harness.providers.environment._backend_factory import BackendExecution
 from a13n_harness.providers.environment.direct_local.configuration import (
@@ -84,6 +82,8 @@ def scan_files(tmp_path: Path) -> LocalFileOperator:
 
 
 class _StaticSource:
+    alias = None
+
     def __init__(self, source_id: str, roots: tuple[str, ...], entries: tuple[SkillCatalogItem, ...]) -> None:
         self.source_id = source_id
         self.roots = roots
@@ -109,9 +109,10 @@ class _ExternalSkillPathsCapability(AbstractCapability[AgentContext]):
             self.id,
             (
                 SkillPath(
+                    alias="local",
                     name="external",
                     source_id="external-source",
-                    directory=ctx.deps.environment.resolve_path("/workspace/external-skill"),
+                    directory=ctx.deps.environment.resolve_path("external-skill"),
                 ),
             ),
         )
@@ -127,7 +128,7 @@ class _ExternalFileViewRulesCapability(AbstractCapability[AgentContext]):
             FILE_VIEW_RULES,
             self.id,
             FileViewRule(
-                roots=(ctx.deps.environment.resolve_path("/workspace/external-files"),),
+                roots=(ctx.deps.environment.resolve_path("external-files"),),
                 suffixes=(".guide",),
                 initial_line_limit=800,
                 max_line_length=20_000,
@@ -139,6 +140,8 @@ class _ExternalFileViewRulesCapability(AbstractCapability[AgentContext]):
 
 
 class _MountChangingSource:
+    alias = None
+
     def __init__(
         self,
         inner: FileSkillSource,
@@ -167,7 +170,7 @@ class _MountChangingSource:
 
 class _Materializer:
     materializer_id = "test-materializer"
-    target_root = "/workspace/.agents/skills"
+    target_root = ".agents/skills"
 
     async def materialize(self, *, files) -> None:
         await files.mkdir(self.target_root, parents=True, exist_ok=True)
@@ -189,7 +192,6 @@ def _runtime_mount(root: Path, *, environment_id: str = "skills-test") -> Enviro
             environment_id=environment_id,
         ),
         permission_ceiling=EnvironmentPermissionSet(operations=frozenset(EnvironmentAction)),
-        working_directory="/",
     )
 
 
@@ -215,7 +217,7 @@ def _manager(*, materialize: bool = False) -> SkillManager:
         (
             FileSkillSource(
                 "workspace",
-                ("/workspace/.agents/skills",),
+                (".agents/skills",),
             ),
         ),
         materializers=(_Materializer(),) if materialize else (),
@@ -297,7 +299,7 @@ async def test_skill_manager_materializes_into_authorized_root_and_freezes_front
     instructions = str(seen[0].instructions)
     assert "<available-skills>" in instructions
     assert "Review code carefully." in instructions
-    assert "<path>/workspace/.agents/skills/review</path>" in instructions
+    assert f"<path>{tmp_path.as_posix()}/.agents/skills/review</path>" in instructions
     assert "skill_activate" not in {tool.name for tool in seen[0].function_tools}
     assert "skill_inspect" not in {tool.name for tool in seen[0].function_tools}
 
@@ -323,7 +325,7 @@ async def test_default_skills_capability_scans_only_workspace_agents_skills(tmp_
         yield "done"
 
     capability = SkillsCapability()
-    assert capability.manager.roots == ("/workspace/.agents/skills",)
+    assert capability.manager.roots == (".agents/skills",)
     executable = HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
@@ -372,7 +374,7 @@ async def test_default_skills_capability_skips_invalid_entries_and_completes_run
     records = [record for record in caplog.records if record.msg == "skill_catalog_entry_skipped"]
     assert len(records) == 1
     assert records[0].levelname == "WARNING"
-    assert records[0].__dict__["path"] == "/workspace/.agents/skills/bad"
+    assert records[0].__dict__["path"] == (tmp_path / ".agents/skills/bad").as_posix()
     assert records[0].__dict__["code"] == "skill_catalog_invalid"
     assert "private-value" not in caplog.text
 
@@ -397,7 +399,7 @@ async def test_host_can_scan_skills_through_entered_environment_file_operator(tm
     ) as environment:
         catalog = await _DirectScanOverrideManager.default().scan_environment(environment=environment)
         catalog.require_current(environment)
-        expected_mount_id = environment.resolve_path("/workspace").mount_id
+        expected_mount_id = environment.resolve_path(".").mount_id
 
     assert [
         (
@@ -413,10 +415,10 @@ async def test_host_can_scan_skills_through_entered_environment_file_operator(tm
         (
             "managed",
             "Managed by the Host.",
-            "/workspace/.agents/skills/managed",
+            (tmp_path / ".agents/skills/managed").as_posix(),
             "workspace",
             expected_mount_id,
-            "/.agents/skills/managed/SKILL.md",
+            (tmp_path / ".agents/skills/managed/SKILL.md").as_posix(),
         )
     ]
 
@@ -434,15 +436,14 @@ async def test_host_can_scan_non_virtual_local_file_operator(tmp_path: Path) -> 
         execution_id="cli-files",
         generation="generation-1",
     )
-    manager = SkillManager((FileSkillSource("local", ("/.agents/skills",)),))
+    manager = SkillManager((FileSkillSource("local", (skill.parent.as_posix(),)),))
 
     catalog = await manager.scan(files=files)
-    default_catalog = await SkillManager.default().scan(files=files)
+    with pytest.raises(DefinitionError) as error:
+        await SkillManager.default().scan(files=files)
 
-    assert [(item.name, item.path, item.source_id) for item in catalog] == [
-        ("direct", "/.agents/skills/direct", "local")
-    ]
-    assert default_catalog == ()
+    assert [(item.name, item.path, item.source_id) for item in catalog] == [("direct", skill.as_posix(), "local")]
+    assert error.value.code == "skill_source_unavailable"
 
 
 async def test_environment_scan_pins_roots_across_bindings(tmp_path: Path) -> None:
@@ -461,8 +462,8 @@ async def test_environment_scan_pins_roots_across_bindings(tmp_path: Path) -> No
     binding = _multi_binding(default_root, shared_root)
     manager = SkillManager(
         (
-            FileSkillSource("project", ("/workspace/.agents/skills",)),
-            FileSkillSource("shared", ("/environment/shared/skills",)),
+            FileSkillSource("project", (".agents/skills",)),
+            FileSkillSource("shared", ("skills",), alias="shared"),
         )
     )
     instance = AgentInstanceContext(
@@ -478,13 +479,13 @@ async def test_environment_scan_pins_roots_across_bindings(tmp_path: Path) -> No
     ) as environment:
         catalog = await manager.scan_environment(environment=environment)
         expected_mounts = {
-            "project": environment.resolve_path("/workspace").mount_id,
-            "shared": environment.resolve_path("/environment/shared").mount_id,
+            "project": environment.resolve_path(".").mount_id,
+            "shared": environment.resolve_path(".", alias="shared").mount_id,
         }
 
     assert [(item.name, item.document.mount_id, item.document.path) for item in catalog.items] == [
-        ("project", expected_mounts["project"], "/.agents/skills/project/SKILL.md"),
-        ("shared", expected_mounts["shared"], "/skills/shared/SKILL.md"),
+        ("project", expected_mounts["project"], (default_root / ".agents/skills/project/SKILL.md").as_posix()),
+        ("shared", expected_mounts["shared"], (shared_root / "skills/shared/SKILL.md").as_posix()),
     ]
     assert expected_mounts["project"] != expected_mounts["shared"]
 
@@ -550,12 +551,8 @@ async def test_bound_catalog_rechecks_only_when_file_routes_change(
         assert_recheck()
 
         await binding.set_default("shared")
-        with pytest.raises(DefinitionError) as stale:
-            catalog.require_current(environment)
-        assert stale.value.code == "skill_catalog_stale"
-        assert stale.value.details == {"skill": item.name, "mount_id": item.document.mount_id}
-        assert resolutions == [item.path, f"{item.path}/SKILL.md"]
-        resolutions.clear()
+        # The catalog retains the effective alias even when the default changes.
+        assert_recheck()
         await binding.set_default("default")
         assert_recheck()
 
@@ -566,10 +563,34 @@ async def test_bound_catalog_rechecks_only_when_file_routes_change(
     assert resolutions == [item.path]
 
 
+async def test_manifest_and_relative_source_can_share_a_lazy_mount(tmp_path: Path) -> None:
+    skill = tmp_path / "skills" / "review"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("Review.")
+    manager = SkillManager(
+        (
+            ManifestSkillSource(
+                "manifest", ("managed",), (SkillCatalogItem(name="planned", description="Plan.", path="managed/plan"),)
+            ),
+            _StaticSource(
+                "custom", ("skills",), (SkillCatalogItem(name="review", description="Review.", path="skills/review"),)
+            ),
+        )
+    )
+    async with _binding(tmp_path).bind(
+        thread_id="thread", run_id="run", instance=RunBindings.embedded().instance, host_refs={}
+    ) as env:
+        catalog = await manager.scan_environment(environment=env)
+        assert [(item.alias, item.document.path) for item in catalog.items] == [
+            ("local", (tmp_path / "managed/plan/SKILL.md").as_posix()),
+            ("local", (skill / "SKILL.md").as_posix()),
+        ]
+
+
 async def test_manifest_route_cache_tracks_first_activation_and_execution_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    root = "/workspace/.agents/skills"
+    root = ".agents/skills"
     path = f"{root}/review"
     manager = SkillManager(
         (
@@ -624,50 +645,30 @@ async def test_manifest_route_cache_tracks_first_activation_and_execution_identi
         catalog.require_current(environment)
 
 
-async def test_environment_scan_preserves_unavailable_nested_root_shadowing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    for name in ("hidden", "visible"):
-        directory = tmp_path / "skills" / name
-        directory.mkdir(parents=True)
-        (directory / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {name} skill.\n---\n", encoding="utf-8")
-    root = "/workspace/skills"
-    hidden = f"{root}/hidden"
-    manager = SkillManager((FileSkillSource("workspace", (root, hidden), required=False),))
-    instance = AgentInstanceContext(
-        identity=AgentIdentityRef(issuer="test", subject="skill-manager"),
-        agent_instance_id="skill-manager-nested-roots",
-    )
+async def test_environment_scan_keeps_same_root_on_other_alias_independent(tmp_path: Path) -> None:
+    directory = tmp_path / "skills" / "review"
+    directory.mkdir(parents=True)
+    (directory / "SKILL.md").write_text("---\nname: review\ndescription: Review.\n---\n")
+    manager = SkillManager((FileSkillSource("workspace", ("skills",), alias="local"),))
     binding = _binding(tmp_path)
     async with binding.bind(
-        thread_id="thread-nested", run_id="host-nested", instance=instance, host_refs={}
+        thread_id="thread", run_id="run", instance=RunBindings.embedded().instance, host_refs={}
     ) as environment:
-        await binding._activate()
-        select_files = environment.select_files
-
-        def select_with_unavailable_child(path, *, alias=None):
-            if path == hidden:
-                raise EnvironmentError("Test root has no file operations.", code="environment_unsupported")
-            return select_files(path, alias=alias)
-
-        monkeypatch.setattr(environment, "select_files", select_with_unavailable_child)
         catalog = await manager.scan_environment(environment=environment)
         (item,) = catalog.items
-        assert item.name == "visible"
-
-        # Only the document is overlaid, so rechecking just the directory would miss it.
-        await binding.mount(
-            "overlay",
-            replace(_runtime_mount(tmp_path, environment_id="skills-overlay"), mount_path=f"{item.path}/SKILL.md"),
-        )
-        with pytest.raises(DefinitionError, match="current Environment route") as stale:
+        assert item.alias == "local"
+        await binding._activate()
+        await binding.mount("overlay", _runtime_mount(tmp_path, environment_id="skills-overlay"))
+        await binding.set_default("overlay")
+        catalog.require_current(environment)
+        await binding.replace("local", _runtime_mount(tmp_path, environment_id="skills-new"))
+        with pytest.raises(DefinitionError) as stale:
             catalog.require_current(environment)
         assert stale.value.code == "skill_catalog_stale"
-        assert stale.value.details == {"skill": item.name, "mount_id": item.document.mount_id}
 
 
-async def test_skill_materializer_rejects_batch_and_archive_crossing_selected_roots(tmp_path: Path) -> None:
-    root = "/workspace/skills"
+async def test_skill_materializer_batches_nested_roots_on_one_alias(tmp_path: Path) -> None:
+    root = "skills"
     nested = f"{root}/nested"
     (tmp_path / "skills" / "nested").mkdir(parents=True)
 
@@ -679,14 +680,14 @@ async def test_skill_materializer_rejects_batch_and_archive_crossing_selected_ro
             assert await files.batch(()) == ()
             result = await files.batch((FileStatOperation(path=root),))
             assert len(result) == 1
-            with pytest.raises(EnvironmentError, match="across selected roots") as batch:
-                await files.batch((FileStatOperation(path=root), FileStatOperation(path=nested)))
-            assert batch.value.code == "environment_selection_invalid"
-            archive = FileArchive(content=b"", entries=(("nested/SKILL.md", 0),))
-            with pytest.raises(EnvironmentError, match="across selected roots") as write_archive:
-                await files.write_archive(root, archive)
-            assert write_archive.value.code == "environment_selection_invalid"
+            batch = await files.batch((FileStatOperation(path=root), FileStatOperation(path=nested)))
+            assert len(batch) == 2
 
+    with pytest.raises(ValueError, match="one alias"):
+        SkillManager(
+            tuple(FileSkillSource(name, (root,), alias=name) for name in ("first", "second")),
+            materializers=(Materializer(),),
+        )
     manager = SkillManager((FileSkillSource("workspace", (root, nested)),), materializers=(Materializer(),))
     instance = AgentInstanceContext(
         identity=AgentIdentityRef(issuer="test", subject="skill-manager"),
@@ -711,7 +712,7 @@ async def test_skills_capability_rejects_mount_replacement_during_scan(tmp_path:
 
     binding = _binding(first_root)
     source = _MountChangingSource(
-        FileSkillSource("workspace", ("/workspace/.agents/skills",)),
+        FileSkillSource("workspace", (".agents/skills",)),
         binding,
         "local",
         _runtime_mount(second_root, environment_id="skills-test-replacement"),
@@ -726,8 +727,7 @@ async def test_skills_capability_rejects_mount_replacement_during_scan(tmp_path:
     with pytest.raises(DefinitionError) as exc_info:
         await executable.run("Review", bindings=RunBindings.embedded(environment=binding))
     assert exc_info.value.code == "skill_catalog_stale"
-    assert exc_info.value.details["root"] == "/workspace/.agents/skills"
-    assert isinstance(exc_info.value.details["mount_id"], str)
+    assert exc_info.value.details["source_id"] == "workspace"
 
 
 async def test_environment_scan_rejects_empty_root_replacement_during_scan(tmp_path: Path) -> None:
@@ -737,7 +737,7 @@ async def test_environment_scan_rejects_empty_root_replacement_during_scan(tmp_p
     (second_root / ".agents" / "skills").mkdir(parents=True)
     binding = _binding(first_root)
     source = _MountChangingSource(
-        FileSkillSource("workspace", ("/workspace/.agents/skills",)),
+        FileSkillSource("workspace", (".agents/skills",)),
         binding,
         "local",
         _runtime_mount(second_root, environment_id="skills-test-replacement"),
@@ -752,8 +752,7 @@ async def test_environment_scan_rejects_empty_root_replacement_during_scan(tmp_p
     with pytest.raises(DefinitionError) as exc_info:
         await executable.run("Review", bindings=RunBindings.embedded(environment=binding))
     assert exc_info.value.code == "skill_catalog_stale"
-    assert exc_info.value.details["root"] == "/workspace/.agents/skills"
-    assert isinstance(exc_info.value.details["mount_id"], str)
+    assert exc_info.value.details["source_id"] == "workspace"
 
 
 async def test_default_skills_capability_allows_missing_workspace_root(tmp_path: Path) -> None:
@@ -815,8 +814,8 @@ async def test_default_skill_manager_appends_host_sources_with_later_precedence(
         captured.append(info)
         yield "done"
 
-    manager = SkillManager.default(additional_sources=(FileSkillSource("host", ("/workspace/host-skills",)),))
-    assert manager.roots == ("/workspace/.agents/skills", "/workspace/host-skills")
+    manager = SkillManager.default(additional_sources=(FileSkillSource("host", ("host-skills",)),))
+    assert manager.roots == (".agents/skills", "host-skills")
     executable = HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
@@ -849,7 +848,7 @@ async def test_optional_file_skill_source_skips_each_unavailable_root(tmp_path: 
         (
             FileSkillSource(
                 "mixed",
-                ("/workspace/skills", "/environment/missing/skills"),
+                ("skills", "missing/skills"),
                 required=False,
             ),
         )
@@ -877,7 +876,7 @@ async def test_required_file_skill_source_rejects_each_unavailable_root(tmp_path
         (
             FileSkillSource(
                 "mixed",
-                ("/workspace/skills", "/environment/missing/skills"),
+                ("skills", "missing/skills"),
                 required=True,
             ),
         )
@@ -895,11 +894,11 @@ async def test_required_file_skill_source_rejects_each_unavailable_root(tmp_path
     assert exc_info.value.details["source_id"] == "mixed"
 
 
-def test_file_skill_source_rejects_relative_file_operator_root() -> None:
-    with pytest.raises(ValueError, match="absolute FileOperator paths"):
+def test_file_skill_source_rejects_non_canonical_relative_root() -> None:
+    with pytest.raises(ValueError, match="canonical target-local paths"):
         FileSkillSource(
             "invalid",
-            ("missing/skills",),
+            ("../missing/skills",),
             required=False,
         )
 
@@ -919,7 +918,7 @@ def test_file_skill_source_accepts_canonical_windows_aggregate_roots(root: str) 
     assert source.roots == (root,)
 
 
-@pytest.mark.parametrize("root", ("missing/skills", "/skills/../escape", "/skills/"))
+@pytest.mark.parametrize("root", ("../missing/skills", "/skills/../escape", "/skills/"))
 def test_skill_manager_rejects_invalid_custom_source_root(root: str) -> None:
     source = _StaticSource("invalid", (root,), ())
 
@@ -939,8 +938,8 @@ async def test_skill_catalog_uses_ordered_later_source_precedence(
         )
     manager = SkillManager(
         (
-            FileSkillSource("global", ("/global",)),
-            FileSkillSource("project", ("/project",)),
+            FileSkillSource("global", ((tmp_path / "global").as_posix(),)),
+            FileSkillSource("project", ((tmp_path / "project").as_posix(),)),
         )
     )
     catalog = await manager.scan(files=scan_files)
@@ -968,7 +967,7 @@ async def test_host_skill_selection_injects_only_exact_selected_names(tmp_path: 
         AgentSpec(),
         output_type=str,
         model=FunctionModel(stream_function=stream),
-        capabilities=(SkillsCapability(SkillManager((FileSkillSource("workspace", ("/workspace/skills",)),))),),
+        capabilities=(SkillsCapability(SkillManager((FileSkillSource("workspace", ("skills",)),))),),
     )
     result = await executable.run(
         "Use a skill",
@@ -1010,7 +1009,7 @@ async def test_empty_host_skill_selection_injects_no_skill_catalog(tmp_path: Pat
         AgentSpec(),
         output_type=str,
         model=FunctionModel(stream_function=stream),
-        capabilities=(SkillsCapability(SkillManager((FileSkillSource("workspace", ("/workspace/skills",)),))),),
+        capabilities=(SkillsCapability(SkillManager((FileSkillSource("workspace", ("skills",)),))),),
     )
     result = await executable.run(
         "Use a skill",
@@ -1043,7 +1042,7 @@ async def test_resumed_run_reselects_skills_from_fresh_host_bindings(tmp_path: P
         AgentSpec(),
         output_type=str,
         model=FunctionModel(stream_function=stream),
-        capabilities=(SkillsCapability(SkillManager((FileSkillSource("workspace", ("/workspace/skills",)),))),),
+        capabilities=(SkillsCapability(SkillManager((FileSkillSource("workspace", ("skills",)),))),),
     )
     first = await executable.run(
         "First",
@@ -1110,7 +1109,7 @@ async def test_child_run_uses_its_own_skill_selection(tmp_path: Path) -> None:
         output_type=str,
         definition_id="skill-child",
         model=FunctionModel(stream_function=child_stream),
-        capabilities=(SkillsCapability(SkillManager((FileSkillSource("workspace", ("/workspace/skills",)),))),),
+        capabilities=(SkillsCapability(SkillManager((FileSkillSource("workspace", ("skills",)),))),),
     )
 
     executable = HarnessBuilder().build(
@@ -1119,7 +1118,7 @@ async def test_child_run_uses_its_own_skill_selection(tmp_path: Path) -> None:
         model=FunctionModel(stream_function=parent_stream),
         capabilities=(
             SubagentCapability(),
-            SkillsCapability(SkillManager((FileSkillSource("workspace", ("/workspace/skills",)),))),
+            SkillsCapability(SkillManager((FileSkillSource("workspace", ("skills",)),))),
         ),
         subagents=(
             SubagentDefinition(
@@ -1162,7 +1161,7 @@ async def test_host_skill_selection_rejects_unknown_names(tmp_path: Path) -> Non
         AgentSpec(),
         output_type=str,
         model=FunctionModel(stream_function=lambda messages, info: _text("done")),
-        capabilities=(SkillsCapability(SkillManager((FileSkillSource("workspace", ("/workspace/skills",)),))),),
+        capabilities=(SkillsCapability(SkillManager((FileSkillSource("workspace", ("skills",)),))),),
     )
 
     with pytest.raises(DefinitionError) as exc_info:
@@ -1216,7 +1215,7 @@ async def test_ordinary_environment_skill_read_emits_usage_observation(tmp_path:
             yield {
                 0: DeltaToolCall(
                     name="view",
-                    json_args=json.dumps({"file_path": "/workspace/.agents/skills/review/SKILL.md"}),
+                    json_args=json.dumps({"file_path": ".agents/skills/review/SKILL.md"}),
                     tool_call_id="skill-read-1",
                 )
             }
@@ -1328,7 +1327,7 @@ async def test_skill_file_views_survive_cold_resume_without_current_skill_catalo
             yield {
                 index: DeltaToolCall(
                     name="view",
-                    json_args=json.dumps({"file_path": f"/workspace/{path}"}),
+                    json_args=json.dumps({"file_path": f"{path}"}),
                     tool_call_id=f"read-{index}",
                 )
                 for index, path in enumerate(paths)
@@ -1454,7 +1453,7 @@ async def test_skill_media_views_mark_only_successful_results(tmp_path: Path, na
             yield {
                 index: DeltaToolCall(
                     name="view",
-                    json_args=json.dumps({"file_path": f"/workspace/{path}"}),
+                    json_args=json.dumps({"file_path": f"{path}"}),
                     tool_call_id=f"media-{index}",
                 )
                 for index, path in enumerate(paths)
@@ -1501,7 +1500,9 @@ async def test_skill_media_views_mark_only_successful_results(tmp_path: Path, na
         assert by_id[call_id].content["ok"] is False
     assert len(understanding_calls) == (0 if native else 2)
     if not native:
-        assert by_id["media-0"].content == by_id["media-1"].content == "Image description. " * 200
+        for part in (by_id["media-0"], by_id["media-1"]):
+            assert part.content["content"] == "Image description. " * 200
+            assert part.content["alias"] == "local"
 
 
 async def test_external_capability_can_publish_skill_paths_for_relaxed_markdown_view(tmp_path: Path) -> None:
@@ -1513,7 +1514,7 @@ async def test_external_capability_can_publish_skill_paths_for_relaxed_markdown_
     viewed = await _run_single_view(
         tmp_path,
         capability=_ExternalSkillPathsCapability(),
-        file_path="/workspace/external-skill/guide.md",
+        file_path="external-skill/guide.md",
     )
 
     assert viewed["content"] == content
@@ -1530,7 +1531,7 @@ async def test_external_capability_can_publish_file_view_rules_with_hard_limit_c
     viewed = await _run_single_view(
         tmp_path,
         capability=_ExternalFileViewRulesCapability(),
-        file_path="/workspace/external-files/manual.guide",
+        file_path="external-files/manual.guide",
     )
 
     assert isinstance(viewed["content"], str)
@@ -1566,12 +1567,12 @@ async def test_selected_skill_markdown_uses_relaxed_full_read_budget(tmp_path: P
             yield {
                 0: DeltaToolCall(
                     name="view",
-                    json_args=json.dumps({"file_path": "/workspace/.agents/skills/review/SKILL.md"}),
+                    json_args=json.dumps({"file_path": ".agents/skills/review/SKILL.md"}),
                     tool_call_id="skill-read",
                 ),
                 1: DeltaToolCall(
                     name="view",
-                    json_args=json.dumps({"file_path": "/workspace/notes.md"}),
+                    json_args=json.dumps({"file_path": "notes.md"}),
                     tool_call_id="ordinary-read",
                 ),
             }
@@ -1637,7 +1638,7 @@ async def test_large_selected_skill_markdown_continues_without_skipping_lines(tm
             next_offset = latest["next_line_offset"]
         else:
             next_offset = None
-        arguments = {"file_path": "/workspace/.agents/skills/review/SKILL.md", "line_limit": 1000}
+        arguments = {"file_path": ".agents/skills/review/SKILL.md", "line_limit": 1000}
         if next_offset is not None:
             arguments["line_offset"] = next_offset
         yield {
@@ -1682,12 +1683,12 @@ async def test_skill_source_cannot_escape_its_declared_roots(tmp_path: Path, sca
         )
     source = _StaticSource(
         "static",
-        ("/allowed",),
+        ((tmp_path / "allowed").as_posix(),),
         (
             SkillCatalogItem(
                 name="escape",
                 description="Escape root.",
-                path="/outside/escape",
+                path=(tmp_path / "outside/escape").as_posix(),
             ),
         ),
     )
@@ -1707,7 +1708,7 @@ async def test_skill_catalog_rejects_truncated_frontmatter_lines(tmp_path: Path,
         (
             FileSkillSource(
                 "workspace",
-                ("/skills",),
+                ((tmp_path / "skills").as_posix(),),
                 skip_invalid=False,
                 max_line_length=16,
             ),
@@ -1729,7 +1730,7 @@ async def test_skill_catalog_stops_reading_after_frontmatter(tmp_path: Path, sca
         (
             FileSkillSource(
                 "workspace",
-                ("/skills",),
+                ((tmp_path / "skills").as_posix(),),
                 max_line_length=64,
             ),
         )
@@ -1744,12 +1745,12 @@ async def test_custom_skill_source_requires_existing_regular_document(
     (tmp_path / "skills" / "missing").mkdir(parents=True)
     source = _StaticSource(
         "static",
-        ("/skills",),
+        ((tmp_path / "skills").as_posix(),),
         (
             SkillCatalogItem(
                 name="missing",
                 description="Missing document.",
-                path="/skills/missing",
+                path=(tmp_path / "skills/missing").as_posix(),
             ),
         ),
     )
@@ -1777,7 +1778,7 @@ async def test_large_view_bounds_return_successful_pages(
     viewed = await _run_single_view(
         tmp_path,
         capability=SkillsCapability(_manager()),
-        file_path=f"/workspace/{relative}",
+        file_path=f"{relative}",
         view_arguments={"line_limit": 1000, "max_line_length": max_line_length},
     )
     assert viewed["ok"] is True
@@ -1801,7 +1802,7 @@ async def test_skill_default_and_larger_agent_line_requests_are_effective(
     viewed = await _run_single_view(
         tmp_path,
         capability=SkillsCapability(_manager()),
-        file_path="/workspace/.agents/skills/review/SKILL.md",
+        file_path=".agents/skills/review/SKILL.md",
         view_arguments={"line_limit": requested_lines, "max_line_length": 262_144},
     )
     assert viewed["ok"] is True
@@ -1821,7 +1822,7 @@ async def test_model_clipped_first_line_does_not_skip_later_source_lines(
     first_line = "中文𐐀" * 12_000 + "\n"
     path = skill / "guide.md" if skill_path else tmp_path / "notes.md"
     path.write_text(first_line + tail, encoding="utf-8", newline="\n")
-    logical_path = f"/workspace/{path.relative_to(tmp_path).as_posix()}"
+    logical_path = f"{path.relative_to(tmp_path).as_posix()}"
     viewed = await _run_single_view(
         tmp_path,
         capability=SkillsCapability(_manager()),
@@ -1863,17 +1864,17 @@ async def test_agent_line_width_above_skill_default_reaches_provider(
 
     def inspect_spill(viewed: dict[str, object]) -> None:
         # Spill lifetime is Run-local; inspect before executable.run closes it.
-        spill = viewed["disclosure"]["output_file_path"]
-        assert isinstance(spill, str)
-        assert spill.startswith("/environment/local/")
-        stored = json.loads((tmp_path / spill.removeprefix("/environment/local/")).read_text())
+        spill = viewed["disclosure"]["output_file"]
+        assert spill["alias"] == "local"
+        assert Path(spill["path"]).is_relative_to(tmp_path)
+        stored = json.loads(Path(spill["path"]).read_text())
         assert stored["truncated_lines"] == expected_truncation
         assert stored["content"] == (content[:20_000] if expected_truncation else content)
 
     await _run_single_view(
         tmp_path,
         capability=SkillsCapability(_manager()),
-        file_path="/workspace/.agents/skills/review/guide.md",
+        file_path=".agents/skills/review/guide.md",
         view_arguments={"max_line_length": requested_width},
         on_view=inspect_spill,
     )
@@ -1912,7 +1913,7 @@ async def test_resolution_phase_records_selection_and_bounded_results(tmp_path, 
         AgentSpec(),
         output_type=str,
         model=FunctionModel(stream_function=lambda messages, info: _text("done")),
-        capabilities=(SkillsCapability(SkillManager((FileSkillSource("workspace", ("/workspace/skills",)),))),),
+        capabilities=(SkillsCapability(SkillManager((FileSkillSource("workspace", ("skills",)),))),),
     )
     bindings = RunBindings.embedded(
         environment=_binding(tmp_path),

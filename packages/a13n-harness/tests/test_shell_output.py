@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from a13n_harness import RunBindings
+from a13n_harness.environment import EnvironmentFileRef
 from a13n_harness.environment.commands import ProcessStreamRead
 from a13n_harness.environment.retention import (
     EnvironmentOutputCapture,
@@ -105,7 +106,7 @@ async def test_stream_offload_reports_actual_coverage(monkeypatch):
                 written.extend(chunk)
                 if outcome == "write":
                     return None
-            return "/tmp/log.txt"
+            return {"alias": "workspace", "path": "/tmp/log.txt"}
 
         async def read(offset):
             offsets.append(offset)
@@ -130,11 +131,11 @@ async def test_stream_offload_reports_actual_coverage(monkeypatch):
         assert saved["reason"] == expected[outcome]
         assert saved["content_complete"] is (outcome == "complete")
         if outcome in {"write", "absent"}:
-            assert saved["path"] is None and saved["bytes"] == 0
+            assert saved["file"] is None and saved["bytes"] == 0
             if outcome == "absent":
                 assert written == b"" and offsets == []
         else:
-            assert saved["path"] == "/tmp/log.txt"
+            assert saved["file"] == {"alias": "workspace", "path": "/tmp/log.txt"}
             assert saved["bytes"] == len(written)
             assert written == (data[:10] if outcome in {"read", "empty"} else data)
         assert offsets == sorted(set(offsets))
@@ -196,7 +197,7 @@ async def test_offload_at_provider_clamped_limit(monkeypatch):
         async def write(chunks):
             async for chunk in chunks:
                 written.extend(chunk)
-            return "/tmp/clamped.txt"
+            return {"alias": "workspace", "path": "/tmp/clamped.txt"}
 
         saved = await offload_stream(
             SimpleNamespace(_spill_shell_output=write), page(b"x" * 24, 0, 24, complete=complete), read
@@ -304,7 +305,7 @@ async def test_eip_retained_output_offloads_all_pages_beyond_one_mebibyte():
     async def write(chunks):
         async for chunk in chunks:
             written.extend(chunk)
-        return "/tmp/remote.txt"
+        return {"alias": "workspace", "path": "/tmp/remote.txt"}
 
     saved = await offload_stream(SimpleNamespace(_spill_shell_output=write), await read(0), read)
     assert saved["content_complete"] and saved["reason"] is None
@@ -315,8 +316,8 @@ async def test_eip_retained_output_offloads_all_pages_beyond_one_mebibyte():
 
 def test_shell_output_directory_requires_canonical_path():
     for directory in ("relative", "/tmp/../logs", "/tmp/"):
-        with pytest.raises(ValueError, match="shell_output_directory"):
-            RunBindings.embedded(shell_output_directory=directory)
+        with pytest.raises(ValueError):
+            RunBindings.embedded(shell_output_directory=EnvironmentFileRef(alias="workspace", path=directory))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell fixture")
@@ -354,7 +355,11 @@ async def test_large_shell_saves_both_tails_before_release_and_run_cleanup(tmp_p
     options = (
         {}
         if sink == "default"
-        else {"shell_output_directory": "/environment/workspace/logs" if sink == "explicit" else "/missing/logs"}
+        else {
+            "shell_output_directory": EnvironmentFileRef(
+                alias="workspace" if sink == "explicit" else "missing", path=(tmp_path / "logs").as_posix()
+            )
+        }
     )
     try:
         run = await executable([("shell_exec", {"command": command})], results, mode="inline", wait_seconds=15).run(
@@ -369,13 +374,14 @@ async def test_large_shell_saves_both_tails_before_release_and_run_cleanup(tmp_p
             assert not stream["content_complete"]
             saved = stream["offload"]
             if sink == "unavailable":
-                assert saved["path"] is None
+                assert saved["file"] is None
                 assert saved["reason"] == "write_unavailable"
             else:
                 assert saved["content_complete"], saved
                 assert saved["bytes"] == size + 8
-                assert saved["path"].startswith(
-                    "/environment/workspace/" + ("logs/" if sink == "explicit" else ".a13n/tmp/tool-results/")
+                assert saved["file"]["alias"] == "workspace"
+                assert saved["file"]["path"].startswith(
+                    tmp_path.as_posix() + "/" + ("logs/" if sink == "explicit" else ".a13n/tmp/tool-results/")
                 )
         assert not list(tmp_path.rglob("tool-result-*.txt"))
         if runtime is not None:

@@ -265,7 +265,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
         if not isinstance(source, BootstrapEnvironmentSource):
             return None
         if not actions <= entered.public.permission_ceiling.operations:
-            raise EnvironmentInvocationError("File observation is not permitted.", code="environment_permission_denied")
+            raise EnvironmentInvocationError("File observation is not permitted.", code="environment_denied")
         cwd = entered.public.default_working_directory
         resolved = _file_selection(path, entered).resolved_path.path
         if cwd is not None and resolved is not None:
@@ -304,7 +304,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
                 ) -> AsyncGenerator[_PreparedFile]:
                     if action not in actions:
                         raise EnvironmentInvocationError(
-                            "File observation is not permitted.", code="environment_permission_denied"
+                            "File observation is not permitted.", code="environment_denied"
                         )
                     async with entered.provider.admit(action):
                         yield _PreparedFile(
@@ -1607,7 +1607,14 @@ def _file_selection(path: str, entered: _EnteredMount) -> FileScopeSelection:
         selected = DeferredFilePath(entered.mount_id, execution_id, path if not path.startswith("/") else None)
     else:
         selected = EnvironmentPath(mount_id=entered.mount_id, execution_id=execution_id, path=resolved)
-    return FileScopeSelection(path, selected, info.descriptor.generation, info.name, info.descriptor.backing_identity)
+    return FileScopeSelection(
+        path,
+        selected,
+        info.descriptor.generation,
+        info.name,
+        info.descriptor.backing_identity,
+        info.descriptor.path_style,
+    )
 
 
 def _invalid_operation_path(hint: str) -> EnvironmentError:

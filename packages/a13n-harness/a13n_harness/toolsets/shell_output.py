@@ -75,11 +75,11 @@ async def offload_stream(
 ) -> ShellOutputFile:
     """Drain one finite source prefix before its native references are released."""
     saved: ShellOutputFile = {
-        "path": None,
+        "file": None,
         "bytes": 0,
         "content_complete": False,
         "reason": None,
-        "hint": "Temporary Run file; read or copy it before Run cleanup. File offsets are UTF-8 text bytes.",
+        "hint": "Temporary Run file; use its alias and path to read or copy it before Run cleanup. File offsets are UTF-8 text bytes.",
     }
 
     async def chunks() -> AsyncGenerator[bytes]:
@@ -133,8 +133,8 @@ async def offload_stream(
 
     if context is not None:
         async with aclosing(chunks()) as stream:
-            saved["path"] = await context._spill_shell_output(stream)
-    if saved["path"] is None:
+            saved["file"] = await context._spill_shell_output(stream)
+    if saved["file"] is None:
         saved.update(bytes=0, content_complete=False, reason="write_unavailable")
         saved["hint"] = "Temporary output could not be saved. The command was not replayed."
     return saved

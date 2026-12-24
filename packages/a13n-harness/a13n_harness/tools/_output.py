@@ -27,6 +27,8 @@ from a13n_harness._json import (
 )
 from a13n_harness._tool_execution import _ACP_HOST_TOOL
 from a13n_harness.content import content_items
+from a13n_harness.environment._mount_path import operation_path_parent
+from a13n_harness.environment.mounts import EnvironmentFileRef
 from a13n_harness.tools.diagnostics import SYSTEM_FAILURE_METADATA_KEY, ReportedToolFailure, system_failure
 
 if TYPE_CHECKING:
@@ -117,7 +119,7 @@ async def _apply_acknowledged_json_result_policy(
         safe_value,
         output_chars=output_chars,
         output_bytes=output_bytes,
-        output_file_path=None,
+        output_file=None,
         head=head,
         tail=tail,
         char_limit=FINAL_TOOL_OUTPUT_HARD_CHARS,
@@ -146,16 +148,16 @@ async def _apply_json_result_policy(
     if policy.overflow == "fail":
         raise _output_limit_failure(policy)
 
-    output_file_path: str | None = None
+    output_file: dict[str, str] | None = None
     if policy.overflow == "spill" and output_bytes <= policy.max_output_bytes and context is not None:
         encoded = dump_json_bytes(safe_value)
-        output_file_path = await context._spill_tool_result(encoded, suffix=".json")
+        output_file = await context._spill_tool_result(encoded, suffix=".json")
 
     return _bounded_json_preview(
         safe_value,
         output_chars=output_chars,
         output_bytes=output_bytes,
-        output_file_path=output_file_path,
+        output_file=output_file,
         head=head,
         tail=tail,
         char_limit=FINAL_TOOL_OUTPUT_HARD_CHARS,
@@ -310,12 +312,12 @@ async def _apply_text_result_policy(
     if policy.overflow == "fail":
         raise _output_limit_failure(policy)
 
-    output_file_path: str | None = None
+    output_file: dict[str, str] | None = None
     if policy.overflow == "spill" and output_bytes <= policy.max_output_bytes and context is not None:
-        output_file_path = await context._spill_tool_result(encoded, suffix=".txt")
+        output_file = await context._spill_tool_result(encoded, suffix=".txt")
     marker = (
         f"\n[tool result truncated; output_chars={output_chars}; output_bytes={output_bytes}; "
-        f"output_file_path={output_file_path or 'unavailable'}]\n"
+        f"output_file={dump_json_text(output_file) if output_file else 'unavailable'}]\n"
     )
     return _bounded_head_tail_text(
         safe_value,
@@ -330,7 +332,7 @@ def _bounded_json_preview(
     *,
     output_chars: int,
     output_bytes: int,
-    output_file_path: str | None,
+    output_file: dict[str, str] | None,
     head: bytes,
     tail: bytes,
     char_limit: int,
@@ -344,7 +346,7 @@ def _bounded_json_preview(
             "truncated": True,
             "output_chars": output_chars,
             "output_bytes": output_bytes,
-            "output_file_path": output_file_path,
+            "output_file": cast(JsonValue, output_file),
         }
         if json_fits(envelope, char_limit=char_limit, byte_limit=byte_limit):
             return envelope
@@ -360,7 +362,7 @@ def _bounded_json_preview(
         "truncated": True,
         "output_chars": output_chars,
         "output_bytes": output_bytes,
-        "output_file_path": output_file_path,
+        "output_file": cast(JsonValue, output_file),
     }
     low = 0
     high = len(preview)
@@ -544,7 +546,7 @@ def _iter_json_string(value: str, *, chunk_size: int = 4096) -> Iterator[bytes]:
 class _ToolResultSpillStore:
     """Best-effort run-private spill directories pinned to their original selections."""
 
-    def __init__(self, context: AgentContext, *, directory: str | None = None) -> None:
+    def __init__(self, context: AgentContext, *, directory: EnvironmentFileRef | None = None) -> None:
         run_digest = hashlib.sha256(context.run_id.encode("utf-8")).hexdigest()[:12]
         self._environment = context.environment
         self._directory = directory if directory is not None else context.tool_result_directory
@@ -554,35 +556,35 @@ class _ToolResultSpillStore:
         self._closed = False
         self._lock = asyncio.Lock()
 
-    async def write(self, data: bytes, *, suffix: str) -> str | None:
+    async def write(self, data: bytes, *, suffix: str) -> EnvironmentFileRef | None:
         return await self.write_stream(_byte_chunks(data), suffix=suffix)
 
-    async def write_stream(self, chunks: AsyncIterable[bytes], *, suffix: str) -> str | None:
+    async def write_stream(self, chunks: AsyncIterable[bytes], *, suffix: str) -> EnvironmentFileRef | None:
         if suffix not in {".json", ".txt"}:
             raise ValueError("tool result spill suffix is invalid")
         async with self._lock:
             if self._closed:
                 return None
             try:
-                directory = self._new_directory()
-                if directory is None:
-                    return None
-                selection = await self._environment.resolve_files(directory)
+                parent = self._directory
+                base = parent.path if parent else ".a13n/tmp/tool-results"
+                directory = f"{base.rstrip('/')}/{self._run_directory_prefix}-{uuid4().hex[:12]}"
+                selection = await self._environment.resolve_files(directory, alias=parent.alias if parent else None)
+                directory = selection.require_resolved_path().path
                 key = (selection.resolved_path.mount_id, selection.observed_generation)
                 record = self._directories.get(key)
                 if record is not None:
                     selection, directory = record
                 async with self._environment.open_files(selection) as files:
                     if record is None:
-                        parent = directory.rsplit("/", 1)[0]
-                        await files.mkdir(parent, parents=True, exist_ok=True)
+                        await files.mkdir(operation_path_parent(directory), parents=True, exist_ok=True)
                         await files.mkdir(directory, exist_ok=False)
                         # Own the leaf as soon as it exists, including failed writes.
                         self._directories[key] = (selection, directory)
                     path = f"{directory}/tool-result-{self._next_sequence}{suffix}"
                     self._next_sequence += 1
                     await files.write_bytes_stream(path, chunks, mode="create")
-                current = self._environment.select_files(directory)
+                current = self._environment.select_files(directory, alias=selection.alias)
                 if (
                     current.resolved_path != selection.resolved_path
                     or current.observed_generation != selection.observed_generation
@@ -590,18 +592,7 @@ class _ToolResultSpillStore:
                     return None
             except Exception:
                 return None
-            return path
-
-    def _new_directory(self) -> str | None:
-        parent = self._directory
-        if parent is None:
-            snapshot = self._environment.snapshot
-            mount = next((item for item in snapshot.mounts if item.name == snapshot.default_mount), None)
-            if mount is None:
-                return None
-            root = mount.mount_path or f"/environment/{mount.name}"
-            parent = f"{root.rstrip('/')}/.a13n/tmp/tool-results"
-        return f"{parent.rstrip('/')}/{self._run_directory_prefix}-{uuid4().hex[:12]}"
+            return EnvironmentFileRef(alias=selection.alias, path=path)
 
     async def close(self) -> None:
         async with self._lock:

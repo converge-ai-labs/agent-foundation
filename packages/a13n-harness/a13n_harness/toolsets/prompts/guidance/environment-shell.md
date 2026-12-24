@@ -18,7 +18,7 @@ Treat `exec-*` and `process-*` references as opaque. Never invent or alter them 
 </environment-shell>
 
 <shell-command>
-Use the `cwd` argument instead of embedding `cd` in a command.
+Select the target with `alias`. Use the `cwd` argument instead of embedding `cd` in a command.
 </shell-command>
 
 <shell-wait>

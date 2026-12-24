@@ -130,7 +130,6 @@ async def _bound_process_environment(
                 permission_ceiling=EnvironmentPermissionSet(
                     operations=frozenset(EnvironmentAction) if operations is None else operations,
                 ),
-                working_directory="/",
             )
         },
         default_mount="local",
@@ -929,9 +928,9 @@ async def test_quick_large_output_is_recoverable_through_disclosure(tmp_path: Pa
         spilled: list[bytes] = []
 
         class SpillDeps(_ToolDeps):
-            async def _spill_tool_result(self, data: bytes, *, suffix: str) -> str:
+            async def _spill_tool_result(self, data: bytes, *, suffix: str) -> dict[str, str]:
                 spilled.append(data)
-                return f"/workspace/.a13n/tool-results/quick{suffix}"
+                return {"alias": "workspace", "path": f"/workspace/.a13n/tool-results/quick{suffix}"}
 
         toolset = ShellToolset(environment)
         ctx = SimpleNamespace(deps=SpillDeps(), tool_call_id="call_quick")
@@ -941,8 +940,13 @@ async def test_quick_large_output_is_recoverable_through_disclosure(tmp_path: Pa
 
         assert result["ok"] is True
         assert "process_id" not in result
-        assert result["disclosure"]["output_file_path"] == "/workspace/.a13n/tool-results/quick.json"
-        assert result["disclosure"]["text_file_paths"] == {"/stdout/text": "/workspace/.a13n/tool-results/quick.txt"}
+        assert result["disclosure"]["output_file"] == {
+            "alias": "workspace",
+            "path": "/workspace/.a13n/tool-results/quick.json",
+        }
+        assert result["disclosure"]["text_files"] == {
+            "/stdout/text": {"alias": "workspace", "path": "/workspace/.a13n/tool-results/quick.txt"}
+        }
         assert len(spilled) == 2
         assert spilled[0].count(b"x") >= 30_000
         assert spilled[1] == b"x" * 30_000

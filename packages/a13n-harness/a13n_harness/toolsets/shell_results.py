@@ -17,7 +17,7 @@ class ProcessStatusProjection(TypedDict):
 
 
 class ShellOutputFile(TypedDict):
-    path: str | None
+    file: dict[str, str] | None
     bytes: int
     content_complete: bool
     reason: str | None
@@ -75,6 +75,7 @@ type ProcessObservationResult = ProcessObservationSuccess | ToolFailure
 
 
 class ShellExecSuccess(TypedDict):
+    alias: str
     ok: Literal[True]
     process_id: NotRequired[str]
     status: ProcessStatusProjection

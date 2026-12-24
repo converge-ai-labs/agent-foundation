@@ -35,7 +35,7 @@ def environment_failure(exc: EnvironmentError) -> ToolFailure:
     if exc.code == "environment_not_found" and not exc.details.get("hint"):
         error["details"]["hint"] = (
             "Verify the file path or resource reference in the selected mount. For files, use ls or glob on an "
-            "existing parent. This is not an outside-mount routing error."
+            "existing parent."
         )
     return reported_failure(error)
 

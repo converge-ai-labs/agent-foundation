@@ -77,7 +77,7 @@ async def test_catalog_overlaps_reads_but_preserves_sorted_results(tmp_path: Pat
     for index in range(20):
         _write_skill(tmp_path, f"skills/directory-{index:02}", f"skill-{19 - index:02}")
     files = _files(tmp_path)
-    source = FileSkillSource("files", ("/skills",))
+    source = FileSkillSource("files", ((tmp_path / "skills").as_posix(),))
     manager = SkillManager((source,))
     baseline = await manager.scan(files=files)
     if stage == "validation":
@@ -85,7 +85,9 @@ async def test_catalog_overlaps_reads_but_preserves_sorted_results(tmp_path: Pat
         async def catalog(*, files):
             return baseline
 
-        manager = SkillManager((SimpleNamespace(source_id=source.source_id, roots=source.roots, catalog=catalog),))
+        manager = SkillManager(
+            (SimpleNamespace(alias=None, source_id=source.source_id, roots=source.roots, catalog=catalog),)
+        )
     method = "read_text" if stage == "discovery" else "stat"
     original = files.read_text if stage == "discovery" else files.stat
     active = peak = 0
@@ -112,7 +114,7 @@ async def test_completion_order_does_not_change_full_skill_instructions(tmp_path
         _write_skill(tmp_path, f"{root}/a", "same", f"{root} earlier")
         _write_skill(tmp_path, f"{root}/z", "same", f"{root} later")
         _write_skill(tmp_path, f"{root}/m", "another")
-    manager = SkillManager((FileSkillSource("files", ("/workspace/global", "/workspace/project")),))
+    manager = SkillManager((FileSkillSource("files", ("global", "project")),))
     instructions: list[str] = []
 
     async def stream(messages, info):
@@ -175,17 +177,19 @@ async def test_invalid_entries_and_diagnostics_follow_candidate_order(
         return result
 
     monkeypatch.setattr(files, "read_text", reordered)
-    source = FileSkillSource("files", ("/skills",), skip_invalid=skip_invalid)
+    source = FileSkillSource("files", ((tmp_path / "skills").as_posix(),), skip_invalid=skip_invalid)
     async with asyncio.timeout(3):
         if skip_invalid:
             assert [item.name for item in await source.catalog(files=files)] == ["valid"]
             records = [record for record in caplog.records if record.msg == "skill_catalog_entry_skipped"]
-            assert [record.path for record in records] == ["/skills/a", "/skills/b"]
+            assert [record.path for record in records] == [
+                (tmp_path / "skills" / name).as_posix() for name in ("a", "b")
+            ]
         else:
             with pytest.raises(DefinitionError) as failure:
                 await source.catalog(files=files)
             assert failure.value.code == "skill_catalog_invalid"
-            assert failure.value.details["path"] == "/skills/a/SKILL.md"
+            assert failure.value.details["path"] == (tmp_path / "skills/a/SKILL.md").as_posix()
 
 
 @pytest.mark.parametrize("cancel_mode", ["task", "scope", "reader"])
@@ -232,9 +236,11 @@ async def test_existing_size_limits_remain_errors(tmp_path: Path) -> None:
         _write_skill(tmp_path, f"skills/{name}", name)
     files = _files(tmp_path)
     with pytest.raises(DefinitionError) as failure:
-        await FileSkillSource("files", ("/skills",), max_entries_per_root=1).catalog(files=files)
+        await FileSkillSource("files", ((tmp_path / "skills").as_posix(),), max_entries_per_root=1).catalog(files=files)
     assert failure.value.code == "skill_catalog_too_large"
-    manager = SkillManager((FileSkillSource("files", ("/skills",)),), policy=skills.SkillsPolicy(max_skills=1))
+    manager = SkillManager(
+        (FileSkillSource("files", ((tmp_path / "skills").as_posix(),)),), policy=skills.SkillsPolicy(max_skills=1)
+    )
     with pytest.raises(DefinitionError) as failure:
         await manager.scan(files=files)
     assert failure.value.code == "skill_catalog_too_large"

@@ -18,6 +18,7 @@ from a13n_harness.capabilities.browser import (
     BrowserTab,
 )
 from a13n_harness.capabilities.browser.scope import CdpBrowserBackend
+from a13n_harness.environment import EnvironmentFileRef
 from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
 from a13n_harness.tools._output import tool_execution_value
 from PIL import Image
@@ -192,7 +193,10 @@ async def test_takeover_keeps_host_handback_policy_without_replaying_action(back
     _, seen, _ = await _run(
         [_code("await browser_read()")],
         capabilities=(BrowserUseCapability(on_human_control=(lambda: guidance) if immediate else None),),
-        bindings=RunBindings.embedded(browser_backend=backend, instruction_reference_root="/release-guidance"),
+        bindings=RunBindings.embedded(
+            browser_backend=backend,
+            instruction_reference_root=EnvironmentFileRef(alias="builtin-skills", path="/release-guidance"),
+        ),
     )
     if immediate:
         assert value(seen[0]) == guidance
@@ -221,7 +225,10 @@ async def test_runner_timeout_cancels_nested_browser_work_without_replay(backend
         _, seen, _ = await _run(
             [_code("await browser_read()")],
             capabilities=(BrowserUseCapability(),),
-            bindings=RunBindings.embedded(browser_backend=backend, instruction_reference_root="/release-guidance"),
+            bindings=RunBindings.embedded(
+                browser_backend=backend,
+                instruction_reference_root=EnvironmentFileRef(alias="builtin-skills", path="/release-guidance"),
+            ),
         )
     assert seen[0].outcome == "failed"
     assert cancelled.is_set()

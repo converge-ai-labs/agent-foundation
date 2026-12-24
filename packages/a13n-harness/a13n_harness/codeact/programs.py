@@ -29,6 +29,7 @@ class ProgramValidationError(ValueError):
 
 @dataclass(frozen=True)
 class ProgramSource:
+    alias: str
     path: str
     source: str
     source_sha256: str
@@ -40,11 +41,15 @@ async def load_program_source(
     path: str,
     *,
     max_source_bytes: int,
+    alias: str | None = None,
 ) -> ProgramSource:
     """Read exact bounded bytes through the current Environment FileOperator."""
     if not PurePath(path).name.endswith(_PROGRAM_SUFFIX):
         raise ProgramValidationError(f"CodeAct program path must end in {_PROGRAM_SUFFIX}")
-    raw = await ctx.deps.environment.files.read_bytes(path, length=max_source_bytes + 1)
+    environment = ctx.deps.environment
+    selection = environment.select_files(path, alias=alias)
+    async with environment.open_files(selection) as files:
+        raw = await files.read_bytes(path, length=max_source_bytes + 1)
     if len(raw) > max_source_bytes:
         raise ProgramValidationError(f"CodeAct program exceeds max_source_bytes={max_source_bytes}")
     try:
@@ -55,6 +60,7 @@ async def load_program_source(
     validate_program_source(source)
     suffix = f"\n{_RESULT_NAME} = await main({_INPUT_NAME})\n{_RESULT_NAME}\n"
     return ProgramSource(
+        alias=selection.alias,
         path=path,
         source=source,
         source_sha256=hashlib.sha256(raw).hexdigest(),

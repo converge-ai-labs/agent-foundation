@@ -344,10 +344,10 @@ async def _review_request(
     for mount in snapshot.mounts[:16]:
         mounts.append(
             {
-                "name": mount.name,
+                "alias": mount.name,
                 "provider_type": mount.provider_type,
-                "root": mount.mount_path,
-                "default_working_directory": mount.default_working_directory,
+                "path_style": mount.descriptor.path_style,
+                "working_directory": mount.default_working_directory,
                 "operations": [str(action) for action in sorted(mount.permission_ceiling.operations)],
             }
         )

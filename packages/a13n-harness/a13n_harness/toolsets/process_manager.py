@@ -127,6 +127,7 @@ async def recover_shell(
 @dataclass(slots=True)
 class _ProcessEntry:
     process_id: str
+    alias: str
     handle: BoundProcessHandle
     latest: ProcessInfo
     control_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -164,8 +165,7 @@ class _OwnedProcess:
         mount = next(
             mount
             for mount in controller._environment.snapshot.mounts
-            if controller._environment.select_files(".", alias=mount.name).resolved_path.execution_id
-            == controller._entry(process_id).handle.execution_id
+            if mount.name == controller._entry(process_id).alias
         )
         self.mount_name = mount.name
         self.backing_identity = mount.descriptor.backing_identity
@@ -325,7 +325,7 @@ class _ProcessController:
                         raise
             return result
         entry.model_visible.set()
-        return _shell_exec_result(entry.process_id, observation)
+        return _shell_exec_result(entry.alias, entry.process_id, observation)
 
     async def run_owned(
         self,
@@ -340,18 +340,14 @@ class _ProcessController:
         """Keep the admitted command and observation alive until final capture."""
         self._guard_execution()
         request = _retain_shell_output(request)
-        mount_name = next(
-            mount.name
-            for mount in self._environment.snapshot.mounts
-            if self._environment.select_files(".", alias=mount.name).resolved_path.mount_id == expected_mount_id
-        )
+        mount_name = self._environment.select_files(".", alias=alias).alias
 
         async def checkpoint(state: EnvdProcessState) -> None:
             await runtime.checkpoint_shell(ShellExecutionState(mount_name=mount_name, process=state))
 
         with process_checkpoint(checkpoint):
             admission = asyncio.create_task(
-                self._admit(request, alias=alias, expected_mount_id=expected_mount_id, watch=False)
+                self._admit(request, alias=mount_name, expected_mount_id=expected_mount_id, watch=False)
             )
         cancelled = False
         while not admission.done():
@@ -396,7 +392,9 @@ class _ProcessController:
             if exc.code in {"environment_unavailable", "environment_timeout", "environment_busy"}:
                 runtime.suspend_shell(execution_id)
             raise ToolExecutionLost("The original Shell process is unavailable; do not replay its command.") from exc
-        entry = _ProcessEntry(process_id=self._reserve_reference(), handle=process.handle, latest=process)
+        entry = _ProcessEntry(
+            alias=state.mount_name, process_id=self._reserve_reference(), handle=process.handle, latest=process
+        )
         self._entries[entry.process_id] = entry
         try:
             await runtime.checkpoint_shell(
@@ -520,11 +518,11 @@ class _ProcessController:
                 final_capture=True,
             )
         except EnvironmentError:
-            result = _shell_exec_result(None, fallback)
+            result = _shell_exec_result(entry.alias, None, fallback)
             for stream in (result["stdout"], result["stderr"]):
                 stream["content_complete"] = False
                 stream["offload"] = {
-                    "path": None,
+                    "file": None,
                     "bytes": 0,
                     "content_complete": False,
                     "reason": "read_failed",
@@ -533,7 +531,7 @@ class _ProcessController:
             return result
         # Preserve complete small results for ordinary disclosure. Incomplete
         # pages use a bounded preview plus streamed files, not duplicate artifacts.
-        result = _shell_exec_result(None, final, bound_output=False)
+        result = _shell_exec_result(entry.alias, None, final, bound_output=False)
         if all(
             stream["content_complete"]
             and stream["start_offset"] == 0
@@ -541,7 +539,7 @@ class _ProcessController:
             for stream in (result["stdout"], result["stderr"])
         ):
             return result
-        result = _shell_exec_result(None, final)
+        result = _shell_exec_result(entry.alias, None, final)
         for name in ("stdout", "stderr"):
             initial = final[1].stdout if name == "stdout" else final[1].stderr
             projection = result["stdout"] if name == "stdout" else result["stderr"]
@@ -614,13 +612,16 @@ class _ProcessController:
         async with self._admission_lock:
             self._assert_open()
             process_id = self._reserve_reference()
+            target = self._environment.select_files(".", alias=alias)
             started = await self._environment.processes.start(
                 request,
-                alias=alias,
+                alias=target.alias,
                 required_actions=_PROCESS_OBSERVATION_ACTIONS,
                 expected_mount_id=expected_mount_id,
             )
-            entry = _ProcessEntry(process_id=process_id, handle=started.process.handle, latest=started.process)
+            entry = _ProcessEntry(
+                alias=target.alias, process_id=process_id, handle=started.process.handle, latest=started.process
+            )
             try:
                 if watch:
                     entry.watcher = asyncio.create_task(self._watch(entry), name=f"{process_id}-completion")
@@ -712,7 +713,7 @@ class _ProcessController:
             entry = self._entry(process_id)
             if alias is not None:
                 selected = self._environment.select_files(".", alias=alias).resolved_path
-                if selected.execution_id != entry.handle.execution_id:
+                if alias != entry.alias or selected.execution_id != entry.handle.execution_id:
                     raise EnvironmentInvocationError(
                         "Process reference conflicts with alias.", code="environment_request_invalid"
                     )
@@ -726,13 +727,16 @@ class _ProcessController:
             }
         async with self._admission_lock:
             self._assert_open()
-            result = await self._environment.processes.list(alias=alias, limit=limit)
+            target = self._environment.select_files(".", alias=alias)
+            result = await self._environment.processes.list(alias=target.alias, limit=limit)
             items: list[ProcessSummaryProjection] = []
             for info in result.processes:
                 entry = next((item for item in self._entries.values() if item.handle == info.handle), None)
                 if entry is None:
                     ref = self._reserve_reference()
-                    entry = _ProcessEntry(process_id=ref, handle=info.handle, latest=info, discovered=True)
+                    entry = _ProcessEntry(
+                        alias=target.alias, process_id=ref, handle=info.handle, latest=info, discovered=True
+                    )
                     entry.model_visible.set()
                     self._entries[ref] = entry
                 else:
@@ -1107,6 +1111,7 @@ def _process_observation(
 
 
 def _shell_exec_result(
+    alias: str,
     process_id: str | None,
     observation: tuple[ProcessInfo, ProcessReadOutputResult],
     *,
@@ -1122,6 +1127,7 @@ def _shell_exec_result(
         redact_output=process_id is not None,
     )
     result: ShellExecSuccess = {
+        "alias": alias,
         "ok": True,
         "status": projected["status"],
         "stdin_open": projected["stdin_open"],

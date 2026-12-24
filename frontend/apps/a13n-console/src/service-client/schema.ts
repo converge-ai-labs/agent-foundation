@@ -11207,6 +11207,8 @@ export interface components {
      * @description Match a logical path or a glob anchored by a literal component.
      */
     FilePathTrigger: {
+      /** Alias */
+      alias?: string | null;
       /**
        * @description discriminator enum property added by openapi-typescript
        * @enum {string}

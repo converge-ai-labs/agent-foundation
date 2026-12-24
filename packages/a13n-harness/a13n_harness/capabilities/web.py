@@ -154,7 +154,6 @@ class WebCapability(AbstractCapability[AgentContext]):
             configuration=self.configuration,
             search_backends=attachment.search_backends,
             scrape_backends=attachment.scrape_backends,
-            files=ctx.deps.environment.files,
             file_scopes=ctx.deps.environment,
         ).get_toolset(native_tools=self.get_native_tools())
 

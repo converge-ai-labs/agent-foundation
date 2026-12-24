@@ -58,6 +58,11 @@ class ScopedFileOperator:
     def select_files(self, path: str) -> FileScopeSelection:
         return self._resolve(path)
 
+    async def resolve_write_path(self, path: str) -> str:
+        """Use the live target's path syntax before creating a write's parent directories."""
+        async with self._prepare(self._resolve(path), EnvironmentAction.FILE_WRITE_TEXT) as prepared:
+            return prepared.selected.path
+
     async def discover_documents(self, request: FileDocumentRequest) -> AsyncGenerator[FileDocument]:
         selected = self._resolve(request.root)
         async with AsyncExitStack() as stack:
@@ -251,8 +256,9 @@ class ScopedFileOperator:
         *,
         replace: bool = False,
     ) -> FileCopyResult:
-        async with self._prepare(self._resolve(source), EnvironmentAction.FILE_COPY_SOURCE) as src:
-            async with self._prepare(self._resolve(destination), EnvironmentAction.FILE_COPY_DESTINATION) as dst:
+        source_selection, destination_selection = self._resolve(source), self._resolve(destination)
+        async with self._prepare(source_selection, EnvironmentAction.FILE_COPY_SOURCE) as src:
+            async with self._prepare(destination_selection, EnvironmentAction.FILE_COPY_DESTINATION) as dst:
                 return await copy_prepared(src, dst, replace=replace)
 
 

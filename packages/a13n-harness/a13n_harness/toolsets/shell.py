@@ -70,8 +70,7 @@ _CommandCwd = Annotated[
     str | None,
     Field(
         description=(
-            "Working directory. An absolute path selects its Environment mount by advertised root and must "
-            "agree with alias; a relative path resolves within the selected/default mount. "
+            "Absolute or relative working directory on the selected mount. "
             "Omit to use that mount's configured working directory."
         )
     ),
@@ -81,7 +80,7 @@ _MountAlias = Annotated[
     Field(
         description=(
             "Existing Environment mount name from the active context, not a command or process label. "
-            "Do not invent an alias. Omit for the default mount; an absolute command cwd or a process_id "
+            "Do not invent an alias. Omit for the default mount. A process_id "
             "selects its own mount."
         )
     ),
@@ -206,9 +205,10 @@ class ShellToolset:
         alias: str | None,
         expected_mount_id: str | None,
     ) -> ShellExecToolResult:
+        target = self._environment.select_files(".", alias=alias)
         result = await self._environment.shell.exec_captured(
             request,
-            alias=alias,
+            alias=target.alias,
             expected_mount_id=expected_mount_id,
         )
         await emit_capability_event(
@@ -223,6 +223,7 @@ class ShellToolset:
             dict[str, JsonValue],
             {
                 "ok": True,
+                "alias": target.alias,
                 "status": _project_status(result.status),
                 "stdin_open": False,
                 "stdout": _project_capture(result.output.stdout),
