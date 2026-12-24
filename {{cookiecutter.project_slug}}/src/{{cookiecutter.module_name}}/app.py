@@ -25,7 +25,7 @@ async def summary(workspace_id: WorkspaceId) -> Summary:
 def definition() -> AppDefinition:
     return AppDefinition(
         app_id={{ cookiecutter.app_id | tojson }},
-        name={{ cookiecutter.project_name | tojson }},
+        name="{{ cookiecutter.project_name | replace('\\', '\\\\') | replace('"', '\\"') | replace('\x7f', '\\u007f') }}",
 {% if cookiecutter.surface != 'frontend-only' %}        routers=(router,),
 {% endif %}{% if cookiecutter.surface != 'backend-only' %}        frontend=Frontend("{{ cookiecutter.module_name }}", "static", entry="index.js", styles=("index.css",)),
 {% endif %}    )
