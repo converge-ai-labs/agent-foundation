@@ -195,6 +195,7 @@ def search(root: Path, path: Path, request: dict, config: dict) -> dict:
                 request["context_lines"],
                 request["max_line_length"],
                 min(request["max_file_bytes"], config["max_file_bytes"]),
+                request["max_file_bytes"],
             )
         except OSError:
             if single_file:

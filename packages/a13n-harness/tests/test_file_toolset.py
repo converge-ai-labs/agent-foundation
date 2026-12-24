@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from a13n_harness.environment.files import FileEntriesResult, FileMetadata
+from a13n_harness.environment.files import FileEntriesResult, FileMetadata, FileTextSearchRequest
 from a13n_harness.providers.environment.direct_local.files import LocalFileOperator
 from a13n_harness.toolsets.files import FileTextEdit, FileToolset
 from a13n_harness.toolsets.output import disclose_sequence_field
@@ -242,6 +242,33 @@ async def test_exact_edits_are_agent_friendly_and_failed_batch_is_not_published(
     }
     assert observed[1]["ok"] is True
     assert target.read_text() == "alpha\ngamma\ngamma\n"
+
+
+@pytest.mark.parametrize("max_matches", [1, 10])
+async def test_grep_skips_files_that_grow_past_the_limit_after_stat(tmp_path, monkeypatch, max_matches):
+    files = LocalFileOperator(
+        root=tmp_path,
+        policy=DirectLocalFilePolicy(max_value_bytes=1024),
+        execution_id="growing-log",
+        generation="test",
+    )
+    path = tmp_path / "events.log"
+    size = path.write_bytes(b"needle\nneedle\n")
+    request = FileTextSearchRequest(
+        root=path.as_posix(), pattern="needle", max_matches=max_matches, max_file_bytes=size
+    )
+    assert len((await files.search_text(request)).matches) == min(max_matches, 2)
+    original_open = Path.open
+
+    def grow_before_read(self, mode="r", *args, **kwargs):
+        if self == path and mode == "rb":
+            with original_open(path, "ab") as writer:
+                writer.write(b"more\n")
+        return original_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", grow_before_read)
+    result = await files.search_text(request)
+    assert not result.matches and not result.has_more
 
 
 @pytest.mark.parametrize("suffix", [b"\x00", b"\xff"])
