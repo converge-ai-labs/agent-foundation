@@ -10,6 +10,7 @@ from types import TracebackType
 
 import httpx2
 import pytest
+from a13n_harness import RunConfiguration
 from a13n_harness.models import ModelHttpRetryConfig, create_model_http_client
 from a13n_harness.providers.model.credentials import ApiKeyCredential
 from a13n_harness.providers.model.routes import build_api_key_model
@@ -96,7 +97,9 @@ async def test_no_proxy_uses_direct_transport_with_retries(
     async with _http_endpoint() as (proxy, proxy_requests), _http_endpoint(statuses=(503, 200)) as (origin, requests):
         monkeypatch.setenv("http_proxy", proxy)
         monkeypatch.setenv(variable, bypass)
-        async with create_model_http_client() as client:
+        async with create_model_http_client(
+            configuration=RunConfiguration(private_network_access="allow_local")
+        ) as client:
             response = await client.get(f"{origin}/model")
         assert response.status_code == 200
         assert len(requests) == 2

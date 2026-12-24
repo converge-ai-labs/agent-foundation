@@ -355,6 +355,16 @@
             "title": "Plugins",
             "type": "array"
           },
+          "private_network_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrivateNetworkAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "respect_mcp_annotations": {
             "default": false,
             "title": "Respect Mcp Annotations",
@@ -626,6 +636,16 @@
             "maxItems": 128,
             "title": "Plugins",
             "type": "array"
+          },
+          "private_network_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrivateNetworkAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "respect_mcp_annotations": {
             "default": false,
@@ -23164,6 +23184,13 @@
         "title": "PrincipalSummary",
         "type": "object"
       },
+      "PrivateNetworkAccess": {
+        "enum": [
+          "deny",
+          "allow_local"
+        ],
+        "type": "string"
+      },
       "ProcessStatusProjection": {
         "properties": {
           "cleanup": {
@@ -25821,6 +25848,10 @@
             },
             "title": "Extensions",
             "type": "object"
+          },
+          "private_network_access": {
+            "$ref": "#/components/schemas/PrivateNetworkAccess",
+            "default": "deny"
           }
         },
         "title": "RunConfiguration",
@@ -25851,6 +25882,10 @@
             },
             "title": "Extensions",
             "type": "object"
+          },
+          "private_network_access": {
+            "$ref": "#/components/schemas/PrivateNetworkAccess",
+            "default": "deny"
           }
         },
         "title": "RunConfiguration",
@@ -28411,6 +28446,16 @@
               }
             ]
           },
+          "private_network_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrivateNetworkAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "title": {
             "anyOf": [
               {
@@ -28950,6 +28995,16 @@
               }
             ]
           },
+          "private_network_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrivateNetworkAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "title": {
             "anyOf": [
               {
@@ -29105,6 +29160,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/SessionPreview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "private_network_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrivateNetworkAccess"
               },
               {
                 "type": "null"

@@ -91,7 +91,7 @@ async def open_record_store(
     settings = runtime.settings.providers
     async with (
         open_http(
-            runtime.endpoint_policy.for_run(configuration or RunConfiguration()),
+            runtime.endpoint_policy if configuration is None else runtime.endpoint_policy.for_run(configuration),
             timeout=settings.operation_seconds,
             max_bytes=settings.response_bytes,
         ) as client,

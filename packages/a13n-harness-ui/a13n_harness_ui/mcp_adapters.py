@@ -22,6 +22,7 @@ from a13n_harness.mcp import (
     raise_initialization_status,
 )
 from a13n_harness.mcp_tasks import has_tasks, supervise_mcp_task, task_server_id, task_value
+from a13n_harness.providers.http_transport import EnvironmentProxyClient, GuardedHTTPTransport
 from a13n_harness.tool_execution import StoredToolExecution
 from a13n_harness.tools.prefix import BoundedPrefixToolset
 from anyio import CancelScope, to_thread
@@ -364,8 +365,10 @@ def _no_redirect_client(
     async def authorize(request: httpx2.Request) -> None:
         configuration.authorize_url(str(request.url))
 
-    return httpx2.AsyncClient(
-        verify=outbound_tls_verify(),
+    verify = outbound_tls_verify()
+    return EnvironmentProxyClient(
+        GuardedHTTPTransport(configuration.private_network_access, verify=verify),
+        verify=verify,
         headers=headers,
         timeout=timeout,
         auth=auth,
@@ -373,7 +376,7 @@ def _no_redirect_client(
         event_hooks={"request": [authorize], "response": [raise_initialization_status]},
         # Configuration allows plaintext only to literal loopback. Keep that
         # request local even when the process has an HTTP/ALL proxy configured.
-        mounts={"http://": httpx2.AsyncHTTPTransport(trust_env=False)},
+        mounts={"http://": None},
     )
 
 

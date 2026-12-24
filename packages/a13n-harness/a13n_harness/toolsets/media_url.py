@@ -148,7 +148,7 @@ class MediaUrlToolset:
             content = await download_media(
                 url,
                 media_type=media_type,
-                policy=EndpointPolicy(configuration=ctx.deps.configuration),
+                policy=(ctx.deps.media_endpoint_policy or EndpointPolicy()).for_run(ctx.deps.configuration),
                 byte_limit=byte_limit,
             )
             request = MediaUnderstandingRequest(

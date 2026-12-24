@@ -1,6 +1,8 @@
+import pytest
 from a13n_harness_ui.storage.migration import DatabaseMigrator
 from alembic import command
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
 
 
 def test_model_controls_forward_upgrade_preserves_saved_configuration_and_capture(tmp_path):
@@ -57,7 +59,10 @@ def test_model_controls_forward_upgrade_preserves_saved_configuration_and_captur
                 **before_config,
                 "model_controls_json": "{}",
                 "browser_bindings_json": '["host"]',
+                "private_network_access": None,
             }
+        with engine.begin() as connection, pytest.raises(IntegrityError, match="private_network_access"):
+            connection.execute(text("UPDATE thread_configuration SET private_network_access = 'unknown'"))
         controls = next(
             c for c in inspect(engine).get_columns("thread_configuration") if c["name"] == "model_controls_json"
         )

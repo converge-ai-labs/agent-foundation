@@ -239,7 +239,7 @@ async def test_native_media_urls_are_rejected_before_sdk_download(monkeypatch, s
         configuration=RunConfiguration(allowed_hosts={"allowed.test"}),
     )
     async with model:
-        error = RunError if host == "allowed.test" else HostNotAllowedError
+        error = HostNotAllowedError if host == "denied.test" else RunError
         with pytest.raises(error):
             agent = Agent(model, capabilities=[ImageFilterCapability()])
             limits = UsageLimits(count_tokens_before_request=precount)
@@ -250,3 +250,34 @@ async def test_native_media_urls_are_rejected_before_sdk_download(monkeypatch, s
                         pass
             else:
                 await agent.run(prompt, usage_limits=limits)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("precount", [False, True])
+async def test_harness_run_refuses_native_local_media_before_model_dispatch(monkeypatch, precount):
+    from a13n_harness import AgentSpec, HarnessBuilder
+    from a13n_harness.errors import RunError
+    from a13n_harness.providers.model.credentials import ApiKeyCredential
+    from a13n_harness.providers.model.routes import build_api_key_model
+    from pydantic_ai.messages import ImageUrl
+    from pydantic_ai.usage import UsageLimits
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("native local media must not reach SDK download or model HTTP under deny")
+
+    monkeypatch.setattr("pydantic_ai.models.openai._chat_model._download_item", unexpected)
+    monkeypatch.setattr("pydantic_ai.models.anthropic._download_item", unexpected)
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", unexpected)
+    model = await build_api_key_model(
+        "anthropic:fixture" if precount else "openai-chat:fixture",
+        ApiKeyCredential(api_key="fixture"),
+        base_url="https://public.test/v1",
+    )
+    async with model:
+        agent = HarnessBuilder().build(AgentSpec(), output_type=str, model=model)
+        with pytest.raises(RunError) as caught:
+            await agent.run(
+                [ImageUrl("https://public.test/image.png", force_download="allow-local")],
+                usage_limits=UsageLimits(count_tokens_before_request=precount),
+            )
+        assert caught.value.code == "model_media_url_unsupported"

@@ -2661,6 +2661,7 @@ def _configuration_record(thread_id: str, value: ThreadConfiguration) -> ThreadC
         agent_source_kind=value.agent_source.kind,
         agent_source_id=value.agent_source.id,
         default_model_id=value.default_model_id,
+        private_network_access=value.private_network_access,
         model_controls_json=value.model_controls.model_dump_json(exclude_none=True),
         working_directory_mode=value.working_directory_mode,
         local_roots_json=_json_list(value.local_roots),
@@ -2680,6 +2681,7 @@ def _assign_configuration(record: ThreadConfigurationRecord, value: ThreadConfig
     record.agent_source_kind = value.agent_source.kind
     record.agent_source_id = value.agent_source.id
     record.default_model_id = value.default_model_id
+    record.private_network_access = value.private_network_access
     record.model_controls_json = value.model_controls.model_dump_json(exclude_none=True)
     record.working_directory_mode = value.working_directory_mode
     record.local_roots_json = _json_list(value.local_roots)
@@ -2732,6 +2734,7 @@ def _configuration_value(record: ThreadConfigurationRecord) -> ThreadConfigurati
         ),
         local_roots=_parse_list(record.local_roots_json),
         default_model_id=record.default_model_id,
+        private_network_access=record.private_network_access,
         model_controls=ModelControlSelection.model_validate_json(record.model_controls_json),
         environment_profile_id=record.environment_profile_id,
         environment_bindings=tuple(

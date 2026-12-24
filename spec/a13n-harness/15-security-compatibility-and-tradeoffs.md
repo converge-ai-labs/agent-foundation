@@ -119,6 +119,8 @@ Trusted definition composition selects Web behavior; `RunBindings.web` supplies 
 
 Search results, remote pages, media, converted documents, and skill resources are untrusted content with provenance. They cannot contribute Identity, policy, credentials, tool authority, or an Environment adapter. Live clients, response handles, temporary native paths, and raw credential-bearing URLs are excluded from model projections and portable state. Optional parser and provider packages remain inert until trusted code explicitly composes their owning Capability.
 
+Owned direct transports enforce [Run network policy](22-provider-subsystem.md#outbound-endpoint-policy). Operator-configured proxies, trusted managed links and independently owned SDK or Environment traffic retain their own network authority. Use deployment network isolation to constrain traffic outside the owned transports.
+
 ## Operator-controlled Outbound TLS
 
 Application-owned outbound HTTP clients verify destination certificate chains and hostnames by default. The trusted operator can set `A13N_OUTBOUND_TLS_VERIFY=false` in the Host process environment to disable those checks. Unset or `true` keeps verification enabled; values are case-insensitive with surrounding whitespace ignored, and any other value fails client construction without echoing the value. Service also validates this shared process input at startup rather than treating it as a section setting.

@@ -32,21 +32,29 @@ async def _close(close: Callable[[], Awaitable[None]]) -> None:
         _logger.warning("Web transport cleanup failed", extra={"cleanup_error_type": type(error).__name__})
 
 
-def provider_client() -> httpx2.AsyncClient:
-    return httpx2.AsyncClient(verify=outbound_tls_verify(), timeout=30, follow_redirects=False)
+def provider_client(policy: EndpointPolicy | None = None) -> httpx2.AsyncClient:
+    from a13n_harness.providers.http_transport import EnvironmentProxyClient, GuardedHTTPTransport
+
+    verify = outbound_tls_verify()
+    return EnvironmentProxyClient(
+        GuardedHTTPTransport((policy or EndpointPolicy()).effective_private_network_access, verify=verify),
+        verify=verify,
+        timeout=30,
+        follow_redirects=False,
+    )
 
 
 class WebProviderTransport:
     def __init__(
         self,
         *,
-        client_factory: Callable[[], httpx2.AsyncClient] = provider_client,
+        client_factory: Callable[[], httpx2.AsyncClient] | None = None,
         endpoint_policy: EndpointPolicy | None = None,
         client: httpx2.AsyncClient | None = None,
     ) -> None:
         self._client = client
-        self._clients = client_factory
         self._policy = endpoint_policy or EndpointPolicy(require_https=True)
+        self._clients = client_factory or (lambda: provider_client(self._policy))
 
     async def exchange_json(
         self,

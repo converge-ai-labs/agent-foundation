@@ -110,12 +110,14 @@ async def test_service_proxy_keeps_run_literal_host_restrictions(monkeypatch: py
 
 
 @pytest.mark.parametrize("proxied", [False, True])
-async def test_service_uses_native_transport_without_pre_resolution(
+async def test_service_routes_to_native_proxy_or_guarded_direct_transport(
     monkeypatch: pytest.MonkeyPatch, clean_environment: None, proxied: bool
 ) -> None:
     from a13n_service.settings import load_settings
 
     monkeypatch.setenv("A13N_PROVIDERS__REQUIRE_HTTPS", "false")
+    if not proxied:
+        monkeypatch.setenv("A13N_PROVIDERS__PRIVATE_NETWORK_ACCESS", "allow_local")
     policy = load_settings().providers.endpoint_policy
 
     async with proxy_server() as (server, requests):
@@ -132,9 +134,10 @@ async def test_service_uses_native_transport_without_pre_resolution(
         assert requests[0].startswith(b"GET http://proxy-only.test/read HTTP/1.1")
 
 
-async def test_service_direct_transport_keeps_response_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_service_direct_transport_keeps_response_bounds(clean_environment: None) -> None:
+    policy = EndpointPolicy(configuration=RunConfiguration(private_network_access="allow_local"))
     async with proxy_server() as (server, requests):
-        async with open_http(EndpointPolicy(), timeout=2, max_bytes=3) as client:
+        async with open_http(policy, timeout=2, max_bytes=3) as client:
             with pytest.raises(ServiceError) as error:
                 await client.get(server + "/read")
     assert error.value.code == "payload_too_large"
@@ -163,3 +166,14 @@ async def test_service_applies_operator_tls_to_both_direct_and_proxy_pools(
             context = transport._pool._ssl_context
             assert context.verify_mode == getattr(ssl, verify_mode)
             assert context.check_hostname is (verify_mode == "CERT_REQUIRED")
+
+
+async def test_external_envd_verification_uses_guarded_transport(clean_environment):
+    from a13n_harness.environment.errors import EnvironmentProviderError
+    from a13n_service.providers.envd import verify
+
+    async with proxy_server() as (server, requests):
+        with pytest.raises(EnvironmentProviderError) as refused:
+            await verify(server, "test-credential", EndpointPolicy(), device_id=None)
+    assert refused.value.code == "provider_endpoint_denied"
+    assert requests == []

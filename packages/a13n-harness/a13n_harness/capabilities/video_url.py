@@ -15,6 +15,7 @@ from a13n_harness.context import AgentContext
 from a13n_harness.filters.video_url import project_media_input
 from a13n_harness.media_profile import model_profile
 from a13n_harness.model_context import ModelContextCoordinatorCapability
+from a13n_harness.models.configuration import validate_model_media
 from a13n_harness.spec import HarnessModelCharacteristics
 from a13n_harness.toolsets.media_url import MediaUrlToolset
 
@@ -44,6 +45,9 @@ class VideoUrlCapability(AbstractCapability[AgentContext]):
         ctx: RunContext[AgentContext],
         request_context: ModelRequestContext,
     ) -> ModelRequestContext:
+        configuration = ctx.deps.configuration
+        if configuration.private_network_access == "deny":
+            validate_model_media(request_context.messages, configuration)
         messages = self.project_for_model(
             request_context.messages,
             request_context.model,

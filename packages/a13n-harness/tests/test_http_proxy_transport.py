@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import os
+import socket
 import ssl
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
+import anyio
 import httpx2
 import pytest
-from a13n_harness.providers.http_transport import EnvironmentProxyClient
+from a13n_harness import RunConfiguration
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
+from a13n_harness.providers.http_transport import EnvironmentProxyClient, GuardedHTTPTransport
+from a13n_harness.providers.ssrf import PrivateNetworkError
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -291,13 +296,17 @@ async def test_owned_clients_verify_self_signed_https_unless_operator_opts_out(
     from a13n_harness.models.transport import create_model_http_client
     from a13n_harness.providers.web.transport import provider_client
 
+    configuration = RunConfiguration(private_network_access="allow_local")
+
     @asynccontextmanager
     async def open_client(kind: str, url: str):
         if kind == "model":
-            async with create_model_http_client(timeout=2, connect=2, retry=None) as client:
+            async with create_model_http_client(
+                timeout=2, connect=2, retry=None, configuration=configuration
+            ) as client:
                 yield client
         elif kind == "web":
-            async with provider_client() as client:
+            async with provider_client(EndpointPolicy(configuration=configuration)) as client:
                 yield client
         else:
             transport = HttpTransport(url, "test-credential", verify=outbound_tls_verify(), request_timeout=2)
@@ -351,3 +360,45 @@ async def test_injected_transport_keeps_its_verified_tls_policy(
         ) as client:
             with pytest.raises(httpx2.ConnectError, check=rejected_certificate):
                 await client.get(f"https://127.0.0.1:{port}/")
+
+
+@pytest.mark.parametrize("no_proxy", [False, True])
+async def test_guard_refuses_loopback_on_direct_routes(monkeypatch, no_proxy):
+    async with endpoint() as (port, requests):
+        if no_proxy:
+            monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:8181")
+            monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        async with EnvironmentProxyClient(GuardedHTTPTransport("deny")) as client:
+            with pytest.raises(PrivateNetworkError):
+                await client.get(f"http://127.0.0.1:{port}/")
+    assert requests == []
+
+
+async def test_guard_falls_back_across_addresses_and_keeps_tls_origin(monkeypatch, tls_contexts):
+    server, verify = tls_contexts
+    real_resolve = anyio.getaddrinfo
+    names = []
+    sni = []
+
+    async def resolve(host, *args, **kwargs):
+        if host not in {"localhost", "origin.test"}:
+            return await real_resolve(host, *args, **kwargs)
+        names.append(host)
+        return [
+            (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("::1", 0, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 0)),
+        ]
+
+    monkeypatch.setattr(anyio, "getaddrinfo", resolve)
+    server.set_servername_callback(lambda _sock, name, _ctx: sni.append(name))
+    try:
+        async with endpoint(context=server) as (port, requests):
+            async with EnvironmentProxyClient(GuardedHTTPTransport("allow_local", verify=verify)) as client:
+                for name in ("localhost", "origin.test"):
+                    response = await client.get(f"https://{name}:{port}/")
+                    assert response.text == "ok"
+    finally:
+        server.set_servername_callback(None)
+    assert names == sni == ["localhost", "origin.test"]
+    for name, request in zip(names, requests, strict=True):
+        assert f"Host: {name}:{port}\r\n".encode() in request

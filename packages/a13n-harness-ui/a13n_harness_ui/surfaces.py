@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
-from a13n_harness import ExternalExecutionKind
+from a13n_harness import ExternalExecutionKind, PrivateNetworkAccess
 from a13n_harness.context_breakdown import ContextBreakdown
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
 from a13n_harness.toolsets.interaction import AskUserQuestionRequest
@@ -130,6 +130,7 @@ class AgentSourceView(SurfaceModel):
 
 
 class NewThreadDefaults(SurfaceModel):
+    private_network_access: PrivateNetworkAccess | None = Field(default=None, exclude_if=lambda value: value is None)
     project_id: str | None = Field(default=None, min_length=1, max_length=128)
     agent_id: str | None = Field(default=None, min_length=1, max_length=128)
     default_model_id: str | None = Field(default=None, min_length=1, max_length=128)
@@ -145,6 +146,7 @@ class NewThreadDefaults(SurfaceModel):
 
 
 class ThreadConfigurationView(SurfaceModel):
+    private_network_access: PrivateNetworkAccess | None = None
     version: int = Field(ge=1)
     project_id: str | None = Field(default=None, min_length=1, max_length=128)
     agent_source: AgentSourceView
@@ -1074,6 +1076,7 @@ class ThreadSelectorCatalog(SurfaceModel):
 
 
 class ThreadConfigurationPatch(SurfaceModel):
+    private_network_access: PrivateNetworkAccess | None = None
     project_id: str | None = Field(default=None, min_length=1, max_length=128)
     agent_id: str | None = Field(default=None, min_length=1, max_length=128)
     default_model_id: str | None = Field(default=None, min_length=1, max_length=128)
@@ -1096,7 +1099,10 @@ class ThreadConfigurationPatch(SurfaceModel):
             raise ValueError("Choose either inherited or custom working directories")
         values = self.model_dump(exclude_unset=True)
         for name, value in values.items():
-            if name not in {"project_id", "default_model_id", "default_environment"} and value is None:
+            if (
+                name not in {"project_id", "default_model_id", "default_environment", "private_network_access"}
+                and value is None
+            ):
                 raise ValueError(f"{name} cannot be null when supplied")
             if name != "environment_bindings" and isinstance(value, tuple) and len(value) != len(set(value)):
                 raise ValueError(f"{name} must be unique and ordered")

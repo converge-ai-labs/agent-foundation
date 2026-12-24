@@ -1459,6 +1459,7 @@ def _configuration(value: ResolvedThreadConfiguration) -> ThreadConfigurationVie
         project_id=value.project_id,
         agent_source=AgentSourceView.from_stored(value.agent_source),
         default_model_id=value.default_model_id,
+        private_network_access=value.private_network_access,
         model_controls=value.model_controls,
         working_directory_mode=value.working_directory_mode,
         local_roots=value.local_roots,

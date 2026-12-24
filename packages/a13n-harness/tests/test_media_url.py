@@ -40,7 +40,6 @@ from pydantic_ai.usage import RequestUsage
 pytestmark = pytest.mark.anyio
 KINDS = [("image", "image/png"), ("video", "video/mp4"), ("audio", "audio/wav")]
 URL = "https://cdn.example.com/resource"
-_ASYNC_CLIENT = httpx2.AsyncClient
 
 
 class Understanding:
@@ -70,6 +69,7 @@ def context(*, native=None, provider=None, limit=8, profile=None):
                 audio_input={"max_audio_bytes": limit},
             ),
             configuration=RunConfiguration(),
+            media_endpoint_policy=None,
             file_media_understanding=provider,
             usage_attribution=ModelUsageBinding.standalone(source="test").ledger,
         ),
@@ -86,8 +86,8 @@ def mock_download(monkeypatch, mime, *, content=b"media bytes", headers=None):
         return httpx2.Response(200, headers=headers if headers is not None else {"content-type": mime}, **kwargs)
 
     monkeypatch.setattr(
-        "a13n_harness._media_urls.httpx2.AsyncClient",
-        lambda **kwargs: _ASYNC_CLIENT(transport=httpx2.MockTransport(handler), **kwargs),
+        "a13n_harness._media_urls.GuardedHTTPTransport",
+        lambda *args, **kwargs: httpx2.MockTransport(handler),
     )
     return calls
 
@@ -406,3 +406,25 @@ async def test_profile_rejected_audio_without_reader_never_reads_body(monkeypatc
     profile = ModelProfile(supported_audio_media_types=frozenset({"audio/wav"}))
     result = await MediaUrlToolset().read_media_url(context(native="audio", provider=provider, profile=profile), URL)
     assert result["error"]["code"] == "media_understanding_unavailable"
+
+
+@pytest.mark.parametrize("require_https", [True, False])
+async def test_media_uses_host_policy_without_web_capability(monkeypatch, require_https):
+    from a13n_harness.providers.endpoint_policy import EndpointPolicy
+
+    ctx = context(native="image")
+    ctx.deps.configuration = RunConfiguration(private_network_access="allow_local")
+    ctx.deps.media_endpoint_policy = EndpointPolicy(require_https=require_https, private_network_ceiling="deny")
+    checked = []
+
+    async def resolve(host, *, private_network_access, timeout):
+        from a13n_harness.providers.ssrf import PrivateNetworkError
+
+        checked.append((host, private_network_access))
+        raise PrivateNetworkError("Direct connections to non-public addresses are not permitted")
+
+    monkeypatch.setattr("a13n_harness.providers.ssrf.resolve_and_validate_ips", resolve)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    result = await MediaUrlToolset().read_media_url(ctx, "http://127.0.0.1/image.png")
+    assert result["error"]["code"] == "media_download_denied"
+    assert checked == ([] if require_https else [("127.0.0.1", "deny")])

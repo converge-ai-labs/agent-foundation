@@ -8,6 +8,7 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping
+from dataclasses import replace
 from functools import cached_property
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -15,6 +16,7 @@ from typing import Annotated, Any, Literal, cast, get_args, get_origin
 from urllib.parse import urlsplit
 
 from a13n_envd_client.transport import MIN_RESPONSE_BYTES
+from a13n_harness.configuration import PrivateNetworkAccess, RunConfiguration
 from a13n_harness.http import (
     FORWARD_CONTEXT_HEADERS_ENV,
     OUTBOUND_TLS_VERIFY_ENV,
@@ -842,6 +844,7 @@ class Providers(Section):
 
     http_origins: tuple[str, ...] = ()
     require_https: bool = True
+    private_network_access: PrivateNetworkAccess = "deny"
     # Exact URLs a browser authorization may return to after the connection callback, besides any page on the
     # origin of `server.public_url`, where the Console is served.
     return_urls: tuple[str, ...] = ()
@@ -895,9 +898,10 @@ class Providers(Section):
 
     @property
     def endpoint_policy(self) -> EndpointPolicy:
-        return EndpointPolicy.from_http_origins(
-            http_origins=self.http_origins,
-            require_https=self.require_https,
+        return replace(
+            EndpointPolicy.from_http_origins(http_origins=self.http_origins, require_https=self.require_https),
+            configuration=RunConfiguration(private_network_access=self.private_network_access),
+            private_network_ceiling=self.private_network_access,
         )
 
 

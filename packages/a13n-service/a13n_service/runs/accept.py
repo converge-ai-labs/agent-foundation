@@ -229,9 +229,7 @@ class Source:
             else "pinned"
             if entry.agent_revision_id
             else "default",
-            options=options.model_copy(
-                update={"overrides": overrides, "configuration": options.configuration or RunConfiguration()}
-            ),
+            options=options.model_copy(update={"overrides": overrides}),
             # Snapshot limits inherit even when omitted; an explicit equal steer must compare with that limit.
             options_digest=(options if isinstance(revision, definitions.SelectedSnapshot) else submitted).digest(),
             occurrence_trigger_entry_id=entry.id if entry.schedule_occurrence_id is not None else None,
@@ -393,6 +391,27 @@ async def start_run(
     from a13n_service.resources.models.service import resolve_model
 
     effective = stored.require_effective(revision.config, options.overrides, revision_id=revision.definition_id)
+    inherited = source.revision_selection in {"inherited", "snapshot"} or source.trigger == "spawned"
+    configuration = options.configuration
+    if configuration is None:
+        if inherited:
+            configuration = RunConfiguration()
+        else:
+            owner = await session.get_one(SessionRow, thread.session_id)
+            configuration = RunConfiguration(
+                private_network_access=owner.private_network_access or effective.private_network_access or "deny"
+            )
+        options = options.model_copy(update={"configuration": configuration})
+    if (
+        not inherited
+        and configuration.private_network_access == "allow_local"
+        and runtime.endpoint_policy.private_network_ceiling == "deny"
+    ):
+        raise invalid(
+            "configuration.private_network_access",
+            "private_network_access_denied",
+            message="The Service operator does not allow Runs to connect directly to private networks.",
+        )
     model = await resolve_model(
         session,
         principal,

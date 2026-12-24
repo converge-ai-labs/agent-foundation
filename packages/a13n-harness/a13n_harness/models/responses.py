@@ -32,6 +32,8 @@ from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import InvalidStatus, SecurityError
 
 from a13n_harness.http import EndpointValidator, outbound_tls_verify
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
+from a13n_harness.providers.ssrf import resolve_and_validate_ips
 
 
 class _ResponsesConnection(ClientConnection):
@@ -154,10 +156,24 @@ class ResponsesModel(OpenAIResponsesModel):
         endpoint = endpoint.copy_with(path=endpoint.path.rstrip("/") + "/responses")
         if self.endpoint_policy is not None:
             await self.endpoint_policy.validate(str(endpoint))
+        options = _websocket_options(str(endpoint), self.max_response_bytes, self._response_headers)
+        if options["proxy"] is None:
+            policy = self.endpoint_policy
+            _, timeout = self._build_request_options(settings)
+            try:
+                ips = await resolve_and_validate_ips(
+                    endpoint.host,
+                    private_network_access=policy.effective_private_network_access
+                    if isinstance(policy, EndpointPolicy)
+                    else "deny",
+                    timeout=self._resolve_websocket_timeout(timeout).connect,
+                )
+            except (OSError, TimeoutError):
+                # DNS availability can fall back to HTTP; endpoint policy refusal cannot.
+                return None
+            options["host"] = ips[0]
         self._connection_options.clear()
-        self._connection_options.update(
-            _websocket_options(str(endpoint), self.max_response_bytes, self._response_headers)
-        )
+        self._connection_options.update(options)
         if self.max_response_bytes is not None:
             # A byte budget belongs to one response, not multiplexed unrelated requests.
             self.profile["openai_responses_supports_websocket_stream_id"] = False

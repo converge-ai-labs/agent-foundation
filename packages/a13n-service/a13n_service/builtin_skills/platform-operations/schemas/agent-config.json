@@ -1158,6 +1158,13 @@
       "title": "PluginSelection",
       "type": "object"
     },
+    "PrivateNetworkAccess": {
+      "enum": [
+        "deny",
+        "allow_local"
+      ],
+      "type": "string"
+    },
     "PublicDestinations": {
       "additionalProperties": false,
       "properties": {
@@ -2575,6 +2582,17 @@
       "maxItems": 128,
       "title": "Plugins",
       "type": "array"
+    },
+    "private_network_access": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PrivateNetworkAccess"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "respect_mcp_annotations": {
       "default": false,

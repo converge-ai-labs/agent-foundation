@@ -7,6 +7,7 @@ selections, immutable facts) and cross-row pointer agreement are the triggers de
 from datetime import datetime
 from typing import Any
 
+from a13n_harness import PrivateNetworkAccess
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
@@ -64,6 +65,7 @@ class SessionRow(AppOwned, Stamped, Base):
     __table_args__ = (
         app_context_requires_owner(),
         Index("ix_sessions_workspace_updated", "workspace_id", "updated_at", "id"),
+        CheckConstraint("private_network_access IN ('deny', 'allow_local')", name="private_network_access"),
         CheckConstraint("purpose IN ('conversation', 'memory_organization')", name="purpose"),
         UniqueConstraint("workspace_id", "id"),
         ForeignKeyConstraint(["organization_id", "workspace_id"], ["workspaces.organization_id", "workspaces.id"]),
@@ -80,6 +82,7 @@ class SessionRow(AppOwned, Stamped, Base):
     organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"))
     workspace_id: Mapped[str]
     auto_recreate_lost_environment: Mapped[bool] = mapped_column(server_default=text("true"))
+    private_network_access: Mapped[PrivateNetworkAccess | None] = mapped_column(String(11))
     title: Mapped[str | None] = mapped_column(String(256))
     origin: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     labels: Mapped[dict] = mapped_column(JSONB)

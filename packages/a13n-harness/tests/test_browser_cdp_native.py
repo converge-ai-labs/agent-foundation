@@ -15,13 +15,16 @@ from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from a13n_harness import RunConfiguration
 from a13n_harness.capabilities import BrowserUseCapability
 from a13n_harness.capabilities.browser import BrowserError
 from a13n_harness.capabilities.browser.actions import Fill, Press, Ref
 from a13n_harness.capabilities.browser.cdp import Chromium
 from a13n_harness.capabilities.browser.geometry import BrowserSize, ViewportSize
 from a13n_harness.capabilities.browser.scope import CdpBrowserBackend
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
 
+LOCAL = EndpointPolicy(configuration=RunConfiguration(private_network_access="allow_local"))
 pytestmark = pytest.mark.anyio
 HTML = b"""<!doctype html><title>Harness CDP fixture</title><input aria-label="Message"><button onclick="document.querySelector('output').textContent='clicked'">Submit</button><output></output>"""
 
@@ -68,7 +71,7 @@ def _launch_browser(request):
             if process.poll() is None and url is not None:
 
                 async def close_browser():
-                    connection = await Chromium.connect(url)
+                    connection = await Chromium.connect(url, endpoint_policy=LOCAL)
                     try:
                         await connection.close_browser()
                     finally:
@@ -108,7 +111,7 @@ def isolated_backend(shared_browser):
 
     @asynccontextmanager
     async def open_backend():
-        browser = await Chromium.connect(endpoint)
+        browser = await Chromium.connect(endpoint, endpoint_policy=LOCAL)
         try:
             context_id = (await browser.send("Target.createBrowserContext", {"disposeOnDetach": True}))[
                 "browserContextId"
@@ -127,10 +130,10 @@ def isolated_backend(shared_browser):
 
 async def test_url_only_disconnect_closes_only_owned_targets(shared_browser):
     endpoint, process = shared_browser
-    existing = await Chromium.connect(endpoint)
+    existing = await Chromium.connect(endpoint, endpoint_policy=LOCAL)
     other = await existing.create()
     try:
-        async with CdpBrowserBackend.connect(endpoint) as backend:
+        async with CdpBrowserBackend.connect(endpoint, endpoint_policy=LOCAL) as backend:
             target = backend.page.target
             assert target != other.target
             assert {tab.target for tab in await backend.tabs("list")} == {target}
@@ -165,7 +168,7 @@ async def test_fill_replaces_and_clears_contenteditable(isolated_backend):
 
 async def test_empty_scope_reopens_in_its_own_window_and_resizes_content(native_browser):
     endpoint, _ = native_browser
-    runtime = await Chromium.connect(endpoint)
+    runtime = await Chromium.connect(endpoint, endpoint_policy=LOCAL)
     try:
         left, right = CdpBrowserBackend(runtime), CdpBrowserBackend(runtime)
         await left.tabs("new")
@@ -194,7 +197,7 @@ async def test_empty_scope_reopens_in_its_own_window_and_resizes_content(native_
 
 async def test_target_only_resizes_its_native_window_but_not_a_shared_window(native_browser):
     endpoint, _ = native_browser
-    runtime = await Chromium.connect(endpoint)
+    runtime = await Chromium.connect(endpoint, endpoint_policy=LOCAL)
     try:
         foreign = await runtime.create(new_window=False)
         scope = CdpBrowserBackend(runtime, new_window=True, tab_placement="target_only")
@@ -223,7 +226,7 @@ async def test_target_only_resizes_its_native_window_but_not_a_shared_window(nat
 
 async def test_input_stays_on_target_when_another_page_is_activated(native_browser, monkeypatch):
     endpoint, _ = native_browser
-    runtime = await Chromium.connect(endpoint)
+    runtime = await Chromium.connect(endpoint, endpoint_policy=LOCAL)
     try:
         left, right = CdpBrowserBackend(runtime), CdpBrowserBackend(runtime)
         for scope in (left, right):
@@ -262,7 +265,7 @@ async def test_scopes_survive_runs_reconcile_popups_and_reattach(native_browser)
     from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
     endpoint, process = native_browser
-    runtime = await Chromium.connect(endpoint)
+    runtime = await Chromium.connect(endpoint, endpoint_policy=LOCAL)
     replacement = None
     try:
         left, right = CdpBrowserBackend(runtime), CdpBrowserBackend(runtime)
@@ -324,7 +327,7 @@ async def test_scopes_survive_runs_reconcile_popups_and_reattach(native_browser)
         assert popup not in left.targets
         await runtime.close()
         assert process.returncode is None
-        replacement = await Chromium.connect(endpoint)
+        replacement = await Chromium.connect(endpoint, endpoint_policy=LOCAL)
         restored = CdpBrowserBackend(replacement)
         await restored.attach(left_target)
         assert "Observe" in await restored.interact(Press(kind="press", key="Enter"))
@@ -343,7 +346,7 @@ async def test_scopes_survive_runs_reconcile_popups_and_reattach(native_browser)
 async def test_global_and_owned_bindings_share_pages_but_not_cleanup(native_browser):
 
     endpoint, process = native_browser
-    runtime = await Chromium.connect(endpoint)
+    runtime = await Chromium.connect(endpoint, endpoint_policy=LOCAL)
     try:
         existing = {
             item["targetId"]
@@ -993,7 +996,7 @@ def _completed_downloads(browser):
 
 async def test_dialog_upload_and_popup_download(native_browser, workflow_site, tmp_path):
     endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+    async with CdpBrowserBackend.connect(endpoint, endpoint_policy=LOCAL) as backend:
         tools = BrowserUseCapability(backend).get_toolset().tools
 
         async def call(name, /, **kwargs):
@@ -1149,7 +1152,7 @@ async def test_idle_background_screenshot_preserves_foreground(native_browser):
     from a13n_harness.capabilities.browser.actions import Click, Clip, Visual
 
     endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+    async with CdpBrowserBackend.connect(endpoint, endpoint_policy=LOCAL) as backend:
         await backend.navigate(
             "data:text/html,"
             + quote("""
@@ -1244,7 +1247,7 @@ async def test_browser_tools_navigate_chromium_settings_and_host_files(native_br
     endpoint, _ = native_browser
     document = tmp_path / "browser-fixture.html"
     document.write_text("<!doctype html><title>Host file fixture</title><h1>Local browser document</h1>")
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+    async with CdpBrowserBackend.connect(endpoint, endpoint_policy=LOCAL) as backend:
         tools = BrowserUseCapability(backend).get_toolset().tools
         navigate = tools["browser_navigate"].function_schema
         assert '"verification": "passed"' in await navigate.call({"url": "chrome://settings"}, None)

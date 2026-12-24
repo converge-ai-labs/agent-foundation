@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
+from a13n_harness import PrivateNetworkAccess
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -704,6 +705,7 @@ class ThreadConfigurationRecord(Base):
     __tablename__ = "thread_configuration"
     __table_args__ = (
         CheckConstraint("version >= 1", name="version"),
+        CheckConstraint("private_network_access IN ('deny', 'allow_local')", name="private_network_access"),
         CheckConstraint(
             "working_directory_mode IN ('custom', 'project', 'coordinator', 'legacy')",
             name="working_directory_mode",
@@ -721,6 +723,7 @@ class ThreadConfigurationRecord(Base):
     project_id: Mapped[str | None] = mapped_column(String(_ID), nullable=True)
     agent_source_kind: Mapped[str] = mapped_column(String(16), nullable=False)
     agent_source_id: Mapped[str] = mapped_column(String(_ID), nullable=False)
+    private_network_access: Mapped[PrivateNetworkAccess | None] = mapped_column(String(11), nullable=True)
     default_model_id: Mapped[str | None] = mapped_column(String(_ID), nullable=True)
     model_controls_json: Mapped[str] = mapped_column(Text, nullable=False, server_default="{}")
     environment_profile_id: Mapped[str] = mapped_column(String(_ID), nullable=False)

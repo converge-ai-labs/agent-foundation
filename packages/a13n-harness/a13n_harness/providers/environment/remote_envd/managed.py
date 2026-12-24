@@ -80,6 +80,7 @@ async def managed_http_runtime(
         if credential is None:
             credential = await load_credential()
         async with HttpEnvdProviderRuntime(connection, credential) as runtime:
+            runtime._trusted_managed_link = True
             runtime._execution_scope = route if route is not None else AsyncExitStack()
             yield runtime
     except BaseException:

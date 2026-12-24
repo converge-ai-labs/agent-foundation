@@ -11,10 +11,12 @@ from urllib.parse import SplitResult, unquote, urlsplit
 import httpx2
 
 from a13n_harness.http import outbound_tls_verify
-from a13n_harness.providers.http_transport import EnvironmentProxyClient
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
+from a13n_harness.providers.http_transport import EnvironmentProxyClient, GuardedHTTPTransport
 
 from . import BrowserError
 
+_DEFAULT_ENDPOINT_POLICY = EndpointPolicy()
 _TRANSPORT_HEADERS = frozenset(
     {
         "host",
@@ -131,7 +133,13 @@ async def fetch_cdp_discovery(
         await response.aclose()
 
 
-async def discover_cdp(endpoint: str, headers: Mapping[str, str] | None = None, *, timeout: float = 5) -> CdpEndpoint:
+async def discover_cdp(
+    endpoint: str,
+    headers: Mapping[str, str] | None = None,
+    *,
+    timeout: float = 5,
+    endpoint_policy: EndpointPolicy | None = _DEFAULT_ENDPOINT_POLICY,
+) -> CdpEndpoint:
     try:
         parsed = parse_cdp_url(endpoint)
     except ValueError:
@@ -142,7 +150,11 @@ async def discover_cdp(endpoint: str, headers: Mapping[str, str] | None = None, 
         if parsed.scheme in {"ws", "wss"}:
             return CdpEndpoint(endpoint)
         verify = outbound_tls_verify()
-        transport = httpx2.AsyncHTTPTransport(verify=verify, trust_env=False)
+        transport = (
+            httpx2.AsyncHTTPTransport(verify=verify, trust_env=False)
+            if endpoint_policy is None
+            else GuardedHTTPTransport(endpoint_policy.effective_private_network_access, verify=verify, trust_env=False)
+        )
         async with (
             asyncio.timeout(timeout),
             EnvironmentProxyClient(transport, timeout=timeout, verify=verify) as client,

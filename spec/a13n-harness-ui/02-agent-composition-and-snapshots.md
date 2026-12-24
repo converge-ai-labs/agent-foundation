@@ -444,6 +444,8 @@ The preview labels semantically identical imports as unchanged. Applying any val
 
 ## Resolution
 
+Root admission resolves `private_network_access` from the Thread override, the selected Agent override, then root `run_configuration`. Child composition inherits the parent's captured Run configuration. Reconstruction uses the immutable capture; an older capture without the field keeps `allow_local`, and an explicit `deny` is preserved. Each Run uses its captured policy for owned Model, Web, media and HTTP MCP connections.
+
 The built-in [Bot source](12-bot-and-connector-ingress.md#identity-composition-and-workspace) resolves an application-owned Agent recipe from its selected Model, built-in instructions, optional custom instructions, and captured global guidance. It does not resolve a configured Agent resource or inherit that Agent's policy, children, Plugins, or MCP selections. It uses the same immutable composition and native reconstruction boundaries below.
 
 Harness UI reconstructs every root and child Agent with native `UsageLimits(request_limit=None)`, so long-running work does not inherit the Harness library's default request-count ceiling. This Host policy does not change the Harness library default, explicit child execution limits, cancellation, or model-recovery budgets.

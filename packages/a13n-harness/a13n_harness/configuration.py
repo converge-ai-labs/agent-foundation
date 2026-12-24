@@ -8,6 +8,7 @@ import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_serializer, field_validator
@@ -36,6 +37,9 @@ class HostNotAllowedError(ValueError):
     """A URL's declared hostname is outside the accepted Run's allowed hosts."""
 
 
+type PrivateNetworkAccess = Literal["deny", "allow_local"]
+
+
 class RunConfiguration(BaseModel):
     """An accepted snapshot, independent of Agent definitions and Capability configuration.
 
@@ -45,6 +49,7 @@ class RunConfiguration(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid", validate_default=True)
 
+    private_network_access: PrivateNetworkAccess = Field(default="deny", exclude_if=lambda value: value == "deny")
     allowed_hosts: frozenset[str] | None = Field(
         default=None,
         description=(

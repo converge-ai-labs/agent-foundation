@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 
-from a13n_harness.configuration import RunConfiguration
+from a13n_harness.configuration import PrivateNetworkAccess, RunConfiguration
 from a13n_harness.environment.models import EnvironmentPermissionSet
 from pydantic import (
     AfterValidator,
@@ -290,6 +290,7 @@ class SessionOrigin(_Frozen):
 class SessionCreate(_Frozen):
     # Keep historical inline Session creation digests when callers use the default.
     auto_recreate_lost_environment: bool = Field(default=True, exclude_if=lambda value: value is True)
+    private_network_access: PrivateNetworkAccess | None = Field(default=None, exclude_if=lambda value: value is None)
     title: SessionTitle | None = None
     origin: SessionOrigin | None = None
     labels: Labels = Field(default_factory=dict)
@@ -521,6 +522,7 @@ class SpaceOrganizationStatus(_Frozen):
 
 class SessionUpdate(_Frozen):
     auto_recreate_lost_environment: bool | MISSING = MISSING
+    private_network_access: PrivateNetworkAccess | MISSING | None = MISSING
     # Omission preserves the value; explicit null clears it.
     title: SessionTitle | MISSING | None = MISSING
     origin: SessionOrigin | MISSING | None = MISSING
@@ -572,6 +574,7 @@ class SessionPreview(BaseModel):
 
 class SessionView(BaseModel):
     auto_recreate_lost_environment: bool
+    private_network_access: PrivateNetworkAccess | None = None
     schedule_id: str | None = None
     model_config = ConfigDict(from_attributes=True)
     app_id: str | None = Field(default=None, json_schema_extra={"readOnly": True})

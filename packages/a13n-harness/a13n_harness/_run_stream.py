@@ -747,6 +747,7 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
             thread_id=self._previous_state.thread_id,
             instance=bindings.instance,
             configuration=bindings.configuration,
+            media_endpoint_policy=bindings.media_endpoint_policy,
             state=context_state,
             environment=environment,
             model_resolver=bindings.model_resolver,

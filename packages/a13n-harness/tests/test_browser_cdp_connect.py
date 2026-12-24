@@ -5,11 +5,14 @@ import json
 import logging
 
 import pytest
+from a13n_harness import RunConfiguration
 from a13n_harness.capabilities.browser import BrowserError
 from a13n_harness.capabilities.browser.cdp import Chromium
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from websockets.asyncio.server import serve
 
 pytestmark = pytest.mark.anyio
+LOCAL = EndpointPolicy(configuration=RunConfiguration(private_network_access="allow_local"))
 
 
 async def test_direct_cdp_headers_and_secret_free_client_logs(caplog):
@@ -25,8 +28,12 @@ async def test_direct_cdp_headers_and_secret_free_client_logs(caplog):
     caplog.set_level(logging.DEBUG, logger="websockets.client")
     async with serve(handler, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
+        with pytest.raises(BrowserError, match="Cannot connect"):
+            await Chromium.connect(f"ws://127.0.0.1:{port}/", use_proxy=False)
+        assert requests == []
         browser = await Chromium.connect(
             f"ws://127.0.0.1:{port}/devtools/browser/id?token=url-secret",
+            endpoint_policy=LOCAL,
             headers={"Authorization": "Bearer header-secret"},
             discover=False,
             timeout=1,
@@ -67,6 +74,7 @@ async def test_direct_cdp_refuses_redirect_before_forwarding_secrets(status, cap
             with pytest.raises(BrowserError, match="Cannot connect") as failure:
                 await Chromium.connect(
                     f"ws://127.0.0.1:{source_port}/?token=url-secret",
+                    endpoint_policy=LOCAL,
                     headers={"Authorization": "Bearer header-secret"},
                     discover=False,
                     timeout=1,
@@ -92,7 +100,9 @@ async def test_direct_cdp_open_timeout_is_bounded():
         try:
             async with asyncio.timeout(1):
                 with pytest.raises(BrowserError, match="Cannot connect"):
-                    await Chromium.connect(f"ws://127.0.0.1:{port}/?token=secret", discover=False, timeout=0.05)
+                    await Chromium.connect(
+                        f"ws://127.0.0.1:{port}/?token=secret", discover=False, timeout=0.05, endpoint_policy=LOCAL
+                    )
         finally:
             finished.set()
 
@@ -112,7 +122,7 @@ async def test_direct_cdp_cancellation_closes_open_socket():
     async with serve(handler, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
         with anyio.move_on_after(0.1) as cancelled:
-            await Chromium.connect(f"ws://127.0.0.1:{port}/", discover=False, timeout=5)
+            await Chromium.connect(f"ws://127.0.0.1:{port}/", discover=False, timeout=5, endpoint_policy=LOCAL)
         assert cancelled.cancel_called
         async with asyncio.timeout(1):
             await disconnected.wait()

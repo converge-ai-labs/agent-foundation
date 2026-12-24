@@ -112,7 +112,18 @@ def test_configuration_has_canonical_idempotency_digest():
     second = Message.model_validate(
         {**base, "options": {"configuration": {"allowed_hosts": ["a.test", "b.test", "a.test"]}}}
     )
-    assert Request.of("key", "message", "thread", first).digest == Request.of("key", "message", "thread", second).digest
+    legacy_digest = "e6db76b9120b054bb726e6c8d1449177d33492407bc0292e8bad4fb12fd396d4"
+    assert Request.of("key", "message", "thread", first).digest == legacy_digest
+    assert Request.of("key", "message", "thread", second).digest == legacy_digest
+    local = Message.model_validate(
+        {
+            **base,
+            "options": {
+                "configuration": {"allowed_hosts": ["a.test", "b.test"], "private_network_access": "allow_local"}
+            },
+        }
+    )
+    assert Request.of("key", "message", "thread", local).digest != legacy_digest
     denied = Message.model_validate({**base, "options": {"configuration": {"allowed_hosts": []}}})
     assert Request.of("key", "message", "thread", first).digest != Request.of("key", "message", "thread", denied).digest
 
@@ -126,7 +137,11 @@ async def test_steering_retains_or_matches_the_accepted_configuration(
     agent = await runs_kit.create_agent(service, scripted_model, execution={"steering": "boundary"}, **runs_kit.LOOKUP)
     host = urlsplit(scripted_model.url).hostname
     rule = f"regex:{re.escape(host)}" if use_regex else host
-    configuration = {"allowed_hosts": [rule], "extensions": {"example.filter": {"images": ["keep"]}}}
+    configuration = {
+        "allowed_hosts": [rule],
+        "extensions": {"example.filter": {"images": ["keep"]}},
+        "private_network_access": "allow_local",
+    }
     gate = asyncio.Event()
     # Keep the first turn open for submissions, then let its tool call create the
     # boundary where the worker picks up the equal-config steer.
@@ -188,6 +203,7 @@ async def test_async_child_inherits_the_parent_configuration(service, scripted_m
     configuration = {
         "allowed_hosts": [urlsplit(scripted_model.url).hostname],
         "extensions": {"example.filter": {"image": "keep"}},
+        "private_network_access": "allow_local",
     }
     scripted_model.call(
         "delegate", {"subagent_name": "helper", "prompt": "compute"}, call_id="call_d", to="Role: coordinator"
@@ -219,7 +235,10 @@ async def test_initial_url_input_is_denied_before_any_request(service, scripted_
 
     agent = await runs_kit.create_agent(service, scripted_model)
     # Input preparation must authorize its URL before making any HTTP or Model request.
-    configuration = {"allowed_hosts": [urlsplit(scripted_model.url).hostname]}
+    configuration = {
+        "allowed_hosts": [urlsplit(scripted_model.url).hostname],
+        "private_network_access": "allow_local",
+    }
     async with listen(app) as url:
         message = runs_kit.message(agent, "start", options={"configuration": configuration})
         denied_url = url.replace("127.0.0.1", "localhost")
@@ -231,3 +250,88 @@ async def test_initial_url_input_is_denied_before_any_request(service, scripted_
     assert run["status"] == "failed", run
     assert run["failure"]["code"] == "invalid_argument"
     assert called == []
+
+
+async def test_private_network_access_precedence_and_session_clear(service, scripted_model, runs_kit):
+    agent = await runs_kit.create_agent(service, scripted_model, private_network_access="allow_local")
+    created = await service.client.post(f"{service.api}/sessions", json={"private_network_access": "deny"})
+    assert created.status_code == 201, created.text
+    owner = created.json()
+
+    async def start(**fields):
+        receipt = await runs_kit.start_thread(service, agent, "admit", session_id=owner["id"], **fields)
+        return receipt["run"]["options"]["configuration"]
+
+    assert (await start()).get("private_network_access", "deny") == "deny"
+    assert (await start(options={"configuration": {"private_network_access": "allow_local"}}))[
+        "private_network_access"
+    ] == "allow_local"
+    path = f"{service.api}/sessions/{owner['id']}"
+    current = await service.client.get(path)
+    patch = await service.client.patch(path, json={"title": "Keep override"}, headers=runs_kit.if_match(current.json()))
+    assert patch.status_code == 200 and patch.json()["private_network_access"] == "deny", patch.text
+    clear = await service.client.patch(
+        path, json={"private_network_access": None}, headers=runs_kit.if_match(patch.json())
+    )
+    assert clear.status_code == 200 and clear.json().get("private_network_access") is None, clear.text
+    assert (await start())["private_network_access"] == "allow_local"
+    assert (await start(options={"configuration": {}})).get("private_network_access", "deny") == "deny"
+
+
+async def test_operator_ceiling_rejects_new_admissions_and_tightens_old_snapshots(
+    serve, settings, scripted_model, runs_kit
+):
+    from a13n_harness import RunConfiguration
+    from a13n_harness.providers.ssrf import PrivateNetworkError
+    from a13n_service.infra.outbound import open_http
+
+    providers = settings.providers.model_copy(update={"private_network_access": "deny"})
+    async with serve(settings=settings.model_copy(update={"providers": providers})) as service:
+        agent = await runs_kit.create_agent(service, scripted_model, private_network_access="allow_local")
+        for options in ({}, {"configuration": {"private_network_access": "allow_local"}}):
+            response = await service.client.post(
+                f"{service.api}/threads",
+                json=runs_kit.message(agent, "admit", options=options),
+                headers=runs_kit.fresh_key(),
+            )
+            assert response.status_code == 201, response.text
+            receipt = response.json()
+            assert receipt["run"] is None and receipt["entry"]["status"] == "failed"
+            assert receipt["entry"]["failure"] == {
+                "code": "invalid_argument",
+                "message": "The Service operator does not allow Runs to connect directly to private networks.",
+            }
+        await runs_kit.start_thread(service, agent, "restrict", options={"configuration": {}})
+
+    snapshot = RunConfiguration(private_network_access="allow_local")
+    policy = providers.endpoint_policy.for_run(snapshot)
+    async with open_http(policy, timeout=2, max_bytes=256) as client:
+        with pytest.raises(PrivateNetworkError):
+            await client.get(scripted_model.url)
+    assert snapshot.private_network_access == "allow_local"
+    assert policy.configuration.private_network_access == "deny"
+
+
+def test_schedule_configuration_keeps_legacy_digest_unless_local_access_requested():
+    from a13n_service.runs.schedules.schemas import ScheduleCreate
+    from a13n_service.runs.schedules.service import request_digest
+
+    def body(configuration):
+        return ScheduleCreate.model_validate(
+            {
+                "name": "Example",
+                "schedule": {"expression": "0 * * * *", "timezone": "UTC"},
+                "invocation": {
+                    "agent_id": "agt_000000000000000000000000",
+                    "agent_revision_id": None,
+                    "payload": {"content": [{"type": "text", "text": "hi"}]},
+                    "options": {"configuration": configuration},
+                },
+            }
+        ).model_dump(mode="json")
+
+    default = body({})
+    assert default["invocation"]["options"]["configuration"] == {"allowed_hosts": None, "extensions": {}}
+    baseline = request_digest("schedule.create", "workspace", default)
+    assert request_digest("schedule.create", "workspace", body({"private_network_access": "deny"})) == baseline
+    assert request_digest("schedule.create", "workspace", body({"private_network_access": "allow_local"})) != baseline

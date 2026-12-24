@@ -124,7 +124,10 @@ async def test_cdp_discovery_accepts_http_base_urls_and_preserves_query(monkeypa
         urls.append(str(request.url))
         return httpx2.Response(200, json={"webSocketDebuggerUrl": "wss://browser.example/devtools/browser/test"})
 
-    monkeypatch.setattr(httpx2, "AsyncHTTPTransport", lambda **kwargs: httpx2.MockTransport(response))
+    monkeypatch.setattr(
+        "a13n_harness.capabilities.browser.discovery.GuardedHTTPTransport",
+        lambda *args, **kwargs: httpx2.MockTransport(response),
+    )
     assert (
         await websocket_url("https://browser.example/cdp?token=example")
         == "wss://browser.example/cdp/devtools/browser/test"
@@ -137,9 +140,8 @@ async def test_cdp_discovery_accepts_http_base_urls_and_preserves_query(monkeypa
 
 async def test_discovery_failure_is_a_browser_error(monkeypatch):
     monkeypatch.setattr(
-        httpx2,
-        "AsyncHTTPTransport",
-        lambda **kwargs: httpx2.MockTransport(lambda request: httpx2.Response(200, json={})),
+        "a13n_harness.capabilities.browser.discovery.GuardedHTTPTransport",
+        lambda *args, **kwargs: httpx2.MockTransport(lambda request: httpx2.Response(200, json={})),
     )
     with pytest.raises(BrowserError, match="Cannot discover"):
         await websocket_url("http://localhost:9222")

@@ -503,6 +503,7 @@ class Kubernetes:
             headers={"Authorization": f"Bearer {await self.credential(record)}"},
             discover=False,
             use_proxy=False,
+            endpoint_policy=None,
         )
 
     async def viewer_operation(self, state: State, grant_id: str, episode: int, *, expires_at: datetime | None = None):

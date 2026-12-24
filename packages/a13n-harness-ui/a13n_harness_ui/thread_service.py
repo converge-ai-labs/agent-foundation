@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Self
 
 from a13n_harness import HarnessState
 from a13n_harness import __version__ as harness_version
+from a13n_harness.configuration import PrivateNetworkAccess
 from a13n_harness.content import request_input_content
 from a13n_harness.state import AgentContextStateSnapshot, encode_messages
 from anyio import CancelScope, to_thread
@@ -150,6 +151,7 @@ class RootThreadDefaults:
     project_id: str | _CreationDefault | None = _CreationDefault.global_default
     agent_id: str | None = None
     default_model_id: str | None = None
+    private_network_access: PrivateNetworkAccess | None = None
     model_controls: ModelControlSelection = field(default_factory=ModelControlSelection)
     local_roots: tuple[str, ...] | None = None
     environment_profile_id: str | None = None
@@ -1567,6 +1569,7 @@ def resolve_thread_configuration_details(
         project_id=project_id,
         agent_source=agent_source,
         default_model_id=requested.default_model_id,
+        private_network_access=requested.private_network_access,
         model_controls=requested.model_controls,
         environment_profile_id=environment,
         environment_bindings=bindings or (),

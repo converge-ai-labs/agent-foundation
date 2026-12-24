@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     )
     from a13n_harness.capabilities.overlay import OverlayCapability, OverlayItem
     from a13n_harness.codeact.state import CodeActStateOwner
-    from a13n_harness.configuration import RunConfiguration
+    from a13n_harness.configuration import PrivateNetworkAccess, RunConfiguration
     from a13n_harness.content import ContentItem, ContentMetadata
     from a13n_harness.context import AgentContext, RequestContext, RunBindings
     from a13n_harness.environment import (
@@ -125,7 +125,7 @@ _EXPORTS = {
         "format_external_completion_notice",
         "validate_external_result",
     ),
-    "a13n_harness.configuration": ("RunConfiguration",),
+    "a13n_harness.configuration": ("PrivateNetworkAccess", "RunConfiguration"),
     "a13n_harness.context": (
         "AgentContext",
         "RequestContext",

@@ -10,7 +10,7 @@ from itertools import pairwise
 
 import httpx2
 import pytest
-from a13n_harness import AgentContext, AgentSpec, HarnessBuilder, RunBindings
+from a13n_harness import AgentContext, AgentSpec, HarnessBuilder, RunBindings, RunConfiguration
 from a13n_harness.capabilities import (
     HandoffCapability,
     HandoffConfiguration,
@@ -19,6 +19,7 @@ from a13n_harness.capabilities import (
 )
 from a13n_harness.content import request_input_content
 from a13n_harness.model_context import ModelContextProjection
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.usage import ModelUsageRecord
 from anthropic import AsyncAnthropic
 from PIL import Image
@@ -34,6 +35,8 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import CacheConfig
 
 pytestmark = pytest.mark.anyio
+
+_LOCAL_WEBSOCKET_POLICY = EndpointPolicy(configuration=RunConfiguration(private_network_access="allow_local"))
 
 
 def _operation() -> str:
@@ -486,6 +489,7 @@ async def test_responses_websocket_tool_loop_retains_tail_and_chains_previous_re
                 provider=provider,
                 settings={"openai_transport": "websocket", "openai_store": False},
             )
+            model.endpoint_policy = _LOCAL_WEBSOCKET_POLICY
             executable = HarnessBuilder(instrumentation=None).build(
                 AgentSpec(instructions="Keep standing instructions."),
                 output_type=str,
@@ -719,6 +723,7 @@ async def test_native_compaction_on_responses_websocket_keeps_tail_out_of_compac
                 provider=provider,
                 settings={"openai_transport": "websocket", "openai_store": True},
             )
+            model.endpoint_policy = _LOCAL_WEBSOCKET_POLICY
             executable = HarnessBuilder(instrumentation=None).build(
                 AgentSpec(),
                 output_type=str,
@@ -825,6 +830,7 @@ async def test_model_fallback_from_anthropic_to_responses_websocket_retains_tail
                 ),
                 settings={"openai_transport": "websocket", "openai_store": True},
             )
+            fallback.endpoint_policy = _LOCAL_WEBSOCKET_POLICY
             executable = HarnessBuilder(instrumentation=None).build(
                 AgentSpec(),
                 output_type=str,

@@ -8,7 +8,7 @@ key, every other resource by ID.
 from datetime import datetime
 from typing import Annotated, Literal, Self
 
-from a13n_harness import FileUnderstandingPolicy
+from a13n_harness import FileUnderstandingPolicy, PrivateNetworkAccess
 from a13n_harness.capabilities import SkillOverride, SkillTriggerOverride, ToolReviewConfig
 from a13n_harness.compaction import BackgroundCompactionPolicy
 from a13n_harness.tools.client import ClientToolDefinition
@@ -338,6 +338,7 @@ class AgentConfig(_Frozen):
     # Referenced, not pinned: read when an environment is created from it, never during execution.
     default_environment_template_id: ObjectId | None = None
     default_environment_id: ObjectId | None = None
+    private_network_access: PrivateNetworkAccess | None = Field(default=None, exclude_if=lambda value: value is None)
     default_session_configuration: SessionConfiguration | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -421,6 +422,7 @@ class AgentConfigurationChanges(_Frozen):
     retries: RetryConfig | MISSING | None = Field(default=MISSING)
     default_environment_template_id: ObjectId | MISSING | None = Field(default=MISSING)
     default_environment_id: ObjectId | MISSING | None = Field(default=MISSING)
+    private_network_access: PrivateNetworkAccess | MISSING | None = Field(default=MISSING)
     default_session_configuration: SessionConfiguration | MISSING | None = Field(default=MISSING)
     lazy_environment: EnvironmentPreparation | MISSING = Field(default=MISSING)
     memory_mounts: MemoryMounts | MISSING = Field(default=MISSING)

@@ -6610,6 +6610,8 @@ export interface components {
        * @default []
        */
       plugins?: components["schemas"]["PluginSelection"][];
+      private_network_access?:
+        components["schemas"]["PrivateNetworkAccess"] | null;
       /**
        * Respect Mcp Annotations
        * @default false
@@ -6710,6 +6712,8 @@ export interface components {
        * @default []
        */
       plugins?: components["schemas"]["PluginSelection"][];
+      private_network_access?:
+        components["schemas"]["PrivateNetworkAccess"] | null;
       /**
        * Respect Mcp Annotations
        * @default false
@@ -14733,6 +14737,8 @@ export interface components {
       /** Status */
       status: string;
     };
+    /** @enum {string} */
+    PrivateNetworkAccess: "deny" | "allow_local";
     /** ProcessStatusProjection */
     ProcessStatusProjection: {
       /** Cleanup */
@@ -15752,6 +15758,8 @@ export interface components {
       extensions?: {
         [key: string]: components["schemas"]["JsonValue"];
       };
+      /** @default deny */
+      private_network_access?: components["schemas"]["PrivateNetworkAccess"];
     };
     /**
      * RunConfiguration
@@ -15770,6 +15778,8 @@ export interface components {
       extensions?: {
         [key: string]: components["schemas"]["JsonValue"];
       };
+      /** @default deny */
+      private_network_access?: components["schemas"]["PrivateNetworkAccess"];
     };
     /**
      * RunContent
@@ -16597,6 +16607,8 @@ export interface components {
       };
       memory?: components["schemas"]["SessionMemorySettings"] | null;
       origin?: components["schemas"]["SessionOrigin"] | null;
+      private_network_access?:
+        components["schemas"]["PrivateNetworkAccess"] | null;
       /** Title */
       title?: string | null;
     };
@@ -16769,6 +16781,8 @@ export interface components {
       };
       memory?: components["schemas"]["SessionMemorySettings"];
       origin?: components["schemas"]["SessionOrigin"] | null;
+      private_network_access?:
+        components["schemas"]["PrivateNetworkAccess"] | null;
       /** Title */
       title?: string | null;
     };
@@ -16814,6 +16828,8 @@ export interface components {
       memory?: components["schemas"]["SessionMemorySettings"];
       origin?: components["schemas"]["SessionOrigin"] | null;
       preview?: components["schemas"]["SessionPreview"] | null;
+      private_network_access?:
+        components["schemas"]["PrivateNetworkAccess"] | null;
       /**
        * Purpose
        * @default conversation

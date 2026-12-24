@@ -289,3 +289,24 @@ async def test_cold_acp_open_publishes_restored_commands_even_when_unchanged(tmp
             await commands_available.wait()
             assert await app.acp_commands(thread_id) == saved
             assert (await app.wait_root_operation(second.receipt_id)).status == RootOperationStatus.completed
+
+
+async def test_thread_private_network_access_patch_keeps_or_clears(tmp_path):
+    config = coordinator_configuration(tmp_path)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=config, host_mode="webui") as app:
+        saved = await app.create_thread(
+            defaults=NewThreadDefaults(project_id="project-main", agent_id="agent-assistant")
+        )
+
+        async def patch(version, value):
+            return await app.patch_thread_configuration(
+                thread_id=saved.thread_id,
+                mutation=ThreadConfigurationMutationInput(expected_version=version, patch=value),
+            )
+
+        denied = await patch(1, ThreadConfigurationPatch(private_network_access="deny"))
+        assert denied.configuration.private_network_access == "deny"
+        unchanged = await patch(denied.configuration.version, ThreadConfigurationPatch(local_roots=(str(tmp_path),)))
+        assert unchanged.configuration.private_network_access == "deny"
+        cleared = await patch(unchanged.configuration.version, ThreadConfigurationPatch(private_network_access=None))
+        assert cleared.configuration.private_network_access is None

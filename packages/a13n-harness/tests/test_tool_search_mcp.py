@@ -16,6 +16,7 @@ from a13n_harness import (
     HarnessExtensionEvent,
     ModelRecoveryPolicy,
     RunBindings,
+    RunConfiguration,
 )
 from a13n_harness.capabilities import CodeActCapability, ToolSearchCapability, ToolSearchGroup
 from a13n_harness.mcp import ContextualMCP, InitializationRetryClient, MCPServer
@@ -191,7 +192,13 @@ async def test_contextual_mcp_proxy_real_http_isolates_concurrent_runs_and_reuse
         )
         completed = await asyncio.gather(
             *(
-                executable.run(tenant, bindings=RunBindings.embedded(metadata={"tenant": tenant}))
+                executable.run(
+                    tenant,
+                    bindings=RunBindings.embedded(
+                        metadata={"tenant": tenant},
+                        configuration=RunConfiguration(private_network_access="allow_local"),
+                    ),
+                )
                 for tenant in ("alpha", "beta")
             )
         )
@@ -281,7 +288,10 @@ async def test_mcp_server_instruction_authority():
                     model=FunctionModel(stream_function=model),
                     capabilities=(InspectStartup(capability),),
                 )
-                result = await executable.run("Continue", bindings=RunBindings.embedded())
+                result = await executable.run(
+                    "Continue",
+                    bindings=RunBindings.embedded(configuration=RunConfiguration(private_network_access="allow_local")),
+                )
                 assert result.output_or_raise() == "done"
 
 
@@ -386,7 +396,9 @@ async def test_contextual_mcp_reports_progress_over_http_with_run_headers() -> N
         executable = HarnessBuilder().build(
             AgentSpec(), output_type=str, model=FunctionModel(stream_function=model), capabilities=(capability,)
         )
-        async with executable.stream("Scan", bindings=RunBindings.embedded()) as stream:
+        async with executable.stream(
+            "Scan", bindings=RunBindings.embedded(configuration=RunConfiguration(private_network_access="allow_local"))
+        ) as stream:
             reports = [
                 (event.run_id, event.event.payload)
                 async for event in stream

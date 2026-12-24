@@ -1149,7 +1149,7 @@ def settings(request: pytest.FixtureRequest, database: Database, redis_url: str,
         redis={"url": redis_url},
         objects={"root": tmp_path / "objects"},
         encryption={"active_key_id": "test", "keys": {"test": base64.b64encode(b"k" * 32).decode()}},
-        providers={"require_https": False},
+        providers={"require_https": False, "private_network_access": "allow_local"},
         control={"stream_refresh_seconds": 0.1, "update_notices_enabled": False},
         worker={"scan_seconds": 0.05, "authority_seconds": 0.25, "drain_seconds": 1.0},
         tool_executions={"shutdown_grace_seconds": 1.0, "finalization_seconds": 1.0},
@@ -2172,12 +2172,16 @@ async def create_model(service: SimpleNamespace, model: ScriptedModel) -> str:
         },
     )
     assert created.status_code == 201, created.text
-    return created.json()["key"]
+    key = created.json()["key"]
+    vars(service).setdefault("scripted_model_keys", set()).add(key)
+    return key
 
 
 async def add_agent(service: SimpleNamespace, name: str, model: str, **config: Any) -> dict[str, Any]:
     if hasattr(service, "skill_template_id"):
         config.setdefault("default_environment_template_id", service.skill_template_id)
+    if model in vars(service).get("scripted_model_keys", ()):
+        config.setdefault("private_network_access", "allow_local")
     agent = await service.client.post(
         f"{service.api}/agents", json={"name": name.title(), "config": {"model": model, **config}}
     )

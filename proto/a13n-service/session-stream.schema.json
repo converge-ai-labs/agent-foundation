@@ -3380,6 +3380,13 @@
       "title": "PluginSelection",
       "type": "object"
     },
+    "PrivateNetworkAccess": {
+      "enum": [
+        "deny",
+        "allow_local"
+      ],
+      "type": "string"
+    },
     "Progress": {
       "properties": {
         "last_occurrence_id": {
@@ -3606,6 +3613,10 @@
           },
           "title": "Extensions",
           "type": "object"
+        },
+        "private_network_access": {
+          "$ref": "#/$defs/PrivateNetworkAccess",
+          "default": "deny"
         }
       },
       "title": "RunConfiguration",

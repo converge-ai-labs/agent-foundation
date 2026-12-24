@@ -15,6 +15,7 @@ from tenacity import retry_if_exception, stop_after_attempt, wait_exponential
 
 from a13n_harness.configuration import RunConfiguration
 from a13n_harness.http import MODEL_OWNS_RETRY, outbound_tls_verify
+from a13n_harness.providers.http_transport import GuardedHTTPTransport
 
 
 @lru_cache(maxsize=8)
@@ -40,6 +41,7 @@ def _resolved_tls_verify() -> ssl.SSLContext | bool:
     return True
 
 
+_DEFAULT_LIMITS = httpx2.Limits()
 DEFAULT_MODEL_HTTP_RETRY_STATUS_CODES = frozenset({429, 502, 503, 504})
 _MAX_RETRY_ERROR_BODY_BYTES = 64 * 1024
 
@@ -121,6 +123,7 @@ class _ModelHttpClient(httpx2.AsyncClient):
         configuration: RunConfiguration,
     ) -> None:
         self._model_retry = retry
+        self._private_network_access = configuration.private_network_access
 
         # Passing a retry wrapper here would disable httpx2's environment proxies.
         async def authorize(request: httpx2.Request) -> None:
@@ -133,8 +136,28 @@ class _ModelHttpClient(httpx2.AsyncClient):
     # Keep the dependency's private construction hooks localized here. Delegating
     # all arguments preserves its TLS, proxy and pool defaults without copying
     # its environment parsing, NO_PROXY matching or transport lifecycle.
-    def _init_transport(self, *args: Any, **kwargs: Any) -> httpx2.AsyncBaseTransport:
-        return self._with_retry(super()._init_transport(*args, **kwargs))
+    def _init_transport(
+        self,
+        verify: ssl.SSLContext | str | bool = True,
+        cert: Any = None,
+        trust_env: bool = True,
+        http1: bool = True,
+        http2: bool = False,
+        limits: httpx2.Limits = _DEFAULT_LIMITS,
+        transport: httpx2.AsyncBaseTransport | None = None,
+    ) -> httpx2.AsyncBaseTransport:
+        return self._with_retry(
+            transport
+            if transport is not None
+            else GuardedHTTPTransport(
+                self._private_network_access,
+                verify=verify,
+                trust_env=trust_env,
+                http1=http1,
+                http2=http2,
+                limits=limits,
+            )
+        )
 
     def _init_proxy_transport(self, *args: Any, **kwargs: Any) -> httpx2.AsyncBaseTransport:
         return self._with_retry(super()._init_proxy_transport(*args, **kwargs))
