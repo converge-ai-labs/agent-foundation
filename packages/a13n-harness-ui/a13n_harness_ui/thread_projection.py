@@ -30,7 +30,6 @@ from a13n_harness_ui.acp_sessions import (
     acp_model_needs_discovery,
     acp_options_scope,
 )
-from a13n_harness_ui.background_input import thread_message_metadata
 from a13n_harness_ui.composition import CompositionAcceptanceService
 from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedRunComposition
 from a13n_harness_ui.configuration.models import LoadedHarnessUiConfiguration
@@ -53,10 +52,10 @@ from a13n_harness_ui.storage.display_pages import (
     DisplayPage,
     DisplaySpan,
     DisplayTurn,
-    input_thread_message,
     read_page,
     read_span,
     read_value,
+    resolve_input_turn,
 )
 from a13n_harness_ui.storage.objects import ImmutableObjectStore
 from a13n_harness_ui.surfaces import (
@@ -1150,24 +1149,27 @@ class _TranscriptView:
                     for turn in turns[start:]:
                         yield turn
                 else:
-                    page: DisplayPage | None = None
-                    for overlay in span.turns[start:]:
-                        if overlay.thread_message is None and overlay.schedule_origin is None:
-                            # Pre-flag seals stay immutable. Open just the page
-                            # containing the input, never externalized prose.
-                            ordinal = overlay.input_ordinal
-                            if page is None or ordinal > page.items[-1].ordinal:
-                                index = bisect_left(span.chunks, ordinal, key=lambda chunk: chunk.last_ordinal)
-                                page = await read_page(self.objects, span.chunks[index])
-                            item = page.items[ordinal - page.items[0].ordinal]
-                            marked = input_thread_message(page, item)
-                            if marked is None:
-                                edge = next(edge for edge in page.fields[item.id] if edge.field == "metadata")
-                                marked = thread_message_metadata(await read_value(self.objects, edge))
-                            overlay = overlay.model_copy(update={"thread_message": marked})
+                    async for overlay in self._preview_overlays(span, start):
                         yield overlay
             start = max(0, start - span.turn_count)
             offset += span.entry_count
+
+    async def _preview_overlays(self, span: DisplaySpan, start: int) -> AsyncIterator[DisplayTurn]:
+        # Turns and their input groups advance in ordinal order. Reuse the
+        # current page across turns and across a group crossing a page boundary.
+        page: DisplayPage | None = None
+
+        async def page_at(ordinal: int) -> DisplayPage:
+            nonlocal page
+            if page is None or ordinal > page.items[-1].ordinal:
+                index = bisect_left(span.chunks, ordinal, key=lambda chunk: chunk.last_ordinal)
+                page = await read_page(self.objects, span.chunks[index])
+            return page
+
+        for overlay in span.turns[start:]:
+            if overlay.thread_message is None and overlay.schedule_origin is None:
+                overlay = await resolve_input_turn(overlay, page_at, objects=self.objects)
+            yield overlay
 
     async def turns(
         self,

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from base64 import b64decode, urlsafe_b64encode
 from bisect import bisect_left, bisect_right
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from shutil import disk_usage
@@ -49,9 +49,9 @@ from a13n_harness_ui.storage.display_pages import (
     DisplayField,
     DisplayPage,
     DisplayTurn,
-    input_thread_message,
     read_page,
     read_value,
+    resolve_input_turn,
     scope_preview,
 )
 from a13n_harness_ui.storage.layout import StorageLayout
@@ -84,11 +84,13 @@ class DisplayAccess:
     guest: bool = False
 
 
-def _window_turn(turn: DisplayTurn, page: DisplayPage, item: Item) -> DisplayTurn:
-    if turn.thread_message is not None or turn.input_ordinal != item.ordinal:
-        return turn
-    marked = input_thread_message(page, item)
-    return turn if marked is None else turn.model_copy(update={"thread_message": marked})
+async def _window_turns(turns: Iterable[DisplayTurn], admitted: dict[int, DisplayPage]) -> tuple[DisplayTurn, ...]:
+    # Resolve in source order after the scan: backward reads encounter the
+    # answer first. Only ordinals admitted to this window can supply evidence.
+    async def page_at(ordinal: int) -> DisplayPage | None:
+        return admitted.get(ordinal)
+
+    return tuple([await resolve_input_turn(turn, page_at) if turn.thread_message is None else turn for turn in turns])
 
 
 class DisplayWindow(BaseModel):
@@ -709,6 +711,7 @@ class DisplayReader:
         field_reads = _GUEST_CONVERSATION_FIELD_READS
         items: list[Item] = []
         turns: dict[str, DisplayTurn] = {}
+        admitted: dict[int, DisplayPage] = {}
         entries_bytes = prose_items = prose_bytes = 0
         for scan_index, ordinal in enumerate(ordinals()):
             if scan_index >= max_pages * PAGE_ITEMS:
@@ -739,18 +742,10 @@ class DisplayReader:
 
             index = bisect_right(page_turns, ordinal, key=lambda turn: turn.input_ordinal)
             turn = page_turns[index - 1] if index else None
-            if turn is not None and ordinal >= turn.end_ordinal:
+            if turn is not None and (ordinal >= turn.end_ordinal or turn.turn_id in turns):
                 turn = None
-            previous = turns.get(turn.turn_id) if turn is not None else None
-            if previous is not None:
-                # Backward scans see the answer before the input.
-                turn = _window_turn(previous, page, raw)
-                if turn is previous:
-                    turn = None
-            elif turn is not None:
-                turn = _window_turn(turn, page, raw)
-                if scope.guest:
-                    turn = turn.model_copy(update={"preview": "", "output_preview": None})
+            if turn is not None and scope.guest:
+                turn = turn.model_copy(update={"preview": "", "output_preview": None})
 
             first = min(ordinal, envelope.covered_first or ordinal)
             last = max(ordinal, envelope.covered_last or ordinal)
@@ -774,8 +769,8 @@ class DisplayReader:
             turn_bytes = 0
             if turn is not None:
                 turn_bytes = len(turn.model_dump_json().encode()) + bool(turns)
-                if previous is not None:
-                    turn_bytes -= len(previous.model_dump_json().encode()) + 1
+                # A resolved false takes one more byte than null.
+                turn_bytes += turn.thread_message is None
 
             unhydrated: Item | None = None
             metadata = projected.content.get("metadata")
@@ -849,6 +844,7 @@ class DisplayReader:
                     added = item_bytes + turn_bytes
                     total = envelope_bytes + entries_bytes + added
             envelope = candidate
+            admitted[ordinal] = page
             entries_bytes += added
             if value is not None:
                 items.append(value)
@@ -879,7 +875,7 @@ class DisplayReader:
         return envelope.model_copy(
             update={
                 "items": tuple(sorted(items, key=lambda value: value.ordinal)),
-                "turns": tuple(sorted(turns.values(), key=lambda turn: turn.input_ordinal)),
+                "turns": await _window_turns(sorted(turns.values(), key=lambda turn: turn.input_ordinal), admitted),
             }
         )
 
@@ -959,16 +955,10 @@ class DisplayReader:
             else:
                 first = max(1, count - limit + 1)
             result = []
-            inputs: dict[int, tuple[DisplayPage, Item]] = {}
+            admitted: dict[int, DisplayPage] = {}
             async for page, value in self._range(display, first, last, turns):
-                inputs[value.ordinal] = page, value
+                admitted[value.ordinal] = page
                 result.append(await self._project(scope, page, value))
-            turns = [
-                _window_turn(turn, *inputs[turn.input_ordinal])
-                if turn.thread_message is None and turn.input_ordinal in inputs
-                else turn
-                for turn in turns
-            ]
             if item is not None and not any((value.id, value.ordinal) == item for value in result):
                 raise _missing()
             selected_turns = tuple(
@@ -978,7 +968,7 @@ class DisplayReader:
             )
             return DisplayWindow(
                 items=tuple(result),
-                turns=selected_turns,
+                turns=await _window_turns(selected_turns, admitted),
                 covered_first=first if result else None,
                 covered_last=last if result else None,
                 earlier_cursor=_Cursor(

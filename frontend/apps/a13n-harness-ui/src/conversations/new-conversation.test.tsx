@@ -1531,6 +1531,81 @@ function mockConversationWindows() {
   });
 }
 
+it.each([true, false])(
+  "lands on an input after a hidden image description (submission source: %s)",
+  async (withSource) => {
+    const input = `input_${"d".repeat(32)}`;
+    const requests: (string | null)[] = [];
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (request) => {
+      const url = new URL((request as Request).url);
+      if (!url.pathname.endsWith("/display")) return original(request);
+      requests.push(url.searchParams.get("turn_id"));
+      return json({
+        continuation_id: "initial:one",
+        covered_first: 1,
+        covered_last: 4,
+        items: [
+          displayItem("description", 1, "text_message", {
+            role: "user",
+            metadata: { display: false },
+            text: "Hidden image description",
+          }),
+          displayItem("image", 2, "text_message", {
+            role: "user",
+            text: "Review this image",
+            metadata: withSource ? { source_id: input } : {},
+          }),
+          displayItem("answer", 3, "text_message", {
+            role: "assistant",
+            text: "Image reviewed",
+          }),
+          displayItem("next", 4, "text_message", {
+            role: "user",
+            text: "Next task",
+          }),
+        ],
+        turns: [
+          {
+            turn_id: input,
+            input_ordinal: 1,
+            end_ordinal: 4,
+            thread_message: false,
+            preview: "Review this image",
+          },
+          {
+            turn_id: "next",
+            input_ordinal: 4,
+            end_ordinal: 5,
+            thread_message: false,
+            preview: "Next task",
+          },
+        ],
+      });
+    });
+    const { reader } = mountCheckpointReader();
+    const tick = await screen.findByRole("button", {
+      name: "Input 1: Review this image",
+    });
+    const section = reader.querySelector<HTMLElement>(
+      `[data-turn-id="${input}"]`,
+    )!;
+    if (withSource)
+      expect(
+        section
+          .querySelector("[data-turn-input]")
+          ?.getAttribute("data-reading-ordinal"),
+      ).toBe("2");
+    fireEvent.click(tick);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        reader.querySelector(`[data-turn-id="${input}"]`),
+      ),
+    );
+    expect(requests).toEqual(withSource ? [null] : [null, input]);
+  },
+);
+
 it("opens the input window when the visible section has only the end of that turn", async () => {
   mockConversationWindows();
   const original = vi.mocked(fetch).getMockImplementation()!;

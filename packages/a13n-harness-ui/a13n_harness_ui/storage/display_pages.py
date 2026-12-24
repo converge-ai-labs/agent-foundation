@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from functools import partial
 from hashlib import sha256
@@ -713,19 +713,52 @@ async def write_tail(
     return DisplayTail(**dict(span), parser_ref=parser_ref)
 
 
-def input_thread_message(page: DisplayPage, item: Item) -> bool | None:
-    """Classify a pre-flag input from the already opened page, before redaction."""
+def _thread_message_marker(item: Item) -> bool:
     if thread_message_metadata(item.content.get("metadata")):
         return True
     # Imported rows may keep hidden context only in the original entry.
     original = item.content.get("a13n.legacy_content")
     entry = original.get("entry") if isinstance(original, dict) else None
-    if isinstance(entry, dict) and isinstance(parts := entry.get("parts"), list):
-        if any(isinstance(part, dict) and thread_message_metadata(part.get("metadata")) for part in parts):
-            return True
-    if any(edge.field == "metadata" for edge in page.fields.get(item.id, ())):
-        return None
-    return False
+    return (
+        isinstance(entry, dict)
+        and isinstance(parts := entry.get("parts"), list)
+        and any(isinstance(part, dict) and thread_message_metadata(part.get("metadata")) for part in parts)
+    )
+
+
+async def resolve_input_turn(
+    turn: DisplayTurn,
+    page_at: Callable[[int], Awaitable[DisplayPage | None]],
+    *,
+    objects: ImmutableObjectStore | None = None,
+) -> DisplayTurn:
+    """Resolve a legacy input group. Only the directory can open omitted metadata."""
+    if turn.thread_message is not None:
+        return turn
+    group = None
+    marked: bool | None = False
+    for ordinal in range(turn.input_ordinal, turn.end_ordinal):
+        page = await page_at(ordinal)
+        if page is None:
+            return turn  # The window ended before the group was complete.
+        item = page.items[ordinal - page.items[0].ordinal]
+        if ordinal == turn.input_ordinal:
+            group = item.content.get("input_group")
+        elif item.content.get("input_group") != group:
+            break
+        if _thread_message_marker(item):
+            marked = True
+            break
+        edge = next((edge for edge in page.fields.get(item.id, ()) if edge.field == "metadata"), None)
+        if edge is not None:
+            if objects is None:
+                marked = None
+            elif thread_message_metadata(await read_value(objects, edge)):
+                marked = True
+                break
+        if not group:
+            break
+    return turn if marked is None else turn.model_copy(update={"thread_message": marked})
 
 
 async def read_page(objects: ImmutableObjectStore, pointer: DisplayPageRef) -> DisplayPage:

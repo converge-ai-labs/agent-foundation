@@ -232,7 +232,7 @@ it("keeps the current direct input across reports without selecting an offscreen
         <InputNavigation
           threadId="one"
           turns={[
-            nav("First", 0),
+            { ...nav("First", 0), thread_message: undefined },
             { ...nav("Report", 1), thread_message: true },
             {
               ...nav("Daily", 2),
@@ -242,13 +242,13 @@ it("keeps the current direct input across reports without selecting an offscreen
                 name_snapshot: "Daily",
               },
             },
-            { ...nav("Legacy", 3), thread_message: undefined },
-            { ...nav("Unknown", 4), thread_message: undefined },
+            { ...nav("Legacy", 3), end_position: 5, thread_message: undefined },
             nav("Next", 5),
           ]}
           entries={[
             {
-              position: 3,
+              // The hidden context at ordinal 3 was dropped by projection.
+              position: 4,
               message_kind: "request",
               parts: [
                 {
@@ -290,15 +290,20 @@ it("keeps the current direct input across reports without selecting an offscreen
         [150, 750, 300][index],
       );
   });
-  fireEvent.scroll(element);
-  expect(first.getAttribute("aria-current")).toBe("location");
+  // The first observed viewport contains reports only; there is no prior marker.
   element.scrollTop = 300;
   fireEvent.scroll(element);
   fireEvent.click(next); // A selection without a landing must not become current.
   expect(first.getAttribute("aria-current")).toBe("location");
+  element.scrollTop = 600; // The next prompt is visible but below the reading line.
+  fireEvent.scroll(element);
+  expect(first.getAttribute("aria-current")).toBe("location");
   element.scrollTop = 840;
   fireEvent.scroll(element);
   expect(next.getAttribute("aria-current")).toBe("location");
+  element.scrollTop = 300; // Scroll back into reports, with Next now off screen.
+  fireEvent.scroll(element);
+  expect(first.getAttribute("aria-current")).toBe("location");
   client.clear();
 });
 

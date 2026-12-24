@@ -1442,6 +1442,7 @@ function AcpSessionDetails({
 
 function Rows({
   rows,
+  sectionId,
   threadId,
   continuation = false,
   output = [],
@@ -1451,6 +1452,7 @@ function Rows({
   hasFollowingSegment = false,
 }: {
   rows: Row[];
+  sectionId?: string;
   threadId?: string;
   continuation?: boolean;
   turn?: Schema<"TranscriptTurn">;
@@ -1486,7 +1488,12 @@ function Rows({
       data-reading-ordinal={row.position}
       data-message-id={row.kind === "input" ? row.id : undefined}
       data-turn-input={
-        row.kind === "input" && row.position === turn?.input_position
+        row.kind === "input" &&
+        sectionId !== undefined &&
+        (turn
+          ? row.position === turn.input_position ||
+            row.id === `input:${turn.turn_id}`
+          : row.position === undefined && row.id === `input:${sectionId}`)
           ? ""
           : undefined
       }
@@ -2439,6 +2446,7 @@ function TurnSegments({
           return (
             <Rows
               key={segment.id}
+              sectionId={id}
               rows={segment.rows}
               threadId={threadId}
               output={stoppedAt ? [] : output}

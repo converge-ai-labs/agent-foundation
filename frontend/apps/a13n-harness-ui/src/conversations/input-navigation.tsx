@@ -28,7 +28,8 @@ import { result, type Schema } from "../transport/client";
 import { useTransport } from "../transport/context";
 import { historySignal, retryHistoryRead, useHistoryRecovery } from "./queries";
 import { inputAttachment, inputLongText } from "./input-content";
-import type { LocalInput } from "./local-input";
+import { inputSource, type LocalInput } from "./local-input";
+import type { DisplayPart } from "./display-projection";
 import styles from "./input-navigation.module.css";
 
 type InputItem = Schema<"InputPreview">;
@@ -89,19 +90,38 @@ export function InputNavigation({
   const waveOrigin = hovered ?? focused;
   const rail = useRef<HTMLElement>(null);
   const menu = useRef<HTMLElement>(null);
-  const inputs = new Map(
-    entries
-      .filter((entry) => entry.message_kind === "request")
-      .map((entry) => [entry.position, entry]),
-  );
   const excluded = new Set<string>();
   const unknown = new Set<string>();
+  let index = 0;
   for (const turn of turns) {
     if (turn.schedule_origin || turn.thread_message) excluded.add(turn.turn_id);
     else if (turn.thread_message == null) {
-      const input = inputs.get(turn.input_position);
-      if (input?.parts.some(isThreadMessage)) excluded.add(turn.turn_id);
-      else unknown.add(turn.turn_id);
+      // Hidden prefixes occupy ordinals but produce no entries. Inspect the
+      // first request and its siblings, never a later steering request.
+      while (
+        index < entries.length &&
+        entries[index].position < turn.input_position
+      )
+        index++;
+      for (let i = index; i < entries.length; i++) {
+        const entry = entries[i];
+        if (
+          entry.position >= turn.end_position ||
+          entry.message_kind !== "request"
+        )
+          break;
+        const primary = entry.parts.some((part: DisplayPart) => {
+          const group = part.inputGroup ?? inputSource(part);
+          return group ? group === turn.turn_id : i === index;
+        });
+        if (!primary) break;
+        if (entry.parts.some(isThreadMessage)) {
+          excluded.add(turn.turn_id);
+          break;
+        }
+      }
+      if (continuation && !excluded.has(turn.turn_id))
+        unknown.add(turn.turn_id);
     }
   }
   const needsDirectory =
@@ -204,15 +224,16 @@ export function InputNavigation({
       const id = section.dataset.turnId!;
       if (!navigable.has(id)) continue;
       const rect = section.getBoundingClientRect();
-      if (rect.top >= top + element.clientHeight) break;
-      if (rect.bottom <= top || !rect.height) continue;
-      if (rect.top > top + 80) {
-        current ??= id;
-        break;
+      if (!rect.height) continue;
+      if (rect.top <= top + 80) {
+        current = id;
+        continue;
       }
-      current = id;
+      if (rect.top < top + element.clientHeight) current ??= id;
+      break;
     }
-    // A stretch of reports has no tick of its own. Keep the last direct input.
+    // The last input above the reading line owns the following reports. Only
+    // a partial window with no such input needs the previous marker.
     setActive(
       (previous) =>
         current ?? (previous && navigable.has(previous) ? previous : undefined),

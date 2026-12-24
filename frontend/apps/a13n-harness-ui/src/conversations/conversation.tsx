@@ -121,6 +121,7 @@ import {
 import { PauseConversationFollowing } from "./execution-details";
 import { inputSource, conversationTitle, type LocalInput } from "./local-input";
 import { InputNavigation } from "./input-navigation";
+import { coversTurnInput } from "./display-projection";
 import {
   captureReadingAnchor,
   prependHeight,
@@ -697,12 +698,20 @@ function ConversationContent({
         reader.current?.querySelectorAll<HTMLElement>("[data-turn-id]") ?? [];
       for (const section of sections) {
         if (section.dataset.turnId !== id) continue;
-        // A partial window can contain only the answer or a later steer.
-        if (inbox || section.querySelector(":scope > [data-turn-input]"))
+        // An answer or steer alone is not the input. A targeted window can
+        // cover an unlabelled hidden prefix with no corresponding DOM row.
+        if (
+          inbox ||
+          section.querySelector(":scope > [data-turn-input]") ||
+          (selectedTurn === id &&
+            !history.isPending &&
+            !history.isPreviousHistory &&
+            history.data?.pages.some((page) => coversTurnInput(page, id)))
+        )
           return section;
       }
     },
-    [],
+    [selectedTurn, history.isPending, history.isPreviousHistory, history.data],
   );
   // An Inbox jump lands on its post inside the turn when that post is rendered.
   const pendingPost = useRef<string | undefined>(undefined);

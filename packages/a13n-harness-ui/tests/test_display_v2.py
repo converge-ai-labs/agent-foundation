@@ -192,8 +192,7 @@ async def test_input_directory_pages_direct_inputs_across_report_only_suffix_wit
             await app.get_thread_input_previews(thread_id="another", cursor=first.next_cursor)
 
 
-@pytest.mark.parametrize("missing_overlay", [False, True])
-async def test_pre_flag_input_directory_reads_only_legacy_spans(tmp_path, monkeypatch, missing_overlay):
+def pre_flag_prefix(monkeypatch, *, missing_overlay=False):
     write = display_pages._write_span
 
     def old_prefix(*args, **kwargs):
@@ -206,6 +205,61 @@ async def test_pre_flag_input_directory_reads_only_legacy_spans(tmp_path, monkey
         return span.model_copy(update={"turns": () if missing_overlay else turns})
 
     monkeypatch.setattr(display_pages, "_write_span", old_prefix)
+
+
+async def test_legacy_input_group_crosses_page_before_thread_message_marker(tmp_path, monkeypatch):
+    pre_flag_prefix(monkeypatch)
+    monkeypatch.setattr(display_pages, "PAGE_ITEMS", 2)
+    marker = {"harness_ui": {"thread_message": {"source_thread_id": "sender"}}}
+
+    def user(ordinal, group, metadata, source="user"):
+        return Item(
+            id=f"part-{ordinal}",
+            ordinal=ordinal,
+            kind="text_message",
+            state="completed",
+            first_stream_id="1:1",
+            last_stream_id="1:2",
+            started_at=datetime.now(UTC),
+            content={"role": "user", "text": group, "input_group": group, "input_source": source, "metadata": metadata},
+        )
+
+    original = DisplayHistory(
+        items=(
+            user(1, "first", {}),
+            user(2, "report", {"display": False, "harness_ui": {"bot_input_id": "hidden"}}),
+            user(3, "report", marker),
+            user(4, "second", {}),
+            user(5, "steer", marker, "steering"),
+            user(6, "last", {}),
+        )
+    )
+    async with selected(tmp_path, monkeypatch, original) as (app, store, thread_id, ref, _):
+        read = store.objects.read_model
+        pages = []
+
+        async def record(reference, model):
+            if reference.object_kind == ObjectKind.display_page:
+                pages.append(reference)
+            return await read(reference, model)
+
+        monkeypatch.setattr(store.objects, "read_model", record)
+        directory = await app.get_thread_input_previews(thread_id=thread_id)
+        assert [turn.turn_id for turn in directory.turns] == ["first", "second", "last"]
+        assert len(pages) == len(set(pages)) == 3
+        reader = store.display_reader
+        for window in ("raw", "conversation"):
+            result = await reader.read_window(DisplayAccess(allowed), thread_id, ref.logical_digest, window=window)
+            assert [turn.thread_message for turn in result.turns] == [False, True, False, False]
+        partial = await reader.read_window(
+            DisplayAccess(allowed), thread_id, ref.logical_digest, turn_id="report", limit=1
+        )
+        assert partial.turns[0].thread_message is None
+
+
+@pytest.mark.parametrize("missing_overlay", [False, True])
+async def test_pre_flag_input_directory_reads_only_legacy_spans(tmp_path, monkeypatch, missing_overlay):
+    pre_flag_prefix(monkeypatch, missing_overlay=missing_overlay)
     original = history(4)
     original.items[2].content["entry"]["parts"][0]["metadata"] = {
         "harness_ui": {"thread_message": {"source_thread_id": "other"}},

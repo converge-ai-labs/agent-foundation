@@ -647,6 +647,29 @@ it("keeps an observer's second turn separate from completed work (source metadat
   expect(screen.getByText("Old commentary")).toBe(oldCommentary);
 });
 
+it("marks only the original local send as the input jump target", () => {
+  const id = `input_${"2".repeat(32)}`;
+  const steer: LocalInput = {
+    ...local,
+    id,
+    action: "steer",
+    parts: previewInput(id, ["Change direction"]),
+  };
+  render(
+    <ConversationTranscript
+      {...props}
+      entries={[]}
+      turns={[]}
+      localInputs={[local, steer]}
+      blocks={[]}
+    />,
+  );
+  expect(screen.getByText("Prompt").closest("[data-turn-input]")).toBeTruthy();
+  expect(
+    screen.getByText("Change direction").closest("[data-turn-input]"),
+  ).toBeNull();
+});
+
 it("keeps accepted preview identity when native turn identity arrives", () => {
   const view = render(
     <ConversationTranscript
