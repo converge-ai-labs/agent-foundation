@@ -21,10 +21,13 @@ from a13n_harness.environment.computer import (
     ComputerClickStep,
     ComputerMoveStep,
     ComputerPoint,
+    ComputerPressKeys,
+    ComputerPressKeysStep,
     ComputerRegion,
     ComputerScreenFrame,
     ComputerScreenStream,
     ComputerTypeText,
+    ComputerTypeTextStep,
 )
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError, EnvironmentPermissionSet
 from a13n_harness.environment.operations import EnvironmentOperations
@@ -360,8 +363,8 @@ async def test_live_batch_keeps_dispatched_receipt_and_revokes_queue(reason):
             tools.computer_batch(
                 "live",
                 [
-                    ComputerMoveStep(point=point),
-                    ComputerClickStep(point=point),
+                    ComputerMoveStep(kind="move", point=point),
+                    ComputerClickStep(kind="click", point=point),
                     ComputerTypeText(text="hello"),
                 ],
             )
@@ -409,16 +412,20 @@ async def test_batch_prevalidates_every_action_and_runs_fifo():
         await _image(model)
         tools = _tools(stream)
         point = ComputerPoint(x=500, y=500)
-        move = ComputerMoveStep(point=point)
+        move = ComputerMoveStep(kind="move", point=point)
         toolset = tools.get_toolset().tools
         assert "computer_batch" in toolset and "computer_type_text" not in toolset
-        assert not (await tools.computer_batch("live", [move, ComputerTypeText(text="denied")]))["ok"]
-        assert not (await tools.computer_batch("live", [move, ComputerClickStep(point=ComputerPoint(x=1001, y=2))]))[
+        assert not (await tools.computer_batch("live", [move, ComputerTypeTextStep(kind="type_text", text="denied")]))[
             "ok"
         ]
+        assert not (
+            await tools.computer_batch(
+                "live", [move, ComputerClickStep(kind="click", point=ComputerPoint(x=1001, y=2))]
+            )
+        )["ok"]
         assert not computer.inputs
         computer.hold_step = 1
-        first = asyncio.create_task(tools.computer_batch("live", [move, ComputerClickStep(point=point)]))
+        first = asyncio.create_task(tools.computer_batch("live", [move, ComputerClickStep(kind="click", point=point)]))
         try:
             await asyncio.wait_for(computer.input_started.wait(), 3)
             second = asyncio.create_task(tools.computer_move("live", ComputerPoint(x=100, y=100)))
@@ -860,10 +867,16 @@ async def test_non_live_batch_routes_all_steps_by_its_original_observation():
         tools = _tools(stream)
         observed = await tools.computer_observe(alias="one")
         reference = observed.return_value["observation_id"]
-        steps = [ComputerClickStep(point=ComputerPoint(x=240, y=300)), ComputerTypeText(text="on one")]
+        steps = [
+            ComputerClickStep(kind="click", point=ComputerPoint(x=240, y=300)),
+            ComputerTypeTextStep(kind="type_text", text="on one"),
+            ComputerPressKeysStep(kind="press_keys", keys=("enter",)),
+        ]
         assert not (await tools.computer_batch(reference, steps, alias="two"))["ok"]
         assert (await tools.computer_batch(reference, steps))["ok"]
-        assert [request.kind for request in computer.inputs] == ["click", "type_text"]
+        assert [request.kind for request in computer.inputs] == ["click", "type_text", "press_keys"]
+        assert isinstance(computer.inputs[1], ComputerTypeText)
+        assert isinstance(computer.inputs[2], ComputerPressKeys)
         assert not default.inputs
         await _finish(stream)
 
@@ -894,7 +907,9 @@ async def test_interrupt_cancels_guard_wait_before_provider_dispatch():
         tools = _tools(stream)
         point = ComputerPoint(x=125, y=550)
         batch = asyncio.create_task(
-            tools.computer_batch("live", [ComputerMoveStep(point=point), ComputerClickStep(point=point)])
+            tools.computer_batch(
+                "live", [ComputerMoveStep(kind="move", point=point), ComputerClickStep(kind="click", point=point)]
+            )
         )
         await asyncio.wait_for(guard_started.wait(), 3)
         await stream.desktop.yield_control()

@@ -19,7 +19,6 @@ from a13n_harness.context import AgentContext
 from a13n_harness.errors import DefinitionError
 from a13n_harness.guidance import TOOL_GUIDANCE_KEY, GuidanceFragment, ToolGuidance
 from a13n_harness.tools.metadata import HARNESS_TOOL_METADATA_KEY, HarnessToolMetadata, ToolOutputPolicy
-from a13n_harness.tools.schema import HarnessToolJsonSchema
 from a13n_harness.toolsets._instructions import InstructionFunctionToolset, section, tool_guidance
 
 from .actions import Action, Clip, Condition, ElementCondition, Ref, Visual
@@ -617,7 +616,7 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
             state.references.clear()
             return result
 
-        @tools.tool_plain(metadata=metadata("act"), schema_generator=HarnessToolJsonSchema)
+        @tools.tool_plain(metadata=metadata("act"))
         async def browser_act(action: Action, browser: str | None = None) -> str:
             """Perform one typed interaction. Prefer observed refs; semantic locators must match exactly one target.
             Fill replaces text; type sends character key events; press accepts chords such as Control+A.
@@ -648,10 +647,7 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
         async def interrupted_wait() -> str:
             return '{"verification":"unverified","dispatch":"not_dispatched","reason":"steering"}'
 
-        @tools.tool_plain(
-            metadata={**metadata("wait"), INSPECT_ON_HANDOFF_KEY: interrupted_wait},
-            schema_generator=HarnessToolJsonSchema,
-        )
+        @tools.tool_plain(metadata={**metadata("wait"), INSPECT_ON_HANDOFF_KEY: interrupted_wait})
         async def browser_wait(
             condition: Condition,
             timeout: Annotated[float, Field(gt=0, le=60)] = 10,

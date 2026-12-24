@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 from unittest.mock import AsyncMock, Mock
 
@@ -7,14 +8,22 @@ from a13n_harness.capabilities.overlay import _OverlayRunCapability
 from a13n_harness.context import AgentContext
 from a13n_harness.environment.accessibility import AccessibilityRootScope
 from a13n_harness.environment.advanced import create_environment_runtime
+from a13n_harness.environment.computer import (
+    ComputerClick,
+    ComputerDrag,
+    ComputerMove,
+    ComputerObservation,
+    ComputerPoint,
+    ComputerPressKeys,
+    ComputerScroll,
+    ComputerTypeText,
+)
 from a13n_harness.environment.models import COMPUTER_ACTIONS
-from a13n_harness.tools.schema import HarnessToolJsonSchema
 from a13n_harness.toolsets._accessibility_references import AccessibilityReferences
 from a13n_harness.toolsets.accessibility import _Roots
 from a13n_harness.toolsets.computer import ComputerToolset
 from pydantic import BaseModel, Field, ValidationError
 from pydantic_ai.realtime.google import _schema_from_json_schema
-from pydantic_core import core_schema
 
 from .test_accessibility_environment import _mount
 from .test_environment_core import _instance
@@ -99,77 +108,48 @@ def test_projected_roots_still_accepts_omitted_scope():
         validate({"scope": {}})
 
 
-def test_inline_tagged_union_variants_keep_other_defaults():
-    def choice(tag):
-        return core_schema.typed_dict_schema(
-            {
-                "kind": core_schema.typed_dict_field(
-                    core_schema.with_default_schema(core_schema.literal_schema([tag]), default=tag), required=False
-                ),
-                "count": core_schema.typed_dict_field(
-                    core_schema.with_default_schema(core_schema.int_schema(), default=1), required=False
-                ),
-            }
-        )
+def test_accessibility_projection_preserves_default_for_a_standalone_choice_model():
+    class AllRoots(BaseModel):
+        kind: Literal["all"] = "all"
 
-    schema = HarnessToolJsonSchema().generate(
-        core_schema.tagged_union_schema({"a": choice("a"), "b": choice("b")}, "kind")
-    )
-    assert "$defs" not in schema
-    assert schema["oneOf"] == list(schema["discriminator"]["mapping"].values())
-    for variant in schema["oneOf"]:
-        _assert_required_tag(variant, "kind")
-        assert variant["required"] == ["kind"]
-        assert variant["properties"]["count"]["default"] == 1
-
-
-def test_nested_union_reuses_definitions_only_for_matching_tag_requirements():
-    class Start(BaseModel):
-        kind: Literal["item"] = "item"
-        op: Literal["start"] = "start"
-
-    class Stop(BaseModel):
-        kind: Literal["item"] = "item"
-        op: Literal["stop"] = "stop"
-
-    class Wait(BaseModel):
-        kind: Literal["wait"] = "wait"
+    class FocusedRoot(BaseModel):
+        kind: Literal["focused"] = "focused"
 
     class Request(BaseModel):
-        standalone: Start
-        by_op: Annotated[Start | Stop, Field(discriminator="op")]
-        nested: Annotated[Annotated[Start | Stop, Field(discriminator="op")] | Wait, Field(discriminator="kind")]
+        standalone: AllRoots
+        scope: Annotated[AllRoots | FocusedRoot, Field(discriminator="kind")]
 
-    schema = Request.model_json_schema(schema_generator=HarnessToolJsonSchema)
-    definitions = schema["$defs"]
+    schema, validate = AccessibilityReferences().arguments(Request)
+    properties = schema["properties"]
+    standalone_ref = properties["standalone"]["$ref"]
+    union_ref = properties["scope"]["discriminator"]["mapping"]["all"]
+    assert standalone_ref != union_ref
+    standalone = schema["$defs"][standalone_ref.removeprefix("#/$defs/")]
+    assert "kind" not in standalone.get("required", ())
+    assert standalone["properties"]["kind"]["default"] == "all"
+    _assert_required_tag(schema["$defs"][union_ref.removeprefix("#/$defs/")], "kind")
+    assert validate({"standalone": {}, "scope": {"kind": "all"}}).standalone == AllRoots()
 
-    def resolve(ref):
-        return definitions[ref.removeprefix("#/$defs/")]
 
-    props = schema["properties"]
-    standalone = resolve(props["standalone"]["$ref"])
-    assert "required" not in standalone
-    assert standalone["properties"]["kind"]["default"] == Start().kind
-    assert standalone["properties"]["op"]["default"] == Start().op
-
-    outer = props["nested"]
-    nested, wait = outer["oneOf"]
-    assert outer["discriminator"]["mapping"]["item"] == nested
-    assert wait["$ref"] == outer["discriminator"]["mapping"]["wait"] == "#/$defs/Wait"
-    _assert_required_tag(resolve(wait["$ref"]), "kind")
-    by_op = props["by_op"]
-    for union in (by_op, nested):
-        refs = [choice["$ref"] for choice in union["oneOf"]]
-        assert set(refs) == set(union["discriminator"]["mapping"].values())
-        for ref in refs:
-            variant = resolve(ref)
-            _assert_required_tag(variant, "op")
-            if union is nested:
-                _assert_required_tag(variant, "kind")
-            else:
-                assert "kind" not in variant["required"]
-                assert variant["properties"]["kind"]["default"] == "item"
-    assert len(definitions) == 6  # Standalone Start, two groups of Start/Stop, and one unshared Wait.
+def test_environment_input_constructors_keep_their_default_tags():
+    observation = ComputerObservation(
+        execution_id="execution-one",
+        observed_generation="generation-one",
+        observation_id="observation-one",
+        target_id="display-one",
+        width=640,
+        height=480,
+        mime_type="image/png",
+        captured_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    point = ComputerPoint(x=12, y=34)
+    assert ComputerClick(observation=observation, point=point).kind == "click"
+    assert ComputerMove(observation=observation, point=point).kind == "move"
+    assert ComputerDrag(observation=observation, start=point, end=ComputerPoint(x=56, y=78)).kind == "drag"
+    assert ComputerScroll(observation=observation, point=point).kind == "scroll"
+    assert ComputerTypeText(text="hello").kind == "type_text"
+    assert ComputerPressKeys(keys=("enter",)).kind == "press_keys"
+    assert AccessibilityRootScope().kind == "windows"
 
 
 def _tagged_unions(node):
