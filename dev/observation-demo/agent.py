@@ -118,10 +118,10 @@ class _ObservationPresentationProcessor(SpanProcessor):
                     self._trace_ids_by_name[name] = f"{trace_id:032x}"
             session_id = attributes.get("a13n.observation.session.id")
             if isinstance(session_id, str):
-                fields["langfuse.session.id"] = session_id
+                fields["session.id"] = session_id
             user_id = attributes.get("a13n.user.id")
             if isinstance(user_id, str):
-                fields["langfuse.user.id"] = user_id
+                fields["user.id"] = user_id
             labels = attributes.get("a13n.observation.labels")
             if isinstance(labels, (list, tuple)) and all(isinstance(label, str) for label in labels):
                 normalized_labels = tuple(label for label in labels if isinstance(label, str))
