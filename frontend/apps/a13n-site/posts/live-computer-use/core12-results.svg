@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 744 488" aria-hidden="true">
+  <g class="fi" style="font:500 15px var(--text)">
+    <text x="8" y="23">core12 · 72 sessions</text>
+    <text x="202" y="23">Final hits</text>
+    <text x="337" y="23">First-turn hit</text>
+    <text x="472" y="23">P50 E2E</text>
+    <text x="607" y="23">Input tokens</text>
+  </g>
+  <path class="pf" d="M8 39H736M8 176H736M8 313H736M8 450H736"/>
+  <text class="fi" x="8" y="65" style="font:500 17px var(--mono)">gemini-4-live (low)</text>
+  <g class="fa" style="font:500 15px var(--mono)" transform="translate(0 98)">
+    <text x="8" y="4">atomic_codeact</text>
+    <text x="202" y="0">10/12</text>
+    <text x="337" y="0">83.3%</text>
+    <text x="472" y="0">16.74s</text>
+    <text x="607" y="0">416,326</text>
+    <path class="ff" d="M202 8h110v5H202zM337 8h110v5H337zM472 8h110v5H472zM607 8h110v5H607z"/>
+    <path d="M202 8h91.67v5H202zM337 8h91.63v5H337zM472 8h92.07v5H472zM607 8h45.80v5H607z"/>
+  </g>
+  <g class="fi" style="font:500 15px var(--mono)" transform="translate(0 141)">
+    <text x="8" y="4">dsl_batch_v2</text>
+    <text x="202" y="0">11/12</text>
+    <text x="337" y="0">83.3%</text>
+    <text x="472" y="0">14.38s</text>
+    <text x="607" y="0">342,287</text>
+    <path class="ff" d="M202 8h110v5H202zM337 8h110v5H337zM472 8h110v5H472zM607 8h110v5H607z"/>
+    <path d="M202 8h100.83v5H202zM337 8h91.63v5H337zM472 8h79.09v5H472zM607 8h37.65v5H607z"/>
+  </g>
+  <text class="fi" x="8" y="202" style="font:500 17px var(--mono)">gemini-3.8-live</text>
+  <g class="fa" style="font:500 15px var(--mono)" transform="translate(0 235)">
+    <text x="8" y="4">atomic_codeact</text>
+    <text x="202" y="0">7/12</text>
+    <text x="337" y="0">58.3%</text>
+    <text x="472" y="0">9.76s</text>
+    <text x="607" y="0">917,999</text>
+    <path class="ff" d="M202 8h110v5H202zM337 8h110v5H337zM472 8h110v5H472zM607 8h110v5H607z"/>
+    <path d="M202 8h64.17v5H202zM337 8h64.13v5H337zM472 8h53.68v5H472zM607 8h100.98v5H607z"/>
+  </g>
+  <g class="fi" style="font:500 15px var(--mono)" transform="translate(0 278)">
+    <text x="8" y="4">dsl_batch_v2</text>
+    <text x="202" y="0">8/12</text>
+    <text x="337" y="0">33.3%</text>
+    <text x="472" y="0">5.82s</text>
+    <text x="607" y="0">761,505</text>
+    <path class="ff" d="M202 8h110v5H202zM337 8h110v5H337zM472 8h110v5H472zM607 8h110v5H607z"/>
+    <path d="M202 8h73.33v5H202zM337 8h36.63v5H337zM472 8h32.01v5H472zM607 8h83.77v5H607z"/>
+  </g>
+  <text class="fi" x="8" y="339" style="font:500 17px var(--mono)">gpt-realtime-2.1</text>
+  <g class="fa" style="font:500 15px var(--mono)" transform="translate(0 372)">
+    <text x="8" y="4">atomic_codeact</text>
+    <text x="202" y="0">1/12</text>
+    <text x="337" y="0">8.3%</text>
+    <text x="472" y="0">9.75s</text>
+    <text x="607" y="0">455,740</text>
+    <path class="ff" d="M202 8h110v5H202zM337 8h110v5H337zM472 8h110v5H472zM607 8h110v5H607z"/>
+    <path d="M202 8h9.17v5H202zM337 8h9.13v5H337zM472 8h53.62v5H472zM607 8h50.13v5H607z"/>
+  </g>
+  <g class="fi" style="font:500 15px var(--mono)" transform="translate(0 415)">
+    <text x="8" y="4">dsl_batch_v2</text>
+    <text x="202" y="0">1/12</text>
+    <text x="337" y="0">0.0%</text>
+    <text x="472" y="0">9.21s</text>
+    <text x="607" y="0">228,101</text>
+    <path class="ff" d="M202 8h110v5H202zM337 8h110v5H337zM472 8h110v5H472zM607 8h110v5H607z"/>
+    <path d="M202 8h9.17v5H202zM472 8h50.66v5H472zM607 8h25.09v5H607z"/>
+  </g>
+  <g class="fi" style="font:400 13px var(--text)">
+    <text x="8" y="477">Bar scales</text>
+    <text x="202" y="477">0–12</text>
+    <text x="337" y="477">0–100%</text>
+    <text x="472" y="477">0–20 s</text>
+    <text x="607" y="477">0–1,000,000</text>
+  </g>
+</svg>
