@@ -1621,13 +1621,21 @@ class _Attempt:
         operator = self.compaction
         if operator is None or operator.target is None or self._live_compaction_stopping():
             return
-        input = await prepare_live_compaction(
-            state, run_id=run_id, target=operator.target, state_store=RunObjects(self.runtime, self.lease, self.control)
-        )
-        if input is not None and not self._live_compaction_stopping():
+        try:
+            input = await prepare_live_compaction(
+                state,
+                run_id=run_id,
+                target=operator.target,
+                state_store=RunObjects(self.runtime, self.lease, self.control),
+            )
+            if input is None or self._live_compaction_stopping():
+                return
             await operator.submit(input)
-            # At most one admission per call, even if the detached request fails.
-            self.compaction = None
+        except Exception as error:
+            # Admission is optional. Turn and terminal checkpoints enforce their own lease checks.
+            logger.warning("Could not admit realtime compaction", extra={"exception_details": exception_details(error)})
+        # At most one admission attempt per call, including failures and oversized inputs.
+        self.compaction = None
 
     async def _commit(
         self,
@@ -1964,14 +1972,8 @@ class _Attempt:
                 else Outcome(status="completed", output=result.output, reason=reason)
             )
             if self.lease.realtime and outcome.status == "completed":
-                # Admission can lose a race with cancellation. The terminal commit checks its own lease.
-                try:
-                    await self._submit_live_compaction(result.state, result.run_id)
-                except Exception as error:
-                    logger.warning(
-                        "Could not admit realtime compaction at close",
-                        extra={"exception_details": exception_details(error)},
-                    )
+                # The terminal checkpoint seals the lease; admission must precede it.
+                await self._submit_live_compaction(result.state, result.run_id)
             await self._commit(result.state, cursors=self.cursors.snapshot(), snapshot=snapshot, outcome=outcome)
         else:
             assert result.deferred is not None

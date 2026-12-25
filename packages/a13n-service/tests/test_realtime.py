@@ -2358,6 +2358,57 @@ async def test_realtime_tool_boundary_restores_canonical_seed_at_tool_cut(monkey
             pass
 
 
+async def test_realtime_continues_after_turn_compaction_publication_fails(
+    executing, runs_kit, monkeypatch, scripted_model
+):
+    text = await runs_kit.create_model(executing, scripted_model)
+    voice = await create_voice_agent(
+        executing, runs_kit, compaction_model=text, background_compaction={"enabled": True}
+    )
+    provider = ScriptedRealtimeProvider()
+    monkeypatch.setattr(OpenAIRealtimeModel, "connect", provider.connect)
+    failed = asyncio.Event()
+
+    async def fail_publish(runtime, owner, value):
+        failed.set()
+        raise OSError("Compaction storage unavailable")
+
+    reserve = AsyncMock(wraps=compactions.reserve)
+    monkeypatch.setattr(compactions, "reserve", reserve)
+    monkeypatch.setattr(compactions, "publish", fail_publish)
+    response = await executing.client.post(f"{executing.api}/realtime/sessions", json={"agent_id": voice["id"]})
+    assert response.status_code == 201, response.text
+    ticket = response.json()
+    async with (
+        asyncio.timeout(20),
+        serve_http(executing.app, lifespan="off") as url,
+        connect(
+            url.replace("http://", "ws://") + ticket["websocket_path"],
+            subprotocols=[ticket["subprotocol"], ticket["ticket"]],
+        ) as socket,
+    ):
+        assert json.loads(await socket.recv())["type"] == "accepted"
+        assert json.loads(await socket.recv())["type"] == "ready"
+        await socket.send('{"type":"text","text":"Check order"}')
+        assert await provider.connection.outgoing.get() == "Check order"
+        await provider.connection.incoming.put(OutputTranscript("Order details " + "x" * 65536, is_final=True))
+        await provider.connection.incoming.put(ResponseDone())
+        assert json.loads(await socket.recv())["type"] == "transcript"
+        await failed.wait()
+        async with short_session(executing.runtime.storage) as session:
+            assert (await session.get_one(RunRow, ticket["run_id"])).checkpoint is not None
+
+        await socket.send('{"type":"text","text":"When will it arrive?"}')
+        assert await provider.connection.outgoing.get() == "When will it arrive?"
+        await provider.connection.incoming.put(OutputTranscript("Tomorrow", is_final=True))
+        await provider.connection.incoming.put(ResponseDone())
+        assert json.loads(await socket.recv())["text"] == "Tomorrow"
+        await socket.send('{"type":"stop"}')
+        events = [json.loads(frame) async for frame in socket]
+        assert events[-1]["type"] == "sealed" and events[-1]["status"] == "completed"
+    reserve.assert_awaited_once()
+
+
 @pytest.mark.parametrize(
     "close_only, admission_error", [(False, None), (True, None), (True, LeaseLost), (True, OSError)]
 )
