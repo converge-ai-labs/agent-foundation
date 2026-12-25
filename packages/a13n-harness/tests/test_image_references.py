@@ -2,17 +2,21 @@
 
 import io
 from copy import deepcopy
+from typing import cast
 from uuid import uuid4
 
 import pytest
 from a13n_harness import AgentSpec, HarnessBuilder, HarnessModelCharacteristics, ImageInputPolicy, RunBindings
 from a13n_harness.content import ContentItem, ContentMetadata, input_request, prompt_content
+from a13n_harness.context import AgentContext
 from a13n_harness.filters import image as filters
 from PIL import Image, PngImagePlugin
-from pydantic_ai import BinaryImage, ImageUrl
+from pydantic_ai import BinaryImage, ImageUrl, RunContext
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelRequest, TextContent, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.models.test import TestModel
+from pydantic_ai.usage import RunUsage
 
 from .test_image_filter import _animated, _images, _png
 
@@ -243,6 +247,29 @@ async def test_oversized_retry_removes_generated_references_but_preserves_user_t
     assert result.state is not None and _images(result.state.message_history) == [native, native]
 
 
+def test_image_filter_uses_default_policy_when_configuration_is_omitted_or_none():
+    for capability in (filters.ImageFilterCapability(), filters.ImageFilterCapability(None)):
+        assert capability.prepare_images is True
+        assert capability.configuration == ImageInputPolicy()
+
+
+def test_image_filter_rejects_policy_without_preparation():
+    with pytest.raises(ValueError, match="configuration cannot be set when prepare_images is False"):
+        filters.ImageFilterCapability(ImageInputPolicy(), prepare_images=False)
+
+
+@pytest.mark.anyio
+async def test_image_filter_preserves_raw_byte_mode_in_run():
+    capability = filters.ImageFilterCapability(prepare_images=False, reference_duplicate_images=True)
+    context = RunContext(deps=cast(AgentContext, None), model=TestModel(), usage=RunUsage())
+    active = await capability.for_run(context)
+
+    assert isinstance(active, filters.ImageFilterCapability)
+    assert active.prepare_images is False
+    assert active.configuration is None
+    assert active.reference_duplicate_images is True
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("authored_filter", [False, True])
 async def test_null_model_policy_enables_raw_byte_references_without_decoding(monkeypatch, authored_filter):
@@ -263,7 +290,7 @@ async def test_null_model_policy_enables_raw_byte_references_without_decoding(mo
         AgentSpec(reference_duplicate_images=True, model_characteristics=HarnessModelCharacteristics(image_input=None)),
         model=FunctionModel(stream_function=respond),
         output_type=str,
-        capabilities=(filters.ImageFilterCapability(configuration=None),) if authored_filter else (),
+        capabilities=(filters.ImageFilterCapability(prepare_images=False),) if authored_filter else (),
     )
     result = await executable.run([raw, raw, url, url], bindings=RunBindings.embedded())
     assert result.output_or_raise() == "done"

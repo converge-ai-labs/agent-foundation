@@ -39,7 +39,6 @@ if TYPE_CHECKING:
     from pydantic_ai.profiles import ModelProfile
 
 IMAGE_FILTER_CAPABILITY_ID = "a13n.filter.image"
-_DEFAULT_IMAGE_INPUT = ImageInputPolicy()
 _MAX_PROCESSING_PIXELS = 80_000_000
 _MAX_CACHE_ENTRIES = 256
 _MAX_CACHE_BYTES = 64 * 1024 * 1024
@@ -68,11 +67,15 @@ class ImageFilterCapability(AbstractCapability[AgentContext]):
 
     def __init__(
         self,
-        configuration: ImageInputPolicy | None = _DEFAULT_IMAGE_INPUT,
+        configuration: ImageInputPolicy | None = None,
         *,
+        prepare_images: bool = True,
         reference_duplicate_images: bool = False,
     ) -> None:
-        self.configuration = configuration.model_copy(deep=True) if configuration is not None else None
+        if not prepare_images and configuration is not None:
+            raise ValueError("configuration cannot be set when prepare_images is False")
+        self.prepare_images = prepare_images
+        self.configuration = (configuration or ImageInputPolicy()).model_copy(deep=True) if prepare_images else None
         self.reference_duplicate_images = reference_duplicate_images
         self._preparation_cache = _ImagePreparationCache(self.configuration) if self.configuration is not None else None
 
@@ -86,7 +89,9 @@ class ImageFilterCapability(AbstractCapability[AgentContext]):
                     )
                 return existing
         replacement = ImageFilterCapability(
-            self.configuration, reference_duplicate_images=self.reference_duplicate_images
+            self.configuration,
+            prepare_images=self.prepare_images,
+            reference_duplicate_images=self.reference_duplicate_images,
         )
         if isinstance(ctx.deps, AgentContext):
             ctx.deps._record_run_capability(IMAGE_FILTER_CAPABILITY_ID, replacement)

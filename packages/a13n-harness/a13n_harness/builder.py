@@ -360,7 +360,11 @@ class _DefaultImageFilterCapability(AbstractCapability[AgentContext]):
                 capability = capability.wrapped
             if isinstance(capability, ImageFilterCapability):
                 return CombinedCapability([])
-        return ImageFilterCapability(self.configuration, reference_duplicate_images=self.reference_duplicate_images)
+        return ImageFilterCapability(
+            self.configuration,
+            prepare_images=self.configuration is not None,
+            reference_duplicate_images=self.reference_duplicate_images,
+        )
 
 
 def _image_filter_capabilities(agent: AgentSpec) -> tuple[AbstractCapability[AgentContext], ...]:
