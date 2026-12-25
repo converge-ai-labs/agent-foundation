@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="img" aria-label="A live screen stream and a shared control gate for atomic tools and inline CodeAct.">
+  <text class="pt ink" x="136" y="50" text-anchor="middle">screen stream</text>
+  <text class="pt acc" x="360" y="50" text-anchor="middle">LiveControlGate</text>
+  <text class="pt ink" x="583" y="50" text-anchor="middle">atomic tools</text>
+  <path class="pf" d="M36 68H684M36 292H684"/>
+  <path class="pf" d="M50 216H34V100H214V116M66 232H50V116H230V132"/>
+  <rect class="pl" x="66" y="132" width="180" height="116" rx="4"/>
+  <path class="pf" d="M66 154H246M112 154V248M81 169H98M81 183H93M81 197H101M127 169H222M127 183H181M127 214H192M127 228H220"/>
+  <circle class="fi" cx="79" cy="143" r="2.5"/><circle class="ff" cx="89" cy="143" r="2.5"/><circle class="ff" cx="99" cy="143" r="2.5"/>
+  <rect class="band" x="123" y="191" width="105" height="15"/>
+  <path class="pa thin" d="M127 198H181M202 198H214M208 192V204"/>
+  <circle class="pa" cx="208" cy="198" r="13"/>
+  <path class="pa" d="M221 198H268L286 180H318M402 180H445L495 122H526M445 180L495 238H526"/>
+  <circle class="fa" cx="445" cy="180" r="4"/>
+  <path class="pf dash" d="M360 81V111M360 249V279"/>
+  <rect class="band" x="318" y="111" width="84" height="138" rx="6"/>
+  <rect class="pa" x="318" y="111" width="84" height="138" rx="6"/>
+  <path class="pl" d="M337 131V155M349 131V155M361 131V155M373 131V155M385 131V155M337 205V229M349 205V229M361 205V229M373 205V229M385 205V229"/>
+  <path class="pa" d="M343 180L355 192L378 167"/>
+  <rect class="pl" x="526" y="84" width="134" height="76" rx="4"/>
+  <path class="pl" d="M545 106L558 140L564 125L579 119Z"/>
+  <path class="pf" d="M594 106H644M594 122H632M594 138H640"/>
+  <circle class="fa" cx="526" cy="122" r="4"/>
+  <rect class="pl" x="526" y="200" width="134" height="76" rx="4"/>
+  <path class="pa" d="M560 226L546 238L560 250M581 226L595 238L581 250M576 220L565 256"/>
+  <path class="pf" d="M608 222H644M614 238H640M608 254H632"/>
+  <circle class="fa" cx="526" cy="238" r="4"/>
+  <text class="pt" x="136" y="326" text-anchor="middle">a13n-envd</text>
+  <text class="pt" x="360" y="326" text-anchor="middle">epoch check</text>
+  <text class="pt ink" x="583" y="326" text-anchor="middle">inline CodeAct</text>
+</svg>

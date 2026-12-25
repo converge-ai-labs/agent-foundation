@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 340" aria-hidden="true">
+  <g class="fi" style="font:500 19px var(--display)" text-anchor="middle">
+    <text x="103" y="28">a13n-envd</text>
+    <text x="370" y="28">a13n-harness</text>
+    <text x="637" y="28">Live model</text>
+  </g>
+  <path class="pf" d="M8 43H732M8 134H732M8 289H732"/>
+  <g style="font:500 15px var(--mono)" text-anchor="middle">
+    <text class="fi" x="103" y="85">Screen stream</text>
+    <text class="fi" x="370" y="85">Guide / Control</text>
+    <text class="fi" x="637" y="85">Observe</text>
+  </g>
+  <g style="font:400 14px var(--text)" text-anchor="middle">
+    <text class="fi" x="103" y="109">ESF1 frames</text>
+    <text class="fi" x="370" y="109">Host overlay available</text>
+    <text class="fi" x="637" y="109">Current frame</text>
+  </g>
+  <path class="pl" d="M181 89H263M256 83L263 89L256 95M477 89H559M552 83L559 89L552 95"/>
+  <rect class="band" x="247" y="157" width="246" height="108" rx="4"/>
+  <rect class="pa thin" x="247" y="157" width="246" height="108" rx="4"/>
+  <g style="font:500 16px var(--mono)" text-anchor="middle">
+    <text class="fa" x="370" y="185">LiveControlGate</text>
+    <text class="fi" x="103" y="205">Native input</text>
+    <text class="fi" x="637" y="185">Direct call</text>
+    <text class="fi" x="637" y="241">run_code</text>
+  </g>
+  <g style="font:400 14px var(--text)" text-anchor="middle">
+    <text class="fi" x="103" y="230">One action at a time</text>
+    <text class="fi" x="370" y="212">Control only · check twice</text>
+    <text class="fi" x="370" y="239">Epochs, mount and geometry</text>
+    <text class="fi" x="637" y="206">Single action</text>
+    <text class="fi" x="637" y="262">Inline CodeAct</text>
+  </g>
+  <path class="pa" d="M558 188H539L518 211H493M558 244H539L518 211M501 205L493 211L501 217M247 211H187M195 205L187 211L195 217"/>
+  <circle class="fa" cx="518" cy="211" r="3.5"/>
+  <text class="fa" x="370" y="321" style="font:500 15px var(--text)" text-anchor="middle">Interruption advances the epoch and cancels queued input.</text>
+</svg>
