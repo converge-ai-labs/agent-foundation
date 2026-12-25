@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import struct
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -23,18 +24,24 @@ def next_frame(iterator: Iterator[tuple[int, bytes]]) -> tuple[int, bytes] | Non
 
 
 def frames(connection: Any) -> Iterator[tuple[int, bytes]]:
-    from docker.utils.socket import next_frame_header, read
+    from docker.utils.socket import read
 
     while True:
-        stream, remaining = next_frame_header(connection)
-        if remaining < 0:
-            return
+        header = bytearray()
+        while len(header) < 8:
+            chunk = read(connection, 8 - len(header))
+            if not chunk:
+                if not header:
+                    return
+                raise EnvironmentError("Truncated Docker output header", code="environment_provider_failure")
+            header.extend(chunk)
+        stream, remaining = struct.unpack(">BxxxL", header)
         if stream not in (1, 2):
             raise EnvironmentError("Invalid Docker output stream", code="environment_provider_failure")
         while remaining:
             chunk = read(connection, min(remaining, 65536))
             if not chunk:
-                return
+                raise EnvironmentError("Truncated Docker output frame", code="environment_provider_failure")
             remaining -= len(chunk)
             yield stream, chunk
 
@@ -155,7 +162,10 @@ class ProcessObservation:
     stdout: StreamObservation
     stderr: StreamObservation
     stdin_open: bool
+    tag: str | None = None
+    terminal: bool = False
     detached: bool = False
+    disconnected: bool = False
     task: asyncio.Task[None] | None = None
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -175,6 +185,8 @@ class ProcessObservation:
             self.changed.set()
 
     async def close(self) -> None:
+        if self.disconnected:
+            return
         if not self.stdout.closed:
             self.detached = True
             await asyncio.to_thread(disconnect, self.connection)
@@ -185,4 +197,5 @@ class ProcessObservation:
             await asyncio.to_thread(response.close)
         else:
             await asyncio.to_thread(self.connection.close)
+        self.disconnected = True
         self.stdin_open = False

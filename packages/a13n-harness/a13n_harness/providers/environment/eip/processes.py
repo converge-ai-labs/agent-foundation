@@ -296,7 +296,7 @@ class _ProcessConversions:
                 record.release_receipt = receipt
             while record.pending_output_references:
                 reference = record.pending_output_references[0]
-                await self._outputs.release_raw(reference)
+                await self._outputs.release_hidden(reference)
                 record.pending_output_references.pop(0)
             receipt = record.release_receipt
             assert receipt is not None
@@ -530,6 +530,7 @@ class EIPProcessOperations:
             start_offset=start_offset,
             policy=policy,
             wait_seconds=wait_seconds,
+            make_cursor=start_offset is None,
         )
         return ProcessStreamRead(
             chunks=page.chunks,
@@ -638,9 +639,13 @@ class EIPProcessOperations:
                 stage="completed",
                 outcome="succeeded",
             )
+        if record.remote_released:
+            return await self._conversions.release_record(token, record)
         info = await self.inspect(handle)
         record.cleanup_owned = True
-        if info.status.phase in {"starting", "running"}:
+        if info.status.phase in {"starting", "running"} or info.status.cleanup == "pending":
+            # Session-scope cleanup owns pending native teardown; process.release
+            # is not legal while the original process tree is still cleaning up.
             return EnvironmentOperationReceipt(
                 execution_id=handle.execution_id,
                 observed_generation=handle.observed_generation,
