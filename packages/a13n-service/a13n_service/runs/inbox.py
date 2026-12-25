@@ -304,7 +304,7 @@ async def editable_entry(session: AsyncSession, thread: ThreadRow, entry_id: str
     return entry
 
 
-def edited(entry: InboxEntryRow, change: EntryUpdate) -> Message:
+def edited(entry: InboxEntryRow, change: EntryUpdate, *, previous_options: RunOptionsInput) -> Message:
     """The message a pending entry becomes with `change` applied; an explicit null revision unpins it."""
     return Message.model_validate(
         {
@@ -312,7 +312,7 @@ def edited(entry: InboxEntryRow, change: EntryUpdate) -> Message:
             "input": entry.input,
             "agent_id": entry.agent_id,
             "agent_revision_id": entry.agent_revision_id,
-            "options": entry.options,
+            "options": previous_options,
             **change.model_dump(),
         }
     )

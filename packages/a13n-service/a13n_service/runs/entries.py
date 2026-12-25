@@ -101,9 +101,9 @@ async def edit(
         thread = await get_thread(session, scope.workspace_id, thread_id, lock=True)
         require_match(if_match, thread.id, thread.version)
         entry = await inbox.editable_entry(session, thread, entry_id, editor_id=actor.id)
-        message = inbox.edited(entry, body)
-        authority = ExecutionAuthority.model_validate(entry.authority)
         previous = stored.require(RunOptionsInput, entry.options, kind="inbox_entry", id=entry.id)
+        message = inbox.edited(entry, body, previous_options=previous)
+        authority = ExecutionAuthority.model_validate(entry.authority)
         choices_changed = (
             message.delivery != entry.delivery
             or message.agent_revision_id != entry.agent_revision_id
