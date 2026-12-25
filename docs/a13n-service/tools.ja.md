@@ -67,9 +67,9 @@ Service のエージェントは、**組み込みツールセット**、**プラ
 
 - 接続のメニューから **Archive** を選ぶと、デフォルトの一覧やエージェント設定の新規選択肢から非表示になります。既存のエージェントとイベント購読は引き続き接続を利用できます。**Status → Archived** で対象を探し、**Unarchive** で一覧に戻せます。
 - **認証方式：** `none`、`bearer`、`headers`、`oauth` が使えます。`oauth` はブラウザーを使う `authorization_code` フローと、マシン間の `client_credentials` フローに対応し、トークンを自動更新します。`POST /api/v1/connections/{id}/test` で接続を確認し、`GET /api/v1/connections/{id}/tools` でスキーマを確認します。
-- **サーバーの指示：** API で `config.authority` を設定するか、Console の **New connection** または **Details** にある **Server instructions** を使います。`operator`（System、デフォルト）は直接接続でシステム指示として適用し、`user` はユーザーレベルのコンテキストとして渡します。`none` は指示として扱わず、参照データとして渡します。必要時に検出する Tool Search グループでは、`operator` のテキストが検出結果に含まれます。設定を変えても認証情報とツールの権限は維持されます。
+- **サーバーの指示：** API で `config.authority` を設定するか、Console の **New connection** または **Details** にある **Server instructions** を使います。`operator`（System、デフォルト）は直接接続でシステム指示として適用し、`user` はユーザーレベルのコンテキストとして渡します。`none` は指示として扱わず、参照データとして渡します。必要時に検出する Tool Search グループでは、`operator` のテキストが検出結果に含まれます。設定を変えても認証情報とツールの権限は維持されます。 `user` または `none` の場合、モデルはツールカタログをデータとして読み取り、ローカルの定義ゲート（Definition Gate）を通じてツールを呼び出します。呼び出し先ツールの識別子と実行権限は変わりません。プロバイダーのネイティブ MCP、明示的な Proxy Tool Search グループ、Live セッションを使う場合は `operator` が必要です。 ゲート経由で呼び出しが成功すると、`tool_calls_limit` の上限に 2 件分として数えられます。承認時に元の引数は変更できません。
 - **エージェントへの紐づけ：** `connection_tools` に項目を追加し、デフォルトの `permission`（`"ask"`、`"allow"`、`"deny"`）とツール別に上書きする `permissions` を指定します。セッション単位で秘密情報を含まないヘッダーを渡すには、`mcp_headers` を使います。接続を無効にすると、それ以降の呼び出しは直ちにブロックされます。
-- **大規模なカタログからのツール検出：** スキーマを必要なときにだけ読み込むには、エージェントの `tool_search` を設定します（`{"mode": "native", "sources": {}}` または `connections` と `capabilities` を割り当てた領域別の `groups`）。対話型ツール UI については [MCP Apps を組み込む](mcp-apps.md)を参照してください。
+- **大規模なカタログからのツール検出：** スキーマを必要なときにだけ読み込むには、エージェントの `tool_search` を設定します（`{"mode": "native", "sources": {}}` または `connections` と `capabilities` を割り当てた領域別の `groups`）。対話型ツール UI については [MCP Apps を組み込む](mcp-apps.md)を参照してください。 自動 Proxy Tool Search では、これらの接続はグループに含めず、通常のツール名プレフィックスを維持します。
 
 ### Composio 接続
 

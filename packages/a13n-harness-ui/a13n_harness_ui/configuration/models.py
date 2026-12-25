@@ -1937,6 +1937,13 @@ class LoadedHarnessUiConfiguration(ConfigurationModel):
                                 raise _ToolSearchConfigurationError(
                                     f"{agent.id}.tool_search.groups.{name}.{kind} references unknown source {item!r}"
                                 )
+                    if agent.tool_search.enabled:
+                        for item in group.mcp_servers:
+                            if self.mcp_servers[item].authority != "operator":
+                                raise _ToolSearchConfigurationError(
+                                    f"{agent.id}.tool_search.groups.{name}.mcp_servers: Proxy Tool Search requires "
+                                    f"operator authority; leave MCP server {item!r} outside the group"
+                                )
             roster_names: list[str] = []
             for selection in agent.subagents:
                 if isinstance(selection, AgentSubagentSelection):

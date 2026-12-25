@@ -450,7 +450,7 @@ async def start_run(
                 node.config.connection_tools,
                 thread.mcp_headers,
                 authority=source.authority,
-                discovered=discovered_connections(node.config),
+                discovered=discovered_connections(node.config, node.connections),
                 registry=runtime.registry,
                 activation=app_activation,
             )

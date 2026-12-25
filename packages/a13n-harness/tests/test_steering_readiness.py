@@ -238,7 +238,11 @@ async def test_acceptance_disarms_readiness_deadline(monkeypatch):
     monkeypatch.setattr("a13n_harness._run_stream.asyncio.timeout", capture_timeout)
 
     async def model(messages, info):
-        if steering_input_ids(messages):
+        if any(
+            isinstance(part, UserPromptPart) and part.content == "accepted"
+            for message in messages
+            for part in message.parts
+        ):
             yield "done"
         else:
             yield "working"

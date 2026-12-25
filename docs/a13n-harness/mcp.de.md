@@ -141,4 +141,4 @@ Rufe auf einer Capability vom Typ `MCP`, `ContextualMCP` oder `MCPServer` die Me
 | `user`                | Als Kontext auf Nutzerebene mit niedrigerer Priorität als Systemanweisungen.                                            |
 | `none`                | Als reine Referenzdaten ohne Weisungsbefugnis.                                                                          |
 
-Die Tool-Auswahl und die Ausführungsberechtigungen bleiben auf allen Stufen gleich.
+Bei `user` oder `none` liest das Modell den Tool-Katalog als Daten und ruft Tools über ein lokales Definition Gate auf. Identität und Berechtigungen des Ziel-Tools bleiben erhalten. Provider-natives MCP, explizite Proxy-Tool-Search-Gruppen und Live-Sitzungen setzen `operator` voraus. Jeder erfolgreiche Aufruf über das Gate zählt doppelt gegen `tool_calls_limit`. Bei der Freigabe lassen sich die ursprünglichen Argumente nicht ändern.

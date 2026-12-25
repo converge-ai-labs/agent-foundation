@@ -141,4 +141,4 @@ Llama a `.with_authority("operator")`, `.with_authority("user")` o `.with_author
 | `user`                      | Contexto de usuario, de menor prioridad que las instrucciones de sistema.                                                      |
 | `none`                      | Datos de referencia sin autoridad para dar instrucciones.                                                                      |
 
-Los permisos para seleccionar y ejecutar herramientas son los mismos en todos los niveles.
+Con `user` o `none`, el modelo lee el catálogo de herramientas como datos y las invoca mediante una pasarela local de definiciones (Definition Gate). La herramienta de destino conserva su identidad y sus permisos. El MCP nativo del proveedor, los grupos explícitos de Proxy Tool Search y las sesiones Live requieren `operator`. Cada llamada exitosa a través de la pasarela consume dos unidades de `tool_calls_limit`. Al aprobarla no se pueden cambiar los argumentos originales.

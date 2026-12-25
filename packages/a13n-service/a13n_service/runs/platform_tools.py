@@ -147,8 +147,7 @@ async def platform_capability(
             def project(toolset: MCPToolset[AgentContext]) -> MCP[AgentContext]:
                 return MCP(
                     id=PLATFORM_SOURCE,
-                    # MCP accepts any AbstractToolset at runtime, not just MCPToolset.
-                    local=PlatformToolset(toolset, tools, runtime.platform_writes),  # ty: ignore[invalid-argument-type]
+                    local=PlatformToolset(toolset, tools, runtime.platform_writes),
                 )
 
             yield MCPServer(id=PLATFORM_SOURCE, prepare=prepare, project=project)

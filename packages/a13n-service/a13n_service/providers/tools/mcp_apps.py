@@ -115,6 +115,7 @@ class AppToolset(MCPToolset[AgentContext]):
             # only the opaque App reference may enter model history and display state.
             metadata = dict(result.metadata)
             payload = metadata.pop("mcp_app", None)
+            metadata.pop("mcp_result", None)  # Upstream also copies raw App-only data here.
             result.metadata = metadata or None
             if payload is not None and declaration is not None and call_id is not None:
                 self._retain(ctx.deps, call_id, declaration, payload)

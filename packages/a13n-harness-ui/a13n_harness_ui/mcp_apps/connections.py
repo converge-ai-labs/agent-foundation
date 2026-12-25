@@ -86,6 +86,7 @@ class AppToolset(HostToolset):
         # metadata. Only the immutable reference belongs in retained UI history.
         metadata = dict(result.metadata)
         payload = metadata.pop("mcp_app", None)
+        metadata.pop("mcp_result", None)  # Upstream also copies raw App-only data here.
         result.metadata = metadata or None
         if payload is None or declaration is None or resource_uri(declaration) is None:
             return result

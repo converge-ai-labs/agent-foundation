@@ -91,7 +91,9 @@ async def test_run_switch_gates_native_toolset_instructions_before_attribution(a
             loaded = True
             yield {0: DeltaToolCall(name="load_capability", json_args='{"id":"source"}', tool_call_id="load")}
             return
-        assert {"local_tool", "lookup"} <= inventory
+        assert "local_tool" in inventory
+        assert ("lookup" in inventory) == (authority == "operator")
+        assert any(name.startswith("call_mcp_") for name in inventory) == (authority != "operator")
         captured.append((info.instructions or "") + ModelMessagesTypeAdapter.dump_json(messages).decode())
         yield "done"
 

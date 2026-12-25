@@ -136,7 +136,7 @@ Each package's `pyproject.toml` sets its direct third-party runtime requirements
 - Applications (`a13n-service`, `a13n-harness-ui`) normally set an exclusive upper bound at the next minor version after the one tested in `uv.lock`. For example, testing SQLAlchemy 2.1 gives an upper bound of `<2.2`. Coupled packages such as `pydantic` and `pydantic-core` allow compatible versions across the major line. Calendar-versioned `tzdata` uses a minimum version.
 - Embeddable libraries (`a13n-harness`, `a13n-stream-protocol`, `a13n-logging`, `a13n-envd-client`) allow wider major-line ranges for stable libraries shared with the Host. They use narrower bounds or exact pins for tightly coupled or fast-changing runtime, protocol and provider dependencies.
 
-Harness constrains Pydantic AI to one reviewed minor line, currently `==2.82.*`, paired with `pydantic-ai-harness==0.82.*`. Direct Pydantic AI dependencies in its consumers and examples use the same line, while lock files select the tested patch release. A new minor line requires an explicit compatibility update and validation across consumers.
+Harness constrains Pydantic AI to one reviewed minor line, currently `==2.84.*`, paired with `pydantic-ai-harness==1.0.*`. Direct Pydantic AI dependencies in its consumers and examples use the same line, while lock files select the tested patch release. A new minor line requires an explicit compatibility update and validation across consumers.
 
 ### Release Identity
 

@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from pydantic_ai import RunContext, ToolApproved, ToolReturn
 from pydantic_ai.capabilities import WrapperCapability
-from pydantic_ai.exceptions import ApprovalRequired, CallDeferred
+from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, UserError
 from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.tools import DeferredToolRequests as NativeDeferredToolRequests
 from pydantic_ai.tools import DeferredToolResults, ToolDefinition
@@ -35,16 +35,25 @@ class ToolCallForwarder:
     resolve: Callable[[Mapping[str, ToolsetTool[AgentContext]], Mapping[str, Any]], tuple[str, dict[str, Any]]]
 
 
-def capture_tool_call(ctx: RunContext[AgentContext], call: ToolCallPart, definition: ToolDefinition) -> None:
+def capture_tool_call(
+    ctx: RunContext[AgentContext], call: ToolCallPart, definition: ToolDefinition, *, is_gate: bool = False
+) -> None:
     """Capture identity at the native validation boundary and adapt its deferred hook."""
     manager = ctx.tool_manager
     if manager is not None and manager.root_capability is not None:
         if not isinstance(manager.root_capability, _DeferredDispatch):
             manager.root_capability = _DeferredDispatch(manager.root_capability)
     state = ctx.deps._deferred_input
-    if state is not None and TOOL_IDENTITY_KEY in (definition.metadata or {}):
+    if state is None:
+        return
+    if is_gate:
+        # The native manager validates the target separately, using the same call ID.
+        state.gate_calls[call.tool_call_id] = deepcopy(call)
+        return
+    if TOOL_IDENTITY_KEY in (definition.metadata or {}):
         identity = tool_identity(definition).tool_id
-        state.calls.setdefault(call.tool_call_id, DeferredToolCall(deepcopy(call), deepcopy(call), identity))
+        model_call = state.gate_calls.get(call.tool_call_id, call)
+        state.calls.setdefault(call.tool_call_id, DeferredToolCall(deepcopy(model_call), deepcopy(call), identity))
         if definition.kind in {"function", "unapproved"} and FORWARDED_TOOL_KEY not in (definition.metadata or {}):
             # Capture before validation: inline approval can defer there without
             # executing the tool or revisiting the native deferred handler.
@@ -83,14 +92,34 @@ class _DeferredDispatch(WrapperCapability["AgentContext"]):
                 await _record_skill_checkpoint(ctx.deps, delivery)
                 skill_results[call_id] = delivery.tool_return()
 
-        remaining = NativeDeferredToolRequests(
-            calls=[call for call in remaining_calls if call.tool_call_id not in skill_results],
-            approvals=actual(requests.approvals),
-            metadata=requests.metadata,
+        remaining_calls = [call for call in remaining_calls if call.tool_call_id not in skill_results]
+        remaining_approvals = actual(requests.approvals)
+        remaining = replace(
+            requests,
+            calls=remaining_calls,
+            approvals=remaining_approvals,
+            validated_args={
+                call.tool_call_id: requests.validated_args[call.tool_call_id]
+                for call in (*remaining_calls, *remaining_approvals)
+                if call.tool_call_id in requests.validated_args
+            },
         )
         result = None
         if remaining.calls or remaining.approvals:
             result = await self.wrapped.handle_deferred_tool_calls(ctx, requests=remaining)
+            if result is not None:
+                for call in remaining_approvals:
+                    item = calls.get(call.tool_call_id)
+                    decision = result.approvals.get(call.tool_call_id)
+                    if (
+                        item is not None
+                        and item.gated
+                        and isinstance(decision, ToolApproved)
+                        and decision.override_args is not None
+                    ):
+                        raise UserError(
+                            "A definition-gated tool call must be approved or denied without argument overrides."
+                        )
             for call in (*remaining.calls, *remaining.approvals):
                 state.record_metadata(call.tool_call_id, remaining.metadata.get(call.tool_call_id, {}))
         if not skill_results:

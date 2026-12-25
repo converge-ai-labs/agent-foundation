@@ -39,7 +39,7 @@ from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
 from a13n_harness.toolsets import CodeActPolicyToolset, CodeActToolPolicy
 from a13n_harness.usage import ModelUsageRecord, UsageSnapshot
 from pydantic_ai import CallDeferred, RunContext, Tool, ToolReturn
-from pydantic_ai.capabilities import AbstractCapability, Capability, HandleDeferredToolCalls
+from pydantic_ai.capabilities import MCP, AbstractCapability, Capability, HandleDeferredToolCalls
 from pydantic_ai.exceptions import ModelRetry, UserError
 from pydantic_ai.messages import (
     BinaryAudio,
@@ -387,6 +387,22 @@ async def test_live_fixed_tool_model_rejects_deferred_capability_at_startup() ->
     with pytest.raises(UserError, match="deferred capabilities that contribute tools are not supported"):
         async with executable.live(model=model):
             pytest.fail("The session should not connect")
+    assert not model.opened
+
+
+async def test_live_rejects_local_mcp_gate_before_connecting() -> None:
+    def lookup() -> str:
+        return "found"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        capabilities=(MCP(id="lookup", local=FunctionToolset([lookup])).with_authority("none"),),
+    )
+    model = _Model()
+    with pytest.raises(UserError, match="definitions written below operator authority"):
+        async with executable.live(model=model):
+            pytest.fail("The session should not connect without a channel for the gated tool catalog")
     assert not model.opened
 
 

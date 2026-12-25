@@ -53,6 +53,8 @@ Para ativar o servidor, adicione `mcp_servers: [mcp-docs]` à configuração de 
 
 Defina `authority` no recurso ou em uma entrada nomeada de `mcpServers`. Para editar um servidor existente na WebUI, abra **Configurações → Conexões**, selecione o servidor e altere **Avançado → Instruções do servidor**. O editor mantém as credenciais salvas ocultas e preserva as permissões das ferramentas.
 
+Com `user` ou `none`, o modelo lê o catálogo de ferramentas como dados e chama as ferramentas por um gateway local de definições (Definition Gate). A ferramenta de destino mantém sua identidade e suas permissões. O MCP nativo do provedor, os grupos explícitos de Proxy Tool Search e as sessões Live exigem `operator`. Cada chamada bem-sucedida pelo gateway consome duas unidades de `tool_calls_limit`. A aprovação não permite alterar os argumentos originais.
+
 Com o MCP Roots, o servidor pode identificar os diretórios locais salvos na Thread pelo nome e pelo URI `file://`. Isso inclui os diretórios locais de Threads sem Projeto e exclui os vínculos com Dispositivos. Ao editar um Projeto, você altera apenas os padrões das novas Threads. Para atualizar uma Thread existente, use **Aplicar ambientes do Projeto**.
 
 Após a atualização, os servidores stdio existentes sem esse campo passam a receber Roots. Defina `expose_roots: false` para manter os caminhos privados em relação a um servidor iniciado por comando. Use `expose_roots: true` apenas em servidores HTTP aos quais você confia o acesso aos caminhos absolutos locais. Defina esse campo no nível do recurso ou em uma entrada nomeada de `mcpServers`.

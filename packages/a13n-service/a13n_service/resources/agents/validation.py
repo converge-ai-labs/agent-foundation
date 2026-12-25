@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from a13n_service.infra.errors import PublicInputError, ServiceError, at_field, conflict, invalid, not_found
 from a13n_service.providers.realtime import PROTOCOLS
 from a13n_service.providers.registry import Registry, web_operations
+from a13n_service.providers.tools.mcp import McpConfig
 from a13n_service.resources.agents import definition, stored, toolsets
 from a13n_service.resources.agents.schemas import AgentConfig, PluginSelection, SkillSelection, SubagentSelection
 from a13n_service.resources.agents.tables import AgentRevisionRow, AgentRow
@@ -165,17 +166,19 @@ async def validate_config(
                 session, actor, scope, kind, model_id, verb=verb, authority=authority, registry=registry
             )
             model_settings(media.config, media.provider, {}, registry=registry, field=f"media_understanding.{kind}")
-    types: dict[str, str] = {}
+    connections: dict[str, toolsets.ConnectionInfo] = {}
     selected: list[ConnectionSelection] = []
     for index, selection in enumerate(config.connection_tools):
         with at_field(f"connection_tools.{index}"):
-            connection = await validate_selection(session, actor, scope, selection, registry=registry)
-            types[selection.connection_id] = connection.type
+            row = await validate_selection(session, actor, scope, selection, registry=registry)
+            connection = _connection_info(row.id, row.name, row.type, row.config)
+            connections[selection.connection_id] = connection
             selected.append(_pin_connection_tool_prefix(selection, connection) if pin_connection_tools else selection)
     config = config.model_copy(update={"connection_tools": tuple(selected)})
-    definition.validate_connection_tool_prefixes(config)
+    definition.validate_tool_search_connections(config, connections)
+    definition.validate_connection_tool_prefixes(config, connections)
     try:
-        definition.tool_permissions(config, types)
+        definition.tool_permissions(config, {key: connection.type for key, connection in connections.items()})
     except ValidationError:
         raise invalid("connection_tools", "declares more tool permissions than an agent may have") from None
     await _check_web(session, actor, scope, config, registry=registry, verb=verb, authority=authority)
@@ -389,11 +392,13 @@ def _pin(edge: SubagentSelection) -> tuple[str, str | None]:
     return edge.agent_id, edge.revision_id
 
 
-def _pin_connection_tool_prefix(selection: ConnectionSelection, row: ConnectionRow) -> ConnectionSelection:
+def _pin_connection_tool_prefix(
+    selection: ConnectionSelection, connection: toolsets.ConnectionInfo
+) -> ConnectionSelection:
     prefix = selection.tool_prefix
     explicit = None
     if prefix is True or prefix is None:
-        prefix = connection_tool_prefix(parse_config(row.type, row.config), row.name, row.id)
+        prefix = connection.tool_prefix
         if isinstance(prefix, str):
             explicit = False
     elif isinstance(prefix, str):
@@ -414,16 +419,23 @@ async def connection_info(
             )
         )
     ).all()
-    found = {
-        id: toolsets.ConnectionInfo(
-            name=name, type=kind, tool_prefix=connection_tool_prefix(parse_config(kind, config), name, id)
-        )
-        for id, name, kind, config in rows
-    }
+    found = {id: _connection_info(id, name, kind, config) for id, name, kind, config in rows}
     for connection_id in connection_ids:
         if connection_id not in found:
             raise not_found(ConnectionRow.KIND, connection_id)
     return {id: found[id] for id in connection_ids}
+
+
+def _connection_info(
+    connection_id: str, name: str, kind: str, config: Mapping[str, JsonValue]
+) -> toolsets.ConnectionInfo:
+    parsed = parse_config(kind, config)
+    return toolsets.ConnectionInfo(
+        name=name,
+        type=kind,
+        tool_prefix=connection_tool_prefix(parsed, name, connection_id),
+        authority=parsed.authority if isinstance(parsed, McpConfig) else "operator",
+    )
 
 
 async def _check_web(

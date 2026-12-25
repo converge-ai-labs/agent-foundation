@@ -53,6 +53,8 @@ Aktiviere den Server, indem du `mcp_servers: [mcp-docs]` in einem Agenten (`agen
 
 Setze `authority` in der Ressource oder in einem benannten `mcpServers`-Eintrag. Um einen vorhandenen Server in der WebUI zu bearbeiten, öffne **Settings → Connections**, wähle den Server aus und ändere **Advanced → Server instructions**. Der Editor zeigt gespeicherte Zugangsdaten nicht an und lässt die Tool-Berechtigungen unverändert.
 
+Bei `user` oder `none` liest das Modell den Tool-Katalog als Daten und ruft Tools über ein lokales Definition Gate auf. Identität und Berechtigungen des Ziel-Tools bleiben erhalten. Provider-natives MCP, explizite Proxy-Tool-Search-Gruppen und Live-Sitzungen setzen `operator` voraus. Jeder erfolgreiche Aufruf über das Gate zählt doppelt gegen `tool_calls_limit`. Bei der Freigabe lassen sich die ursprünglichen Argumente nicht ändern.
+
 Über MCP Roots kann ein Server die gespeicherten lokalen Verzeichnisse eines Threads anhand ihres Namens und ihrer `file://`-URI ermitteln. Dazu zählen lokale Verzeichnisse von Threads ohne Project; Device-Bindings bleiben außen vor. Änderungen am Project ändern die Standardwerte nur für neue Threads. Wähle **Apply Project environments**, um einen bestehenden Thread zu aktualisieren.
 
 Nach einem Upgrade erhalten bestehende stdio-Server ohne dieses Feld die MCP Roots. Setze `expose_roots: false`, um die Pfade gegenüber einem per Befehl gestarteten Server verborgen zu halten. Setze `expose_roots: true` nur bei HTTP-Servern, denen du lokale absolute Pfade anvertrauen willst. Das Feld gehört auf Ressourcenebene oder in einen benannten `mcpServers`-Eintrag.

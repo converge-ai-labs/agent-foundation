@@ -53,6 +53,8 @@ transport:
 
 `authority`는 리소스 자체에 지정하거나 `mcpServers`에서 해당 서버 이름 아래에 지정합니다. WebUI에서 기존 서버를 편집하려면 **Settings → Connections**에서 서버를 선택하고 **Advanced → Server instructions** 설정을 변경합니다. 편집기에는 저장된 인증 정보가 표시되지 않으며 도구 권한도 그대로 유지됩니다.
 
+`user` 또는 `none`을 사용하면 모델은 도구 카탈로그를 데이터로 읽고 로컬 정의 게이트(Definition Gate)를 통해 도구를 호출합니다. 대상 도구의 식별자와 실행 권한은 그대로 유지됩니다. 제공자 네이티브 MCP, 명시적인 Proxy Tool Search 그룹, Live 세션에는 `operator`가 필요합니다. 게이트를 거쳐 성공한 호출은 `tool_calls_limit`에서 두 건으로 계산됩니다. 승인할 때 원래 인수를 바꿀 수 없습니다.
+
 MCP Roots를 사용하면 서버가 스레드에 저장된 로컬 디렉터리의 이름과 `file://` URI를 확인할 수 있습니다. 프로젝트에 속하지 않은 스레드의 로컬 디렉터리도 포함되지만 기기 바인딩은 제외됩니다. 프로젝트를 수정하면 새 스레드에 적용할 기본값만 바뀝니다. 기존 스레드에도 변경 사항을 적용하려면 **Apply Project environments**를 선택합니다.
 
 업그레이드하면 루트 공유 여부를 따로 지정하지 않은 기존 stdio 서버에도 Roots가 전달됩니다. 명령으로 실행하는 서버에 경로를 공개하지 않으려면 `expose_roots: false`로 설정합니다. HTTP 서버의 경우 로컬 절대 경로를 공유해도 될 만큼 신뢰하는 서버에만 `expose_roots: true`를 설정합니다. 이 필드는 리소스 자체에 지정하거나 `mcpServers`에서 해당 서버 이름 아래에 지정합니다.

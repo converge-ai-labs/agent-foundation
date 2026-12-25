@@ -30,6 +30,13 @@ def mcp_presentation(node: ResolvedAgentNode | ResolvedAcpNode, recipe: Resolved
     if search is not None and search.enabled:
         for group_name, group in search.groups.items():
             if recipe.server_id in group.mcp_servers:
+                if recipe.authority != "operator":
+                    raise CompositionError(
+                        f"Proxy Tool Search group {group_name!r} requires operator authority; "
+                        f"leave MCP server {recipe.server_id!r} outside the group.",
+                        code="tool_search_invalid",
+                        details={"group": group_name, "server_id": recipe.server_id},
+                    )
                 prefix = recipe.tool_prefix
                 if not recipe.tool_prefix_explicit or (
                     prefix is not None and normalize_prefix_key(prefix) == normalize_prefix_key(group_name)

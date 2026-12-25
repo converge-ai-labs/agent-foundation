@@ -787,33 +787,109 @@ async def test_computer_group_includes_service_handback_notifications() -> None:
 
 def test_discovered_connections_covers_proxy_automatic_and_native() -> None:
     other = new_object_id("con")
+    gated = new_object_id("con")
+    connections = {
+        CONNECTION: toolsets.ConnectionInfo(name="Knowledge", type="mcp"),
+        other: toolsets.ConnectionInfo(name="Other", type="mcp"),
+        gated: toolsets.ConnectionInfo(name="Gated", type="mcp", authority="none"),
+    }
     both = [{"connection_id": CONNECTION}, {"connection_id": other}]
-    assert definition.discovered_connections(config(connection_tools=both)) == frozenset()
-    assert definition.discovered_connections(config(connection_tools=both, tool_search={"groups": {}})) == frozenset()
-    assert definition.discovered_connections(
-        config(
-            connection_tools=both,
-            tool_search={"groups": {"k": {"description": "Knowledge", "connections": [CONNECTION]}}},
-        )
+
+    def discovered(**changes):
+        return definition.discovered_connections(config(connection_tools=both, **changes), connections)
+
+    assert discovered() == frozenset()
+    assert discovered(tool_search={"groups": {}}) == frozenset()
+    assert discovered(
+        tool_search={"groups": {"k": {"description": "Knowledge", "connections": [CONNECTION]}}}
     ) == frozenset({CONNECTION})
-    assert definition.discovered_connections(
-        config(connection_tools=both, tool_search={"automatic": {"exclude_connections": [other]}})
-    ) == frozenset({CONNECTION})
-    assert (
-        definition.discovered_connections(
-            config(connection_tools=both, tool_search={"automatic": {"connections": False}})
-        )
-        == frozenset()
+    assert discovered(tool_search={"automatic": {"exclude_connections": [other]}}) == frozenset({CONNECTION})
+    assert discovered(tool_search={"automatic": {"connections": False}}) == frozenset()
+    assert discovered(tool_search={"mode": "native", "sources": {"exclude_connections": [CONNECTION]}}) == frozenset(
+        {other}
     )
-    assert definition.discovered_connections(
-        config(connection_tools=both, tool_search={"mode": "native", "sources": {"exclude_connections": [CONNECTION]}})
-    ) == frozenset({other})
-    assert (
-        definition.discovered_connections(
-            config(connection_tools=both, tool_search={"mode": "native", "sources": {"connections": False}})
-        )
-        == frozenset()
+    assert discovered(tool_search={"mode": "native", "sources": {"connections": False}}) == frozenset()
+    selected = config(
+        connection_tools=[*both, {"connection_id": gated, "tool_prefix": "safe"}], tool_search={"automatic": {}}
     )
+    assert definition.discovered_connections(selected, connections) == frozenset({CONNECTION, other})
+    assert definition.connection_tool_prefixes(selected, connections) == {gated: "safe"}
+
+
+@pytest.mark.parametrize(("before", "after"), [("none", "none"), ("operator", "none"), ("none", "operator")])
+async def test_mcp_gate_across_service_approval(executing, scripted_model, runs_kit, before, after):
+    from .test_connections import create, patch, remote
+
+    async with remote() as server:
+        settings = {"url": f"{server.url}/mcp", "tools": ["echo"], "authority": before}
+        connection = await create(executing, {"config": settings})
+        agent = await runs_kit.create_agent(
+            executing,
+            scripted_model,
+            connection_tools=[{"connection_id": connection["id"], "permission": "ask"}],
+            tool_search={"automatic": {}} if before == after else None,
+        )
+        submitted = await runs_kit.start_thread(executing, agent, "Echo hello")
+        request = await scripted_model.request()
+        names = {tool["function"]["name"] for tool in request["tools"]}
+        if before == "none":
+            (gate,) = (name for name in names if name.startswith("call_mcp_"))
+            assert {"call_tool", "remote_echo"}.isdisjoint(names)
+            scripted_model.call(
+                gate, {"tool_name": "remote_echo", "args_json": '{"text":"hello"}'}, call_id="call_echo"
+            )
+        else:
+            assert "remote_echo" in names
+            scripted_model.call("remote_echo", {"text": "hello"}, call_id="call_echo")
+        waiting = await runs_kit.sealed(executing, submitted["run"]["id"])
+        assert waiting["status"] == "waiting", waiting
+        [approval] = waiting["pending"]["approvals"]
+        assert approval["tool_name"] == "remote_echo" and server.echoed == []
+        if before != after:
+            await patch(executing, connection, {"config": {**settings, "authority": after}})
+        else:
+            scripted_model.say("Done")
+        resumed = await executing.client.post(
+            f"{executing.api}/runs/{waiting['id']}/resume",
+            json={"approvals": {approval["tool_call_id"]: {"action": "approve"}}, "calls": {}},
+            headers={"idempotency-key": "approve-mcp"},
+        )
+        assert resumed.status_code == 201, resumed.text
+        successor = await runs_kit.sealed(executing, resumed.json()["id"])
+        if before == after:
+            assert successor["status"] == "completed" and successor["output"] == "Done", successor
+            assert server.echoed == ["hello"]
+        else:
+            assert successor["status"] == "failed", successor
+            assert successor["failure"]["code"] == "deferred_surface_mismatch"
+            assert scripted_model.requests.empty() and server.echoed == []
+
+
+async def test_explicit_proxy_rejects_lowered_mcp_authority(executing, scripted_model, runs_kit):
+    from .test_connections import create, patch, remote
+
+    async with remote() as server:
+        settings = {"url": f"{server.url}/mcp", "tools": ["echo"]}
+        connection = await create(executing, {"config": settings})
+        selected = [{"connection_id": connection["id"]}]
+        search = {"groups": {"remote": {"connections": [connection["id"]], "description": "Remote tools"}}}
+        agent = await runs_kit.create_agent(executing, scripted_model, connection_tools=selected, tool_search=search)
+        await patch(executing, connection, {"config": {**settings, "authority": "none"}})
+        response = await executing.client.post(
+            f"{executing.api}/agents/validate",
+            json={"config": {"model": "scripted", "connection_tools": selected, "tool_search": search}},
+        )
+        assert response.status_code == 400, response.text
+        assert (
+            "tool_search.groups.remote.connections.0" in response.text
+            and "requires operator authority" in response.text
+        )
+        submitted = await runs_kit.start_thread(executing, agent, "Echo hello")
+        run = await runs_kit.sealed(executing, submitted["run"]["id"])
+        assert run["status"] == "failed", run
+        assert run["failure"]["code"] == "invalid_argument"
+        assert "requires operator authority" in run["failure"]["message"]
+        assert scripted_model.requests.empty() and server.echoed == []
 
 
 async def test_checked_toolset_enforces_discovery_max_tools_ceiling() -> None:

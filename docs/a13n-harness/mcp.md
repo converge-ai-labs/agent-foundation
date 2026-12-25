@@ -141,4 +141,4 @@ Call `.with_authority("operator")`, `.with_authority("user")`, or `.with_authori
 | `user`               | User-level context, below system instructions in priority.                                         |
 | `none`               | Reference data with no instruction authority.                                                      |
 
-Tool selection and execution permissions stay the same at every level.
+At `user` or `none`, the model reads the tool catalog as data and invokes tools through a local definition gate. The target tool keeps its identity and permissions. Use `operator` for provider-native MCP, explicit Proxy Tool Search groups, or Live sessions. Each successful gated call uses two `tool_calls_limit` units, and approval cannot override the original arguments.
