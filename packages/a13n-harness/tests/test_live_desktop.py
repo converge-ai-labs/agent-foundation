@@ -427,14 +427,19 @@ async def test_batch_prevalidates_every_action_and_runs_fifo():
         assert "computer_batch" in toolset and "computer_type_text" not in toolset
         denied = await tools.computer_batch("live", [move, ComputerTypeTextStep(kind="type_text", text="denied")])
         assert denied["error"]["details"]["step"] == 2
+        assert denied["error"]["details"]["reason"] == "mount_action_denied"
+        assert EnvironmentAction.COMPUTER_TYPE_TEXT.value in denied["error"]["details"]["hint"]
         offscreen = ComputerClickStep(kind="click", point=ComputerPoint(x=1001, y=2))
         invalid = await tools.computer_batch("live", [move, offscreen])
         assert invalid["error"]["details"]["step"] == 2
+        assert invalid["error"]["details"]["field"] == "point"
+        assert "0 to 1000" in invalid["error"]["details"]["hint"]
         chord = ComputerPressKeysStep(kind="press_keys", keys=("private-key-name",))
         first_error = await tools.computer_batch("live", [chord, offscreen])
         assert first_error["error"]["details"]["step"] == 1
         rejected = await tools.computer_batch("live", [move] * 7 + [chord])
         assert rejected["error"]["details"]["step"] == 8
+        assert rejected["error"]["details"]["field"] == "keys"
         assert rejected["error"]["details"]["dispatch_stage"] == "pre_dispatch"
         assert "private-key-name" not in json.dumps(rejected)
         assert not computer.inputs

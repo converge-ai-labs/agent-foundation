@@ -14,6 +14,7 @@ from typing import BinaryIO
 
 from pydantic import JsonValue, TypeAdapter
 
+from a13n_harness.environment._streams import closing_stream
 from a13n_harness.environment.models import EnvironmentError, EnvironmentOperationReceipt
 from a13n_harness.providers.environment._guest_commands import file_helper_source
 from a13n_harness.providers.environment.docker.configuration import DockerEnvironmentConfiguration
@@ -199,10 +200,11 @@ class DockerCommands:
         result = bytearray()
         # The guest already seeks and bounds this stream. Drain through its
         # completion record even when exactly length bytes have been received.
-        async for chunk in self._read_stream(native, offset=offset, length=length):
-            if len(result) + len(chunk) > length:
-                raise EnvironmentError("Docker range exceeded its bound", code="environment_provider_failure")
-            result.extend(chunk)
+        async with closing_stream(self._read_stream(native, offset=offset, length=length)) as stream:
+            async for chunk in stream:
+                if len(result) + len(chunk) > length:
+                    raise EnvironmentError("Docker range exceeded its bound", code="environment_provider_failure")
+                result.extend(chunk)
         return bytes(result)
 
     async def write_stream(self, path: str, source: BinaryIO) -> None:

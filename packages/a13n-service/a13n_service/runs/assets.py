@@ -13,6 +13,7 @@ import posixpath
 from typing import Annotated
 
 from a13n_harness import AgentContext
+from a13n_harness.environment._streams import closing_stream
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.providers import BoundEnvironment
 from a13n_harness.events import emit_tool_event
@@ -128,10 +129,11 @@ async def _read(
             if metadata.size is not None and metadata.size > max_bytes:
                 raise too_large
             content = bytearray()
-            async for chunk in files.read_bytes_stream(route.logical_path):
-                content += chunk
-                if len(content) > max_bytes:
-                    raise too_large
+            async with closing_stream(files.read_bytes_stream(route.logical_path)) as stream:
+                async for chunk in stream:
+                    if len(content) + len(chunk) > max_bytes:
+                        raise too_large
+                    content.extend(chunk)
     except EnvironmentError as error:
         raise ToolFailed(tool_error_text(error.safe_projection())) from None
     return bytes(content), route.alias, route.require_resolved_path().path

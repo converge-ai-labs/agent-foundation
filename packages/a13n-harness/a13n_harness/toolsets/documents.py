@@ -14,6 +14,7 @@ from pydantic_ai import RunContext
 from pydantic_ai.toolsets import FunctionToolset
 
 from a13n_harness.context import AgentContext
+from a13n_harness.environment._streams import closing_stream
 from a13n_harness.environment.files import FileOperator
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.providers import FileScopeProvider
@@ -266,10 +267,8 @@ class DocumentsToolset:
                     return _document_error("document_source_invalid")
                 if metadata.size is not None and metadata.size > self.configuration.max_source_bytes:
                     return _document_error("document_source_too_large", max_bytes=self.configuration.max_source_bytes)
-                source = await _read_bounded(
-                    files.read_bytes_stream(file_path),
-                    self.configuration.max_source_bytes,
-                )
+                async with closing_stream(files.read_bytes_stream(file_path)) as stream:
+                    source = await _read_bounded(stream, self.configuration.max_source_bytes)
                 request = DocumentConversionRequest(
                     kind=kind,
                     source_name=f"{stem}{extension}",
@@ -433,9 +432,9 @@ async def _read_bounded(stream: AsyncIterable[bytes], limit: int) -> bytes:
     async for chunk in stream:
         if not isinstance(chunk, bytes):
             raise DocumentConversionError("document_source_invalid")
-        output.extend(chunk)
-        if len(output) > limit:
+        if len(output) + len(chunk) > limit:
             raise DocumentConversionError("document_source_too_large")
+        output.extend(chunk)
     return bytes(output)
 
 

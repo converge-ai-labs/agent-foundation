@@ -326,9 +326,8 @@ class GuestFiles:
         return await self._mutate("remove", {"path": path, "recursive": recursive})
 
     async def copy(self, source: str, destination: str, *, replace: bool = False) -> FileCopyResult:
-        result = await self.write_bytes_stream(
-            destination, self.read_bytes_stream(source), mode="upsert" if replace else "create"
-        )
+        async with closing_stream(self.read_bytes_stream(source)) as stream:
+            result = await self.write_bytes_stream(destination, stream, mode="upsert" if replace else "create")
         return FileCopyResult(path=destination, bytes_copied=result.bytes_written, receipt=result.receipt)
 
 

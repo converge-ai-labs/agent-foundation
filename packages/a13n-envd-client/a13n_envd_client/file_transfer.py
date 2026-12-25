@@ -647,6 +647,11 @@ async def _ignore_cleanup_failure(awaitable: Coroutine[Any, Any, object]) -> Non
 async def _ignore_cleanup_failure_task(task: asyncio.Task[object]) -> None:
     try:
         await _await_shared_cleanup(task)
+    except asyncio.CancelledError:
+        # Suppress cancellation of the cleanup itself, not the caller waiting for it.
+        current = asyncio.current_task()
+        if current is not None and current.cancelling() > 0:
+            raise
     except BaseException:
         pass
 

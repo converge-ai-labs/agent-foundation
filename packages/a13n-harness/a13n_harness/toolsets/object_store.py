@@ -9,6 +9,7 @@ from pydantic import Field
 from pydantic_ai import RunContext, ToolFailed
 
 from a13n_harness.context import AgentContext
+from a13n_harness.environment._streams import closing_stream
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.objects import ObjectStore, ObjectStoreError, object_id
 from a13n_harness.tools.diagnostics import system_failure, tool_error_text
@@ -41,10 +42,11 @@ class ObjectStoreTools:
                     raise system_failure("invalid_argument", "Only a regular file can be imported.")
                 if metadata.size is not None and metadata.size > self.configuration.max_object_bytes:
                     raise system_failure("object_too_large", "File exceeds the Object Store import limit.")
-                async for chunk in files.read_bytes_stream(selected.logical_path):
-                    data.extend(chunk)
-                    if len(data) > self.configuration.max_object_bytes:
-                        raise system_failure("object_too_large", "File exceeds the Object Store import limit.")
+                async with closing_stream(files.read_bytes_stream(selected.logical_path)) as stream:
+                    async for chunk in stream:
+                        if len(data) + len(chunk) > self.configuration.max_object_bytes:
+                            raise system_failure("object_too_large", "File exceeds the Object Store import limit.")
+                        data.extend(chunk)
         except EnvironmentError as exc:
             raise ToolFailed(tool_error_text(environment_failure(exc)["error"])) from exc
         try:
