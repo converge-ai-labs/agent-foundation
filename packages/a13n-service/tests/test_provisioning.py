@@ -8,6 +8,7 @@ import httpx2
 import pytest
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.db import short_session, transaction
+from a13n_service.providers.environment.envd_release import VERSION as ENVD_VERSION
 from a13n_service.provisioning import docker
 from a13n_service.provisioning.service import Initializer
 from a13n_service.provisioning.tables import WorkspaceProvisioningRow
@@ -112,7 +113,7 @@ async def test_docker_template_uses_the_reviewed_sandbox_release(runtime, tenant
     async with short_session(runtime.storage) as session:
         template = await session.get_one(EnvironmentTemplateRow, receipt.template_id)
         assert template.config["recipe"] == {
-            "image": "ghcr.io/converge-ai-labs/a13n-sandbox:1.1.0",
+            "image": f"ghcr.io/converge-ai-labs/a13n-sandbox:{ENVD_VERSION}",
             "pull_policy": "if_missing",
         }
 

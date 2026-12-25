@@ -451,7 +451,7 @@ async def test_pre_migration_deployment_without_worker_digest_can_resume(managed
 )
 async def test_envd_upgrade_compares_the_uploaded_version_only_when_known(service, uploaded_version, available):
     runtime = service.runtime
-    cloudflare = CloudflareProvisioning()
+    cloudflare = CloudflareProvisioning(image="ghcr.io/converge-ai-labs/a13n-sandbox:1.1.0-slim")
     provisioning = runtime.settings.provisioning.model_copy(update={"cloudflare": cloudflare})
     configured = replace(runtime, settings=runtime.settings.model_copy(update={"provisioning": provisioning}))
     row = DeploymentRow(
