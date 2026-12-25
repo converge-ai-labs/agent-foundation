@@ -35,7 +35,7 @@ from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolDefinition, ToolDenied
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool, WrapperToolset
 from pydantic_ai.toolsets._capability_owned import CapabilityOwnedToolset, _AttributingToolset
-from pydantic_ai.toolsets._definition_gate import DefinitionGate, gate_group_of
+from pydantic_ai.toolsets._definition_gate import DefinitionGate
 
 from a13n_harness._json import (
     dump_json_bytes,
@@ -65,7 +65,6 @@ from a13n_harness.tools.approval import (
     compact_target,
     tool_approval_scope,
 )
-from a13n_harness.tools.deferred import DeferredToolCall
 from a13n_harness.tools.diagnostics import (
     INVALID_ARGUMENT,
     ReportedToolFailure,
@@ -183,6 +182,7 @@ class ToolExecutionBoundaryCapability(AbstractCapability[AgentContext]):
         if ctx.deps._deferred_input is not None:
             ctx.deps._deferred_input.reconcile(ctx.messages)
             ctx.deps._deferred_input.calls.clear()
+            ctx.deps._deferred_input.gate_calls.clear()
             ctx.deps._deferred_input.metadata.clear()
         await ctx.deps._tool_executions.reconcile(ctx.deps.tool_execution, ctx.deps.thread_id, ctx.messages)
         ctx.deps._tool_permission_checks.clear()
@@ -201,11 +201,11 @@ class ToolExecutionBoundaryCapability(AbstractCapability[AgentContext]):
         tool_def: ToolDefinition,
         args: str | dict[str, Any],
     ) -> str | dict[str, Any]:
-        if _definition_gate_tool(ctx, tool_def) is not None:
-            # Upstream synthesizes the router after tool preparation. Its nested
-            # ToolManager validates and dispatches the real, permission-bound tool.
+        is_gate = _definition_gate_tool(ctx, tool_def) is not None
+        capture_tool_call(ctx, call, tool_def, is_gate=is_gate)
+        if is_gate:
+            # The nested manager validates and dispatches the actual permission-bound tool.
             return args
-        capture_tool_call(ctx, call, tool_def)
         if permission_mode(ctx, tool_def) == "deny":
             raise system_failure("tool_denied", "Tool invocation is denied by its permission configuration.")
         from a13n_harness.capabilities.object_store import check_object_ref_support
@@ -280,12 +280,7 @@ class ToolExecutionBoundaryCapability(AbstractCapability[AgentContext]):
         args: ValidatedToolArgs,
         handler: WrapToolExecuteHandler,
     ) -> Any:
-        if (gate := _definition_gate_tool(ctx, tool_def)) is not None:
-            if (state := ctx.deps._deferred_input) is not None and (group := gate_group_of(gate)) is not None:
-                name, arguments = group.parse_call(args)
-                identity = tool_identity(group.tools[name].tool_def).tool_id
-                target = replace(call, tool_name=name, args=arguments)
-                state.calls[call.tool_call_id] = DeferredToolCall(deepcopy(call), target, identity)
+        if _definition_gate_tool(ctx, tool_def) is not None:
             return await handler(args)
         if ctx.deps._run_capability("a13n.skills") is not None:
             from a13n_harness.capabilities.skills import _record_skill_checkpoint, _take_skill_checkpoint

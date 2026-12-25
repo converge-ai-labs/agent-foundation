@@ -170,6 +170,7 @@ class DeferredInputState:
     pending: DeferredToolResume | None = None
     # Current-step associations are observations, not another executable registry.
     calls: dict[str, DeferredToolCall] = field(default_factory=dict)
+    gate_calls: dict[str, ToolCallPart] = field(default_factory=dict)
     metadata: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def record_metadata(self, call_id: str, metadata: Mapping[str, Any]) -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from a13n_harness import AgentSpec, HarnessBuilder, HarnessEvent, RunBindings
@@ -13,7 +14,7 @@ from a13n_harness_ui.mcp_apps.connections import MIME_TYPE, AppToolset, Connecti
 from a13n_harness_ui.mcp_runtime.projection import HostToolset
 from fastmcp.client.transports import FastMCPTransport, StdioTransport
 from fastmcp.tools import ToolResult
-from pydantic_ai.messages import ModelRequest, ToolReturnPart
+from pydantic_ai.messages import ModelRequest, ToolReturn, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from . import mcp_apps_server
@@ -31,6 +32,14 @@ def _server(tmp_path: Path) -> StdioTransport:
     return StdioTransport(command=sys.executable, args=[str(script)], keep_alive=False)
 
 
+async def _counter_value(toolset: AppToolset) -> dict[str, Any]:
+    # Direct calls expose the upstream result, including the fixture's presentation metadata.
+    result = await toolset.direct_call_tool("counter", {})
+    assert isinstance(result, ToolReturn)
+    assert isinstance(result.return_value, dict)
+    return result.return_value
+
+
 @pytest.mark.parametrize("protocol", ["2026-07-28"])
 async def test_stdio_connection_outlives_toolsets_and_explicit_close_stops_it(tmp_path: Path, protocol: str) -> None:
     connections = Connections()
@@ -40,10 +49,10 @@ async def test_stdio_connection_outlives_toolsets_and_explicit_close_stops_it(tm
         )
         async with AppToolset(connection, connections.captures) as first:
             assert {tool.name for tool in await first.list_tools()} == {"counter", "reset"}
-            initial = await first.direct_call_tool("counter", {})
+            initial = await _counter_value(first)
         assert connection.connected
         async with AppToolset(connection, connections.captures) as second:
-            later = await second.direct_call_tool("counter", {})
+            later = await _counter_value(second)
         assert initial["count"] == 1
         assert later["count"] == 2
         if protocol == "legacy":
@@ -99,7 +108,7 @@ async def test_http_session_preserves_original_capture_and_stays_usable_between_
             )
             for expected in (1, 2):
                 async with AppToolset(connection, connections.captures) as toolset:
-                    assert (await toolset.direct_call_tool("counter", {}))["count"] == expected
+                    assert (await _counter_value(toolset))["count"] == expected
                 assert connection.connected
             if protocol == "legacy":
                 assert connection.client.server_info is not None
@@ -131,7 +140,7 @@ async def test_cancelled_borrower_does_not_close_other_borrow_or_owner() -> None
             with pytest.raises(asyncio.CancelledError):
                 await task
             assert connection.connected
-            assert (await survivor.direct_call_tool("counter", {}))["count"] == 1
+            assert (await _counter_value(survivor))["count"] == 1
         assert connection.connected
     finally:
         await connections.close()
@@ -406,7 +415,7 @@ async def test_configuration_retirement_rejects_new_borrowers_but_finishes_admit
             with pytest.raises(RuntimeError, match="retired"):
                 async with AppToolset(connection, connections.captures):
                     pass
-            assert (await admitted.direct_call_tool("counter", {}))["count"] == 1
+            assert (await _counter_value(admitted))["count"] == 1
         async with asyncio.timeout(5):
             await connection.close()
     finally:
@@ -432,13 +441,13 @@ async def test_recipe_retirement_preserves_admitted_borrower() -> None:
             "thread-one", "mcp-counter", "old", FastMCPTransport(mcp_apps_server.create_server())
         )
         async with AppToolset(old, connections.captures) as admitted:
-            assert (await admitted.direct_call_tool("counter", {}))["count"] == 1
+            assert (await _counter_value(admitted))["count"] == 1
             new = await connections.acquire(
                 "thread-one", "mcp-counter", "new", FastMCPTransport(mcp_apps_server.create_server())
             )
             assert old.retired and not old.connected
             assert new.connected
-            assert (await admitted.direct_call_tool("counter", {}))["count"] == 2
+            assert (await _counter_value(admitted))["count"] == 2
             current = await new.client.call_tool_mcp("counter", {})
             assert current.structured_content["count"] == 1
             assert new.generation != old.generation

@@ -35,16 +35,25 @@ class ToolCallForwarder:
     resolve: Callable[[Mapping[str, ToolsetTool[AgentContext]], Mapping[str, Any]], tuple[str, dict[str, Any]]]
 
 
-def capture_tool_call(ctx: RunContext[AgentContext], call: ToolCallPart, definition: ToolDefinition) -> None:
+def capture_tool_call(
+    ctx: RunContext[AgentContext], call: ToolCallPart, definition: ToolDefinition, *, is_gate: bool = False
+) -> None:
     """Capture identity at the native validation boundary and adapt its deferred hook."""
     manager = ctx.tool_manager
     if manager is not None and manager.root_capability is not None:
         if not isinstance(manager.root_capability, _DeferredDispatch):
             manager.root_capability = _DeferredDispatch(manager.root_capability)
     state = ctx.deps._deferred_input
-    if state is not None and TOOL_IDENTITY_KEY in (definition.metadata or {}):
+    if state is None:
+        return
+    if is_gate:
+        # The native manager validates the target separately, using the same call ID.
+        state.gate_calls[call.tool_call_id] = deepcopy(call)
+        return
+    if TOOL_IDENTITY_KEY in (definition.metadata or {}):
         identity = tool_identity(definition).tool_id
-        state.calls.setdefault(call.tool_call_id, DeferredToolCall(deepcopy(call), deepcopy(call), identity))
+        model_call = state.gate_calls.get(call.tool_call_id, call)
+        state.calls.setdefault(call.tool_call_id, DeferredToolCall(deepcopy(model_call), deepcopy(call), identity))
         if definition.kind in {"function", "unapproved"} and FORWARDED_TOOL_KEY not in (definition.metadata or {}):
             # Capture before validation: inline approval can defer there without
             # executing the tool or revisiting the native deferred handler.

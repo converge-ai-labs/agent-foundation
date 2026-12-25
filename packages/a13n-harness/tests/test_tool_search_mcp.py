@@ -28,8 +28,8 @@ from fastmcp import Context, FastMCP
 from fastmcp.server.dependencies import get_http_headers
 from fastmcp.server.middleware import Middleware
 from pydantic_ai import ToolApproved
-from pydantic_ai.capabilities import MCP, HandleDeferredToolCalls, WrapperCapability
-from pydantic_ai.exceptions import UserError
+from pydantic_ai.capabilities import MCP, AbstractCapability, HandleDeferredToolCalls, WrapperCapability
+from pydantic_ai.exceptions import ApprovalRequired, UserError
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import (
     ModelMessage,
@@ -350,6 +350,94 @@ async def test_low_authority_mcp_gate_preserves_tool_permissions_and_budget(limi
     else:
         assert result.usage.tool_calls == 2
         assert calls == ["lookup"]
+
+
+async def test_gate_validation_deferral_resumes_the_actual_mcp_call() -> None:
+    server = FastMCP("gated")
+    effects: list[str] = []
+
+    @server.tool
+    def lookup(query: str) -> str:
+        effects.append(query)
+        return "found"
+
+    class RequireGateApproval(AbstractCapability):
+        async def after_tool_validate(self, ctx, *, call, tool_def, args):
+            if call.tool_name.startswith("call_mcp_") and not ctx.tool_call_approved:
+                raise ApprovalRequired()
+            return args
+
+    async def model(messages, info):
+        if any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
+            yield "done"
+        else:
+            (gate,) = info.function_tools
+            yield {
+                0: DeltaToolCall(
+                    name=gate.name,
+                    json_args=json.dumps({"tool_name": "lookup", "args_json": json.dumps({"query": "needle"})}),
+                )
+            }
+
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=model),
+        capabilities=(MCP(id="gated", local=server).with_authority("none"), RequireGateApproval()),
+    )
+    first = await executable.run("look up")
+    assert first.status == "suspended" and first.deferred is not None
+    (approval,) = first.deferred.approvals
+    assert approval.gated
+    assert approval.target_call.tool_name == "lookup"
+    assert approval.target_call.args_as_dict() == {"query": "needle"}
+    assert effects == []
+    resumed = await executable.run(
+        previous_state=first.state,
+        deferred_resume=DeferredToolResume(first.deferred, first.deferred.build_results(approve_all=True)),
+    )
+    assert resumed.output_or_raise() == "done"
+    assert effects == ["needle"]
+
+
+@pytest.mark.parametrize(("tool_name", "args_json"), [("missing", "{}"), ("lookup", "{")])
+async def test_invalid_gate_call_reaches_inner_execution_hook(tool_name: str, args_json: str) -> None:
+    server = FastMCP("gated")
+    calls: list[str] = []
+
+    @server.tool
+    def lookup() -> str:
+        pytest.fail("Invalid gate calls must not dispatch the server tool")
+
+    class ObserveExecution(AbstractCapability):
+        async def after_tool_validate(self, ctx, *, call, tool_def, args):
+            # Native validation already rejects malformed model input. Exercise a
+            # later dispatch error by changing the validated gate arguments here.
+            assert call.tool_name.startswith("call_mcp_")
+            return {"tool_name": tool_name, "args_json": args_json}
+
+        async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
+            calls.append(call.tool_name)
+            return await handler(args)
+
+    async def model(messages, info):
+        returns = [part for message in messages for part in message.parts if isinstance(part, ToolReturnPart)]
+        if returns:
+            assert returns[-1].outcome == "retried"
+            yield "done"
+        else:
+            (gate,) = info.function_tools
+            yield {0: DeltaToolCall(name=gate.name, json_args='{"tool_name":"lookup","args_json":"{}"}')}
+
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=model),
+        capabilities=(MCP(id="gated", local=server).with_authority("none"), ObserveExecution()),
+    )
+    assert (await executable.run("look up")).output_or_raise() == "done"
+    (gate_name,) = calls
+    assert gate_name.startswith("call_mcp_")
 
 
 async def test_mcp_server_instruction_authority():
