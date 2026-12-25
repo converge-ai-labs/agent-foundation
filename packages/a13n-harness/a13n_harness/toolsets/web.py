@@ -178,7 +178,9 @@ class WebToolset:
             selected_search_backends,
             selected_scrape_backends,
         )
-        self._file_access = ScopedFileAccess(files, file_scopes)
+        self._file_access = (
+            ScopedFileAccess(files, file_scopes) if files is not None or file_scopes is not None else None
+        )
 
     def get_toolset(
         self, *, native_tools: Sequence[WebSearchTool | WebFetchTool] = ()
@@ -210,7 +212,7 @@ class WebToolset:
                     name="fetch",
                 )
             )
-        if self.configuration.download.enabled:
+        if self.configuration.download.enabled and self._file_access is not None:
             tools.append(
                 self._tool(
                     self.download,
@@ -409,8 +411,8 @@ class WebToolset:
             projected: dict[str, JsonValue] = {
                 "ok": True,
                 "content": result.content,
-                "source_url": result.source_url,
-                "canonical_url": result.canonical_url,
+                "source_url": _safe_url(result.source_url),
+                "canonical_url": _safe_url(result.canonical_url) if result.canonical_url else "",
                 "title": result.title,
                 "truncated": result.truncated,
                 "bytes": len(encoded),
@@ -450,7 +452,8 @@ class WebToolset:
                 url,
                 method=method,
                 purpose="fetch",
-                max_bytes=self._fetch_limit(),
+                # The reader needs one additional byte to distinguish a full response from a preview.
+                max_bytes=self.configuration.max_text_bytes + (0 if head_only else 1),
                 deadline=deadline,
             )
             try:
@@ -511,6 +514,8 @@ class WebToolset:
         save_dir: Annotated[str, Field(description="Logical Environment directory for downloaded files")],
         alias: str | None = None,
     ) -> WebDownloadToolResult:
+        if not self.configuration.download.enabled or self._file_access is None:
+            return [_web_error("web_download_unavailable")]
         if len(urls) > self.configuration.max_download_urls:
             return [_web_error("web_download_batch_too_large")]
         try:
@@ -548,7 +553,7 @@ class WebToolset:
                 max_bytes=self.configuration.max_download_bytes,
                 deadline=deadline,
             )
-            if response.status_code >= 400:
+            if not 200 <= response.status_code < 300 or response.status_code in {204, 205, 206}:
                 return {"url": safe_requested, **_status_error(response)}
             content_type = _header(response.headers, "content-type").split(";", maxsplit=1)[0].strip().lower()
             extension = _download_extension(content_type, response.canonical_url)
@@ -650,9 +655,6 @@ class WebToolset:
             await _close_response(response)
             raise
         return response
-
-    def _fetch_limit(self) -> int:
-        return self.configuration.max_text_bytes
 
 
 def _operation_deadline(seconds: float) -> float:
@@ -791,6 +793,7 @@ def _web_error(
         "web_body_too_large": "The response body exceeds the configured byte limit.",
         "web_download_batch_too_large": "Too many download URLs were requested; use a smaller batch.",
         "web_download_failed": "The download failed; check the URL and destination.",
+        "web_download_unavailable": "Downloads require an enabled tool and Environment file access.",
         "web_fetch_failed": "The web request failed; check the URL and network access.",
         "web_fetch_content_unsupported": "Fetch supports textual HTTP responses; use download or a suitable media or document tool for this content.",
         "web_redirect_invalid": "The server returned an invalid or disallowed redirect.",

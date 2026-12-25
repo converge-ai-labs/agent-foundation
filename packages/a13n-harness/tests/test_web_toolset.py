@@ -15,7 +15,9 @@ from a13n_harness.toolsets.output import (
 )
 from a13n_harness.toolsets.web import (
     WebConfiguration,
+    WebDownloadConfiguration,
     WebFetchConfiguration,
+    WebPolicy,
     WebRequest,
     WebResponse,
     WebScrapeBackendBinding,
@@ -69,17 +71,17 @@ class _WebProvider:
 
 
 class _ScrapeProvider:
-    async def scrape(self, request: WebScrapeRequest, *, policy: _Policy) -> WebScrapeResult:
+    async def scrape(self, request: WebScrapeRequest, *, policy: WebPolicy) -> WebScrapeResult:
         del request, policy
         return WebScrapeResult(
             content="m" * 80_000,
-            source_url="https://example.com/final",
-            canonical_url="https://example.com/final",
+            source_url="https://example.com/final?token=not-for-disclosure&page=2",
+            canonical_url="https://EXAMPLE.com/final?page=2",
         )
 
 
 class _CanonicalEscapeProvider:
-    async def scrape(self, request: WebScrapeRequest, *, policy: _Policy) -> WebScrapeResult:
+    async def scrape(self, request: WebScrapeRequest, *, policy: WebPolicy) -> WebScrapeResult:
         del request, policy
         return WebScrapeResult(
             content="must not disclose",
@@ -89,7 +91,7 @@ class _CanonicalEscapeProvider:
 
 
 class _TextClient:
-    async def request(self, request: WebRequest, *, policy: _Policy) -> WebResponse:
+    async def request(self, request: WebRequest, *, policy: WebPolicy) -> WebResponse:
         del request, policy
 
         async def body():
@@ -215,10 +217,13 @@ async def test_web_scrape_spills_full_content_before_semantic_truncation() -> No
     assert len(result["content"]) < 80_000
     assert result["disclosure"]["content_complete"] is True
     assert tool_output_size(cast(dict[str, JsonValue], result)) <= DEFAULT_TOOL_OUTPUT_CHARS
-    assert json.loads(context.spills[0])["content"] == "m" * 80_000
+    spilled = json.loads(context.spills[0])
+    assert spilled["content"] == "m" * 80_000
+    for field in ("source_url", "canonical_url"):
+        assert result[field] == spilled[field] == "https://example.com/final?page=2"
     assert policy.authorized == [
         ("https://example.com/start", "scrape"),
-        ("https://example.com/final", "scrape"),
+        ("https://example.com/final?token=not-for-disclosure&page=2", "scrape"),
     ]
 
 
@@ -438,3 +443,56 @@ async def test_domain_denial_precedes_web_transport() -> None:
 def test_restricted_native_search_is_rejected() -> None:
     with pytest.raises(ValueError, match="Host execution"):
         WebSearchConfiguration(mode="native", allow_domains=("example.com",))
+
+
+@pytest.mark.parametrize("download_enabled", [False, True])
+async def test_standalone_web_keeps_read_tools_without_file_access(download_enabled: bool) -> None:
+    ctx, _ = _run_context()
+    toolset = WebToolset(
+        client=_TextClient(),
+        policy=_Policy(),
+        configuration=WebConfiguration(download=WebDownloadConfiguration(enabled=download_enabled)),
+        search_backends=(WebSearchBackendBinding("default", _WebProvider()),),
+        scrape_backends=(WebScrapeBackendBinding("default", _ScrapeProvider()),),
+    )
+    assert set(toolset.get_toolset().tools) == {"search", "scrape", "fetch"}
+    assert (await toolset.fetch(ctx, "https://example.com/test"))["ok"] is True
+    result = await toolset.download(ctx, ["https://example.com/test"], "downloads")
+    failure = result[0]
+    assert failure["ok"] is False and "error" in failure
+    assert failure["error"]["code"] == "web_download_unavailable"
+
+
+@pytest.mark.parametrize("status", [204, 205, 206, 304])
+async def test_download_does_not_write_incomplete_http_responses(status: int) -> None:
+    ctx, _ = _run_context()
+    url = "https://example.com/download"
+    closed = False
+
+    async def request(*args: Any, **kwargs: Any) -> WebResponse:
+        async def body():
+            pytest.fail("non-complete download must not consume the body")
+            yield b"partial"
+
+        async def close() -> None:
+            nonlocal closed
+            closed = True
+
+        return WebResponse(status, url, url, {}, body(), _close=close)
+
+    async def mkdir(*args: Any, **kwargs: Any) -> None:
+        pass
+
+    async def write(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("non-complete download must not open a writer")
+
+    toolset = WebToolset(
+        client=cast(Any, SimpleNamespace(request=request)),
+        files=cast(Any, SimpleNamespace(mkdir=mkdir, write_bytes_stream=write)),
+        policy=_Policy(),
+    )
+    result = await toolset.download(ctx, [url], "downloads")
+    failure = result[0]
+    assert failure["ok"] is False and "error" in failure
+    assert failure["error"]["status_code"] == status
+    assert closed

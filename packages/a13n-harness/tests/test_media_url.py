@@ -117,7 +117,7 @@ async def test_all_kinds_share_native_first_dispatch(monkeypatch, kind, mime, na
 
 
 @pytest.mark.parametrize("kind,mime", KINDS)
-@pytest.mark.parametrize("header", [None, "application/octet-stream"])
+@pytest.mark.parametrize("header", [None, "application/octet-stream", "binary/octet-stream"])
 async def test_mime_inference_from_explicit_type_or_url(monkeypatch, kind, mime, header):
     headers = {"content-type": header} if header else {}
     mock_download(monkeypatch, mime, headers=headers)
