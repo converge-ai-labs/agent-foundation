@@ -5,15 +5,17 @@ import itertools
 import json
 import socket
 import struct
+from threading import Event
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from a13n_harness.environment.commands import ArgvCommand, CommandRequest
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.retention import EnvironmentOutputPolicy
 from a13n_harness.providers.environment._local_retention import LocalRetentionStore
+from a13n_harness.providers.environment.docker import observation as docker_observation
 from a13n_harness.providers.environment.docker.commands import DockerCommands
 from a13n_harness.providers.environment.docker.configuration import DockerEnvironmentConfiguration
 from a13n_harness.providers.environment.docker.observation import ByteBudget, ProcessObservation, StreamObservation
@@ -104,12 +106,116 @@ async def test_terminal_docker_observation_does_not_prevent_sequential_start(doc
     token = first.process.handle.identity.process_id
     state.finished.add(token)
     observation = state.processes.records[token]
+    state.peers[token].sendall(struct.pack(">BxxxL", 1, 4) + b"data")
     state.peers[token].close()
     await asyncio.wait_for(observation.task, timeout=2)
+    assert observation.connection.fileno() == -1
     second = await state.processes.start(spec)
     assert second.process.handle != first.process.handle
+    result = await state.processes.read_output(first.process.handle, policy=POLICY)
+    assert result.stdout.chunks[0].data == b"data"
+    state.cleanup.assert_not_awaited()
+    await state.processes.release(first.process.handle)
     assert token not in state.processes.records
     assert state.cleanup.await_args.args[0][-1] == state.tags[token]
+
+
+async def test_concurrent_docker_start_preserves_pending_exec_result(docker_processes, monkeypatch):
+    state = docker_processes
+    spec = CommandRequest(command=ArgvCommand(executable="true"), output_policy=POLICY)
+    waiting, proceed = asyncio.Event(), asyncio.Event()
+
+    async def wait(handle, **kwargs):
+        waiting.set()
+        await proceed.wait()
+        return await state.processes.inspect(handle)
+
+    monkeypatch.setattr(state.processes, "wait", wait)
+    async with asyncio.TaskGroup() as tasks:
+        first = tasks.create_task(state.processes.exec(spec))
+        try:
+            await asyncio.wait_for(waiting.wait(), timeout=2)
+            [token] = state.processes.records
+            observation = state.processes.records[token]
+            state.finished.add(token)
+            state.peers[token].sendall(struct.pack(">BxxxL", 1, 4) + b"data")
+            state.peers[token].close()
+            await asyncio.wait_for(observation.task, timeout=2)
+            second = await state.processes.start(spec)
+            assert second.process.handle.identity.process_id != token
+        finally:
+            proceed.set()
+    assert first.result().status.exit_code == 0
+    assert first.result().output.stdout.inline == b"data"
+    assert state.cleanup.await_args.args[0][-1] == state.tags[token]
+
+
+@pytest.mark.parametrize("winsock", [False, True])
+async def test_docker_close_unblocks_the_reader_before_joining(winsock, monkeypatch):
+    started = asyncio.Event()
+    reader_unblocked = Event()
+    loop = asyncio.get_running_loop()
+
+    def frames(connection, detached):
+        loop.call_soon_threadsafe(started.set)
+        if reader_unblocked.wait(timeout=3):
+            raise OSError("connection closed")
+        yield from ()
+
+    monkeypatch.setattr(docker_observation, "frames", frames)
+    close = AsyncMock()
+
+    def shutdown(_):
+        if winsock:
+            reader_unblocked.set()
+
+    def close_response():
+        if winsock:
+            assert record.task is not None and record.task.done()
+        else:
+            reader_unblocked.set()
+
+    response = SimpleNamespace(close=Mock(side_effect=close_response))
+    connection = SimpleNamespace(shutdown=shutdown, close=close, _response=response)
+    monkeypatch.setattr(docker_observation, "_winsock", lambda _: connection if winsock else None)
+    budget = ByteBudget(100)
+    record = ProcessObservation(connection, StreamObservation(100, budget), StreamObservation(100, budget), True)
+    record.task = asyncio.create_task(record.consume())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await asyncio.wait_for(asyncio.gather(record.close(), record.close()), timeout=1)
+    finally:
+        reader_unblocked.set()
+        await record.task
+    assert record.stdout.closed and not record.stdout.complete
+    assert not record.stdin_open
+    close.assert_not_called()
+    response.close.assert_called_once_with()
+
+
+async def test_docker_waiting_winsock_reader_detaches_before_close(monkeypatch):
+    connection, peer = socket.socketpair()
+    monkeypatch.setattr(docker_observation, "_winsock", lambda _: connection)
+    monkeypatch.setattr(docker_observation, "disconnect", lambda _: None)
+    started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    select = docker_observation.select.select
+
+    def observe_select(*args):
+        loop.call_soon_threadsafe(started.set)
+        return select(*args)
+
+    monkeypatch.setattr(docker_observation, "select", SimpleNamespace(select=observe_select))
+    budget = ByteBudget(100)
+    record = ProcessObservation(connection, StreamObservation(100, budget), StreamObservation(100, budget), False)
+    record.task = asyncio.create_task(record.consume())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await asyncio.wait_for(record.close(), timeout=2)
+        assert connection.fileno() == -1 and record.stdout.closed and not record.stdout.complete
+    finally:
+        peer.close()
+        await record.close()
 
 
 async def test_docker_read_output_drains_available_data_without_waiting(docker_processes):

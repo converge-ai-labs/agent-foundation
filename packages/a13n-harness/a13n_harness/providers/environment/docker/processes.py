@@ -104,15 +104,8 @@ class DockerProcesses:
         stdin = request.keep_stdin_open or bool(request.initial_stdin)
         async with self._lock:
             with engine_errors(mutation=True):
-                if len(self.records) >= config.max_concurrent_processes:
-                    oldest_closed = next(
-                        (token for token, record in self.records.items() if record.stdout.closed), None
-                    )
-                    if oldest_closed is None:
-                        raise EnvironmentError(
-                            "Docker active observation limit reached", code="environment_limit_exceeded"
-                        )
-                    await self.release(self.handle(oldest_closed))
+                if sum(not record.stdout.closed for record in self.records.values()) >= config.max_concurrent_processes:
+                    raise EnvironmentError("Docker active observation limit reached", code="environment_limit_exceeded")
                 api = self.commands.engine.client.api
                 tag = uuid4().hex
                 result = await asyncio.to_thread(

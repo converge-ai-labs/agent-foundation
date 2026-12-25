@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from a13n_harness.environment.files import FileEntriesResult, FileMetadata
@@ -176,6 +177,29 @@ async def test_file_toolset_creates_nested_parents_and_returns_stable_missing_er
     assert (tmp_path / "three" / "four" / "value.txt").read_text() == "created"
     assert missing["ok"] is False
     assert missing["error"]["code"] == "environment_not_found"
+
+
+async def test_file_toolset_writes_through_an_existing_directory_symlink(tmp_path, file_tools, monkeypatch):
+    tools, ctx = file_tools
+    target, link = tmp_path / "real", tmp_path / "link"
+    target.mkdir()
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"Directory symlinks unavailable: {exc}")
+
+    mkdir = AsyncMock(side_effect=LocalFileOperator.mkdir)
+
+    async def record_mkdir(self, path, **kwargs):
+        return await mkdir(self, path, **kwargs)
+
+    monkeypatch.setattr(LocalFileOperator, "mkdir", record_mkdir)
+    direct = await tools.write(ctx, (link / "notes.txt").as_posix(), "direct")
+    nested = await tools.write(ctx, (link / "sub/notes.txt").as_posix(), "nested")
+    assert direct["ok"] and nested["ok"]
+    assert (target / "notes.txt").read_text() == "direct"
+    assert (target / "sub/notes.txt").read_text() == "nested"
+    assert [call.args[1] for call in mkdir.await_args_list] == [(link / "sub").as_posix()]
 
 
 async def test_batch_changes_resolve_each_path_from_its_mount_directory(tmp_path, monkeypatch):

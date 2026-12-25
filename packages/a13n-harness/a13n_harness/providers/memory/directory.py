@@ -166,10 +166,13 @@ class DirectoryFileStore:
         if cached is not None and cached[0] == stamp:
             next_cache[file] = cached
             return cached[1]
+        cache_stamp = stamp if os.name != "nt" else None
         try:
             path = validate_path(file.relative_to(self.root).as_posix(), self.format)
             with _open_regular(file) as stream:
-                stamp = _stamp(os.fstat(stream.fileno()))
+                opened = os.fstat(stream.fileno())
+                if os.name != "nt":
+                    cache_stamp = _stamp(opened)
                 decoder = codecs.getincrementaldecoder("utf-8")()
                 digest = hashlib.sha256()
                 prefix = bytearray()
@@ -184,14 +187,23 @@ class DirectoryFileStore:
         except OSError:
             return None
         except (MemoryStoreError, UnicodeError):
-            next_cache[file] = (stamp, None)
+            if cache_stamp is not None:
+                next_cache[file] = (cache_stamp, None)
             return None
         try:
             description = describe(prefix.decode(), self.format) if size <= len(prefix) else None
         except MemoryStoreError:
             description = None
         entry = FileEntry(path=path, version=digest.hexdigest()[:16], size=size, description=description)
-        next_cache[file] = (stamp, entry)
+        # Windows descriptor and path stats can report different inode numbers.
+        if os.name == "nt" and size == opened.st_size:
+            try:
+                if _stamp(file.lstat()) == stamp:
+                    cache_stamp = stamp
+            except OSError:
+                pass
+        if cache_stamp is not None:
+            next_cache[file] = (cache_stamp, entry)
         return entry
 
     def _locate(self, path: str) -> Path:

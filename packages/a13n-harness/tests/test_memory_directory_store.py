@@ -7,6 +7,7 @@ import subprocess
 import sys
 from collections.abc import Awaitable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from a13n_harness.providers.memory import (
@@ -58,7 +59,10 @@ async def test_writes_are_compare_and_swap_on_content_versions(tmp_path: Path) -
     assert (await store.read("notes/tea.md")).text == "likes coffee\n"
 
 
-async def test_listing_reuses_unchanged_file_metadata_and_observes_replacement(tmp_path, monkeypatch):
+@pytest.mark.parametrize("windows_descriptor_inode", [False, True])
+async def test_listing_reuses_unchanged_file_metadata_and_observes_replacement(
+    tmp_path, monkeypatch, windows_descriptor_inode
+):
     store = DirectoryFileStore(tmp_path)
     target = tmp_path / "memory.md"
     target.write_text("first\n")
@@ -72,6 +76,20 @@ async def test_listing_reuses_unchanged_file_metadata_and_observes_replacement(t
         return open_regular(path)
 
     monkeypatch.setattr(directory, "_open_regular", result)
+    if windows_descriptor_inode:
+
+        def fstat(fd):
+            metadata = os.fstat(fd)
+            return SimpleNamespace(
+                st_mode=metadata.st_mode,
+                st_size=metadata.st_size,
+                st_mtime_ns=metadata.st_mtime_ns,
+                st_ctime_ns=metadata.st_ctime_ns,
+                st_ino=-1,
+            )
+
+        windows_os = SimpleNamespace(**(vars(os) | {"name": "nt", "fstat": fstat}))
+        monkeypatch.setattr(directory, "os", windows_os)
     first = await store.list()
     assert await store.list() == first
     assert reads == 1

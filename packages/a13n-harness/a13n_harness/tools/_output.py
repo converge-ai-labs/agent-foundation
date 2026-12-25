@@ -174,57 +174,61 @@ async def _apply_native_tool_return_policy(
 ) -> ToolReturn:
     """Bound textual fields while preserving every native multimodal value."""
     try:
-        return_value = await _apply_optional_json_result_policy(
-            result.return_value,
-            policy,
-            context=context,
-            reject_non_json=reject_non_json,
+        tools = None if result.tools is None else list(result.tools)
+        char_limit, byte_limit = FINAL_TOOL_OUTPUT_HARD_CHARS, policy.max_inline_bytes
+        for name in tools or ():
+            if not isinstance(name, str):
+                raise TypeError("deferred tool names must be strings")
+            char_limit -= len(name)
+            byte_limit -= len(name.encode("utf-8"))
+        if min(char_limit, byte_limit) < 0:
+            raise _output_limit_failure(policy)
+
+        return_value = result.return_value
+        json_result = reject_non_json or _is_native_json_result(return_value)
+        if json_result:
+            value = _project_json_result(return_value)
+            return_value = redact_json(value) if policy.redact else deepcopy(value)
+
+        content = [result.content] if isinstance(result.content, str) else list(result.content or ())
+        text_items: dict[int, str] = {}
+        for index, item in enumerate(content):
+            if isinstance(item, str | TextContent):
+                text = item if isinstance(item, str) else item.content
+                if not isinstance(text, str):
+                    raise TypeError("native text fields must be strings")
+                text_items[index] = redact_bearer(text) if policy.redact else text
+
+        return_value, text_items = await _fit_native_tool_text(
+            return_value, json_result, text_items, policy, context=context, char_limit=char_limit, byte_limit=byte_limit
         )
-        remaining_chars = FINAL_TOOL_OUTPUT_HARD_CHARS
-        remaining_bytes = policy.max_inline_bytes
-        if _is_native_json_result(return_value):
-            chars, size, _, _ = _scan_json(return_value, keep_bytes=0)
-            remaining_chars -= chars
-            remaining_bytes -= size
-
-        async def project_text(text: str) -> str:
-            nonlocal remaining_chars, remaining_bytes
-            bounded = await _apply_text_result_policy(
-                text, policy, context=context, char_limit=remaining_chars, byte_limit=remaining_bytes
-            )
-            remaining_chars -= len(bounded)
-            remaining_bytes -= len(bounded.encode("utf-8"))
-            return bounded
-
-        content: str | list[Any] | tuple[Any, ...] | None
-        if isinstance(result.content, str):
-            content = await project_text(result.content)
-        elif result.content is None:
-            content = None
-        else:
-            projected_content: list[Any] = []
-            for item in result.content:
-                if isinstance(item, str):
-                    projected_content.append(await project_text(item))
-                elif isinstance(item, TextContent):
-                    projected_content.append(
-                        TextContent(
-                            content=await project_text(item.content),
-                            metadata=(
-                                None
-                                if item.metadata is None
-                                else await _apply_optional_json_result_policy(
-                                    item.metadata,
-                                    policy,
-                                    context=context,
-                                    reject_non_json=reject_non_json,
-                                )
-                            ),
-                        )
+        projected_content: list[Any] = []
+        for index, item in enumerate(content):
+            if isinstance(item, str | TextContent):
+                if index not in text_items:
+                    continue  # Covered by the shared supplemental text disclosure.
+                item = (
+                    text_items[index]
+                    if isinstance(item, str)
+                    else TextContent(
+                        content=text_items[index],
+                        metadata=(
+                            None
+                            if item.metadata is None
+                            else await _apply_optional_json_result_policy(
+                                item.metadata, policy, context=context, reject_non_json=reject_non_json
+                            )
+                        ),
                     )
-                else:
-                    projected_content.append(item)
-            content = tuple(projected_content) if isinstance(result.content, tuple) else projected_content
+                )
+            projected_content.append(item)
+        native_content: str | list[Any] | tuple[Any, ...] | None
+        if isinstance(result.content, str):
+            native_content = text_items[0]
+        elif isinstance(result.content, tuple):
+            native_content = tuple(projected_content)
+        else:
+            native_content = None if result.content is None else projected_content
         projected_metadata = (
             None
             if result.metadata is None
@@ -235,10 +239,9 @@ async def _apply_native_tool_return_policy(
                 reject_non_json=reject_non_json,
             )
         )
-        tools = None if result.tools is None else [await project_text(item) for item in result.tools]
         return ToolReturn(
             return_value=return_value,
-            content=content,
+            content=native_content,
             metadata=projected_metadata,
             tools=tools,
         )
@@ -307,40 +310,97 @@ async def _apply_optional_json_result_policy(
     return await _apply_json_result_policy(value, policy, context=context)
 
 
-async def _apply_text_result_policy(
-    value: str,
+async def _fit_native_tool_text(
+    return_value: Any,
+    json_result: bool,
+    text_items: dict[int, str],
     policy: ToolOutputPolicy,
     *,
     context: AgentContext | None,
     char_limit: int,
     byte_limit: int,
-) -> str:
-    if not isinstance(value, str):
-        raise TypeError("native text fields must be strings")
-    safe_value = redact_bearer(value) if policy.redact else value
-    encoded = safe_value.encode("utf-8")
-    output_chars = len(safe_value)
-    output_bytes = len(encoded)
-    if output_chars <= max(0, char_limit) and output_bytes <= max(0, byte_limit):
-        return safe_value
+) -> tuple[Any, dict[int, str]]:
+    keep_bytes = min(char_limit, byte_limit) // 2
+    chars, size, head, tail = _scan_json(return_value, keep_bytes=keep_bytes) if json_result else (0, 0, b"", b"")
+    text_chars = sum(len(text) for text in text_items.values())
+    text_bytes = sum(len(text.encode("utf-8")) for text in text_items.values())
+    if chars + text_chars <= char_limit and size + text_bytes <= byte_limit:
+        return return_value, text_items
     if policy.overflow == "fail":
         raise _output_limit_failure(policy)
-    if char_limit <= 0 or byte_limit <= 0:
-        return ""
 
-    output_file: dict[str, str] | None = None
-    if policy.overflow == "spill" and output_bytes <= policy.max_output_bytes and context is not None:
-        output_file = await context._spill_tool_result(encoded, suffix=".txt")
-    marker = (
-        f"\n[tool result truncated; output_chars={output_chars}; output_bytes={output_bytes}; "
-        f"output_file={dump_json_text(output_file) if output_file else 'unavailable'}]\n"
+    async def spill_json(value: JsonValue, size: int) -> dict[str, str] | None:
+        if policy.overflow == "spill" and context is not None and size <= policy.max_output_bytes:
+            return await context._spill_tool_result(dump_json_bytes(value), suffix=".json")
+        return None
+
+    def preview_json(ch: int, by: int, output_file: dict[str, str] | None) -> JsonValue | None:
+        if min(ch, by) <= 0:
+            return None
+        preview = _bounded_json_preview(
+            return_value,
+            output_chars=chars,
+            output_bytes=size,
+            output_file=output_file,
+            head=head,
+            tail=tail,
+            char_limit=ch,
+            byte_limit=by,
+        )
+        return preview if json_fits(preview, char_limit=ch, byte_limit=by) else None
+
+    # Keep supplemental text intact whenever a structured result preview can fit beside it.
+    if json_result:
+        result_chars, result_bytes = char_limit - text_chars, byte_limit - text_bytes
+        preview = preview_json(result_chars, result_bytes, None)
+        if preview is not None:
+            output_file = await spill_json(return_value, size)
+            if output_file is None:
+                return preview, text_items
+            preview = preview_json(result_chars, result_bytes, output_file)
+            if preview is not None:
+                return preview, text_items
+    if not text_bytes:
+        raise _output_limit_failure(policy)
+
+    # Disclose oversized supplemental text together, using one complete recovery marker.
+    # Include the structured result in recovery because reserving the marker can also shorten it.
+    def marker(output_file: dict[str, str] | None) -> str:
+        return (
+            f"\n[tool result truncated; output_chars={text_chars}; output_bytes={text_bytes}; "
+            f"output_file={dump_json_text(output_file) if output_file else 'unavailable'}]\n"
+        )
+
+    def fits(extra: str, chars: int, size: int) -> bool:
+        return chars + len(extra) <= char_limit and size + len(extra.encode("utf-8")) <= byte_limit
+
+    texts = list(text_items.values())
+    spill: dict[str, str] | None = None
+    if policy.overflow == "spill" and context is not None and text_bytes <= policy.max_output_bytes:
+        if not json_result and len(texts) == 1:
+            spill = await context._spill_tool_result(texts[0].encode("utf-8"), suffix=".txt")
+        else:
+            payload: JsonValue = list(texts)
+            if json_result:
+                payload = {"return_value": return_value, "content": payload}
+            _, payload_bytes, _, _ = _scan_json(payload, keep_bytes=0)
+            spill = await spill_json(payload, payload_bytes)
+    notice = marker(spill)
+
+    if json_result and not fits(notice, chars, size):
+        # Reserve the complete disclosure marker, including the recovery reference, before previewing JSON.
+        preview = preview_json(char_limit - len(notice), byte_limit - len(notice.encode("utf-8")), spill)
+        return_value = preview
+        chars, size, _, _ = _scan_json(return_value, keep_bytes=0)
+    if not fits(notice, chars, size):
+        raise _output_limit_failure(policy)
+    text = _bounded_head_tail_text(
+        "\n".join(texts), marker=notice, char_limit=char_limit - chars, byte_limit=byte_limit - size
     )
-    return _bounded_head_tail_text(
-        safe_value,
-        marker=marker,
-        char_limit=char_limit,
-        byte_limit=byte_limit,
-    )
+    index = next(index for index, original in text_items.items() if original)
+    return return_value, {
+        i: text if i == index else value for i, value in text_items.items() if i == index or not value
+    }
 
 
 def _bounded_json_preview(
@@ -423,8 +483,6 @@ def _bounded_head_tail_text(
         return ""
     if len(marker) > char_limit or len(marker.encode("utf-8")) > byte_limit:
         return _bounded_text_prefix(marker, char_limit=char_limit, byte_limit=byte_limit)
-    if len(value) <= char_limit and len(value.encode("utf-8")) <= byte_limit:
-        return value
     low = 0
     high = len(value)
     while low <= high:

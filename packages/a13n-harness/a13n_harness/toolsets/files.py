@@ -1172,6 +1172,15 @@ class FileToolset:
                 return
         parent = operation_path_parent(path)
         if parent and parent != "." and operation_path_parent(parent) != parent:
+            try:
+                metadata = await files.stat(parent)
+            except EnvironmentError as exc:
+                if exc.code != "environment_not_found":
+                    raise
+            else:
+                # The write resolves directory symlinks; mkdir operates on the directory entry itself.
+                if metadata.kind in {"directory", "symlink"}:
+                    return
             await files.mkdir(parent, parents=True, exist_ok=True)
 
     @staticmethod

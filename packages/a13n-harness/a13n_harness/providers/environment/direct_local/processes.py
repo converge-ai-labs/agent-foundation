@@ -440,7 +440,12 @@ class LocalProcessManager(NativeProcessTrees):
             assert process.output is not None
             assert process.output.stdout.observation_closed and process.output.stderr.observation_closed
             if request.output_policy.overflow == "fail" and any(
-                capture.produced_bytes is not None and capture.produced_bytes > request.output_policy.max_output_bytes
+                (
+                    capture.produced_bytes
+                    if capture.produced_bytes is not None
+                    else capture.captured_bytes + (capture.dropped_bytes or 0)
+                )
+                > request.output_policy.max_output_bytes
                 for capture in (process.output.stdout, process.output.stderr)
             ):
                 raise EnvironmentError(

@@ -380,7 +380,8 @@ async def test_powershell_argv_preserves_script_boundaries(tmp_path: Path) -> No
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="POSIX sessions with inherited pipes")
-async def test_root_exit_settles_with_partial_output_when_a_pipe_stays_open(tmp_path):
+@pytest.mark.parametrize("overflow", ["retain", "fail"])
+async def test_root_exit_settles_with_partial_output_when_a_pipe_stays_open(tmp_path, overflow):
     stop = tmp_path / "stop"
     child_script = (
         "import os,sys,time; deadline=time.monotonic()+10\n"
@@ -394,9 +395,23 @@ async def test_root_exit_settles_with_partial_output_when_a_pipe_stays_open(tmp_
     )
     try:
         async with _processes(tmp_path) as processes:
-            result = await asyncio.wait_for(processes.exec(_request(root_script)), timeout=3)
+            request = _request(root_script)
+            if overflow == "fail":
+                request = request.model_copy(
+                    update={
+                        "output_policy": EnvironmentOutputPolicy(
+                            max_inline_bytes=8, max_output_bytes=8, overflow="fail"
+                        )
+                    }
+                )
+                with pytest.raises(EnvironmentError) as caught:
+                    await asyncio.wait_for(processes.exec(request), timeout=3)
+                assert caught.value.code == "environment_too_large"
+                return
+            result = await asyncio.wait_for(processes.exec(request), timeout=3)
             assert result.status.exit_code == 7
             assert result.output.stdout.inline == b"root output\n"
+            assert result.output.stdout.produced_bytes is None
             assert result.output.stdout.observation_closed
             assert not result.output.stdout.content_complete
             assert result.output.stdout.reason == "connection_lost"

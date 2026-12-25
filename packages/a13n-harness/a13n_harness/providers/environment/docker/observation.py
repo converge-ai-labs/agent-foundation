@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import select
 import socket
+import ssl
 import struct
-from collections.abc import Iterator
+import sys
+from collections.abc import Callable, Iterator
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -23,13 +27,29 @@ def next_frame(iterator: Iterator[tuple[int, bytes]]) -> tuple[int, bytes] | Non
     return next(iterator, None)
 
 
-def frames(connection: Any) -> Iterator[tuple[int, bytes]]:
+def _winsock(connection: Any) -> socket.socket | None:
+    raw = getattr(connection, "_sock", connection)
+    return raw if sys.platform == "win32" and isinstance(raw, socket.socket) else None
+
+
+def frames(connection: Any, detached: Callable[[], bool]) -> Iterator[tuple[int, bytes]]:
     from docker.utils.socket import read
+
+    winsock = _winsock(connection)
+
+    def read_chunk(size: int) -> bytes:
+        if winsock is None:
+            return read(connection, size)
+        # Do not rely on cross-thread shutdown/close to wake Winsock's select.
+        while not detached():
+            if (isinstance(winsock, ssl.SSLSocket) and winsock.pending()) or select.select([winsock], [], [], 0.1)[0]:
+                return winsock.recv(size)
+        return b""
 
     while True:
         header = bytearray()
         while len(header) < 8:
-            chunk = read(connection, 8 - len(header))
+            chunk = read_chunk(8 - len(header))
             if not chunk:
                 if not header:
                     return
@@ -39,7 +59,7 @@ def frames(connection: Any) -> Iterator[tuple[int, bytes]]:
         if stream not in (1, 2):
             raise EnvironmentError("Invalid Docker output stream", code="environment_provider_failure")
         while remaining:
-            chunk = read(connection, min(remaining, 65536))
+            chunk = read_chunk(min(remaining, 65536))
             if not chunk:
                 raise EnvironmentError("Truncated Docker output frame", code="environment_provider_failure")
             remaining -= len(chunk)
@@ -169,33 +189,59 @@ class ProcessObservation:
     task: asyncio.Task[None] | None = None
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    close_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def consume(self) -> None:
-        iterator = frames(self.connection)
+        iterator = frames(self.connection, lambda: self.detached)
         try:
-            while frame := await asyncio.to_thread(next_frame, iterator):
+            while not self.detached and (frame := await asyncio.to_thread(next_frame, iterator)):
                 stream, chunk = frame
                 (self.stdout if stream == 1 else self.stderr).append(chunk)
                 self.changed.set()
             self.stdout.complete = self.stderr.complete = not self.detached
         except (OSError, EnvironmentError):
             pass
+        except ValueError:
+            # The Docker SDK can observe a closed descriptor while entering select.
+            if not self.detached:
+                raise
         finally:
-            self.stdout.closed = self.stderr.closed = True
-            self.changed.set()
+            try:
+                if not self.detached:
+                    # EOF releases the transport, but only release(handle) discards retained bytes.
+                    with suppress(OSError):
+                        await self._close_transport(interrupt_reader=False)
+            finally:
+                self.stdout.closed = self.stderr.closed = True
+                self.changed.set()
+
+    async def _close_transport(self, *, interrupt_reader: bool) -> None:
+        async with self.close_lock:
+            if self.disconnected:
+                return
+            if interrupt_reader:
+                await asyncio.to_thread(disconnect, self.connection)
+            response = getattr(self.connection, "_response", None)
+            await asyncio.to_thread(response.close if response is not None else self.connection.close)
+            self.disconnected = True
+            self.stdin_open = False
 
     async def close(self) -> None:
-        if self.disconnected:
-            return
-        if not self.stdout.closed:
+        running_reader = not self.stdout.closed
+        if running_reader:
             self.detached = True
-            await asyncio.to_thread(disconnect, self.connection)
+            if _winsock(self.connection) is not None and self.task is not None:
+                # Shutdown interrupts a recv already inside TLS. Bounded select handles the
+                # case where Winsock does not wake a reader that is still waiting for readiness.
+                async with self.close_lock:
+                    if not self.disconnected:
+                        await asyncio.to_thread(disconnect, self.connection)
+                await self._join_reader()
+                running_reader = False
+        # Other carriers may need to be closed to unblock their reader.
+        await self._close_transport(interrupt_reader=running_reader)
+        await self._join_reader()
+
+    async def _join_reader(self) -> None:
         if self.task is not None:
-            await self.task
-        response = getattr(self.connection, "_response", None)
-        if response is not None:
-            await asyncio.to_thread(response.close)
-        else:
-            await asyncio.to_thread(self.connection.close)
-        self.disconnected = True
-        self.stdin_open = False
+            await asyncio.shield(self.task)
