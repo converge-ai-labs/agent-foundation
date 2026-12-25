@@ -5,7 +5,6 @@ from __future__ import annotations
 import secrets
 from collections import OrderedDict
 from collections.abc import Mapping
-from string import ascii_lowercase, digits
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import Field
@@ -15,6 +14,8 @@ from pydantic_ai.toolsets import FunctionToolset
 from a13n_harness.context import AgentContext
 from a13n_harness.environment.computer import (
     COMPUTER_INPUT_ACTIONS,
+    COMPUTER_KEY_NAMES,
+    COMPUTER_KEY_NAMES_DESCRIPTION,
     ComputerBatchStep,
     ComputerButton,
     ComputerClick,
@@ -85,13 +86,6 @@ _COMPUTER_TOOLS = {
 
 
 _INPUT_ACTIONS = frozenset(COMPUTER_INPUT_ACTIONS.values())
-_KEY_NAMES = (
-    frozenset(ascii_lowercase + digits + "=-[]';\\,/.`")
-    | frozenset(
-        "meta control alt shift enter tab escape space backspace delete left right up down home end page_up page_down".split()
-    )
-    | frozenset(f"f{i}" for i in range(1, 13))
-)
 
 _COMPUTER_PAGE = "environment-computer"
 _POINTER_TOOLS = ("computer_click", "computer_move", "computer_drag", "computer_scroll")
@@ -102,7 +96,11 @@ _COMPUTER_GUIDANCE = (
     section(_COMPUTER_PAGE, "computer-observe", all_of=("computer_observe",)),
     section(_COMPUTER_PAGE, "computer-zoom", all_of=("computer_zoom",)),
     section(_COMPUTER_PAGE, "computer-clipboard", any_of=("computer_read_clipboard", "computer_write_clipboard")),
-    section(_COMPUTER_PAGE, "computer-input", any_of=(*_POINTER_TOOLS, "computer_type_text", "computer_press_keys")),
+    section(
+        _COMPUTER_PAGE,
+        "computer-input",
+        any_of=(*_POINTER_TOOLS, "computer_type_text", "computer_press_keys", "computer_batch"),
+    ),
     section(_COMPUTER_PAGE, "computer-accessibility", any_of=tuple(sorted(AccessibilityToolset.available_names()))),
     section(_COMPUTER_PAGE, "computer-accessibility-mutation", any_of=_ACCESSIBILITY_MUTATIONS),
     section(_COMPUTER_PAGE, "computer-uia", all_of=("computer_uia",)),
@@ -197,7 +195,7 @@ class ComputerToolset:
                 *guidance,
                 GuidanceFragment(
                     text=self._coordinate_instruction(),
-                    any_of=("computer_observe", "computer_zoom", *_POINTER_TOOLS),
+                    any_of=("computer_observe", "computer_zoom", "computer_batch", *_POINTER_TOOLS),
                 ),
             ),
         )
@@ -388,16 +386,11 @@ class ComputerToolset:
 
     async def computer_press_keys(
         self,
-        keys: Annotated[tuple[str, ...], Field(min_length=1, max_length=8)],
+        keys: Annotated[tuple[str, ...], Field(min_length=1, max_length=8, description=COMPUTER_KEY_NAMES_DESCRIPTION)],
         *,
         alias: _ComputerAlias = None,
     ) -> Any:
-        """Press keys in the selected mount's foreground focus, then release them. Prefer an explicit alias.
-
-        Keys include lowercase letters, digits, meta (Command/Super), control, alt (Option/Alt), shift, enter,
-        tab, escape, space, backspace, delete, left, right, up, down, home, end, page_up, page_down,
-        and f1 through f12.
-        """
+        """Press keys in the selected mount's foreground focus, then release them. Prefer an explicit alias."""
         return await self._input(ComputerPressKeys(keys=keys), alias=alias)
 
     async def computer_read_clipboard(
@@ -712,8 +705,8 @@ class ComputerToolset:
             if "\0" in request.text or not 1 <= size <= 16384:
                 raise invalid("text", "Supply 1 to 16384 UTF-8 bytes without NUL characters.")
         elif isinstance(request, ComputerPressKeys):
-            if any(key not in _KEY_NAMES for key in request.keys):
-                raise invalid("keys", "Use supported key names from computer_press_keys.")
+            if any(key not in COMPUTER_KEY_NAMES for key in request.keys):
+                raise invalid("keys", COMPUTER_KEY_NAMES_DESCRIPTION)
         else:
             points = (
                 (("start", request.start), ("end", request.end))
