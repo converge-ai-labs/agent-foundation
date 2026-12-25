@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Literal
 
 import anyio
 from a13n_envd_client.eip import v1 as eip
+from a13n_harness.environment._streams import closing_stream
 from a13n_harness.environment.attachments import DeviceEIPSessionSource
 from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.files import FileOperator
@@ -416,10 +417,11 @@ async def document(
     if isinstance(body, Locate):
         return FileLocation(binding=binding, path=path)
     data = bytearray()
-    async for chunk in files.read_bytes_stream(path):
-        if len(data) + len(chunk) > LIMIT:
-            raise ServiceError("payload_too_large", "File exceeds 16 MiB")
-        data.extend(chunk)
+    async with closing_stream(files.read_bytes_stream(path)) as stream:
+        async for chunk in stream:
+            if len(data) + len(chunk) > LIMIT:
+                raise ServiceError("payload_too_large", "File exceeds 16 MiB")
+            data.extend(chunk)
     revision = hashlib.sha256(data).hexdigest()
     if isinstance(body, Write):
         if revision != body.revision:

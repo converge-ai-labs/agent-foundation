@@ -218,6 +218,17 @@ async def test_docker_range_download_drains_its_completion_record(wire_guest, va
     assert connection.fileno() == -1
 
 
+async def test_docker_range_overflow_disconnects_before_returning(wire_guest):
+    from unittest.mock import AsyncMock
+
+    commands, peer, connection = wire_guest
+    commands.files = AsyncMock(return_value={"path": "/file"})
+    peer.sendall(docker_frames([(1, b"abc")]))
+    with pytest.raises(EnvironmentError, match="range exceeded"):
+        await commands.read_range("/file", 5, 2)
+    assert connection.fileno() == -1
+
+
 async def test_docker_download_allows_completion_to_arrive_before_stdout(wire_guest):
     commands, peer, connection = wire_guest
     completion = json.dumps({"size": 3, "sha256": hashlib.sha256(b"abc").hexdigest()}).encode()

@@ -169,6 +169,27 @@ async def test_gitignore_does_not_swallow_unexpected_parser_errors(tmp_path, mon
         _load_git_ignore(path)
 
 
+async def test_copy_closes_source_on_write_failure(tmp_path, monkeypatch):
+    files = _files(tmp_path)
+    source = tmp_path / "source"
+    source.write_bytes(b"payload")
+    reader = source.open("rb")
+    monkeypatch.setattr(local_files, "_open_read_stream", lambda path: reader)
+
+    async def fail_write(path, stream, *, mode):
+        assert await anext(stream) == b"payload"
+        raise OSError(errno.ENOSPC, "destination full")
+
+    monkeypatch.setattr(files, "write_bytes_stream", fail_write)
+    try:
+        with pytest.raises(OSError, match="destination full"):
+            await files.copy(source.as_posix(), (tmp_path / "destination").as_posix())
+        assert reader.closed
+    finally:
+        reader.close()
+        files.close()
+
+
 @pytest.mark.parametrize("exists", [False, True])
 @pytest.mark.parametrize("replace", [False, True])
 async def test_copy_replacement_permission_does_not_require_existing_destination(tmp_path, exists, replace):
