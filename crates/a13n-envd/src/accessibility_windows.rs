@@ -152,11 +152,15 @@ struct Budget {
 impl Budget {
     fn new(params: &Value) -> Result<Self, EIPError> {
         let limits = params["limits"].clone();
-        let projection = params["projection_observation_id"]
-            .as_str()
-            .map(super::budget::projection_reserve)
-            .transpose()?
-            .unwrap_or(0);
+        let projection = if params.get("_projection_bytes").is_some() {
+            number(params, "_projection_bytes", 0)
+        } else {
+            params["projection_observation_id"]
+                .as_str()
+                .map(super::budget::projection_reserve)
+                .transpose()?
+                .unwrap_or(0)
+        };
         let timeout =
             number(params, "_timeout_ms", 5000).min(number(&limits, "timeout_ms", 5000)) as u64;
         // Leave time to encode the partial response before the parent deadline.
@@ -184,6 +188,18 @@ impl Budget {
                 _ => 5000,
             },
         )
+    }
+    fn node_room(&self, result: &Value) -> bool {
+        let count = result["nodes"].as_array().unwrap().len();
+        if count >= self.limit("max_nodes") {
+            self.mark("node_limit");
+            false
+        } else if count >= self.limit("max_items") {
+            self.mark("item_limit");
+            false
+        } else {
+            true
+        }
     }
     fn mark(&self, reason: &'static str) {
         if self.reason.get().is_none() || matches!(reason, "deadline" | "call_limit") {

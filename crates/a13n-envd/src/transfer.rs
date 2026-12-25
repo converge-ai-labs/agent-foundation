@@ -403,10 +403,8 @@ impl TransferRegistry {
             .byte_range
             .as_ref()
             .and_then(|range| range.length)
-            .unwrap_or(available);
-        if max_bytes > self.inner.max_transfer_bytes
-            || (params.byte_range.is_none() && available > self.inner.max_transfer_bytes)
-        {
+            .map_or(available, |length| length.min(available));
+        if max_bytes > self.inner.max_transfer_bytes {
             return Err(TransferError::Limit);
         }
         let (deadline, duration) = self.transfer_deadline(params.transfer_timeout_ms)?;
@@ -3296,6 +3294,32 @@ mod tests {
             .await
             .expect("explicit bounded range uses the transfer ceiling");
         assert!(!opened.reader.0.is_empty());
+    }
+
+    #[tokio::test]
+    async fn reader_clamps_lookahead_to_bytes_available_at_open() {
+        let (tree, _config, filesystem, transfers, _outbound) = setup(60_000);
+        fs::write(tree.child("native/source.bin"), b"abc").unwrap();
+        let opened = transfers
+            .open_reader(
+                &filesystem,
+                &FileReaderOpenParams {
+                    context: context("open-lookahead"),
+                    path: path(&tree, "/source.bin"),
+                    byte_range: Some(FileByteRange {
+                        offset: 1,
+                        length: Some(transfers.inner.max_transfer_bytes + 1),
+                    }),
+                    transfer_timeout_ms: None,
+                },
+            )
+            .await
+            .unwrap();
+        let super::TransferRecord::Reader(reader) = transfers.record(&opened.reader.0).unwrap()
+        else {
+            panic!("expected a reader");
+        };
+        assert_eq!(reader.lock().await.max_bytes, 2);
     }
 
     #[tokio::test]

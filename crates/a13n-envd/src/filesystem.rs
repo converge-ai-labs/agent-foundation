@@ -489,6 +489,13 @@ impl DeviceFilesystem {
             if let Err(error) =
                 source_parent.rename(&source_name, &destination_parent, &destination_name)
             {
+                use std::io::ErrorKind;
+                match error.kind() {
+                    ErrorKind::AlreadyExists | ErrorKind::DirectoryNotEmpty => {}
+                    #[cfg(windows)]
+                    ErrorKind::PermissionDenied => {}
+                    _ => return Err(PathError::from_io(error)),
+                }
                 let source_metadata = source_parent
                     .symlink_metadata(&source_name)
                     .map_err(PathError::from_io)?;
@@ -500,34 +507,47 @@ impl DeviceFilesystem {
                 }
                 #[cfg(windows)]
                 {
-                    if !matches!(
-                        error.kind(),
-                        std::io::ErrorKind::PermissionDenied
-                            | std::io::ErrorKind::AlreadyExists
-                            | std::io::ErrorKind::DirectoryNotEmpty
-                    ) {
-                        return Err(PathError::from_io(error));
-                    }
                     // Resolve existing directory identities before the destructive fallback.
                     // NT names collapse alternate DOS mappings and filename spellings.
                     let original = windows_rename_target_name(source)?;
                     let displaced = windows_rename_target_name(destination)?;
-                    if original.starts_with(&displaced) {
+                    if original.starts_with(&displaced) || displaced.starts_with(&original) {
                         return Err(PathError::Invalid);
                     }
-                    // Windows has no directory exchange; accept the remove/rename gap.
-                    destination_parent
+                    // Access denied can mean either a nonempty destination or an
+                    // immovable source. Prove the move before removing anything.
+                    let staged =
+                        PathBuf::from(random_candidate_name().map_err(|_| PathError::Internal)?);
+                    rename_no_replace(
+                        &source_parent,
+                        Path::new(&source_name),
+                        &destination_parent,
+                        &staged,
+                    )
+                    .map_err(PathError::from_io)?;
+                    if destination_parent
                         .remove_dir_all(&destination_name)
-                        .map_err(PathError::from_io)?;
-                    source_parent
-                        .rename(&source_name, &destination_parent, &destination_name)
-                        .map_err(PathError::from_io)?;
+                        .and_then(|()| {
+                            rename_no_replace(
+                                &destination_parent,
+                                &staged,
+                                &destination_parent,
+                                Path::new(&destination_name),
+                            )
+                        })
+                        .is_err()
+                    {
+                        let _ = rename_no_replace(
+                            &destination_parent,
+                            &staged,
+                            &source_parent,
+                            Path::new(&source_name),
+                        );
+                        return Err(PathError::UnknownOutcome);
+                    }
                 }
                 #[cfg(not(windows))]
                 {
-                    if !matches!(error.raw_os_error(), Some(libc::ENOTEMPTY | libc::EEXIST)) {
-                        return Err(PathError::from_io(error));
-                    }
                     rename_atomic(
                         &source_parent,
                         Path::new(&source_name),
@@ -794,6 +814,37 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn replacement_move_keeps_destination_when_source_is_locked() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let destination = root.path().join("destination");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&destination).unwrap();
+        fs::write(destination.join("data"), b"preserved").unwrap();
+        let _lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&source)
+            .unwrap();
+        let filesystem = DeviceFilesystem::new(&Config::for_test("test")).unwrap();
+        let path = |native: &Path| EIPPath {
+            path: device_path::from_native(native).unwrap(),
+        };
+        assert!(
+            filesystem
+                .rename(&path(&source), &path(&destination), true)
+                .is_err()
+        );
+        assert_eq!(fs::read(destination.join("data")).unwrap(), b"preserved");
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn replacement_move_preserves_source_when_destination_contains_it() {
         let root =
             std::env::temp_dir().join(crate::operation::random_selector("ancestor-move").unwrap());
@@ -816,6 +867,10 @@ mod tests {
     #[test]
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn atomic_rename_classifies_unsupported_primitives() {
+        assert_eq!(
+            PathError::from_io(std::io::Error::from_raw_os_error(libc::EXDEV)),
+            PathError::Unsupported
+        );
         for number in [libc::ENOSYS, libc::EINVAL, libc::EOPNOTSUPP, libc::EXDEV] {
             assert_eq!(
                 PathError::from_io(atomic_rename_error(std::io::Error::from_raw_os_error(
@@ -1255,7 +1310,9 @@ impl PathError {
             std::io::ErrorKind::NotADirectory | std::io::ErrorKind::IsADirectory => {
                 Self::NotRegular
             }
-            std::io::ErrorKind::Unsupported => Self::Unsupported,
+            std::io::ErrorKind::Unsupported | std::io::ErrorKind::CrossesDevices => {
+                Self::Unsupported
+            }
             _ => Self::Io,
         }
     }

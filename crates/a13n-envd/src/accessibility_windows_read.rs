@@ -113,8 +113,7 @@ impl Native {
                     }
                     'cells: for y in row..row.saturating_add(nr).min(rows as usize) {
                         for x in column..column.saturating_add(nc).min(columns as usize) {
-                            if result["nodes"].as_array().unwrap().len() >= b.limit("max_items") {
-                                b.mark("item_limit");
+                            if !b.node_room(&result) {
                                 break 'cells;
                             }
                             if let Some(cell) = traversal_optional(
@@ -401,8 +400,7 @@ impl Native {
     ) -> Result<(), EIPError> {
         let count = b.call(|| unsafe { array.Length() })?;
         for index in 0..count {
-            if result["nodes"].as_array().unwrap().len() >= b.limit("max_items").min(512) {
-                b.mark("item_limit");
+            if !b.node_room(result) {
                 break;
             }
             if let Some(node) =

@@ -524,7 +524,8 @@ fn item_bounds_apply_to_nested_content_but_not_tree_node_count() {
     let mut tree = json!({"nodes":[node.clone(),node.clone(),node]});
     bound_collections(&mut tree, &b, true);
     assert_eq!(tree["nodes"].as_array().unwrap().len(), 3);
-    assert_eq!(tree["nodes"][0]["children"].as_array().unwrap().len(), 1);
+    assert_eq!(tree["nodes"][0]["children"].as_array().unwrap().len(), 2);
+    assert_eq!(b.reason.get(), None);
     assert_eq!(
         tree["nodes"][0]["capabilities"].as_array().unwrap().len(),
         2
@@ -545,6 +546,13 @@ fn item_bounds_apply_to_nested_content_but_not_tree_node_count() {
         1
     );
     assert_eq!(b.reason.get(), Some("item_limit"));
+
+    let b = Budget::new(&json!({"max_nodes":1,"max_items":3}));
+    let mut result = json!({"nodes":[{},{}]});
+    bound_collections(&mut result, &b, false);
+    assert_eq!(result["nodes"].as_array().unwrap().len(), 1);
+    assert!(!b.node_room(&result));
+    assert_eq!(b.reason.get(), Some("node_limit"));
 }
 
 #[test]

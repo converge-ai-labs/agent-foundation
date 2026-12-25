@@ -5,6 +5,24 @@ fn reference() -> Value {
 }
 
 #[test]
+fn content_budget_uses_parent_projection_and_the_tighter_node_bound() {
+    for (nodes, items, reason) in [
+        (1, 3, "node_limit"),
+        (3, 1, "item_limit"),
+        (1, 1, "node_limit"),
+    ] {
+        let budget = Budget::new(&json!({
+            "limits":{"max_nodes":nodes,"max_items":items},"_projection_bytes":123,
+        }))
+        .unwrap();
+        assert_eq!(budget.projection, 123);
+        assert!(budget.node_room(&json!({"nodes":[]})));
+        assert!(!budget.node_room(&json!({"nodes":[{}]})));
+        assert_eq!(budget.reason.get(), Some(reason));
+    }
+}
+
+#[test]
 fn exact_native_inventory_is_closed_and_unique() {
     let unique: std::collections::HashSet<_> = METHODS.iter().collect();
     assert_eq!(unique.len(), 39);

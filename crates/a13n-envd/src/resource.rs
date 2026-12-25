@@ -844,7 +844,6 @@ impl ResourceRegistry {
         } else if let Some(metadata) = &current {
             set_permissions_from(&candidate.file, metadata).map_err(|_| ResourceError::Io)?;
         }
-        self.check_cancelled(&params.context.operation_id)?;
         let info = commit_candidate(
             &filesystem,
             &params.path,
@@ -852,6 +851,7 @@ impl ResourceRegistry {
             &mut candidate,
             final_size,
             &format!("{:x}", intended.finalize()),
+            || self.check_cancelled(&params.context.operation_id),
         )?;
         Ok((info, input.len() as u64))
     }
@@ -864,7 +864,7 @@ impl ResourceRegistry {
         let native = crate::device_path::to_native(&params.path.path).map_err(map_path_error)?;
         let mut missing = Vec::new();
         for ancestor in native.ancestors() {
-            match std::fs::metadata(ancestor) {
+            match std::fs::symlink_metadata(ancestor) {
                 Ok(metadata) if metadata.is_dir() => break,
                 Ok(_) => return Err(ResourceError::Conflict),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -892,8 +892,11 @@ impl ResourceRegistry {
             created += 1;
         }
         let metadata = filesystem
-            .metadata(&params.path, true)
+            .metadata(&params.path, false)
             .map_err(map_path_error)?;
+        if !metadata.is_dir() {
+            return Err(ResourceError::Conflict);
+        }
         Ok((file_info(&params.path, &metadata), created))
     }
 
@@ -953,7 +956,6 @@ impl ResourceRegistry {
         flush(&pending)?;
         set_permissions_from(&candidate.file, &opened.metadata).map_err(|_| ResourceError::Io)?;
         let expected_digest = format!("{:x}", digest.finalize());
-        self.check_cancelled(&params.context.operation_id)?;
         let mut info = commit_candidate(
             &filesystem,
             &target,
@@ -961,6 +963,7 @@ impl ResourceRegistry {
             &mut candidate,
             output_bytes,
             &expected_digest,
+            || self.check_cancelled(&params.context.operation_id),
         )?;
         info.path = params.path.clone();
         Ok((info, hunks))
@@ -994,7 +997,6 @@ impl ResourceRegistry {
             &params.context.operation_id,
         )?;
         set_permissions_from(&candidate.file, &source.metadata).map_err(|_| ResourceError::Io)?;
-        self.check_cancelled(&params.context.operation_id)?;
         let info = commit_candidate(
             &destination_filesystem,
             &params.destination,
@@ -1006,6 +1008,7 @@ impl ResourceRegistry {
             &mut candidate,
             bytes,
             &expected_digest,
+            || self.check_cancelled(&params.context.operation_id),
         )?;
         Ok((info, bytes))
     }
@@ -1158,7 +1161,9 @@ fn commit_candidate(
     candidate: &mut StagedCandidate,
     expected_size: u64,
     expected_digest: &str,
+    mut check: impl FnMut() -> Result<(), ResourceError>,
 ) -> Result<FileInfo, ResourceError> {
+    check()?;
     if !candidate
         .verify_complete(expected_size)
         .map_err(map_path_error)?
@@ -1171,17 +1176,17 @@ fn commit_candidate(
         .map_err(|_| ResourceError::Io)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
+    let mut reader = (&mut candidate.file).take(expected_size.saturating_add(1));
     loop {
-        let read = candidate
-            .file
-            .read(&mut buffer)
-            .map_err(|_| ResourceError::Io)?;
+        check()?;
+        let read = reader.read(&mut buffer).map_err(|_| ResourceError::Io)?;
         if read == 0 {
             break;
         }
         hasher.update(&buffer[..read]);
     }
-    if format!("{:x}", hasher.finalize()) != expected_digest {
+    // Exactly the one-byte growth probe must remain after a complete read.
+    if reader.limit() != 1 || format!("{:x}", hasher.finalize()) != expected_digest {
         return Err(ResourceError::Conflict);
     }
     let replace = match mode {
@@ -1195,6 +1200,7 @@ fn commit_candidate(
             true
         }
     };
+    check()?;
     filesystem
         .publish_candidate(candidate, path, replace)
         .map_err(map_path_error)?;
@@ -1452,9 +1458,27 @@ fn extend_ignore_specs(
     ignore_specs: IgnoreStack,
 ) -> Result<IgnoreStack, ResourceError> {
     let path = directory.join(".gitignore");
-    let Ok(file) = std::fs::File::open(&path) else {
+    if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+        return Ok(ignore_specs);
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let Ok(file) = options.open(&path) else {
         return Ok(ignore_specs);
     };
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return Ok(ignore_specs);
+    }
     let mut bytes = Vec::new();
     file.take(MAX_GIT_IGNORE_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -1577,9 +1601,10 @@ fn read_text_selection(
     let mut truncated_lines = Vec::new();
     let mut has_more = false;
     loop {
-        if line_index >= line_offset && lines_read == line_limit {
+        if line_index >= line_offset && (lines_read == line_limit || text.len() as u64 == max_bytes)
+        {
             check_operation(operations, operation_id)?;
-            has_more = !reader.fill_buf().map_err(|_| ResourceError::Io)?.is_empty();
+            has_more = reader.read(&mut [0]).map_err(|_| ResourceError::Io)? != 0;
             break;
         }
         let Some(line) = read_line_preview(&mut reader, max_chars, operations, operation_id)?
@@ -2220,6 +2245,7 @@ fn apply_unified_diff(
         }
     }
     let mut output_lines = 0_usize;
+    let mut output_ended = false;
     let mut source_index = 0_usize;
     let mut hunks = 0_u64;
     while let Some(header) = patch_lines.next() {
@@ -2238,6 +2264,9 @@ fn apply_unified_diff(
             return Err(ResourceError::Conflict);
         }
         while source_index < target {
+            if output_ended {
+                return Err(ResourceError::Invalid);
+            }
             if !source.line(&check, &mut output)? {
                 return Err(ResourceError::Conflict);
             }
@@ -2268,10 +2297,11 @@ fn apply_unified_diff(
                 })
                 .is_some()
             {
-                value = value
-                    .strip_suffix("\r\n")
-                    .or_else(|| value.strip_suffix('\n'))
-                    .ok_or(ResourceError::Invalid)?;
+                // Only the LF separates the marker. A preceding CR belongs to the file.
+                value = value.strip_suffix('\n').ok_or(ResourceError::Invalid)?;
+                if value.is_empty() || (tag != b'+' && observed_old + 1 != old_count) {
+                    return Err(ResourceError::Invalid);
+                }
             }
             if tag != b'+' {
                 let mut expected = value.as_bytes();
@@ -2288,6 +2318,10 @@ fn apply_unified_diff(
                 observed_old += 1;
             }
             if tag != b'-' {
+                if output_ended {
+                    return Err(ResourceError::Invalid);
+                }
+                output_ended = !value.ends_with('\n');
                 output(value.as_bytes())?;
                 output_lines += 1;
                 observed_new += 1;
@@ -2303,7 +2337,12 @@ fn apply_unified_diff(
     if hunks == 0 {
         return Err(ResourceError::Invalid);
     }
-    while source.line(&check, &mut output)? {}
+    while source.line(&check, |chunk| {
+        if output_ended {
+            return Err(ResourceError::Invalid);
+        }
+        output(chunk)
+    })? {}
     Ok(hunks)
 }
 
@@ -2919,6 +2958,71 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn candidate_readback_honors_interruption_before_publication() {
+        let fixture = Fixture::new();
+        let mount = &fixture.filesystem;
+        let destination = fixture.path("/verified.bin");
+        let expected = vec![42; 64 * 1024 + 1];
+        let digest = format!("{:x}", Sha256::digest(&expected));
+        // Check before verification, each of two chunks, EOF, then publication.
+        for stop in [3, 5] {
+            let mut candidate = mount.create_candidate(&destination).unwrap();
+            candidate.reserve_bytes(expected.len() as u64).unwrap();
+            candidate.file.write_all(&expected).unwrap();
+            let mut checks = 0;
+            let result = commit_candidate(
+                mount,
+                &destination,
+                FileWriteMode::Create,
+                &mut candidate,
+                expected.len() as u64,
+                &digest,
+                || {
+                    checks += 1;
+                    if checks == stop {
+                        Err(ResourceError::Cancelled)
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            assert_eq!(result, Err(ResourceError::Cancelled));
+            drop(candidate);
+            assert_eq!(fs::read_dir(&fixture.native).unwrap().count(), 0);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn readback_stops_after_one_growth_probe() {
+        use std::io::Seek;
+        let fixture = Fixture::new();
+        let destination = fixture.path("/growing.bin");
+        let mut candidate = fixture.filesystem.create_candidate(&destination).unwrap();
+        candidate.reserve_bytes(1).unwrap();
+        candidate.file.write_all(b"x").unwrap();
+        let mut writer = candidate.file.try_clone().unwrap();
+        let result = commit_candidate(
+            &fixture.filesystem,
+            &destination,
+            FileWriteMode::Create,
+            &mut candidate,
+            1,
+            &format!("{:x}", Sha256::digest(b"x")),
+            || {
+                if writer.stream_position().unwrap() == 0 {
+                    writer.set_len(1024 * 1024).unwrap();
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(result, Err(ResourceError::Conflict));
+        assert_eq!(writer.stream_position().unwrap(), 2);
+        assert!(!fixture.native.join("growing.bin").exists());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn candidate_path_substitution_cannot_publish_unverified_content() {
         let fixture = Fixture::new();
         let mount = fixture.filesystem.clone();
@@ -2947,6 +3051,7 @@ mod tests {
                 &mut candidate,
                 expected.len() as u64,
                 &format!("{:x}", Sha256::digest(expected)),
+                || Ok(()),
             ),
             Err(ResourceError::Denied)
         );
@@ -2984,6 +3089,7 @@ mod tests {
             &mut upsert,
             upsert_bytes.len() as u64,
             &format!("{:x}", Sha256::digest(upsert_bytes)),
+            || Ok(()),
         )
         .expect("upsert replaces the currently observed regular file");
         assert_eq!(
@@ -3012,6 +3118,7 @@ mod tests {
                 &mut create,
                 create_bytes.len() as u64,
                 &format!("{:x}", Sha256::digest(create_bytes)),
+                || Ok(()),
             ),
             Err(ResourceError::Conflict)
         );
@@ -3243,6 +3350,28 @@ mod tests {
             .expect("boundary file match");
         assert_eq!(boundary_match.line_number, 2);
         assert_eq!(boundary_match.preview, "c\u{2028}d\r");
+    }
+
+    #[test]
+    fn exact_text_budget_probes_eof_without_decoding_the_next_line() {
+        let fixture = Fixture::read_only();
+        let params = FileReadTextParams {
+            context: context("exact-page"),
+            path: fixture.path("/page"),
+            line_offset: 0,
+            line_limit: 2,
+            max_line_length: 100,
+            text_byte_limit: Some(2),
+        };
+        for (bytes, has_more) in [(b"a\n\xff".as_slice(), true), (b"a\n", false)] {
+            fs::write(fixture.native.join("page"), bytes).unwrap();
+            let page = fixture
+                .resources
+                .read_text(&fixture.filesystem, &params)
+                .unwrap();
+            assert_eq!(page.text, "a\n");
+            assert_eq!(page.has_more, has_more);
+        }
     }
 
     #[test]
@@ -3722,6 +3851,45 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn mkdir_and_ignore_discovery_do_not_follow_links() {
+        use std::os::unix::fs::symlink;
+        let fixture = Fixture::new();
+        let root = &fixture.native;
+        symlink(root, root.join("link")).unwrap();
+        for path in ["/link", "/link/created"] {
+            assert_eq!(
+                fixture.resources.mkdir(
+                    &fixture.filesystem,
+                    &FileMkdirParams {
+                        context: context("mkdir-link"),
+                        path: fixture.path(path),
+                        parents: true,
+                        exist_ok: true,
+                    }
+                ),
+                Err(ResourceError::Conflict)
+            );
+        }
+        assert!(!root.join("created").exists());
+        fs::write(root.join("rules"), "ignored\n").unwrap();
+        let ignore = root.join(".gitignore");
+        symlink(root.join("rules"), &ignore).unwrap();
+        assert!(
+            super::extend_ignore_specs(root, Default::default())
+                .unwrap()
+                .is_empty()
+        );
+        fs::remove_file(&ignore).unwrap();
+        fs::create_dir(&ignore).unwrap();
+        assert!(
+            super::extend_ignore_specs(root, Default::default())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn mutations_preserve_preconditions_and_publish_complete_candidates() {
         let fixture = Fixture::new();
         fixture
@@ -3914,6 +4082,20 @@ mod tests {
         let (result, hunks) = patch_bytes("old", patch).expect("no-newline patch applies");
         assert_eq!(result, "new");
         assert_eq!(hunks, 1);
+        let patch = patch
+            .replace("old\n", "old\r\n")
+            .replace("new\n", "new\r\n");
+        assert_eq!(patch_bytes("old\r", &patch).unwrap().0, "new\r");
+        for invalid in [
+            "@@ -1 +1,2 @@\n-old\n+new\n\\ No newline at end of file\n+next\n",
+            "@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file\n",
+            "@@ -1 +1 @@\n-old\n+\n\\ No newline at end of file\n",
+        ] {
+            assert_eq!(
+                patch_bytes("old\ntail\n", invalid),
+                Err(ResourceError::Invalid)
+            );
+        }
     }
 
     #[test]
