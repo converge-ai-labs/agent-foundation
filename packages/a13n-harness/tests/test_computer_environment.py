@@ -470,6 +470,7 @@ async def test_batch_only_toolset_exposes_key_schema_and_input_guidance():
         step = items["discriminator"]["mapping"]["press_keys"]
         description = schema["$defs"][step.removeprefix("#/$defs/")]["properties"]["keys"]["description"]
         assert "lowercase" in description and "enter" in description
+        assert "meta for Command/Super" in description and "alt for Option/Alt" in description
         standalone_schema = tools.get_toolset().tools["computer_press_keys"].function_schema.json_schema
         assert standalone_schema["properties"]["keys"]["description"] == description
 
@@ -498,6 +499,7 @@ async def test_batch_rejects_noncanonical_key_names_with_self_contained_hint(key
         details = result["error"]["details"]
         assert details["step"] == 2 and details["field"] == "keys" and details["dispatch_stage"] == "pre_dispatch"
         assert "lowercase" in details["hint"] and "enter" in details["hint"]
+        assert "meta for Command/Super" in details["hint"] and "alt for Option/Alt" in details["hint"]
         assert "computer_press_keys" not in details["hint"]
         assert not computer.inputs
 

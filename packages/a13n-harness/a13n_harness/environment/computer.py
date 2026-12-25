@@ -178,7 +178,8 @@ _FUNCTION_KEYS = tuple(f"f{i}" for i in range(1, 13))
 COMPUTER_KEY_NAMES = frozenset(ascii_lowercase + digits + _KEY_PUNCTUATION).union(_SPECIAL_KEYS, _FUNCTION_KEYS)
 COMPUTER_KEY_NAMES_DESCRIPTION = (
     f"Use canonical lowercase key names: letters a-z, digits 0-9, punctuation ({_KEY_PUNCTUATION}), "
-    f"{', '.join(_SPECIAL_KEYS)}, and {_FUNCTION_KEYS[0]} through {_FUNCTION_KEYS[-1]}."
+    f"{', '.join(_SPECIAL_KEYS)}, and {_FUNCTION_KEYS[0]} through {_FUNCTION_KEYS[-1]}. "
+    "Use meta for Command/Super and alt for Option/Alt."
 )
 
 
