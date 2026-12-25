@@ -300,7 +300,7 @@ class _FileMemoryRun(FileMemoryCapability):
 
     async def on_event(self, ctx: RunContext[AgentContext], *, event: AgentStreamEvent) -> None:
         # The history no longer holds the delivered context; the next run starts from full context.
-        if isinstance(event, ContextRestoredEvent) and self._first_input.is_own(ctx):
+        if isinstance(event, ContextRestoredEvent) and self._first_input.owns_restoration(ctx):
             self._first_input.forget()
             await self._acp_prompt.reset()
 
@@ -831,7 +831,7 @@ class _RecordMemoryRun(RecordMemoryCapability):
         return await self._first_input.project(ctx, request, handler)
 
     async def on_event(self, ctx: RunContext[AgentContext], *, event: AgentStreamEvent) -> None:
-        if isinstance(event, ContextRestoredEvent) and self._first_input.is_own(ctx):
+        if isinstance(event, ContextRestoredEvent) and self._first_input.owns_restoration(ctx):
             self._first_input.forget()
 
     async def _recall(
@@ -960,6 +960,10 @@ class _FirstInput:
     def is_own(self, ctx: RunContext[AgentContext]) -> bool:
         """This logical run's primary execution, not a nested run such as compaction."""
         return ctx.deps is self._context and ctx.run_id == ctx.deps._model_recovery.attempt_id
+
+    def owns_restoration(self, ctx: RunContext[AgentContext]) -> bool:
+        # Live emits restoration under the logical run ID, without a native model attempt.
+        return self.is_own(ctx) or (ctx.deps is self._context and ctx.run_id == self._context.run_id)
 
     def forget(self) -> None:
         """The history no longer holds the delivered blocks, which are never delivered again mid-run."""

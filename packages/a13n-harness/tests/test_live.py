@@ -24,6 +24,7 @@ from a13n_harness.capabilities import (
     CodeActCapability,
     FileMemoryCapability,
     FileMount,
+    MemoryCursors,
     RecordMemoryCapability,
     RecordMount,
 )
@@ -1456,7 +1457,8 @@ async def test_live_compaction_freezes_hydrated_prefix_and_sends_only_text():
         await _collect(live)
 
 
-async def test_live_compaction_restores_once_per_session_and_chains_to_ordinary(monkeypatch):
+@pytest.mark.parametrize("webrtc", [False, True], ids=["websocket", "webrtc"])
+async def test_live_compaction_restores_once_per_session_and_chains_to_ordinary(monkeypatch, webrtc):
     from a13n_harness.capabilities.context import ContextRestoredEvent
     from a13n_harness.compaction import CompactionResult, CompactionTarget, prepare_live_compaction
     from a13n_harness.live import LiveWebRTC
@@ -1476,8 +1478,14 @@ async def test_live_compaction_restores_once_per_session_and_chains_to_ordinary(
         assert "second summary" in str(messages)
         yield "continued"
 
+    # WebSocket resumes a saved cursor; WebRTC signaling advances a fresh cursor before attachment.
+    cursors = MemoryCursors({} if webrtc else {"proof": "1"})
+    memory = FileMemoryCapability(
+        [FileMount("proof", FakeFileStore({"proof.txt": "winter juniper"}), "read", always_load=("proof.txt",))],
+        cursors=cursors,
+    )
     executable = HarnessBuilder().build(
-        AgentSpec(), model=FunctionModel(stream_function=stream), output_type=str, capabilities=(Listener(),)
+        AgentSpec(), model=FunctionModel(stream_function=stream), output_type=str, capabilities=(Listener(), memory)
     )
     model = _Model()
     monkeypatch.setitem(model._profile, "supports_webrtc", True)
@@ -1501,10 +1509,17 @@ async def test_live_compaction_restores_once_per_session_and_chains_to_ordinary(
     state = _previous()
     result = CompactionResult.from_summary(_input(state).basis, "first summary")
     async with executable.live(
-        model=model, previous_state=state, compaction_result=result, webrtc=LiveWebRTC("offer", delivered)
+        model=model,
+        previous_state=state,
+        compaction_result=result,
+        webrtc=LiveWebRTC("offer", delivered) if webrtc else None,
     ) as live:
         assert events == [result.basis.operation_id]
         assert "first summary" in str(model.messages)
+        opening = model.connection.sent.get_nowait()
+        assert isinstance(opening, TextContext) and "winter juniper" in opening.text
+        assert model.connection.sent.empty()
+        assert cursors.get("proof") == "1"
         await live.send("next turn " + "x" * 65536, respond=False)
         await live.close()
         await _collect(live)

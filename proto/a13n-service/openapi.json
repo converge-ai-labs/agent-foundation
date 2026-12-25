@@ -918,7 +918,7 @@
       },
       "AgentOverride-Input": {
         "additionalProperties": false,
-        "description": "What one run changes of its revision's configuration; an omitted or null field keeps the revision's.\n\nAn explicit null clears `compaction_model`. `toolsets` replaces whole toolsets; `retries` replaces supplied members.\nEvery other field, including `subagents`, replaces the whole value.",
+        "description": "Configuration overrides for one run. Omitted fields inherit the revision's values.\n\nAn explicit null clears `compaction_model` and preserves the revision's value for other fields.\n`toolsets` replaces whole toolsets; `retries` replaces supplied members.\nEvery other field, including `subagents`, replaces the whole value.",
         "properties": {
           "builtin_skills": {
             "anyOf": [
@@ -1207,7 +1207,7 @@
       },
       "AgentOverride-Output": {
         "additionalProperties": false,
-        "description": "What one run changes of its revision's configuration; an omitted or null field keeps the revision's.\n\nAn explicit null clears `compaction_model`. `toolsets` replaces whole toolsets; `retries` replaces supplied members.\nEvery other field, including `subagents`, replaces the whole value.",
+        "description": "Configuration overrides for one run. Omitted fields inherit the revision's values.\n\nAn explicit null clears `compaction_model` and preserves the revision's value for other fields.\n`toolsets` replaces whole toolsets; `retries` replaces supplied members.\nEvery other field, including `subagents`, replaces the whole value.",
         "properties": {
           "builtin_skills": {
             "anyOf": [

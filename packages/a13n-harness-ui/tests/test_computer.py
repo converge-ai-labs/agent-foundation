@@ -817,8 +817,8 @@ def test_native_input_filter_preserves_physical_input_and_escape():
     assert gate.event(tag=0, source_pid=0, signature=(2,), now=2.4, control=False, escape=True) == "stop"
 
 
-@pytest.mark.parametrize("target", [None, "model-primary"])
-async def test_computer_only_compacts_with_a_text_target_and_settles_at_close(tmp_path, monkeypatch, target):
+@pytest.mark.parametrize("target, stopping", [(None, False), ("model-primary", False), ("model-primary", True)])
+async def test_computer_only_compacts_with_a_text_target_and_settles_at_close(tmp_path, monkeypatch, target, stopping):
     from a13n_harness_ui.model_runtime import HarnessUiModelResolver
     from pydantic_ai.messages import ModelResponse, TextPart
     from pydantic_ai.models.function import FunctionModel
@@ -864,9 +864,12 @@ async def test_computer_only_compacts_with_a_text_target_and_settles_at_close(tm
         selection = computer.ComputerSelection(target_id=DISPLAY.target_id)
         async with app.computer.open(selection, local_owner=False) as run:
             await run.stream.send("old screen " + "x" * 65536, respond=False)
+            if stopping:
+                await app._compaction.stop_admission()
         operation = await app._compaction.inspect("thread_computer")
-        if target is None:
+        if target is None or stopping:
             assert operation is None
+            assert (await app._store.threads.get("thread_computer")).continuation is not None
             return
         assert operation is not None
         async with asyncio.timeout(10):

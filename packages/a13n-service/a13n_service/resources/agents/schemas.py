@@ -311,7 +311,7 @@ class AgentConfig(_Frozen):
     # Native settings layered over the model's own defaults.
     model_settings: ModelSettings = Field(default_factory=dict)
     model_characteristics: AgentModelCharacteristics = Field(default_factory=AgentModelCharacteristics)
-    compaction_model: Key | None = None
+    compaction_model: Key | None = Field(default=None, exclude_if=lambda value: value is None)
     background_compaction: BackgroundCompactionPolicy = Field(default_factory=BackgroundCompactionPolicy)
     # Offers explicit context handoff through the Harness summarize tool.
     summarize: bool = False
@@ -450,9 +450,10 @@ class RetryOverride(_Frozen):
 
 
 class AgentOverride(_Frozen):
-    """What one run changes of its revision's configuration; an omitted or null field keeps the revision's.
+    """Configuration overrides for one run. Omitted fields inherit the revision's values.
 
-    An explicit null clears `compaction_model`. `toolsets` replaces whole toolsets; `retries` replaces supplied members.
+    An explicit null clears `compaction_model` and preserves the revision's value for other fields.
+    `toolsets` replaces whole toolsets; `retries` replaces supplied members.
     Every other field, including `subagents`, replaces the whole value.
     """
 

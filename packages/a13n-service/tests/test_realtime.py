@@ -35,7 +35,8 @@ from a13n_service.resources.models.realtime import open_realtime_model
 from a13n_service.resources.models.schemas import ModelConfig
 from a13n_service.resources.models.service import ResolvedModel
 from a13n_service.resources.providers.service import ResolvedProvider
-from a13n_service.runs import agent, checkpoints, realtime, realtime_cleanup, realtime_transport
+from a13n_service.runs import agent, checkpoints, compactions, realtime, realtime_cleanup, realtime_transport
+from a13n_service.runs.attempts import LeaseLost
 from a13n_service.runs.realtime_transport import Bridge, Pipe, TransportError
 from a13n_service.runs.seal import LeaseExpirer
 from a13n_service.runs.tables import AttemptRow, RealtimeCallRow, RunRow
@@ -2357,9 +2358,11 @@ async def test_realtime_tool_boundary_restores_canonical_seed_at_tool_cut(monkey
             pass
 
 
-@pytest.mark.parametrize("close_only", [False, True])
-async def test_realtime_compaction_admits_before_seal_and_restores_on_next_call(
-    executing, runs_kit, monkeypatch, scripted_model, close_only
+@pytest.mark.parametrize(
+    "close_only, admission_error", [(False, None), (True, None), (True, LeaseLost), (True, OSError)]
+)
+async def test_realtime_compaction_seals_even_if_admission_fails_and_restores_ready_results(
+    executing, runs_kit, monkeypatch, scripted_model, close_only, admission_error
 ):
     from a13n_service.runs.boundaries import Boundaries
     from a13n_service.runs.tables import CompactionRow
@@ -2377,6 +2380,9 @@ async def test_realtime_compaction_admits_before_seal_and_restores_on_next_call(
     if close_only:
         # Simulate a final response that settles only as the call is closing.
         monkeypatch.setattr(Boundaries, "stage_live", AsyncMock())
+    if admission_error:
+        reserve = AsyncMock(side_effect=admission_error)
+        monkeypatch.setattr(compactions, "reserve", reserve)
     scripted_model.say("Saved order summary", gate=gate)
     async with serve_http(executing.app, lifespan="off") as url, asyncio.timeout(20):
         for index in range(2):
@@ -2413,6 +2419,10 @@ async def test_realtime_compaction_admits_before_seal_and_restores_on_next_call(
                 assert sealed["status"] == "completed"
             if index == 0:
                 operation = await executing.runtime.compactions.inspect(ticket["thread_id"])
+                if admission_error:
+                    reserve.assert_awaited_once()
+                    assert operation is None
+                    return
                 assert operation is not None and operation.status == "running" and operation.input.model_id == text
                 operation_id = operation.input.basis.operation_id
                 gate.set()

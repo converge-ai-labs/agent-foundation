@@ -42,7 +42,7 @@ export function CompactionSection({
         value={draft.compactionModel}
         onValueChange={draft.setCompactionModel}
         readOnly={readOnly}
-        disabled={!enabled}
+        disabled={!enabled && !draft.compactionModel}
       />
       <UnitNumberField
         data-field-layout="setting"

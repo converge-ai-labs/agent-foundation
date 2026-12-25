@@ -5,6 +5,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
@@ -300,7 +301,7 @@ it("rejects duplicate execution variable names before saving the agent", () => {
   );
 });
 
-it("saves an opt-in background compaction policy with a percentage threshold", () => {
+it("saves an opt-in background compaction policy with a percentage threshold", async () => {
   http.GET.mockResolvedValue({
     data: { items: [], next_cursor: null },
     response: new Response(null, { status: 200 }),
@@ -315,6 +316,7 @@ it("saves an opt-in background compaction policy with a percentage threshold", (
         <AgentEditor
           readonly={readonly}
           id="compaction-form"
+          overridden={readonly ? ["compaction_model"] : undefined}
           initial={{ model: "test", compaction_model: "summary" }}
           pending={false}
           error={undefined}
@@ -371,10 +373,21 @@ it("saves an opt-in background compaction policy with a percentage threshold", (
       compaction_model: "summary",
     }),
   );
+  const user = userEvent.setup();
+  await user.click(
+    screen.getByRole("combobox", { name: "Compaction model (optional)" }),
+  );
+  await user.click(
+    await screen.findByRole("option", { name: "Not configured" }),
+  );
+  fireEvent.submit(document.getElementById("compaction-form")!);
+  expect(submit.mock.lastCall?.[0].compaction_model).toBeNull();
+  expect(submit.mock.lastCall?.[0].background_compaction.enabled).toBe(false);
   rerender(editor(true));
   const inspection = within(
     screen.getByRole("region", { name: "Background compaction" }),
   );
+  expect(inspection.getByText("Overridden")).toBeTruthy();
   expect(inspection.queryByRole("switch")).toBeNull();
   expect(inspection.queryByRole("spinbutton")).toBeNull();
   expect(inspection.getByText("Off")).toBeTruthy();

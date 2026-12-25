@@ -28,7 +28,7 @@ from pydantic_ai import ModelSettings
 from pydantic_ai.messages import RealtimeSessionReconnectEvent, RealtimeTurnCompleteEvent
 
 from a13n_harness_ui import browser_macos
-from a13n_harness_ui.compaction import BackgroundCompaction
+from a13n_harness_ui.compaction import BackgroundCompaction, CompactionAdmissionClosed
 from a13n_harness_ui.compaction_model import CompactionRun
 from a13n_harness_ui.composition.models import (
     ResolvedAgentNode,
@@ -169,11 +169,11 @@ class ComputerService:
         envd: EnvdRuntimeManager,
         api_keys: ApiKeyStore,
         configuration: Callable[[], Awaitable[LoadedHarnessUiConfiguration | None]],
-        compaction: BackgroundCompaction | None,
-        resolver: Callable[
-            [LoadedHarnessUiConfiguration, str], tuple[HarnessUiModelResolver, str, ResolvedModelRecipe]
-        ],
         configuration_root: Path | None,
+        *,
+        compaction: BackgroundCompaction | None = None,
+        resolver: Callable[[LoadedHarnessUiConfiguration, str], tuple[HarnessUiModelResolver, str, ResolvedModelRecipe]]
+        | None = None,
     ) -> None:
         self._store = store
         self._threads = threads
@@ -360,7 +360,12 @@ class ComputerService:
             )
             operation = await self._compaction.inspect(thread.thread_id) if self._compaction else None
             operator = None
-            if self._compaction and config.compaction_model and source.document.background_compaction.enabled:
+            if (
+                self._compaction
+                and self._resolver
+                and config.compaction_model
+                and source.document.background_compaction.enabled
+            ):
                 resolver, key, recipe = self._resolver(source, config.compaction_model)
                 provider, _, name = recipe.route.partition(":")
                 operator = CompactionRun(self._compaction, resolver, await to_thread.run_sync(resolver.pricing, None))
@@ -691,5 +696,9 @@ class ComputerRun:
         if self._compaction is not None and self._compaction.target is not None:
             input = await prepare_live_compaction(state, run_id=self.stream.run_id, target=self._compaction.target)
             if input is not None:
-                await self._compaction.submit(input)
+                try:
+                    await self._compaction.submit(input)
+                except CompactionAdmissionClosed:
+                    # Shutdown can close admission while the final checkpoint is being saved.
+                    pass
                 self._compaction = None

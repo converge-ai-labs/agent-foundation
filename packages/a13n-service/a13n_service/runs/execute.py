@@ -1614,14 +1614,17 @@ class _Attempt:
         else:
             await self._offer(stream, steers)
 
+    def _live_compaction_stopping(self) -> bool:
+        return self.control.handoff.is_set() or self.control.stopped.is_set() or self.runtime.tasks.stopping
+
     async def _submit_live_compaction(self, state: HarnessState, run_id: str) -> None:
         operator = self.compaction
-        if operator is None or operator.target is None:
+        if operator is None or operator.target is None or self._live_compaction_stopping():
             return
         input = await prepare_live_compaction(
             state, run_id=run_id, target=operator.target, state_store=RunObjects(self.runtime, self.lease, self.control)
         )
-        if input is not None:
+        if input is not None and not self._live_compaction_stopping():
             await operator.submit(input)
             # At most one admission per call, even if the detached request fails.
             self.compaction = None
@@ -1961,8 +1964,14 @@ class _Attempt:
                 else Outcome(status="completed", output=result.output, reason=reason)
             )
             if self.lease.realtime and outcome.status == "completed":
-                # The terminal checkpoint seals the lease; admission must precede it.
-                await self._submit_live_compaction(result.state, result.run_id)
+                # Admission can lose a race with cancellation. The terminal commit checks its own lease.
+                try:
+                    await self._submit_live_compaction(result.state, result.run_id)
+                except Exception as error:
+                    logger.warning(
+                        "Could not admit realtime compaction at close",
+                        extra={"exception_details": exception_details(error)},
+                    )
             await self._commit(result.state, cursors=self.cursors.snapshot(), snapshot=snapshot, outcome=outcome)
         else:
             assert result.deferred is not None

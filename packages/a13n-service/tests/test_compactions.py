@@ -63,6 +63,38 @@ async def setup(service, scripted_model, runs_kit, *, background=True):
     return lease
 
 
+async def test_live_compaction_skips_stopped_and_draining_attempts(service, scripted_model, runs_kit, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from a13n_harness import HarnessState
+    from a13n_harness.compaction import CompactionTarget
+
+    lease = await setup(service, scripted_model, runs_kit)
+    control = AttemptControl()
+    attempt = _Attempt(service.runtime, lease, control, await _plan(service.runtime, lease))
+    assert attempt.compaction is not None
+    attempt.compaction.target = CompactionTarget("scripted", "scripted", "openai", {})
+    submit = AsyncMock()
+    monkeypatch.setattr(attempt.compaction, "submit", submit)
+    state = HarnessState.new(
+        thread_id=lease.thread_id,
+        message_history=[
+            ModelRequest(parts=[UserPromptPart("question")]),
+            ModelResponse(parts=[TextPart("x" * 65536)]),
+        ],
+    )
+    for signal in (control.stopped, control.handoff):
+        signal.set()
+        await attempt._submit_live_compaction(state, lease.run_id)
+        signal.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(service.runtime.tasks, "stopping", True)
+        await attempt._submit_live_compaction(state, lease.run_id)
+    submit.assert_not_awaited()
+    await attempt._submit_live_compaction(state, lease.run_id)
+    submit.assert_awaited_once()
+
+
 async def test_one_unsettled_operation_and_independent_owner_expiry(service, scripted_model, runs_kit):
     lease = await setup(service, scripted_model, runs_kit)
     input = frozen(lease)

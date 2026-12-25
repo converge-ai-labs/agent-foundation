@@ -36,6 +36,10 @@ _consumers: Counter[tuple[Path, str]] = Counter()
 _consumers_lock = Lock()
 
 
+class CompactionAdmissionClosed(RuntimeError):
+    """The App has stopped accepting new background compactions."""
+
+
 class BackgroundCompaction:
     """Keep completed work until a selected checkpoint acknowledges it."""
 
@@ -127,7 +131,7 @@ class BackgroundCompaction:
         while True:
             async with self._lock:
                 if self._closed:
-                    raise RuntimeError("Background compaction is closing")
+                    raise CompactionAdmissionClosed("Background compaction is closing")
                 current = await self._inspect(input.basis.thread_id)
                 if current is not None:
                     return current

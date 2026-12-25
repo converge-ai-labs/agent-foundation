@@ -836,9 +836,9 @@ class HarnessUiApp:
             envd,
             self._api_keys,
             self._configurations.current,
-            self._compaction,
-            self._utility_resolver,
             configuration_path.expanduser().resolve().parent if configuration_path is not None else None,
+            compaction=self._compaction,
+            resolver=self._utility_resolver,
         )
         self._devices = devices
         self._environment_monitoring = environment_monitoring

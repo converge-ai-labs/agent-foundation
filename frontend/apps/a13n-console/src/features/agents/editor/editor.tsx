@@ -424,6 +424,7 @@ export function AgentEditor({
               </Section>
               <Section
                 title={t("Background compaction")}
+                actions={mark("compaction")}
                 description={t(
                   "Summarize older messages while the agent continues.",
                 )}

@@ -6820,9 +6820,10 @@ export interface components {
     };
     /**
      * AgentOverride
-     * @description What one run changes of its revision's configuration; an omitted or null field keeps the revision's.
+     * @description Configuration overrides for one run. Omitted fields inherit the revision's values.
      *
-     *     An explicit null clears `compaction_model`. `toolsets` replaces whole toolsets; `retries` replaces supplied members.
+     *     An explicit null clears `compaction_model` and preserves the revision's value for other fields.
+     *     `toolsets` replaces whole toolsets; `retries` replaces supplied members.
      *     Every other field, including `subagents`, replaces the whole value.
      */
     "AgentOverride-Input": {
@@ -6878,9 +6879,10 @@ export interface components {
     };
     /**
      * AgentOverride
-     * @description What one run changes of its revision's configuration; an omitted or null field keeps the revision's.
+     * @description Configuration overrides for one run. Omitted fields inherit the revision's values.
      *
-     *     An explicit null clears `compaction_model`. `toolsets` replaces whole toolsets; `retries` replaces supplied members.
+     *     An explicit null clears `compaction_model` and preserves the revision's value for other fields.
+     *     `toolsets` replaces whole toolsets; `retries` replaces supplied members.
      *     Every other field, including `subagents`, replaces the whole value.
      */
     "AgentOverride-Output": {
