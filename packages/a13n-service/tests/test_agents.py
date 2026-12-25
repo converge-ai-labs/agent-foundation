@@ -1155,7 +1155,7 @@ async def test_heads_duplicate_archive_and_offer_toolsets(service) -> None:  # t
     computer_tools = {tool["key"]: tool for tool in computer["tools"]}
     assert not computer["default_enabled"]
     for key, execution_id, name in (
-        ("batch", "environment.computer.batch", "computer_batch"),
+        ("click", "environment.computer.click", "computer_click"),
         ("overlay", "a13n.overlay.set", "overlay_set"),
     ):
         assert computer_tools[key]["default_enabled"]
@@ -1405,7 +1405,7 @@ def test_computer_tools_require_explicit_enablement_and_preserve_per_tool_choice
     assert projected.computer_enabled
     assert "computer_observe" in projected.computer_tools
     assert "computer_zoom" in projected.computer_tools
-    assert "computer_batch" in projected.computer_tools
+    assert "computer_press_keys" in projected.computer_tools
     assert "overlay_set" not in projected.computer_tools
     assert toolsets.discovery_members(selected.toolsets, ("computer",))["computer-overlay"] == {"overlay_set"}
     assert {
@@ -1437,6 +1437,32 @@ def test_computer_tools_require_explicit_enablement_and_preserve_per_tool_choice
     assert notify.execution_id == toolsets.COMPUTER_NOTIFY_TOOL_ID
     assert notify.model_name == "computer_notify"
     assert denied.toolsets["computer"].tools["notify"].permission == "deny"
+
+
+async def test_new_agent_and_run_requests_reject_retired_computer_batch(executing, scripted_model, runs_kit):
+    toolsets_override = {"computer": {"enabled": True, "tools": {"batch": {"enabled": True}}}}
+    model = await runs_kit.create_model(executing, scripted_model)
+    response = await executing.client.post(
+        f"{executing.api}/agents",
+        json={"name": "Invalid Agent", "config": {"model": model, "toolsets": toolsets_override}},
+    )
+    assert response.status_code == 400, response.text
+    assert any(
+        field["field"].endswith("body.config.toolsets") and field["reason"] == "value_error"
+        for field in response.json()["error"]["details"]["fields"]
+    ), response.text
+
+    agent = await create_agent(executing, "Desktop", model)
+    response = await executing.client.post(
+        f"{executing.api}/threads",
+        json=runs_kit.message(agent, "Run with removed tool", options={"overrides": {"toolsets": toolsets_override}}),
+        headers=runs_kit.fresh_key(),
+    )
+    assert response.status_code == 400, response.text
+    assert any(
+        field["field"].endswith("options.overrides.toolsets") and field["reason"] == "value_error"
+        for field in response.json()["error"]["details"]["fields"]
+    ), response.text
 
 
 def test_computer_coordinate_space_is_explicit_validated_and_preserved_in_overrides():

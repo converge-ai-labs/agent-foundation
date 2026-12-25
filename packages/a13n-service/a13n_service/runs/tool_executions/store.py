@@ -27,6 +27,7 @@ from a13n_service.infra.db import after_commit, lock, now, short_session, transa
 from a13n_service.infra.objects.interface import ObjectRef, read
 from a13n_service.infra.outbox import OutboxRow, enqueue
 from a13n_service.infra.telemetry import meter
+from a13n_service.resources.agents import stored
 from a13n_service.runs.attempts import Lease, LeaseLost, lock_thread_lease
 from a13n_service.runs.findings.tables import AnalysisRow
 from a13n_service.runs.runtime import Runtime
@@ -63,7 +64,7 @@ async def managed_inline(session: AsyncSession, run: RunRow) -> bool:
     """Classify by accepted execution policy and persisted Analysis origin, never today's preset."""
     if not run.options.get("execution"):
         return False
-    options = RunOptions.model_validate(run.options)
+    options = stored.require(RunOptions, run.options, kind="run", id=run.id)
     return (
         options.execution is not None
         and options.execution.tools is not None

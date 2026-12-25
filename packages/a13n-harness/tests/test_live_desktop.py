@@ -27,16 +27,10 @@ from a13n_harness.capabilities.overlay import (
 )
 from a13n_harness.environment import EnvironmentMount, dynamic
 from a13n_harness.environment.computer import (
-    ComputerClickStep,
-    ComputerMoveStep,
     ComputerPoint,
-    ComputerPressKeys,
-    ComputerPressKeysStep,
     ComputerRegion,
     ComputerScreenFrame,
     ComputerScreenStream,
-    ComputerTypeText,
-    ComputerTypeTextStep,
 )
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError, EnvironmentPermissionSet
 from a13n_harness.environment.operations import EnvironmentOperations
@@ -356,7 +350,7 @@ async def test_live_rejects_geometry_disproved_before_the_next_delivered_frame()
 
 
 @pytest.mark.parametrize("reason", ["barge_in", "yield", "target_changed"])
-async def test_live_batch_keeps_dispatched_receipt_and_revokes_queue(reason):
+async def test_live_input_keeps_dispatched_receipt_and_revokes_queue(reason):
     computer = _ScreenComputer("desktop")
     computer.hold_step = 1
     model = _Model(supports_image_input=True)
@@ -369,16 +363,7 @@ async def test_live_batch_keeps_dispatched_receipt_and_revokes_queue(reason):
         await _image(model)
         tools = _tools(stream)
         point = ComputerPoint(x=500, y=250)
-        batch = asyncio.create_task(
-            tools.computer_batch(
-                "live",
-                [
-                    ComputerMoveStep(kind="move", point=point),
-                    ComputerClickStep(kind="click", point=point),
-                    ComputerTypeText(text="hello"),
-                ],
-            )
-        )
+        posted = asyncio.create_task(tools.computer_move("live", point))
         try:
             await asyncio.wait_for(computer.input_started.wait(), 3)
             queued = [asyncio.create_task(tools.computer_click("live", point)) for _ in range(2)]
@@ -395,26 +380,24 @@ async def test_live_batch_keeps_dispatched_receipt_and_revokes_queue(reason):
                 await stream.desktop.switch(LiveDesktopConfig("control", "desktop", "display-two"))
             denied = await asyncio.wait_for(asyncio.gather(*queued), 3)
             assert all(value["error"]["code"] == "live_desktop_interrupted" for value in denied)
-            assert not batch.done()
+            assert all(value["error"]["details"]["reason"] == reason for value in denied)
+            assert not posted.done()
             assert [step.kind for step in computer.inputs] == ["move"]
         finally:
             computer.release_input.set()
-        outcome = await asyncio.wait_for(batch, 3)
-        assert outcome["completed_steps"] == 1
-        assert outcome["stopped_before_step"] == 2
-        assert outcome["reason"] == reason
-        assert outcome["results"][0]["input_cleanup_complete"]
-        assert "Do not blindly replay completed steps" in outcome["hint"]
+        outcome = await asyncio.wait_for(posted, 3)
+        assert outcome["ok"] and outcome["effect"] == "executed"
+        assert outcome["input_cleanup_complete"] and outcome["receipt"]["outcome"] == "succeeded"
         assert [step.kind for step in computer.inputs] == ["move"]
         await _finish(stream)
 
 
-async def test_batch_prevalidates_every_action_and_runs_fifo():
+async def test_live_atomic_inputs_run_fifo():
     computer = _ScreenComputer("desktop")
     model = _Model(supports_image_input=True)
     stream = _executable().live(
         model=model,
-        environments={"desktop": computer.mount(COMPUTER_ACTIONS - {EnvironmentAction.COMPUTER_TYPE_TEXT})},
+        environments={"desktop": computer.mount()},
         desktop=LiveDesktopConfig("control", "desktop"),
     )
     async with stream:
@@ -422,29 +405,8 @@ async def test_batch_prevalidates_every_action_and_runs_fifo():
         await _image(model)
         tools = _tools(stream)
         point = ComputerPoint(x=500, y=500)
-        move = ComputerMoveStep(kind="move", point=point)
-        toolset = tools.get_toolset().tools
-        assert "computer_batch" in toolset and "computer_type_text" not in toolset
-        denied = await tools.computer_batch("live", [move, ComputerTypeTextStep(kind="type_text", text="denied")])
-        assert denied["error"]["details"]["step"] == 2
-        assert denied["error"]["details"]["reason"] == "mount_action_denied"
-        assert EnvironmentAction.COMPUTER_TYPE_TEXT.value in denied["error"]["details"]["hint"]
-        offscreen = ComputerClickStep(kind="click", point=ComputerPoint(x=1001, y=2))
-        invalid = await tools.computer_batch("live", [move, offscreen])
-        assert invalid["error"]["details"]["step"] == 2
-        assert invalid["error"]["details"]["field"] == "point"
-        assert "0 to 1000" in invalid["error"]["details"]["hint"]
-        chord = ComputerPressKeysStep(kind="press_keys", keys=("private-key-name",))
-        first_error = await tools.computer_batch("live", [chord, offscreen])
-        assert first_error["error"]["details"]["step"] == 1
-        rejected = await tools.computer_batch("live", [move] * 7 + [chord])
-        assert rejected["error"]["details"]["step"] == 8
-        assert rejected["error"]["details"]["field"] == "keys"
-        assert rejected["error"]["details"]["dispatch_stage"] == "pre_dispatch"
-        assert "private-key-name" not in json.dumps(rejected)
-        assert not computer.inputs
         computer.hold_step = 1
-        first = asyncio.create_task(tools.computer_batch("live", [move, ComputerClickStep(kind="click", point=point)]))
+        first = asyncio.create_task(tools.computer_click("live", point))
         try:
             await asyncio.wait_for(computer.input_started.wait(), 3)
             second = asyncio.create_task(tools.computer_move("live", ComputerPoint(x=100, y=100)))
@@ -457,9 +419,7 @@ async def test_batch_prevalidates_every_action_and_runs_fifo():
             computer.release_input.set()
         results = await asyncio.wait_for(asyncio.gather(first, second, third), 3)
         assert all(result["ok"] for result in results)
-        assert results[0]["completed_steps"] == 2
         assert [(request.kind, request.point.x) for request in computer.inputs] == [
-            ("move", 320),
             ("click", 320),
             ("move", 64),
             ("move", 128),
@@ -775,36 +735,7 @@ async def test_overlay_stays_paused_when_live_session_opens_during_takeover():
     assert snapshots and all(snap.target.mount == "desktop" for snap in snapshots)
 
 
-async def test_unknown_click_option_rejects_the_batch_before_any_input():
-    computer = _ScreenComputer("desktop")
-    model = _Model(supports_image_input=True)
-    stream = _executable().live(
-        model=model, environments={"desktop": computer.mount()}, desktop=LiveDesktopConfig("control", "desktop")
-    )
-    async with stream:
-        consume = asyncio.create_task(_collect(stream))
-        try:
-            computer.frames.put_nowait((b"desktop", (640, 480)))
-            await _image(model)
-            click = {"kind": "click", "point": {"x": 125, "y": 550}, "mouse_button": "right"}
-            batch = {"observation_id": "live", "steps": [{"kind": "type_text", "text": "Sample"}, click]}
-            rejected = await _call(model, "computer_batch", json.dumps(batch), call_id="bad")
-            assert not computer.inputs
-            assert rejected.failed and "mouse_button" in rejected.output
-
-            click["button"] = click.pop("mouse_button")
-            accepted = await _call(model, "computer_batch", json.dumps(batch), call_id="fixed")
-            assert json.loads(accepted.output)["completed_steps"] == 2
-            typed, clicked = computer.inputs
-            assert typed.kind == "type_text" and typed.text == "Sample"
-            assert clicked.kind == "click" and clicked.button == "right"
-        finally:
-            await stream.close()
-            await asyncio.wait_for(consume, 3)
-
-
-@pytest.mark.parametrize("batch", [False, True], ids=["click", "batch"])
-async def test_unknown_point_field_rejects_input_before_dispatch(batch):
+async def test_unknown_point_field_rejects_input_before_dispatch():
     computer = _ScreenComputer("desktop")
     model = _Model(supports_image_input=True)
     stream = _executable().live(
@@ -816,13 +747,9 @@ async def test_unknown_point_field_rejects_input_before_dispatch(batch):
             computer.frames.put_nowait((b"desktop", (640, 480)))
             await _image(model)
             point = {"x": 125, "y": 550, "unknown": True}
-            if batch:
-                tool = "computer_batch"
-                args = {"steps": [{"kind": "type_text", "text": "Sample"}, {"kind": "click", "point": point}]}
-            else:
-                tool = "computer_click"
-                args = {"point": point}
-            result = await _call(model, tool, json.dumps({"observation_id": "live", **args}), call_id="bad-point")
+            result = await _call(
+                model, "computer_click", json.dumps({"observation_id": "live", "point": point}), call_id="bad-point"
+            )
             assert result.failed and "unknown" in result.output
             assert not computer.inputs
         finally:
@@ -950,38 +877,27 @@ await computer_type_text(text='second')"""
         await consume
 
 
-async def test_native_tool_call_dispatches_batch_with_typed_steps():
+async def test_live_codeact_sequences_atomic_input():
     computer = _ScreenComputer("desktop")
     model = _Model(supports_image_input=True)
-    stream = _executable().live(
+    stream = _executable(CodeActCapability()).live(
         model=model, environments={"desktop": computer.mount()}, desktop=LiveDesktopConfig("control", "desktop")
     )
-    async with stream:
+    async with stream, asyncio.timeout(5):
         consume = asyncio.create_task(_collect(stream))
         computer.frames.put_nowait((b"desktop", (640, 480)))
         await _image(model)
-        result = await asyncio.wait_for(
-            _call(
-                model,
-                "computer_batch",
-                json.dumps(
-                    {
-                        "observation_id": "live",
-                        "steps": [
-                            {"kind": "click", "point": {"x": 125, "y": 550}},
-                            {"kind": "type_text", "text": "Sample"},
-                            {"kind": "press_keys", "keys": ["enter"]},
-                        ],
-                    }
-                ),
-            ),
-            3,
-        )
-        assert json.loads(result.output)["completed_steps"] == 3
-        assert [step.kind for step in computer.inputs] == ["click", "type_text", "press_keys"]
+        code = """click = await computer_click(observation_id='live', point={'x': 125, 'y': 550})
+if click['ok']:
+    typed = await computer_type_text(text='Sample', alias='desktop')
+    if typed['ok']:
+        await computer_press_keys(keys=['enter'], alias='desktop')"""
+        result = await _call(model, "run_code", json.dumps({"code": code}))
+        assert not result.failed, result.output
+        assert [request.kind for request in computer.inputs] == ["click", "type_text", "press_keys"]
         assert computer.inputs[0].point == ComputerPoint(x=80, y=264)
         await stream.close()
-        await asyncio.wait_for(consume, 3)
+        await consume
 
 
 @pytest.mark.parametrize("interruption", ["target_changed", "barge_in", "approval"])
@@ -1051,30 +967,6 @@ async def test_native_tool_keeps_validation_entry_across_permission_wait(monkeyp
         await asyncio.wait_for(consume, 3)
 
 
-async def test_non_live_batch_routes_all_steps_by_its_original_observation():
-    computer = _ScreenComputer("one")
-    default = _ScreenComputer("two")
-    stream = _executable().live(
-        model=_Model(), environments={"one": computer.mount(), "two": default.mount()}, default_environment="two"
-    )
-    async with stream:
-        tools = _tools(stream)
-        observed = await tools.computer_observe(alias="one")
-        reference = observed.return_value["observation_id"]
-        steps = [
-            ComputerClickStep(kind="click", point=ComputerPoint(x=240, y=300)),
-            ComputerTypeTextStep(kind="type_text", text="on one"),
-            ComputerPressKeysStep(kind="press_keys", keys=("enter",)),
-        ]
-        assert not (await tools.computer_batch(reference, steps, alias="two"))["ok"]
-        assert (await tools.computer_batch(reference, steps))["ok"]
-        assert [request.kind for request in computer.inputs] == ["click", "type_text", "press_keys"]
-        assert isinstance(computer.inputs[1], ComputerTypeText)
-        assert isinstance(computer.inputs[2], ComputerPressKeys)
-        assert not default.inputs
-        await _finish(stream)
-
-
 async def test_interrupt_cancels_guard_wait_before_provider_dispatch():
     computer = _ScreenComputer("desktop")
     guard_started = asyncio.Event()
@@ -1100,17 +992,14 @@ async def test_interrupt_cancels_guard_wait_before_provider_dispatch():
         await _image(model)
         tools = _tools(stream)
         point = ComputerPoint(x=125, y=550)
-        batch = asyncio.create_task(
-            tools.computer_batch(
-                "live", [ComputerMoveStep(kind="move", point=point), ComputerClickStep(kind="click", point=point)]
-            )
-        )
+        click = asyncio.create_task(tools.computer_click("live", point))
         await asyncio.wait_for(guard_started.wait(), 3)
         await stream.desktop.yield_control()
-        outcome = await asyncio.wait_for(batch, 3)
+        outcome = await asyncio.wait_for(click, 3)
         assert guard_released.is_set()
-        assert outcome["completed_steps"] == 1 and outcome["stopped_before_step"] == 2
-        assert [request.kind for request in computer.inputs] == ["move"]
+        assert outcome["error"]["code"] == "live_desktop_interrupted"
+        assert outcome["error"]["details"] == {"reason": "yield", "dispatch_stage": "pre_dispatch"}
+        assert not computer.inputs
         await _finish(stream)
 
 

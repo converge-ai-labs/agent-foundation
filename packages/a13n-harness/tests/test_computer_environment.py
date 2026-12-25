@@ -13,19 +13,14 @@ from a13n_harness.environment.computer import (
     ComputerActionResult,
     ComputerCall,
     ComputerClick,
-    ComputerClickStep,
     ComputerClipboard,
     ComputerClipboardWriteResult,
     ComputerDescription,
-    ComputerDragStep,
     ComputerObservation,
     ComputerPoint,
-    ComputerPressKeysStep,
     ComputerRegion,
     ComputerScreenshot,
-    ComputerScrollStep,
     ComputerTypeText,
-    ComputerTypeTextStep,
     ComputerZoom,
     ComputerZoomImage,
 )
@@ -457,100 +452,6 @@ async def test_text_input_provider_failure_does_not_claim_pre_dispatch_or_replac
         assert len(computer.inputs) == 1
 
 
-async def test_batch_only_toolset_exposes_key_schema_and_input_guidance():
-    runtime, _ = mount(COMPUTER_ACTIONS)
-    async with runtime.bind(thread_id="t", run_id="r", instance=_instance(), host_refs={}) as environment:
-        tools = ComputerToolset(environment, coordinate_space="normalized_1000")
-        toolset = tools.get_toolset(allowed_names=frozenset({"computer_batch"}))
-        assert set(toolset.tools) == {"computer_batch"}
-        schema = toolset.tools["computer_batch"].function_schema.json_schema
-        items = schema["properties"]["steps"]["items"]
-        if "$ref" in items:
-            items = schema["$defs"][items["$ref"].removeprefix("#/$defs/")]
-        step = items["discriminator"]["mapping"]["press_keys"]
-        description = schema["$defs"][step.removeprefix("#/$defs/")]["properties"]["keys"]["description"]
-        assert "lowercase" in description and "enter" in description
-        assert "meta for Command/Super" in description and "alt for Option/Alt" in description
-        standalone_schema = tools.get_toolset().tools["computer_press_keys"].function_schema.json_schema
-        assert standalone_schema["properties"]["keys"]["description"] == description
-
-        ctx = SimpleNamespace(deps=SimpleNamespace(toolset_instructions=True, instruction_reference_root=None))
-        instructions = await toolset.get_instructions(ctx)
-        assert instructions is not None
-        text = "\n".join(part.content for part in instructions)
-        assert "<computer-input>" in text
-        assert "Computer coordinate_space is normalized_1000." in text
-
-
-@pytest.mark.parametrize("key", ["Enter", "Return"])
-async def test_batch_rejects_noncanonical_key_names_with_self_contained_hint(key):
-    runtime, computer = mount(COMPUTER_ACTIONS)
-    async with runtime.bind(thread_id="t", run_id="r", instance=_instance(), host_refs={}) as environment:
-        tools = ComputerToolset(environment)
-        reference = (await tools.computer_observe()).return_value["observation_id"]
-        result = await tools.computer_batch(
-            reference,
-            [
-                ComputerTypeTextStep(kind="type_text", text="first"),
-                ComputerPressKeysStep(kind="press_keys", keys=(key,)),
-            ],
-        )
-        assert result["error"]["code"] == "environment_request_invalid"
-        details = result["error"]["details"]
-        assert details["step"] == 2 and details["field"] == "keys" and details["dispatch_stage"] == "pre_dispatch"
-        assert "lowercase" in details["hint"] and "enter" in details["hint"]
-        assert "meta for Command/Super" in details["hint"] and "alt for Option/Alt" in details["hint"]
-        assert "computer_press_keys" not in details["hint"]
-        assert not computer.inputs
-
-
-@pytest.mark.parametrize("outcome", ["timed_out", "cancelled"])
-async def test_batch_stops_when_posted_input_has_an_unsuccessful_receipt(monkeypatch, outcome):
-    runtime, computer = mount(COMPUTER_ACTIONS)
-    execute = computer.execute
-
-    async def interrupted(request):
-        posted = await execute(request)
-        return replace(posted, receipt=posted.receipt.model_copy(update={"outcome": outcome}))
-
-    monkeypatch.setattr(computer, "execute", interrupted)
-    async with runtime.bind(thread_id="t", run_id="r", instance=_instance(), host_refs={}) as environment:
-        tools = ComputerToolset(environment)
-        reference = (await tools.computer_observe()).return_value["observation_id"]
-        result = await tools.computer_batch(
-            reference,
-            [
-                ComputerClickStep(kind="click", point=ComputerPoint(x=1, y=1)),
-                ComputerTypeTextStep(kind="type_text", text="stop"),
-            ],
-        )
-        assert not result["ok"] and result["failed_step"] == 1 and result["completed_steps"] == 0
-        failure = result["failure"]
-        assert failure["effect"] == "executed" and failure["input_cleanup_complete"]
-        assert failure["receipt"]["outcome"] == outcome
-        assert "do not automatically replay" in failure["hint"]
-        assert [step.kind for step in computer.inputs] == ["click"]
-
-
-@pytest.mark.parametrize(
-    ("step", "field"),
-    [
-        (ComputerTypeTextStep(kind="type_text", text="é" * 8193), "text"),
-        (ComputerDragStep(kind="drag", start=ComputerPoint(x=1, y=1), end=ComputerPoint(x=640, y=0)), "end"),
-        (ComputerScrollStep(kind="scroll", point=ComputerPoint(x=1, y=1), unit="steps", delta_y=-101), "delta_y"),
-    ],
-)
-async def test_batch_rejects_invalid_input_before_dispatch_with_field_guidance(step, field):
-    runtime, computer = mount(COMPUTER_ACTIONS)
-    async with runtime.bind(thread_id="t", run_id="r", instance=_instance(), host_refs={}) as environment:
-        tools = ComputerToolset(environment)
-        reference = (await tools.computer_observe()).return_value["observation_id"]
-        result = await tools.computer_batch(reference, [ComputerTypeTextStep(kind="type_text", text="first"), step])
-        details = result["error"]["details"]
-        assert details["step"] == 2 and details["field"] == field and details["hint"]
-        assert not computer.inputs
-
-
 async def test_incomplete_input_explains_reconciliation_and_never_replays(monkeypatch):
     runtime, computer = mount(COMPUTER_ACTIONS)
     original = computer.execute
@@ -782,7 +683,6 @@ async def test_zoom_permission_binding_and_invalid_regions_reject_before_provide
 
 
 async def test_eip_zoom_round_trips_the_region_through_the_provider():
-    from types import SimpleNamespace
 
     from a13n_envd_client.eip import v1 as eip
     from a13n_harness.providers.environment.eip.computer import EIPComputerOperations
@@ -839,7 +739,6 @@ async def test_eip_zoom_round_trips_the_region_through_the_provider():
 
 
 def test_eip_zoom_advertisement_requires_exact_method_and_reader_cleanup():
-    from types import SimpleNamespace
 
     from a13n_envd_client.eip import v1 as eip
     from a13n_envd_client.transport import MIN_RESPONSE_BYTES, MIN_TRANSFER_FRAME_BYTES, EffectiveLimits

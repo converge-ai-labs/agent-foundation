@@ -122,7 +122,6 @@ async def test_canonical_computer_names_match_actual_tools_and_exact_selection()
     async with runtime.bind(thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}) as env:
         tools = ComputerToolset(env)
         assert ComputerToolset.available_names() == frozenset(tools.get_toolset().tools)
-        assert "computer_batch" in ComputerToolset.available_names()
         for name in ComputerToolset.available_names():
             assert set(tools.get_toolset(allowed_names=frozenset({name})).tools) == {name}
         assert not tools.get_toolset(allowed_names=frozenset({"computer_a11y_roots"})).tools

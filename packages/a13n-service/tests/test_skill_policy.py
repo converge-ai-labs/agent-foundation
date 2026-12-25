@@ -27,10 +27,9 @@ _LEGACY_AGENT = {
 
 
 def test_legacy_skill_and_agent_revision_digests() -> None:
-    # Historical revisions have the catalog that was present when they were saved.
+    # This revision predates the Computer overlay tool.
     frozen = AgentConfig.model_validate(_LEGACY_AGENT).model_dump(mode="json")
-    for key in ("batch", "overlay"):
-        del frozen["toolsets"]["computer"]["tools"][key]
+    del frozen["toolsets"]["computer"]["tools"]["overlay"]
     agent = stored.read(AgentConfig, frozen, kind="agent_revision", id="apr_legacy")
     assert (
         config_digest(agent.model_dump(mode="json"))

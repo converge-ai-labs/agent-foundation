@@ -96,7 +96,7 @@ async def interactive_mounts(session: AsyncSession, thread: ThreadRow) -> list[E
     mounts = [await _selection(session, thread.id, row) for row in await desired_mounts(session, thread.id)]
     run_id = thread.current_run_id or thread.last_run_id
     run = await session.scalar(select(RunRow).where(RunRow.id == run_id)) if run_id else None
-    if run is not None and RunOptions.model_validate(run.options).environment is not None:
+    if run is not None and stored.require(RunOptions, run.options, kind="run", id=run.id).environment is not None:
         mounts = [mount for mount in mounts if mount.name != PRIMARY]
         if run.status != "cancelled" and run.cancel_requested_at is None:
             mounts.extend(

@@ -9,6 +9,7 @@ from a13n_harness.context import AgentContext
 from a13n_harness.environment.accessibility import AccessibilityRootScope
 from a13n_harness.environment.advanced import create_environment_runtime
 from a13n_harness.environment.computer import (
+    COMPUTER_KEY_NAMES_DESCRIPTION,
     ComputerClick,
     ComputerDrag,
     ComputerMove,
@@ -60,30 +61,13 @@ async def computer_tools(anyio_backend):
 
 
 @pytest.mark.anyio
-async def test_computer_batch_tags_agree_with_gemini_live_and_runtime_validation(computer_tools):
-    batch = computer_tools["computer_batch"].function_schema
-    tags = _assert_live_choices(batch.json_schema, "properties", "steps", "items", tag="kind")
-    point = {"x": 12, "y": 34}
-    args_by_kind = {
-        "click": {"point": point},
-        "move": {"point": point},
-        "drag": {"start": point, "end": {"x": 23, "y": 45}},
-        "scroll": {"point": point, "delta_y": 3},
-        "type_text": {"text": "hello"},
-        "press_keys": {"keys": ["Enter"]},
-    }
-    assert tags.keys() == args_by_kind.keys()
-    for kind, args in args_by_kind.items():
-        valid = batch.validator.validate_python({"observation_id": "live", "steps": [{"kind": kind, **args}]})
-        assert valid["steps"][0].kind == kind
-        with pytest.raises(ValidationError) as exc:
-            batch.validator.validate_python({"observation_id": "live", "steps": [args]})
-        assert exc.value.errors()[0]["type"] == "union_tag_not_found"
-        with pytest.raises(ValidationError) as exc:
-            batch.validator.validate_python(
-                {"observation_id": "live", "steps": [{"kind": kind, **args, "unknown": True}]}
-            )
-        assert exc.value.errors()[0]["type"] == "extra_forbidden"
+async def test_press_keys_publishes_canonical_key_names(computer_tools):
+    tool = computer_tools["computer_press_keys"].function_schema.json_schema
+    description = tool["properties"]["keys"]["description"]
+    assert description == ComputerPressKeys.model_json_schema()["properties"]["keys"]["description"]
+    assert description == COMPUTER_KEY_NAMES_DESCRIPTION
+    assert "lowercase" in description and "enter" in description
+    assert "meta for Command/Super" in description and "alt for Option/Alt" in description
 
 
 @pytest.mark.anyio
@@ -173,6 +157,7 @@ def _tagged_unions(node):
 async def test_desktop_and_browser_toolsets_publish_no_optional_discriminators(computer_tools):
     overlay = _OverlayRunCapability(Mock(spec=AgentContext)).get_toolset().tools
     browser = BrowserUseCapability(AsyncMock(spec=BrowserBackend)).get_toolset().tools
+    _assert_live_choices(browser["browser_act"].function_schema.json_schema, "properties", "action", tag="kind")
     tagged_tools = set()
     for name, tool in {**computer_tools, **overlay, **browser}.items():
         schema = tool.function_schema.json_schema
@@ -184,7 +169,6 @@ async def test_desktop_and_browser_toolsets_publish_no_optional_discriminators(c
                     variant = schema["$defs"][variant["$ref"].removeprefix("#/$defs/")]
                 _assert_required_tag(variant, tag)
     assert {
-        "computer_batch",
         "computer_accessibility_roots",
         "overlay_set",
         "browser_act",
@@ -323,7 +307,7 @@ async def test_harness_tool_input_objects_are_closed():
     assert result.output_or_raise() == "done"
     assert source.entered == 0
     assert {
-        "computer_batch",
+        "computer_click",
         "computer_accessibility_roots",
         "browser_act",
         "browser_resize",

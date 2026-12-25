@@ -18,6 +18,7 @@ from pydantic_ai.capabilities import AgentNode, CapabilityOrdering
 from pydantic_ai.messages import is_retry
 
 from a13n_service.infra.db import transaction
+from a13n_service.resources.agents import stored
 from a13n_service.runs.attempts import Lease, lock_lease
 from a13n_service.runs.boundaries import Boundaries
 from a13n_service.runs.environments.clients.recovery import Recovery
@@ -78,7 +79,7 @@ class LiveMounts(AbstractModelContextCapability):
         async with transaction(self.runtime.storage) as session:
             run, _, _ = await lock_lease(session, self.lease)
             accepted = tuple(EnvironmentMount.model_validate(m) for m in run.environment_mounts)
-            configuration = RunOptions.model_validate(run.options).configuration
+            configuration = stored.require(RunOptions, run.options, kind="run", id=run.id).configuration
         known = {mount.name for mount in self.mounts}
         additions = tuple(mount for mount in accepted if mount.name not in known)
         if additions:

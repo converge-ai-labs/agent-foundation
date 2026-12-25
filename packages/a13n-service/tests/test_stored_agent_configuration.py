@@ -7,11 +7,117 @@ from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.runs.schedules import dispatch
 from a13n_service.runs.schedules.tables import OccurrenceRow
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 
 from .test_schedule_dispatch import schedule_for, trigger
 
 pytestmark = pytest.mark.anyio
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_retired_batch_is_omitted_from_stored_revision_and_run_override(
+    service, scripted_model, runs_kit, enabled
+):
+    from a13n_service.resources.agents.tables import AgentRevisionRow
+    from a13n_service.runs.tables import RunRow
+
+    await runs_kit.pause_sweeps(service)
+    computer = {"enabled": enabled, "tools": {"click": {"enabled": False}}}
+    agent = await runs_kit.create_agent(
+        service,
+        scripted_model,
+        toolsets={
+            "computer": computer,
+            "environments": {"enabled": True, "tools": {"connect_environment": {"permission": "allow"}}},
+        },
+    )
+    revision_id = agent["default_revision_id"]
+    started = await runs_kit.start_thread(
+        service, agent, "Continue with the old revision", options={"overrides": {"toolsets": {"computer": computer}}}
+    )
+    run_id = started["run"]["id"]
+    legacy_tool = {"enabled": True, "permission": "allow", "config": {}}
+    async with transaction(service.runtime.storage) as session:
+        # Seed historical immutable rows as an older Service would have written them.
+        await session.execute(text("SET LOCAL session_replication_role = replica"))
+        revision = await session.get_one(AgentRevisionRow, revision_id)
+        run = await session.get_one(RunRow, run_id)
+        revision_config = revision.config
+        run_options = run.options
+        revision_config["toolsets"]["computer"]["tools"]["batch"] = legacy_tool
+        run_options["overrides"]["toolsets"]["computer"]["tools"]["batch"] = legacy_tool
+        await session.execute(
+            update(AgentRevisionRow).where(AgentRevisionRow.id == revision_id).values(config=revision_config)
+        )
+        await session.execute(update(RunRow).where(RunRow.id == run_id).values(options=run_options))
+
+    for path in (f"/agents/{agent['id']}/revisions/{revision_id}", f"/runs/{run_id}/agent"):
+        response = await service.client.get(service.api + path)
+        assert response.status_code == 200, response.text
+        selection = response.json()["config"]["toolsets"]["computer"]
+        assert selection["enabled"] is enabled
+        assert "batch" not in selection["tools"]
+        assert selection["tools"]["click"]["enabled"] is False
+
+    async with runs_kit.platform_runtime(service) as runtime:
+        scripted_model.say("Done")
+        await (await runs_kit.attempt(service, runtime=runtime))
+    sealed = await runs_kit.get_run(service, run_id)
+    assert sealed["status"] == "completed", sealed
+    request = await scripted_model.request()
+    names = {tool["function"]["name"] for tool in request.get("tools", [])}
+    assert "connect_environment" in names  # Exercises live mount preparation against the frozen override.
+    assert "computer_batch" not in names
+
+    async with short_session(service.runtime.storage) as session:
+        assert (await session.get_one(AgentRevisionRow, revision_id)).config == revision_config
+        assert (await session.get_one(RunRow, run_id)).options == run_options
+
+
+async def test_editing_pending_entry_omits_stored_batch_but_rejects_new_batch(service, scripted_model, runs_kit):
+    from a13n_service.runs.tables import InboxEntryRow
+
+    await runs_kit.pause_sweeps(service)
+    agent = await runs_kit.create_agent(service, scripted_model)
+    started = await runs_kit.start_thread(service, agent, "first")
+    thread_id = started["thread"]["id"]
+    computer = {"enabled": True, "tools": {"click": {"enabled": False}}}
+    queued = await runs_kit.submit(
+        service,
+        thread_id,
+        runs_kit.message(
+            agent, "queued", delivery="next_run", options={"overrides": {"toolsets": {"computer": computer}}}
+        ),
+    )
+    assert queued.status_code == 201 and queued.json()["entry"]["status"] == "pending", queued.text
+    entry_id = queued.json()["entry"]["id"]
+    async with transaction(service.runtime.storage) as session:
+        entry = await session.get_one(InboxEntryRow, entry_id)
+        legacy = entry.options
+        legacy["overrides"]["toolsets"]["computer"]["tools"]["batch"] = {"enabled": True, "permission": "allow"}
+        await session.execute(update(InboxEntryRow).where(InboxEntryRow.id == entry_id).values(options=legacy))
+
+    path = f"{service.api}/threads/{thread_id}/inbox/{entry_id}"
+    edit = {"input": {"content": [{"type": "text", "text": "queued, edited"}]}}
+    response = await service.client.patch(
+        path, json=edit, headers=runs_kit.if_match(await runs_kit.get_thread(service, thread_id))
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["entry"]["input"] == edit["input"]
+    selection = result["entry"]["options"]["overrides"]["toolsets"]["computer"]
+    assert selection["enabled"] is True
+    assert "batch" not in selection["tools"]
+    assert selection["tools"]["click"]["enabled"] is False
+    async with short_session(service.runtime.storage) as session:
+        saved = await session.get_one(InboxEntryRow, entry_id)
+        assert saved.options["overrides"]["toolsets"]["computer"] == selection
+
+    rejected = await service.client.patch(path, json={"options": legacy}, headers=runs_kit.if_match(result["thread"]))
+    assert rejected.status_code == 400, rejected.text
+    assert rejected.json()["error"]["details"]["fields"] == [
+        {"field": "body.options.overrides.toolsets", "reason": "value_error"}
+    ]
 
 
 async def test_historical_database_reads_and_executable_mutations(service, scripted_model, runs_kit):

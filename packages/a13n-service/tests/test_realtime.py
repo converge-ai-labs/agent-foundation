@@ -420,8 +420,7 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
                                 "tools": {
                                     "observe": {"enabled": True},
                                     "overlay": {"enabled": True},
-                                    "batch": {"enabled": True},
-                                    "click": {"enabled": False},
+                                    "click": {"enabled": True},
                                 },
                             }
                         }
@@ -470,25 +469,23 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
 
             await receive("ready")
             assert "overlay_set" in provider.tools
-            assert "computer_batch" in provider.tools and "computer_click" not in provider.tools
+            assert "computer_click" in provider.tools
             if media_enabled:
                 await screen_opened.wait()
                 screenshots.put_nowait(b"initial JPEG")
                 assert (await provider.connection.outgoing.get()).data == b"initial JPEG"
             await provider.connection.incoming.put(
                 ToolCall(
-                    "call_batch",
-                    tool_name="computer_batch",
-                    args=json.dumps(
-                        {"observation_id": "obs-missing", "steps": [{"kind": "click", "point": {"x": 4, "y": 5}}]}
-                    ),
+                    "call_click",
+                    tool_name="computer_click",
+                    args=json.dumps({"observation_id": "obs-missing", "point": {"x": 4, "y": 5}}),
                     response_usage_follows=True,
                 )
             )
             await provider.connection.incoming.put(ResponseDone())
-            batch = await provider.connection.outgoing.get()
-            assert isinstance(batch, ToolResult) and batch.tool_call_id == "call_batch"
-            assert json.loads(batch.output)["error"]["code"] in {"environment_stale_mount", "environment_not_found"}
+            click = await provider.connection.outgoing.get()
+            assert isinstance(click, ToolResult) and click.tool_call_id == "call_click"
+            assert json.loads(click.output)["error"]["code"] in {"environment_stale_mount", "environment_not_found"}
             await provider.connection.incoming.put(ResponseDone())
 
             async with runs_kit.frames(f"{url}{service.api}/sessions/{ticket['session_id']}/stream", headers) as stream:
