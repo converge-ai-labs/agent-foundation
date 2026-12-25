@@ -12,10 +12,12 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Literal
 
+from a13n_harness import RunConfiguration
 from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.execution import EnvironmentConnector
 from a13n_harness.environment.models import EnvironmentState
 from a13n_harness.environment.session_recovery import EnvdSessionBorrower
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.providers.environment.remote_envd.configuration import (
     HttpEnvdCredential,
     RemoteEnvdEnvironmentConfiguration,
@@ -144,8 +146,11 @@ class DeviceConnections:
             raise TypeError("HTTP Device resource required")
         key, token = await self._runtime_key(resource, token)
         if key not in self._http:
+            policy = EndpointPolicy(configuration=RunConfiguration(private_network_access="allow_local"))
             runtime = HttpEnvdProviderRuntime(
-                resource.transport.configuration, HttpEnvdCredential(token=SecretStr(token)), verify_before_open=True
+                resource.transport.configuration.with_endpoint_policy(policy),
+                HttpEnvdCredential(token=SecretStr(token)),
+                verify_before_open=True,
             )
             self._http[key] = runtime
             self._stack.push_async_callback(runtime.close)

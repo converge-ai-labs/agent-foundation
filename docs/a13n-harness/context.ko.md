@@ -58,6 +58,8 @@ class WorkspaceGuide(AbstractModelContextCapability):
 
 `RunBindings`에 `RunConfiguration`을 전달하면 도구와 플러그인이 확장 설정과 HTTP(S) 호스트 허용 목록을 공유합니다.
 
+SDK Run은 기본적으로 `private_network_access="deny"`를 사용해 공개 주소에만 직접 연결합니다. 로컬 Ollama, 개발 서버 또는 MCP 엔드포인트를 사용하려면 `RunBindings(configuration=RunConfiguration(private_network_access="allow_local"))`를 전달하세요. `allowed_hosts`는 별도로 적용되며, 직접 연결에서 알려진 클라우드 메타데이터 주소는 계속 차단됩니다.
+
 ### 호스트 규칙과 정규 표현식
 
 `allowed_hosts=None`은 모든 호스트를 허용하고 빈 집합은 전부 거부합니다. 항목마다 정규화한 전체 호스트 이름을 비교(`re.fullmatch`)합니다. 정확한 호스트 이름 또는 `regex:` 패턴을 쓸 수 있습니다.

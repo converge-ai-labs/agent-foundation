@@ -10,6 +10,7 @@ import anyio
 import httpx2
 import pytest
 from a13n_harness.capabilities.web import WebProviderError
+from a13n_harness.configuration import RunConfiguration
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.providers.web.options import ScrapeOptions, SearchOptions
 from a13n_service.distribution import OSS
@@ -29,8 +30,8 @@ def clients(monkeypatch: pytest.MonkeyPatch) -> list[httpx2.AsyncClient]:
     opened: list[httpx2.AsyncClient] = []
     factory = web.provider_client
 
-    def create() -> httpx2.AsyncClient:
-        client = factory()
+    def create(policy: EndpointPolicy) -> httpx2.AsyncClient:
+        client = factory(policy)
         opened.append(client)
         return client
 
@@ -58,7 +59,11 @@ async def backend(
     # Supply a valid encrypted credential so the real provider definition opens normally.
     keys = KeyRing(active_key_id="test", keys={"test": SecretStr(base64.b64encode(b"k" * 32).decode())})
     provider = replace(provider, credential=keys.protect(b'{"api_key":"test"}', provider.location))
-    context = {"registry": Registry.of(OSS.providers), "keys": keys, "policy": EndpointPolicy()}
+    context = {
+        "registry": Registry.of(OSS.providers),
+        "keys": keys,
+        "policy": EndpointPolicy(configuration=RunConfiguration(private_network_access="allow_local")),
+    }
     opened = (
         web.open_search_backend(provider, SearchOptions(), **context)
         if operation == "search"

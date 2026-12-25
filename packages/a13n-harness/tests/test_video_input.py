@@ -197,20 +197,19 @@ async def test_payload_replay_requires_repair_and_never_loops():
         assert len(calls) == (2 if mode == "second-failure" else 1)
 
 
-_ASYNC_CLIENT = httpx2.AsyncClient
-
-
 def mock_download(monkeypatch, handler):
     monkeypatch.setattr(
-        "a13n_harness._media_urls.httpx2.AsyncClient",
-        lambda **kwargs: _ASYNC_CLIENT(transport=httpx2.MockTransport(handler), **kwargs),
+        "a13n_harness._media_urls.GuardedHTTPTransport",
+        lambda *args, **kwargs: httpx2.MockTransport(handler),
     )
 
 
 async def read_url(url=VIDEO, *, limit=8, configuration=None, media_type=None):
     ctx = SimpleNamespace(
         deps=SimpleNamespace(
-            model_characteristics=characteristics(limit), configuration=configuration or RunConfiguration()
+            model_characteristics=characteristics(limit),
+            configuration=configuration or RunConfiguration(),
+            media_endpoint_policy=None,
         )
     )
     return await MediaUrlToolset().read_media_url(ctx, url, media_type=media_type)
@@ -300,6 +299,7 @@ async def test_youtube_unsupported_or_restricted_never_downloads(monkeypatch):
         deps=SimpleNamespace(
             model_characteristics=HarnessModelCharacteristics(capabilities={ModelCapability.VIDEO_UNDERSTANDING}),
             configuration=RunConfiguration(),
+            media_endpoint_policy=None,
         )
     )
     assert "video_url_unsupported" in repr(await MediaUrlToolset().read_media_url(ctx, YOUTUBE))
@@ -359,7 +359,7 @@ async def test_download_operation_deadline_is_structured_and_closes_resources(mo
                 await response.aclose()
 
     monkeypatch.setattr(acquisition.asyncio, "timeout", shortened_timeout)
-    monkeypatch.setattr(acquisition.httpx2, "AsyncClient", lambda **kwargs: Client())
+    monkeypatch.setattr(acquisition, "EnvironmentProxyClient", lambda *args, **kwargs: Client())
     assert "media_download_timeout" in repr(await read_url())
     assert deadlines == [120.0]
     assert closed == (["client"] if phase == "request" else ["response", "client"])
@@ -662,6 +662,7 @@ async def test_read_audio_url_normalizes_mime_before_native_admission_and_valida
         deps=SimpleNamespace(
             model_characteristics=traits,
             configuration=RunConfiguration(),
+            media_endpoint_policy=None,
             usage_attribution=ModelUsageBinding.standalone(source="test").ledger,
             file_media_understanding=StandaloneReader(models={"audio": supported}),
             record_provider_usage=AsyncMock(),

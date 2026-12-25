@@ -260,14 +260,10 @@ async def test_media_native_first_with_configured_auxiliary_in_root_and_child(
     if source_kind == "url":
         import httpx2
 
-        factory = httpx2.AsyncClient
         monkeypatch.setattr(
-            "a13n_harness._media_urls.httpx2.AsyncClient",
-            lambda **kwargs: factory(
-                transport=httpx2.MockTransport(
-                    lambda request: httpx2.Response(200, content=image_bytes, headers={"content-type": "image/png"})
-                ),
-                **kwargs,
+            "a13n_harness._media_urls.GuardedHTTPTransport",
+            lambda *args, **kwargs: httpx2.MockTransport(
+                lambda request: httpx2.Response(200, content=image_bytes, headers={"content-type": "image/png"})
             ),
         )
     agent_path = tmp_path / "agents/main.yaml"

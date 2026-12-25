@@ -6610,6 +6610,8 @@ export interface components {
        * @default []
        */
       plugins?: components["schemas"]["PluginSelection"][];
+      private_network_access?:
+        components["schemas"]["PrivateNetworkAccess"] | null;
       /**
        * Respect Mcp Annotations
        * @default false
@@ -6710,6 +6712,8 @@ export interface components {
        * @default []
        */
       plugins?: components["schemas"]["PluginSelection"][];
+      private_network_access?:
+        components["schemas"]["PrivateNetworkAccess"] | null;
       /**
        * Respect Mcp Annotations
        * @default false
@@ -10215,7 +10219,7 @@ export interface components {
       agent_revision_id?: string | null;
       delivery?: components["schemas"]["Delivery"];
       input?: components["schemas"]["MessagePayload"];
-      options?: components["schemas"]["RunOptions-Input"];
+      options?: components["schemas"]["RunOptionsInput-Input"];
     };
     /** EntryView */
     EntryView: {
@@ -10249,7 +10253,7 @@ export interface components {
         [key: string]: components["schemas"]["JsonValue"];
       };
       kind: components["schemas"]["EntryKind"];
-      options: components["schemas"]["RunOptions-Output"];
+      options: components["schemas"]["RunOptionsInput-Output"];
       /** Origin Run Id */
       origin_run_id: string | null;
       /** Position */
@@ -11427,7 +11431,7 @@ export interface components {
        * @default []
        */
       memories?: components["schemas"]["MemoryMount"][];
-      options?: components["schemas"]["RunOptions-Input"];
+      options?: components["schemas"]["RunOptionsInput-Input"];
     };
     /**
      * FreshRunEnvironment
@@ -13215,7 +13219,7 @@ export interface components {
        * @constant
        */
       kind?: "message";
-      options?: components["schemas"]["RunOptions-Input"];
+      options?: components["schemas"]["RunOptionsInput-Input"];
     };
     /** MessageAuthor */
     MessageAuthor: {
@@ -13858,7 +13862,7 @@ export interface components {
        */
       memories?: components["schemas"]["MemoryMount"][];
       message_history?: components["schemas"]["MessageHistory"];
-      options?: components["schemas"]["RunOptions-Input"];
+      options?: components["schemas"]["RunOptionsInput-Input"];
       session?: components["schemas"]["SessionCreate"] | null;
       /** Session Id */
       session_id?: string | null;
@@ -14733,6 +14737,8 @@ export interface components {
       /** Status */
       status: string;
     };
+    /** @enum {string} */
+    PrivateNetworkAccess: "deny" | "allow_local";
     /** ProcessStatusProjection */
     ProcessStatusProjection: {
       /** Cleanup */
@@ -15203,7 +15209,7 @@ export interface components {
        */
       memories?: components["schemas"]["MemoryMount"][];
       memory?: components["schemas"]["SessionMemorySettings"] | null;
-      options?: components["schemas"]["RunOptions-Input"];
+      options?: components["schemas"]["RunOptionsInput-Input"];
       /** Thread Id */
       thread_id?: string | null;
       /** @default websocket */
@@ -15742,7 +15748,7 @@ export interface components {
      *     Consumers explicitly opt into namespaced extensions and own their validation.
      *     Extension lookups return detached values, not mutable shared state.
      */
-    "RunConfiguration-Input": {
+    RunConfiguration: {
       /**
        * Allowed Hosts
        * @description Allowed normalized hostnames/IP literals or regex:<Python pattern> rules matched against the entire normalized hostname. Null is unrestricted; an empty array denies all.
@@ -15752,15 +15758,14 @@ export interface components {
       extensions?: {
         [key: string]: components["schemas"]["JsonValue"];
       };
+      /** @default deny */
+      private_network_access?: components["schemas"]["PrivateNetworkAccess"];
     };
     /**
-     * RunConfiguration
-     * @description An accepted snapshot, independent of Agent definitions and Capability configuration.
-     *
-     *     Consumers explicitly opt into namespaced extensions and own their validation.
-     *     Extension lookups return detached values, not mutable shared state.
+     * RunConfigurationInput
+     * @description Submitted Run options; null or omitted private network access inherits a host-selected default.
      */
-    "RunConfiguration-Output": {
+    "RunConfigurationInput-Input": {
       /**
        * Allowed Hosts
        * @description Allowed normalized hostnames/IP literals or regex:<Python pattern> rules matched against the entire normalized hostname. Null is unrestricted; an empty array denies all.
@@ -15770,6 +15775,25 @@ export interface components {
       extensions?: {
         [key: string]: components["schemas"]["JsonValue"];
       };
+      private_network_access?:
+        components["schemas"]["PrivateNetworkAccess"] | null;
+    };
+    /**
+     * RunConfigurationInput
+     * @description Submitted Run options; null or omitted private network access inherits a host-selected default.
+     */
+    "RunConfigurationInput-Output": {
+      /**
+       * Allowed Hosts
+       * @description Allowed normalized hostnames/IP literals or regex:<Python pattern> rules matched against the entire normalized hostname. Null is unrestricted; an empty array denies all.
+       */
+      allowed_hosts?: string[] | null;
+      /** Extensions */
+      extensions?: {
+        [key: string]: components["schemas"]["JsonValue"];
+      };
+      private_network_access?:
+        components["schemas"]["PrivateNetworkAccess"] | null;
     };
     /**
      * RunContent
@@ -15911,10 +15935,27 @@ export interface components {
     };
     /**
      * RunOptions
+     * @description Options frozen at acceptance; older Runs may omit the configuration.
+     */
+    RunOptions: {
+      configuration?: components["schemas"]["RunConfiguration"] | null;
+      context?: components["schemas"]["RequestContext"] | null;
+      environment?: components["schemas"]["RunEnvironment-Output"] | null;
+      execution?: components["schemas"]["ExecutionOverride"] | null;
+      /** Labels */
+      labels?: {
+        [key: string]: string;
+      };
+      max_usage?: components["schemas"]["UsageLimit"] | null;
+      overrides?: components["schemas"]["AgentOverride-Output"] | null;
+    };
+    /**
+     * RunOptionsInput
      * @description What a message may choose for the run it starts. A steer joins a run with the defaults or equal options.
      */
-    "RunOptions-Input": {
-      configuration?: components["schemas"]["RunConfiguration-Input"] | null;
+    "RunOptionsInput-Input": {
+      configuration?:
+        components["schemas"]["RunConfigurationInput-Input"] | null;
       context?: components["schemas"]["RequestContext"] | null;
       environment?: components["schemas"]["RunEnvironment-Input"] | null;
       execution?: components["schemas"]["ExecutionOverride"] | null;
@@ -15926,11 +15967,12 @@ export interface components {
       overrides?: components["schemas"]["AgentOverride-Input"] | null;
     };
     /**
-     * RunOptions
+     * RunOptionsInput
      * @description What a message may choose for the run it starts. A steer joins a run with the defaults or equal options.
      */
-    "RunOptions-Output": {
-      configuration?: components["schemas"]["RunConfiguration-Output"] | null;
+    "RunOptionsInput-Output": {
+      configuration?:
+        components["schemas"]["RunConfigurationInput-Output"] | null;
       context?: components["schemas"]["RequestContext"] | null;
       environment?: components["schemas"]["RunEnvironment-Output"] | null;
       execution?: components["schemas"]["ExecutionOverride"] | null;
@@ -16095,7 +16137,7 @@ export interface components {
         | components["schemas"]["MemoryMount"]
         | components["schemas"]["RunMemoryMount"]
       )[];
-      options: components["schemas"]["RunOptions-Output"];
+      options: components["schemas"]["RunOptions"];
       output: components["schemas"]["JsonValue"] | null;
       /** Parent Run Id */
       parent_run_id: string | null;
@@ -16295,7 +16337,7 @@ export interface components {
        * @default []
        */
       memories?: components["schemas"]["MemoryMount"][];
-      options?: components["schemas"]["RunOptions-Input"];
+      options?: components["schemas"]["RunOptionsInput-Input"];
       payload: components["schemas"]["MessagePayload"];
     };
     /** ScheduleInvocation */
@@ -16314,7 +16356,7 @@ export interface components {
        * @default []
        */
       memories?: components["schemas"]["MemoryMount"][];
-      options?: components["schemas"]["RunOptions-Output"];
+      options?: components["schemas"]["RunOptionsInput-Output"];
       payload: components["schemas"]["MessagePayload"];
     };
     /** ScheduleOrigin */
@@ -16597,6 +16639,8 @@ export interface components {
       };
       memory?: components["schemas"]["SessionMemorySettings"] | null;
       origin?: components["schemas"]["SessionOrigin"] | null;
+      private_network_access?:
+        components["schemas"]["PrivateNetworkAccess"] | null;
       /** Title */
       title?: string | null;
     };
@@ -16769,6 +16813,8 @@ export interface components {
       };
       memory?: components["schemas"]["SessionMemorySettings"];
       origin?: components["schemas"]["SessionOrigin"] | null;
+      private_network_access?:
+        components["schemas"]["PrivateNetworkAccess"] | null;
       /** Title */
       title?: string | null;
     };
@@ -16814,6 +16860,8 @@ export interface components {
       memory?: components["schemas"]["SessionMemorySettings"];
       origin?: components["schemas"]["SessionOrigin"] | null;
       preview?: components["schemas"]["SessionPreview"] | null;
+      private_network_access?:
+        components["schemas"]["PrivateNetworkAccess"] | null;
       /**
        * Purpose
        * @default conversation

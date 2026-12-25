@@ -149,6 +149,7 @@ class _MCPContextDeps:
         from a13n_harness import RunConfiguration
 
         self.configuration = RunConfiguration()
+        self._cleanups = {}
         self.run_id = run_id
         self.thread_id = "thread-1"
         self.instance = AgentInstanceContext(
@@ -182,6 +183,9 @@ class _MCPContextDeps:
         capability: AbstractCapability[AgentContext],
     ) -> None:
         self._capabilities[capability_id] = capability
+
+    def _register_run_cleanup(self, key, close):
+        self._cleanups[key] = close
 
 
 def _run_context(deps: _MCPContextDeps) -> RunContext[AgentContext]:
@@ -517,7 +521,8 @@ async def test_contextual_mcp_keeps_local_fallback_on_anthropic() -> None:
     assert [tool.name for tool in wire.function_tools] == ["lookup"]
     assert isinstance(active, MCP)
     assert isinstance(active.local, MCPToolset)
-    assert active.local.client.transport.headers == {"X-Run": "scoped-value"}
+    async with active.local.client.transport.httpx_client_factory() as client:
+        assert client.headers["X-Run"] == "scoped-value"
 
 
 @pytest.mark.anyio

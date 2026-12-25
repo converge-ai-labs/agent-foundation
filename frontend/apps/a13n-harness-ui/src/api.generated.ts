@@ -9698,6 +9698,7 @@ export interface components {
         };
         /** NewThreadDefaults */
         NewThreadDefaults: {
+            private_network_access?: components["schemas"]["PrivateNetworkAccess"] | null;
             /** Project Id */
             project_id?: string | null;
             /** Agent Id */
@@ -10218,6 +10219,8 @@ export interface components {
         };
         /** @enum {string} */
         PricingConstraintKind: "always" | "start_date" | "daily_time";
+        /** @enum {string} */
+        PrivateNetworkAccess: "deny" | "allow_local";
         /**
          * ProjectDefaults
          * @description One creation combination; omission falls back and empty lists select none.
@@ -10247,6 +10250,7 @@ export interface components {
             /** Project Id */
             project_id?: string | null;
             agent_source?: components["schemas"]["AgentSource"] | null;
+            private_network_access?: components["schemas"]["PrivateNetworkAccess"] | null;
             /** Working Directory Mode */
             working_directory_mode?: ("custom" | "project" | "coordinator") | null;
             /** Default Model Id */
@@ -10448,6 +10452,7 @@ export interface components {
             /** Project Id */
             project_id?: string | null;
             agent_source: components["schemas"]["AgentSource"];
+            private_network_access?: components["schemas"]["PrivateNetworkAccess"] | null;
             /** Default Model Id */
             default_model_id?: string | null;
             model_controls?: components["schemas"]["ModelControlSelection"];
@@ -11983,6 +11988,8 @@ export interface components {
         };
         /** ThreadConfigurationView */
         ThreadConfigurationView: {
+            /** @default null */
+            private_network_access?: components["schemas"]["PrivateNetworkAccess"] | null;
             /** Version */
             version: number;
             /**
@@ -15041,6 +15048,7 @@ export interface components {
         };
         /** ThreadConfigurationPatch */
         ThreadConfigurationPatch: {
+            private_network_access?: components["schemas"]["PrivateNetworkAccess"] | null;
             /** Project Id */
             project_id?: string | null;
             /** Agent Id */

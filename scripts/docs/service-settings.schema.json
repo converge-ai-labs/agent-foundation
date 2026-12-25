@@ -2283,6 +2283,13 @@
       "title": "Policy",
       "type": "object"
     },
+    "PrivateNetworkAccess": {
+      "enum": [
+        "deny",
+        "allow_local"
+      ],
+      "type": "string"
+    },
     "Providers": {
       "additionalProperties": false,
       "description": "Outbound network policy, call bounds and browser authorization flows for every provider and connection.",
@@ -2336,6 +2343,10 @@
           "default": true,
           "title": "Require Https",
           "type": "boolean"
+        },
+        "private_network_access": {
+          "$ref": "#/$defs/PrivateNetworkAccess",
+          "default": "deny"
         },
         "return_urls": {
           "default": [],

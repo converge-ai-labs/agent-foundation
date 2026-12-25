@@ -863,6 +863,7 @@ def test_default_model_migration_preserves_populated_configuration(tmp_path: Pat
                 "model_controls_json": "{}",
                 "working_directory_mode": "legacy",
                 "browser_bindings_json": '["host"]',
+                "private_network_access": None,
             }
             assert connection.execute(text("SELECT initial_state_digest FROM thread")).scalar_one() == "1" * 64
             connection.execute(text("UPDATE thread_configuration SET default_model_id = 'model-secondary'"))

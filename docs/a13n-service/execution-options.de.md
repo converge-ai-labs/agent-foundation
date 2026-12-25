@@ -25,6 +25,16 @@ Das ersetzt die Ausgabevorgabe des Agenten nur für diesen Run. Wählt das Model
 
 Wenn deine Anwendung den endgültigen Wert liefern soll, füge eine `client_tool`-Alternative mit `name`, optionaler `description` und einem Objektschema `schema` für die Parameter hinzu. Sobald `pending.calls` den Wert `terminal: true` enthält, sende das Aufrufergebnis über `POST /runs/{run}/resume`. Nutze die exakte `tool_call_id` als Schlüssel in `calls` und sende `"approvals": {}`. Ein Ergebnis mit `returned` schließt den Folge-Run mit dem angegebenen `value` ab; mit `failed` schlägt der Folge-Run fehl. Eine zweite Modellanfrage ist nicht nötig. Überschreitet der zurückgegebene Wert das konfigurierte Ausgabelimit, liefert der Aufruf `413 payload_too_large`. Setze denselben wartenden Run mit einem kleineren Wert fort. Weiteren Text sendest du als eigene Nachricht.
 
+## Zugriff auf private Netzwerke
+
+Setze für einen einzelnen Run `options.configuration.private_network_access` auf `deny` oder `allow_local`. Fehlt das Feld oder ist es `null`, verwendet Service die Session-Einstellung, die wirksame Agent-Einstellung oder den [Bereitstellungsstandard](configuration.md#outbound-requests), in dieser Reihenfolge. `providers.private_network_access` begrenzt alle Runs: Bei `deny` können neue Runs den Zugriff nicht freigeben.
+
+Dieses Anfragefragment beschränkt den Run auf `vllm.internal` und übernimmt die geerbte Netzwerkrichtlinie. Ergänze `"private_network_access": "deny"` in `configuration`, um öffentliche Ziele zu erzwingen. Eine Steer-Nachricht mit eigener Konfiguration muss dieselben Host-Regeln und Erweiterungen wie der aktive Run verwenden. Ohne Netzwerkrichtlinie gilt dessen Wert.
+
+```json
+{"options": {"configuration": {"allowed_hosts": ["vllm.internal"]}}}
+```
+
 ## Gesprächskontext importieren
 
 Um eine externe Unterhaltung fortzusetzen, übergib den abgeschlossenen Gesprächsverlauf zusammen mit der neuen Nachricht an `POST /threads`. Ersetze den Platzhalter für den Agenten:

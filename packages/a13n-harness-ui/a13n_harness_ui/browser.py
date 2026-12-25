@@ -792,7 +792,7 @@ class HostBrowsers:
             if item.status == "ready" and item.scope is not None and not item.retiring
         ]
         await previous.close()
-        runtime = await Chromium.connect(address)
+        runtime = await Chromium.connect(address, endpoint_policy=None, use_proxy=False)
         try:
             await runtime.configure_downloads(str(self.root.parent / "downloads"))
             infos = (await runtime.send("Target.getTargets"))["targetInfos"]

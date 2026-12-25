@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar, Self
 
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from pydantic import BaseModel, JsonValue, SecretStr, ValidationError
 
 from a13n_service.infra import cursors
@@ -63,6 +64,7 @@ class Logfire:
     write_token: str = field(repr=False)
     read_token: str = field(repr=False)
     timeout: float  # bounds each query
+    policy: EndpointPolicy = field(default_factory=EndpointPolicy)
 
     @classmethod
     def configure(
@@ -72,10 +74,11 @@ class Logfire:
         read_token: SecretStr | None,
         *,
         timeout: float,
+        policy: EndpointPolicy,
     ) -> Self:
         if url is None or write_token is None or read_token is None:
             raise ValueError("telemetry: Logfire needs trace_url, logfire_write_token and logfire_read_token")
-        return cls(url, write_token.get_secret_value(), read_token.get_secret_value(), timeout)
+        return cls(url, write_token.get_secret_value(), read_token.get_secret_value(), timeout, policy)
 
     @property
     def otlp_endpoint(self) -> str:
@@ -110,6 +113,7 @@ class Logfire:
             "POST",
             f"{self.url}/v2/query",
             timeout=self.timeout,
+            policy=self.policy,
             headers={"Authorization": self.read_token, "Accept": "application/json"},
             body={
                 "sql": sql,
@@ -193,6 +197,7 @@ class Logfire:
             "POST",
             f"{self.url}/v2/query",
             timeout=self.timeout,
+            policy=self.policy,
             headers={"Authorization": self.read_token, "Accept": "application/json"},
             body=body,
         )

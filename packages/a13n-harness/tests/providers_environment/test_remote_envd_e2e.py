@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from a13n_envd_client.eip.v1 import DirectoryListParams, EIPPath, SessionConfiguration
+from a13n_harness import RunConfiguration
 from a13n_harness.environment.commands import ArgvCommand, CommandRequest, PortTarget
 from a13n_harness.environment.envd_policy import EnvdSessionConfiguration
 from a13n_harness.environment.errors import EnvironmentProviderError
@@ -19,6 +20,7 @@ from a13n_harness.environment.files import FileQueryRequest, FileTextSearchReque
 from a13n_harness.environment.models import EnvironmentError, EnvironmentState
 from a13n_harness.environment.retention import EnvironmentOutputPolicy
 from a13n_harness.environment.session_recovery import configuration_digest
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.providers.environment.local_envd.configuration import local_envd_path
 from a13n_harness.providers.environment.remote_envd.configuration import (
     HttpEnvdConnectionConfiguration,
@@ -35,6 +37,7 @@ pytestmark = pytest.mark.anyio
 TOKEN = "remote-envd-test-token"
 NATIVE_ID = "env-native"
 LOGICAL_ID = "env-logical"
+LOCAL = EndpointPolicy(configuration=RunConfiguration(private_network_access="allow_local"))
 
 
 @pytest.fixture
@@ -125,7 +128,7 @@ async def http_runtime():
 
     def create(endpoint, token=TOKEN):
         runtime = HttpEnvdProviderRuntime(
-            HttpEnvdConnectionConfiguration(endpoint=endpoint, request_timeout=5),
+            HttpEnvdConnectionConfiguration(endpoint=endpoint, request_timeout=5).with_endpoint_policy(LOCAL),
             HttpEnvdCredential(token=SecretStr(token)),
         )
         runtimes.append(runtime)
@@ -1167,7 +1170,7 @@ async def test_owned_http_connectors_keep_the_shared_session_until_final_return(
     def connect():
         return HTTP_ENVD.execution_connector(
             {},
-            configuration={"endpoint": f"http://{address}"},
+            configuration=HttpEnvdConnectionConfiguration(endpoint=f"http://{address}").with_endpoint_policy(LOCAL),
             credential={"token": TOKEN},
             environment_id=LOGICAL_ID,
             state=state(HTTP_ENVD),

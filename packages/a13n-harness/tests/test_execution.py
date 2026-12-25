@@ -1174,8 +1174,8 @@ async def test_usage_limit_has_a_specific_safe_failure() -> None:
 
 
 _PRIVATE_MODEL = "tenant-internal-model"
-_PRIVATE_MESSAGE = "private-error-message"
-_PRIVATE_BODY = "private-provider-body"
+_PRIVATE_MESSAGE = "TESTSECRET-error-message"
+_PRIVATE_BODY = "TESTSECRET-provider-body"
 _GENERIC_FAILURE = "Agent execution failed."
 _OUTPUT_LIMIT = "Output validation reached its retry limit. The Run stopped."
 _TOOL_LIMIT = "reached its validation retry limit. The Run stopped."
@@ -1193,7 +1193,7 @@ def _assert_safe_failure(
     assert result.failure.message == message
     assert result.failure.retry_hint == retry_hint
     assert result.failure.details == details
-    for secret in ("private-", _PRIVATE_MODEL):
+    for secret in ("TESTSECRET-", _PRIVATE_MODEL):
         assert secret not in str(result.failure)
         assert secret not in caplog.text
     assert result.thread_id in caplog.text and result.run_id in caplog.text
@@ -1209,7 +1209,7 @@ class _LegacyToolFailure(UnexpectedModelBehavior):
 
 
 def _tool_retry(tool_name: str) -> ToolRetryError:
-    return ToolRetryError(ToolReturnPart(tool_name, "private-tool-arguments", outcome="retried"))
+    return ToolRetryError(ToolReturnPart(tool_name, "TESTSECRET-tool-arguments", outcome="retried"))
 
 
 _rejected_request = ModelHTTPError.for_category(
@@ -1275,19 +1275,19 @@ _rejected_fields = {
             {"tool_name": "check_count"},
         ),
         (
-            _with_cause(UnexpectedModelBehavior(_PRIVATE_MESSAGE), _tool_retry("private-invalid tool name")),
+            _with_cause(UnexpectedModelBehavior(_PRIVATE_MESSAGE), _tool_retry("TESTSECRET-invalid tool name")),
             f"A tool {_TOOL_LIMIT}",
             "none",
             {},
         ),
         (
-            ToolRetriesExceeded(_PRIVATE_MESSAGE, "private-invalid tool name", 0, "validation_error"),
+            ToolRetriesExceeded(_PRIVATE_MESSAGE, "TESTSECRET-invalid tool name", 0, "validation_error"),
             f"A tool {_TOOL_LIMIT}",
             "none",
             {},
         ),
         (
-            ToolRetriesExceeded(_PRIVATE_MESSAGE, "private-model-generated-name", 0, "unknown_tool"),
+            ToolRetriesExceeded(_PRIVATE_MESSAGE, "TESTSECRET-model-generated-name", 0, "unknown_tool"),
             f"A tool {_TOOL_LIMIT}",
             "none",
             {},
@@ -1354,7 +1354,13 @@ def test_model_failure_allowlists_identifiers_and_transport_values(monkeypatch, 
         return _report_model_failure(error, thread_id="thread-test", run_id="run-test")
 
     api_error = ModelAPIError(_PRIVATE_MODEL, _PRIVATE_MESSAGE, body=_PRIVATE_BODY)
-    for invalid in ("", "private-provider prose", "private-code\n", "x" * 65, {"secret": "private-diagnostic"}):
+    for invalid in (
+        "",
+        "TESTSECRET-provider prose",
+        "TESTSECRET-code\n",
+        "x" * 65,
+        {"secret": "TESTSECRET-diagnostic"},
+    ):
         for field in ("provider_error_code", "provider_error_type"):
             monkeypatch.setattr(api_error, field, invalid)
         assert report(api_error) == {"exception_type": "ModelAPIError", "in_stream": False}
@@ -1372,9 +1378,9 @@ def test_model_failure_allowlists_identifiers_and_transport_values(monkeypatch, 
     ):
         base = {"exception_type": type(error).__name__, "in_stream": False}
         assert report(error) == {**base, field: value}
-        monkeypatch.setattr(error, attr, "private-invalid-enum")
+        monkeypatch.setattr(error, attr, "TESTSECRET-invalid-enum")
         assert report(error) == base
-    assert "private-" not in caplog.text and _PRIVATE_MODEL not in caplog.text
+    assert "TESTSECRET-" not in caplog.text and _PRIVATE_MODEL not in caplog.text
 
 
 @pytest.mark.parametrize("cause_type", [ValidationError, ModelRetry, ToolRetryError])
@@ -1383,13 +1389,13 @@ async def test_native_validation_retry_limit(cause_type, caplog) -> None:
 
     def check_count(count: int) -> None:
         assert count == 1
-        raise ModelRetry("private-retry-feedback")
+        raise ModelRetry("TESTSECRET-retry-feedback")
 
     async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
         if prompted_output:
-            yield '{"value":"private-invalid-output"}'
+            yield '{"value":"TESTSECRET-invalid-output"}'
         else:
-            count = "private-invalid-tool-argument" if cause_type is ValidationError else 1
+            count = "TESTSECRET-invalid-tool-argument" if cause_type is ValidationError else 1
             yield {0: DeltaToolCall(name="check_count", json_args=json.dumps({"count": count}), tool_call_id="check-1")}
 
     executable = HarnessBuilder().build(

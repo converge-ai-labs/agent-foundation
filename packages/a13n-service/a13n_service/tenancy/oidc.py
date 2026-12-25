@@ -15,7 +15,7 @@ from urllib.parse import quote_plus
 
 import httpx2
 import jwt
-from a13n_harness.providers.endpoint_policy import EndpointPolicyError
+from a13n_harness.providers.endpoint_policy import EndpointPolicy, EndpointPolicyError
 from a13n_logging import exception_details, get_logger
 from pydantic import BaseModel, ValidationError, field_validator
 from redis.asyncio import Redis
@@ -244,9 +244,9 @@ def console_destination(value: str) -> str:
     return value
 
 
-async def _discover(provider: OIDCProvider) -> _Discovery:
+async def _discover(provider: OIDCProvider, policy: EndpointPolicy) -> _Discovery:
     with _upstream(Stage.DISCOVERY):
-        async with open_http(oidc_endpoint_policy(provider.issuer), timeout=5, max_bytes=128 * 1024) as http:
+        async with open_http(policy, timeout=5, max_bytes=128 * 1024) as http:
             response = await http.get(f"{provider.issuer.rstrip('/')}/.well-known/openid-configuration")
             discovery = _parse_response(_Discovery, response, Stage.DISCOVERY)
         if discovery.issuer != provider.issuer:
@@ -263,12 +263,11 @@ def _browser_endpoint(provider: OIDCProvider, endpoint: str) -> httpx2.URL:
 
 
 async def start(
-    redis: Redis, name: str, provider: OIDCProvider, *, redirect_uri: str, return_to: str = "/"
+    redis: Redis, name: str, provider: OIDCProvider, *, policy: EndpointPolicy, redirect_uri: str, return_to: str = "/"
 ) -> tuple[str, str]:
-    discovery = await _discover(provider)
+    discovery = await _discover(provider, policy)
     with _upstream(Stage.DISCOVERY):
         authorization = _browser_endpoint(provider, discovery.authorization_endpoint)
-        policy = oidc_endpoint_policy(provider.issuer)
         for endpoint in (discovery.token_endpoint, discovery.jwks_uri):
             if any(c.isspace() or c in "\\#" for c in endpoint):
                 raise Failure(Stage.DISCOVERY, Reason.INVALID_ENDPOINT, code="unavailable")
@@ -433,7 +432,9 @@ def _identity(token: str, keys: list[jwt.PyJWK], provider: OIDCProvider, nonce: 
     )
 
 
-async def exchange(provider: OIDCProvider, flow: Flow, *, redirect_uri: str, code: str) -> Identity:
+async def exchange(
+    provider: OIDCProvider, flow: Flow, *, policy: EndpointPolicy, redirect_uri: str, code: str
+) -> Identity:
     data = {
         "grant_type": "authorization_code",
         "code": code,
@@ -447,7 +448,6 @@ async def exchange(provider: OIDCProvider, flow: Flow, *, redirect_uri: str, cod
     else:
         data.update(client_id=provider.client_id, client_secret=secret)
     with _upstream(Stage.TOKEN_EXCHANGE):
-        policy = oidc_endpoint_policy(provider.issuer)
         async with open_http(policy, timeout=5, max_bytes=128 * 1024) as http:
             response = (
                 await http.post(flow.token_endpoint, data=data)
@@ -461,9 +461,11 @@ async def exchange(provider: OIDCProvider, flow: Flow, *, redirect_uri: str, cod
         return _identity(tokens.id_token, keys, provider, flow.nonce)
 
 
-async def logout_redirect(provider: OIDCProvider, *, post_logout_redirect_uri: str) -> str | None:
+async def logout_redirect(
+    provider: OIDCProvider, *, policy: EndpointPolicy, post_logout_redirect_uri: str
+) -> str | None:
     try:
-        endpoint = (await _discover(provider)).end_session_endpoint
+        endpoint = (await _discover(provider, policy)).end_session_endpoint
         if endpoint is None:
             return None
         with _upstream(Stage.DISCOVERY):
@@ -517,12 +519,12 @@ def _logout_target(claims: dict[str, object]) -> LogoutTarget:
     return LogoutTarget(issued_at, subject, sid)
 
 
-async def verify_logout_token(provider: OIDCProvider, token: str) -> LogoutTarget:
+async def verify_logout_token(provider: OIDCProvider, token: str, *, policy: EndpointPolicy) -> LogoutTarget:
     with _upstream(Stage.LOGOUT_TOKEN):
         header = _signing_header(token)
-    discovery = await _discover(provider)
+    discovery = await _discover(provider, policy)
     with _upstream(Stage.JWKS):
-        async with open_http(oidc_endpoint_policy(provider.issuer), timeout=5, max_bytes=128 * 1024) as http:
+        async with open_http(policy, timeout=5, max_bytes=128 * 1024) as http:
             keys = _parse_jwks(await http.get(discovery.jwks_uri))
     with _upstream(Stage.LOGOUT_TOKEN):
         claims = _decode_token(token, header, keys, provider, required=["iss", "aud", "iat", "jti"])

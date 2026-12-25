@@ -9,6 +9,7 @@ from decimal import Decimal
 from typing import ClassVar, Self
 from urllib.parse import quote
 
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from pydantic import BaseModel, Field, JsonValue, SecretStr, ValidationError
 
 from a13n_service.infra import cursors
@@ -66,6 +67,7 @@ class Langfuse:
     secret_key: str = field(repr=False)
     timeout: float  # bounds each query
     project_id: str | None = None
+    policy: EndpointPolicy = field(default_factory=EndpointPolicy)
 
     @classmethod
     def configure(
@@ -75,13 +77,14 @@ class Langfuse:
         secret_key: SecretStr | None,
         *,
         timeout: float,
+        policy: EndpointPolicy,
         project_id: str | None = None,
     ) -> Self:
         if not url or secret_key is None or not secret_key.get_secret_value().strip():
             raise ValueError("telemetry: Langfuse needs trace_url and langfuse_secret_key")
         if (project_id is None) == (public_key is None):
             raise ValueError("telemetry: Langfuse needs exactly one of langfuse_project_id and langfuse_public_key")
-        return cls(url, public_key, secret_key.get_secret_value(), timeout, project_id)
+        return cls(url, public_key, secret_key.get_secret_value(), timeout, project_id, policy)
 
     @property
     def otlp_endpoint(self) -> str:
@@ -232,6 +235,7 @@ class Langfuse:
             "GET",
             self.url + "/api/public/v2/metrics",
             timeout=self.timeout,
+            policy=self.policy,
             headers=self._auth_headers,
             params={"query": json.dumps(request, separators=(",", ":"))},
         )
@@ -308,6 +312,7 @@ class Langfuse:
             "GET",
             self.url + _OBSERVATIONS,
             timeout=self.timeout,
+            policy=self.policy,
             headers=self._auth_headers,
             params=params,
         )

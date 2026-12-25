@@ -63,6 +63,7 @@ async def test_create_and_reconnect_use_same_session_and_fixed_cloudflare_origin
         headers={"Authorization": AUTH},
         timeout=15,
         discover=False,
+        endpoint_policy=provider.api.policy,
     )
 
 

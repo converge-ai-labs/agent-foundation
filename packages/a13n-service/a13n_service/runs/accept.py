@@ -59,6 +59,7 @@ from a13n_service.runs.schemas import (
     RequestContext,
     Resume,
     RunOptions,
+    RunOptionsInput,
     Trigger,
 )
 from a13n_service.runs.search import seed, vector
@@ -159,19 +160,20 @@ async def require_thread_tool_names(
         require_subagent_tool_names(effective, controls=bool(controls))
 
 
-async def snapshot_options(session: AsyncSession, thread: ThreadRow, requested: RunOptions) -> RunOptions:
+async def snapshot_options(session: AsyncSession, thread: ThreadRow, requested: RunOptionsInput) -> RunOptionsInput:
     """Retain snapshot execution bindings; reject explicit changes before accepting input."""
     previous = await session.get_one(RunRow, thread.current_run_id or thread.last_run_id or thread.origin_run_id)
     frozen = stored.require(RunOptions, previous.options, kind="run", id=previous.id)
     if not matches(frozen.execution, requested.execution):
         raise conflict("run", previous.id, "execution_policy_immutable")
-    for field, default, reason in (
-        ("configuration", RunConfiguration(), "run_configuration_immutable"),
-        ("max_usage", None, "usage_limit_immutable"),
+    configuration = frozen.configuration or RunConfiguration()
+    if (
+        requested.configuration is not None
+        and requested.configuration.resolve(configuration.private_network_access) != configuration
     ):
-        value = getattr(requested, field)
-        if value is not None and value != (getattr(frozen, field) or default):
-            raise conflict("run", previous.id, reason)
+        raise conflict("run", previous.id, "run_configuration_immutable")
+    if requested.max_usage is not None and requested.max_usage != frozen.max_usage:
+        raise conflict("run", previous.id, "usage_limit_immutable")
     return requested.model_copy(
         update={
             **{field: getattr(frozen, field) for field in ("execution", "configuration", "max_usage")},
@@ -191,7 +193,7 @@ class Source:
     revision: definitions.Definition
     revision_selection: Literal["pinned", "default", "inherited", "snapshot"]
     # Frozen: a message's overrides validated against `revision`; inherited options as their run froze them.
-    options: RunOptions
+    options: RunOptionsInput
     # The digest of the options as submitted, which inherited sources keep from the run they come from.
     options_digest: str
     occurrence_trigger_entry_id: str | None = None
@@ -214,10 +216,10 @@ class Source:
         revision: definitions.Definition,
         overrides: AgentOverride | None,
         *,
-        options: RunOptions | None = None,
+        options: RunOptionsInput | None = None,
     ) -> "Source":
         """A message whose principal the caller authorized and whose revision and overrides it validated."""
-        submitted = stored.require(RunOptions, entry.options, kind="inbox_entry", id=entry.id)
+        submitted = stored.require(RunOptionsInput, entry.options, kind="inbox_entry", id=entry.id)
         options = options if options is not None else submitted
         return cls(
             trigger=trigger,
@@ -229,9 +231,7 @@ class Source:
             else "pinned"
             if entry.agent_revision_id
             else "default",
-            options=options.model_copy(
-                update={"overrides": overrides, "configuration": options.configuration or RunConfiguration()}
-            ),
+            options=options.model_copy(update={"overrides": overrides}),
             # Snapshot limits inherit even when omitted; an explicit equal steer must compare with that limit.
             options_digest=(options if isinstance(revision, definitions.SelectedSnapshot) else submitted).digest(),
             occurrence_trigger_entry_id=entry.id if entry.schedule_occurrence_id is not None else None,
@@ -248,7 +248,7 @@ class Source:
         scope = WorkspaceScope(thread.organization_id, thread.workspace_id)
         authority = ExecutionAuthority.model_validate(entry.authority)
         principal = await _authorized(session, runtime, scope, entry.principal_id, authority)
-        requested = stored.require(RunOptions, entry.options, kind="inbox_entry", id=entry.id)
+        requested = stored.require(RunOptionsInput, entry.options, kind="inbox_entry", id=entry.id)
         overrides = requested.overrides
         if thread.agent_snapshot is not None:
             revision = await definitions.resolve(
@@ -393,6 +393,29 @@ async def start_run(
     from a13n_service.resources.models.service import resolve_model
 
     effective = stored.require_effective(revision.config, options.overrides, revision_id=revision.definition_id)
+    inherited = source.revision_selection in {"inherited", "snapshot"} or source.trigger == "spawned"
+    requested = options.configuration
+    network_access = requested.private_network_access if requested is not None else None
+    if network_access is None:
+        network_access = runtime.settings.providers.private_network_access
+        if not inherited:
+            owner = await session.get_one(SessionRow, thread.session_id)
+            network_access = owner.private_network_access or effective.private_network_access or network_access
+    configuration = (
+        requested.resolve(network_access)
+        if requested is not None
+        else RunConfiguration(private_network_access=network_access)
+    )
+    if (
+        not inherited
+        and configuration.private_network_access == "allow_local"
+        and runtime.endpoint_policy.private_network_ceiling == "deny"
+    ):
+        raise invalid(
+            "configuration.private_network_access",
+            "private_network_access_denied",
+            message="The Service operator does not allow Runs to connect directly to private networks.",
+        )
     model = await resolve_model(
         session,
         principal,
@@ -624,7 +647,10 @@ async def start_run(
         revision_selection=source.revision_selection,
         principal_id=principal.id,
         authority=source.authority.model_dump(mode="json"),
-        options=options.model_dump(mode="json", exclude_none=True),
+        options={
+            **options.model_dump(mode="json", exclude_none=True, exclude={"configuration"}),
+            "configuration": configuration.model_dump(mode="json", exclude_none=True),
+        },
         app_activation=app_activation.model_dump(mode="json"),
         options_digest=source.options_digest,
         # Frozen here: the thread's headers apply to this run even if the thread is edited later.

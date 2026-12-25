@@ -51,10 +51,8 @@ async def _permitted_url(
     *,
     action: str,
 ) -> str:
-    """Checked when configured and again, with fresh DNS answers, on every delivery attempt.
-
-    Resolving a destination is outside any transaction, and only an administrator may make the service look
-    one up, so authorization comes first; the change itself checks again in its own transaction.
+    """Authorize endpoint configuration. Delivery separately validates the URL and checks
+    direct destinations at connect time; a configured proxy owns proxied destinations.
     """
     async with administering_workspace(storage, access, actor, workspace_id, action=action, reading=True):
         pass

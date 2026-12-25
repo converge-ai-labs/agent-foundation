@@ -25,6 +25,16 @@ Esto sustituye el contrato de salida del agente solo para esta ejecución. Si el
 
 Para que tu aplicación proporcione el valor final, agrega una alternativa `client_tool` con `name`, `description` opcional y un `schema` de tipo objeto para los parámetros. Cuando `pending.calls` muestre `terminal: true`, envía el comprobante mediante `POST /runs/{run}/resume`, usando el `tool_call_id` exacto como clave en `calls` y `"approvals": {}`. Un comprobante `returned` completa la ejecución sucesora con su `value`; uno `failed` hace que falle. No se hace una segunda solicitud al modelo. Si el valor devuelto supera el límite de salida configurado para la ejecución, la reanudación devuelve `413 payload_too_large`. Vuelve a intentar reanudar la misma ejecución en espera con un valor más pequeño. Envía cualquier texto de seguimiento como un mensaje independiente.
 
+## Acceso a redes privadas
+
+Para una ejecución, configura `options.configuration.private_network_access` como `deny` o `allow_local`. Si el campo se omite o vale `null`, Service usa la configuración de la sesión, la configuración efectiva del agente o el [valor de despliegue](configuration.md#outbound-requests), por ese orden. `providers.private_network_access` es el límite del operador: `deny` impide habilitar el acceso en nuevas ejecuciones.
+
+Este fragmento limita la ejecución a `vllm.internal` y conserva la política heredada. Añade `"private_network_access": "deny"` dentro de `configuration` para exigir destinos públicos. Si un mensaje de redirección incluye configuración, sus reglas de hosts y extensiones deben coincidir con las de la ejecución activa. Si omite la política de red, conserva la de esa ejecución.
+
+```json
+{"options": {"configuration": {"allowed_hosts": ["vllm.internal"]}}}
+```
+
 ## Importa el contexto de una conversación
 
 Para continuar una conversación externa, incluye el historial de turnos completados junto al mensaje nuevo en `POST /threads`. Sustituye el ID de agente de ejemplo:

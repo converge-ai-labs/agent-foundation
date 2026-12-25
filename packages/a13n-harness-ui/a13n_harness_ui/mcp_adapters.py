@@ -22,6 +22,7 @@ from a13n_harness.mcp import (
     raise_initialization_status,
 )
 from a13n_harness.mcp_tasks import has_tasks, supervise_mcp_task, task_server_id, task_value
+from a13n_harness.providers.http_transport import EnvironmentProxyClient, GuardedHTTPTransport
 from a13n_harness.tool_execution import StoredToolExecution
 from a13n_harness.tools.prefix import BoundedPrefixToolset
 from anyio import CancelScope, to_thread
@@ -42,6 +43,7 @@ from a13n_harness_ui.configuration.models import (
     McpPrivateValueSource,
     McpRemoteTransport,
     McpValueSource,
+    default_ui_run_configuration,
 )
 from a13n_harness_ui.errors import ConfigurationError
 from a13n_harness_ui.mcp_apps.connections import AppMCP, AppToolset, Connections
@@ -253,7 +255,7 @@ async def prepare_mcp_transport(
 ) -> tuple[ClientTransport, str, float]:
     """Resolve current credentials for a fresh Run or App operation; never persist the comparison value."""
     transport = recipe.transport
-    configuration = configuration or RunConfiguration()
+    configuration = configuration or default_ui_run_configuration()
     if isinstance(transport, McpRemoteTransport):
         configuration.authorize_url(transport.url)
         values = await resolve_mcp_values(transport.headers, configuration_root, private_values=private_values)
@@ -359,13 +361,15 @@ def _no_redirect_client(
 ) -> httpx2.AsyncClient:
     """Accept the transport factory contract while retaining Host redirect policy."""
     del follow_redirects
-    configuration = configuration or RunConfiguration()
+    configuration = configuration or default_ui_run_configuration()
 
     async def authorize(request: httpx2.Request) -> None:
         configuration.authorize_url(str(request.url))
 
-    return httpx2.AsyncClient(
-        verify=outbound_tls_verify(),
+    verify = outbound_tls_verify()
+    return EnvironmentProxyClient(
+        GuardedHTTPTransport(configuration.private_network_access, verify=verify),
+        verify=verify,
         headers=headers,
         timeout=timeout,
         auth=auth,
@@ -373,7 +377,7 @@ def _no_redirect_client(
         event_hooks={"request": [authorize], "response": [raise_initialization_status]},
         # Configuration allows plaintext only to literal loopback. Keep that
         # request local even when the process has an HTTP/ALL proxy configured.
-        mounts={"http://": httpx2.AsyncHTTPTransport(trust_env=False)},
+        mounts={"http://": None},
     )
 
 

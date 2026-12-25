@@ -397,3 +397,34 @@ def test_proxy_and_envd_authentication_are_sent_together():
                 await transport.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("endpoint,trust_env", [("http://127.0.0.1", False), ("https://envd.test", True)])
+async def test_http_transport_owns_client_from_factory(endpoint, trust_env):
+    import ssl
+
+    import httpx2
+
+    created = []
+
+    def handle(request):
+        assert request.url.host in {"127.0.0.1", "envd.test"}
+        assert request.content == b"{}"
+        return httpx2.Response(200, json={})
+
+    def factory(*, verify, timeout, follow_redirects, trust_env):
+        assert isinstance(verify, ssl.SSLContext)
+        assert timeout == 12 and follow_redirects is False
+        client = httpx2.AsyncClient(transport=httpx2.MockTransport(handle))
+        created.append((client, trust_env))
+        return client
+
+    transport = HttpTransport(endpoint, "test-credential", request_timeout=12, client_factory=factory)
+    try:
+        await transport.send(ControlFrame(b"{}"))
+        assert (await transport.receive()) == ControlFrame(b"{}")
+    finally:
+        await transport.close()
+    [(client, actual_trust_env)] = created
+    assert actual_trust_env is trust_env and client.is_closed

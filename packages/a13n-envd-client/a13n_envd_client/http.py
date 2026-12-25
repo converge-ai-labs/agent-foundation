@@ -7,6 +7,7 @@ import re
 import ssl
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Protocol
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx2
@@ -43,6 +44,12 @@ class _TransferState:
     failure: EIPTransferTransportError | None = None
 
 
+class HttpClientFactory(Protocol):
+    def __call__(
+        self, *, verify: ssl.SSLContext, timeout: float, follow_redirects: bool, trust_env: bool
+    ) -> httpx2.AsyncClient: ...
+
+
 class HttpTransport:
     """Authenticated EIP HTTP control and raw-transfer transport."""
 
@@ -58,6 +65,7 @@ class HttpTransport:
         max_request_bytes: int = 16 * 1024 * 1024,
         max_response_bytes: int = 16 * 1024 * 1024,
         max_transfer_frame_bytes: int = 1024 * 1024,
+        client_factory: HttpClientFactory | None = None,
     ) -> None:
         if not credential or any(character.isspace() or ord(character) < 32 for character in credential):
             raise ValueError("HTTP attachment credential must be non-empty and contain no whitespace")
@@ -81,7 +89,7 @@ class HttpTransport:
             raise ValueError("Proxy authentication headers must be bounded X- headers with printable values")
         self._credential = credential
         self._request_timeout = request_timeout
-        self._client = httpx2.AsyncClient(
+        self._client = (httpx2.AsyncClient if client_factory is None else client_factory)(
             verify=httpx2.create_ssl_context(verify=verify, trust_env=False),
             timeout=request_timeout,
             follow_redirects=False,

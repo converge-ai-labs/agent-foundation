@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import ClassVar, Literal, Self, get_args, get_origin
 
-from a13n_harness import RunConfiguration, ToolExecutionConfig
+from a13n_harness import ToolExecutionConfig
 from a13n_harness.spec import FileUnderstandingPolicy
 from a13n_harness.tools.prefix import ToolPrefix
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
@@ -24,7 +24,9 @@ from a13n_harness_ui.configuration.models import (
     NewRunSummaryReminderConfiguration,
     SubagentsConfiguration,
     SubscriptionGroupResource,
+    UiRunConfiguration,
     WebProviderResource,
+    default_ui_run_configuration,
     mcp_roots_enabled,
     normalize_legacy_agent_creation,
     upgrade_web_capabilities,
@@ -369,8 +371,8 @@ class ResolvedRunComposition(CompositionModel):
     inbox_enabled: bool = Field(default=True, exclude_if=lambda value: value)
     # Missing in old captures keeps root creation tools when an Agent or creation Model exists.
     can_create_threads: bool = Field(default=True, exclude_if=lambda value: value)
-    run_configuration: RunConfiguration = Field(
-        default_factory=RunConfiguration, exclude_if=lambda value: value == RunConfiguration()
+    run_configuration: UiRunConfiguration = Field(
+        default_factory=default_ui_run_configuration, exclude_if=lambda value: value == default_ui_run_configuration()
     )
     tool_execution: ToolExecutionConfig = Field(default_factory=ToolExecutionConfig)
     # Old captures retain their legacy blocking surface.

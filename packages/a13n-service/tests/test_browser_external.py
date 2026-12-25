@@ -493,7 +493,9 @@ async def test_discovery_preserves_origin_and_gateway_for_static_and_guid_paths(
         return JSONResponse({"webSocketDebuggerUrl": f"wss://advertised.invalid:9223{path}?token=socket-secret"})
 
     async with serve_http(Starlette(routes=[Route("/{path:path}", discover)])) as origin:
-        policy = EndpointPolicy.from_http_origins(require_https=True, http_origins=[origin])
+        policy = EndpointPolicy.from_http_origins(require_https=True, http_origins=[origin]).for_run(
+            RunConfiguration(private_network_access="allow_local")
+        )
         discovered = await discover_cdp_endpoint(
             policy,
             f"{origin}/gateway{tail}?token=registration-secret",
@@ -530,7 +532,9 @@ async def test_discovery_refuses_bad_results_without_leaking_secrets(bad, caplog
         return Response("not JSON")
 
     async with serve_http(Starlette(routes=[Route("/{path:path}", discover)])) as origin:
-        policy = EndpointPolicy.from_http_origins(require_https=True, http_origins=[origin])
+        policy = EndpointPolicy.from_http_origins(require_https=True, http_origins=[origin]).for_run(
+            RunConfiguration(private_network_access="allow_local")
+        )
         with pytest.raises(EndpointPolicyError, match="did not return a usable browser endpoint") as error:
             await discover_cdp_endpoint(
                 policy, f"{origin}?token=secret-url", {"authorization": "secret-auth"}, timeout=2

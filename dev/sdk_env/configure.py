@@ -23,6 +23,11 @@ def configure(url: str, *, from_source: bool) -> None:
     installed = Version(version("a13n-service"))
     if (installed < Version("0.8.0")) and not (from_source and installed == Version("0.0.0")):
         sys.exit(8)
+    from a13n_service.settings import Providers
+
+    # The standalone environment runs both the pinned release and a source build.
+    # Older images reject unknown TOML keys and do not need this opt-in.
+    network = 'private_network_access = "allow_local"\n' if "private_network_access" in Providers.model_fields else ""
     os.umask(0o077)
     STATE.mkdir()
     key = ec.generate_private_key(ec.SECP256R1())
@@ -64,7 +69,7 @@ active_key_id = "sdk"
 sdk = "{encryption_key}"
 [providers]
 http_origins = ["http://model:8080"]
-[telemetry]
+{network}[telemetry]
 log_format = "json"
 log_stdout = false
 log_file = "{STATE}/service.log"

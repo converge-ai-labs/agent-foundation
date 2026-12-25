@@ -170,7 +170,7 @@ async def test_mcp_object_ref_rules_apply_across_client_lifetimes(tmp_path, rule
 
     from a13n_harness.capabilities import ObjectStoreCapability
     from a13n_harness_ui.composition.models import ResolvedMcpRecipe
-    from a13n_harness_ui.configuration.models import McpRemoteTransport, McpServerResource
+    from a13n_harness_ui.configuration.models import McpRemoteTransport, McpServerResource, default_ui_run_configuration
     from a13n_harness_ui.mcp_adapters import HarnessUiMCP
     from a13n_harness_ui.mcp_apps.connections import Connections as AppConnections
     from a13n_harness_ui.mcp_runtime.connections import Connections
@@ -234,7 +234,10 @@ async def test_mcp_object_ref_rules_apply_across_client_lifetimes(tmp_path, rule
                     ),
                 ],
             )
-            result = await executable.run("send it", bindings=RunBindings.embedded(object_store=store))
+            result = await executable.run(
+                "send it",
+                bindings=RunBindings.embedded(configuration=default_ui_run_configuration(), object_store=store),
+            )
         finally:
             if connections is not None:
                 await connections.close()

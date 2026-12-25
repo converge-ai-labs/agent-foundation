@@ -19,7 +19,7 @@ from a13n_service.runs.schemas import (
     InitialMounts,
     JsonPart,
     MessagePayload,
-    RunOptions,
+    RunOptionsInput,
     RunStatus,
     TextPart,
     canonical_json,
@@ -63,7 +63,7 @@ class ScheduleInvocation(_Model):
     agent_id: ObjectId
     agent_revision_id: ObjectId | None
     payload: MessagePayload
-    options: RunOptions = Field(default_factory=RunOptions)
+    options: RunOptionsInput = Field(default_factory=RunOptionsInput)
     memories: MemoryMounts = ()
     environments: InitialMounts = Field(default=(), exclude_if=lambda value: not value)
     browser_binding: BrowserBindingInput | None = Field(default=None, exclude_if=lambda value: value is None)

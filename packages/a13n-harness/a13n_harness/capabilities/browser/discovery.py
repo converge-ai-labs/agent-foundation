@@ -5,16 +5,19 @@ import json
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from hashlib import sha256
 from urllib.parse import SplitResult, unquote, urlsplit
 
 import httpx2
 
 from a13n_harness.http import outbound_tls_verify
-from a13n_harness.providers.http_transport import EnvironmentProxyClient
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
+from a13n_harness.providers.http_transport import EnvironmentProxyClient, GuardedHTTPTransport
 
 from . import BrowserError
 
+_DEFAULT_ENDPOINT_POLICY = EndpointPolicy()
 _TRANSPORT_HEADERS = frozenset(
     {
         "host",
@@ -131,7 +134,20 @@ async def fetch_cdp_discovery(
         await response.aclose()
 
 
-async def discover_cdp(endpoint: str, headers: Mapping[str, str] | None = None, *, timeout: float = 5) -> CdpEndpoint:
+async def authorize_cdp_url(policy: EndpointPolicy, url: str) -> None:
+    parsed = parse_cdp_url(url)
+    scheme = {"ws": "http", "wss": "https"}.get(parsed.scheme, parsed.scheme)
+    # CDP descriptors may carry a credential query, which is sent only to their authorized origin.
+    await policy.validate(parsed._replace(scheme=scheme, query="").geturl())
+
+
+async def discover_cdp(
+    endpoint: str,
+    headers: Mapping[str, str] | None = None,
+    *,
+    timeout: float = 5,
+    endpoint_policy: EndpointPolicy | None = _DEFAULT_ENDPOINT_POLICY,
+) -> CdpEndpoint:
     try:
         parsed = parse_cdp_url(endpoint)
     except ValueError:
@@ -140,13 +156,27 @@ async def discover_cdp(endpoint: str, headers: Mapping[str, str] | None = None, 
         for name in headers or {}:
             validate_cdp_header(name)
         if parsed.scheme in {"ws", "wss"}:
+            if endpoint_policy is not None:
+                await authorize_cdp_url(endpoint_policy, endpoint)
             return CdpEndpoint(endpoint)
         verify = outbound_tls_verify()
-        transport = httpx2.AsyncHTTPTransport(verify=verify, trust_env=False)
+        transport = (
+            httpx2.AsyncHTTPTransport(verify=verify, trust_env=False)
+            if endpoint_policy is None
+            else GuardedHTTPTransport(endpoint_policy.effective_private_network_access, verify=verify, trust_env=False)
+        )
         async with (
             asyncio.timeout(timeout),
             EnvironmentProxyClient(transport, timeout=timeout, verify=verify) as client,
         ):
-            return await fetch_cdp_discovery(client, discovery_url(parsed), headers or {})
+            discovered = await fetch_cdp_discovery(
+                client,
+                discovery_url(parsed),
+                headers or {},
+                authorize=partial(authorize_cdp_url, endpoint_policy) if endpoint_policy is not None else None,
+            )
+            if endpoint_policy is not None:
+                await authorize_cdp_url(endpoint_policy, discovered.url)
+            return discovered
     except (ValueError, TypeError, OSError, TimeoutError, httpx2.HTTPError):
         raise BrowserError("Cannot discover the browser CDP endpoint.") from None

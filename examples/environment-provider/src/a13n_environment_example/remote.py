@@ -5,7 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from a13n_harness.configuration import PrivateNetworkAccess, RunConfiguration
 from a13n_harness.environment.models import EnvironmentState
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.providers.environment.definition import EnvironmentProviderDefinition
 from a13n_harness.providers.environment.remote_envd.configuration import (
     HttpEnvdConnectionConfiguration,
@@ -63,9 +65,12 @@ async def use_remote[R: HttpEnvdProviderRuntime | WebSocketEnvdProviderRuntime](
     return RemoteExampleResult(provider.type, text, generations[0] != generations[1], state)
 
 
-async def run_http(endpoint: str, token: SecretStr, device_id: str) -> RemoteExampleResult:
+async def run_http(
+    endpoint: str, token: SecretStr, device_id: str, *, private_network_access: PrivateNetworkAccess = "deny"
+) -> RemoteExampleResult:
+    policy = EndpointPolicy(configuration=RunConfiguration(private_network_access=private_network_access))
     async with HttpEnvdProviderRuntime(
-        configuration=HttpEnvdConnectionConfiguration(endpoint=endpoint),
+        configuration=HttpEnvdConnectionConfiguration(endpoint=endpoint).with_endpoint_policy(policy),
         credential=HttpEnvdCredential(token=token),
     ) as runtime:
         device = await runtime.describe(expected_device_id=device_id)

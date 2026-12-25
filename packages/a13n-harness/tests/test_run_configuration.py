@@ -215,6 +215,8 @@ async def test_restricted_web_run_does_not_expose_provider_native_navigation():
         (False, "denied.test", True),
         (True, "allowed.test", True),
         (True, "denied.test", False),
+        (False, "public.test", False),
+        (True, "public.test", True),
     ],
 )
 async def test_native_media_urls_are_rejected_before_sdk_download(monkeypatch, stream, host, precount):
@@ -236,17 +238,50 @@ async def test_native_media_urls_are_rejected_before_sdk_download(monkeypatch, s
         "anthropic:fixture" if precount else "openai-chat:fixture",
         ApiKeyCredential(api_key="fixture"),
         base_url="https://allowed.test/v1",
-        configuration=RunConfiguration(allowed_hosts={"allowed.test"}),
+        configuration=RunConfiguration(allowed_hosts=None if host == "public.test" else {"allowed.test"}),
     )
     async with model:
-        error = RunError if host == "allowed.test" else HostNotAllowedError
+        error = HostNotAllowedError if host == "denied.test" else RunError
         with pytest.raises(error):
             agent = Agent(model, capabilities=[ImageFilterCapability()])
             limits = UsageLimits(count_tokens_before_request=precount)
-            prompt = [ImageUrl(f"https://{host}/image.png", force_download=True)]
+            prompt = [
+                ImageUrl(f"https://{host}/image.png", force_download="allow-local" if host == "public.test" else True)
+            ]
             if stream:
                 async with agent.run_stream_events(prompt, usage_limits=limits) as events:
                     async for _ in events:
                         pass
             else:
                 await agent.run(prompt, usage_limits=limits)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("precount", [False, True])
+async def test_harness_run_refuses_native_local_media_before_model_dispatch(monkeypatch, precount):
+    from a13n_harness import AgentSpec, HarnessBuilder
+    from a13n_harness.errors import RunError
+    from a13n_harness.providers.model.credentials import ApiKeyCredential
+    from a13n_harness.providers.model.routes import build_api_key_model
+    from pydantic_ai.messages import ImageUrl
+    from pydantic_ai.usage import UsageLimits
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("native local media must not reach SDK download or model HTTP under deny")
+
+    monkeypatch.setattr("pydantic_ai.models.openai._chat_model._download_item", unexpected)
+    monkeypatch.setattr("pydantic_ai.models.anthropic._download_item", unexpected)
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", unexpected)
+    model = await build_api_key_model(
+        "anthropic:fixture" if precount else "openai-chat:fixture",
+        ApiKeyCredential(api_key="fixture"),
+        base_url="https://public.test/v1",
+    )
+    async with model:
+        agent = HarnessBuilder().build(AgentSpec(), output_type=str, model=model)
+        with pytest.raises(RunError) as caught:
+            await agent.run(
+                [ImageUrl("https://public.test/image.png", force_download="allow-local")],
+                usage_limits=UsageLimits(count_tokens_before_request=precount),
+            )
+        assert caught.value.code == "model_media_url_unsupported"

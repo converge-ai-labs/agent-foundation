@@ -1,7 +1,7 @@
 """Host-owned async HTTP clients with endpoint and response bounds.
 
-The endpoint policy checks declared URL hosts, including redirected requests, without DNS prechecks or
-address pinning. Native transports and operator-configured proxies own resolution and routing.
+The endpoint policy checks declared URL hosts, including redirected requests. Direct connections
+validate their destination addresses at connect time; operator-configured proxies own proxied routing.
 The URL and TLS identity are never rewritten.
 """
 
@@ -24,9 +24,10 @@ from a13n_harness.capabilities.browser.discovery import (
     fetch_cdp_discovery,
     parse_cdp_url,
 )
+from a13n_harness.configuration import PrivateNetworkAccess
 from a13n_harness.http import outbound_tls_verify
 from a13n_harness.providers.endpoint_policy import EndpointPolicy, EndpointPolicyError
-from a13n_harness.providers.http_transport import EnvironmentProxyClient
+from a13n_harness.providers.http_transport import EnvironmentProxyClient, GuardedHTTPTransport
 
 from a13n_service.infra.errors import ServiceError
 
@@ -76,7 +77,7 @@ async def discover_cdp_endpoint(
         return CdpEndpoint(endpoint)
     try:
         with anyio.fail_after(timeout):
-            async with _http_client(timeout=timeout) as client:
+            async with _http_client(policy, timeout=timeout) as client:
                 discovered = await fetch_cdp_discovery(
                     client, origin, headers, authorize=partial(validate_cdp_endpoint, policy)
                 )
@@ -154,6 +155,7 @@ async def open_http(
     after_response: Callable[[httpx2.Response], Awaitable[None]] | None = None,
 ) -> AsyncGenerator[httpx2.AsyncClient]:
     async with _http_client(
+        policy,
         timeout=timeout,
         event_hooks=_request_hooks(policy, max_bytes, before_request=before_request, after_response=after_response),
     ) as client:
@@ -203,6 +205,7 @@ class FixedHTTP:
                             await _close_client(self.clients.pop(idle).client)
                     if len(self.clients) < self.capacity:
                         client = _new_http_client(
+                            private_network_access=policy.effective_private_network_access,
                             timeout=self.timeout,
                             event_hooks=_request_hooks(policy, self.max_bytes, origin=httpx2.URL(endpoint)),
                             cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=())),
@@ -232,11 +235,14 @@ class FixedHTTP:
 
 @asynccontextmanager
 async def _http_client(
+    policy: EndpointPolicy,
     *,
     timeout: float,
     event_hooks: Mapping[str, list[Callable]] | None = None,
 ) -> AsyncIterator[EnvironmentProxyClient]:
-    client = _new_http_client(timeout=timeout, event_hooks=event_hooks)
+    client = _new_http_client(
+        private_network_access=policy.effective_private_network_access, timeout=timeout, event_hooks=event_hooks
+    )
     try:
         yield client
     finally:
@@ -251,6 +257,7 @@ async def _close_client(client: EnvironmentProxyClient) -> None:
 
 def _new_http_client(
     *,
+    private_network_access: PrivateNetworkAccess,
     timeout: float,
     event_hooks: Mapping[str, list[Callable]] | None = None,
     cookies: CookieJar | None = None,
@@ -259,7 +266,7 @@ def _new_http_client(
     # Native MCP owns entry/exit; model clients start lazily on first send.
     # The outer owner also closes clients that never reached native setup.
     verify = httpx2.create_ssl_context(verify=outbound_tls_verify(), trust_env=False)
-    direct_transport = httpx2.AsyncHTTPTransport(verify=verify, trust_env=False, limits=limits)
+    direct_transport = GuardedHTTPTransport(private_network_access, verify=verify, trust_env=False, limits=limits)
     return EnvironmentProxyClient(
         direct_transport,
         verify=verify,

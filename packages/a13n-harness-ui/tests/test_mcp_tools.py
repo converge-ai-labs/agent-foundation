@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from a13n_harness_ui.configuration import load_harness_ui_configuration, mutate_configuration_source
 from a13n_harness_ui.configuration.mcp_tools import McpToolSelection, discover_tools, selection_mutation, tool_settings
-from a13n_harness_ui.configuration.models import AgentToolSearch
+from a13n_harness_ui.configuration.models import AgentToolSearch, default_ui_run_configuration
 from a13n_harness_ui.errors import ConfigurationError
 from a13n_harness_ui.mcp_adapters import resolve_mcp_values
 from fastmcp import FastMCP
@@ -269,7 +269,9 @@ async def test_mcp_selection_filters_model_directory_and_proxy_dispatch(
             if grouped
             else None,
         )
-        result = await executable.run("test", bindings=RunBindings.embedded())
+        result = await executable.run(
+            "test", bindings=RunBindings.embedded(configuration=default_ui_run_configuration())
+        )
         assert result.output_or_raise() == "done"
         assert calls == selected
 

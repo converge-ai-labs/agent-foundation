@@ -231,7 +231,8 @@ async def test_mcp_app_owner_checks_canonical_and_native_selections(tmp_path: Pa
     document["tools"] = ["knowledge__docs_lookup" if grouped else "docs_lookup"]
     agent.write_text(yaml.safe_dump(document))
     source = await load_harness_ui_configuration(path)
-    root = AgentCompositionResolver(_catalog()).resolve_run(source, _selection()).root
+    composition = AgentCompositionResolver(_catalog()).resolve_run(source, _selection())
+    root = composition.root
     recipe = root.mcp_servers[0]
     assert recipe.tool_prefix == "docs" and not recipe.tool_prefix_explicit
     captured = ResolvedMcpRecipe.model_validate(recipe.model_dump(exclude={"tool_prefix"}))
@@ -239,7 +240,9 @@ async def test_mcp_app_owner_checks_canonical_and_native_selections(tmp_path: Pa
     recipe = recipe.model_copy(
         update={"apps_enabled": True, "tools": ("lookup", "other"), "tool_prefix_explicit": True}
     )
-    owner = AppOwner("thread-1", "thread-1", root.model_copy(update={"mcp_servers": (recipe,)}), ())
+    owner = AppOwner(
+        "thread-1", "thread-1", root.model_copy(update={"mcp_servers": (recipe,)}), (), composition.run_configuration
+    )
     owner.require_tool("lookup", "mcp-docs")
     with pytest.raises(HarnessUiError, match="current Agent selection"):
         owner.require_tool("other", "mcp-docs")
@@ -1667,3 +1670,38 @@ async def test_nested_declared_rosters_keep_delegation_in_definitions_and_child_
     (ui_tools,) = [cap for cap in definition.capabilities if isinstance(cap, SubagentTools)]
     assert ui_tools.has_children
     assert set(ui_tools.get_toolset().tools) == {"send_parent_message"}
+
+
+async def test_private_network_access_resolves_and_round_trips_captures(tmp_path: Path) -> None:
+    from a13n_harness_ui.configuration.models import HarnessUiDocument
+
+    path = _write_source(tmp_path)
+    path.write_text(path.read_text() + "run_configuration: {allowed_hosts: [localhost]}\n")
+    resolver = AgentCompositionResolver(_catalog())
+    selection = _selection()
+    source = await load_harness_ui_configuration(path)
+    assert source.document.run_configuration.private_network_access == "allow_local"
+    legacy = resolver.resolve_run(source, selection).model_dump(mode="json")
+    assert (
+        ResolvedRunComposition.model_validate(
+            {**legacy, "run_configuration": {}}
+        ).run_configuration.private_network_access
+        == "allow_local"
+    )
+
+    assistant = tmp_path / "agents" / "assistant.yaml"
+    assistant.write_text(assistant.read_text() + "\nprivate_network_access: deny\n")
+    source = await load_harness_ui_configuration(path)
+    agent_capture = resolver.resolve_run(source, selection)
+    assert agent_capture.run_configuration.private_network_access == "deny"
+    denied = ResolvedRunComposition.model_validate_json(agent_capture.model_dump_json())
+    assert denied.run_configuration.private_network_access == "deny"
+    thread_capture = resolver.resolve_run(source, replace(selection, private_network_access="allow_local"))
+    assert thread_capture.run_configuration.private_network_access == "allow_local"
+
+    root = HarnessUiDocument.model_validate(
+        {"schema_version": "1", "run_configuration": {"private_network_access": "deny"}}
+    )
+    serialized = root.model_dump(mode="json", exclude_defaults=True)
+    assert serialized["run_configuration"]["private_network_access"] == "deny"
+    assert HarnessUiDocument.model_validate(serialized).run_configuration.private_network_access == "deny"

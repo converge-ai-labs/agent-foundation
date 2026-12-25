@@ -59,6 +59,7 @@ from a13n_service.runs.schemas import (
     Message,
     NewThread,
     RunOptions,
+    RunOptionsInput,
     Submitted,
     ThreadView,
 )
@@ -85,7 +86,7 @@ async def validate_message(
     authority: ExecutionAuthority,
     initial_environments: InitialMounts = (),
     require_compatible_steer: bool = True,
-) -> tuple[definitions.Definition, AgentOverride | None, RunOptions]:
+) -> tuple[definitions.Definition, AgentOverride | None, RunOptionsInput]:
     """Malformed or unauthorized input fails before anything is appended, and a pending edit before it applies.
     Returns the selected definition, validated overrides and resolved execution options.
 

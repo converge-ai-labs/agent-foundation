@@ -51,13 +51,16 @@ async def test_deepseek_discovery_and_encrypted_credential_execution(monkeypatch
 
     clients: list[httpx2.AsyncClient] = []
 
-    def client() -> httpx2.AsyncClient:
+    policy = EndpointPolicy()
+
+    def client(selected_policy: EndpointPolicy) -> httpx2.AsyncClient:
+        assert selected_policy is policy
         opened = httpx2.AsyncClient(transport=httpx2.MockTransport(handle))
         clients.append(opened)
         return opened
 
     monkeypatch.setattr(web, "provider_client", client)
-    context = {"registry": registry, "keys": keys, "policy": EndpointPolicy()}
+    context = {"registry": registry, "keys": keys, "policy": policy}
     async with web.open_search_backend(provider, SearchOptions(), **context) as binding:
         assert binding.backend_id == "wprov_deepseek"
         result = await binding.provider.search(WebSearchRequest(query="Page", limit=1))

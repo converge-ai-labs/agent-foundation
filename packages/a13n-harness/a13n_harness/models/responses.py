@@ -7,15 +7,20 @@ The private reservation seam is pinned and tested against our reviewed minor lin
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
+from copy import copy
 from functools import partial
 from typing import Any, cast
 
 import httpx2
 from httpx2._utils import URLPattern, get_environment_proxies
 from openai import AsyncOpenAI
+from openai._websocket_connection import _async_connect_websocket
+from openai.resources.responses.responses import AsyncResponses, AsyncResponsesConnectionManager
+from openai.types.websocket_connection_options import WebSocketConnectionOptions
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ModelAPIError
 from pydantic_ai.messages import ModelMessage
@@ -31,7 +36,77 @@ from pydantic_ai.settings import ModelSettings
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import InvalidStatus, SecurityError
 
+from a13n_harness.configuration import PrivateNetworkAccess
 from a13n_harness.http import EndpointValidator, outbound_tls_verify
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
+from a13n_harness.providers.ssrf import resolve_and_validate_ips
+
+
+class _ResponsesDialer(AsyncResponses):
+    """Apply direct dialing policy when the SDK actually opens a socket."""
+
+    def __init__(self, client: AsyncOpenAI, access: PrivateNetworkAccess, timeout: float | None) -> None:
+        super().__init__(client)
+        self._access = access
+        self._timeout = timeout
+
+    def connect(self, *args: Any, **kwargs: Any) -> AsyncResponsesConnectionManager:
+        return _GuardedConnectionManager(self._client, self._access, self._timeout, *args, **kwargs)
+
+
+class _GuardedConnectionManager(AsyncResponsesConnectionManager):
+    def __init__(
+        self,
+        client: AsyncOpenAI,
+        access: PrivateNetworkAccess,
+        timeout: float | None,
+        extra_query: Any = None,
+        extra_headers: Any = None,
+        websocket_connection_options: WebSocketConnectionOptions | None = None,
+        **kwargs: Any,
+    ) -> None:
+        self._client = client
+        self._access = access
+        self._timeout = timeout
+        self._options: WebSocketConnectionOptions = websocket_connection_options or {}
+        # The native Pydantic lane owns request recovery, not SDK socket reconnection.
+        kwargs.pop("max_retries", None)
+        super().__init__(
+            client=client,
+            extra_query=extra_query or {},
+            extra_headers=extra_headers or {},
+            websocket_connection_options=self._options,
+            max_retries=0,
+            **kwargs,
+        )
+
+    async def _connect_ws(self, extra_query: Any, extra_headers: Any) -> ClientConnection:
+        if self._options.get("proxy") is not None:
+            return await super()._connect_ws(extra_query, extra_headers)
+        loop = asyncio.get_running_loop()
+        deadline = None if self._timeout is None else loop.time() + self._timeout
+        ips = await resolve_and_validate_ips(
+            self._prepare_url().host,
+            private_network_access=self._access,
+            timeout=self._timeout,
+        )
+        for index, ip in enumerate(ips):
+            remaining = None if deadline is None else max(0, deadline - loop.time())
+            try:
+                async with asyncio.timeout(None if remaining is None else remaining / (len(ips) - index)):
+                    return await _async_connect_websocket(
+                        self._client,
+                        self._prepare_url,
+                        extra_query,
+                        extra_headers,
+                        {**self._options, "host": ip},
+                        {},
+                        logging.getLogger(__name__),
+                    )
+            except (OSError, TimeoutError):
+                if index == len(ips) - 1:
+                    raise
+        raise AssertionError("Address resolution returned no destinations")
 
 
 class _ResponsesConnection(ClientConnection):
@@ -111,6 +186,11 @@ class ResponsesModel(OpenAIResponsesModel):
 
     endpoint_policy: EndpointValidator | None = None
     max_response_bytes: int | None = None
+    _dial_client: AsyncOpenAI | None = None
+
+    @property
+    def client(self) -> AsyncOpenAI:
+        return self._dial_client if self._dial_client is not None else super().client
 
     def __init__(
         self,
@@ -123,16 +203,12 @@ class ResponsesModel(OpenAIResponsesModel):
         response_headers: Callable[[Mapping[str, str]], Awaitable[None]] | None = None,
     ) -> None:
         self._response_headers = response_headers
-        # The Host owns this mapping and supplies it through the public constructor.
-        # Populate it at reservation so late-bound Host policy and endpoint are respected.
-        self._connection_options: dict[str, Any] = {}
         super().__init__(
             model_name,
             provider=provider,
             profile=profile,
             settings=settings,
             history_digest_key=history_digest_key,
-            websocket_connection_options=cast(Any, self._connection_options),
         )
 
     def _instance_profile_defaults(self, profile: ModelProfile) -> ModelProfile:
@@ -154,14 +230,24 @@ class ResponsesModel(OpenAIResponsesModel):
         endpoint = endpoint.copy_with(path=endpoint.path.rstrip("/") + "/responses")
         if self.endpoint_policy is not None:
             await self.endpoint_policy.validate(str(endpoint))
-        self._connection_options.clear()
-        self._connection_options.update(
-            _websocket_options(str(endpoint), self.max_response_bytes, self._response_headers)
+        options = _websocket_options(str(endpoint), self.max_response_bytes, self._response_headers)
+        policy = self.endpoint_policy
+        _, timeout = self._build_request_options(settings)
+        client = copy(self.client)
+        # AsyncOpenAI.responses is a cached property; this clone is scoped to this reservation.
+        client.__dict__["responses"] = _ResponsesDialer(
+            client,
+            policy.effective_private_network_access if isinstance(policy, EndpointPolicy) else "deny",
+            self._resolve_websocket_timeout(timeout).connect,
         )
+        # This reservation gets its own dial options and SDK resource; the native socket pool is shared.
+        model = copy(self)
+        model._dial_client = client
+        model._websocket_connection_options = cast(Any, options)
         if self.max_response_bytes is not None:
             # A byte budget belongs to one response, not multiplexed unrelated requests.
-            self.profile["openai_responses_supports_websocket_stream_id"] = False
-        return await super()._reserve_websocket_lane(loop, messages, settings)
+            model.profile["openai_responses_supports_websocket_stream_id"] = False
+        return await super(ResponsesModel, model)._reserve_websocket_lane(loop, messages, settings)
 
     @asynccontextmanager
     async def request_stream(

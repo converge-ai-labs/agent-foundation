@@ -280,9 +280,10 @@ async def open_runtime(
     client_routing = Routing(config.redis, config.client_environments)
     stack.push_async_callback(client_routing.close)
     telemetry = config.telemetry
+    traces = telemetry.trace_config(config.providers.endpoint_policy)
     instrumentation = await stack.enter_async_context(
         open_instrumentation(
-            telemetry.trace_config() if executes else None,
+            traces if executes else None,
             metered=telemetry.metrics_port is not None,
             content=HarnessTraceContent(telemetry.trace_content),
             environment=telemetry.trace_environment,
@@ -349,7 +350,7 @@ async def open_runtime(
         admission=distribution.admission,
         instrumentation=instrumentation,
         # Backends hold no connection between queries, so the query side needs no lifecycle.
-        traces=telemetry.trace_config(),
+        traces=traces,
         realtime_bridge=bridge,
     )
     runtime = replace(runtime, metrics_proxy=Proxy(runtime))

@@ -46,7 +46,7 @@ def checked_token(value: str) -> str:
 async def verify(endpoint: str, token: str, policy: EndpointPolicy, *, device_id: str | None) -> str:
     """Verify identity and Session readiness on one connection, without granting probe egress."""
     await check_endpoint(TYPE, endpoint, policy)
-    configuration = HttpEnvdConnectionConfiguration(endpoint=endpoint)
+    configuration = HttpEnvdConnectionConfiguration(endpoint=endpoint).with_endpoint_policy(policy)
     async with HttpEnvdProviderRuntime(configuration, HttpEnvdCredential(token=SecretStr(token))) as runtime:
         device = await runtime.acquire_device(expected_device_id=device_id)
         session_configuration = eip.SessionConfiguration()
@@ -85,10 +85,11 @@ async def connect(
     """A fresh, unentered adapter that expects `device_id`, refused as `provider_device_mismatch` by another
     device; it never creates or changes anything there."""
     await check_endpoint(TYPE, endpoint, policy)
+    configuration = HttpEnvdConnectionConfiguration(endpoint=endpoint).with_endpoint_policy(policy)
     state = RemoteEnvdStateData(device_id=device_id).model_dump()
     return HTTP_ENVD.execution_connector(
         {},
-        configuration={"endpoint": endpoint},
+        configuration=configuration,
         credential={"token": token},
         session_recovery=session_recovery,
         environment_id=environment_id,

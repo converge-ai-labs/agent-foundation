@@ -13,7 +13,7 @@ from typing import Annotated, Literal, Self, get_args, get_origin
 from unicodedata import category
 from urllib.parse import SplitResult, unquote_plus, urlsplit
 
-from a13n_harness import RunConfiguration, ToolExecutionConfig
+from a13n_harness import PrivateNetworkAccess, RunConfiguration, ToolExecutionConfig
 from a13n_harness.capabilities.browser.discovery import parse_cdp_url, validate_cdp_header
 from a13n_harness.capabilities.browser.geometry import DisplaySize
 from a13n_harness.compaction import BackgroundCompactionPolicy
@@ -33,8 +33,10 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    SerializerFunctionWrapHandler,
     StrictBool,
     ValidationInfo,
+    WrapSerializer,
     field_validator,
     model_validator,
 )
@@ -797,6 +799,29 @@ class ThreadRetentionConfiguration(ConfigurationModel):
     delete_after_archive_days: RetentionDays = 7
 
 
+def default_ui_run_configuration() -> RunConfiguration:
+    return RunConfiguration(private_network_access="allow_local")
+
+
+def _ui_run_configuration_input(value: object) -> object:
+    return {"private_network_access": "allow_local", **value} if isinstance(value, dict) else value
+
+
+def _serialize_ui_run_configuration(value: RunConfiguration, handler: SerializerFunctionWrapHandler) -> dict:
+    data = handler(value)
+    # UI omission means allow_local (also for old captures); the SDK omits deny.
+    if value.private_network_access == "deny":
+        data["private_network_access"] = "deny"
+    else:
+        data.pop("private_network_access", None)
+    return data
+
+
+UiRunConfiguration = Annotated[
+    RunConfiguration, BeforeValidator(_ui_run_configuration_input), WrapSerializer(_serialize_ui_run_configuration)
+]
+
+
 class HarnessUiDocument(ConfigurationModel):
     """Root ``a13n-harness-ui.yaml`` document."""
 
@@ -809,7 +834,7 @@ class HarnessUiDocument(ConfigurationModel):
     display: TerminalDisplayConfiguration = Field(default_factory=TerminalDisplayConfiguration)
     tools: ToolsConfiguration = Field(default_factory=ToolsConfiguration)
     security: SecurityConfiguration = Field(default_factory=SecurityConfiguration)
-    run_configuration: RunConfiguration = Field(default_factory=RunConfiguration)
+    run_configuration: UiRunConfiguration = Field(default_factory=default_ui_run_configuration)
     agent_creation: AgentCreationConfiguration = Field(
         default_factory=AgentCreationConfiguration,
         exclude_if=lambda value: value == AgentCreationConfiguration(),
@@ -1551,6 +1576,7 @@ class AgentResource(ConfigurationModel):
     name: str = Field(min_length=1, max_length=256)
     description: str = Field(default="", max_length=2048, exclude_if=lambda value: not value)
     model: ResourceId | None = None
+    private_network_access: PrivateNetworkAccess | None = Field(default=None, exclude_if=lambda value: value is None)
     instructions: str = Field(default="", max_length=1024 * 1024)
     capabilities: tuple[CapabilitySelection, ...] = Field(default=(), max_length=128)
     harness_plugins: tuple[ResourceId, ...] | None = None

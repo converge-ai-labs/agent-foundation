@@ -24,6 +24,7 @@ from a13n_harness.identity import AgentIdentityRef, AgentInstanceContext
 from a13n_harness.input import ModelInputState
 from a13n_harness.model_calls import ModelCallCheck
 from a13n_harness.observation import HarnessObservationContext
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.recovery import ModelRecoveryState
 from a13n_harness.side_prefix import PrefixObserver
 from a13n_harness.state import AgentContextState, HarnessState, StateStore
@@ -172,6 +173,7 @@ class RunBindings:
 
     instance: AgentInstanceContext
     configuration: RunConfiguration = field(default_factory=RunConfiguration)
+    media_endpoint_policy: EndpointPolicy | None = field(default=None, kw_only=True)
     request_context: RequestContext = field(default_factory=RequestContext, repr=False, kw_only=True)
     environment: EnvironmentRuntime | None = None
     model_resolver: RunModelResolver | None = None
@@ -310,6 +312,7 @@ class RunBindings:
         *,
         identity: AgentIdentityRef | None = None,
         configuration: RunConfiguration | None = None,
+        media_endpoint_policy: EndpointPolicy | None = None,
         request_context: RequestContext | None = None,
         environment: EnvironmentRuntime | None = None,
         model_resolver: RunModelResolver | None = None,
@@ -351,6 +354,7 @@ class RunBindings:
                 agent_instance_id=instance_id,
             ),
             configuration=configuration or RunConfiguration(),
+            media_endpoint_policy=media_endpoint_policy,
             request_context=request_context or RequestContext(),
             environment=environment,
             model_resolver=model_resolver,
@@ -507,6 +511,7 @@ class AgentContext:
     _steering: SteeringBridge = field(repr=False, compare=False)
     instruction_reference_root: EnvironmentFileRef | None = field(default=None, kw_only=True)
     configuration: RunConfiguration = field(default_factory=RunConfiguration)
+    media_endpoint_policy: EndpointPolicy | None = field(default=None, kw_only=True)
     request_context: RequestContext = field(default_factory=RequestContext, repr=False)
     deferred_tools_supported: bool = True
     unattended: bool = field(default=False, kw_only=True)

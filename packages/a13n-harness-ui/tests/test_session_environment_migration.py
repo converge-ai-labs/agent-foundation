@@ -76,6 +76,7 @@ def test_session_cutover_preserves_thread_and_converts_saved_policies(tmp_path):
                 "model_controls_json": "{}",
                 "working_directory_mode": "legacy",
                 "browser_bindings_json": '["host"]',
+                "private_network_access": None,
             }
             assert connection.execute(text("SELECT COUNT(*) FROM envd_session_binding")).scalar_one() == 0
         assert converted == [
