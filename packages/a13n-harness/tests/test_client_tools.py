@@ -292,14 +292,15 @@ async def test_override_policy_and_owner_are_fail_closed() -> None:
     assert missing.value.code == "client_tools_owner_missing"
 
 
-async def test_external_suspend_detach_rebuild_and_resume() -> None:
-    spec = ClientToolsSpec(default_toolsets=(_toolset("client_action"),))
-    first_executable = _build(spec, tool_name="client_action")
+@pytest.mark.parametrize("name", ["client_action", "ask_user_question"])
+async def test_external_suspend_detach_rebuild_and_resume(name: str) -> None:
+    spec = ClientToolsSpec(default_toolsets=(_toolset(name),))
+    first_executable = _build(spec, tool_name=name)
     first = await first_executable.run("go", bindings=RunBindings.embedded())
     assert first.state is not None and first.deferred is not None
 
     requests = first.deferred
-    rebuilt = _build(spec, tool_name="client_action")
+    rebuilt = _build(spec, tool_name=name)
     second = await rebuilt.run(
         bindings=RunBindings.embedded(),
         previous_state=first.state,

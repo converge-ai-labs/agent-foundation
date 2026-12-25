@@ -222,6 +222,8 @@ class MontyExecutor:
             await self._release_once(ordinal)
 
     async def _resolve_futures(self, snapshot: AsyncFutureSnapshot) -> AsyncMontyState:
+        if not snapshot.pending_call_ids or any(call_id not in self._pending for call_id in snapshot.pending_call_ids):
+            return await snapshot.resume({})
         pending = {call_id: self._pending[call_id] for call_id in snapshot.pending_call_ids}
         await self._wait_for_progress({task for task, _ in pending.values()})
         results: dict[int, ExternalSettledResult] = {}

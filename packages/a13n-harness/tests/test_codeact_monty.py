@@ -1,5 +1,6 @@
 """Exercise explicit JSON conversion across Harness runner and persistence boundaries."""
 
+import asyncio
 import json
 from pathlib import Path
 from textwrap import dedent
@@ -366,3 +367,16 @@ async def test_queued_argument_bytes_are_charged_once_before_dispatch() -> None:
     )
     assert ok_seen[0].content == ["ok", "ok"]
     assert len(dispatched) == 2
+
+
+@pytest.mark.parametrize("call_ids", [(), (17,)])
+async def test_unresolvable_snapshot_resumes_without_waiting(call_ids):
+    from unittest.mock import AsyncMock, Mock
+
+    from a13n_harness.codeact.executor import MontyExecutor
+    from pydantic_monty import AsyncFutureSnapshot
+
+    executor = MontyExecutor(AsyncMock(), AsyncMock(), Mock(), AsyncMock(), set())
+    snapshot = Mock(spec=AsyncFutureSnapshot, pending_call_ids=call_ids, resume=AsyncMock())
+    await asyncio.wait_for(executor._resolve_futures(snapshot), timeout=1)
+    snapshot.resume.assert_awaited_once_with({})

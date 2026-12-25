@@ -26,6 +26,7 @@ from a13n_harness.capabilities import (
 )
 from a13n_harness.capabilities.working_state import (
     WORKING_STATE_CAPABILITY_ID,
+    TaskState,
     _working_notice,
 )
 from a13n_harness.model_context import user_prompt_content
@@ -819,3 +820,19 @@ def test_empty_lists_only_appear_on_initial_delivery(kind):
     block = _working_notice(kind, [], initial=True, limit=1, budget=512)
     assert block and ("No working notes." if kind == "notes" else "No unfinished tasks.") in block.content
     assert _working_notice(kind, [], initial=False, limit=1, budget=512) is None
+
+
+def test_accepts_deep_acyclic_dependency_chain():
+    count = 1500
+    tasks = {
+        f"task-{n}": Task(
+            id=f"task-{n}",
+            version=1,
+            subject="Review",
+            description="Dependency",
+            blocks=(f"task-{n - 1}",) if n > 1 else (),
+            blocked_by=(f"task-{n + 1}",) if n < count else (),
+        )
+        for n in range(1, count + 1)
+    }
+    assert len(TaskState(next_task_sequence=count + 1, tasks=tasks).tasks) == count

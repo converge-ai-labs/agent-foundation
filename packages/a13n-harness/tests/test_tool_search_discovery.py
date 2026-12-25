@@ -661,3 +661,15 @@ def test_large_array_and_text_pages_are_complete_and_bounded():
             offset = page["next_offset"]
             assert offset is None or offset == len(collected)
         assert collected == (list(text) if detail == "text" else values)
+
+
+async def test_minimum_byte_budget_can_list_group_with_multibyte_description():
+    groups = {
+        name: ToolSearchGroup(FunctionToolset([Tool(_operation)], id=name), "多" * 512) for name in ("crm", "docs")
+    }
+    search = ToolSearchCapability(groups=groups, config=ProxyToolSearchConfig(max_search_bytes=1024))
+    _, results = await _run((search,), [("list_tool_groups", {}), ("list_tool_groups", {"offset": 1})])
+    assert all(len(dump_json_bytes(item.content)) <= 1024 for item in results)
+    assert results[0].content["next_offset"] == 1
+    assert [item.content["groups"][0]["group"] for item in results] == ["crm", "docs"]
+    assert results[0].content["groups"][0]["description"].endswith("…")

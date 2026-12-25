@@ -396,3 +396,22 @@ async def test_retained_runner_keeps_discovery_until_safe_replacement(tmp_path, 
     finally:
         release.set()
         await runtime.close()
+
+
+@pytest.mark.parametrize("content", [" \n\t ", " # Context Summary \n "])
+async def test_blank_summary_retries_without_replacing_history(content):
+    requests = 0
+
+    def model(messages, info):
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            return ModelResponse(parts=[ToolCallPart("summarize", {"content": content}, tool_call_id="blank")])
+        history = ModelMessagesTypeAdapter.dump_json(messages).decode()
+        assert "Original history" in history and "non-blank continuation summary" in history
+        return ModelResponse(parts=[TextPart("done")])
+
+    executable = HarnessBuilder().build(
+        AgentSpec(), output_type=str, model=_scripted_model(model), capabilities=(HandoffCapability(),)
+    )
+    assert (await executable.run("Original history", bindings=RunBindings.embedded())).output_or_raise() == "done"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from dataclasses import dataclass, field
@@ -1225,3 +1226,29 @@ async def test_reference_dispatch_preserves_named_tuple_types_without_revalidati
     assert seen == [(PAYLOAD, 4, "sent")]
     assert transformed == [2]
     assert store.reads == 1
+
+
+async def test_concurrent_recapture_of_deleted_object_keeps_media(monkeypatch):
+    store = Store()
+    capability = ObjectStoreCapability()
+    content = BinaryContent(data=PAYLOAD, media_type="image/png")
+    stale = json.loads((await capability._capture(store, content))[0])
+    await store.delete(stale["object_id"])
+    info = store.info
+    both_checked = asyncio.Event()
+    checks = 0
+
+    async def synchronized_info(object_id):
+        nonlocal checks
+        if object_id == stale["object_id"]:
+            checks += 1
+            if checks == 2:
+                both_checked.set()
+            await both_checked.wait()
+        return await info(object_id)
+
+    monkeypatch.setattr(store, "info", synchronized_info)
+    captures = await asyncio.wait_for(
+        asyncio.gather(capability._capture(store, content), capability._capture(store, content)), timeout=3
+    )
+    assert captures[0] == captures[1] and json.loads(captures[0][0])["ref"] != stale["ref"]

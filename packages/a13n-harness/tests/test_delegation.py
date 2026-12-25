@@ -155,12 +155,18 @@ def _annotated_answer(
     return [int(value)]
 
 
-async def test_inline_child_projects_its_own_output_contract() -> None:
+@pytest.mark.parametrize("large", [False, True])
+async def test_inline_child_projects_its_own_output_contract(large: bool) -> None:
     async def child_stream(messages, info):
         yield "7"
 
+    def large_answer(value: str) -> str:
+        return value * 21_000
+
     child = AgentDefinition(
-        agent=AgentSpec(), output_type=TextOutput(_annotated_answer), model=FunctionModel(stream_function=child_stream)
+        agent=AgentSpec(),
+        output_type=TextOutput(large_answer) if large else TextOutput(_annotated_answer),
+        model=FunctionModel(stream_function=child_stream),
     )
     returned: list[Any] = []
 
@@ -181,7 +187,11 @@ async def test_inline_child_projects_its_own_output_contract() -> None:
     assert result.status == "completed"
     assert len(returned) == 1
     assert isinstance(returned[0], dict)
-    assert returned[0]["output"] == ["id-7"]
+    assert returned[0]["execution_id"] and returned[0]["subagent"] == "reviewer"
+    if large:
+        assert returned[0]["output"]["truncated"] is True
+    else:
+        assert returned[0]["output"] == ["id-7"]
 
 
 def _inline_subagents() -> SubagentCapability:

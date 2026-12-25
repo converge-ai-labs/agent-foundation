@@ -38,6 +38,7 @@ from a13n_harness.input import RunInputValue
 from a13n_harness.observation import observe_operation, observe_output, record_span_metadata
 from a13n_harness.result import HarnessRunResult
 from a13n_harness.state import HarnessState
+from a13n_harness.tools._output import _apply_json_result_policy
 from a13n_harness.tools.metadata import HarnessTool, HarnessToolMetadata, ToolOutputPolicy
 from a13n_harness.usage import intersect_usage_limits, without_usage
 
@@ -54,6 +55,9 @@ _INLINE_RESULT_POLICY = ToolOutputPolicy(
     overflow="fail",
     redact=True,
 )
+
+
+_CHILD_OUTPUT_POLICY = _INLINE_RESULT_POLICY.model_copy(update={"max_inline_bytes": 12 * 1024, "overflow": "spill"})
 
 
 class DelegateResult(BaseModel):
@@ -292,7 +296,9 @@ class DelegationToolset:
                 )
                 raise ToolFailed(_child_failure_message(result, reserved_id))
             try:
-                output = _project_output(result)
+                output = await _apply_json_result_policy(
+                    _project_output(result), _CHILD_OUTPUT_POLICY, context=ctx.deps
+                )
             except ToolFailed as exc:
                 await _emit_delegation_event(
                     ctx,

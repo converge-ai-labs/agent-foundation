@@ -7,7 +7,7 @@ from secrets import token_urlsafe
 from typing import Annotated, Literal, TypedDict
 
 from pydantic import Field
-from pydantic_ai import RunContext, Tool
+from pydantic_ai import ModelRetry, RunContext, Tool
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.toolsets import FunctionToolset
@@ -111,6 +111,9 @@ class HandoffToolset:
         self._require_context(ctx)
         if _NESTED_TOOL_EXECUTION.get():
             raise ToolFailed("Handoff must be called directly, outside CodeAct.")
+        rendered = _render_summary(content)
+        if not rendered.removeprefix("# Context Summary").strip():
+            raise ModelRetry("Provide a non-blank continuation summary, not just its heading.")
         if ctx.deps._tool_executions.history_calls:
             return _handoff_busy_result()
         async with self._state_lock:
@@ -120,7 +123,6 @@ class HandoffToolset:
                     "accepted": False,
                     "message": "An earlier summary is already pending. This submission did not replace it.",
                 }
-            rendered = _render_summary(content)
             operation_id = self._state.operation_id or f"handoff-{token_urlsafe(9)}"
             state = _HandoffState(
                 operation_id=operation_id,

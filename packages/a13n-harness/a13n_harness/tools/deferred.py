@@ -259,7 +259,10 @@ def preflight_deferred_resume(
                 "Deferred approval results must use the native approval value types.",
                 code="deferred_approval_invalid",
             )
-    from a13n_harness.tools.client import client_tool_name
+    from a13n_harness.tools.identity import source_tool_id
+    from a13n_harness.toolsets.interaction import ASK_USER_QUESTION_TOOL_NAME, validate_user_question_result
+
+    question_identity = source_tool_id("a13n-user-interaction-tools", ASK_USER_QUESTION_TOOL_NAME)
 
     try:
         pending_calls = {item.target_call.tool_call_id: item for item in detached.requests.calls}
@@ -272,9 +275,7 @@ def preflight_deferred_resume(
                 require_finite_json(call_result)
                 continue
             request = entry.target_call
-            if client_tool_name(request, detached.requests.metadata.get(call_id, {})) == "ask_user_question":
-                from a13n_harness.toolsets.interaction import validate_user_question_result
-
+            if entry.target_identity == question_identity:
                 if isinstance(call_result, ToolReturn):
                     call_result = replace(
                         call_result,

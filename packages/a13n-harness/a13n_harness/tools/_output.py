@@ -180,20 +180,36 @@ async def _apply_native_tool_return_policy(
             context=context,
             reject_non_json=reject_non_json,
         )
+        remaining_chars = FINAL_TOOL_OUTPUT_HARD_CHARS
+        remaining_bytes = policy.max_inline_bytes
+        if _is_native_json_result(return_value):
+            chars, size, _, _ = _scan_json(return_value, keep_bytes=0)
+            remaining_chars -= chars
+            remaining_bytes -= size
+
+        async def project_text(text: str) -> str:
+            nonlocal remaining_chars, remaining_bytes
+            bounded = await _apply_text_result_policy(
+                text, policy, context=context, char_limit=remaining_chars, byte_limit=remaining_bytes
+            )
+            remaining_chars -= len(bounded)
+            remaining_bytes -= len(bounded.encode("utf-8"))
+            return bounded
+
         content: str | list[Any] | tuple[Any, ...] | None
         if isinstance(result.content, str):
-            content = await _apply_text_result_policy(result.content, policy, context=context)
+            content = await project_text(result.content)
         elif result.content is None:
             content = None
         else:
             projected_content: list[Any] = []
             for item in result.content:
                 if isinstance(item, str):
-                    projected_content.append(await _apply_text_result_policy(item, policy, context=context))
+                    projected_content.append(await project_text(item))
                 elif isinstance(item, TextContent):
                     projected_content.append(
                         TextContent(
-                            content=await _apply_text_result_policy(item.content, policy, context=context),
+                            content=await project_text(item.content),
                             metadata=(
                                 None
                                 if item.metadata is None
@@ -219,11 +235,7 @@ async def _apply_native_tool_return_policy(
                 reject_non_json=reject_non_json,
             )
         )
-        tools = (
-            None
-            if result.tools is None
-            else [await _apply_text_result_policy(item, policy, context=context) for item in result.tools]
-        )
+        tools = None if result.tools is None else [await project_text(item) for item in result.tools]
         return ToolReturn(
             return_value=return_value,
             content=content,
@@ -300,6 +312,8 @@ async def _apply_text_result_policy(
     policy: ToolOutputPolicy,
     *,
     context: AgentContext | None,
+    char_limit: int,
+    byte_limit: int,
 ) -> str:
     if not isinstance(value, str):
         raise TypeError("native text fields must be strings")
@@ -307,10 +321,12 @@ async def _apply_text_result_policy(
     encoded = safe_value.encode("utf-8")
     output_chars = len(safe_value)
     output_bytes = len(encoded)
-    if output_chars <= FINAL_TOOL_OUTPUT_HARD_CHARS and output_bytes <= policy.max_inline_bytes:
+    if output_chars <= max(0, char_limit) and output_bytes <= max(0, byte_limit):
         return safe_value
     if policy.overflow == "fail":
         raise _output_limit_failure(policy)
+    if char_limit <= 0 or byte_limit <= 0:
+        return ""
 
     output_file: dict[str, str] | None = None
     if policy.overflow == "spill" and output_bytes <= policy.max_output_bytes and context is not None:
@@ -322,8 +338,8 @@ async def _apply_text_result_policy(
     return _bounded_head_tail_text(
         safe_value,
         marker=marker,
-        char_limit=FINAL_TOOL_OUTPUT_HARD_CHARS,
-        byte_limit=policy.max_inline_bytes,
+        char_limit=char_limit,
+        byte_limit=byte_limit,
     )
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from a13n_harness.providers.memory import (
     MemoryStoreError,
     Origin,
     SearchableFileStore,
+    directory,
 )
 from filelock import FileLock, Timeout
 
@@ -61,15 +63,15 @@ async def test_listing_reuses_unchanged_file_metadata_and_observes_replacement(t
     target = tmp_path / "memory.md"
     target.write_text("first\n")
     reads = 0
-    read_bytes = Path.read_bytes
+    open_regular = directory._open_regular
 
     def result(path):
         nonlocal reads
         if path == target:
             reads += 1
-        return read_bytes(path)
+        return open_regular(path)
 
-    monkeypatch.setattr(Path, "read_bytes", result)
+    monkeypatch.setattr(directory, "_open_regular", result)
     first = await store.list()
     assert await store.list() == first
     assert reads == 1
@@ -251,7 +253,7 @@ async def test_windows_read_and_list_hold_the_mutation_lock_while_reading_bytes(
     await store.write("entry.md", "entry\n", expected=None, origin=ORIGIN)
     target = tmp_path / "entry.md"
     contender = FileLock(tmp_path / ".a13n-memory" / "lock")
-    read_bytes = Path.read_bytes
+    open_regular = directory._open_regular
     reads = []
 
     def check_lock(path):
@@ -259,9 +261,9 @@ async def test_windows_read_and_list_hold_the_mutation_lock_while_reading_bytes(
             with pytest.raises(Timeout), contender.acquire(timeout=0):
                 pass
             reads.append(path)
-        return read_bytes(path)
+        return open_regular(path)
 
-    monkeypatch.setattr(Path, "read_bytes", check_lock)
+    monkeypatch.setattr(directory, "_open_regular", check_lock)
     assert (await store.read("entry.md")).text == "entry\n"
     assert [entry.path for entry in await store.list()] == ["entry.md"]
     assert reads == [target, target]
@@ -411,9 +413,59 @@ async def test_windows_junction_is_ignored_by_memory_listing_and_purge(tmp_path:
 async def test_windows_memory_rejects_drive_device_and_stream_names(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from a13n_harness.providers.memory import directory
-
     monkeypatch.setattr(directory, "os", SimpleNamespace(name="nt"))
     store = DirectoryFileStore(tmp_path)
     for path in ("C:/note.md", "normal/name:stream", "NUL.txt"):
         assert (await _failure(store.read(path))).code == "invalid_path"
+
+
+async def test_listing_hashes_and_validates_full_legacy_file(tmp_path):
+    path = tmp_path / "note.md"
+    text = "a" * (directory._READ_CHUNK - 1) + "雪" + "tail"
+    path.write_bytes(text.encode())
+    former = await DirectoryFileStore(tmp_path).read("note.md")
+    small = DirectoryFileStore(tmp_path, format=FileFormat(max_file_bytes=8))
+    [entry] = await small.list()
+    assert entry.version == former.version and entry.size == len(text.encode())
+    assert await small.read("note.md") == former
+    path.write_bytes(text.encode() + b"\xff")
+    assert await small.list() == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX filesystem entries")
+async def test_nonregular_files_are_not_listed_or_read(tmp_path):
+    store = DirectoryFileStore(tmp_path)
+    os.mkfifo(tmp_path / "notify")
+    assert await store.list() == []
+    assert (await _failure(store.read("notify"))).code == "invalid_file"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX filesystem entries")
+async def test_unencodable_names_are_not_listed(tmp_path):
+    try:
+        (tmp_path / os.fsdecode(b"memory-\xff")).write_text("invalid filename")
+    except OSError as error:
+        if error.errno != errno.EILSEQ:
+            raise
+        pytest.skip("The test filesystem requires valid UTF-8 filenames")
+    assert await DirectoryFileStore(tmp_path).list() == []
+
+
+@pytest.mark.parametrize("action", ["move", "delete"])
+async def test_postcommit_prune_failure_does_not_hide_mutation(tmp_path, monkeypatch, action):
+    store = DirectoryFileStore(tmp_path)
+    version = await store.write("old/note", "text", expected=None, origin=ORIGIN)
+    original = Path.rmdir
+
+    def deny_old(path):
+        if path == tmp_path / "old":
+            raise PermissionError("cannot prune")
+        return original(path)
+
+    monkeypatch.setattr(Path, "rmdir", deny_old)
+    if action == "move":
+        assert await store.move("old/note", "new/note", expected=version, origin=ORIGIN) == version
+        assert (await store.read("new/note")).text == "text"
+    else:
+        await store.delete("old/note", expected=version, origin=ORIGIN)
+    assert not (tmp_path / "old/note").exists()
