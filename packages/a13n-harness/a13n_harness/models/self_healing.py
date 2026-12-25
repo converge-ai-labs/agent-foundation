@@ -32,6 +32,7 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import RunContext
 
 from a13n_harness.content import ContentItem, annotate_prompt, prompt_content
+from a13n_harness.filters.image import DuplicateImageReminder, ImageAnchorTag
 
 HistoryRepair = Callable[[list[ModelMessage]], int]
 ErrorMatcher = Callable[[Exception], bool]
@@ -412,11 +413,11 @@ def _is_oversized_payload(error: Exception) -> bool:
     return any(marker in _error_text(error) for marker in _OVERSIZED_PAYLOAD_MARKERS)
 
 
-def _oversized_media_reminder(item: BinaryContent, *, user_prompt: bool) -> TextContent | str:
-    if item.is_audio:
-        text = _OVERSIZED_AUDIO_REMINDER
+def _oversized_media_reminder(item: BinaryContent | DuplicateImageReminder, *, user_prompt: bool) -> TextContent | str:
+    if isinstance(item, DuplicateImageReminder) or item.is_image:
+        text = _OVERSIZED_IMAGE_REMINDER
     else:
-        text = _OVERSIZED_IMAGE_REMINDER if item.is_image else _OVERSIZED_VIDEO_REMINDER
+        text = _OVERSIZED_AUDIO_REMINDER if item.is_audio else _OVERSIZED_VIDEO_REMINDER
     return (
         TextContent(content=text, metadata={"display": False, "source_id": "a13n.model.self-healing"})
         if user_prompt
@@ -438,6 +439,12 @@ def _drop_inline_media(history: list[ModelMessage]) -> int:
                 continue
             content = media_part.content
 
+            if isinstance(content, DuplicateImageReminder):
+                if isinstance(media_part, UserPromptPart):
+                    media_part.content = [_oversized_media_reminder(content, user_prompt=True)]
+                else:
+                    media_part.content = _oversized_media_reminder(content, user_prompt=False)
+                continue
             if isinstance(content, BinaryContent):
                 if content.media_type.startswith(("image/", "video/", "audio/")):
                     reminder = _oversized_media_reminder(content, user_prompt=isinstance(media_part, UserPromptPart))
@@ -449,26 +456,36 @@ def _drop_inline_media(history: list[ModelMessage]) -> int:
                 continue
             if isinstance(content, str) or not isinstance(content, Sequence):
                 continue
-            items = list(content)
             annotated = prompt_content(message, part_index) if isinstance(media_part, UserPromptPart) else None
+            items: list[Any] = []
+            annotations: list[ContentItem] = []
             changed = False
-            for index, item in enumerate(items):
-                if isinstance(item, BinaryContent) and item.media_type.startswith(("image/", "video/", "audio/")):
-                    reminder = _oversized_media_reminder(item, user_prompt=isinstance(media_part, UserPromptPart))
-                    items[index] = reminder
-                    if annotated is not None:
-                        annotated[index] = ContentItem(
-                            reminder,
-                            annotated[index].metadata.model_copy(
+            for index, item in enumerate(content):
+                if isinstance(item, ImageAnchorTag):
+                    changed = True
+                    continue
+                annotation = annotated[index] if annotated is not None else None
+                if isinstance(item, DuplicateImageReminder) or (
+                    isinstance(item, BinaryContent) and item.media_type.startswith(("image/", "video/", "audio/"))
+                ):
+                    if isinstance(item, BinaryContent):
+                        removed += 1
+                    item = _oversized_media_reminder(item, user_prompt=isinstance(media_part, UserPromptPart))
+                    if annotation is not None:
+                        annotation = ContentItem(
+                            item,
+                            annotation.metadata.model_copy(
                                 update={"display": False, "source_id": "a13n.model.self-healing"}
                             ),
                         )
-                    removed += 1
                     changed = True
+                items.append(item)
+                if annotation is not None:
+                    annotations.append(annotation)
             if changed:
                 media_part.content = tuple(items) if isinstance(content, tuple) else items
                 if annotated is not None:
-                    message.metadata = annotate_prompt(message, part_index, annotated).metadata
+                    message.metadata = annotate_prompt(message, part_index, annotations).metadata
     return removed
 
 

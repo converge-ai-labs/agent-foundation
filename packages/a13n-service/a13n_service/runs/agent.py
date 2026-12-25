@@ -470,6 +470,7 @@ class _Host:
                 retries=None if config.retries is None else AgentRetries(**config.retries.model_dump()),
                 model_characteristics=_characteristics(agent),
                 file_understanding=config.file_understanding,
+                reference_duplicate_images=config.reference_duplicate_images,
             ),
             output_type=definition.agent_output_type(
                 config, self.plugins, enabled=lambda key: self.app_activation.factory_enabled(key, self.apps)

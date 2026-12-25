@@ -105,6 +105,7 @@ class AgentSpec(PydanticAgentSpec):
     usage_limits: UsageLimits = Field(default_factory=_default_usage_limits)
     model_characteristics: HarnessModelCharacteristics | None = None
     file_understanding: FileUnderstandingPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
+    reference_duplicate_images: bool = Field(default=False, exclude_if=lambda value: not value)
 
     def with_updates(
         self,
@@ -192,6 +193,7 @@ class AgentSpec(PydanticAgentSpec):
             ],
             "default": None,
         }
+        schema["properties"]["reference_duplicate_images"] = {"type": "boolean", "default": False}
         return schema
 
 

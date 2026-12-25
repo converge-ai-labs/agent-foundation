@@ -57,6 +57,10 @@ Web search and scrape use `toolsets.web.tools.<operation>.config.backends`. Use 
 
 The Computer toolset requires explicit enablement and an authorized desktop Environment. `toolsets.computer.config.coordinate_space` defaults to `pixels`. Select `normalized_1000` only when the chosen model supplies relative positions on a 0–1000 scale for each axis. The tool converts pointer positions using the referenced screenshot; model instructions must not ask the model to multiply by image dimensions. Scroll distances retain their declared units. Do not infer or change this setting from the Environment Provider or template. Check the deployed toolset catalog for supported configuration before creating a Revision.
 
+## Image input
+
+Set `reference_duplicate_images: true` to send an identical binary image once while its copy remains in the active image window. Later duplicates are sent as references. The option defaults to off and leaves stored history unchanged. To disable an enabled revision, use `reference_duplicate_images: false` in a revision change or a Run override.
+
 ## Execution policy
 
 `execution.environment` sets ordinary command variables, not secrets. Thread and Run maps override per key; an empty string is an explicit empty value. Thread PATCH replaces the whole supplied map, with null/empty clearing that layer. Accepted Runs freeze the overlay and inject it at command dispatch above recipe defaults.

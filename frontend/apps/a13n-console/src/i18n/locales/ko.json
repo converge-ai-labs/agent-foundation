@@ -3937,6 +3937,8 @@
   "Leave empty to create a thread when saving.": "저장할 때 스레드를 생성하려면 비워 두세요.",
   "Leave empty to create a session with Memory disabled.": "메모리를 비활성화한 세션을 생성하려면 비워 두세요.",
   "Context summary": "컨텍스트 요약",
+  "Reference duplicate images": "중복 이미지 참조",
+  "Send later copies of an identical image as references while the first copy remains in context.": "동일한 이미지의 첫 번째 사본이 컨텍스트에 남아 있는 동안에는 이후 사본을 참조로 전송합니다.",
   "Summarize tool": "요약 도구",
   "Let the agent write a summary and continue from a fresh context.": "에이전트가 요약을 작성하고 새 컨텍스트에서 작업을 이어갈 수 있게 합니다.",
   "Automatic context compaction remains available when this tool is off.": "이 도구를 꺼도 자동 컨텍스트 압축은 계속 사용할 수 있습니다.",

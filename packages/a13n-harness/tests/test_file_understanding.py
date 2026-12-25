@@ -30,6 +30,8 @@ from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.profiles import ModelProfile
 from pydantic_ai.toolsets import FunctionToolset
 
+from .test_image_filter import _animated
+
 pytestmark = pytest.mark.anyio
 
 TEXT_ONLY = ModelProfile(
@@ -157,6 +159,51 @@ async def test_attempt_dag_reads_only_for_incompatible_serving_model(streaming):
     assert len(records) == 6 and all(isinstance(record, ModelUsageRecord) for record in records)
     assert [record.source for record in records] == ["agent", *([FILE_UNDERSTANDING_CAPABILITY_ID] * 4), "agent"]
     assert {record.call_id for record in records} == {call.call_id for call in admission.calls}
+
+
+@pytest.mark.parametrize("mime", ["image/png", "image/webp"])
+async def test_image_references_respect_fallback_file_understanding(mime):
+    raw = _image().data if mime == "image/png" else _animated("WEBP", size=(20, 20))
+    images = [BinaryImage(raw, media_type=mime, identifier=name) for name in ("first", "second")]
+    primary_inputs, secondary_inputs, reader_inputs = [], [], []
+
+    def primary(messages, _):
+        primary_inputs.extend(_user_items(messages))
+        raise ModelHTTPError(503, "vision", "temporarily unavailable")
+
+    async def stream_primary(messages, info):
+        yield primary(messages, info)  # pragma: no cover
+
+    async def stream_secondary(messages, _):
+        secondary_inputs.extend(_user_items(messages))
+        yield "done"
+
+    def read(messages, _):
+        reader_inputs.extend(_user_items(messages))
+        return ModelResponse(parts=[TextPart("auxiliary image description")])
+
+    incapable_profile = (
+        TEXT_ONLY if mime == "image/png" else ModelProfile(supported_image_media_types=frozenset({"image/png"}))
+    )
+    provider = AgentMediaUnderstandingProvider(models={"image": FunctionModel(read, model_name="reader")})
+    executable = HarnessBuilder().build(
+        AgentSpec(file_understanding=FileUnderstandingPolicy(), reference_duplicate_images=True),
+        model=FunctionModel(stream_function=stream_primary, model_name="vision"),
+        capabilities=(
+            ModelFallback(
+                FunctionModel(stream_function=stream_secondary, model_name="fallback", profile=incapable_profile)
+            ),
+        ),
+        output_type=str,
+    )
+    result = await executable.run(images, bindings=RunBindings.embedded(file_media_understanding=provider))
+    assert result.output_or_raise() == "done"
+    assert [item for item in primary_inputs if isinstance(item, BinaryContent)] == [images[0]]
+    assert any("Duplicate image omitted" in str(item) for item in primary_inputs)
+    assert [item.media_type for item in reader_inputs if isinstance(item, BinaryContent)] == [mime]
+    assert sum("auxiliary image description" in str(item) for item in secondary_inputs) == 2
+    assert not any("[image:img-" in str(item) for item in secondary_inputs)
+    assert result.state is not None and _user_items(result.state.message_history) == images
 
 
 @pytest.mark.parametrize("guard", ["authority", "budget", "cancellation"])

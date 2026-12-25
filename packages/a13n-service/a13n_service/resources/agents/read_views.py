@@ -19,6 +19,7 @@ type ConfigSection = Literal[
     "model_settings",
     "model_characteristics",
     "summarize",
+    "reference_duplicate_images",
     "instructions",
     "toolsets",
     "skills",

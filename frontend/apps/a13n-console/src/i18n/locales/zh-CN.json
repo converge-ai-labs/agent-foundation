@@ -4118,6 +4118,8 @@
   "Leave empty to create a thread when saving.": "留空则在保存时新建线程。",
   "Leave empty to create a session with Memory disabled.": "留空则新建初始关闭记忆的会话。",
   "Context summary": "上下文摘要",
+  "Reference duplicate images": "引用重复图片",
+  "Send later copies of an identical image as references while the first copy remains in context.": "只要同一张图片的首份副本仍在上下文中，后续副本就以引用的形式发送。",
   "Summarize tool": "摘要工具",
   "Let the agent write a summary and continue from a fresh context.": "允许 Agent 编写摘要，并基于新上下文继续执行。",
   "Automatic context compaction remains available when this tool is off.": "关闭此工具后，自动上下文压缩仍然可用。",

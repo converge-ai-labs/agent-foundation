@@ -3995,6 +3995,8 @@
   "Leave empty to create a thread when saving.": "सहेजते समय Thread बनाने के लिए खाली छोड़ें।",
   "Leave empty to create a session with Memory disabled.": "मेमोरी बंद रखकर Session बनाने के लिए खाली छोड़ें।",
   "Context summary": "संदर्भ सारांश",
+  "Reference duplicate images": "डुप्लिकेट इमेज का संदर्भ दें",
+  "Send later copies of an identical image as references while the first copy remains in context.": "जब तक किसी इमेज की पहली कॉपी संदर्भ में मौजूद है, बाद की समान कॉपियाँ उसके संदर्भ के रूप में भेजी जाती हैं।",
   "Summarize tool": "सारांश टूल",
   "Let the agent write a summary and continue from a fresh context.": "Agent को सारांश लिखकर नए संदर्भ से जारी रखने दें।",
   "Automatic context compaction remains available when this tool is off.": "यह टूल बंद होने पर भी संदर्भ का ऑटोमैटिक कॉम्पैक्शन उपलब्ध रहता है।",

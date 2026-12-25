@@ -149,6 +149,7 @@ async def derive(
             "model": model,
             "model_settings": settings,
             "model_characteristics": parent.model_characteristics if same_model else {},
+            "reference_duplicate_images": same_model and parent.reference_duplicate_images,
             "instructions": instructions,
             "toolsets": toolsets,
             "connection_tools": tuple(connections.values()),

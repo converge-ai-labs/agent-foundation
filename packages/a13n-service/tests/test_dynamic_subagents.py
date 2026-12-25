@@ -358,6 +358,7 @@ async def test_model_and_thinking_defaults_and_cross_model_settings(service, scr
         "parent",
         key,
         model_settings={"thinking": "high", "temperature": 0.2},
+        reference_duplicate_images=True,
         subagents={
             "dynamic": {
                 "enabled": True,
@@ -385,6 +386,7 @@ async def test_model_and_thinking_defaults_and_cross_model_settings(service, scr
             config = thread.agent_snapshot["config"]
         assert config["model"] == expected_model and config["model_settings"]["thinking"] == thinking
         assert ("temperature" in config["model_settings"]) == (expected_model == key)
+        assert config.get("reference_duplicate_images", False) == (expected_model == key)
     with pytest.raises(ToolFailed):
         await operator.spawn(
             Spawn(name="bad", instructions="Role", prompt="Work", thinking="invented-effort"), "bad-thinking"

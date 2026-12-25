@@ -3995,6 +3995,8 @@
   "Leave empty to create a thread when saving.": "Leave empty to create a thread when saving.",
   "Leave empty to create a session with Memory disabled.": "Leave empty to create a session with Memory disabled.",
   "Context summary": "Context summary",
+  "Reference duplicate images": "Reference duplicate images",
+  "Send later copies of an identical image as references while the first copy remains in context.": "Send later copies of an identical image as references while the first copy remains in context.",
   "Summarize tool": "Summarize tool",
   "Let the agent write a summary and continue from a fresh context.": "Let the agent write a summary and continue from a fresh context.",
   "Automatic context compaction remains available when this tool is off.": "Automatic context compaction remains available when this tool is off.",

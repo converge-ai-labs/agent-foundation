@@ -88,6 +88,28 @@ async def test_publication_preserves_fields_and_rejects_stale_heads(service):
     assert (await revision_config(service, current))["instructions"] == "Preserve"
 
 
+async def test_duplicate_image_references_round_trip_and_explicit_disable(service):
+    model = await create_model(service)
+    head = await create_agent(service, "Image references", model, reference_duplicate_images=True)
+    assert (await revision_config(service, head))["reference_duplicate_images"] is True
+    unchanged = await edit(service, head, {"instructions": "Keep the image policy"})
+    assert unchanged.revision.config.reference_duplicate_images
+    disabled = await edit(service, unchanged.agent.model_dump(), {"reference_duplicate_images": False})
+    assert disabled.changed_fields == ("reference_duplicate_images",)
+    assert not disabled.revision.config.reference_duplicate_images
+    assert "reference_duplicate_images" not in await revision_config(service, disabled.agent.model_dump())
+    for revision_id, expected in ((head["default_revision_id"], "true"), (disabled.revision.id, "false")):
+        section = await service.client.get(
+            f"{service.api}/agents/{head['id']}/revisions/{revision_id}",
+            params={"section": "reference_duplicate_images"},
+        )
+        assert section.status_code == 200 and section.json()["text"] == expected
+    assert (
+        AgentConfig(model=model).model_dump_json()
+        == AgentConfig(model=model, reference_duplicate_images=False).model_dump_json()
+    )
+
+
 async def test_historical_base_and_nondefault_publication(service):
     model = await create_model(service)
     head = await create_agent(service, "History", model, instructions="Original", user_questions=True)

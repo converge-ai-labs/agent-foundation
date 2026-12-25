@@ -3937,6 +3937,8 @@
   "Leave empty to create a thread when saving.": "空欄にすると保存時にスレッドを作成します。",
   "Leave empty to create a session with Memory disabled.": "空欄にするとメモリを無効にしたセッションを作成します。",
   "Context summary": "コンテキストの要約",
+  "Reference duplicate images": "重複画像を参照する",
+  "Send later copies of an identical image as references while the first copy remains in context.": "同じ画像の最初のコピーがコンテキストに残っている間は、以降のコピーを参照として送信します。",
   "Summarize tool": "要約ツール",
   "Let the agent write a summary and continue from a fresh context.": "エージェントが要約を作成し、新しいコンテキストで作業を続けられるようにします。",
   "Automatic context compaction remains available when this tool is off.": "このツールを無効にしても、自動コンテキスト圧縮は利用できます。",

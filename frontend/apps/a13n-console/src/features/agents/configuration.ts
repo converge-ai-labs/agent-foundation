@@ -39,6 +39,7 @@ const sectionFields = {
   execution: ["execution"],
   compaction: ["background_compaction"],
   summarize: ["summarize"],
+  imageInput: ["reference_duplicate_images"],
 } as const;
 export type EditorSection = keyof typeof sectionFields | "advanced";
 const commonFields = new Set<string>([...Object.values(sectionFields).flat()]);
@@ -99,6 +100,7 @@ export function buildConfig(
     | "execution"
     | "background_compaction"
     | "summarize"
+    | "reference_duplicate_images"
   >,
   advanced: string,
 ): AgentConfig {
