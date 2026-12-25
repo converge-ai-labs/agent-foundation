@@ -277,7 +277,7 @@ As tabelas são geradas a partir de `Settings`. Contribuidores que alterarem ess
 | `provisioning.cloudflare.enabled`  | `A13N_PROVISIONING__CLOUDFLARE` (campo JSON `enabled`)  | booleano              | default=false                                                                                                                                                                          |
 | `provisioning.cloudflare.wrangler` | `A13N_PROVISIONING__CLOUDFLARE` (campo JSON `wrangler`) | string                | format="path"; default="/usr/local/bin/wrangler"                                                                                                                                       |
 | `provisioning.cloudflare.regctl`   | `A13N_PROVISIONING__CLOUDFLARE` (campo JSON `regctl`)   | string                | format="path"; default="/usr/local/bin/regctl"                                                                                                                                         |
-| `provisioning.cloudflare.image`    | `A13N_PROVISIONING__CLOUDFLARE` (campo JSON `image`)    | string                | `pattern="^ghcr\\.io/converge-ai-labs/a13n-sandbox(@sha256:[0-9a-f]{64}\|:[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?-slim)$"`; default="ghcr.io/converge-ai-labs/a13n-sandbox:1.1.0-slim" |
+| `provisioning.cloudflare.image`    | `A13N_PROVISIONING__CLOUDFLARE` (campo JSON `image`)    | string                | `pattern="^ghcr\\.io/converge-ai-labs/a13n-sandbox(@sha256:[0-9a-f]{64}\|:[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?-slim)$"`; default="ghcr.io/converge-ai-labs/a13n-sandbox:1.2.0-slim" |
 
 ## `memory`
 
