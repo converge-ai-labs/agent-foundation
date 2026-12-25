@@ -719,6 +719,15 @@
     "requirements": "Sign in with an account that can access the requested data. Provider plan and administrator policies may apply."
   },
   {
+    "key": "health-vietnam",
+    "name": "Health Vietnam",
+    "description": "Search evidence-based bilingual clinical guides, WHO Asia-Pacific calculators, 15-language healthcare directory, and clinical knowledge graph.",
+    "url": "https://healthvietnam.com/mcp",
+    "auth": "none",
+    "documentation_url": "https://github.com/healthvietnam/healthvietnam.com",
+    "requirements": "No authentication required. Read-only educational reference data; do not send identifiable personal health information (PHI) in queries."
+  },
+  {
     "key": "hex",
     "name": "Hex",
     "description": "Answer questions with the Hex agent",

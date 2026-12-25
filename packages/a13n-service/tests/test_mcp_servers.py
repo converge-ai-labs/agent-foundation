@@ -75,6 +75,17 @@ def test_deployment_entries_have_unique_keys() -> None:
         TypeAdapter(McpServers).validate_python([entry, entry])
 
 
+def test_health_vietnam_is_packaged_and_searchable() -> None:
+    health = next(server for server in PACKAGED if server.key == "health-vietnam")
+    assert health.name == "Health Vietnam"
+    assert health.url == "https://healthvietnam.com/mcp"
+    assert health.auth == "none" and not health.header_names
+    assert health.documentation_url == "https://github.com/healthvietnam/healthvietnam.com"
+    assert "PHI" in health.requirements
+    page = list_mcp_servers([], query="HEALTH VIETNAM", limit=50, cursor=None)
+    assert health in page.items
+
+
 async def test_photon_is_packaged_and_searchable(service) -> None:  # type: ignore[no-untyped-def]
     photon = next(server for server in PACKAGED if server.key == "photon")
     assert photon.name == "Photon"
