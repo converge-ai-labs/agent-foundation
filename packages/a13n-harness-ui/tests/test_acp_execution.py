@@ -36,7 +36,7 @@ from a13n_harness.pricing import (
 from a13n_harness.usage import BoundedRequestUsage, ModelUsageRecord
 from a13n_harness_ui import acp_execution
 from a13n_harness_ui.acp_auth import AcpAuthRequest, acp_auth, auth_input_scope
-from a13n_harness_ui.acp_execution import AcpTurn, _prior_conversation
+from a13n_harness_ui.acp_execution import AcpTurn, _host_framing, _prior_conversation
 from a13n_harness_ui.acp_sessions import (
     AcpOptionChange,
     AcpOptionPreviewChange,
@@ -51,6 +51,7 @@ from a13n_harness_ui.configuration import canonical_digest
 from a13n_harness_ui.configuration.models import AcpAgentResource
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.mcp_runtime.inputs import Inputs, McpInputResponse
+from a13n_harness_ui.surfaces import ThreadRole
 from acp import RequestError, schema
 from pydantic_ai import RunContext
 from pydantic_ai.agent.spec import AgentSpec
@@ -1769,6 +1770,23 @@ async def test_acp_preview_isolates_defaults_without_changing_public_scope(tmp_p
         await sessions.close()
 
 
+@pytest.mark.parametrize(
+    ("role", "devices", "quiet_marker"),
+    [("ordinary", False, False), ("coordinator", False, True), ("worker", False, True), ("ordinary", True, True)],
+)
+def test_acp_host_framing_scopes_quiet_completion(role: ThreadRole, devices: bool, quiet_marker: bool) -> None:
+    framing = _host_framing(frozenset(), role=role, devices=devices)
+
+    assert "Always give a concise user-facing reply to a direct user message" in framing
+    assert "create_worker, send_thread_message, or post_to_inbox" in framing
+    assert "give a brief status line and report the final result" in framing
+    assert ("[FINISH_SILENTLY]" in framing) is quiet_marker
+    if quiet_marker:
+        assert "only for an automatic or non-user wake" in framing
+        assert "Never use the marker for a direct user message or as a placeholder" in framing
+        assert "own background commands, timers, or subagents" in framing
+
+
 @pytest.mark.real_acp_transport
 async def test_acp_turn_runs_in_harness_and_reuses_session(tmp_path: Path) -> None:
     sessions = AcpSessions()
@@ -1792,7 +1810,7 @@ async def test_acp_turn_runs_in_harness_and_reuses_session(tmp_path: Path) -> No
     def turn() -> AcpTurn:
         return AcpTurn(
             sessions,
-            _resource("questions", "quiet-catalog"),
+            _resource("questions", "host-framing"),
             "digest",
             AcpSessionSetup(cwd=str(tmp_path), instructions=("guide",)),
             events.append,
@@ -2413,6 +2431,33 @@ async def test_acp_does_not_persist_an_unconfirmed_model_change(tmp_path: Path) 
         saved = AcpSessionState.model_validate_json(stored)
         assert saved.options["model"] == "a"
         assert saved.explicit_options == {"model"}
+
+
+@pytest.mark.real_acp_transport
+async def test_acp_tool_completion_wake_gets_prompt_local_quiet_guidance(tmp_path: Path) -> None:
+    from a13n_harness_ui.background_input import background_input
+
+    sessions = AcpSessions()
+    resource = _resource().model_copy(update={"args": (str(_PEER), "ui")})
+
+    def executable(turn: AcpTurn):
+        return HarnessBuilder().build(AgentSpec(), output_type=str | None, plugins=(turn,))
+
+    try:
+        setup = AcpSessionSetup(cwd=str(tmp_path))
+        wake = AcpTurn(sessions, resource, "digest", setup)
+        result = await executable(wake).run(
+            background_input("quiet-host-tool-wake", ("execution-1",), source="tool_execution")
+        )
+        assert result.status == "completed" and result.output is None and wake.silent_exit
+        assert result.state is not None
+
+        human = AcpTurn(sessions, resource, "digest", setup)
+        reply = await executable(human).run("echo-prompt", previous_state=result.state)
+        assert reply.status == "completed" and reply.output is not None
+        assert "[FINISH_SILENTLY]" not in reply.output
+    finally:
+        await sessions.close()
 
 
 @pytest.mark.parametrize("fence_fails", [True, False], ids=["before-dispatch", "after-dispatch"])
@@ -3812,8 +3857,8 @@ async def test_acp_promote_coordinator_retires_ordinary_session_and_refreshes_to
         assert (await app.wait_root_operation(third.receipt_id)).status is RootOperationStatus.completed
         coord_instructions = json.loads(await _latest_reply_text(app, thread.thread_id) or "{}")
         coord_joined = "\n".join(block["text"] for block in coord_instructions["content"])
-        assert "create_worker" in coord_joined
-        assert "summarize the active assignments and end the turn immediately" in coord_joined
+        assert "[FINISH_SILENTLY]" in coord_instructions["content"][0]["text"]
+        assert "summarize the active assignments in a normal reply and end the turn immediately" in coord_joined
         assert "Never use sleep, timers, or polling loops to wait for workers." in coord_joined
         assert (
             str((BUILTIN_COORDINATOR_SKILLS_ROOT.resolve() / "coordinate-worktree-pr" / "SKILL.md").as_posix())

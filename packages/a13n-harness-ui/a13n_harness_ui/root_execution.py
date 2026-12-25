@@ -411,6 +411,7 @@ class RootRunExecutor:
         saved: AcpSessionState | None,
         *,
         goal: GoalCapability | None = None,
+        scheduled: bool = False,
         restart: GracefulRestart | None = None,
         resume_from_restart: bool = False,
     ) -> AcpTurn:
@@ -461,6 +462,8 @@ class RootRunExecutor:
             scratch=not workspaces,
             primary_alias=primary,
             device_aliases=devices,
+            role=composition.role or "ordinary",
+            scheduled=scheduled,
             sessions=self.acp_sessions,
             resource=node.resource,
             digest=acp_session_digest(node, cwd, workspaces[1:], thread_files, composition.role, composition),
@@ -1413,6 +1416,7 @@ class RootRunExecutor:
                     source,
                     admission.acp_state,
                     goal=goal_capability,
+                    scheduled=admission.schedule_origin is not None,
                     restart=self._restart
                     if admission.restart_eligible and self._restart is not None and self._restart.enabled
                     else None,

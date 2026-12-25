@@ -320,9 +320,9 @@ for line in sys.stdin.buffer:
         if STEERING and MODE not in {"ui", "auth"}:
             assert params["systemPrompt"]["mode"] == "append"
             instructions = params["systemPrompt"]["content"]
-            if "quiet-catalog" in FLAGS:
+            if "host-framing" in FLAGS:
                 assert instructions[0]["text"].startswith("## Harness UI Host\n")
-                assert "[FINISH_SILENTLY]" in instructions[0]["text"]
+                assert "[FINISH_SILENTLY]" not in instructions[0]["text"]
                 instructions = instructions[1:]
             assert instructions[0] == {"type": "text", "text": "guide"}
         if MODE == "legacy":
@@ -604,6 +604,13 @@ for line in sys.stdin.buffer:
                     text("SILENTLY]")
                 send(id=ident, result={"stopReason": "end_turn"})
                 continue
+        if MODE == "ui" and message in {"quiet-scheduled-wake", "quiet-host-tool-wake"}:
+            kind = "scheduled Run" if message == "quiet-scheduled-wake" else "Host tool-completion wake"
+            assert "[FINISH_SILENTLY]" not in SYSTEM_PROMPT["content"][0]["text"]
+            assert any(f"an automatic {kind}" in block and "[FINISH_SILENTLY]" in block for block in blocks)
+            text("[FINISH_SILENTLY]")
+            send(id=ident, result={"stopReason": "end_turn"})
+            continue
         if MODE == "ui" and message == "quiet-bracket-text":
             text("[Note] ")
             text("Regular bracketed reply.")

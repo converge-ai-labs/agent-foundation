@@ -115,6 +115,7 @@ from a13n_harness_ui.mcp_runtime.inputs import Inputs
 from a13n_harness_ui.restart import GracefulRestart
 from a13n_harness_ui.schedules.capability import ScheduleCapability
 from a13n_harness_ui.skill_input import format_skill_selection
+from a13n_harness_ui.surfaces import ThreadRole
 from a13n_harness_ui.thread_files import ThreadAttachment, read_retained_attachment
 
 # This adapter release ships Claude Code 2.1.333 with native project AGENTS.md discovery.
@@ -242,7 +243,11 @@ def _format_acp_skills_index(
     return "\n".join(lines)
 
 
-def _host_framing(available_tools: frozenset[str], *, devices: bool = False) -> str:
+def _exposes_quiet_completion(role: ThreadRole, *, devices: bool) -> bool:
+    return role != "ordinary" or devices
+
+
+def _host_framing(available_tools: frozenset[str], *, role: ThreadRole = "ordinary", devices: bool = False) -> str:
     hints = [
         "You are an external ACP agent running inside a13n Harness UI. The Host owns the user-facing WebUI or TUI, "
         "Thread, Project and Coordinator collaboration, the harness-host MCP server, and Harness UI Skills. "
@@ -250,6 +255,10 @@ def _host_framing(available_tools: frozenset[str], *, devices: bool = False) -> 
         "about terminal output, local artifacts, slash commands, or question tools.",
         "Host tool names in these instructions and runtime blocks refer to harness-host MCP tools. "
         "Call each by its exact declared name in your tool catalog.",
+        "Always give a concise user-facing reply to a direct user message. Report the outcome, current status, "
+        "dispatched work, or blockers, even after calling create_worker, send_thread_message, or post_to_inbox.",
+        "Use your runtime's wait or result mechanism for your own background commands, timers, or subagents. "
+        "If your runtime ends the turn to wait, give a brief status line and report the final result when it completes.",
     ]
     if devices:
         hints.append(
@@ -274,11 +283,14 @@ def _host_framing(available_tools: frozenset[str], *, devices: bool = False) -> 
         )
     if "post_to_inbox" in available_tools:
         hints.append("Use harness-host post_to_inbox for cross-chat alerts about results, milestones, or decisions.")
-    hints.append(
-        f"Use {FINISH_SILENTLY_MARKER} on its own line only to end the entire Host prompt without a user-facing "
-        "reply, outside Goal mode and with no pending input. For intermediate waits on your own background tools, "
-        "use the peer's wait or result mechanism and continue the prompt."
-    )
+    if _exposes_quiet_completion(role, devices=devices):
+        hints.append(
+            f"Use {FINISH_SILENTLY_MARKER} on its own line only for an automatic or non-user wake that needs no "
+            "user-facing reply, outside Goal mode and with no pending input. Examples include a Host lifecycle "
+            "notice, a tool-completion wake, a scheduled check with nothing new to report, or a managed worker "
+            "turn already reported via send_thread_message. Never use the marker for a direct user message or as "
+            "a placeholder while waiting on your own background commands, timers, or subagents."
+        )
     return "## Harness UI Host\n\n" + " ".join(hints)
 
 
@@ -778,6 +790,8 @@ class AcpTurn(AbstractHarnessPlugin):
     scratch: bool = field(default=False, kw_only=True)
     primary_alias: str = field(default="thread-files", kw_only=True)
     device_aliases: frozenset[str] = field(default=frozenset(), kw_only=True)
+    role: ThreadRole = field(default="ordinary", kw_only=True)
+    scheduled: bool = field(default=False, kw_only=True)
     emit: Callable[[dict[str, Any]], None] | None = None
     capabilities: Sequence[AbstractCapability[AgentContext]] = ()
     toolsets: Sequence[AbstractToolset[AgentContext]] = ()
@@ -1485,7 +1499,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     )
                     skills_index = _format_acp_skills_index(skill_catalog, self.resource.preset, self.primary_alias)
                     session_instructions = (
-                        _host_framing(tool_names, devices=bool(self.device_aliases)),
+                        _host_framing(tool_names, role=self.role, devices=bool(self.device_aliases)),
                         *self.setup.instructions,
                         *workspace_guidance,
                         *(await scope.instructions()),
@@ -1879,6 +1893,20 @@ class AcpTurn(AbstractHarnessPlugin):
                     automatic_input = completion_input and not continuing
                     if self._stop_requested or pause_before_prompt(None if steers or automatic_input else prompt):
                         return schema.PromptResponse(stop_reason="cancelled")
+                    wake = None
+                    if self.scheduled and not continuing:
+                        wake = "an automatic scheduled Run"
+                    elif automatic_input and not _exposes_quiet_completion(
+                        self.role, devices=bool(self.device_aliases)
+                    ):
+                        wake = "an automatic Host tool-completion wake"
+                    if wake is not None:
+                        # This hint applies to one prompt, outside tracked session context.
+                        hidden = (
+                            *hidden,
+                            f"This prompt is {wake}. If it needs no user-facing reply and there is no pending input, "
+                            f"you may end this prompt with only {FINISH_SILENTLY_MARKER} on its own line outside Goal mode.",
+                        )
                     blocks = prompt
                     completion_requests: list[tuple[int, list[ContentItem]]] = []
                     if continuing:
