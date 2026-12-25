@@ -153,14 +153,14 @@ async def test_console_fallback_and_unmatched_api_have_separate_bounded_metrics(
     before_static = measured(reader, "http.server.request.duration", static)
     before_headers = measured(reader, "a13n.http.response_start.duration")
     async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="https://service.test") as client:
-        for path in ("/threads/private-thread?code=private-code", "/assets/app.js", "/api-not-a-namespace"):
+        for path in ("/threads/TESTSECRET-thread?code=TESTSECRET-code", "/assets/app.js", "/api-not-a-namespace"):
             assert (await client.get(path)).status_code == 200
-        for path in ("/api", "/api/v1/private-route"):
+        for path in ("/api", "/api/v1/TESTSECRET-route"):
             assert (await client.get(path)).status_code == 404
     assert measured(reader, "http.server.request.duration", api) == before_api + 2
     assert measured(reader, "http.server.request.duration", static) == before_static + 3
     assert measured(reader, "a13n.http.response_start.duration") == before_headers
-    assert "private-" not in str(messages(logged, "Request finished"))
+    assert "TESTSECRET-" not in str(messages(logged, "Request finished"))
 
 
 async def test_a_run_is_logged_and_counted_from_its_request_to_its_seal(

@@ -423,7 +423,9 @@ async def test_github_validate_and_create_limit_the_repacked_archive(service, mo
 async def test_github_imports_are_bounded_and_preconditions_come_first(service) -> None:  # type: ignore[no-untyped-def]
     # The archive host GitHub redirects to is checked like any other destination.
     with github_server(archive(REPOSITORY), download="http://127.0.0.1:9") as (url, requests):
-        policy = EndpointPolicy.from_http_origins(require_https=True, http_origins=(url,))
+        policy = EndpointPolicy.from_http_origins(require_https=True, http_origins=(url,)).for_run(
+            service.runtime.endpoint_policy.configuration
+        )
         github = GitHub(policy, timeout=5, max_bytes=1 << 24, api_url=url)
         denied = await refused(import_skill(service, github, SOURCE))
     assert (denied.code, denied.details) == ("unavailable", {"dependency": "github"})

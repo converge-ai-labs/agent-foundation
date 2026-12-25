@@ -9,7 +9,7 @@ from a13n_service.infra import images
 from a13n_service.infra.db import short_session
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.http import LOGIN_SESSION_ONLY, IfMatch, PageLimit, answer_headers, etag_responses, tagged
-from a13n_service.settings import Settings
+from a13n_service.settings import Settings, oidc_endpoint_policy
 from a13n_service.tenancy import api_keys, invite_links, oidc, users
 from a13n_service.tenancy.access import Authenticated, login_session_required, organization_count
 from a13n_service.tenancy.audit import list_account_events
@@ -147,7 +147,11 @@ async def logout(
     settings = runtime.settings
     provider_id = credential.oidc_provider_id
     if provider_id is not None and (provider := settings.auth.oidc.providers.get(provider_id)) is not None:
-        url = await oidc.logout_redirect(provider, post_logout_redirect_uri=f"{settings.server.public_origin}/login")
+        url = await oidc.logout_redirect(
+            provider,
+            policy=oidc_endpoint_policy(provider.issuer, deployment=settings.providers.endpoint_policy),
+            post_logout_redirect_uri=f"{settings.server.public_origin}/login",
+        )
         if url is not None:
             return LogoutRedirect(logout_url=url)
     response.status_code = 204
@@ -215,6 +219,7 @@ async def start_oidc_sign_in(request: Request, provider_id: str, runtime: Curren
             runtime.redis,
             provider_id,
             provider,
+            policy=oidc_endpoint_policy(provider.issuer, deployment=settings.providers.endpoint_policy),
             redirect_uri=_oidc_callback_url(settings, provider_id),
             return_to=destinations[0] if len(destinations) == 1 else "/",
         )
@@ -269,7 +274,13 @@ async def finish_oidc_sign_in(request: Request, provider_id: str, runtime: Curre
             raise oidc.Failure(stage, oidc.Reason.ISSUER_MISMATCH)
 
         stage = oidc.Stage.TOKEN_EXCHANGE
-        identity = await oidc.exchange(provider, flow, redirect_uri=redirect_uri, code=codes[0])
+        identity = await oidc.exchange(
+            provider,
+            flow,
+            policy=oidc_endpoint_policy(provider.issuer, deployment=settings.providers.endpoint_policy),
+            redirect_uri=redirect_uri,
+            code=codes[0],
+        )
         stage = oidc.Stage.PROVISION
         result = await oidc.sign_in(runtime.storage, runtime.access, settings, provider_id, provider, identity)
         response = _oidc_redirect(flow.return_to)
@@ -306,7 +317,8 @@ async def finish_oidc_sign_in(request: Request, provider_id: str, runtime: Curre
 async def oidc_backchannel_logout(request: Request, provider_id: str, runtime: CurrentRuntime) -> Response:
     """Revoke OIDC login sessions on receipt of a signed Logout Token from their provider."""
     headers = {"Cache-Control": "no-store"}
-    provider = runtime.settings.auth.oidc.providers.get(provider_id)
+    settings = runtime.settings
+    provider = settings.auth.oidc.providers.get(provider_id)
     content_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
     if provider is None or content_type != "application/x-www-form-urlencoded":
         return Response(status_code=400, headers=headers)
@@ -321,7 +333,11 @@ async def oidc_backchannel_logout(request: Request, provider_id: str, runtime: C
             return Response(status_code=400, headers=headers)
         # Apply the separate IdP budget after parsing the form, before fetching discovery or JWKS.
         await limit_oidc_backchannel(request, runtime, provider_id)
-        target = await oidc.verify_logout_token(provider, tokens[0])
+        target = await oidc.verify_logout_token(
+            provider,
+            tokens[0],
+            policy=oidc_endpoint_policy(provider.issuer, deployment=settings.providers.endpoint_policy),
+        )
     except (UnicodeDecodeError, oidc.Failure):
         return Response(status_code=400, headers=headers)
     await oidc.revoke_logout_sessions(runtime.storage, provider_id, provider, target)

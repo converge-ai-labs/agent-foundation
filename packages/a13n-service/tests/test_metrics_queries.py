@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from urllib.parse import parse_qs
 
 import pytest
+from a13n_harness import RunConfiguration
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_service.infra.db import transaction
 from a13n_service.infra.errors import ServiceError
@@ -19,6 +20,7 @@ from a13n_service.tenancy.tables import GrantRow, PrincipalRow
 from pydantic import ValidationError
 
 pytestmark = pytest.mark.anyio
+LOOPBACK_POLICY = EndpointPolicy(configuration=RunConfiguration(private_network_access="allow_local"))
 RESULT = {"status": "success", "data": {"resultType": "matrix", "result": []}}
 
 
@@ -202,7 +204,7 @@ async def test_custom_and_private_environment_queries_have_independent_authority
 async def test_query_failures_do_not_forward_upstream_details_or_redirects(status, code):
     async with backend(status=status, payload={"error": "credential-fixture"}) as (endpoint, calls):
         with pytest.raises(ServiceError) as error:
-            await Queries().execute(EndpointPolicy(), Destination(endpoint), InstantQuery(expression="up"))
+            await Queries().execute(LOOPBACK_POLICY, Destination(endpoint), InstantQuery(expression="up"))
         assert error.value.code == code
         assert "credential-fixture" not in str(error.value)
         assert len(calls) == 1
@@ -220,7 +222,7 @@ async def test_query_response_bounds(payload, max_bytes, code):
     async with backend(payload=payload) as (endpoint, _):
         with pytest.raises(ServiceError) as error:
             await Queries(max_bytes=max_bytes).execute(
-                EndpointPolicy(), Destination(endpoint), InstantQuery(expression="up")
+                LOOPBACK_POLICY, Destination(endpoint), InstantQuery(expression="up")
             )
         assert error.value.code == code
 
@@ -235,7 +237,7 @@ async def test_query_capacity_is_released_after_cancellation_and_timeout():
 
     async with backend(wait=blocked) as (endpoint, _):
         queries = Queries(concurrency=1, timeout=1)
-        args = EndpointPolicy(), Destination(endpoint), InstantQuery(expression="up")
+        args = LOOPBACK_POLICY, Destination(endpoint), InstantQuery(expression="up")
         running = asyncio.create_task(queries.execute(*args))
         await asyncio.wait_for(arrived.wait(), 2)
         with pytest.raises(ServiceError) as error:
@@ -268,11 +270,13 @@ def test_query_ranges_are_bounded(values):
         RangeQuery(expression="up", **values)
 
 
-async def test_query_endpoint_policy_is_checked_before_network():
-    from a13n_harness import RunConfiguration
-
+@pytest.mark.parametrize(
+    "configuration",
+    [RunConfiguration(), RunConfiguration(allowed_hosts={"other.invalid"}, private_network_access="allow_local")],
+)
+async def test_query_endpoint_policy_is_checked_before_network(configuration):
     async with backend() as (endpoint, calls):
-        policy = EndpointPolicy(configuration=RunConfiguration(allowed_hosts={"other.invalid"}))
+        policy = EndpointPolicy(configuration=configuration)
         with pytest.raises(ServiceError) as error:
             await Queries().execute(policy, Destination(endpoint), InstantQuery(expression="up"))
         assert error.value.code == "unavailable"
@@ -450,7 +454,7 @@ async def test_fixed_source_reuses_tcp_but_not_credentials_or_cookies_across_que
             for workspace, token in (("own", "old"), ("own", "new"), ("other", "separate")):
                 request = InstantQuery(expression="up")
                 destination = Destination(endpoint, {"Authorization": f"Bearer {token}"}, source=(workspace, "source"))
-                assert (await queries.execute(EndpointPolicy(), destination, request)).status == "success"
+                assert (await queries.execute(LOOPBACK_POLICY, destination, request)).status == "success"
             assert len(connections) == 2 and len(calls) == 3
             assert checked == [endpoint + "/api/v1/query"] * 3
             assert [headers["authorization"] for _, headers, _ in calls] == [

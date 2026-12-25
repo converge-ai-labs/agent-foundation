@@ -225,7 +225,15 @@ class ModelProviderDefinition[C: ProviderConfiguration, K: BaseModel](ProviderDe
         api = model_api or self.supported_model_apis[0]
         if api not in self.supported_model_apis:
             raise ValueError("the Model API is not supported by this Provider")
-        constructor = self.build_model or MODEL_APIS[api].build
+        policy = endpoint_policy or EndpointPolicy()
+        run_configuration = policy.configuration if isinstance(policy, EndpointPolicy) else None
+        native_typesafe = self.build_model is None and api == "typesafe.system_one"
+        if native_typesafe and run_configuration is not None:
+            from ...models.typesafe import ConfiguredTypeSafeModel
+
+            constructor = partial(ConfiguredTypeSafeModel, configuration=run_configuration)
+        else:
+            constructor = self.build_model or MODEL_APIS[api].build
         if media_profile is not None:
             profile = apply_media_profile({}, media_profile)
             try:
@@ -237,7 +245,6 @@ class ModelProviderDefinition[C: ProviderConfiguration, K: BaseModel](ProviderDe
                 ) from None
             constructor = partial(constructor, profile=profile)
         connection = self.bind(configuration, credential, extra_headers=extra_headers)
-        policy = endpoint_policy or EndpointPolicy()
         if (
             api == "bedrock.converse"
             and isinstance(policy, EndpointPolicy)
@@ -279,7 +286,9 @@ class ModelProviderDefinition[C: ProviderConfiguration, K: BaseModel](ProviderDe
             if isinstance(model, ResponsesModel):
                 model.endpoint_policy = policy
                 model.max_response_bytes = max_response_bytes
-            return configured_model(model, policy.configuration) if isinstance(policy, EndpointPolicy) else model
+            if not native_typesafe and run_configuration is not None:
+                return configured_model(model, run_configuration)
+            return model
         except BaseException as error:
             with move_on_after(5, shield=True):
                 await native.__aenter__()

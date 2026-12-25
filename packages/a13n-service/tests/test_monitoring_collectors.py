@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 
 import pytest
+from a13n_harness.configuration import RunConfiguration
 from a13n_harness.providers.endpoint_policy import EndpointPolicy, EndpointPolicyError
 from a13n_harness.providers.environment.remote_envd.configuration import (
     HttpEnvdConnectionConfiguration,
@@ -29,7 +30,8 @@ from .test_metrics_queries import backend, builder
 from .test_monitoring_proxy import controlled, external_row, ineligible_rows
 
 pytestmark = [pytest.mark.anyio, pytest.mark.skipif(os.name != "posix", reason="collector writers use POSIX locks")]
-POLICY = EndpointPolicy()
+LOOPBACK = RunConfiguration(private_network_access="allow_local")
+POLICY = EndpointPolicy(configuration=LOOPBACK)
 
 
 def configuration(path, endpoint="http://127.0.0.1:9", *, writer=True):
@@ -103,7 +105,9 @@ async def test_atomic_file_reload_uses_protected_credentials_and_preserves_opera
 
 
 async def test_http_reload_exception_is_explicit_and_scoped_to_this_origin(tmp_path, monkeypatch):
-    policy = EndpointPolicy.from_http_origins(require_https=True, http_origins=["http://existing.example"])
+    policy = EndpointPolicy.from_http_origins(require_https=True, http_origins=["http://existing.example"]).for_run(
+        LOOPBACK
+    )
     async with backend() as (endpoint, calls):
         config = configuration(tmp_path, endpoint)
         with pytest.raises(EndpointPolicyError, match="HTTPS"):

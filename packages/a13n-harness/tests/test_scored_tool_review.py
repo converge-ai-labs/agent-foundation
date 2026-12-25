@@ -10,9 +10,11 @@ import pytest
 from a13n_harness import RunBindings
 from a13n_harness._review_context import REVIEW_HISTORY_ID, ReviewHistory
 from a13n_harness.capabilities import AgentToolReviewer, ToolReviewAssessment, ToolReviewConfig, ToolReviewError
+from a13n_harness.errors import RunError
 from a13n_harness.providers.model import routes
 from a13n_harness.providers.model.credentials import ApiKeyCredential
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
+from pydantic_ai import Agent, ImageUrl
 from pydantic_ai.models.typesafe import TypeSafeModel
 
 from .test_tool_review import _build
@@ -38,6 +40,28 @@ def _wire_model(monkeypatch, handler):
         routes, "create_model_http_client", lambda **kwargs: httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
     )
     return routes.build_api_key_model("typesafe:jev-latest", ApiKeyCredential(api_key="fixture"))
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_native_jev_rejects_local_media_download_before_provider_io(monkeypatch, stream):
+    class Review(BaseModel):
+        accepted: bool
+
+    def unexpected_request(request):
+        pytest.fail("unauthorized media reached the provider")
+
+    model = await _wire_model(monkeypatch, unexpected_request)
+    assert isinstance(model, TypeSafeModel)
+    evaluator = Agent(model, output_type=Review)
+    prompt = ["Review the image.", ImageUrl("https://media.example/image.png", force_download="allow-local")]
+    async with model:
+        with pytest.raises(RunError, match="native media downloads from private addresses"):
+            if stream:
+                async with evaluator.run_stream_events(prompt) as events:
+                    async for _ in events:
+                        pass
+            else:
+                await evaluator.run(prompt)
 
 
 def _answer(score, confidence=0.9):

@@ -257,13 +257,16 @@ _ENTRA_V2_ISSUER = re.compile(
 )
 
 
-def oidc_endpoint_policy(issuer: str) -> EndpointPolicy:
+def oidc_endpoint_policy(issuer: str, *, deployment: EndpointPolicy | None = None) -> EndpointPolicy:
     parts = urlsplit(issuer)
     hostname = parts.hostname or ""
     local = parts.scheme == "http" and (hostname in (*LOOPBACK_NAMES, "::1") or hostname.endswith(".localhost"))
-    return EndpointPolicy.from_http_origins(
+    issuer_policy = EndpointPolicy.from_http_origins(
         require_https=True, http_origins=(f"http://{parts.netloc}",) if local else ()
     )
+    if deployment is None:
+        return issuer_policy
+    return replace(deployment, require_https=True, allowed_http_origins=issuer_policy.allowed_http_origins)
 
 
 # OAuth 2.0 scope-token excludes spaces, quotes and backslashes.

@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from unittest.mock import Mock
 
 import pytest
+from a13n_harness.configuration import RunConfiguration
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_service.providers.metrics import Destination
 from a13n_service.runs.environments.monitoring.export import Exporter, Projection
@@ -15,6 +16,8 @@ from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import (
 from opentelemetry.sdk.metrics.export import Sum
 
 from .test_monitoring_history import NOW, report
+
+LOOPBACK_POLICY = EndpointPolicy(configuration=RunConfiguration(private_network_access="allow_local"))
 
 
 def metric(data, name):
@@ -127,7 +130,7 @@ async def current():
 
 @pytest.mark.anyio
 async def test_export_queue_is_bounded_and_checks_current_owner(monkeypatch):
-    exporter = Exporter(EndpointPolicy())
+    exporter = Exporter(LOOPBACK_POLICY)
     acquire_client = Mock(wraps=exporter.http.client)
     monkeypatch.setattr(exporter.http, "client", acquire_client)
     data = Projection("ws_test", "env_test", "device-test").encode(report(), observed_at=NOW)
@@ -160,7 +163,7 @@ async def test_export_queue_is_bounded_and_checks_current_owner(monkeypatch):
 
 @pytest.mark.anyio
 async def test_export_rechecks_a_stored_source_after_acquiring_its_client(monkeypatch):
-    exporter = Exporter(EndpointPolicy())
+    exporter = Exporter(LOOPBACK_POLICY)
     original = exporter.http.client
     admitted = True
 
@@ -193,7 +196,7 @@ async def test_export_rechecks_a_stored_source_after_acquiring_its_client(monkey
 @pytest.mark.anyio
 async def test_sources_keep_their_own_endpoint_credentials_and_identity(monkeypatch):
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "authorization=ambient-secret")
-    exporter = Exporter(EndpointPolicy())
+    exporter = Exporter(LOOPBACK_POLICY)
     async with receiver() as (first, calls_a), receiver() as (second, calls_b):
         headers = {"authorization": "Bearer source-a"}
         exporter.submit(
@@ -229,7 +232,7 @@ async def test_failed_redirected_and_partial_exports_are_observable_without_retr
     receipt = ExportMetricsServiceResponse()
     if partial:
         receipt.partial_success.rejected_data_points = 1
-    exporter = Exporter(EndpointPolicy())
+    exporter = Exporter(LOOPBACK_POLICY)
     async with receiver(status=status, receipt=receipt) as (endpoint, calls):
         exporter.submit(
             Projection("ws_test", "env_test", "device-test").encode(report(), observed_at=NOW),
@@ -250,7 +253,7 @@ async def test_failed_redirected_and_partial_exports_are_observable_without_retr
 
 @pytest.mark.anyio
 async def test_shutdown_discards_queue_and_future_submissions():
-    exporter = Exporter(EndpointPolicy())
+    exporter = Exporter(LOOPBACK_POLICY)
     data = Projection("ws_test", "env_test", "device-test").encode(report(), observed_at=NOW)
     destination = Destination("http://127.0.0.1:9/v1/metrics")
     exporter.submit(data, destination, current)
@@ -400,7 +403,7 @@ async def test_full_inventory_export_obeys_byte_budget_including_inflight(monkey
     size = len(encode_metrics(data).SerializeToString())
     assert 256 * 1024 < size < Exporter.MAX_BYTES
     assert Exporter.MAX_BUFFERED_BYTES == 32 * 1024 * 1024
-    exporter = Exporter(EndpointPolicy())
+    exporter = Exporter(LOOPBACK_POLICY)
     monkeypatch.setattr(exporter, "MAX_BUFFERED_BYTES", size * 2)
     entered, release = asyncio.Event(), asyncio.Event()
 
@@ -436,7 +439,7 @@ async def test_full_inventory_export_obeys_byte_budget_including_inflight(monkey
 async def test_slow_destination_does_not_block_others_and_shutdown_accounts_in_flight():
     from a13n_service.runs.environments.monitoring.export import ExportHealth
 
-    exporter = Exporter(EndpointPolicy())
+    exporter = Exporter(LOOPBACK_POLICY)
     data = Projection("ws_test", "env_test", "device-test").encode(report(), observed_at=NOW)
     blocked, fast = ExportHealth(), ExportHealth()
     started, delivered, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -479,7 +482,7 @@ async def test_slow_destination_does_not_block_others_and_shutdown_accounts_in_f
 
 @pytest.mark.anyio
 async def test_fixed_otlp_source_reuses_keepalive_but_rechecks_fence():
-    exporter = Exporter(EndpointPolicy())
+    exporter = Exporter(LOOPBACK_POLICY)
     connections = []
     admitted = True
 

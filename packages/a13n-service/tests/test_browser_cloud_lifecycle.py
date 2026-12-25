@@ -158,7 +158,9 @@ async def test_connect_validates_authority_without_disclosing_supplier_query(mon
     seen = []
     sentinel = object()
 
-    async def connect(url, *, timeout, discover):
+    async def connect(url, *, timeout, discover, headers, endpoint_policy):
+        assert headers is None
+        assert endpoint_policy is provider.api.policy
         seen.append((url, timeout, discover))
         return sentinel
 
@@ -203,7 +205,7 @@ async def test_browserbase_pending_is_not_ready_and_delete_requires_terminal():
 async def test_connect_error_does_not_expose_credential(monkeypatch):
     from a13n_service.providers.browser.cloud import Chromium
 
-    async def connect(url, *, timeout, discover):
+    async def connect(url, *, timeout, discover, headers, endpoint_policy):
         raise ValueError(url)
 
     monkeypatch.setattr(Chromium, "connect", connect)
@@ -700,7 +702,9 @@ async def test_browser_use_connect_uses_shared_connector_and_sanitizes_errors(mo
     sentinel = object()
     seen = []
 
-    async def connect(url, *, timeout, discover):
+    async def connect(url, *, timeout, discover, headers, endpoint_policy):
+        assert headers is None
+        assert endpoint_policy is provider.api.policy
         seen.append((url, timeout, discover))
         if len(seen) > 1:
             raise ValueError(url)
