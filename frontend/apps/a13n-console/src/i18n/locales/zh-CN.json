@@ -4999,6 +4999,8 @@
   "Export interval": "导出间隔",
   "Wait before backgrounding": "转入后台前的等待时间",
   "Review timeout": "审查超时",
+  "Compaction model (optional)": "压缩模型（可选）",
+  "Realtime calls need a text model for summaries. Other runs use the agent model by default.": "实时通话需要文本模型来生成摘要。其他运行默认使用智能体模型。",
   "Wait for compaction at": "触发压缩等待的阈值",
   "Cost limit": "费用上限",
   "{{size}} produced": "已产生 {{size}}",

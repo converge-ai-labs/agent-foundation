@@ -46,7 +46,7 @@ from a13n_harness.capabilities import (
     UserInteractionCapability,
 )
 from a13n_harness.capabilities.web import WebCapability
-from a13n_harness.compaction import CompactionOperator
+from a13n_harness.compaction import CompactionOperator, CompactionResult, CompactionTarget
 from a13n_harness.environment import DynamicEnvironmentCapability
 from a13n_harness.live import HarnessLiveStream, LiveWebRTC
 from a13n_harness.metering import ModelUsageBinding
@@ -115,6 +115,16 @@ class ResolvedAgent:
     connections: Mapping[str, toolsets.ConnectionInfo]
     subagents: Mapping[str, "ResolvedSubagent"]
     auto_prompt_cache: AutoPromptCachePolicy = DEFAULT_AUTO_PROMPT_CACHE
+
+    compaction_model: ResolvedModel | None = None
+
+    def compaction_target(self) -> CompactionTarget | None:
+        model = self.compaction_model
+        if model is None:
+            return None
+        return CompactionTarget(
+            model.key, model.config.model_name, model.provider.type, _settings(model, {}, self.auto_prompt_cache)
+        )
 
     def agents(self) -> Iterator["ResolvedAgent"]:
         """This agent and every agent of its inline graph, possibly repeated."""
@@ -196,6 +206,10 @@ async def resolve(
         model_settings(
             primary.config, primary.provider, config.model_settings, registry=registry, field="model_settings"
         )
+        target = None if config.compaction_model is None else await model(config.compaction_model)
+        if target is not None:
+            require_request_model(target, field="compaction_model")
+            model_settings(target.config, target.provider, {}, registry=registry, field="compaction_model")
         reviewer = None if config.reviewer is None else await model(config.reviewer.model)
         if reviewer is not None and config.reviewer is not None:
             require_request_model(reviewer, field="reviewer.model")
@@ -212,6 +226,7 @@ async def resolve(
             revision_id=revision_id,
             config=config,
             model=primary,
+            compaction_model=target,
             reviewer=reviewer,
             media=await resolve_readers(
                 scope.workspace_id, config.media_understanding, defaults, model, registry=registry
@@ -261,6 +276,7 @@ async def open_realtime(
     *,
     bindings: RunBindings,
     previous_state: HarnessState | None = None,
+    compaction_result: CompactionResult | None = None,
     model_settings: RealtimeModelSettings | None = None,
     usage_limits: UsageLimits | None = None,
     webrtc: LiveWebRTC | None = None,
@@ -281,6 +297,7 @@ async def open_realtime(
             model_settings=model_settings,
             bindings=bindings,
             previous_state=previous_state,
+            compaction_result=compaction_result,
             usage_limits=usage_limits,
             memory_context_bytes=runtime.settings.memory.context_bytes,
             # The Service transcript retains asset IDs; no need to accumulate raw image bytes here.

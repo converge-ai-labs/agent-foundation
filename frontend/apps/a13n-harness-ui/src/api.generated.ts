@@ -6443,6 +6443,7 @@ export interface components {
              */
             enabled?: boolean;
             model?: components["schemas"]["ResourceId"] | null;
+            compaction_model?: components["schemas"]["ResourceId"] | null;
             /**
              * Thinking
              * @default low

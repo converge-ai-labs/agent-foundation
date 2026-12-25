@@ -837,6 +837,8 @@ class HarnessUiApp:
             self._api_keys,
             self._configurations.current,
             configuration_path.expanduser().resolve().parent if configuration_path is not None else None,
+            compaction=self._compaction,
+            resolver=self._utility_resolver,
         )
         self._devices = devices
         self._environment_monitoring = environment_monitoring
@@ -1160,6 +1162,16 @@ class HarnessUiApp:
         *,
         configuration: RunConfiguration | None = None,
     ) -> tuple[Model, ResolvedModelRecipe]:
+        resolver, key, recipe = self._utility_resolver(source, model_id, configuration=configuration)
+        return await resolver.resolve(key, thread_id=thread_id), recipe
+
+    def _utility_resolver(
+        self,
+        source: LoadedHarnessUiConfiguration,
+        model_id: str,
+        *,
+        configuration: RunConfiguration | None = None,
+    ) -> tuple[HarnessUiModelResolver, str, ResolvedModelRecipe]:
         recipe = AgentCompositionResolver(self._catalog).model_recipe(source.models[model_id], source)
         key = model_recipe_id(recipe)
         resolver = HarnessUiModelResolver(
@@ -1168,7 +1180,7 @@ class HarnessUiApp:
             subscription_sources=self._subscription_sources,
             configuration=configuration or source.document.run_configuration,
         )
-        return await resolver.resolve(key, thread_id=thread_id), recipe
+        return resolver, key, recipe
 
     async def suggest_chat_title(self, thread_id: str, *, model_id: str | None = None) -> str:
         async with self._operation():

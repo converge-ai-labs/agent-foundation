@@ -52,6 +52,8 @@ from pydantic_ai.usage import RequestUsage, RunUsage, UsageLimits
 
 from a13n_harness._run_stream import HarnessRunStream, _usage_limit_details
 from a13n_harness._usage_pricing import _cost_source, price_response
+from a13n_harness.capabilities.context import _confirm_compaction
+from a13n_harness.compaction import COMPACTION_CAPABILITY_ID, CompactionResult, _CompactionState
 from a13n_harness.context import AgentContext, RunBindings
 from a13n_harness.environment.sources import EnvironmentEntry
 from a13n_harness.errors import PluginError, RunError
@@ -65,6 +67,7 @@ from a13n_harness.model_context import (
     ModelContextRequestKind,
     _NoticeBoundary,
     _project_model_context,
+    _requires_exact_history,
 )
 from a13n_harness.plugins import PluginRunExchange
 from a13n_harness.providers.model.realtime import (
@@ -214,6 +217,17 @@ class _LiveCapability(AbstractCapability[AgentContext]):
             # Run-step managers retain the wrapper installed on the live dispatcher.
             manager.root_capability = _LiveDeferredResults(manager.root_capability, self)
             self.prepare_dispatcher = False
+            # Only the real dispatcher owns restoration. WebRTC signaling also
+            # resolves instructions, but has no session or durable tool manager.
+            state = await ctx.deps.state.read(COMPACTION_CAPABILITY_ID, _CompactionState, version="1")
+            if (
+                state is not None
+                and state.restoration_pending
+                and not ctx.deps._tool_executions.history_calls
+                and not _requires_exact_history(ctx.messages)
+            ):
+                await _confirm_compaction(ctx, state)
+                self._initial_instructions = None
         if self._initial_instructions is not None:
             return self._initial_instructions
         projection = await _project_model_context(
@@ -427,6 +441,7 @@ class HarnessLiveStream(HarnessRunStream[None]):
         default_environment: str | None = None,
         bindings: RunBindings | None = None,
         previous_state: HarnessState | None = None,
+        compaction_result: CompactionResult | None = None,
         audio_retention: AudioRetention = "transcript_only",
         retain_images_max: int | Literal["auto"] | None = "auto",
         desktop: LiveDesktopConfig | None = None,
@@ -450,6 +465,7 @@ class HarnessLiveStream(HarnessRunStream[None]):
             default_environment=default_environment,
             bindings=bindings,
             previous_state=previous_state,
+            compaction_result=compaction_result,
             tool_recovery="never",
             usage=usage,
             usage_limits=usage_limits,
@@ -716,9 +732,8 @@ class HarnessLiveStream(HarnessRunStream[None]):
         if initial_input is not None and not isinstance(initial_input, str):
             raise RunError("Live plugin input must be text.", code="live_input_unsupported")
         self.context.usage_attribution.model_usage_coverage = "responses_only"
-        self._initial_history = await self.context._storage.resolve_messages(self._initial_history)
-        self._latest_messages = self._initial_history
-        self._new_message_index = len(self._initial_history)
+        history, marker = await self._hydrate_history()
+        await self._publish_history(history, marker)
         bridge = self._bridge = _LiveCapability(self)
         if self.desktop is not None:
             object.__setattr__(self.context, "_live_desktop", self.desktop._binding)

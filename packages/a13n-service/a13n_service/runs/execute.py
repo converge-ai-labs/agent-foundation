@@ -43,7 +43,7 @@ from a13n_harness import (
 )
 from a13n_harness.capabilities import MemoryCursors
 from a13n_harness.capabilities.steering import steering_input_ids, without_input
-from a13n_harness.compaction import CompactionResult
+from a13n_harness.compaction import CompactionBasis, CompactionResult, prepare_live_compaction
 from a13n_harness.content import request_input_content
 from a13n_harness.environment import EnvironmentFileRef
 from a13n_harness.environment.errors import EnvironmentProviderError, EnvironmentProviderErrorCategory
@@ -206,6 +206,7 @@ class _Plan:
     child_messages: bool
     background_compaction: bool
     compaction_result: CompactionResult | None
+    failed_compaction: CompactionBasis | None
     configuration: RunConfiguration
     request_context: RequestContext
     source_entry_id: str | None
@@ -524,7 +525,11 @@ async def _plan(runtime: Runtime, lease: Lease) -> _Plan:
         # Space organization keeps its memory-only surface and completes calls within the round.
         retain_tools = thread.purpose == "conversation"
         root_compaction = thread.origin != "child" and thread.agent_snapshot is None and retain_tools
-        background_compaction = root_compaction and resolved.config.background_compaction.enabled
+        background_compaction = (
+            root_compaction
+            and resolved.config.background_compaction.enabled
+            and (not lease.realtime or resolved.compaction_model is not None)
+        )
     own, base, tail = await asyncio.gather(
         checkpoints.load_state(runtime.objects, checkpoint),
         checkpoints.load_state(runtime.objects, baseline_checkpoint),
@@ -559,6 +564,9 @@ async def _plan(runtime: Runtime, lease: Lease) -> _Plan:
         app_id=app_id,
         background_compaction=background_compaction,
         compaction_result=compaction.result if compaction is not None else None,
+        failed_compaction=compaction.input.basis
+        if compaction is not None and compaction.status == "failed" and (lease.realtime or not background_compaction)
+        else None,
         retain_tools=retain_tools,
         subagent_controls=subagent_controls,
         child_messages=child_messages,
@@ -760,7 +768,7 @@ class _Attempt:
                 runtime.compactions,
                 lease,
                 Selection(
-                    plan.agent.model,
+                    plan.agent.compaction_model or plan.agent.model,
                     self._call_context(),
                     plan.principal.id,
                     plan.request_context,
@@ -771,6 +779,8 @@ class _Attempt:
             if plan.background_compaction
             else None
         )
+        if self.compaction is not None:
+            self.compaction.target = plan.agent.compaction_target()
         self.usage = UsageBuffer(self.check.calls, default_model=plan.agent.model if self.realtime_protocol else None)
         self.usage_reporter = DeltaReporter(
             runtime.storage, lease.run_id, lease.attempt_id, self.usage, check=self.check.reconcile
@@ -1136,6 +1146,7 @@ class _Attempt:
                 bindings=replace(bindings, model_call_check=None),
                 usage_limits=UsageLimits(request_limit=self.plan.limit),
                 previous_state=self.plan.state,
+                compaction_result=self.plan.compaction_result,
                 model_settings=settings,
                 webrtc=webrtc,
                 desktop=desktop,
@@ -1598,8 +1609,33 @@ class _Attempt:
             stream.cancel()
             return
         # A tool boundary waits for the acknowledgement, so steers pending there join the request after the tools.
-        if not isinstance(stream, HarnessLiveStream):
+        if isinstance(stream, HarnessLiveStream):
+            await self._submit_live_compaction(staged.state, stream.run_id)
+        else:
             await self._offer(stream, steers)
+
+    def _live_compaction_stopping(self) -> bool:
+        return self.control.handoff.is_set() or self.control.stopped.is_set() or self.runtime.tasks.stopping
+
+    async def _submit_live_compaction(self, state: HarnessState, run_id: str) -> None:
+        operator = self.compaction
+        if operator is None or operator.target is None or self._live_compaction_stopping():
+            return
+        try:
+            input = await prepare_live_compaction(
+                state,
+                run_id=run_id,
+                target=operator.target,
+                state_store=RunObjects(self.runtime, self.lease, self.control),
+            )
+            if input is None or self._live_compaction_stopping():
+                return
+            await operator.submit(input)
+        except Exception as error:
+            # Admission is optional. Turn and terminal checkpoints enforce their own lease checks.
+            logger.warning("Could not admit realtime compaction", extra={"exception_details": exception_details(error)})
+        # At most one admission attempt per call, including failures and oversized inputs.
+        self.compaction = None
 
     async def _commit(
         self,
@@ -1652,8 +1688,15 @@ class _Attempt:
             raise LeaseLost()
         started = time.monotonic()
         acknowledgement = (
-            await compactions.acknowledgement(self.runtime, state, RunObjects(self.runtime, self.lease, self.control))
-            if self.plan.background_compaction or self.plan.compaction_result is not None
+            await compactions.acknowledgement(
+                self.runtime,
+                state,
+                RunObjects(self.runtime, self.lease, self.control),
+                failed=self.plan.failed_compaction,
+            )
+            if self.plan.background_compaction
+            or self.plan.compaction_result is not None
+            or self.plan.failed_compaction is not None
             else None
         )
         consumed: list[str] = []
@@ -1928,6 +1971,9 @@ class _Attempt:
                 if reason == "usage_limit_exceeded"
                 else Outcome(status="completed", output=result.output, reason=reason)
             )
+            if self.lease.realtime and outcome.status == "completed":
+                # The terminal checkpoint seals the lease; admission must precede it.
+                await self._submit_live_compaction(result.state, result.run_id)
             await self._commit(result.state, cursors=self.cursors.snapshot(), snapshot=snapshot, outcome=outcome)
         else:
             assert result.deferred is not None

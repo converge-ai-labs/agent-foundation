@@ -138,6 +138,15 @@ async def test_dead_owner_is_failed_without_replaying_generation(tmp_path: Path)
         failed = await owner.bind(_summary).submit(_input("compact-other"))
         assert failed.status == "failed"
         assert failed.error_code == "compaction_interrupted"
+        state = HarnessState.new(thread_id=input.basis.thread_id)
+        changed = input.basis.model_copy(update={"prefix_length": 1})
+        assert await repository.settlement(state, failed=changed) is None
+        settlement = await repository.settlement(state, failed=input.basis)
+        assert settlement is not None and settlement.disposition == "skipped"
+        assert await repository.get(state.thread_id) == failed
+        async with transaction(database.sessions) as session:
+            await session.run_sync(settle_compaction, state.thread_id, settlement=settlement)
+        assert await repository.get(state.thread_id) is None
         await owner.close()
 
 

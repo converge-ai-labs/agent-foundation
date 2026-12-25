@@ -32,7 +32,7 @@ import {
 } from "../reviewer";
 import type { AgentDraft } from "./draft";
 import styles from "./editor.module.css";
-import { ModelIcon, providerBrand } from "../../models/model-icon";
+import { RequestModelField } from "./request-model-field";
 import { useMountedModal } from "../../../shared/dialogs";
 
 import { useRequestModelChoices } from "../../models/provider-definitions";
@@ -61,44 +61,16 @@ export function ReviewerSection({
 }) {
   const { t } = useTranslation();
   const reviewer = draft.reviewer;
-  const { definitions, accepts } = useRequestModelChoices();
   function patch(change: Partial<Reviewer>) {
     draft.setReviewer({ ...reviewer, model: reviewer?.model ?? "", ...change });
   }
   return (
     <>
-      <ErrorNotice
-        error={definitions.error}
-        retry={() => void definitions.refetch()}
-      />
-      <ChoiceField
-        popupClassName={formStyles.compactChoicePopup}
+      <RequestModelField
         label={t("Review model")}
+        choices={choices}
         readOnly={readOnly}
-        disabled={!definitions.data}
         value={reviewer?.model ?? ""}
-        options={[
-          { value: "", label: t("Not configured") },
-          ...(choices.data?.models ?? [])
-            .filter((model) => accepts(model) || model.key === reviewer?.model)
-            .map((model) => ({
-              disabled: !accepts(model),
-              value: model.key,
-              label: model.name,
-              icon: (
-                <ModelIcon
-                  upstream={model.config.model_name}
-                  catalogRef={model.catalog_ref}
-                  provider={providerBrand(
-                    choices.data?.providers?.find(
-                      (provider) => provider.id === model.provider_id,
-                    ),
-                  )}
-                  size={20}
-                />
-              ),
-            })),
-        ]}
         onValueChange={(model) =>
           model ? patch({ model }) : draft.setReviewer(undefined)
         }

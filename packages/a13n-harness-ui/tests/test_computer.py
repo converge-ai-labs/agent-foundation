@@ -815,3 +815,80 @@ def test_native_input_filter_preserves_physical_input_and_escape():
     assert gate.event(tag=0, source_pid=0, signature=(2,), now=2.0, control=False, escape=True) is None
     assert gate.event(tag=0, source_pid=0, signature=(2,), now=2.1, control=False, escape=True, repeat=True) is None
     assert gate.event(tag=0, source_pid=0, signature=(2,), now=2.4, control=False, escape=True) == "stop"
+
+
+@pytest.mark.parametrize("target, stopping", [(None, False), ("model-primary", False), ("model-primary", True)])
+async def test_computer_only_compacts_with_a_text_target_and_settles_at_close(tmp_path, monkeypatch, target, stopping):
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.function import FunctionModel
+
+    from .app_test_support import _write_configuration
+
+    root = _write_configuration(tmp_path)
+    (tmp_path / "models/live.yaml").write_text(
+        'schema_version: "1"\nkind: model\nid: model-live\nname: Live\nroute: openai:gpt-realtime\nauthentication: {kind: api_key, env: OPENAI_API_KEY}\n'
+    )
+    config = {
+        "model": "model-live",
+        "enabled": True,
+        "files_enabled": False,
+        "shell_enabled": False,
+        "compaction_model": target,
+    }
+
+    def content():
+        return 'schema_version: "1"\nenvd: {computer_use: true}\nwebui: ' + json.dumps({"computer": config}) + "\n"
+
+    root.write_text(content())
+    models = [RealtimeFixture(), RealtimeFixture()]
+    monkeypatch.setattr(computer, "realtime_model", AsyncMock(side_effect=[(m, {}) for m in models]))
+
+    def mount(*_):
+        desktop = DesktopFixture()
+        return EnvironmentMount(desktop, desktop.descriptor.permissions)
+
+    monkeypatch.setattr(computer, "computer_workspace_mount", AsyncMock(side_effect=mount))
+
+    async def summarize(messages, info):
+        assert "old screen" in str(messages) and not info.function_tools
+        return ModelResponse(parts=[TextPart("Prior desktop summary")])
+
+    async def resolve(self, model_id, *, thread_id):
+        assert self.configured_models[model_id].model_id == target
+        return FunctionModel(function=summarize)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "resolve", resolve)
+    async with listener_with_app(tmp_path, configuration_path=root) as (http, _, app):
+        monkeypatch.setattr(app.computer, "require_target", lambda *_: None)
+        selection = computer.ComputerSelection(target_id=DISPLAY.target_id)
+        async with app.computer.open(selection, local_owner=False) as run:
+            await run.stream.send("old screen " + "x" * 65536, respond=False)
+            if stopping:
+                await app._compaction.stop_admission()
+        operation = await app._compaction.inspect("thread_computer")
+        if target is None or stopping:
+            assert operation is None
+            assert (await app._store.threads.get("thread_computer")).continuation is not None
+            return
+        assert operation is not None
+        async with asyncio.timeout(10):
+            ready = await app._compaction.wait("thread_computer", operation.input.basis.operation_id)
+        assert ready.status == "ready"
+        async with httpx.AsyncClient(base_url=http, headers={"Authorization": "Bearer test-only-key"}) as client:
+            config["compaction_model"] = "model-live"
+            invalid = await client.post(
+                "/api/configuration/validate", params={"path": root.name}, json={"content": content()}
+            )
+            assert invalid.status_code == 400 and invalid.json()["error"]["code"] == "configuration_invalid"
+            config["compaction_model"] = None
+            (
+                await client.put(f"/api/configuration/sources/{root.name}", json={"content": content()})
+            ).raise_for_status()
+        async with app.computer.open(selection, local_owner=False):
+            assert "Prior desktop summary" in str(models[1].messages)
+            assert (await app._compaction.inspect("thread_computer")) == ready
+        assert await app._compaction.inspect("thread_computer") is None
+        thread = await app._store.threads.get("thread_computer")
+        saved = await app._store.read_continuation(thread.thread_id, thread.continuation)
+        assert saved.harness_state.agent_context_state.get("a13n.compaction").data["restoration_pending"] is False

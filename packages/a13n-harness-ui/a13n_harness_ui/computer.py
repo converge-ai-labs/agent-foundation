@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +16,7 @@ from a13n_harness import AgentSpec, HarnessEvent, HarnessState, InputTextEvent, 
 from a13n_harness import __version__ as harness_version
 from a13n_harness.capabilities.codeact import CodeActCapability, CodeActConfig
 from a13n_harness.capabilities.memory import FileMemoryCapability
+from a13n_harness.compaction import CompactionBasis, CompactionTarget, prepare_live_compaction
 from a13n_harness.environment import DynamicEnvironmentCapability
 from a13n_harness.environment.configuration import DynamicEnvironmentConfiguration
 from a13n_harness.identity import AgentIdentityRef, AgentInstanceContext
@@ -23,9 +24,12 @@ from a13n_logging import get_logger
 from anyio import CancelScope, sleep, to_thread
 from filelock import AsyncFileLock, Timeout
 from pydantic import Field, JsonValue
+from pydantic_ai import ModelSettings
 from pydantic_ai.messages import RealtimeSessionReconnectEvent, RealtimeTurnCompleteEvent
 
 from a13n_harness_ui import browser_macos
+from a13n_harness_ui.compaction import BackgroundCompaction, CompactionAdmissionClosed
+from a13n_harness_ui.compaction_model import CompactionRun
 from a13n_harness_ui.composition.models import (
     ResolvedAgentNode,
     ResolvedCapabilityRecipe,
@@ -49,6 +53,7 @@ from a13n_harness_ui.environment_runtime import computer_workspace_mount
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.memory import MemoryScope
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyStore
+from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.native_overlay import NativeOverlay, NativeOverlayEvent
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
 from a13n_harness_ui.storage.continuations import publish_continuation, remove_continuation
@@ -165,12 +170,18 @@ class ComputerService:
         api_keys: ApiKeyStore,
         configuration: Callable[[], Awaitable[LoadedHarnessUiConfiguration | None]],
         configuration_root: Path | None,
+        *,
+        compaction: BackgroundCompaction | None = None,
+        resolver: Callable[[LoadedHarnessUiConfiguration, str], tuple[HarnessUiModelResolver, str, ResolvedModelRecipe]]
+        | None = None,
     ) -> None:
         self._store = store
         self._threads = threads
         self._envd = envd
         self._api_keys = api_keys
         self._configuration = configuration
+        self._compaction = compaction
+        self._resolver = resolver
         self._configuration_root = configuration_root
         self._active = False
         self._session_scope: CancelScope | None = None
@@ -234,6 +245,12 @@ class ComputerService:
 
     @asynccontextmanager
     async def open(self, selection: ComputerSelection, *, local_owner: bool) -> AsyncIterator[ComputerRun]:
+        async with self._compaction.use(COMPUTER_THREAD_ID) if self._compaction else nullcontext():
+            async with self._open(selection, local_owner=local_owner) as run:
+                yield run
+
+    @asynccontextmanager
+    async def _open(self, selection: ComputerSelection, *, local_owner: bool) -> AsyncIterator[ComputerRun]:
         generation = self._generation
         lock = AsyncFileLock(self._store.layout.root / ".computer-runtime.lock", timeout=0)
         try:
@@ -337,18 +354,38 @@ class ComputerService:
                 object_schema_version="1",
                 payload=composition.model_dump(mode="json"),
             )
+            instance = AgentInstanceContext(
+                identity=AgentIdentityRef(issuer="a13n-harness-ui", subject="computer"),
+                agent_instance_id="computer",
+            )
+            operation = await self._compaction.inspect(thread.thread_id) if self._compaction else None
+            operator = None
+            if (
+                self._compaction
+                and self._resolver
+                and config.compaction_model
+                and source.document.background_compaction.enabled
+            ):
+                resolver, key, recipe = self._resolver(source, config.compaction_model)
+                provider, _, name = recipe.route.partition(":")
+                operator = CompactionRun(self._compaction, resolver, await to_thread.run_sync(resolver.pricing, None))
+                operator.target = CompactionTarget(key, name, provider, cast(ModelSettings, recipe.settings))
+                await operator.prepare(
+                    instance=instance,
+                    reporter=self._store.usage.reporter(thread.thread_id, resolver.configured_models),
+                    state=previous,
+                    limits=definition.definition_usage_limits(),
+                )
             stream = definition.live(
                 model=model,
                 model_settings=settings,
                 previous_state=previous,
+                compaction_result=operation.result if operation else None,
                 environments={DESKTOP_MOUNT: mount},
                 default_environment=DESKTOP_MOUNT,
                 desktop=desktop,
                 bindings=RunBindings(
-                    instance=AgentInstanceContext(
-                        identity=AgentIdentityRef(issuer="a13n-harness-ui", subject="computer"),
-                        agent_instance_id="computer",
-                    ),
+                    instance=instance,
                     deferred_tools_supported=False,
                 ),
             )
@@ -365,6 +402,8 @@ class ComputerService:
                 model.audio_input_sample_rate,
                 model.audio_output_sample_rate,
                 bool(model.profile.get("supports_audio_output", True)),
+                compaction=operator,
+                failed=operation.input.basis if operation and operation.status == "failed" else None,
             )
             if generation != self._generation:
                 raise HarnessUiError("Desktop settings changed while connecting. Start again.", code="computer_revoked")
@@ -379,7 +418,7 @@ class ComputerService:
                     with CancelScope(shield=True):
                         try:
                             await stream.__aexit__(None, None, None)
-                            await run.checkpoint(completed=True)
+                            await run.checkpoint(completed=True, closing=True)
                         finally:
                             await run.close_overlay()
         finally:
@@ -404,6 +443,9 @@ class ComputerRun:
         input_rate: int,
         output_rate: int,
         audio_output: bool,
+        *,
+        compaction: CompactionRun | None,
+        failed: CompactionBasis | None,
     ) -> None:
         self._store = store
         self._thread = thread
@@ -417,7 +459,9 @@ class ComputerRun:
         self._selection_lock = asyncio.Lock()
         self._overlay: NativeOverlay | None = None
         self._snapshot: dict[str, JsonValue] | None = None
-        self._display_dirty = False
+        self._compaction = compaction
+        self._failed = failed
+        self._display_dirty = True
         self.stream = stream
         self.input_rate = input_rate
         self.output_rate = output_rate
@@ -612,8 +656,8 @@ class ComputerRun:
                     }
                 )
 
-    async def checkpoint(self, *, completed: bool) -> None:
-        if not self._display_dirty:
+    async def checkpoint(self, *, completed: bool, closing: bool = False) -> None:
+        if not self._display_dirty and not closing:
             return
         state = await self.stream.export_state()
         display = self._collector.capture(state.message_history, completed=completed)
@@ -632,11 +676,13 @@ class ComputerRun:
         reference = await publish_continuation(self._store.objects, continuation)
         previous = self._thread.continuation
         async with checkpoint_lock(self._store.layout.root, self._thread.thread_id):
+            settlement = await self._store.compactions.settlement(state, failed=self._failed)
             self._thread = await self._store.threads.select_continuation(
                 thread_id=self._thread.thread_id,
                 expected=previous,
                 replacement=reference,
                 read_model=project_continuation(continuation),
+                compaction_settlement=settlement,
             )
             if previous is not None and previous != self._first_head:
                 try:
@@ -646,3 +692,13 @@ class ComputerRun:
                         "Could not remove superseded Computer checkpoint", extra={"error_type": type(exc).__name__}
                     )
         self._display_dirty = False
+        self._failed = None
+        if self._compaction is not None and self._compaction.target is not None:
+            input = await prepare_live_compaction(state, run_id=self.stream.run_id, target=self._compaction.target)
+            if input is not None:
+                try:
+                    await self._compaction.submit(input)
+                except CompactionAdmissionClosed:
+                    # Shutdown can close admission while the final checkpoint is being saved.
+                    pass
+                self._compaction = None

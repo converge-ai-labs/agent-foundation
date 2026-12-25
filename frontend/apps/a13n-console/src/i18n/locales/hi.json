@@ -4999,6 +4999,8 @@
   "Export interval": "एक्सपोर्ट का अंतराल",
   "Wait before backgrounding": "बैकग्राउंड में भेजने से पहले प्रतीक्षा",
   "Review timeout": "समीक्षा की समय सीमा",
+  "Compaction model (optional)": "संपीड़न मॉडल (वैकल्पिक)",
+  "Realtime calls need a text model for summaries. Other runs use the agent model by default.": "रीयलटाइम कॉल का सारांश बनाने के लिए टेक्स्ट मॉडल ज़रूरी है। अन्य रन डिफ़ॉल्ट रूप से एजेंट मॉडल का उपयोग करते हैं।",
   "Wait for compaction at": "कॉम्पैक्शन की प्रतीक्षा की सीमा",
   "Cost limit": "लागत की सीमा",
   "{{size}} produced": "{{size}} आउटपुट बना",

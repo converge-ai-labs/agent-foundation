@@ -37,7 +37,7 @@ const sectionFields = {
     "default_session_configuration",
   ],
   execution: ["execution"],
-  compaction: ["background_compaction"],
+  compaction: ["background_compaction", "compaction_model"],
   summarize: ["summarize"],
   imageInput: ["reference_duplicate_images"],
 } as const;
@@ -99,6 +99,7 @@ export function buildConfig(
     | "lazy_environment"
     | "execution"
     | "background_compaction"
+    | "compaction_model"
     | "summarize"
     | "reference_duplicate_images"
   >,

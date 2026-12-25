@@ -35,7 +35,8 @@ from a13n_service.resources.models.realtime import open_realtime_model
 from a13n_service.resources.models.schemas import ModelConfig
 from a13n_service.resources.models.service import ResolvedModel
 from a13n_service.resources.providers.service import ResolvedProvider
-from a13n_service.runs import agent, checkpoints, realtime, realtime_cleanup, realtime_transport
+from a13n_service.runs import agent, checkpoints, compactions, realtime, realtime_cleanup, realtime_transport
+from a13n_service.runs.attempts import LeaseLost
 from a13n_service.runs.realtime_transport import Bridge, Pipe, TransportError
 from a13n_service.runs.seal import LeaseExpirer
 from a13n_service.runs.tables import AttemptRow, RealtimeCallRow, RunRow
@@ -2355,3 +2356,128 @@ async def test_realtime_tool_boundary_restores_canonical_seed_at_tool_cut(monkey
         await stream.close()
         async for _ in stream:
             pass
+
+
+async def test_realtime_continues_after_turn_compaction_publication_fails(
+    executing, runs_kit, monkeypatch, scripted_model
+):
+    text = await runs_kit.create_model(executing, scripted_model)
+    voice = await create_voice_agent(
+        executing, runs_kit, compaction_model=text, background_compaction={"enabled": True}
+    )
+    provider = ScriptedRealtimeProvider()
+    monkeypatch.setattr(OpenAIRealtimeModel, "connect", provider.connect)
+    failed = asyncio.Event()
+
+    async def fail_publish(runtime, owner, value):
+        failed.set()
+        raise OSError("Compaction storage unavailable")
+
+    reserve = AsyncMock(wraps=compactions.reserve)
+    monkeypatch.setattr(compactions, "reserve", reserve)
+    monkeypatch.setattr(compactions, "publish", fail_publish)
+    response = await executing.client.post(f"{executing.api}/realtime/sessions", json={"agent_id": voice["id"]})
+    assert response.status_code == 201, response.text
+    ticket = response.json()
+    async with (
+        asyncio.timeout(20),
+        serve_http(executing.app, lifespan="off") as url,
+        connect(
+            url.replace("http://", "ws://") + ticket["websocket_path"],
+            subprotocols=[ticket["subprotocol"], ticket["ticket"]],
+        ) as socket,
+    ):
+        assert json.loads(await socket.recv())["type"] == "accepted"
+        assert json.loads(await socket.recv())["type"] == "ready"
+        await socket.send('{"type":"text","text":"Check order"}')
+        assert await provider.connection.outgoing.get() == "Check order"
+        await provider.connection.incoming.put(OutputTranscript("Order details " + "x" * 65536, is_final=True))
+        await provider.connection.incoming.put(ResponseDone())
+        assert json.loads(await socket.recv())["type"] == "transcript"
+        await failed.wait()
+        async with short_session(executing.runtime.storage) as session:
+            assert (await session.get_one(RunRow, ticket["run_id"])).checkpoint is not None
+
+        await socket.send('{"type":"text","text":"When will it arrive?"}')
+        assert await provider.connection.outgoing.get() == "When will it arrive?"
+        await provider.connection.incoming.put(OutputTranscript("Tomorrow", is_final=True))
+        await provider.connection.incoming.put(ResponseDone())
+        assert json.loads(await socket.recv())["text"] == "Tomorrow"
+        await socket.send('{"type":"stop"}')
+        events = [json.loads(frame) async for frame in socket]
+        assert events[-1]["type"] == "sealed" and events[-1]["status"] == "completed"
+    reserve.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "close_only, admission_error", [(False, None), (True, None), (True, LeaseLost), (True, OSError)]
+)
+async def test_realtime_compaction_seals_even_if_admission_fails_and_restores_ready_results(
+    executing, runs_kit, monkeypatch, scripted_model, close_only, admission_error
+):
+    from a13n_service.runs.boundaries import Boundaries
+    from a13n_service.runs.tables import CompactionRow
+
+    text = await runs_kit.create_model(executing, scripted_model)
+    voice = await create_voice_agent(
+        executing, runs_kit, compaction_model=text, background_compaction={"enabled": True}
+    )
+    invalid = await executing.client.post(
+        f"{executing.api}/agents", json={"name": "Invalid", "config": {"model": text, "compaction_model": "voice"}}
+    )
+    assert invalid.status_code == 400 and invalid.json()["error"]["details"]["fields"][0]["field"] == "compaction_model"
+    body = {"agent_id": voice["id"]}
+    gate = asyncio.Event()
+    if close_only:
+        # Simulate a final response that settles only as the call is closing.
+        monkeypatch.setattr(Boundaries, "stage_live", AsyncMock())
+    if admission_error:
+        reserve = AsyncMock(side_effect=admission_error)
+        monkeypatch.setattr(compactions, "reserve", reserve)
+    scripted_model.say("Saved order summary", gate=gate)
+    async with serve_http(executing.app, lifespan="off") as url, asyncio.timeout(20):
+        for index in range(2):
+            provider = ScriptedRealtimeProvider()
+            monkeypatch.setattr(OpenAIRealtimeModel, "connect", provider.connect)
+            response = await executing.client.post(f"{executing.api}/realtime/sessions", json=body)
+            assert response.status_code == 201, response.text
+            ticket = response.json()
+            body["thread_id"] = ticket["thread_id"]
+            async with connect(
+                url.replace("http://", "ws://") + ticket["websocket_path"],
+                subprotocols=[ticket["subprotocol"], ticket["ticket"]],
+            ) as socket:
+                assert json.loads(await socket.recv())["type"] == "accepted"
+                assert json.loads(await socket.recv())["type"] == "ready"
+                if index == 0:
+                    await socket.send('{"type":"text","text":"Check order"}')
+                    assert await provider.connection.outgoing.get() == "Check order"
+                    await provider.connection.incoming.put(
+                        OutputTranscript("Order details " + "x" * 65536, is_final=True)
+                    )
+                    await provider.connection.incoming.put(ResponseDone())
+                    if close_only:
+                        assert json.loads(await socket.recv())["type"] == "transcript"
+                    else:
+                        request = await scripted_model.request()
+                        assert "Order details" in str(request["messages"]) and not request.get("tools")
+                else:
+                    assert "Saved order summary" in str(provider.messages) and "Order details" not in str(
+                        provider.messages
+                    )
+                await socket.send('{"type":"stop"}')
+                [sealed] = [json.loads(frame) async for frame in socket if json.loads(frame)["type"] == "sealed"]
+                assert sealed["status"] == "completed"
+            if index == 0:
+                operation = await executing.runtime.compactions.inspect(ticket["thread_id"])
+                if admission_error:
+                    reserve.assert_awaited_once()
+                    assert operation is None
+                    return
+                assert operation is not None and operation.status == "running" and operation.input.model_id == text
+                operation_id = operation.input.basis.operation_id
+                gate.set()
+                assert (await executing.runtime.compactions.wait(ticket["thread_id"], operation_id)).status == "ready"
+    async with short_session(executing.runtime.storage) as session:
+        row = await session.get_one(CompactionRow, operation_id)
+        assert row.disposition == "applied"
