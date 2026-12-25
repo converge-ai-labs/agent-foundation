@@ -229,6 +229,7 @@ async def test_deferred_response_retains_run_environment_unless_explicitly_chang
         assert (await app.wait_root_operation(resumed.receipt_id)).status is RootOperationStatus.completed
         expected = "environment-native" if patch and "environment_profile_id" in patch else "environment-sandbox"
         assert [capture.environment_profile.profile_id for capture in captures] == ["environment-sandbox", expected]
+        assert [capture.working_directory_mode for capture in captures] == ["custom", "custom"]
         assert captures[0].project_roots == (str(override_root),)
         assert captures[1].project_roots == (() if patch and "local_roots" in patch else (str(override_root),))
         updated = (await app.get_thread(thread.thread_id)).thread.configuration
@@ -237,6 +238,7 @@ async def test_deferred_response_retains_run_environment_unless_explicitly_chang
         next_run = await app.submit_thread(thread_id=thread.thread_id, prompt="New task")
         assert (await app.wait_root_operation(next_run.receipt_id)).status is RootOperationStatus.completed
         assert captures[-1].environment_profile.profile_id == "environment-native"
+        assert captures[-1].working_directory_mode == "project"
         assert captures[-1].project_roots == updated.local_roots
 
 

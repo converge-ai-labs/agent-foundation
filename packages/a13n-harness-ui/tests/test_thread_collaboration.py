@@ -1,24 +1,36 @@
 from __future__ import annotations
 
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal
 
 import pytest
 import yaml
-from a13n_harness_ui.app import open_harness_ui_app
+from a13n_harness.environment import EnvironmentRunExtensionFactory, EnvironmentRunExtensionFactoryContext
+from a13n_harness_ui.app import HarnessUiIntegrations, open_harness_ui_app
 from a13n_harness_ui.composition import ResolvedRunComposition
 from a13n_harness_ui.configuration import load_harness_ui_configuration
 from a13n_harness_ui.configuration.discovery import resource_page
+from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
+from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID, SANDBOX_PROFILE_ID
 from a13n_harness_ui.errors import ConfigurationError, ThreadError
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
-from a13n_harness_ui.surfaces import RootControlResult, RootOperationStatus
+from a13n_harness_ui.surfaces import (
+    NewThreadDefaults,
+    RootControlResult,
+    RootOperationStatus,
+    ThreadConfigurationMutationInput,
+    ThreadConfigurationPatch,
+)
 from a13n_harness_ui.thread_capability import ThreadCollaborationCapability, ThreadToolController
 from anyio import Event, fail_after
 from pydantic_ai.messages import TextContent, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from .test_app import _CompletedReconstructor, _settings, _write_configuration
+from .test_composition import _MemoryFactory
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
@@ -565,11 +577,12 @@ async def test_requester_identity_uses_run_capture_not_future_thread_selections(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, project_id: str | None
 ) -> None:
     root = configuration(tmp_path)
+    captured_root = str(tmp_path / "captured-root")
     async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root) as app:
         source = await app.create_thread()
         actual = await app._root_runs._executor.capture(thread_id=source.thread_id, prompt="Prepare")
         captured = actual.published.value.model_copy(
-            update={"project_id": project_id, "project_roots": ("/captured/root",)}
+            update={"project_id": project_id, "working_directory_mode": "custom", "project_roots": (captured_root,)}
         )
         prompts = []
 
@@ -585,15 +598,175 @@ async def test_requester_identity_uses_run_capture_not_future_thread_selections(
         instructions = capability.get_instructions()
         assert f"Your current Thread: {source.thread_id}" in instructions
         assert f"Your captured Project: {project_id or 'No Project'}" in instructions
-        assert "/captured/root" in instructions
+        assert f"Captured local roots: {[captured_root]!r}." in instructions
         result = await capability.create_thread(context, prompt="Independent work")
         assert result["ok"] is False and result["thread_id"] != source.thread_id
+        created = (await app.get_thread(result["thread_id"])).thread.configuration
+        assert created.project_id == project_id
+        assert created.working_directory_mode == "custom"
+        assert created.local_roots == (captured_root,)
         context, body = prompts[0]
         assert context.metadata == {"display": False, "source_id": "a13n-harness-ui.thread-message-context"}
         assert f"Requesting Project: {project_id or 'No Project'}" in context.content
         assert "Requesting Project: project-main" not in context.content
         assert body.content == "Independent work"
         assert body.metadata["harness_ui"]["thread_message"]["source_thread_id"] == source.thread_id
+
+
+@pytest.mark.parametrize("directory_source", ["project", "custom", "run-override"])
+async def test_create_thread_preserves_captured_working_directory_mode(
+    tmp_path: Path, directory_source: Literal["project", "custom", "run-override"]
+) -> None:
+    root = configuration(tmp_path)
+    custom_root = tmp_path / "custom"
+    custom_root.mkdir()
+    future_root = tmp_path / "future"
+    future_root.mkdir()
+    defaults = (
+        NewThreadDefaults(local_roots=(str(custom_root),), browser_bindings=())
+        if directory_source == "custom"
+        else None
+    )
+    environment = (
+        EnvironmentSelectionPatch(local_roots=(str(custom_root),), browser_bindings=())
+        if directory_source == "run-override"
+        else None
+    )
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root) as app:
+        app._root_runs._executor._agents = _CompletedReconstructor()
+        source = await app.create_thread(defaults=defaults)
+        admission = await app._root_runs._executor.capture(
+            thread_id=source.thread_id, prompt="Prepare", environment=environment
+        )
+        captured = await app._store.objects.read_model(admission.published.reference, ResolvedRunComposition)
+        updated = await app.patch_thread_configuration(
+            thread_id=source.thread_id,
+            mutation=ThreadConfigurationMutationInput(
+                expected_version=source.configuration.version,
+                patch=ThreadConfigurationPatch(local_roots=(str(future_root),), browser_bindings=("host",)),
+            ),
+        )
+        assert updated.configuration.working_directory_mode == "custom"
+        assert updated.configuration.local_roots == (str(future_root),)
+
+        result = await controller(app).create_thread(
+            source_thread_id=source.thread_id,
+            source_composition=captured,
+            prompt="Independent work",
+            title=None,
+            agent_id=None,
+            project_id="current",
+        )
+        assert result["ok"], result
+        created = (await app.get_thread(result["thread_id"])).thread.configuration
+        assert created.project_id == "project-main"
+        custom = directory_source != "project"
+        assert created.working_directory_mode == ("custom" if custom else "project")
+        assert created.local_roots == (str(custom_root if custom else tmp_path / "workspace"),)
+        assert created.browser_bindings == (() if custom else ("host",))
+        assert (await app.wait_root_operation(result["receipt"]["receipt_id"])).status is RootOperationStatus.completed
+
+
+class _NoopRunExtension:
+    def __init__(self, extension_id: str) -> None:
+        self.extension_id = extension_id
+
+    @asynccontextmanager
+    async def bind(self, *, context):
+        yield
+
+
+class _NoopRunExtensionFactory(EnvironmentRunExtensionFactory):
+    @classmethod
+    def extension_key(cls) -> str:
+        return "test.extension"
+
+    def create_extension(self, context: EnvironmentRunExtensionFactoryContext) -> _NoopRunExtension:
+        return _NoopRunExtension(context.extension_id)
+
+
+async def test_create_worker_inherits_captured_non_directory_choices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = configuration(tmp_path)
+    resources = {
+        "extensions/plugin.yaml": {
+            "kind": "harness_plugin",
+            "id": "plugin-memory",
+            "name": "Memory",
+            "plugin_key": _MemoryFactory.plugin_key(),
+            "configuration": {"capacity": 8},
+        },
+        "extensions/extension.yaml": {
+            "kind": "environment_run_extension",
+            "id": "extension-test",
+            "name": "Run extension",
+            "extension_key": _NoopRunExtensionFactory.extension_key(),
+        },
+        "mcp/docs.yaml": {
+            "kind": "mcp_server",
+            "id": "mcp-docs",
+            "name": "Docs",
+            "transport": {"url": "https://example.test/mcp"},
+        },
+    }
+    for relative, resource in resources.items():
+        path = tmp_path / relative
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(yaml.safe_dump({"schema_version": "1", **resource}))
+    integrations = HarnessUiIntegrations(
+        harness_plugin_factories=(_MemoryFactory(),),
+        environment_run_extension_factories=(_NoopRunExtensionFactory(),),
+    )
+    async with open_harness_ui_app(
+        _settings(tmp_path / "data"), configuration_path=root, integrations=integrations
+    ) as app:
+        source = await app.create_thread(
+            coordinator=True,
+            defaults=NewThreadDefaults(
+                default_model_id="model-secondary",
+                harness_plugin_ids=("plugin-memory",),
+                environment_run_extension_ids=("extension-test",),
+                mcp_server_ids=("mcp-docs",),
+            ),
+        )
+        admission = await app._root_runs._executor.capture(thread_id=source.thread_id, prompt="Coordinate")
+        updated = await app.patch_thread_configuration(
+            thread_id=source.thread_id,
+            mutation=ThreadConfigurationMutationInput(
+                expected_version=source.configuration.version,
+                patch=ThreadConfigurationPatch(
+                    agent_id="agent-worker",
+                    default_model_id="model-primary",
+                    environment_profile_id=SANDBOX_PROFILE_ID,
+                    harness_plugin_ids=(),
+                    environment_run_extension_ids=(),
+                    mcp_server_ids=(),
+                ),
+            ),
+        )
+        assert updated.configuration.environment_profile_id == SANDBOX_PROFILE_ID
+
+        async def submit(**kwargs):
+            raise ThreadError("Admission rejected", code="test_rejected")
+
+        monkeypatch.setattr(app._root_runs, "submit_prompt", submit)
+        capability = ThreadCollaborationCapability(
+            controller=controller(app), source_thread_id=source.thread_id, composition=admission.published.value
+        )
+        ctx = SimpleNamespace(deps=SimpleNamespace(thread_id=source.thread_id))
+        result = await capability.create_worker(ctx, prompt="Work")
+        assert result["error"]["code"] == "test_rejected", result
+        worker = (await app.get_thread(result["thread_id"])).thread
+        assert worker.coordinator_thread_id == source.thread_id
+        assert worker.configuration.project_id == "project-main"
+        assert worker.configuration.working_directory_mode == "coordinator"
+        assert worker.configuration.agent_source.id == "agent-assistant"
+        assert worker.configuration.default_model_id == "model-secondary"
+        assert worker.configuration.environment_profile_id == FULL_CONTROL_PROFILE_ID
+        assert worker.configuration.harness_plugin_ids == ("plugin-memory",)
+        assert worker.configuration.environment_run_extension_ids == ("extension-test",)
+        assert worker.configuration.mcp_server_ids == ("mcp-docs",)
 
 
 @pytest.mark.parametrize("delivery", ["run", "send", "steer"])
