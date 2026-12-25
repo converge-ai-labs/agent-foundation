@@ -179,7 +179,41 @@ async def test_file_toolset_creates_nested_parents_and_returns_stable_missing_er
     assert missing["error"]["code"] == "environment_not_found"
 
 
+async def test_file_toolset_creates_parent_on_a_mutation_only_mount(tmp_path, monkeypatch):
+    from a13n_harness import RunBindings
+    from a13n_harness.environment import EnvironmentAction, EnvironmentMount, EnvironmentPermissionSet
+    from a13n_harness.environment.advanced import create_environment_runtime
+
+    from .environment_helpers import DeferredDirectLocalSource
+
+    stat = AsyncMock(side_effect=AssertionError("write must not call stat"))
+    monkeypatch.setattr(LocalFileOperator, "stat", stat)
+    runtime = create_environment_runtime(
+        mounts={
+            "local": EnvironmentMount(
+                source=DeferredDirectLocalSource(tmp_path),
+                permission_ceiling=EnvironmentPermissionSet(
+                    operations=frozenset({EnvironmentAction.FILE_WRITE_TEXT, EnvironmentAction.FILE_MKDIR})
+                ),
+            )
+        },
+        default_mount="local",
+    )
+    async with runtime.bind(
+        thread_id="thread", run_id="run", instance=RunBindings.embedded().instance, host_refs={}
+    ) as env:
+        tools = FileToolset(file_scopes=env)
+        ctx = SimpleNamespace(deps=SimpleNamespace(environment=env))
+        result = await tools.write(ctx, "sub/notes.txt", "written")
+
+    assert result["ok"]
+    assert (tmp_path / "sub/notes.txt").read_text() == "written"
+    stat.assert_not_awaited()
+
+
 async def test_file_toolset_writes_through_an_existing_directory_symlink(tmp_path, file_tools, monkeypatch):
+    from a13n_harness.environment import EnvironmentError
+
     tools, ctx = file_tools
     target, link = tmp_path / "real", tmp_path / "link"
     target.mkdir()
@@ -188,18 +222,22 @@ async def test_file_toolset_writes_through_an_existing_directory_symlink(tmp_pat
     except OSError as exc:
         pytest.skip(f"Directory symlinks unavailable: {exc}")
 
-    mkdir = AsyncMock(side_effect=LocalFileOperator.mkdir)
+    mkdir = LocalFileOperator.mkdir
+    attempts = []
 
-    async def record_mkdir(self, path, **kwargs):
+    async def mkdir_without_following_symlink(self, path, **kwargs):
+        attempts.append(path)
+        if Path(path) == link:
+            raise EnvironmentError("Directory entry already exists", code="environment_conflict")
         return await mkdir(self, path, **kwargs)
 
-    monkeypatch.setattr(LocalFileOperator, "mkdir", record_mkdir)
+    monkeypatch.setattr(LocalFileOperator, "mkdir", mkdir_without_following_symlink)
     direct = await tools.write(ctx, (link / "notes.txt").as_posix(), "direct")
     nested = await tools.write(ctx, (link / "sub/notes.txt").as_posix(), "nested")
     assert direct["ok"] and nested["ok"]
     assert (target / "notes.txt").read_text() == "direct"
     assert (target / "sub/notes.txt").read_text() == "nested"
-    assert [call.args[1] for call in mkdir.await_args_list] == [(link / "sub").as_posix()]
+    assert attempts == [link.as_posix(), (link / "sub").as_posix()]
 
 
 async def test_batch_changes_resolve_each_path_from_its_mount_directory(tmp_path, monkeypatch):

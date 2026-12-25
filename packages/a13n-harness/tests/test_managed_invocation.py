@@ -4,7 +4,7 @@ import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from a13n_harness import (
@@ -385,20 +385,32 @@ async def test_native_tool_return_text_overflow_is_explicit_without_filtering_me
     assert len(json.dumps(projected.return_value).encode("utf-8")) + len(projected.content[1].encode("utf-8")) <= 512
 
 
+@pytest.fixture
+def native_tool_spill(tmp_path: Path):
+    from types import SimpleNamespace
+
+    writes = []
+
+    async def spill(data: bytes, *, suffix: str) -> dict[str, str]:
+        # An absolute path long enough to leave room for only one inline recovery reference.
+        name_length = max(1, 170 - len(tmp_path.as_posix()) - len(suffix) - 1)
+        path = tmp_path / f"{'r' * name_length}{suffix}"
+        path.write_bytes(data)
+        writes.append(path)
+        return {"alias": "workspace", "path": path.as_posix()}
+
+    return SimpleNamespace(_spill_tool_result=spill), writes
+
+
 @pytest.mark.parametrize("overflow", ["truncate", "spill"])
-async def test_native_tool_return_reserves_room_for_supplemental_text(tmp_path: Path, overflow: str) -> None:
+async def test_native_tool_return_reserves_room_for_supplemental_text(native_tool_spill, overflow: str) -> None:
     value = "a" * 1022
     supplement = "important additional context"
-
-    class SpillContext:
-        async def _spill_tool_result(self, data: bytes, *, suffix: str) -> dict[str, str]:
-            path = tmp_path / f"recovery{suffix}"
-            path.write_bytes(data)
-            return {"alias": "workspace", "path": path.as_posix()}
+    context, writes = native_tool_spill
 
     policy = ToolOutputPolicy(max_inline_bytes=1024, max_output_bytes=2048, overflow=overflow)
     native = ToolReturn(value, content=[supplement])
-    projected = await _apply_result_policy(native, policy, context=cast(Any, SpillContext()))
+    projected = await _apply_result_policy(native, policy, context=context)
 
     assert projected.content == [supplement]
     assert len(tool_output_bytes(projected.return_value)) + len(supplement.encode("utf-8")) <= 1024
@@ -406,50 +418,116 @@ async def test_native_tool_return_reserves_room_for_supplemental_text(tmp_path: 
     ref = projected.return_value["output_file"]
     if overflow == "spill":
         assert ref["alias"] == "workspace"
-        assert json.loads(Path(ref["path"]).read_bytes()) == value
+        assert writes == [Path(ref["path"])]
+        assert json.loads(writes[0].read_bytes()) == {"return_value": value, "content": [supplement]}
     else:
-        assert ref is None
+        assert ref is None and not writes
 
 
-async def test_native_tool_return_preserves_one_complete_recovery_marker(tmp_path: Path) -> None:
-    value = "a" * 380
-    texts = ["b" * 500, "c" * 500]
+@pytest.mark.parametrize("overflow", ["truncate", "spill"])
+async def test_native_tool_return_preserves_order_and_annotations_of_truncated_slots(native_tool_spill, overflow):
+    value = "ok"
+    texts = ["A" * 500, "B" * 500]
     image = ImageUrl("https://example.com/image.png")
+    context, writes = native_tool_spill
+    policy = ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=2048, overflow=overflow)
+    native = ToolReturn(
+        value,
+        content=[
+            TextContent(texts[0], metadata={"source_id": "source-a"}),
+            image,
+            TextContent(texts[1], metadata={"source_id": "source-b"}),
+        ],
+    )
+    projected = await _apply_result_policy(native, policy, context=context)
 
-    class SpillContext:
-        async def _spill_tool_result(self, data: bytes, *, suffix: str) -> dict[str, str]:
-            path = tmp_path / f"recovery{suffix}"
-            path.write_bytes(data)
-            return {"alias": "workspace", "path": path.as_posix()}
-
-    policy = ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=2048)
-    native = ToolReturn(value, content=[texts[0], image, texts[1]])
-    projected = await _apply_result_policy(native, policy, context=cast(Any, SpillContext()))
-    marker, retained_image = projected.content
+    first, retained_image, last = projected.content
     assert retained_image is image
-    ref_json, _ = marker.split("output_file=", 1)[1].split("]\n", 1)
-    ref = json.loads(ref_json)
-    assert json.loads(Path(ref["path"]).read_bytes()) == {"return_value": value, "content": texts}
-    assert len(tool_output_bytes(projected.return_value)) + len(marker.encode("utf-8")) <= 512
+    assert isinstance(first, TextContent) and isinstance(last, TextContent)
+    assert first.metadata == {"source_id": "source-a"}
+    assert last.metadata == {"source_id": "source-b"}
+    before, marker, after = first.content.split("\n")
+    assert set(before + after) == {"A"}
+    assert marker.startswith("[tool result truncated; output_chars=1000; output_bytes=1000; output_file=")
+    assert marker.endswith("]")
+    assert set(last.content.replace("\n[truncated]", "")) == {"B"}
+    assert "\n[truncated]" in last.content
+    assert (
+        len(json.dumps(projected.return_value).encode("utf-8")) + len((first.content + last.content).encode("utf-8"))
+        <= 512
+    )
+    if overflow == "spill":
+        ref = json.loads(marker.split("output_file=", 1)[1][:-1])
+        assert writes == [Path(ref["path"])]
+        assert json.loads(writes[0].read_bytes()) == {"return_value": value, "content": texts}
+    else:
+        assert marker.endswith("output_file=unavailable]") and not writes
 
 
-async def test_native_tool_return_preserves_recovery_marker_when_text_alone_fits(tmp_path: Path) -> None:
-    value, text = "a" * 400, "b" * 400
-
-    class SpillContext:
-        async def _spill_tool_result(self, data: bytes, *, suffix: str) -> dict[str, str]:
-            path = tmp_path / f"{'recovery-' * 17}{suffix}"
-            path.write_bytes(data)
-            return {"alias": "workspace", "path": path.as_posix()}
-
+async def test_native_tool_return_preserves_structured_result_with_a_long_recovery_marker(native_tool_spill) -> None:
+    value, text = {"ok": False, "error": "x" * 380}, "y" * 400
+    context, writes = native_tool_spill
     policy = ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=2048)
-    projected = await _apply_result_policy(ToolReturn(value, content=text), policy, context=cast(Any, SpillContext()))
+    projected = await _apply_result_policy(ToolReturn(value, content=text), policy, context=context)
 
+    assert isinstance(projected.return_value, dict)
+    assert projected.return_value["result"]["ok"] is False
+    assert projected.return_value["output_file"] is None  # It fits in the notice, not both places.
     assert "[tool result truncated;" in projected.content
     ref_json, _ = projected.content.split("output_file=", 1)[1].split("]\n", 1)
     ref = json.loads(ref_json)
-    assert json.loads(Path(ref["path"]).read_bytes()) == {"return_value": value, "content": [text]}
-    assert len(json.dumps(projected.return_value).encode("utf-8")) + len(projected.content.encode("utf-8")) <= 512
+    assert writes == [Path(ref["path"])]
+    assert json.loads(writes[0].read_bytes()) == {"return_value": value, "content": [text]}
+    assert len(tool_output_bytes(projected.return_value)) + len(projected.content.encode("utf-8")) <= 512
+
+
+async def test_native_tool_return_does_not_advertise_a_result_only_spill_as_text_recovery(native_tool_spill) -> None:
+    value, text = "x" * 1900, "y" * 360
+    context, writes = native_tool_spill
+    policy = ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=2048)
+    projected = await _apply_result_policy(ToolReturn(value, content=text), policy, context=context)
+
+    ref = projected.return_value["output_file"]
+    assert writes == [Path(ref["path"])]
+    assert json.loads(writes[0].read_bytes()) == value
+    assert "output_file=unavailable]" in projected.content
+    assert len(tool_output_bytes(projected.return_value)) + len(projected.content.encode("utf-8")) <= 512
+
+
+async def test_native_tool_return_keeps_intact_text_when_only_an_unfittable_result_reference_exists(
+    native_tool_spill,
+) -> None:
+    value, texts = "x" * 1900, ["y" * 20] * 20
+    context, _ = native_tool_spill
+    policy = ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=2048)
+    projected = await _apply_result_policy(ToolReturn(value, content=texts), policy, context=context)
+
+    assert projected.content == texts
+    assert projected.return_value["truncated"] is True
+    assert projected.return_value["output_file"] is None
+    assert len(tool_output_bytes(projected.return_value)) + sum(len(text.encode("utf-8")) for text in texts) <= 512
+
+
+async def test_native_tool_return_does_not_overreserve_marker_characters_for_short_multibyte_slots() -> None:
+    texts = ["界" * 8] * 2000
+    policy = ToolOutputPolicy(max_inline_bytes=65536, max_output_bytes=65536, overflow="truncate")
+    projected = await _apply_result_policy(ToolReturn("ok", content=[*texts, "x" * 5000]), policy)
+
+    assert len(projected.content) == len(texts) + 1
+    assert projected.content[:-1] == texts
+    assert "output_file=unavailable]" in projected.content[-1]
+    body = json.dumps(projected.return_value) + "".join(projected.content)
+    assert len(body) <= FINAL_TOOL_OUTPUT_HARD_CHARS
+    assert len(body.encode("utf-8")) <= 65536
+
+
+async def test_native_tool_return_fails_if_minimum_disclosure_would_not_fit() -> None:
+    from pydantic_ai.exceptions import ToolFailed
+
+    policy = ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=2048, overflow="truncate")
+    native = ToolReturn({"ok": False, "error": "x" * 380}, content="y" * 400, tools=["x" * 400])
+    with pytest.raises(ToolFailed, match="output limit"):
+        await _apply_result_policy(native, policy)
 
 
 async def test_native_tool_return_reserves_deferred_tool_names_verbatim() -> None:

@@ -32,7 +32,7 @@ def _winsock(connection: Any) -> socket.socket | None:
     return raw if sys.platform == "win32" and isinstance(raw, socket.socket) else None
 
 
-def frames(connection: Any, detached: Callable[[], bool]) -> Iterator[tuple[int, bytes]]:
+def frames(connection: Any, detached: Callable[[], bool] | None = None) -> Iterator[tuple[int, bytes]]:
     from docker.utils.socket import read
 
     winsock = _winsock(connection)
@@ -41,7 +41,7 @@ def frames(connection: Any, detached: Callable[[], bool]) -> Iterator[tuple[int,
         if winsock is None:
             return read(connection, size)
         # Do not rely on cross-thread shutdown/close to wake Winsock's select.
-        while not detached():
+        while detached is None or not detached():
             if (isinstance(winsock, ssl.SSLSocket) and winsock.pending()) or select.select([winsock], [], [], 0.1)[0]:
                 return winsock.recv(size)
         return b""

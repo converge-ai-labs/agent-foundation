@@ -205,12 +205,11 @@ async def _apply_native_tool_return_policy(
         projected_content: list[Any] = []
         for index, item in enumerate(content):
             if isinstance(item, str | TextContent):
-                if index not in text_items:
-                    continue  # Covered by the shared supplemental text disclosure.
                 item = (
                     text_items[index]
                     if isinstance(item, str)
-                    else TextContent(
+                    else replace(
+                        item,
                         content=text_items[index],
                         metadata=(
                             None
@@ -322,17 +321,13 @@ async def _fit_native_tool_text(
 ) -> tuple[Any, dict[int, str]]:
     keep_bytes = min(char_limit, byte_limit) // 2
     chars, size, head, tail = _scan_json(return_value, keep_bytes=keep_bytes) if json_result else (0, 0, b"", b"")
+    text_sizes = {index: len(text.encode("utf-8")) for index, text in text_items.items()}
     text_chars = sum(len(text) for text in text_items.values())
-    text_bytes = sum(len(text.encode("utf-8")) for text in text_items.values())
+    text_bytes = sum(text_sizes.values())
     if chars + text_chars <= char_limit and size + text_bytes <= byte_limit:
         return return_value, text_items
     if policy.overflow == "fail":
         raise _output_limit_failure(policy)
-
-    async def spill_json(value: JsonValue, size: int) -> dict[str, str] | None:
-        if policy.overflow == "spill" and context is not None and size <= policy.max_output_bytes:
-            return await context._spill_tool_result(dump_json_bytes(value), suffix=".json")
-        return None
 
     def preview_json(ch: int, by: int, output_file: dict[str, str] | None) -> JsonValue | None:
         if min(ch, by) <= 0:
@@ -349,58 +344,84 @@ async def _fit_native_tool_text(
         )
         return preview if json_fits(preview, char_limit=ch, byte_limit=by) else None
 
-    # Keep supplemental text intact whenever a structured result preview can fit beside it.
-    if json_result:
-        result_chars, result_bytes = char_limit - text_chars, byte_limit - text_bytes
-        preview = preview_json(result_chars, result_bytes, None)
+    # Prefer to keep supplemental text intact when the structured preview fits beside it.
+    result_chars, result_bytes = char_limit - text_chars, byte_limit - text_bytes
+    intact_text_preview = preview_json(result_chars, result_bytes, None) if json_result else None
+    spill: dict[str, str] | None = None
+    result_only_spill = False
+    if policy.overflow == "spill" and context is not None:
+        texts = list(text_items.values())
+        if not json_result and len(texts) == 1:
+            if text_bytes <= policy.max_output_bytes:
+                spill = await context._spill_tool_result(texts[0].encode("utf-8"), suffix=".txt")
+        else:
+            payload: JsonValue = return_value if not text_bytes else list(texts)
+            if json_result and text_bytes:
+                payload = {"return_value": return_value, "content": payload}
+            _, payload_bytes, _, _ = _scan_json(payload, keep_bytes=0)
+            if payload_bytes <= policy.max_output_bytes:
+                spill = await context._spill_tool_result(dump_json_bytes(payload), suffix=".json")
+            elif intact_text_preview is not None and size <= policy.max_output_bytes:
+                # The full result exceeds the spill ceiling, but the structured value alone fits.
+                spill = await context._spill_tool_result(dump_json_bytes(return_value), suffix=".json")
+                result_only_spill = spill is not None
+
+    if intact_text_preview is not None:
+        if spill is None:
+            return intact_text_preview, text_items
+        preview = preview_json(result_chars, result_bytes, spill)
         if preview is not None:
-            output_file = await spill_json(return_value, size)
-            if output_file is None:
-                return preview, text_items
-            preview = preview_json(result_chars, result_bytes, output_file)
-            if preview is not None:
-                return preview, text_items
+            return preview, text_items
     if not text_bytes:
         raise _output_limit_failure(policy)
 
-    # Disclose oversized supplemental text together, using one complete recovery marker.
-    # Include the structured result in recovery because reserving the marker can also shorten it.
-    def marker(output_file: dict[str, str] | None) -> str:
-        return (
-            f"\n[tool result truncated; output_chars={text_chars}; output_bytes={text_bytes}; "
-            f"output_file={dump_json_text(output_file) if output_file else 'unavailable'}]\n"
-        )
-
-    def fits(extra: str, chars: int, size: int) -> bool:
-        return chars + len(extra) <= char_limit and size + len(extra.encode("utf-8")) <= byte_limit
-
-    texts = list(text_items.values())
-    spill: dict[str, str] | None = None
-    if policy.overflow == "spill" and context is not None and text_bytes <= policy.max_output_bytes:
-        if not json_result and len(texts) == 1:
-            spill = await context._spill_tool_result(texts[0].encode("utf-8"), suffix=".txt")
-        else:
-            payload: JsonValue = list(texts)
-            if json_result:
-                payload = {"return_value": return_value, "content": payload}
-            _, payload_bytes, _, _ = _scan_json(payload, keep_bytes=0)
-            spill = await spill_json(payload, payload_bytes)
-    notice = marker(spill)
-
-    if json_result and not fits(notice, chars, size):
-        # Reserve the complete disclosure marker, including the recovery reference, before previewing JSON.
-        preview = preview_json(char_limit - len(notice), byte_limit - len(notice.encode("utf-8")), spill)
+    text_spill = None if result_only_spill else spill
+    notice = (
+        f"\n[tool result truncated; output_chars={text_chars}; output_bytes={text_bytes}; "
+        f"output_file={dump_json_text(text_spill) if text_spill else 'unavailable'}]\n"
+    )
+    compact = "\n[truncated]"
+    # Reserve one complete notice and enough space to mark every other shortened slot.
+    notice_slot = max(text_sizes, key=text_sizes.__getitem__)
+    markers: dict[int, str] = {}
+    for index, text in text_items.items():
+        # A short multibyte string may cost fewer characters than the compact label.
+        marker = compact if len(text) >= len(compact) else "…"
+        if index != notice_slot and text_sizes[index] > len(marker.encode("utf-8")):
+            markers[index] = marker
+    markers[notice_slot] = notice  # Let the largest slot use any remaining budget.
+    spare_chars = char_limit - sum(len(markers.get(index, text)) for index, text in text_items.items())
+    spare_bytes = byte_limit - sum(
+        len(markers[index].encode("utf-8")) if index in markers else size for index, size in text_sizes.items()
+    )
+    if json_result and (chars > spare_chars or size > spare_bytes):
+        # The notice already carries the recovery reference if there is no room to repeat it.
+        preview = preview_json(spare_chars, spare_bytes, spill)
+        if preview is None and text_spill is not None:
+            preview = preview_json(spare_chars, spare_bytes, None)
+        if preview is None:
+            if result_only_spill and intact_text_preview is not None:
+                return intact_text_preview, text_items
+            raise _output_limit_failure(policy)
         return_value = preview
         chars, size, _, _ = _scan_json(return_value, keep_bytes=0)
-    if not fits(notice, chars, size):
+    remaining_chars, remaining_bytes = spare_chars - chars, spare_bytes - size
+    if min(remaining_chars, remaining_bytes) < 0:
         raise _output_limit_failure(policy)
-    text = _bounded_head_tail_text(
-        "\n".join(texts), marker=notice, char_limit=char_limit - chars, byte_limit=byte_limit - size
-    )
-    index = next(index for index, original in text_items.items() if original)
-    return return_value, {
-        i: text if i == index else value for i, value in text_items.items() if i == index or not value
-    }
+
+    # Split remaining budget among these slots; unused capacity rolls into the next slot.
+    projected = text_items.copy()
+    for slots_left, (index, marker) in zip(range(len(markers), 0, -1), markers.items(), strict=True):
+        marker_bytes = len(marker.encode("utf-8"))
+        limit_chars = len(marker) + remaining_chars // slots_left
+        limit_bytes = marker_bytes + remaining_bytes // slots_left
+        text = text_items[index]
+        if index == notice_slot or len(text) > limit_chars or text_sizes[index] > limit_bytes:
+            text = _bounded_head_tail_text(text, marker=marker, char_limit=limit_chars, byte_limit=limit_bytes)
+        projected[index] = text
+        remaining_chars -= len(text) - len(marker)
+        remaining_bytes -= len(text.encode("utf-8")) - marker_bytes
+    return return_value, projected
 
 
 def _bounded_json_preview(
