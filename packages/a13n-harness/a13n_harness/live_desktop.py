@@ -14,22 +14,22 @@ from typing import TYPE_CHECKING, Any, Literal
 import anyio
 from a13n_logging import get_logger
 from pydantic_ai import BinaryImage
-from pydantic_ai.realtime import RealtimeSession
+from pydantic_ai.realtime import RealtimeError, RealtimeSession
 
 from a13n_harness.capabilities.overlay import OVERLAY_CAPABILITY_ID, OverlayTarget, _OverlayRunCapability
 from a13n_harness.environment.computer import ComputerDispatchCheck, ComputerObservation
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError
 from a13n_harness.errors import RunError
+from a13n_harness.providers.model.realtime import LiveDesktopMediaPolicy, reconnecting_send
 
 if TYPE_CHECKING:
     from a13n_harness.context import AgentContext
     from a13n_harness.environment.mounts import EnvironmentMountInfo
     from a13n_harness.environment.providers import BoundEnvironment
-    from a13n_harness.providers.model.realtime import LiveDesktopMediaPolicy
 
 
 type LiveDesktopMode = Literal["guide", "control"]
-type _InterruptReason = Literal["barge_in", "yield", "target_changed", "stopped"]
+type _InterruptReason = Literal["barge_in", "yield", "target_changed", "reconnected", "stopped"]
 _ANCHOR_SECONDS = 90
 
 
@@ -488,15 +488,21 @@ class LiveDesktopController:
         image = BinaryImage(data=jpeg, media_type="image/jpeg")
         delivery = self.config.frame_delivery
         sent = False
-        if delivery is None:
-            await session.send(image, respond=False)
-            sent = True
-        else:
-            async with delivery() as allowed:
-                if not allowed:
-                    return
+        try:
+            if delivery is None:
                 await session.send(image, respond=False)
                 sent = True
+            else:
+                async with delivery() as allowed:
+                    if not allowed:
+                        return
+                    await session.send(image, respond=False)
+                    sent = True
+        except RealtimeError as error:
+            # The delivery scope must observe a failed send before we drop a stale frame.
+            if reconnecting_send(session, error):
+                return
+            raise
         if sent:
             self._binding.delivered_frame(dimensions, share_epoch)
 
@@ -531,6 +537,20 @@ class LiveDesktopController:
             await self._stop_pump()
             await self._clear_overlay()
             await self._restart_pump()
+
+    async def on_reconnected(self, *, state_restored: bool) -> None:
+        """Fence old desktop work and get a fresh first frame from the Environment."""
+        async with self._change:
+            if self._closed or self.config.mount is None:
+                return
+            self._binding.interrupt("reconnected", new_share=True)
+            if not state_restored and self.config.mode == "control":
+                self._binding.config = replace(self.config, mode="guide")
+            self._pause_overlay_updates(True)
+            await self._stop_pump()
+            await self._clear_overlay()
+            if self.error is None and not self._binding.paused:
+                await self._restart_pump()
 
     async def pause(self) -> None:
         async with self._change:

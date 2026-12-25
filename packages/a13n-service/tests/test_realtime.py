@@ -12,7 +12,15 @@ from importlib import import_module
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from a13n_harness import HarnessEvent, RunBindings, RunConfiguration
+from a13n_harness import (
+    AgentDefinition,
+    AgentSpec,
+    HarnessBuilder,
+    HarnessEvent,
+    HarnessState,
+    RunBindings,
+    RunConfiguration,
+)
 from a13n_harness.providers.endpoint_policy import EndpointPolicy, EndpointPolicyError
 from a13n_harness.providers.model.azure_openai import DEFINITION as AZURE
 from a13n_harness.providers.model.google_gemini import DEFINITION as GOOGLE
@@ -40,11 +48,16 @@ from pydantic_ai.messages import (
     BinaryAudio,
     BinaryImage,
     ModelMessage,
+    ModelRequest,
+    ModelResponse,
     RealtimeSessionReconnectEvent,
     RealtimeTurnCompleteEvent,
+    ToolCallPart,
+    UserPromptPart,
 )
 from pydantic_ai.models import ModelRequestParameters
-from pydantic_ai.realtime import RealtimeModelSettings, WebRTCAnswer, WebRTCSession
+from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.realtime import RealtimeError, RealtimeModelSettings, WebRTCAnswer, WebRTCSession
 from pydantic_ai.realtime.azure import AzureRealtimeModel
 from pydantic_ai.realtime.codec import (
     AudioDelta,
@@ -579,6 +592,9 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
             assert resumed["items"][0]["id"] == "resumed" and resumed["target"]["share_epoch"] > epoch
             assert isinstance(await provider.connection.outgoing.get(), ToolResult)
             await provider.connection.incoming.put(ResponseDone())
+            await provider.connection.incoming.put(RealtimeSessionReconnectEvent(state_restored=False))
+            warning = await receive("error")
+            assert warning["code"] == "desktop_control_lost" and warning["recoverable"]
             automatic = await control.get(runtime, actor, workspace, environment)
             human = await control.takeover(
                 runtime,
@@ -841,6 +857,8 @@ async def test_app_opens_realtime_over_http_and_websocket(
                                 "supports_interruption": interruption,
                             }
                             assert "lookup_order" in provider.offer_tools & provider.tools
+                            # The next control frame is a tool approval on this same sideband, never another answer/ready.
+                            await provider.connection.incoming.put(RealtimeSessionReconnectEvent(state_restored=True))
                         else:
                             assert server_frame(await socket.recv()) == {
                                 "type": "ready",
@@ -2143,3 +2161,87 @@ async def test_stale_run_removed_during_reconcile_does_not_skip_next_run(setting
         await realtime_cleanup.reconcile(service.runtime)
         assert set(visited) == set(ids)
         assert (await runs_kit.get_run(service, visited[1]))["status"] == "failed"
+
+
+async def test_realtime_reconnect_drops_only_relayed_playback():
+    channel = realtime.Channel("owner", "workspace")
+    channel.emit(b"prior")
+    channel.reset_playback()
+    assert channel.pcm.empty() and channel.playback_epoch == 1
+    channel.emit(b"next")
+    epoch, data = channel.pcm.get_nowait()
+    assert epoch == 1 and data[8:] == b"next"
+    peer = realtime.Channel("owner", "workspace", webrtc_offer=OPENAI_AUDIO_OFFER)
+    peer.reset_playback()
+    assert peer.playback_epoch == 0 and peer.outgoing.empty()
+
+
+async def test_realtime_commands_do_not_acknowledge_or_retry_a_failed_send(monkeypatch):
+    from a13n_service.runs.execute import _Attempt
+
+    provider = ScriptedRealtimeProvider()
+    monkeypatch.setattr(OpenAIRealtimeModel, "connect", provider.connect)
+    monkeypatch.setattr(ScriptedConnection, "transport_errors", (OSError,))
+    monkeypatch.setattr(ScriptedConnection, "_can_reconnect", True)
+    model = OpenAIRealtimeModel(
+        "gpt-realtime", provider=OpenAIProvider(api_key="unused"), profile={"supports_output_truncation": False}
+    )
+    executable = HarnessBuilder().build(AgentDefinition(output_type=str, agent=AgentSpec()))
+    channel = realtime.Channel("owner", "workspace")
+    output = Mock()
+    async with executable.live(model=model) as stream, asyncio.timeout(5):
+        fail = AsyncMock(side_effect=OSError("disconnected"))
+        monkeypatch.setattr(provider.connection, "send", fail)
+        async with asyncio.TaskGroup() as tasks:
+            receive = tasks.create_task(_Attempt._realtime_input(Mock(), stream, channel, output, tasks))
+            for payload in (
+                "text",
+                realtime.Media(type="interrupt"),
+                realtime.Media(type="audio_commit"),
+                realtime.Media(type="input_discontinuity"),
+            ):
+                channel.incoming.put_nowait(payload)
+                error = await channel.outgoing.get()
+                assert error["type"] == "error" and error["code"] == "delivery_unconfirmed" and error["recoverable"]
+            assert fail.await_count == 4
+            output.realtime_input.assert_not_called()
+            assert channel.outgoing.empty()
+            receive.cancel()
+        monkeypatch.setattr(ScriptedConnection, "_can_reconnect", False)
+        channel.incoming.put_nowait("permanent")
+        with pytest.raises(RealtimeError):
+            await _Attempt._realtime_input(Mock(), stream, channel, output, tasks)
+        await stream.close()
+        async for _ in stream:
+            pass
+
+
+async def test_realtime_tool_boundary_restores_canonical_seed_at_tool_cut(monkeypatch):
+    from a13n_service.runs.boundaries import Boundaries
+
+    provider = ScriptedRealtimeProvider()
+    monkeypatch.setattr(OpenAILiveModel, "connect", provider.connect)
+    model = OpenAILiveModel("gpt-live", provider=OpenAIProvider(api_key="unused"))
+    executable = HarnessBuilder().build(AgentDefinition(output_type=str, agent=AgentSpec()))
+    image = BinaryImage(data=b"original", media_type="image/jpeg")
+    state = HarnessState.new(message_history=[ModelRequest(parts=[UserPromptPart(["prompt", image])])])
+    boundaries = Boundaries(dict)
+    commit = AsyncMock()
+    boundaries.freeze_display = Mock()
+    async with executable.live(model=model, previous_state=state) as stream, boundaries.process(commit):
+        boundaries.primary = stream.run_id
+        boundaries.canonical_messages = stream.canonical_messages
+        assert "[Media omitted]" in str(provider.messages)
+        call = ToolCallPart("lookup", {}, "tool-1")
+        cut = ModelResponse(parts=[call])
+        assert stream._native_context is not None
+        ctx = replace(stream._native_context, messages=[provider.messages[0], cut])
+        await stream.send("later input", respond=False)
+        await boundaries.before_tool_execute(ctx, call=call, tool_def=Mock(), args={})
+        assert commit.await_args is not None
+        staged = commit.await_args.args[0]
+        assert staged.state.message_history == (*state.message_history, cut)
+        assert "[Media omitted]" in str(ctx.messages[0])
+        await stream.close()
+        async for _ in stream:
+            pass

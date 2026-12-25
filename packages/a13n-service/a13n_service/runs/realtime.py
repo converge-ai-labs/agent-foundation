@@ -158,6 +158,13 @@ class Channel:
             raise ServiceError("conflict", "The realtime connection closed during WebRTC setup")
         self.emit({"type": "answer", "sdp": sdp})
 
+    def reset_playback(self) -> None:
+        """Fence queued and in-flight PCM. WebRTC media goes directly to the peer."""
+        if self.webrtc_offer is None:
+            self.playback_epoch += 1
+            while not self.pcm.empty():
+                self.pcm.get_nowait()
+
     def emit(self, frame: Frame) -> None:
         if isinstance(frame, bytes):
             if self.pcm.full():

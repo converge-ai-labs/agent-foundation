@@ -46,11 +46,14 @@ from a13n_harness.tools.permissions import ToolPermissionsCapability
 from pydantic import TypeAdapter
 from pydantic_ai import BinaryContent, BinaryImage, ToolReturn
 from pydantic_ai.capabilities import HandleDeferredToolCalls
-from pydantic_ai.messages import CapabilityEvent
+from pydantic_ai.messages import CapabilityEvent, RealtimeSessionReconnectEvent
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+from pydantic_ai.providers.azure import AzureProvider
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.xai import XaiProvider
+from pydantic_ai.realtime import RealtimeError
+from pydantic_ai.realtime.azure import AzureRealtimeModel
 from pydantic_ai.realtime.codec import CancelResponse, ResponseDone, ToolCall, ToolResult
 from pydantic_ai.realtime.google import GoogleRealtimeModel, GoogleRealtimeModelSettings
 from pydantic_ai.realtime.openai import OpenAIRealtimeModel
@@ -349,7 +352,7 @@ async def test_live_rejects_geometry_disproved_before_the_next_delivered_frame()
         await _finish(stream)
 
 
-@pytest.mark.parametrize("reason", ["barge_in", "yield", "target_changed"])
+@pytest.mark.parametrize("reason", ["barge_in", "yield", "target_changed", "reconnected"])
 async def test_live_input_keeps_dispatched_receipt_and_revokes_queue(reason):
     computer = _ScreenComputer("desktop")
     computer.hold_step = 1
@@ -376,6 +379,8 @@ async def test_live_input_keeps_dispatched_receipt_and_revokes_queue(reason):
             elif reason == "yield":
                 await stream.desktop.yield_control()
                 assert not (await tools.computer_press_keys(("enter",)))["ok"]
+            elif reason == "reconnected":
+                await stream.desktop.on_reconnected(state_restored=True)
             else:
                 await stream.desktop.switch(LiveDesktopConfig("control", "desktop", "display-two"))
             denied = await asyncio.wait_for(asyncio.gather(*queued), 3)
@@ -468,6 +473,7 @@ async def test_host_guide_coalesces_frames_and_has_no_computer_control():
         assert stream.desktop is not None
         assert stream.desktop.offer_frame(b"old", width=200, height=100)
         assert stream.desktop.offer_frame(b"latest", width=400, height=200)
+        await stream.desktop.on_reconnected(state_restored=False)
         assert (await _image(model)).data == b"latest"
         assert not _tools(stream).get_toolset().tools
         await stream.desktop.pause()
@@ -842,7 +848,7 @@ write = await computer_type_text(text='blocked')
         assert not stream._bridge.pending and not stream._bridge.unordered
 
 
-@pytest.mark.parametrize("reason", ["barge_in", "yield"])
+@pytest.mark.parametrize("reason", ["barge_in", "yield", "reconnected"])
 async def test_live_codeact_interrupt_drains_input_and_releases_the_sequential_barrier(reason):
     computer = _ScreenComputer("desktop")
     computer.hold_step = 1
@@ -860,6 +866,8 @@ await computer_type_text(text='second')"""
             await computer.input_started.wait()
             if reason == "barge_in":
                 await stream.barge_in()
+            elif reason == "reconnected":
+                await stream.desktop.on_reconnected(state_restored=True)
             else:
                 await stream.desktop.yield_control()
         finally:
@@ -967,7 +975,8 @@ async def test_native_tool_keeps_validation_entry_across_permission_wait(monkeyp
         await asyncio.wait_for(consume, 3)
 
 
-async def test_interrupt_cancels_guard_wait_before_provider_dispatch():
+@pytest.mark.parametrize("reason", ["yield", "reconnected"])
+async def test_interrupt_cancels_guard_wait_before_provider_dispatch(reason):
     computer = _ScreenComputer("desktop")
     guard_started = asyncio.Event()
     guard_released = asyncio.Event()
@@ -994,11 +1003,14 @@ async def test_interrupt_cancels_guard_wait_before_provider_dispatch():
         point = ComputerPoint(x=125, y=550)
         click = asyncio.create_task(tools.computer_click("live", point))
         await asyncio.wait_for(guard_started.wait(), 3)
-        await stream.desktop.yield_control()
+        if reason == "yield":
+            await stream.desktop.yield_control()
+        else:
+            await stream.desktop.on_reconnected(state_restored=True)
         outcome = await asyncio.wait_for(click, 3)
         assert guard_released.is_set()
         assert outcome["error"]["code"] == "live_desktop_interrupted"
-        assert outcome["error"]["details"] == {"reason": "yield", "dispatch_stage": "pre_dispatch"}
+        assert outcome["error"]["details"] == {"reason": reason, "dispatch_stage": "pre_dispatch"}
         assert not computer.inputs
         await _finish(stream)
 
@@ -1043,3 +1055,117 @@ async def test_eip_adapter_opens_existing_session_stream_and_closes_reader():
         async with ops.open_screen_stream():
             pytest.fail("The close RPC must be negotiated")
     assert failure.value.code == "environment_unsupported"
+
+
+def test_live_defaults_respect_model_and_call_settings_without_desktop():
+    provider = OpenAIProvider(api_key="unused")
+    azure = AzureProvider(
+        api_key="unused", azure_endpoint="https://fixture.openai.azure.com", api_version="2025-01-01-preview"
+    )
+    executable = _executable()
+    for model in (
+        OpenAIRealtimeModel("gpt-realtime", provider=provider),
+        AzureRealtimeModel("gpt-realtime", provider=azure),
+    ):
+        assert executable.live(model=model)._live_model_settings == {
+            "reconnect": {},
+            "openai_truncation": {"type": "retention_ratio", "retention_ratio": 0.8},
+        }
+        settings = {"reconnect": None, "openai_truncation": "disabled"}
+        assert executable.live(model=model, model_settings=settings)._live_model_settings == settings
+    for model in (
+        OpenAILiveModel("gpt-live", provider=provider),
+        XaiRealtimeModel("grok-voice-think-fast-1.0", provider=XaiProvider(api_key="unused")),
+    ):
+        assert executable.live(model=model)._live_model_settings == {"reconnect": {}}
+    assert executable.live(model=_Model())._live_model_settings == {}
+    google = GoogleRealtimeModel(
+        "gemini-4-live",
+        provider=GoogleProvider(api_key="unused"),
+        settings=GoogleRealtimeModelSettings(google_enable_session_resumption=False),
+    )
+    assert executable.live(model=google)._live_model_settings == {
+        "google_context_compression": {},
+        "google_enable_session_resumption": False,
+    }
+    override = {"google_enable_session_resumption": True, "google_context_compression": {"trigger_tokens": 1000}}
+    assert executable.live(model=google, model_settings=override)._live_model_settings == {**override, "reconnect": {}}
+    assert executable.live(model=google, model_settings={"reconnect": {"max_attempts": 1}})._live_model_settings[
+        "reconnect"
+    ] == {"max_attempts": 1}
+
+
+@pytest.mark.parametrize("restored", [True, False])
+async def test_reconnect_fences_control_and_requires_fresh_environment_frame(restored):
+    computer = _ScreenComputer("desktop")
+    model = _Model(supports_image_input=True)
+    stream = _executable().live(
+        model=model, environments={"desktop": computer.mount()}, desktop=LiveDesktopConfig("control", "desktop")
+    )
+    async with stream, asyncio.timeout(5):
+        desktop = stream.desktop
+        computer.frames.put_nowait((b"first", (640, 480)))
+        await _image(model)
+        tools = _tools(stream)
+        point = ComputerPoint(x=100, y=100)
+        assert (await tools.computer_click("live", point))["ok"]
+        epoch = desktop.share_epoch
+        model.connection.events.put_nowait(RealtimeSessionReconnectEvent(state_restored=restored))
+        async for event in stream:
+            if isinstance(event, HarnessEvent) and isinstance(event.event, RealtimeSessionReconnectEvent):
+                assert desktop.config.mode == ("control" if restored else "guide")
+                assert desktop.share_epoch == epoch + 1 and computer.close_count == 1
+                assert desktop._binding.dimensions is None and desktop._binding._anchor is None
+                assert not (await tools.computer_click("live", point))["ok"]
+                computer.frames.put_nowait((b"first", (640, 480)))
+                assert (await _image(model)).data == b"first"
+                assert (await tools.computer_click("live", point))["ok"] is restored
+                assert computer.observations == (2 if restored else 1)
+                await desktop.pause()
+                await desktop.on_reconnected(state_restored=True)
+                assert desktop._binding.paused and desktop._pump is None
+                await stream.close()
+        assert computer.open_targets == ["display-one", "display-one"]
+    await desktop.on_reconnected(state_restored=True)
+    assert desktop._pump is None
+
+
+async def test_reconnecting_frame_exits_delivery_exceptionally_and_permanent_failure_stops_capture(monkeypatch):
+    model = _Model(supports_image_input=True)
+    computer = _ScreenComputer("desktop")
+    monkeypatch.setattr(type(model.connection), "transport_errors", (OSError,))
+    monkeypatch.setattr(type(model.connection), "_can_reconnect", True)
+    attempts = asyncio.Queue()
+    completed = []
+
+    @asynccontextmanager
+    async def delivery():
+        try:
+            yield True
+        except RealtimeError:
+            attempts.put_nowait("failed")
+            raise
+        completed.append(True)
+
+    async def send(content):
+        raise OSError("disconnected")
+
+    monkeypatch.setattr(model.connection, "send", send)
+    stream = _executable().live(
+        model=model,
+        environments={"desktop": computer.mount()},
+        desktop=LiveDesktopConfig(mount="desktop", frame_delivery=delivery),
+    )
+    async with stream, asyncio.timeout(5):
+        desktop = stream.desktop
+        computer.frames.put_nowait((b"dropped", (640, 480)))
+        await attempts.get()
+        assert not completed and desktop._binding.dimensions is None and desktop.error is None
+        monkeypatch.setattr(type(model.connection), "_can_reconnect", False)
+        computer.frames.put_nowait((b"permanent", (640, 480)))
+        await desktop._pump
+        failure = desktop.error
+        assert failure.code == "live_desktop_delivery_failed" and not completed
+        await desktop.on_reconnected(state_restored=True)
+        assert desktop.error is failure and desktop._pump is None
+        await _finish(stream)

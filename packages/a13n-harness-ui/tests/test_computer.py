@@ -39,6 +39,7 @@ from a13n_harness_ui.model_accounts.api_keys import ApiKeyStore
 from a13n_harness_ui.native_overlay import MAX_MESSAGE, NativeOverlay, pack_message, read_message
 from a13n_harness_ui.setup import EnvironmentReadiness
 from pydantic_ai import BinaryAudio
+from pydantic_ai.messages import RealtimeSessionReconnectEvent
 from pydantic_ai.realtime import RealtimeModel
 from pydantic_ai.realtime.codec import (
     AudioDelta,
@@ -284,6 +285,25 @@ async def test_computer_duplex_checkpoint_and_resume(tmp_path, monkeypatch):
                 )
                 assert "overlay_set" not in model.instructions
                 start_native.assert_not_awaited()
+                with monkeypatch.context() as patch:
+                    patch.setattr(Connection, "transport_errors", (OSError,))
+                    patch.setattr(Connection, "_can_reconnect", True)
+                    failed_send = AsyncMock(side_effect=OSError("offline"))
+                    patch.setattr(model.connection, "send", failed_send)
+                    await socket.send(json.dumps({"type": "text", "text": "Unconfirmed instruction"}))
+                    async with asyncio.timeout(5):
+                        while (error := json.loads(await socket.recv()))["type"] == "display":
+                            pass
+                    assert error["type"] == "error" and error["code"] == "delivery_unconfirmed"
+                    failed_send.assert_awaited_once()
+                for restored in (True, False):
+                    model.connection.events.put_nowait(RealtimeSessionReconnectEvent(state_restored=restored))
+                    await receive_frame(socket, "interrupted")
+                    previous = state
+                    state = await receive_frame(socket, "state")
+                    assert state["share_epoch"] > previous["share_epoch"]
+                    assert state["mode"] == ("control" if restored else "guide")
+                    assert state["yielded"] is not restored
                 await socket.send(json.dumps({"type": "text", "text": "Find the chart."}))
                 await socket.send(b"\x01\x00" * 200)
                 await socket.send('{"type":"yield"}')
@@ -317,6 +337,7 @@ async def test_computer_duplex_checkpoint_and_resume(tmp_path, monkeypatch):
             assert transcript.status_code == 200, transcript.text
             assert "The chart is on the right." in transcript.text
             assert "Find the chart." in transcript.text
+            assert "Unconfirmed instruction" not in transcript.text
             disabled = root.replace("enabled: true", "enabled: true, model: model-gemini-4-live")
             disabled += "tools: {enable_codeact: false}\n"
             (await client.put("/api/configuration/sources/config.yaml", json={"content": disabled})).raise_for_status()

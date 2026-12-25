@@ -43,7 +43,7 @@ async def _run_commands(
     run: ComputerRun,
     messages: AsyncIterator[str | bytes],
     output: InteractiveOutput,
-    pending_audio: asyncio.Queue[bytes],
+    clear_audio: Callable[[], None],
 ) -> None:
     async for message in messages:
         if isinstance(message, bytes):
@@ -64,8 +64,7 @@ async def _run_commands(
                     await run.send_text(command.text)
             elif isinstance(command, Interrupt):
                 await run.stream.barge_in(played_bytes=command.played_bytes)
-                while not pending_audio.empty():
-                    pending_audio.get_nowait()
+                clear_audio()
                 await output.send_json({"type": "interrupted"})
             elif command.type == "yield":
                 await run.yield_control()
@@ -73,6 +72,16 @@ async def _run_commands(
             else:
                 await run.stream.close()
                 return
+        except RealtimeError as error:
+            if not isinstance(command, (Text, Interrupt)) or not run.stream.is_reconnecting_send(error):
+                raise
+            await output.send_json(
+                {
+                    "type": "error",
+                    "code": "delivery_unconfirmed",
+                    "message": "The provider is reconnecting. Command delivery is unconfirmed.",
+                }
+            )
         except HarnessUiError as error:
             await output.send_json({"type": "error", "code": error.code, "message": str(error)})
         except ValidationError:
@@ -83,6 +92,10 @@ async def _run_commands(
 
 async def _run(session: ComputerRun, messages: AsyncIterator[str | bytes], output: InteractiveOutput) -> None:
     pending_audio: asyncio.Queue[bytes] = asyncio.Queue(maxsize=16)
+
+    def clear_audio() -> None:
+        while not pending_audio.empty():
+            pending_audio.get_nowait()
 
     def emit_audio(frame: bytes) -> None:
         with suppress(asyncio.QueueFull):
@@ -108,12 +121,12 @@ async def _run(session: ComputerRun, messages: AsyncIterator[str | bytes], outpu
 
     async with create_task_group() as group:
         await output.send_json(session.state())
-        group.start_soon(_run_commands, session, messages, output, pending_audio)
+        group.start_soon(_run_commands, session, messages, output, clear_audio)
         group.start_soon(session.watch_capture)
         group.start_soon(native)
         if session.audio_output:
             group.start_soon(audio)
-        await session.observe(output.send_json)
+        await session.observe(output.send_json, clear_audio)
         group.cancel_scope.cancel()
 
 
