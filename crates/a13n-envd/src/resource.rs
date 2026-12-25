@@ -864,11 +864,24 @@ impl ResourceRegistry {
         let native = crate::device_path::to_native(&params.path.path).map_err(map_path_error)?;
         let mut missing = Vec::new();
         for ancestor in native.ancestors() {
-            match std::fs::symlink_metadata(ancestor) {
+            let is_target = ancestor == native.as_path();
+            let metadata = if is_target {
+                std::fs::symlink_metadata(ancestor)
+            } else {
+                std::fs::metadata(ancestor)
+            };
+            match metadata {
                 Ok(metadata) if metadata.is_dir() => break,
                 Ok(_) => return Err(ResourceError::Conflict),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    missing.push(ancestor)
+                    if !is_target && std::fs::symlink_metadata(ancestor).is_ok() {
+                        return Err(ResourceError::Conflict);
+                    }
+                    missing.push(ancestor);
+                }
+                // A non-directory parent can make even the initial target lookup fail.
+                Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => {
+                    return Err(ResourceError::Conflict);
                 }
                 Err(error) => return Err(map_path_error(PathError::from_io(error))),
             }
@@ -3851,26 +3864,68 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn mkdir_and_ignore_discovery_do_not_follow_links() {
+    fn mkdir_follows_directory_links_only_in_parents() {
         use std::os::unix::fs::symlink;
         let fixture = Fixture::new();
         let root = &fixture.native;
-        symlink(root, root.join("link")).unwrap();
-        for path in ["/link", "/link/created"] {
+        fs::create_dir_all(root.join("directory/existing_sub")).unwrap();
+        fs::write(root.join("file"), "contents").unwrap();
+        symlink("directory", root.join("dir_link")).unwrap();
+        symlink("missing", root.join("dangling_link")).unwrap();
+        symlink("file", root.join("file_link")).unwrap();
+
+        for (path, created_path) in [
+            ("/dir_link/new_child", "directory/new_child"),
+            (
+                "/dir_link/existing_sub/new_child",
+                "directory/existing_sub/new_child",
+            ),
+        ] {
+            let (info, created) = fixture
+                .resources
+                .mkdir(
+                    &fixture.filesystem,
+                    &FileMkdirParams {
+                        context: context("mkdir-child"),
+                        path: fixture.path(path),
+                        parents: true,
+                        exist_ok: false,
+                    },
+                )
+                .unwrap_or_else(|error| panic!("mkdir {path}: {error:?}"));
+            assert_eq!(info.kind, FileKind::Directory, "{path}");
+            assert_eq!(created, 1, "{path}");
+            assert!(root.join(created_path).is_dir(), "{path}");
+        }
+
+        for (path, exist_ok) in [
+            ("/dir_link", true),
+            ("/dangling_link/child", false),
+            ("/file_link/child", false),
+        ] {
             assert_eq!(
                 fixture.resources.mkdir(
                     &fixture.filesystem,
                     &FileMkdirParams {
-                        context: context("mkdir-link"),
+                        context: context("mkdir-conflict"),
                         path: fixture.path(path),
                         parents: true,
-                        exist_ok: true,
+                        exist_ok,
                     }
                 ),
-                Err(ResourceError::Conflict)
+                Err(ResourceError::Conflict),
+                "{path}"
             );
         }
-        assert!(!root.join("created").exists());
+        assert!(!root.join("missing").exists());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn ignore_discovery_does_not_follow_links() {
+        use std::os::unix::fs::symlink;
+        let fixture = Fixture::new();
+        let root = &fixture.native;
         fs::write(root.join("rules"), "ignored\n").unwrap();
         let ignore = root.join(".gitignore");
         symlink(root.join("rules"), &ignore).unwrap();
