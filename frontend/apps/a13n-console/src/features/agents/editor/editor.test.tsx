@@ -380,6 +380,57 @@ it("saves an opt-in background compaction policy with a percentage threshold", (
   expect(inspection.getByText("92.5%")).toBeTruthy();
 });
 
+it.each([undefined, true])(
+  "edits, saves, and inspects duplicate image references (initial: %s)",
+  (saved) => {
+    http.GET.mockResolvedValue({
+      data: { items: [], next_cursor: null },
+      response: new Response(null, { status: 200 }),
+    });
+    const submit = vi.fn();
+    const cache = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const editor = (readonly = false) => (
+      <QueryClientProvider client={cache}>
+        <MemoryRouter>
+          <AgentEditor
+            id="image-input-form"
+            version={2}
+            initial={{
+              model: "test",
+              ...(saved ? { reference_duplicate_images: saved } : {}),
+            }}
+            pending={false}
+            error={undefined}
+            readonly={readonly}
+            submit={submit}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(editor());
+    const advanced = screen.getByRole("button", { name: "Advanced" });
+    fireEvent.click(advanced);
+    const toggle = () =>
+      screen.getByRole("switch", { name: "Reference duplicate images" });
+    expect(toggle().getAttribute("aria-checked")).toBe(String(saved ?? false));
+    fireEvent.click(toggle());
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    fireEvent.click(advanced);
+    fireEvent.click(advanced);
+    expect(toggle().getAttribute("aria-checked")).toBe(String(!saved));
+    fireEvent.submit(document.getElementById("image-input-form")!);
+    expect(submit.mock.lastCall?.[0].reference_duplicate_images).toBe(!saved);
+    rerender(editor(true));
+    const inspection = within(
+      screen.getByRole("region", { name: "Image input" }),
+    );
+    expect(inspection.queryByRole("switch")).toBeNull();
+    expect(inspection.getByText(!saved ? "On" : "Off")).toBeTruthy();
+  },
+);
+
 it("saves the summarize tool selection and shows it in read-only inspection", () => {
   http.GET.mockResolvedValue({
     data: { items: [], next_cursor: null },

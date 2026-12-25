@@ -84,6 +84,29 @@ test("keeps reviewer and disabled tool configuration through dedicated fields", 
   expect(next.toolsets).toEqual(original.toolsets);
 });
 
+test("only the dedicated switch can round trip duplicate image references", () => {
+  const original = {
+    ...initialConfig(),
+    model,
+    reference_duplicate_images: true,
+  };
+  const advanced = advancedConfig(original);
+  expect(JSON.parse(advanced)).not.toHaveProperty("reference_duplicate_images");
+  expect(sectionsOf(["reference_duplicate_images"])).toEqual(
+    new Set(["imageInput"]),
+  );
+  expect(
+    buildConfig(
+      original,
+      { model, reference_duplicate_images: true },
+      advanced,
+    ),
+  ).toMatchObject({ reference_duplicate_images: true });
+  expect(() =>
+    buildConfig(original, { model }, '{"reference_duplicate_images": false}'),
+  ).toThrow(/dedicated field/);
+});
+
 test("schema validation reports the invalid advanced field", () => {
   const original = { ...initialConfig(), model };
   const advanced = {

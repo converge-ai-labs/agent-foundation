@@ -365,6 +365,11 @@
               }
             ]
           },
+          "reference_duplicate_images": {
+            "default": false,
+            "title": "Reference Duplicate Images",
+            "type": "boolean"
+          },
           "respect_mcp_annotations": {
             "default": false,
             "title": "Respect Mcp Annotations",
@@ -646,6 +651,11 @@
                 "type": "null"
               }
             ]
+          },
+          "reference_duplicate_images": {
+            "default": false,
+            "title": "Reference Duplicate Images",
+            "type": "boolean"
           },
           "respect_mcp_annotations": {
             "default": false,
@@ -1033,6 +1043,17 @@
             ],
             "title": "Plugins"
           },
+          "reference_duplicate_images": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Duplicate Images"
+          },
           "retries": {
             "anyOf": [
               {
@@ -1298,6 +1319,17 @@
               }
             ],
             "title": "Plugins"
+          },
+          "reference_duplicate_images": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Duplicate Images"
           },
           "retries": {
             "anyOf": [
@@ -6246,6 +6278,7 @@
           "model_settings",
           "model_characteristics",
           "summarize",
+          "reference_duplicate_images",
           "instructions",
           "toolsets",
           "skills",
@@ -37128,6 +37161,7 @@
                 "model_settings",
                 "model_characteristics",
                 "summarize",
+                "reference_duplicate_images",
                 "instructions",
                 "toolsets",
                 "skills",
@@ -62368,6 +62402,7 @@
                 "model_settings",
                 "model_characteristics",
                 "summarize",
+                "reference_duplicate_images",
                 "instructions",
                 "toolsets",
                 "skills",

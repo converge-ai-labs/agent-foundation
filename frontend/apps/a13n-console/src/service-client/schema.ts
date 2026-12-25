@@ -6613,6 +6613,11 @@ export interface components {
       private_network_access?:
         components["schemas"]["PrivateNetworkAccess"] | null;
       /**
+       * Reference Duplicate Images
+       * @default false
+       */
+      reference_duplicate_images?: boolean;
+      /**
        * Respect Mcp Annotations
        * @default false
        */
@@ -6714,6 +6719,11 @@ export interface components {
       plugins?: components["schemas"]["PluginSelection"][];
       private_network_access?:
         components["schemas"]["PrivateNetworkAccess"] | null;
+      /**
+       * Reference Duplicate Images
+       * @default false
+       */
+      reference_duplicate_images?: boolean;
       /**
        * Respect Mcp Annotations
        * @default false
@@ -6835,6 +6845,8 @@ export interface components {
       output_spec?: components["schemas"]["OutputSpec"] | null;
       /** Plugins */
       plugins?: components["schemas"]["PluginSelection"][] | null;
+      /** Reference Duplicate Images */
+      reference_duplicate_images?: boolean | null;
       retries?: components["schemas"]["RetryOverride"] | null;
       reviewer?: components["schemas"]["AgentReviewer"] | null;
       skill_policy?: components["schemas"]["SkillPolicy"] | null;
@@ -6889,6 +6901,8 @@ export interface components {
       output_spec?: components["schemas"]["OutputSpec"] | null;
       /** Plugins */
       plugins?: components["schemas"]["PluginSelection"][] | null;
+      /** Reference Duplicate Images */
+      reference_duplicate_images?: boolean | null;
       retries?: components["schemas"]["RetryOverride"] | null;
       reviewer?: components["schemas"]["AgentReviewer"] | null;
       skill_policy?: components["schemas"]["SkillPolicy"] | null;
@@ -8642,6 +8656,7 @@ export interface components {
       | "model_settings"
       | "model_characteristics"
       | "summarize"
+      | "reference_duplicate_images"
       | "instructions"
       | "toolsets"
       | "skills"
@@ -19617,6 +19632,7 @@ export interface operations {
           | "model_settings"
           | "model_characteristics"
           | "summarize"
+          | "reference_duplicate_images"
           | "instructions"
           | "toolsets"
           | "skills"
@@ -28454,6 +28470,7 @@ export interface operations {
           | "model_settings"
           | "model_characteristics"
           | "summarize"
+          | "reference_duplicate_images"
           | "instructions"
           | "toolsets"
           | "skills"

@@ -349,7 +349,8 @@ def _cold_start_capabilities(agent: AgentSpec) -> tuple[AbstractCapability[Agent
 class _DefaultImageFilterCapability(AbstractCapability[AgentContext]):
     """Defer the image default until authored native capabilities are resolved."""
 
-    configuration: ImageInputPolicy
+    configuration: ImageInputPolicy | None
+    reference_duplicate_images: bool
 
     def for_agent(self, agent: AbstractAgent[AgentContext, Any]) -> AbstractCapability[AgentContext]:
         leaves: list[AbstractCapability[AgentContext]] = []
@@ -359,13 +360,20 @@ class _DefaultImageFilterCapability(AbstractCapability[AgentContext]):
                 capability = capability.wrapped
             if isinstance(capability, ImageFilterCapability):
                 return CombinedCapability([])
-        return ImageFilterCapability(self.configuration)
+        return ImageFilterCapability(
+            self.configuration,
+            prepare_images=self.configuration is not None,
+            reference_duplicate_images=self.reference_duplicate_images,
+        )
 
 
 def _image_filter_capabilities(agent: AgentSpec) -> tuple[AbstractCapability[AgentContext], ...]:
     characteristics = agent.model_characteristics if isinstance(agent, HarnessAgentSpec) else None
     configuration = characteristics.image_input if characteristics is not None else ImageInputPolicy()
-    return (_DefaultImageFilterCapability(configuration),) if configuration is not None else ()
+    reference_duplicate_images = agent.reference_duplicate_images if isinstance(agent, HarnessAgentSpec) else False
+    if configuration is None and not reference_duplicate_images:
+        return ()
+    return (_DefaultImageFilterCapability(configuration, reference_duplicate_images),)
 
 
 def _normalize_system_prompt(agent: AgentSpec) -> tuple[str, ...]:

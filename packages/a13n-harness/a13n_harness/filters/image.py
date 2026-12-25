@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import io
+import json
+from collections import OrderedDict
 from contextlib import ExitStack, closing
 from copy import copy, deepcopy
 from dataclasses import dataclass, replace
+from hashlib import sha256
 from math import ceil, sqrt
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import anyio.to_thread
 from PIL import ExifTags, Image, ImageOps
@@ -16,7 +19,7 @@ from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, Mod
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.models import Model, ModelRequestContext
 
-from a13n_harness.content import ContentItem, annotate_prompt, prompt_content
+from a13n_harness.content import ContentItem, ContentMetadata, annotate_prompt, prompt_content
 from a13n_harness.context import AgentContext
 from a13n_harness.errors import DefinitionError
 from a13n_harness.image_formats import (
@@ -28,8 +31,12 @@ from a13n_harness.image_formats import (
     register_heif_opener,
 )
 from a13n_harness.image_input import ImageInputPolicy
+from a13n_harness.media_profile import explicitly_unsupported, model_profile
 from a13n_harness.model_context import ModelContextCoordinatorCapability
 from a13n_harness.observation import observe_phase
+
+if TYPE_CHECKING:
+    from pydantic_ai.profiles import ModelProfile
 
 IMAGE_FILTER_CAPABILITY_ID = "a13n.filter.image"
 _MAX_PROCESSING_PIXELS = 80_000_000
@@ -54,13 +61,23 @@ _REMOVED_GIF = (
 
 @dataclass(init=False)
 class ImageFilterCapability(AbstractCapability[AgentContext]):
-    """Split, compress and prune images without changing retained history."""
+    """Prepare and optionally reference duplicate images without changing retained history."""
 
     id = IMAGE_FILTER_CAPABILITY_ID
 
-    def __init__(self, configuration: ImageInputPolicy | None = None) -> None:
-        self.configuration = (configuration or ImageInputPolicy()).model_copy(deep=True)
-        self._preparation_cache = _ImagePreparationCache(self.configuration)
+    def __init__(
+        self,
+        configuration: ImageInputPolicy | None = None,
+        *,
+        prepare_images: bool = True,
+        reference_duplicate_images: bool = False,
+    ) -> None:
+        if not prepare_images and configuration is not None:
+            raise ValueError("configuration cannot be set when prepare_images is False")
+        self.prepare_images = prepare_images
+        self.configuration = (configuration or ImageInputPolicy()).model_copy(deep=True) if prepare_images else None
+        self.reference_duplicate_images = reference_duplicate_images
+        self._preparation_cache = _ImagePreparationCache(self.configuration) if self.configuration is not None else None
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
         if isinstance(ctx.deps, AgentContext):
@@ -71,7 +88,11 @@ class ImageFilterCapability(AbstractCapability[AgentContext]):
                         "Image filter has an incompatible run replacement.", code="capability_type_mismatch"
                     )
                 return existing
-        replacement = ImageFilterCapability(self.configuration)
+        replacement = ImageFilterCapability(
+            self.configuration,
+            prepare_images=self.prepare_images,
+            reference_duplicate_images=self.reference_duplicate_images,
+        )
         if isinstance(ctx.deps, AgentContext):
             ctx.deps._record_run_capability(IMAGE_FILTER_CAPABILITY_ID, replacement)
         return replacement
@@ -87,18 +108,21 @@ class ImageFilterCapability(AbstractCapability[AgentContext]):
 
     async def project_for_model(self, messages: list[ModelMessage], model: Model) -> list[ModelMessage]:
         """Project images for the model that will receive these messages."""
-        types = _image_format_constraint(model)
+        profile = model_profile(model)
         projected = await anyio.to_thread.run_sync(
-            _project_images, messages, self.configuration, self._preparation_cache, types
+            _project_images,
+            messages,
+            self.configuration,
+            self._preparation_cache,
+            _image_format_constraint(profile),
+            self.reference_duplicate_images,
+            profile,
         )
         return messages if projected is None else projected
 
 
-def _image_format_constraint(model: Model) -> frozenset[str] | None:
-    try:
-        profile = model.profile
-    except NotImplementedError:
-        # The legacy FallbackModel wrapper has no profile of its own.
+def _image_format_constraint(profile: ModelProfile | None) -> frozenset[str] | None:
+    if profile is None:
         return None
     types = profile.get("supported_image_media_types")
     if profile.get("supports_image_input") is False or types is None:
@@ -106,21 +130,44 @@ def _image_format_constraint(model: Model) -> frozenset[str] | None:
     return types & SUPPORTED_RASTER_IMAGE_MEDIA_TYPES
 
 
-# Metadata is reapplied from the current input, never retained in the cache.
-_ImageKey = tuple[type[BinaryContent], bytes, str, str]
-_ImageGeometry = Literal["pixel", "normalized"]
+# Identity and metadata are reapplied from the current input, never retained in the cache.
+type _ImageKey = tuple[type[BinaryContent], bytes, str]
+type _ImageGeometry = Literal["pixel", "normalized"]
+type _SegmentDigest = tuple[str, bytes]
+type _ImageFingerprint = tuple[tuple[_SegmentDigest, ...], bytes]
 
 
 def _image_key(item: BinaryContent) -> _ImageKey:
-    return type(item), item.data, item.media_type, item.identifier
+    return type(item), item.data, item.media_type
+
+
+def _segment_digests(segments: list[BinaryContent | str]) -> tuple[_SegmentDigest, ...] | None:
+    if any(isinstance(segment, str) for segment in segments):
+        return None
+    return tuple(
+        (segment.media_type, sha256(segment.data).digest())
+        for segment in segments
+        if isinstance(segment, BinaryContent)
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedImage:
+    segments: list[BinaryContent | str]
+    segment_digests: tuple[_SegmentDigest, ...] | None
+
+
+@dataclass(frozen=True, slots=True)
+class _CacheEntry:
+    prepared: _PreparedImage
+    was_split: bool
+    size: int
 
 
 class _ImagePreparationCache:
     def __init__(self, configuration: ImageInputPolicy) -> None:
         self.configuration = configuration
-        self.entries: dict[
-            tuple[_ImageKey, frozenset[str] | None, _ImageGeometry | None], tuple[list[BinaryContent | str], int]
-        ] = {}
+        self.entries: dict[tuple[_ImageKey, frozenset[str] | None, _ImageGeometry | None], _CacheEntry] = {}
         self.size = 0
 
     def prune(self, messages: list[ModelMessage], configuration: ImageInputPolicy) -> None:
@@ -140,8 +187,7 @@ class _ImagePreparationCache:
         }
         for key in list(self.entries):
             if key[0] not in live:
-                _, size = self.entries.pop(key)
-                self.size -= size
+                self.size -= self.entries.pop(key).size
 
     def prepare(
         self,
@@ -149,27 +195,29 @@ class _ImagePreparationCache:
         configuration: ImageInputPolicy,
         types: frozenset[str] | None,
         geometry: _ImageGeometry | None = None,
-    ) -> list[BinaryContent | str]:
+    ) -> _PreparedImage:
         key = _image_key(item), types, geometry
         entry = self.entries.get(key)
+        cache_hit = entry is not None
         if entry is None:
             source = copy(item)
+            source._identifier = None
             source.vendor_metadata = None
-            prepared = _prepare_binary_image(source, configuration, types, geometry=geometry)
-            size = len(item.data) + sum(len(value.data) for value in prepared if isinstance(value, BinaryContent))
+            segments = _prepare_binary_image(source, configuration, types, geometry=geometry)
+            size = len(item.data) + sum(len(value.data) for value in segments if isinstance(value, BinaryContent))
+            entry = _CacheEntry(_PreparedImage(segments, _segment_digests(segments)), len(segments) > 1, size)
             # Keep live entries rather than evicting them during a forward scan:
             # histories larger than the cache must not thrash on every request.
             if len(self.entries) < _MAX_CACHE_ENTRIES and self.size + size <= _MAX_CACHE_BYTES:
-                self.entries[key] = prepared, size
+                self.entries[key] = entry
                 self.size += size
-        else:
-            prepared, _ = entry
-        _observe_conversion(item, prepared, cache_hit=entry is not None)
-        result = deepcopy(prepared)
-        for value in result:
+        _observe_conversion(item, entry.prepared.segments, cache_hit=cache_hit)
+        result = deepcopy(entry.prepared.segments)
+        for index, value in enumerate(result, start=1):
             if isinstance(value, BinaryContent):
+                value._identifier = f"{item.identifier}-segment-{index}" if entry.was_split else item._identifier
                 value.vendor_metadata = deepcopy(item.vendor_metadata)
-        return result
+        return _PreparedImage(result, entry.prepared.segment_digests)
 
 
 def _screenshot_geometry(message: ModelRequest) -> dict[str, _ImageGeometry]:
@@ -191,18 +239,24 @@ def _screenshot_geometry(message: ModelRequest) -> dict[str, _ImageGeometry]:
 
 def _project_images(
     messages: list[ModelMessage],
-    configuration: ImageInputPolicy,
+    configuration: ImageInputPolicy | None,
     cache: _ImagePreparationCache | None = None,
     types: frozenset[str] | None = None,
+    reference_duplicate_images: bool = False,
+    profile: ModelProfile | None = None,
 ) -> list[ModelMessage] | None:
-    if cache is not None:
+    if cache is not None and configuration is not None:
         cache.prune(messages, configuration)
-    if not _needs_image_projection(messages, configuration):
+    if not _needs_image_projection(messages, configuration, reference_duplicate_images):
         return None
     # Recovery assigns message/part fields, so detach every envelope, including
     # response parts. Unrelated tool JSON and other read-only payloads are shared:
     # recursively copying the full history on every screenshot is unnecessary.
     projected = [replace(message, parts=[copy(part) for part in message.parts]) for message in messages]
+    if reference_duplicate_images:
+        _project_image_references(projected, configuration, cache, types, profile)
+        return projected
+    assert configuration is not None
     image_count = 0
     for message in projected:
         if not isinstance(message, ModelRequest):
@@ -223,7 +277,7 @@ def _project_images(
                     # stay shared. Preparation and adapters cannot modify originals.
                     geometry = geometries.get(item.identifier)
                     replacements = (
-                        cache.prepare(item, configuration, types, geometry)
+                        cache.prepare(item, configuration, types, geometry).segments
                         if cache is not None
                         else _prepare_binary_image(deepcopy(item), configuration, types, geometry=geometry)
                     )
@@ -259,10 +313,7 @@ def _project_images(
                     continue
                 count += 1
                 if count > retained_count:
-                    items[item_index] = (
-                        "<system-reminder>This image was removed because it exceeds the maximum allowed images "
-                        f"(max_images={configuration.max_images}).</system-reminder>"
-                    )
+                    items[item_index] = _removed_max_images(configuration.max_images)
                 elif (
                     isinstance(item, BinaryContent) and item.media_type == "image/gif" and not configuration.support_gif
                 ):
@@ -271,6 +322,203 @@ def _project_images(
             parts[index] = replace(part, content=_restore_shape(part.content, items))
         message.parts = parts
     return projected
+
+
+def _removed_max_images(max_images: int) -> str:
+    return (
+        "<system-reminder>This image was removed because it exceeds the maximum allowed images "
+        f"(max_images={max_images}).</system-reminder>"
+    )
+
+
+class ImageAnchorTag(str):
+    """Generated request text removable by media-size recovery."""
+
+
+class DuplicateImageReminder(str):
+    """Generated request text whose anchor may be removed by media-size recovery."""
+
+
+@dataclass(eq=False, slots=True)
+class _ImageSlot:
+    segments: list[BinaryContent | ImageUrl | str]
+    fingerprint: _ImageFingerprint | None = None
+    anchor_id: str | None = None
+    duplicate_of: _ImageSlot | None = None
+    has_duplicates: bool = False
+    evicted_segments: int = 0
+
+    def render(self, configuration: ImageInputPolicy | None) -> list[BinaryContent | ImageUrl | str]:
+        if (anchor := self.duplicate_of) is not None:
+            if anchor.anchor_id is not None:
+                return [
+                    DuplicateImageReminder(
+                        f"<system-reminder>Duplicate image omitted: identical to [image:{anchor.anchor_id}] "
+                        "earlier in the conversation.</system-reminder>"
+                    )
+                ]
+            assert configuration is not None
+            return [_removed_max_images(configuration.max_images)]
+
+        result: list[BinaryContent | ImageUrl | str] = []
+        if self.anchor_id is not None:
+            result.append(ImageAnchorTag(f"[image:{self.anchor_id}]"))
+        remaining_evictions = self.evicted_segments
+        for segment in self.segments:
+            if remaining_evictions and _is_image(segment):
+                assert configuration is not None
+                result.append(_removed_max_images(configuration.max_images))
+                remaining_evictions -= 1
+            elif (
+                configuration is not None
+                and not configuration.support_gif
+                and isinstance(segment, BinaryContent)
+                and segment.media_type == "image/gif"
+            ):
+                result.append(_REMOVED_GIF)
+            else:
+                result.append(segment)
+        return result
+
+
+def _prepare_reference_slot(
+    item: BinaryContent,
+    configuration: ImageInputPolicy | None,
+    cache: _ImagePreparationCache | None,
+    types: frozenset[str] | None,
+    profile: ModelProfile | None,
+    geometry: _ImageGeometry | None,
+) -> _ImageSlot:
+    if configuration is None:
+        # No decoder or transcoder in raw-byte mode. Keep the original wire envelope.
+        mime = item.media_type.partition(";")[0].strip().lower()
+        prepared = _PreparedImage([deepcopy(item)], ((mime, sha256(item.data).digest()),))
+    elif cache is not None:
+        prepared = cache.prepare(item, configuration, types, geometry)
+    else:
+        segments = _prepare_binary_image(deepcopy(item), configuration, types, geometry=geometry)
+        prepared = _PreparedImage(segments, _segment_digests(segments))
+
+    slot = _ImageSlot(list(prepared.segments))
+    if prepared.segment_digests is None:
+        return slot
+    for segment in prepared.segments:
+        if isinstance(segment, BinaryContent) and (
+            (configuration is not None and not configuration.support_gif and segment.media_type == "image/gif")
+            or (profile is not None and explicitly_unsupported(profile, "image", segment.media_type))
+        ):
+            return slot
+    try:
+        metadata = (
+            b""
+            if item.vendor_metadata is None
+            else json.dumps(item.vendor_metadata, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
+                "utf-8"
+            )
+        )
+    except (TypeError, ValueError):
+        return slot
+    slot.fingerprint = prepared.segment_digests, metadata
+    return slot
+
+
+def _apply_reference_window(slots: list[_ImageSlot], configuration: ImageInputPolicy | None) -> None:
+    active_window: OrderedDict[_ImageSlot, int] = OrderedDict()
+    active_dedup: dict[_ImageFingerprint, _ImageSlot] = {}
+    active_segments = 0
+    next_id = 0
+    maximum = configuration.max_images if configuration is not None else None
+    target = ceil(configuration.max_images * configuration.image_retention_ratio) if configuration is not None else 0
+    for slot in slots:
+        segment_count = sum(_is_image(segment) for segment in slot.segments)
+        if maximum == 0:
+            slot.evicted_segments = segment_count
+            continue
+        if not segment_count:
+            continue
+        fingerprint = slot.fingerprint
+        if fingerprint is not None and (anchor := active_dedup.get(fingerprint)) is not None:
+            slot.duplicate_of = anchor
+            anchor.has_duplicates = True
+            active_window.move_to_end(anchor)
+            continue
+        active_window[slot] = segment_count
+        active_segments += segment_count
+        if maximum is not None and active_segments > maximum:
+            while active_segments > target:
+                oldest = next(iter(active_window))
+                live = active_window[oldest]
+                if oldest.anchor_id is not None:
+                    assert oldest.fingerprint is not None
+                    del active_dedup[oldest.fingerprint]
+                    # Duplicates render from this same anchor; clearing it removes the whole group.
+                    oldest.anchor_id = None
+                overflow = active_segments - target
+                if live <= overflow or oldest.has_duplicates:
+                    evicted = active_window.pop(oldest)
+                else:
+                    evicted = overflow
+                    active_window[oldest] -= evicted
+                oldest.evicted_segments += evicted
+                active_segments -= evicted
+        if fingerprint is not None and not slot.evicted_segments:
+            next_id += 1
+            slot.anchor_id = f"img-{next_id}"
+            active_dedup[fingerprint] = slot
+
+
+def _project_image_references(
+    messages: list[ModelMessage],
+    configuration: ImageInputPolicy | None,
+    cache: _ImagePreparationCache | None,
+    types: frozenset[str] | None,
+    profile: ModelProfile | None,
+) -> None:
+    slots: list[_ImageSlot] = []
+    prepared_parts: list[tuple[ModelRequest, list[Any], int, list[Any]]] = []
+    for message in messages:
+        if not isinstance(message, ModelRequest):
+            continue
+        geometries = _screenshot_geometry(message) if configuration is not None else {}
+        parts = list(message.parts)
+        message.parts = parts
+        for index, part in enumerate(parts):
+            items = _image_content_items(part)
+            if items is None or not any(_is_image(item) for item in items):
+                continue
+            for item_index, item in enumerate(items):
+                if isinstance(item, BinaryContent) and item.is_image:
+                    slot = _prepare_reference_slot(
+                        item, configuration, cache, types, profile, geometries.get(item.identifier)
+                    )
+                elif isinstance(item, ImageUrl):
+                    slot = _ImageSlot([deepcopy(item)])
+                else:
+                    continue
+                items[item_index] = slot
+                slots.append(slot)
+            prepared_parts.append((message, parts, index, items))
+
+    _apply_reference_window(slots, configuration)
+    tag_metadata = ContentMetadata(display=False, source_id=IMAGE_FILTER_CAPABILITY_ID)
+    for message, parts, index, items in prepared_parts:
+        part = parts[index]
+        assert isinstance(part, (UserPromptPart, ToolReturnPart))
+        annotated = prompt_content(message, index) if isinstance(part, UserPromptPart) else None
+        prepared: list[Any] = []
+        prepared_annotations: list[ContentItem] = []
+        for item_index, item in enumerate(items):
+            replacements = item.render(configuration) if isinstance(item, _ImageSlot) else [item]
+            prepared.extend(replacements)
+            if annotated is not None:
+                for segment_index, value in enumerate(replacements):
+                    is_tag = isinstance(item, _ImageSlot) and item.anchor_id is not None and segment_index == 0
+                    prepared_annotations.append(
+                        ContentItem(value, tag_metadata if is_tag else annotated[item_index].metadata)
+                    )
+        parts[index] = replace(part, content=_restore_shape(part.content, prepared))
+        if annotated is not None and len(prepared) != len(items):
+            message.metadata = annotate_prompt(message, index, prepared_annotations).metadata
 
 
 def _is_image(item: object) -> bool:
@@ -290,7 +538,11 @@ def _retained_image_count(count: int, configuration: ImageInputPolicy) -> int:
     return count - batches * batch
 
 
-def _needs_image_projection(messages: list[ModelMessage], configuration: ImageInputPolicy) -> bool:
+def _needs_image_projection(
+    messages: list[ModelMessage], configuration: ImageInputPolicy | None, reference_duplicate_images: bool
+) -> bool:
+    if configuration is None and not reference_duplicate_images:
+        return False
     url_count = 0
     for message in messages:
         if not isinstance(message, ModelRequest):
@@ -302,7 +554,7 @@ def _needs_image_projection(messages: list[ModelMessage], configuration: ImageIn
             for item in items:
                 if isinstance(item, BinaryContent) and item.is_image:
                     return True
-                if isinstance(item, ImageUrl):
+                if configuration is not None and isinstance(item, ImageUrl):
                     url_count += 1
                     if url_count > configuration.max_images:
                         return True

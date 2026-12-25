@@ -204,6 +204,18 @@
           "default": null,
           "title": "Plugins"
         },
+        "reference_duplicate_images": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reference Duplicate Images"
+        },
         "retries": {
           "anyOf": [
             {

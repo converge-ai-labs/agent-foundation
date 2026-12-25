@@ -126,6 +126,9 @@ export function useAgentDraft(
     [memoryMounts, setMemoryMounts] = useState(initial.memory_mounts ?? []),
     [memory, setMemory] = useState(initial.memory ?? {}),
     [summarize, setSummarize] = useState(initial.summarize ?? false),
+    [referenceDuplicateImages, setReferenceDuplicateImages] = useState(
+      initial.reference_duplicate_images ?? false,
+    ),
     [backgroundCompaction, setBackgroundCompaction] = useState(
       initial.background_compaction ?? {},
     ),
@@ -141,6 +144,8 @@ export function useAgentDraft(
     JSON.stringify(subagents) !==
       JSON.stringify(initial.subagents?.named ?? {}) ||
     summarize !== (initial.summarize ?? false) ||
+    referenceDuplicateImages !==
+      (initial.reference_duplicate_images ?? false) ||
     JSON.stringify(backgroundCompaction) !==
       JSON.stringify(initial.background_compaction ?? {}) ||
     JSON.stringify(plugins) !== JSON.stringify(initial.plugins ?? []) ||
@@ -188,6 +193,8 @@ export function useAgentDraft(
     setSubagentMode,
     summarize,
     setSummarize,
+    referenceDuplicateImages,
+    setReferenceDuplicateImages,
     backgroundCompaction,
     setBackgroundCompaction,
     execution,
@@ -423,6 +430,10 @@ export function buildDraftConfig(
           execution: executionOverride(draft.execution, t),
           background_compaction: draft.backgroundCompaction,
           summarize: draft.summarize,
+          ...(draft.referenceDuplicateImages ||
+          initial.reference_duplicate_images !== undefined
+            ? { reference_duplicate_images: draft.referenceDuplicateImages }
+            : {}),
           instructions: draft.instructions,
           toolsets: draft.toolsets,
           reviewer: draft.reviewer,

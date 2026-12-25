@@ -214,6 +214,41 @@ async def test_the_model_reads_what_it_understands_natively_and_text_inline(
     assert not [text for _, text in displayed if text.startswith("Attachment")], displayed
 
 
+async def test_run_config_and_overrides_control_duplicate_image_references(service, scripted_model, runs_kit):
+    await runs_kit.pause_sweeps(service)
+    model = await _model(service, scripted_model, "image_understanding")
+    agent = await runs_kit.add_agent(service, "Image viewer", model, reference_duplicate_images=True)
+    first = await _asset(service, runs_kit, "first.png", "image/png", PNG)
+    second = await _asset(service, runs_kit, "second.png", "image/png", PNG)
+    assert first["id"] != second["id"]
+
+    for override, expected in ((None, 1), (False, 2), (True, 1)):
+        fields = {} if override is None else {"options": {"overrides": {"reference_duplicate_images": override}}}
+        started = await service.client.post(
+            f"{service.api}/threads",
+            json=_message(agent, _attached(first), _attached(second), **fields),
+            headers=runs_kit.fresh_key(),
+        )
+        assert started.status_code == 201, started.text
+        run_id = started.json()["run"]["id"]
+        scripted_model.say("Seen")
+        await (await runs_kit.attempt(service))
+        run = await runs_kit.get_run(service, run_id)
+        assert run["status"] == "completed"
+        if override is not None:
+            assert run["options"]["overrides"]["reference_duplicate_images"] is override
+        request = await scripted_model.request()
+        assert sum(part["type"] == "image_url" for part in _user_parts(request)) == expected
+        text = "\n".join(_user_texts(request))
+        assert ("Duplicate image omitted: identical to [image:img-1]" in text) == (expected == 1)
+
+        async with short_session(service.runtime.storage) as session:
+            pointer = StatePointer.model_validate((await session.get_one(RunRow, run_id)).checkpoint)
+        state = await load_state(service.runtime.objects, pointer)
+        assert state is not None
+        assert "[image:img-" not in state.harness.model_dump_json()
+
+
 async def test_a_large_attachment_is_saved_once_and_read_again_by_the_next_run(
     service, scripted_model, runs_kit
 ) -> None:  # type: ignore[no-untyped-def]

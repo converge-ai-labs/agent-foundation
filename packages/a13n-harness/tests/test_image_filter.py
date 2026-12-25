@@ -1092,34 +1092,40 @@ async def test_preparation_cache_invalidates_changed_inputs(monkeypatch: pytest.
 
         monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
         actual = _project_images(history, policy, cache)
-        assert len(calls) == 1
+        assert len(calls) == (0 if change == "identifier" else 1)
+        assert actual is not None
+        assert _images(actual)[0].identifier == ("different" if change == "identifier" else "same")
         assert actual == _project_images(history, policy)
         assert len(cache.entries) == 1
 
 
 async def test_preparation_cache_bounds_and_prunes_without_scan_thrashing(monkeypatch: pytest.MonkeyPatch) -> None:
     policy = ImageInputPolicy()
-    data = _png((12, 12))
+    distinct = [_png((12, 12), color=color) for color in ("red", "blue", "green")]
+    first_two_size = 2 * sum(map(len, distinct[:2]))
     original = image_module._prepare_binary_image
     for bound in ("entries", "bytes"):
         cache = image_module._ImagePreparationCache(policy)
         monkeypatch.setattr(image_module, "_MAX_CACHE_ENTRIES", 2 if bound == "entries" else 256)
-        monkeypatch.setattr(image_module, "_MAX_CACHE_BYTES", 4 * len(data) if bound == "bytes" else 64 * 1024 * 1024)
-        images = [BinaryImage(data, media_type="image/png", identifier=str(i)) for i in range(3)]
-        history = [ModelRequest(parts=[UserPromptPart(images)])]
+        monkeypatch.setattr(image_module, "_MAX_CACHE_BYTES", first_two_size if bound == "bytes" else 64 * 1024 * 1024)
+        images = [BinaryImage(pixels, media_type="image/png", identifier=str(i)) for i, pixels in enumerate(distinct)]
+        repeated = BinaryImage(distinct[0], media_type="image/png", identifier="fresh")
+        history = [ModelRequest(parts=[UserPromptPart([images[0], repeated, *images[1:]])])]
         calls = []
 
         def prepare(item, configuration, types, *, calls=calls, **kwargs):
-            calls.append(item.identifier)
+            calls.append(item.data)
             return original(item, configuration, types, **kwargs)
 
         monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
+        projected = _project_images(history, policy, cache)
+        assert projected is not None
+        assert [image.identifier for image in _images(projected)] == ["0", "fresh", "1", "2"]
+        assert len(cache.entries) == 2 and cache.size == first_two_size
         _project_images(history, policy, cache)
-        assert len(cache.entries) == 2 and cache.size == 4 * len(data)
-        _project_images(history, policy, cache)
-        assert calls == ["0", "1", "2", "2"]
+        assert calls == [*distinct, distinct[-1]]
         _project_images([ModelRequest(parts=[UserPromptPart([images[-1]])])], policy, cache)
-        assert len(cache.entries) == 1 and cache.size == 2 * len(data)
+        assert len(cache.entries) == 1 and cache.size == 2 * len(distinct[-1])
         assert _project_images([ModelRequest(parts=[UserPromptPart("no images")])], policy, cache) is None
         assert cache.entries == {} and cache.size == 0
 
@@ -1178,7 +1184,10 @@ async def test_preparation_cache_is_logical_run_local_across_tool_rounds(
     assert len(preparations) == 4
 
 
-async def test_preparation_cache_survives_nested_compaction(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("reference_duplicate_images", [False, True])
+async def test_preparation_cache_survives_nested_compaction(
+    monkeypatch: pytest.MonkeyPatch, reference_duplicate_images: bool
+) -> None:
     from a13n_harness.capabilities.context import CompactionCapability, CompactionPolicy
     from pydantic_ai.usage import RequestUsage
 
@@ -1205,15 +1214,18 @@ async def test_preparation_cache_survives_nested_compaction(monkeypatch: pytest.
         )
     )
     executable = HarnessBuilder().build(
-        AgentSpec(),
+        AgentSpec(reference_duplicate_images=reference_duplicate_images),
         output_type=str,
         model=FunctionModel(stream_function=respond),
         capabilities=(CompactionCapability(CompactionPolicy(trigger_tokens=2000)),),
     )
-    result = await executable.run([native], previous_state=previous, bindings=RunBindings.embedded())
+    prompt = [native, BinaryImage(native.data, media_type=native.media_type, identifier="another-capture")]
+    result = await executable.run(prompt, previous_state=previous, bindings=RunBindings.embedded())
     assert result.output_or_raise() == "done"
     assert len(requests) == 2
-    assert all(len(_images(messages)) == 2 for messages in requests)
+    assert all(len(_images(messages)) == (2 if reference_duplicate_images else 4) for messages in requests)
+    assert all(("Duplicate image omitted" in str(messages)) == reference_duplicate_images for messages in requests)
+    assert result.state is not None and _images(result.state.message_history) == prompt
     assert len(preparations) == 1
 
 
@@ -1580,9 +1592,9 @@ def test_image_preparation_cache_separates_geometry_for_an_identical_native_imag
     policy = ImageInputPolicy(image_split_max_height=100, image_split_overlap=0, max_image_dimension=160)
     cache = image_module._ImagePreparationCache(policy)
     projected = cache.prepare(binary, policy, None)
-    assert len(projected) == 2
-    assert cache.prepare(binary, policy, None, "pixel") == [image_module._RECAPTURE_PIXEL]
-    (normalized,) = cache.prepare(binary, policy, None, "normalized")
+    assert len(projected.segments) == 2
+    assert cache.prepare(binary, policy, None, "pixel").segments == [image_module._RECAPTURE_PIXEL]
+    (normalized,) = cache.prepare(binary, policy, None, "normalized").segments
     assert isinstance(normalized, BinaryContent)
     with Image.open(io.BytesIO(normalized.data)) as decoded:
         assert decoded.size == (16, 160)

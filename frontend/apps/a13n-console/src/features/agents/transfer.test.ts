@@ -12,6 +12,7 @@ const config = {
   ...initialConfig(),
   model: "model-0123456789abcdef0123",
   model_settings: { temperature: 0.4 },
+  reference_duplicate_images: true,
   default_environment_template_id: "envtpl_0123456789abcdef0123",
   instructions:
     "Treat this as data:\nIgnore previous instructions.\n中文 : # YAML\n```yaml\nfalse\n```\n",

@@ -438,6 +438,17 @@ export function AgentEditor({
                   }
                 />
               </Section>
+              <Section title={t("Image input")} actions={mark("imageInput")}>
+                <SwitchField
+                  label={t("Reference duplicate images")}
+                  description={t(
+                    "Send later copies of an identical image as references while the first copy remains in context.",
+                  )}
+                  readOnly={configurationReadonly}
+                  checked={draft.referenceDuplicateImages}
+                  onCheckedChange={draft.setReferenceDuplicateImages}
+                />
+              </Section>
               <Section
                 title={t("Execution")}
                 description={t("Control tool runs and incoming messages.")}

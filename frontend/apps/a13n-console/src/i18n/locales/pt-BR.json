@@ -4053,6 +4053,8 @@
   "Leave empty to create a thread when saving.": "Deixe em branco para criar uma Thread ao salvar.",
   "Leave empty to create a session with Memory disabled.": "Deixe em branco para criar uma sessão com a memória desativada.",
   "Context summary": "Resumo de contexto",
+  "Reference duplicate images": "Referenciar imagens duplicadas",
+  "Send later copies of an identical image as references while the first copy remains in context.": "Cópias posteriores de uma mesma imagem são enviadas como referências enquanto a primeira cópia permanece no contexto.",
   "Summarize tool": "Ferramenta de resumo",
   "Let the agent write a summary and continue from a fresh context.": "Permita que o agente escreva um resumo e continue com um novo contexto.",
   "Automatic context compaction remains available when this tool is off.": "A compactação automática de contexto continua disponível com a ferramenta desativada.",

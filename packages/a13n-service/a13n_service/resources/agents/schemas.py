@@ -314,6 +314,7 @@ class AgentConfig(_Frozen):
     background_compaction: BackgroundCompactionPolicy = Field(default_factory=BackgroundCompactionPolicy)
     # Offers explicit context handoff through the Harness summarize tool.
     summarize: bool = False
+    reference_duplicate_images: bool = Field(default=False, exclude_if=lambda value: not value)
     instructions: Instructions = ""
     toolsets: Toolsets = Field(default_factory=default_toolsets)
     skills: tuple[SkillSelection, ...] = Field(default=(), max_length=10_000)
@@ -401,6 +402,7 @@ class AgentConfigurationChanges(_Frozen):
     model_characteristics: AgentModelCharacteristics | MISSING = Field(default=MISSING)
     background_compaction: BackgroundCompactionPolicy | MISSING = Field(default=MISSING)
     summarize: bool | MISSING = Field(default=MISSING)
+    reference_duplicate_images: bool | MISSING = Field(default=MISSING)
     instructions: Instructions | MISSING = Field(default=MISSING)
     toolsets: Toolsets | MISSING = Field(default=MISSING)
     skills: tuple[SkillSelection, ...] | MISSING = Field(default=MISSING, max_length=10_000)
@@ -458,6 +460,7 @@ class AgentOverride(_Frozen):
     model: Key | None = None
     model_settings: ModelSettings | None = None
     model_characteristics: AgentModelCharacteristics | None = None
+    reference_duplicate_images: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     instructions: Instructions | None = None
     lazy_environment: EnvironmentPreparation | None = None
     plugins: tuple[PluginSelection, ...] | None = Field(default=None, max_length=128)
@@ -477,6 +480,7 @@ _REPLACED = (
     "model",
     "model_settings",
     "model_characteristics",
+    "reference_duplicate_images",
     "reviewer",
     "media_understanding",
     "instructions",

@@ -2594,6 +2594,11 @@
       ],
       "default": null
     },
+    "reference_duplicate_images": {
+      "default": false,
+      "title": "Reference Duplicate Images",
+      "type": "boolean"
+    },
     "respect_mcp_annotations": {
       "default": false,
       "title": "Respect Mcp Annotations",
