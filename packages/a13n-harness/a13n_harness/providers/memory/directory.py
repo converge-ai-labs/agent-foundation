@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import builtins
+import codecs
+import errno
 import hashlib
 import ntpath
 import os
 import shutil
+import stat
 import tempfile
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import BinaryIO
 
 from anyio import to_thread
 from filelock import FileLock
@@ -19,6 +23,7 @@ from .contracts import Changes, FileEntry, FileText, FullResync, MemoryStoreErro
 from .files import FileFormat, describe, validate_path
 
 _BOOKKEEPING = ".a13n-memory"
+_READ_CHUNK = 64 * 1024
 
 
 def _is_link(path: Path) -> bool:
@@ -151,29 +156,54 @@ class DirectoryFileStore:
         if _is_link(file):
             return None
         try:
-            stat = file.stat()
-            stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+            metadata = file.lstat()
+            if not stat.S_ISREG(metadata.st_mode):
+                return None
+            stamp = _stamp(metadata)
         except OSError:
             return None
         cached = previous.get(file)
         if cached is not None and cached[0] == stamp:
             next_cache[file] = cached
             return cached[1]
+        cache_stamp = stamp if os.name != "nt" else None
         try:
             path = validate_path(file.relative_to(self.root).as_posix(), self.format)
-            data = file.read_bytes()
-            text = data.decode()
+            with _open_regular(file) as stream:
+                opened = os.fstat(stream.fileno())
+                if os.name != "nt":
+                    cache_stamp = _stamp(opened)
+                decoder = codecs.getincrementaldecoder("utf-8")()
+                digest = hashlib.sha256()
+                prefix = bytearray()
+                size = 0
+                while chunk := stream.read(_READ_CHUNK):
+                    decoder.decode(chunk)
+                    digest.update(chunk)
+                    if size < self.format.max_file_bytes:
+                        prefix.extend(chunk[: self.format.max_file_bytes - size])
+                    size += len(chunk)
+                decoder.decode(b"", final=True)
         except OSError:
             return None
-        except (MemoryStoreError, UnicodeDecodeError):
-            next_cache[file] = (stamp, None)
+        except (MemoryStoreError, UnicodeError):
+            if cache_stamp is not None:
+                next_cache[file] = (cache_stamp, None)
             return None
         try:
-            description = describe(text, self.format)
+            description = describe(prefix.decode(), self.format) if size <= len(prefix) else None
         except MemoryStoreError:
             description = None
-        entry = FileEntry(path=path, version=_version(data), size=len(data), description=description)
-        next_cache[file] = (stamp, entry)
+        entry = FileEntry(path=path, version=digest.hexdigest()[:16], size=size, description=description)
+        # Windows descriptor and path stats can report different inode numbers.
+        if os.name == "nt" and size == opened.st_size:
+            try:
+                if _stamp(file.lstat()) == stamp:
+                    cache_stamp = stamp
+            except OSError:
+                pass
+        if cache_stamp is not None:
+            next_cache[file] = (cache_stamp, entry)
         return entry
 
     def _locate(self, path: str) -> Path:
@@ -190,7 +220,8 @@ class DirectoryFileStore:
     def _current(self, path: str) -> FileText | None:
         file = self._locate(path)
         try:
-            data = file.read_bytes()
+            with _open_regular(file) as stream:
+                data = stream.read()
         except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
             return None
         except PermissionError:
@@ -258,9 +289,12 @@ class DirectoryFileStore:
 
     def _prune(self, directory: Path) -> None:
         """Remove directories the last file left; directories are implicit."""
-        while directory != self.root and not any(directory.iterdir()):
-            directory.rmdir()
-            directory = directory.parent
+        # The file change is already committed; cleanup may race an external editor
+        # or encounter a parent the store cannot remove.
+        with suppress(OSError):
+            while directory != self.root and not any(directory.iterdir()):
+                directory.rmdir()
+                directory = directory.parent
 
     @contextmanager
     def _reading(self) -> Iterator[None]:
@@ -294,6 +328,33 @@ def _path_conflicts(path: str, target: Path) -> Iterator[None]:
         raise MemoryStoreError(
             "invalid_path", f"{path} conflicts with an existing file or directory of the same name."
         ) from error
+
+
+def _stamp(metadata: os.stat_result) -> tuple[int, int, int, int]:
+    return metadata.st_ino, metadata.st_mtime_ns, metadata.st_ctime_ns, metadata.st_size
+
+
+@contextmanager
+def _open_regular(file: Path) -> Iterator[BinaryIO]:
+    mode = file.lstat().st_mode
+    if stat.S_ISDIR(mode) and not _is_link(file):
+        raise IsADirectoryError(file)
+    if not stat.S_ISREG(mode) or _is_link(file):
+        raise MemoryStoreError("invalid_file", f"{file.name} is not a regular file.")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(file, flags)
+    except OSError as error:
+        if error.errno != errno.ELOOP:
+            raise
+        raise MemoryStoreError("invalid_path", f"{file.name} is a link.") from error
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise MemoryStoreError("invalid_file", f"{file.name} is not a regular file.")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            yield stream
+    finally:
+        os.close(fd)
 
 
 def _version(data: bytes) -> str:

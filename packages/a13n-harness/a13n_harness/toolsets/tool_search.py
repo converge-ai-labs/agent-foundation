@@ -42,6 +42,7 @@ from a13n_harness.tools.tool_search import (
     ProxyToolSearchConfig,
     ToolSearchMembership,
     active_proxy_tools,
+    fit_display_description,
     grouped_tool_name,
     proxy_control,
     proxy_control_groups,
@@ -391,6 +392,8 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
             entries.append(entry)
             next_offset = index + 1
             result["next_offset"] = next_offset if next_offset < len(matches) else None
+            if len(entries) == 1 and detail == "summary":
+                _fit_page_description(entry, result, self.config.max_search_bytes)
             if not fits(result, self.config.max_search_bytes):
                 entries.pop()
                 if not entries:
@@ -429,6 +432,8 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
         for index, entry in enumerate(entries[offset : offset + self.config.max_results], offset):
             page.append(entry)
             result["next_offset"] = index + 1 if index + 1 < len(entries) else None
+            if len(page) == 1:
+                _fit_page_description(entry, result, self.config.max_search_bytes)
             if not fits(result, self.config.max_search_bytes):
                 page.pop()
                 if not page:
@@ -583,6 +588,14 @@ def _parameter_search_text(schema: dict[str, Any]) -> tuple[str, str]:
         if isinstance(description, str):
             descriptions.append(description)
     return " ".join(names), " ".join(descriptions)
+
+
+def _fit_page_description(entry: dict[str, Any], page: dict[str, Any], budget: int) -> None:
+    def candidate_fits(text: str) -> bool:
+        entry["description"] = text
+        return fits(page, budget)
+
+    entry["description"] = fit_display_description(entry["description"], candidate_fits)
 
 
 def _summary_entry(tool: ToolsetTool[AgentContext]) -> dict[str, Any]:

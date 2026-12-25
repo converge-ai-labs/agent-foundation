@@ -111,7 +111,6 @@ def _project_stream(
     *,
     requested_offset: int,
     data: bytes,
-    full_page_bytes: int,
 ) -> OutputPageProjection:
     capture = stream.capture
     start_offset = stream.chunks[0].start_offset if stream.chunks else max(requested_offset, capture.available_start)
@@ -127,7 +126,11 @@ def _project_stream(
         "reason": capture.reason,
         "produced_bytes": capture.produced_bytes,
         "producer_complete": capture.producer_complete,
-        "content_complete": capture.content_complete and len(data) == full_page_bytes,
+        "content_complete": (
+            capture.content_complete
+            and start_offset == requested_offset
+            and start_offset + len(data) == capture.available_end
+        ),
         "omitted_before_bytes": max(0, start_offset - requested_offset),
         "text": data.decode("utf-8", errors="replace"),
     }
@@ -145,19 +148,15 @@ def _process_observation(
     bound_output: bool = True,
     redact_output: bool = True,
 ) -> ProcessObservationSuccess:
-    stdout_full = b"".join(chunk.data for chunk in stdout.chunks)
-    stderr_full = b"".join(chunk.data for chunk in stderr.chunks)
+    stdout_full = _stream_text_bytes(stdout)
+    stderr_full = _stream_text_bytes(stderr)
     result: ProcessObservationSuccess = {
         "ok": True,
         "process_id": process_id,
         "status": _project_status(status),
         "stdin_open": stdin_open,
-        "stdout": _project_stream(
-            stdout, requested_offset=stdout_offset, data=stdout_full, full_page_bytes=len(stdout_full)
-        ),
-        "stderr": _project_stream(
-            stderr, requested_offset=stderr_offset, data=stderr_full, full_page_bytes=len(stderr_full)
-        ),
+        "stdout": _project_stream(stdout, requested_offset=stdout_offset, data=stdout_full),
+        "stderr": _project_stream(stderr, requested_offset=stderr_offset, data=stderr_full),
     }
     if not bound_output:
         return result
@@ -274,9 +273,19 @@ def _fit_stream_prefixes(stdout: bytes, stderr: bytes, max_bytes: int) -> tuple[
     return _utf8_safe_prefix(stdout, stdout_limit), _utf8_safe_prefix(stderr, stderr_limit)
 
 
-def _utf8_safe_prefix(data: bytes, limit: int) -> bytes:
+def _stream_text_bytes(stream: ProcessStreamRead) -> bytes:
+    data = b"".join(chunk.data for chunk in stream.chunks)
+    if not stream.chunks:
+        return data
+    end = stream.chunks[0].start_offset + len(data)
+    if stream.capture.observation_closed and end == stream.capture.available_end:
+        return data
+    return _utf8_safe_prefix(data, len(data), final=False)
+
+
+def _utf8_safe_prefix(data: bytes, limit: int, *, final: bool = True) -> bytes:
     prefix = data[:limit]
-    if limit >= len(data):
+    if final and limit >= len(data):
         return prefix
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     decoder.decode(prefix, final=False)

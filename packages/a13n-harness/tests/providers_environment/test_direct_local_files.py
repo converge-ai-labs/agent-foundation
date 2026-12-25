@@ -6,10 +6,13 @@ import os
 import stat
 import subprocess
 import sys
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import pytest
+from a13n_harness.environment.archives import FileArchive
 from a13n_harness.environment.files import FileDocumentRequest, FileDocumentText
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.providers.environment.direct_local import files as local_files
@@ -63,6 +66,66 @@ async def test_document_discovery_matches_stat_revision(tmp_path, monkeypatch, d
     assert isinstance(document, FileDocumentText)
     assert document.info.revision is not None
     assert document.info.revision == (await files.stat(path.as_posix())).revision
+
+
+async def test_gitignore_skips_links_and_oversized_content(tmp_path, symlink):
+    rules = tmp_path / "rules"
+    rules.write_bytes(b"*.tmp\n")
+    path = tmp_path / ".gitignore"
+    symlink(path, rules)
+    assert _load_git_ignore(path) is None
+    rules.write_bytes(b"*.tmp\n" + b"#" * (1024 * 1024))
+    assert _load_git_ignore(rules) is None
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        "@@ -1 +2 @@\n-old\n+new\n",
+        "@@ -1,2 +1 @@\n-old\n+new\n",
+        "@@ -1 +1,2 @@\n-old\n+new\n",
+        "@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file\n",
+        "@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n",
+        "@@ -1 +1 @@\n\\ No newline at end of file\n-old\n+new\n",
+        "@@ -2,0 +3 @@\n+\n\\ No newline at end of file\n",
+    ],
+)
+async def test_invalid_patch_does_not_publish(tmp_path, patch):
+    target = tmp_path / "file"
+    target.write_bytes(b"old\ntail\n")
+    with pytest.raises(EnvironmentError) as error:
+        await _files(tmp_path).patch_text(target.as_posix(), patch)
+    assert error.value.code == "environment_request_invalid"
+    assert target.read_bytes() == b"old\ntail\n"
+
+
+async def test_patch_empty_ranges_and_no_newline_preserve_bare_cr(tmp_path):
+    target = tmp_path / "file"
+    target.write_bytes(b"old\nkeep\nlast\r")
+    result = await _files(tmp_path).patch_text(
+        target.as_posix(),
+        "@@ -1 +0,0 @@\n-old\n"
+        "@@ -2,0 +2 @@\n+inserted\n"
+        "@@ -3 +3 @@\n-last\r\n\\ No newline at end of file\n+end\r\n\\ No newline at end of file\n",
+    )
+    assert result.hunks_applied == 3
+    assert target.read_bytes() == b"keep\ninserted\nend\r"
+
+
+@pytest.mark.parametrize("budget", [3, 4])
+async def test_archive_bounds_declared_and_actual_member_size_before_publication(tmp_path, budget):
+    data = BytesIO()
+    with ZipFile(data, "w") as archive:
+        archive.writestr("item", b"abc")
+    # CRC and compressed length are correct, but the manifest and central directory overstate the size.
+    payload = bytearray(data.getvalue())
+    size = payload.index(b"PK\x01\x02") + 24
+    payload[size : size + 4] = (4).to_bytes(4, "little")
+    candidate = tmp_path / "candidate"
+    with pytest.raises(EnvironmentError) as error:
+        await _files(tmp_path, budget).write_archive(candidate.as_posix(), FileArchive(bytes(payload), (("item", 4),)))
+    assert error.value.code == ("environment_too_large" if budget == 3 else "environment_request_invalid")
+    assert not (candidate / "item").exists()
 
 
 @pytest.mark.parametrize("invalid_line", ["!", "trailing\\"])
@@ -402,6 +465,7 @@ async def test_new_file_uses_host_creation_permissions(tmp_path: Path) -> None:
     # umask is process-global: run all mask variants inside one isolated child interpreter.
     script = """
 import asyncio, os, stat, sys
+from io import BytesIO
 from pathlib import Path
 from a13n_harness.providers.environment.direct_local.files import LocalFileOperator
 from a13n_harness.providers.environment.direct_local.shared import _DirectLocalFilePolicy

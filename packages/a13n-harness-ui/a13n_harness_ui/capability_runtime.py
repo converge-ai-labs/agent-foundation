@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import posixpath
 from collections.abc import AsyncIterator, Collection
 from dataclasses import replace
-from html.parser import HTMLParser
 from io import BytesIO
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import unquote, urlencode, urljoin, urlsplit, urlunsplit
 from uuid import uuid4
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 import httpx2
 from a13n_harness._urls import require_http_url
@@ -28,15 +30,16 @@ from a13n_harness.capabilities import (
     WebSearchBackendBinding,
     WebSearchRequest,
     WebSearchResponse,
-    WebSearchResult,
 )
 from a13n_harness.capabilities.documents import DOCUMENTS_CAPABILITY_ID
 from a13n_harness.capabilities.web import WEB_CAPABILITY_ID
 from a13n_harness.configuration import HostNotAllowedError, RunConfiguration
 from a13n_harness.context import AgentContext, RunBindings
 from a13n_harness.http import outbound_tls_verify
+from a13n_harness.media_types import text_charset
 from a13n_harness.providers.http_transport import EnvironmentProxyClient, GuardedHTTPTransport
 from a13n_harness.providers.ssrf import PrivateNetworkError
+from a13n_harness.providers.web.vendors.duckduckgo import DuckDuckGoParser
 from a13n_harness.toolsets.web import WebConfiguration
 from anyio import to_thread
 from pydantic_ai import RunContext
@@ -49,6 +52,9 @@ from a13n_harness_ui.settings import ObjectStoreSettings
 _MAX_SEARCH_RESPONSE_BYTES = 2 * 1024 * 1024
 _USER_AGENT = "a13n-harness-ui/0 web tools"
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_MAX_EPUB_ENTRIES = 4096
+_MAX_EPUB_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+_MAX_WORKBOOK_CELLS = 1_000_000
 
 
 class HttpWebPolicy(WebPolicy):
@@ -112,11 +118,15 @@ class HttpxWebClient:
 
             async def body() -> AsyncIterator[bytes]:
                 assert response is not None
-                total = 0
+                remaining = request.max_response_bytes
                 async for chunk in response.aiter_bytes(chunk_size=request.max_stream_chunk_bytes):
-                    total += len(chunk)
-                    if total > request.max_response_bytes:
+                    if len(chunk) > remaining:
+                        # A preview consumer can stop at its probe byte. Full-body consumers
+                        # that continue reading still receive an explicit limit failure.
+                        if request.purpose == "fetch" and remaining:
+                            yield chunk[:remaining]
                         raise WebProviderError("web_body_too_large")
+                    remaining -= len(chunk)
                     yield chunk
 
             async def close() -> None:
@@ -172,7 +182,7 @@ class DuckDuckGoSearchProvider:
         try:
             if not 200 <= response.status_code < 300:
                 raise WebProviderError("web_search_failed")
-            parser = _DuckDuckGoParser(request.limit)
+            parser = DuckDuckGoParser(request.limit)
             parser.feed((await _read_body(response)).decode("utf-8", errors="replace"))
             return WebSearchResponse(results=tuple(parser.results))
         finally:
@@ -188,6 +198,8 @@ class HtmlScrapeProvider:
         self._client = client
 
     async def scrape(self, request: WebScrapeRequest, *, policy: WebPolicy) -> WebScrapeResult:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + request.deadline_seconds
         response = await self._client.request(
             WebRequest(
                 url=request.url,
@@ -204,22 +216,25 @@ class HtmlScrapeProvider:
         try:
             if not 200 <= response.status_code < 300:
                 raise WebProviderError("web_scrape_failed")
-            content_type = response.headers.get("content-type", "").casefold()
-            if "html" not in content_type and "text/" not in content_type:
+            content_type = response.headers.get("content-type", "")
+            if "html" not in content_type.casefold() and "text/" not in content_type.casefold():
                 raise WebProviderError("web_content_type_unsupported")
-            source = (await _read_body(response)).decode("utf-8", errors="replace")
-            from markdownify import markdownify
-
-            converted = markdownify(source, heading_style="ATX").strip()
-            if len(converted.encode("utf-8")) > request.max_content_bytes:
-                raise WebProviderError("web_body_too_large")
-            return WebScrapeResult(
-                content=converted,
-                source_url=response.final_url,
-                canonical_url=response.canonical_url,
-            )
+            source = await _read_body(response)
         finally:
             await response.close()
+        async with asyncio.timeout_at(deadline):
+            converted = await asyncio.to_thread(_html_to_markdown, source, text_charset(content_type))
+        if loop.time() >= deadline:
+            raise TimeoutError
+        if len(converted.encode("utf-8")) > request.max_content_bytes:
+            raise WebProviderError("web_body_too_large")
+        return WebScrapeResult(content=converted, source_url=request.url, canonical_url=response.canonical_url)
+
+
+def _html_to_markdown(source: bytes, charset: str) -> str:
+    from markdownify import markdownify
+
+    return markdownify(source.decode(charset, errors="replace"), heading_style="ATX").strip()
 
 
 class LocalDocumentConverter:
@@ -319,61 +334,6 @@ def _canonical_url(url: str) -> str:
     return urlunsplit((parsed.scheme, hostname, parsed.path, "", ""))
 
 
-class _DuckDuckGoParser(HTMLParser):
-    def __init__(self, limit: int) -> None:
-        super().__init__(convert_charrefs=True)
-        self._limit = limit
-        self._active: str | None = None
-        self._href: str | None = None
-        self._title: list[str] = []
-        self._snippet: list[str] = []
-        self._pending: tuple[str, str] | None = None
-        self.results: list[WebSearchResult] = []
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if len(self.results) >= self._limit:
-            return
-        values = dict(attrs)
-        classes = set((values.get("class") or "").split())
-        if tag == "a" and "result__a" in classes:
-            self._active = "title"
-            self._href = values.get("href")
-            self._title = []
-        elif "result__snippet" in classes:
-            self._active = "snippet"
-            self._snippet = []
-
-    def handle_data(self, data: str) -> None:
-        if self._active == "title":
-            self._title.append(data)
-        elif self._active == "snippet":
-            self._snippet.append(data)
-
-    def handle_endtag(self, tag: str) -> None:
-        if self._active == "title" and tag == "a":
-            href = _search_result_url(self._href)
-            title = " ".join("".join(self._title).split())
-            self._pending = (title, href) if title and href is not None else None
-            self._active = None
-        elif self._active == "snippet" and tag in {"a", "div", "span"}:
-            if self._pending is not None:
-                title, url = self._pending
-                snippet = " ".join("".join(self._snippet).split())
-                self.results.append(WebSearchResult(title=title, url=url, snippet=snippet))
-                self._pending = None
-            self._active = None
-
-
-def _search_result_url(value: str | None) -> str | None:
-    if value is None:
-        return None
-    absolute = urljoin("https://duckduckgo.com", value)
-    parsed = urlsplit(absolute)
-    target = parse_qs(parsed.query).get("uddg", [absolute])[0]
-    target_parsed = urlsplit(target)
-    return target if target_parsed.scheme in {"http", "https"} and target_parsed.hostname else None
-
-
 def _convert_document(request: DocumentConversionRequest) -> DocumentConversionResult:
     suffix = Path(request.source_name).suffix.casefold()
     try:
@@ -407,14 +367,12 @@ def _convert_pdf(request: DocumentConversionRequest) -> DocumentConversionResult
     end = min(total, requested_end)
     if total == 0 or start > end:
         raise DocumentConversionError("document_page_range_invalid")
-    pages = []
+    output = _MarkdownOutput(request.max_markdown_bytes)
     for number in range(start, end + 1):
         text = reader.pages[number - 1].extract_text() or ""
-        pages.append(f"## Page {number}\n\n{text.strip()}")
-    markdown = "\n\n".join(pages).strip()
-    _require_markdown_bound(markdown, request)
+        output.append(f"## Page {number}\n\n{text.strip()}".rstrip())
     return DocumentConversionResult(
-        markdown=markdown,
+        markdown=output.text(),
         total_pages=total,
         converted_pages=end - start + 1,
         page_start=start,
@@ -428,69 +386,112 @@ def _convert_presentation(request: DocumentConversionRequest) -> DocumentConvers
     from pptx.shapes.placeholder import BasePlaceholder
 
     presentation = Presentation(BytesIO(request.source_bytes))
-    slides: list[str] = []
+    output = _MarkdownOutput(request.max_markdown_bytes)
     for index, slide in enumerate(presentation.slides, start=1):
         text = [
             shape.text.strip()
             for shape in slide.shapes
             if isinstance(shape, (Shape, BasePlaceholder)) and shape.text.strip()
         ]
-        slides.append(f"## Slide {index}\n\n" + "\n\n".join(text))
-    return _text_result("\n\n".join(slides), request)
+        output.append((f"## Slide {index}\n\n" + "\n\n".join(text)).rstrip())
+    return DocumentConversionResult(markdown=output.text())
 
 
 def _convert_workbook(request: DocumentConversionRequest) -> DocumentConversionResult:
     from openpyxl import load_workbook
 
     workbook = load_workbook(BytesIO(request.source_bytes), read_only=True, data_only=True)
+    output = _MarkdownOutput(request.max_markdown_bytes)
+    scanned = 0
     try:
-        sheets: list[str] = []
         for sheet in workbook.worksheets:
-            rows = [["" if value is None else str(value) for value in row] for row in sheet.iter_rows(values_only=True)]
-            width = max((len(row) for row in rows), default=0)
-            if width == 0:
-                sheets.append(f"## {sheet.title}")
-                continue
-            normalized = [row + [""] * (width - len(row)) for row in rows]
-            header = normalized[0] if normalized else [""] * width
-            table = ["| " + " | ".join(_table_cell(value) for value in header) + " |"]
-            table.append("| " + " | ".join("---" for _ in range(width)) + " |")
-            table.extend("| " + " | ".join(_table_cell(value) for value in row) + " |" for row in normalized[1:])
-            sheets.append(f"## {sheet.title}\n\n" + "\n".join(table))
-        return _text_result("\n\n".join(sheets), request)
+            output.append(f"## {sheet.title}")
+            rows: list[tuple[str, int]] = []
+            width = 0
+            row_bytes = 0
+            for row in sheet.iter_rows(values_only=True):
+                scanned += max(1, len(row))
+                if scanned > _MAX_WORKBOOK_CELLS:
+                    raise DocumentConversionError("document_source_too_large")
+                if not row:
+                    continue
+                width = max(width, len(row))
+                cells = " | ".join(_table_cell(str(value)) if value is not None else "" for value in row)
+                row_bytes += len(cells.encode("utf-8")) + 5  # Surrounding pipes, spaces, and newline.
+                output.check_remaining(row_bytes)
+                rows.append((cells, len(row)))
+            for index, (cells, count) in enumerate(rows):
+                output.append(f"| {cells}{' | ' * (width - count)} |", separator="\n\n" if index == 0 else "\n")
+                if index == 0:
+                    output.append("| " + " | ".join(["---"] * width) + " |", separator="\n")
+        return DocumentConversionResult(markdown=output.text())
     finally:
         workbook.close()
 
 
 def _convert_epub(request: DocumentConversionRequest) -> DocumentConversionResult:
-    import zipfile
+    output = _MarkdownOutput(request.max_markdown_bytes)
+    with ZipFile(BytesIO(request.source_bytes)) as archive:
+        if len(archive.infolist()) > _MAX_EPUB_ENTRIES:
+            raise DocumentConversionError("document_source_too_large")
+        remaining = _MAX_EPUB_UNCOMPRESSED_BYTES
 
-    from markdownify import markdownify
+        def read_member(path: str) -> bytes:
+            nonlocal remaining
+            member = archive.getinfo(path)
+            if member.file_size > remaining:
+                raise DocumentConversionError("document_source_too_large")
+            with archive.open(member) as source:
+                data = source.read(remaining + 1)
+            if len(data) > remaining:
+                raise DocumentConversionError("document_source_too_large")
+            remaining -= len(data)
+            return data
 
-    sections: list[str] = []
-    with TemporaryDirectory() as temporary:
-        archive_path = Path(temporary) / "document.epub"
-        archive_path.write_bytes(request.source_bytes)
-        with zipfile.ZipFile(archive_path) as archive:
-            for name in sorted(archive.namelist()):
-                if Path(name).suffix.casefold() not in {".html", ".htm", ".xhtml"}:
-                    continue
-                source = archive.read(name).decode("utf-8", errors="replace")
-                converted = markdownify(source, heading_style="ATX").strip()
-                if converted:
-                    sections.append(converted)
-    return _text_result("\n\n".join(sections), request)
+        container = ElementTree.fromstring(read_member("META-INF/container.xml"))
+        rootfile = container.find("./{*}rootfiles/{*}rootfile")
+        if rootfile is None:
+            raise DocumentConversionError("document_conversion_failed")
+        package_path = rootfile.attrib["full-path"]
+        package = ElementTree.fromstring(read_member(package_path))
+        manifest = {item.attrib["id"]: item.attrib["href"] for item in package.findall("./{*}manifest/{*}item")}
+        for itemref in package.findall("./{*}spine/{*}itemref"):
+            href = urlsplit(manifest[itemref.attrib["idref"]])
+            if href.scheme or href.netloc:
+                continue
+            member_path = posixpath.normpath(posixpath.join(posixpath.dirname(package_path), unquote(href.path)))
+            if not member_path.casefold().endswith((".html", ".htm", ".xhtml")):
+                continue
+            converted = _html_to_markdown(read_member(member_path), "utf-8")
+            if converted:
+                output.append(converted)
+    return DocumentConversionResult(markdown=output.text())
+
+
+class _MarkdownOutput:
+    def __init__(self, limit: int) -> None:
+        self._remaining = limit
+        self._parts: list[str] = []
+
+    def check_remaining(self, size: int) -> None:
+        if size > self._remaining:
+            raise DocumentConversionError("document_markdown_too_large")
+
+    def append(self, text: str, *, separator: str = "\n\n") -> None:
+        prefix = separator if self._parts else ""
+        size = len(prefix.encode("utf-8")) + len(text.encode("utf-8"))
+        self.check_remaining(size)
+        self._remaining -= size
+        self._parts.extend((prefix, text))
+
+    def text(self) -> str:
+        return "".join(self._parts)
 
 
 def _text_result(markdown: str, request: DocumentConversionRequest) -> DocumentConversionResult:
-    value = markdown.strip()
-    _require_markdown_bound(value, request)
-    return DocumentConversionResult(markdown=value)
-
-
-def _require_markdown_bound(markdown: str, request: DocumentConversionRequest) -> None:
-    if len(markdown.encode("utf-8")) > request.max_markdown_bytes:
-        raise DocumentConversionError("document_markdown_too_large")
+    output = _MarkdownOutput(request.max_markdown_bytes)
+    output.append(markdown.strip())
+    return DocumentConversionResult(markdown=output.text())
 
 
 def _table_cell(value: str) -> str:

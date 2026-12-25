@@ -839,3 +839,72 @@ async def test_native_defaults_execute_in_parent_and_child_without_leaking(tmp_p
         assert defaults == {"APP_MODE": "default '中文;$HOME", "EMPTY": ""}
     finally:
         await processes.close()
+
+
+async def test_foreground_exec_waits_for_end_event_after_inventory_removes_job(monkeypatch):
+    native = NativeCommands()
+    process = adapter(native)
+    wait = process.wait
+    timed_out = asyncio.Event()
+    continue_waiting = asyncio.Event()
+
+    async def short_first_poll(handle, *, condition, timeout_seconds):
+        if not timed_out.is_set():
+            native.jobs.pop(10)
+            info = await wait(handle, condition=condition, timeout_seconds=0.01)
+            assert info.status.phase == "unknown"
+            timed_out.set()
+            return info
+        await continue_waiting.wait()
+        return await wait(handle, condition=condition, timeout_seconds=timeout_seconds)
+
+    monkeypatch.setattr(process, "wait", short_first_poll)
+    task = asyncio.create_task(process.exec(request()))
+    try:
+        await asyncio.wait_for(timed_out.wait(), timeout=2)
+        assert not task.done()
+        native.emit(10, stdout=b"final", exit_code=7)
+        continue_waiting.set()
+        result = await asyncio.wait_for(task, timeout=2)
+        assert result.status.exit_code == 7
+        assert result.output.stdout.inline == b"final"
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await process.close()
+
+
+async def test_read_output_only_waits_at_tail():
+    native = NativeCommands()
+    process = adapter(native)
+    started = await process.start(request())
+    handle = started.process.handle
+    try:
+        native.emit(10, stdout=b"first")
+        await tick()
+        first = await asyncio.wait_for(process.read_output(handle, wait_seconds=10, policy=policy()), 2)
+        assert first.stdout.chunks[0].data == b"first"
+
+        tail = asyncio.create_task(process.read_output(handle, stdout_start_offset=5, wait_seconds=10, policy=policy()))
+        await tick()
+        assert not tail.done()
+        native.emit(10, stdout=b"tail", exit_code=0)
+        last = await asyncio.wait_for(tail, 2)
+        assert last.stdout.chunks[0].data == b"tail"
+    finally:
+        await process.close()
+
+
+async def test_initial_stdin_failure_detaches_e2b_record_without_replay(monkeypatch):
+    native = NativeCommands()
+    process = adapter(native)
+    monkeypatch.setattr(native, "send_stdin", AsyncMock(side_effect=OSError("stdin connection lost")))
+    try:
+        with pytest.raises(EnvironmentProviderError):
+            await process.start(request(initial_stdin=b"initial"))
+        assert process._processes == {}
+        assert process._observations.active == 0
+        assert list(native.jobs) == [10]
+        assert not any(call[0] == "kill" for call in native.calls)
+    finally:
+        await process.close()

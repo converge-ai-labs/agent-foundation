@@ -216,3 +216,21 @@ def test_direct_local_silent_observations_reuse_immutable_preview():
     second = collector.snapshot()
     assert second.inline == first.inline + b"new"
     assert collector.snapshot().inline is second.inline
+
+
+def test_live_utf8_page_does_not_consume_incomplete_trailing_bytes():
+    partial = _stream(b"a\xcf")
+    poll = ShellControl(operation="wait")
+    page = _observation(partial).read("exec-test", poll)
+    assert page is not None
+    stdout = page["stdout"]
+    assert isinstance(stdout, dict)
+    assert stdout["text"] == "a"
+    assert stdout["next_offset"] == 1
+    complete = _stream(b"a\xcf\x80")
+    resumed = _observation(complete).read("exec-test", poll.model_copy(update={"stdout_offset": 1}))
+    assert resumed is not None
+    stdout = resumed["stdout"]
+    assert isinstance(stdout, dict)
+    assert stdout["text"] == "π"
+    assert stdout["next_offset"] == 3

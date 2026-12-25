@@ -14,13 +14,14 @@ from a13n_harness import (
     RunConfiguration,
 )
 from a13n_harness._video_urls import video_url_error
-from a13n_harness.filters.video_url import project_video_urls
+from a13n_harness.filters.video_url import project_media_input, project_video_urls
 from a13n_harness.tools import (
     ToolPermissions,
     ToolPermissionsCapability,
 )
+from a13n_harness.video_input import VideoInputPolicy
 from pydantic_ai import BinaryContent, VideoUrl
-from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, DeltaToolCalls, FunctionModel
 
 pytestmark = pytest.mark.anyio
@@ -183,6 +184,31 @@ def test_url_filter_preserves_history_and_other_content() -> None:
             assert _videos(projected)[0].vendor_metadata == {"fps": 1.0}
             assert "before" in repr(projected) and "after" in repr(projected)
         assert project_video_urls(history, _characteristics("youtube", "video_understanding")) is not None
+
+
+@pytest.mark.parametrize("allow_reader", [False, True])
+def test_profile_rejected_video_does_not_charge_native_budget(allow_reader: bool) -> None:
+    rejected = BinaryContent(b"x" * 4096, media_type="video/webm")
+    native = BinaryContent(b"native", media_type="video/mp4")
+    messages: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart([rejected, native, native])])]
+    characteristics = HarnessModelCharacteristics(
+        capabilities={ModelCapability.VIDEO_UNDERSTANDING}, video_input=VideoInputPolicy(max_video_bytes=8)
+    )
+    projected = project_media_input(
+        messages,
+        characteristics,
+        profile={"supported_video_media_types": frozenset({"video/mp4"})},
+        allow_file_understanding=allow_reader,
+    )
+    assert projected is not None and isinstance(projected[0], ModelRequest)
+    part = projected[0].parts[0]
+    assert isinstance(part, UserPromptPart) and isinstance(part.content, list)
+    assert part.content[1] == native
+    assert "video_input_too_large" in str(part.content[2])
+    if allow_reader:
+        assert part.content[0] == rejected
+    else:
+        assert "video_input_unsupported" in str(part.content[0])
 
 
 async def test_model_switch_filters_request_but_retains_native_history() -> None:

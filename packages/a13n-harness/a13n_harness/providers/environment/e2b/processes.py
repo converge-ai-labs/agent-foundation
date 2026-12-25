@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -24,6 +25,7 @@ from a13n_harness.environment.commands import (
     ShellExecResult,
     unsupported_command_option,
 )
+from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.models import EnvironmentError, EnvironmentOperationReceipt
 from a13n_harness.environment.retention import (
     BoundOutputCursor,
@@ -116,8 +118,13 @@ class E2BProcesses:
             self._processes[token] = record
             observation.attach(native)
         handle = self._handle(token)
-        if request.initial_stdin:
-            await self.write_stdin(handle, request.initial_stdin, close_after_write=not request.keep_stdin_open)
+        try:
+            if request.initial_stdin:
+                await self.write_stdin(handle, request.initial_stdin, close_after_write=not request.keep_stdin_open)
+        except BaseException:
+            with suppress(EnvironmentError, EnvironmentProviderError, OSError):
+                await self.release(handle)
+            raise
         return ProcessStartResult(
             process=self._info(token, record, ProcessStatus(phase="running")), receipt=self.commands.receipt()
         )
@@ -180,6 +187,8 @@ class E2BProcesses:
             native = await self.commands.sandbox.commands.list(
                 request_timeout=self.commands.configuration.request_timeout_seconds
             )
+        if record.observation is not None and record.observation.terminal is not None:
+            return self._info(token, record, record.observation.terminal)
         phase = "running" if any(str(process.pid) == token for process in native) else "missing"
         if phase == "missing" and record.observation is not None and not record.observation.closed:
             # A native end event can still be in flight after disappearance from the running inventory.
@@ -239,6 +248,8 @@ class E2BProcesses:
     ) -> ProcessReadOutputResult:
         if stdout_cursor is not None or stderr_cursor is not None:
             raise EnvironmentError("E2B observations use explicit offsets.", code="environment_cursor_invalid")
+        if not math.isfinite(wait_seconds) or wait_seconds < 0:
+            raise EnvironmentError("Invalid output wait.", code="environment_request_invalid")
         token, record = self._resolve(handle)
         info = await self.inspect(handle)
         if info.status.phase != "missing":
@@ -251,16 +262,26 @@ class E2BProcesses:
                     pool=self._observations,
                     reason="connection_lost",
                 )
-        if wait_seconds > 0 and not observation.closed:
-            try:
+        stdout_offset, stderr_offset = stdout_start_offset or 0, stderr_start_offset or 0
+        if wait_seconds and stdout_offset == observation.stdout_end and stderr_offset == observation.stderr_end:
+            with suppress(TimeoutError):
                 async with asyncio.timeout(wait_seconds):
-                    await observation.changed.wait()
-            except TimeoutError:
-                pass
+                    while (
+                        not observation.closed
+                        and observation.terminal is None
+                        and stdout_offset == observation.stdout_end
+                        and stderr_offset == observation.stderr_end
+                    ):
+                        observation.changed.clear()
+                        await observation.changed.wait()
+        if observation.terminal is not None:
+            info = self._info(token, record, observation.terminal)
+        elif info.status.phase == "unknown" and observation.closed:
+            info = await self.inspect(handle)
         return ProcessReadOutputResult(
             process=info,
-            stdout=observation.read("stdout", stdout_start_offset or 0, policy),
-            stderr=observation.read("stderr", stderr_start_offset or 0, policy),
+            stdout=observation.read("stdout", stdout_offset, policy),
+            stderr=observation.read("stderr", stderr_offset, policy),
         )
 
     async def wait(
@@ -363,10 +384,13 @@ class E2BProcesses:
     async def release(self, handle: BoundProcessHandle) -> EnvironmentOperationReceipt:
         token, record = self._resolve(handle)
         async with record.lock:
-            if record.observation is not None:
-                await record.observation.disconnect()
-                self._observations.release(record.observation)
-            self._processes.pop(token, None)
+            try:
+                if record.observation is not None:
+                    await record.observation.disconnect()
+            finally:
+                if record.observation is not None:
+                    self._observations.release(record.observation)
+                self._processes.pop(token, None)
         return self.commands.receipt()
 
     async def disconnect(self) -> None:
@@ -391,11 +415,15 @@ class E2BProcesses:
         handle = started.process.handle
         try:
             while True:
-                info = await self.wait(handle, condition="initial_terminal", timeout_seconds=1)
+                info = await self.wait(
+                    handle,
+                    condition="initial_terminal",
+                    timeout_seconds=self.commands.configuration.request_timeout_seconds,
+                )
                 _, record = self._resolve(handle)
                 observation = record.observation
                 assert observation is not None
-                if info.status.phase != "running":
+                if info.status.phase in {"exited", "missing"}:
                     stdout = observation.materialize("stdout", request.output_policy)
                     stderr = observation.materialize("stderr", request.output_policy)
                     return ShellExecResult(

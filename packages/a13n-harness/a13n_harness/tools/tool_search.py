@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal, TypeGuard
 
@@ -108,6 +108,20 @@ def validate_group(group: str, description: str) -> None:
         )
     if not isinstance(description, str) or not description.strip() or len(description) > 512:
         raise ValueError("ToolSearchGroup.description must be non-blank and at most 512 characters.")
+
+
+def fit_display_description(description: str, fits: Callable[[str], bool]) -> str:
+    """Find a display prefix using the caller's actual encoded response budget."""
+    if fits(description):
+        return description
+    low, high = 0, len(description)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if fits(description[:middle] + "…"):
+            low = middle
+        else:
+            high = middle - 1
+    return description[:low] + "…" if low else ""
 
 
 def proxy_membership(definition: ToolDefinition) -> ToolSearchMembership | None:

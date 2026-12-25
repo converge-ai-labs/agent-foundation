@@ -68,7 +68,12 @@ from a13n_harness_ui.model_controls import ModelControlSelection, apply_model_co
 from a13n_harness_ui.model_prompt_cache import apply_prompt_cache_defaults
 from a13n_harness_ui.model_reasoning_mode import apply_reasoning_mode
 from a13n_harness_ui.prompts import BOT_INSTRUCTIONS, DEFAULT_SYSTEM_PROMPT
-from a13n_harness_ui.storage.contracts import ResolvedThreadConfiguration, Thread
+from a13n_harness_ui.storage.contracts import (
+    DIRECTORY_FIELDS,
+    ResolvedThreadConfiguration,
+    Thread,
+    WorkingDirectoryMode,
+)
 from a13n_harness_ui.surfaces import RunModelOverrides
 
 from .mcp_presentation import validate_mcp_prefixes
@@ -133,6 +138,7 @@ class ThreadCompositionSelection:
     scheduled: bool = False
 
     coordinator_configuration_version: int | None = None
+    working_directory_mode: WorkingDirectoryMode = "custom"
 
     @classmethod
     def from_thread(
@@ -159,6 +165,7 @@ class ThreadCompositionSelection:
             thread_id=thread_id,
             version=configuration.version,
             project_id=configuration.project_id,
+            working_directory_mode=configuration.working_directory_mode,
             local_roots=configuration.local_roots,
             agent_source_kind=source.kind,
             agent_source_id=source.id,
@@ -186,6 +193,9 @@ class ThreadCompositionSelection:
         if environment is not None:
             selection = replace(
                 selection,
+                working_directory_mode=(
+                    "custom" if environment.model_fields_set & DIRECTORY_FIELDS else self.working_directory_mode
+                ),
                 local_roots=self.local_roots if environment.local_roots is None else environment.local_roots,
                 environment_profile_id=environment.environment_profile_id or self.environment_profile_id,
                 environment_bindings=(
@@ -206,6 +216,9 @@ class ThreadCompositionSelection:
         if captured is not None:
             selection = replace(
                 selection,
+                working_directory_mode=(
+                    selection.working_directory_mode if patched & DIRECTORY_FIELDS else captured.working_directory_mode
+                ),
                 environment_profile_id=(
                     selection.environment_profile_id
                     if "environment_profile_id" in patched
@@ -492,6 +505,7 @@ class AgentCompositionResolver:
                 thread_id=selection.thread_id,
                 thread_configuration_version=selection.version,
                 coordinator_configuration_version=selection.coordinator_configuration_version,
+                working_directory_mode=selection.working_directory_mode,
                 project_roots=selection.local_roots,
                 memory_enabled=source.document.memory.enabled,
                 can_create_threads=can_create_threads,
@@ -612,6 +626,7 @@ class AgentCompositionResolver:
             role=selection.role,
             coordinator_thread_id=selection.coordinator_thread_id,
             model_overrides=model_overrides,
+            working_directory_mode=selection.working_directory_mode,
             project_roots=selection.local_roots,
             media_understanding={
                 kind: self.model_recipe(source.models[model_id], source)

@@ -88,6 +88,7 @@ class EIPOutputRegistry:
         start_offset: int | None = None,
         policy: EnvironmentOutputPolicy,
         wait_seconds: float = 0,
+        make_cursor: bool = True,
     ) -> EnvironmentOutputReadResult:
         if cursor is not None and start_offset is not None:
             raise EnvironmentError(
@@ -134,7 +135,7 @@ class EIPOutputRegistry:
         returned_end = page.start_offset + len(data)
         terminal = page.output.producer_complete and returned_end >= page.output.retained_bytes
         next_cursor = None
-        if returned_end < projection_end and not terminal:
+        if make_cursor and returned_end < projection_end and not terminal:
             cursor_token = self._token("cursor")
             self._cursors[cursor_token] = _CursorRecord(
                 output_token=output_token,

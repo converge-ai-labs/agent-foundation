@@ -2,13 +2,14 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from a13n_envd_client import AcceptedWebSocketTransport, EIPDeviceConnection, EIPSession, RequestCoordinator
 from a13n_envd_client.eip import v1 as eip
 from a13n_envd_client.errors import EIPRequestTimeoutError, EIPSessionStateError
 from a13n_envd_client.websocket import WebSocketConnection
+from a13n_harness.environment._streams import read_bounded_bytes
 from a13n_harness.environment.files import FileWriteResult
 from a13n_harness.environment.models import EnvironmentError, EnvironmentOperationReceipt
 from a13n_harness.providers.environment.eip.files import EIPFileOperator
@@ -75,6 +76,26 @@ async def test_closed_and_cancelled_transfer_setup_preserve_semantics():
         )
         with pytest.raises(asyncio.CancelledError):
             await invoke_transfer(cancelled_files, action)
+
+
+async def test_bounded_overflow_closes_eip_reader_without_masking_the_result():
+    files, session = operator(methods=("file.open_reader",))
+    reader = MagicMock()
+    reader.__aiter__.return_value = [b"ab", b"cd"]
+    session.open_reader.return_value = reader
+    assert await read_bounded_bytes(files, "/file", 3) is None
+    reader.__aexit__.assert_awaited_once()
+
+
+async def test_large_text_append_uses_daemon_text_validation_not_binary_append():
+    files, session = operator(methods=("file.write_text", "file.open_writer"))
+    rejected = EnvironmentError("Invalid text prefix", code="environment_unsupported")
+    session.client = SimpleNamespace(file_write_text=AsyncMock(side_effect=rejected))
+    with pytest.raises(EnvironmentError) as caught:
+        await files.write_text("/file", "x" * (1024 * 1024), mode="append")
+    assert caught.value is rejected
+    session.client.file_write_text.assert_awaited_once()
+    session.open_writer.assert_not_called()
 
 
 async def test_text_read_budget_validation_and_forwarding():

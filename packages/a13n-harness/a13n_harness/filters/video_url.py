@@ -85,15 +85,16 @@ def _project_media(
                         items[index] = _video_notice(error)
                         project = True
                 elif isinstance(item, BinaryContent) and item.is_video:
+                    rejected = profile is not None and explicitly_unsupported(profile, "video", item.media_type)
+                    if rejected and allow_file_understanding:
+                        continue
                     project = True
+                    supported = ModelCapability.VIDEO_UNDERSTANDING in capabilities and not rejected
                     size = encoded_video_bytes(len(item.data))
-                    supported = ModelCapability.VIDEO_UNDERSTANDING in capabilities and (
-                        profile is None or not explicitly_unsupported(profile, "video", item.media_type)
-                    )
-                    if video_total + size > video_limit:
-                        items[index] = _video_notice("video_input_too_large")
-                    elif not supported and not allow_file_understanding:
+                    if not supported and not allow_file_understanding:
                         items[index] = _video_notice("video_input_unsupported")
+                    elif video_total + size > video_limit:
+                        items[index] = _video_notice("video_input_too_large")
                     else:
                         video_total += size
                 elif audio and isinstance(item, AudioUrl):

@@ -266,7 +266,8 @@ class ObjectStoreCapability(AbstractCapability[AgentContext]):
                 except ObjectStoreError as error:
                     if error.code != "object_ref_not_found":
                         raise
-                    self._captured.pop(key)
+                    if self._captured.get(key) is cached:
+                        del self._captured[key]
             if key not in self._captured:
                 try:
                     self._captured[key] = await store.put(value.data, media_type=value.media_type)

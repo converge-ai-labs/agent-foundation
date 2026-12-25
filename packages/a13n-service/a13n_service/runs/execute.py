@@ -1920,7 +1920,7 @@ class _Attempt:
                 for item in (*[item for page in snapshot.pages for item in page.items], *snapshot.tail.items)
                 if isinstance(metadata := item.content.get("metadata"), dict) and "source_id" in metadata
             }
-            search, snapshot = await self._search(snapshot, visible)
+            search, snapshot = await self._search(snapshot, (key for key in self.offers.open if key in visible))
             display = await checkpoints.publish_display(
                 self.runtime,
                 self.lease,

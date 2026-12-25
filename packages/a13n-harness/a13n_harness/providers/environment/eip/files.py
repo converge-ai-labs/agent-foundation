@@ -226,7 +226,9 @@ class EIPFileOperator:
         params = eip.FileWriteTextParams(
             context=new_context(), path=self.to_eip_path(path), mode=eip.FileWriteMode(mode), text=text
         )
-        if "file.open_writer" in self._session.descriptor.available_methods:
+        # Only file.write_text validates the existing prefix on append. Let the client
+        # enforce its request ceiling rather than switching to binary append.
+        if mode != "append" and "file.open_writer" in self._session.descriptor.available_methods:
             # Keep large edits off the control plane. Measure the serialized params for
             # small candidates so JSON escaping and UTF-8 both count against the limit.
             budget = min(_INLINE_TEXT_LIMIT, self._session.max_request_bytes) - _CONTROL_ENVELOPE_RESERVE

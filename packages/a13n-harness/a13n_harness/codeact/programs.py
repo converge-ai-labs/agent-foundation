@@ -11,6 +11,7 @@ from typing import Any
 from pydantic_ai import RunContext
 
 from a13n_harness.context import AgentContext
+from a13n_harness.environment._streams import read_bounded_bytes
 
 _INPUT_NAME = "__a13n_codeact_inputs__"
 _RESULT_NAME = "__a13n_codeact_result__"
@@ -49,8 +50,8 @@ async def load_program_source(
     environment = ctx.deps.environment
     selection = environment.select_files(path, alias=alias)
     async with environment.open_files(selection) as files:
-        raw = await files.read_bytes(path, length=max_source_bytes + 1)
-    if len(raw) > max_source_bytes:
+        raw = await read_bounded_bytes(files, path, max_source_bytes)
+    if raw is None:
         raise ProgramValidationError(f"CodeAct program exceeds max_source_bytes={max_source_bytes}")
     try:
         source = raw.decode("utf-8", errors="strict")

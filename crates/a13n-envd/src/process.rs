@@ -1388,8 +1388,15 @@ impl StreamOutput {
         self.output.append(bytes).await
     }
 
-    fn mark_incomplete(&self) {
-        self.output.mark_incomplete();
+    fn mark_incomplete_if_open(&self) {
+        // StreamClosed is definitive for this stream even if its peer never drains.
+        if self
+            .output
+            .snapshot()
+            .is_ok_and(|info| !info.producer_complete)
+        {
+            self.output.mark_incomplete();
+        }
     }
 
     async fn complete(&self) {
@@ -1568,8 +1575,8 @@ async fn run_event_pump(
                     state.stdin_open = false;
                 }
                 if !output_complete {
-                    record.stdout.mark_incomplete();
-                    record.stderr.mark_incomplete();
+                    record.stdout.mark_incomplete_if_open();
+                    record.stderr.mark_incomplete_if_open();
                 }
                 record.stdout.complete().await;
                 record.stderr.complete().await;
@@ -1587,8 +1594,8 @@ async fn run_event_pump(
     record.record_state().pending_controls.clear();
     let mut supervisor_reaped = false;
     if !saw_cleaned {
-        record.stdout.mark_incomplete();
-        record.stderr.mark_incomplete();
+        record.stdout.mark_incomplete_if_open();
+        record.stderr.mark_incomplete_if_open();
         record.stdout.complete().await;
         record.stderr.complete().await;
         {
@@ -1994,6 +2001,28 @@ fn map_path_error(error: PathError) -> ProcessError {
 #[cfg(test)]
 mod tests {
     use super::valid_bare_executable_name;
+
+    #[tokio::test]
+    async fn failed_drain_preserves_individually_closed_streams() {
+        use super::*;
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = Config::for_test("failed-drain");
+        config.runtime = Some(crate::runtime::RuntimeState::prepare(directory.path()).unwrap());
+        let quota = crate::retention::RetentionQuota::new(&config).unwrap();
+        let retention =
+            RetentionStore::new(&config, ShortIdAllocator::for_generation(1), quota).unwrap();
+        let (stdout, stderr) = retention.create_live_pair().await.unwrap();
+        let stdout = StreamOutput::new(stdout);
+        let stderr = StreamOutput::new(stderr);
+        stdout.complete().await;
+        assert!(stdout.snapshot().unwrap().content_complete);
+        for stream in [&stdout, &stderr] {
+            stream.mark_incomplete_if_open();
+            stream.complete().await;
+        }
+        assert!(stdout.snapshot().unwrap().content_complete);
+        assert!(!stderr.snapshot().unwrap().content_complete);
+    }
 
     #[cfg(unix)]
     #[tokio::test]

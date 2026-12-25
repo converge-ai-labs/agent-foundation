@@ -1,10 +1,13 @@
 """Run staged writes through GuestFiles and the shipped helper in real POSIX processes."""
 
 import asyncio
+import os
 import stat
 import sys
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 from zipfile import ZipFile, ZipInfo
 
 import pytest
@@ -19,6 +22,7 @@ from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.providers.environment._guest_files import GuestFiles
 from a13n_harness.providers.environment.native.commands import NativeCommands
 from a13n_harness.providers.environment.native.configuration import CommandConfiguration
+from a13n_harness.toolsets.files import FileToolset
 
 from ._guest_worker import run_guest_helper
 
@@ -52,6 +56,30 @@ def guest_files(tmp_path, request):
     return GuestFiles(
         NativeCommands(execute, configuration, "generation-fixture", "mount-fixture", transfer=LocalTransfer())
     )
+
+
+async def test_guest_model_edit_does_not_require_a_range_larger_than_the_file_limit(tmp_path, guest_files):
+    path = tmp_path / "target"
+    path.write_bytes(b"a")
+    ctx: Any = SimpleNamespace(deps=SimpleNamespace(), capabilities={})
+    result = await FileToolset(guest_files).edit(ctx, path.as_posix(), "a", "b")
+    assert result["ok"] and path.read_bytes() == b"b"
+
+
+async def test_guest_upsert_cannot_replace_fifo(tmp_path, guest_files):
+    path = tmp_path / "pipe"
+    os.mkfifo(path)
+    with pytest.raises(EnvironmentError) as error:
+        await guest_files.write_text(path.as_posix(), "new", mode="upsert")
+    assert error.value.code == "environment_request_invalid"
+    assert path.is_fifo() and not list(tmp_path.glob(".a13n-write-*"))
+
+
+async def test_guest_same_path_move_requires_a_source(tmp_path, guest_files):
+    missing = (tmp_path / "missing").as_posix()
+    with pytest.raises(EnvironmentError) as error:
+        await guest_files.move(missing, missing)
+    assert error.value.code == "environment_not_found"
 
 
 async def test_guest_publication_preserves_existing_file_permissions(tmp_path, guest_files):

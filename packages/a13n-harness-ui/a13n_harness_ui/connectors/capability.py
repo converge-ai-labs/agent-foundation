@@ -93,12 +93,15 @@ class ConnectorContext(AbstractModelContextCapability):
             "offer-"
             + hashlib.sha256(f"{self.thread_id}:{ctx.deps.run_id}:{ctx.tool_call_id}".encode()).hexdigest()[:32]
         )
+        copy = (
+            text.strip() or f"Configure {item.declaration.name if item.declaration else connector_key} to continue."
+        )[:4096]
         offer = SetupOffer(
             offer_id=offer_id,
             thread_id=self.thread_id,
             connector_key=connector_key,
             connector_id=connector_id,
-            text=text[:4096],
+            text=copy,
             tool_call_id=ctx.tool_call_id,
             run_id=ctx.deps.run_id,
             created_at=datetime.now(UTC),
@@ -106,7 +109,7 @@ class ConnectorContext(AbstractModelContextCapability):
         if self.thread_id == BOT_THREAD_ID:
             await self.bot.publish(
                 message_id=offer_id,
-                text=text or f"Configure {item.declaration.name if item.declaration else connector_key} to continue.",
+                text=copy,
                 connector_setups=(offer,),
             )
         else:

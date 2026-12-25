@@ -46,6 +46,7 @@ from .shell_control import ShellControl, ShellTarget
 from .shell_observation import (
     ShellObservation,
     ShellStream,
+    _stream_text_bytes,
 )
 from .shell_observation import (
     _fit_stream_prefixes as _fit_stream_prefixes,
@@ -130,7 +131,8 @@ class _ProcessEntry:
     alias: str
     handle: BoundProcessHandle
     latest: ProcessInfo
-    control_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    stdin_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    signal_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     watcher: asyncio.Task[None] | None = None
     model_visible: asyncio.Event = field(default_factory=asyncio.Event)
     discovered: bool = False
@@ -449,7 +451,11 @@ class _ProcessController:
                     )
                 )
                 info, output = observation
-                if info.status.phase in {"unknown", "missing"}:
+                if info.status.phase == "missing" or (
+                    info.status.phase == "unknown"
+                    and output.stdout.capture.observation_closed
+                    and output.stderr.capture.observation_closed
+                ):
                     raise ToolExecutionLost(
                         "Shell process observation was lost; command outcome is unknown. Do not replay it."
                     )
@@ -759,7 +765,7 @@ class _ProcessController:
         self._guard_execution()
         processes = processes or self._environment.processes
         entry = self._entry(process_id)
-        async with entry.control_lock:
+        async with entry.stdin_lock:
             self._require_live(entry)
             baseline = entry.latest
             encoded = data.encode("utf-8")
@@ -776,6 +782,8 @@ class _ProcessController:
             elif close_stdin:
                 await processes.close_stdin(entry.handle)
                 stdin_open = False
+            if stdin_open is False and entry.latest.stdin_open is not False:
+                entry.latest = entry.latest.model_copy(update={"stdin_open": False})
             try:
                 inspected = await processes.inspect(entry.handle)
             except EnvironmentError:
@@ -802,7 +810,7 @@ class _ProcessController:
         self._guard_execution()
         processes = processes or self._environment.processes
         entry = self._entry(process_id)
-        async with entry.control_lock:
+        async with entry.signal_lock:
             self._require_live(entry)
             if signal == "kill":
                 result = await processes.kill(entry.handle)
@@ -868,6 +876,8 @@ class _ProcessController:
             stdout_offset=stdout_offset,
             stderr_offset=stderr_offset,
         )
+        if not final_capture:
+            output = await self._complete_leading_character(entry, processes, output)
         observed = output.process.model_copy(
             update={
                 "output": ProcessOutputSnapshot(
@@ -878,7 +888,46 @@ class _ProcessController:
         )
         self._adopt_info(entry, observed)
         await self._emit_status(entry, deduplicate=deduplicate_status)
-        return observed, output
+        return entry.latest, output
+
+    async def _complete_leading_character(
+        self, entry: _ProcessEntry, processes: BoundProcessOperations, output: ProcessReadOutputResult
+    ) -> ProcessReadOutputResult:
+        # Most pages already make progress. A native provider can cap a page at
+        # fewer than four bytes, so fetch up to three more when the entire page
+        # is an unfinished first character and its continuation already exists.
+        for _ in range(3):
+            pending: dict[str, int] = {}
+            for name, stream in (("stdout", output.stdout), ("stderr", output.stderr)):
+                if stream.chunks and not _stream_text_bytes(stream):
+                    last = stream.chunks[-1]
+                    end = last.start_offset + len(last.data)
+                    if end < stream.capture.available_end:
+                        pending[name] = end
+            if not pending:
+                break
+            stdout_offset = pending.get("stdout", output.stdout.capture.available_end)
+            stderr_offset = pending.get("stderr", output.stderr.capture.available_end)
+            extra = await processes.read_output(
+                entry.handle,
+                stdout_start_offset=stdout_offset,
+                stderr_start_offset=stderr_offset,
+                policy=EnvironmentOutputPolicy(
+                    max_inline_bytes=1, max_output_bytes=_MAX_MODEL_OUTPUT_BYTES, overflow="truncate"
+                ),
+            )
+            self._validate_output(entry, extra, stdout_offset=stdout_offset, stderr_offset=stderr_offset)
+            streams: dict[str, ProcessStreamRead] = {}
+            for name, before, after in (
+                ("stdout", output.stdout, extra.stdout),
+                ("stderr", output.stderr, extra.stderr),
+            ):
+                if name in pending and after.chunks and after.chunks[0].start_offset == pending[name]:
+                    streams[name] = after.model_copy(update={"chunks": (*before.chunks, *after.chunks)})
+            if not streams:
+                break
+            output = output.model_copy(update={"process": extra.process, **streams})
+        return output
 
     async def _watch(self, entry: _ProcessEntry) -> None:
         try:
@@ -886,7 +935,7 @@ class _ProcessController:
                 await asyncio.sleep(_WATCH_POLL_INTERVAL_SECONDS)
                 inspected = await self._environment.processes.inspect(entry.handle)
                 self._adopt_info(entry, inspected)
-                if inspected.status.phase in {"unknown", "missing"}:
+                if inspected.status.phase == "missing":
                     return
             await entry.model_visible.wait()
             if self._entries.get(entry.process_id) is not entry or self._closed:
@@ -972,6 +1021,10 @@ class _ProcessController:
             )
         if entry.latest.status.phase in _TERMINAL_PHASES and info.status.phase not in _TERMINAL_PHASES:
             return
+        if entry.latest.stdin_open is False and info.stdin_open is not False:
+            info = info.model_copy(update={"stdin_open": False})
+        if entry.latest.status.cleanup == "complete" and info.status.cleanup != "complete":
+            info = info.model_copy(update={"status": entry.latest.status})
         entry.latest = info
 
     def _validate_output(

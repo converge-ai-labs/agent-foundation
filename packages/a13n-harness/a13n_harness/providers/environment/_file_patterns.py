@@ -143,5 +143,5 @@ def content_pattern(pattern: str, regex: bool, case_sensitive: bool) -> re.Patte
         raise PatternError("pattern", "pattern_too_large")
     try:
         return re.compile(pattern if regex else re.escape(pattern), 0 if case_sensitive else re.IGNORECASE)
-    except re.error as exc:
+    except (re.error, OverflowError, RecursionError) as exc:
         raise PatternError("pattern", "invalid_regex") from exc

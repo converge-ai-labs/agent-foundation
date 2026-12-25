@@ -7,6 +7,7 @@ import json
 import math
 import re
 import socket
+from contextlib import suppress
 from typing import Literal
 from uuid import uuid4
 
@@ -26,6 +27,7 @@ from a13n_harness.environment.commands import (
     ShellCommand,
     ShellExecResult,
 )
+from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.models import EnvironmentError, EnvironmentOperationReceipt
 from a13n_harness.environment.retention import (
     BoundOutputCursor,
@@ -102,11 +104,10 @@ class DockerProcesses:
         stdin = request.keep_stdin_open or bool(request.initial_stdin)
         async with self._lock:
             with engine_errors(mutation=True):
-                if len(self.records) >= config.max_concurrent_processes:
-                    raise EnvironmentError(
-                        "Release process observations before starting more commands", code="environment_limit_exceeded"
-                    )
+                if sum(not record.stdout.closed for record in self.records.values()) >= config.max_concurrent_processes:
+                    raise EnvironmentError("Docker active observation limit reached", code="environment_limit_exceeded")
                 api = self.commands.engine.client.api
+                tag = uuid4().hex
                 result = await asyncio.to_thread(
                     api.exec_create,
                     self.commands.container_id,
@@ -115,7 +116,7 @@ class DockerProcesses:
                         "-I",
                         "-c",
                         _LAUNCH,
-                        json.dumps({"argv": argv, "unset": request.environment.unset, "tag": uuid4().hex}),
+                        json.dumps({"argv": argv, "unset": request.environment.unset, "tag": tag}),
                     ],
                     stdin=stdin,
                     stdout=True,
@@ -132,13 +133,27 @@ class DockerProcesses:
                     StreamObservation(config.max_output_bytes_per_stream, self.budget),
                     StreamObservation(config.max_output_bytes_per_stream, self.budget),
                     stdin,
+                    tag=tag,
                 )
                 self.records[token] = record
                 record.task = asyncio.create_task(record.consume(), name="docker-exec-observation")
         handle = self.handle(token)
-        if request.initial_stdin:
-            await self.write_stdin(handle, request.initial_stdin, close_after_write=not request.keep_stdin_open)
-        return ProcessStartResult(process=await self.inspect(handle), receipt=self.commands.receipt())
+        try:
+            if request.initial_stdin:
+                await self.write_stdin(handle, request.initial_stdin, close_after_write=not request.keep_stdin_open)
+            return ProcessStartResult(process=await self.inspect(handle), receipt=self.commands.receipt())
+        except BaseException as exc:
+            self.records.pop(token, None)
+            with suppress(EnvironmentError, EnvironmentProviderError, OSError):
+                await self._close_observation(record)
+            if isinstance(exc, (EnvironmentError, EnvironmentProviderError)):
+                raise EnvironmentError(
+                    "Docker started the command, but its initial status or input outcome is unknown.",
+                    code="environment_unknown_outcome",
+                    retry_hint="reconcile_first",
+                    details={"dispatch_stage": "dispatched"},
+                ) from exc
+            raise
 
     async def inspect(self, handle: BoundProcessHandle) -> ProcessInfo:
         from docker.errors import NotFound
@@ -157,7 +172,11 @@ class DockerProcesses:
             exit_code=None if running else native["ExitCode"],
         )
         record = self.records.get(token)
-        return ProcessInfo(handle=handle, status=status, stdin_open=record.stdin_open if running and record else False)
+        if record is not None and status.phase == "exited":
+            record.terminal = True
+        return ProcessInfo(
+            handle=handle, status=status, stdin_open=record.stdin_open if record and status.phase != "exited" else False
+        )
 
     async def list(self, *, limit: int) -> ProcessDiscovery:
         self.commands.check_open()
@@ -194,18 +213,22 @@ class DockerProcesses:
         record = self.records.get(token)
         if record is None:
             raise EnvironmentError("Docker exec output is no longer attached", code="environment_not_found")
-        record.changed.clear()
-        if wait_seconds and not record.stdout.closed:
-            try:
+        stdout_offset, stderr_offset = stdout_start_offset or 0, stderr_start_offset or 0
+        if wait_seconds:
+            with suppress(TimeoutError):
                 async with asyncio.timeout(wait_seconds):
-                    await record.changed.wait()
-            except TimeoutError:
-                pass
+                    while (
+                        not record.stdout.closed
+                        and stdout_offset == len(record.stdout.data)
+                        and stderr_offset == len(record.stderr.data)
+                    ):
+                        record.changed.clear()
+                        await record.changed.wait()
         policy = self.output_policy(policy)
         return ProcessReadOutputResult(
             process=await self.inspect(handle),
-            stdout=record.stdout.read(stdout_start_offset or 0, policy),
-            stderr=record.stderr.read(stderr_start_offset or 0, policy),
+            stdout=record.stdout.read(stdout_offset, policy),
+            stderr=record.stderr.read(stderr_offset, policy),
         )
 
     async def write_stdin(
@@ -298,14 +321,34 @@ class DockerProcesses:
 
     async def release(self, handle: BoundProcessHandle) -> EnvironmentOperationReceipt:
         token = self.resolve(handle)
-        record = self.records.pop(token, None)
+        record = self.records.get(token)
         if record is not None:
-            try:
-                await record.close()
-            finally:
-                record.stdout.release()
-                record.stderr.release()
+            if record.tag is not None and not record.terminal:
+                with suppress(EnvironmentError, EnvironmentProviderError):
+                    await self.inspect(handle)
+            if self.records.pop(token, None) is record:
+                await self._close_observation(record)
         return self.commands.receipt()
+
+    async def _close_observation(self, record: ProcessObservation) -> None:
+        try:
+            await record.close()
+        finally:
+            record.stdout.release()
+            record.stderr.release()
+            if record.terminal and record.tag is not None:
+                # Running jobs retain their original signal identity on detach.
+                with suppress(EnvironmentError, EnvironmentProviderError):
+                    await self.commands.execute(
+                        [
+                            self.commands.config.python,
+                            "-I",
+                            "-c",
+                            "import pathlib,sys; pathlib.Path('/tmp/a13n', sys.argv[1]).unlink(missing_ok=True)",
+                            record.tag,
+                        ],
+                        maximum=1024,
+                    )
 
     async def close(self) -> None:
         outcomes = await asyncio.gather(

@@ -41,6 +41,25 @@ def _instance():
     return AgentInstanceContext(identity=AgentIdentityRef(issuer="test", subject="discovery"), agent_instance_id="scan")
 
 
+async def test_discovery_collects_short_pages_before_deciding_entry_overflow(tmp_path, monkeypatch):
+    for name in ("a", "b", "c"):
+        _skill(tmp_path, name, name)
+    files = _files(tmp_path)
+    listing = files.list
+
+    async def byte_capped(path, *, max_results, **kwargs):
+        return await listing(path, max_results=min(1, max_results), **kwargs)
+
+    monkeypatch.setattr(files, "list", byte_capped)
+    request = FileDocumentRequest(root=tmp_path.as_posix(), basename="SKILL.md", max_entries=3)
+    results = [item async for item in files.discover_documents(request)]
+    assert [item.info.path for item in results] == [(tmp_path / name / "SKILL.md").as_posix() for name in "abc"]
+    _skill(tmp_path, "d", "d")
+    with pytest.raises(EnvironmentError) as failure:
+        await anext(files.discover_documents(request))
+    assert failure.value.details == {"reason": "entries_exceeded"}
+
+
 async def test_local_discovery_observes_links_errors_and_bounds(tmp_path, symlink):
     _skill(tmp_path, "skills", "root")
     _skill(tmp_path, "skills/z", "last")

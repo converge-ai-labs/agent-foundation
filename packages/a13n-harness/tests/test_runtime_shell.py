@@ -1058,3 +1058,79 @@ async def test_supported_deadline_preserves_nonzero_exit_as_shell_result(tmp_pat
         assert "error" not in results[0]
     finally:
         await runtime.close()
+
+
+async def test_kill_does_not_wait_for_backpressured_stdin(status_controller, monkeypatch):
+    from a13n_harness.environment.models import EnvironmentError
+    from a13n_harness.providers.environment.direct_local.processes import LocalProcessManager
+
+    controller = status_controller
+    request = ShellToolset._command_request(
+        "exec sleep 30", cwd=None, environment=None, execution_timeout_seconds=None, keep_stdin_open=True
+    )
+    started = await controller.start(request, alias="local", yield_time_seconds=0)
+    writing = asyncio.Event()
+    write_stdin = LocalProcessManager.write_stdin
+
+    async def observe_write(*args, **kwargs):
+        writing.set()
+        return await write_stdin(*args, **kwargs)
+
+    monkeypatch.setattr(LocalProcessManager, "write_stdin", observe_write)
+    task = asyncio.create_task(controller.write_input(started["process_id"], "x" * (1024 * 1024), close_stdin=True))
+    try:
+        await asyncio.wait_for(writing.wait(), timeout=2)
+        assert not task.done()
+        signaled = await asyncio.wait_for(controller.signal(started["process_id"], "kill"), timeout=2)
+        assert signaled["accepted"]
+        assert signaled["stdin_open"] is False
+        with pytest.raises(EnvironmentError) as caught:
+            await asyncio.wait_for(task, timeout=2)
+        assert caught.value.code == "environment_conflict"
+        assert "accepted_bytes" in caught.value.details
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_late_snapshot_cannot_reopen_stdin_or_revert_cleanup(status_controller):
+    controller = status_controller
+    entry = await _start_blocked_process(controller)
+    running = entry.latest
+    await controller.write_input(entry.process_id, "", close_stdin=True)
+    controller._adopt_info(entry, running)
+    assert entry.latest.stdin_open is False
+
+    completed = await controller._environment.processes.wait(entry.handle, condition="tree_cleaned", timeout_seconds=3)
+    controller._adopt_info(entry, completed)
+    controller._adopt_info(
+        entry, completed.model_copy(update={"status": completed.status.model_copy(update={"cleanup": "pending"})})
+    )
+    assert entry.latest.status.cleanup == "complete"
+
+
+async def test_shell_reads_complete_utf8_character_from_one_byte_native_pages(status_controller, monkeypatch):
+    from a13n_harness.providers.environment.direct_local.processes import LocalProcessManager
+
+    controller = status_controller
+    request = ShellToolset._command_request(
+        "read release; printf '🧪X'", cwd=None, environment=None, execution_timeout_seconds=None, keep_stdin_open=True
+    )
+    started = await controller.start(request, alias="local", yield_time_seconds=0)
+    pid = started["process_id"]
+    entry = controller._entry(pid)
+    await controller.write_input(pid, "\n", close_stdin=True)
+    await controller._environment.processes.wait(entry.handle, condition="tree_cleaned", timeout_seconds=3)
+    read_output = LocalProcessManager.read_output
+
+    async def read_one_byte(self, handle, *, policy, **kwargs):
+        return await read_output(self, handle, policy=policy.model_copy(update={"max_inline_bytes": 1}), **kwargs)
+
+    monkeypatch.setattr(LocalProcessManager, "read_output", read_one_byte)
+    page = await controller.wait(pid, stdout_offset=0, stderr_offset=0, timeout_seconds=0)
+    assert page["stdout"]["text"] == "🧪"
+    assert page["stdout"]["next_offset"] == 4
+    assert page["stdout"]["content_complete"] is False
+    tail = await controller.wait(pid, stdout_offset=4, stderr_offset=0, timeout_seconds=0)
+    assert tail["stdout"]["text"] == "X"
+    assert tail["stdout"]["next_offset"] == tail["stdout"]["available_end"] == 5

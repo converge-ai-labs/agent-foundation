@@ -1,5 +1,6 @@
 """Exercise explicit JSON conversion across Harness runner and persistence boundaries."""
 
+import asyncio
 import json
 from pathlib import Path
 from textwrap import dedent
@@ -366,3 +367,32 @@ async def test_queued_argument_bytes_are_charged_once_before_dispatch() -> None:
     )
     assert ok_seen[0].content == ["ok", "ok"]
     assert len(dispatched) == 2
+
+
+async def test_empty_future_snapshot_resumes_without_waiting():
+    from unittest.mock import AsyncMock, Mock
+
+    from a13n_harness.codeact.executor import MontyExecutor
+    from pydantic_monty import AsyncFutureSnapshot
+
+    executor = MontyExecutor(AsyncMock(), AsyncMock(), Mock(), AsyncMock(), set())
+    snapshot = Mock(spec=AsyncFutureSnapshot, pending_call_ids=(), resume=AsyncMock())
+    await executor._resolve_futures(snapshot)
+    snapshot.resume.assert_awaited_once_with({})
+
+
+async def test_unregistered_host_call_terminates_a_real_monty_feed():
+    from unittest.mock import AsyncMock
+
+    from a13n_harness.codeact.executor import MontyExecutor
+    from pydantic_monty import AsyncFunctionSnapshot, AsyncFutureSnapshot, AsyncMonty
+
+    async with AsyncMonty() as pool, pool.checkout() as session:
+        call = await session.feed_start("await foo()")
+        assert isinstance(call, AsyncFunctionSnapshot)
+        pending = await call.resume({"future": ...})
+        assert isinstance(pending, AsyncFutureSnapshot)
+        assert pending.pending_call_ids == [call.call_id]
+        executor = MontyExecutor(AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock(), set())
+        with pytest.raises(RuntimeError, match="unregistered host call"):
+            await asyncio.wait_for(executor.run(pending), timeout=1)

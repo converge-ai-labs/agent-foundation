@@ -335,14 +335,36 @@ async def test_text_metadata_limit_keeps_continuation(guest):
 
 @pytest.mark.parametrize("operation", ["append", "patch"])
 async def test_text_append_and_patch_use_native_complete_read(guest, operation):
-    guest.reader.path.write_text("old\n")
     if operation == "append":
-        await guest.files.write_text(guest.reader.path.as_posix(), "new\n", mode="append")
-        assert guest.reader.path.read_text() == "old\nnew\n"
+        prefix = b"x" * 65535 + "茶".encode()
+        guest.reader.path.write_bytes(prefix)
+        result = await guest.files.write_text(guest.reader.path.as_posix(), "new\n", mode="append")
+        assert result.bytes_written == 4
+        assert guest.reader.path.read_bytes() == prefix + b"new\n"
     else:
+        guest.reader.path.write_text("old\n")
         await guest.files.patch_text(guest.reader.path.as_posix(), "@@ -1 +1 @@\n-old\n+new\n")
         assert guest.reader.path.read_text() == "new\n"
-    # Text append validates UTF-8, then the byte append path reads the original.
-    assert guest.sandbox.files.read.await_count == (2 if operation == "append" else 1)
+    guest.sandbox.files.read.assert_awaited_once()
     assert "read" not in guest.actions
     assert guest.reader.closed
+
+
+@pytest.mark.parametrize("suffix", [b"\xe8", b"\xff", b"\x00"])
+async def test_text_append_rejects_invalid_prefix_before_upload(guest, suffix):
+    prefix = b"x" * 65535 + suffix
+    guest.reader.path.write_bytes(prefix)
+    with pytest.raises(EnvironmentError) as error:
+        await guest.files.write_text(guest.reader.path.as_posix(), "!", mode="append")
+    assert error.value.code == "environment_unsupported"
+    assert guest.reader.closed and guest.reader.path.read_bytes() == prefix
+    guest.sandbox.files.write.assert_not_awaited()
+
+
+async def test_binary_append_does_not_apply_text_validation(guest):
+    async def suffix():
+        yield b"!"
+
+    guest.reader.path.write_bytes(b"\xff\0")
+    await guest.files.write_bytes_stream(guest.reader.path.as_posix(), suffix(), mode="append")
+    assert guest.reader.path.read_bytes() == b"\xff\0!"

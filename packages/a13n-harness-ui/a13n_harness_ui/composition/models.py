@@ -43,6 +43,7 @@ from a13n_harness_ui.mcp_oauth.models import OAuthBinding
 from a13n_harness_ui.model_prompt_cache import ANTHROPIC_BLOCK_CACHE_KEYS
 from a13n_harness_ui.model_thinking import ThinkingSelection
 from a13n_harness_ui.notification_origin import BrowserId
+from a13n_harness_ui.storage.contracts import WorkingDirectoryMode
 from a13n_harness_ui.surfaces import RunModelOverrides
 
 
@@ -350,6 +351,8 @@ class ResolvedRunComposition(CompositionModel):
     thread_configuration_version: int = Field(ge=1)
     coordinator_configuration_version: int | None = Field(default=None, ge=1)
     project_id: str | None = Field(default=None, min_length=1, max_length=128)
+    # Historical captures copied their resolved directory bundle as custom.
+    working_directory_mode: WorkingDirectoryMode = Field(default="custom", exclude_if=lambda value: value == "custom")
     project_roots: tuple[str, ...] = Field(default=(), max_length=64)
     admitted_project_roots: tuple[str, ...] | None = Field(
         default=None, max_length=64, exclude_if=lambda value: value is None

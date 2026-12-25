@@ -1,6 +1,7 @@
 """Linux debugging provider: private profiles and exact local process ownership."""
 
 import asyncio
+import errno
 import json
 import os
 import shutil
@@ -268,8 +269,10 @@ class Native(SelfHosted):
 
     async def read_download(self, allocation: Allocation, guid: str, max_bytes: int) -> bytes:
         def read() -> bytes:
-            descriptor = os.open(Path(self.download_directory(allocation)) / guid, os.O_RDONLY | os.O_NOFOLLOW)
-            with os.fdopen(descriptor, "rb") as file:
+            path = Path(self.download_directory(allocation)) / guid
+            with open(
+                path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+            ) as file:
                 info = os.fstat(file.fileno())
                 if not stat.S_ISREG(info.st_mode):
                     raise BrowserProviderError("download_size_or_kind", certainty="not_dispatched")
@@ -280,7 +283,14 @@ class Native(SelfHosted):
                     raise BrowserProviderError("download_too_large", certainty="not_dispatched")
                 return content
 
-        return await blocking(read)
+        try:
+            return await blocking(read)
+        except FileNotFoundError as error:
+            raise BrowserProviderError("download_missing", certainty="not_dispatched") from error
+        except OSError as error:
+            if error.errno not in {errno.EISDIR, errno.ELOOP, errno.ENXIO}:
+                raise
+            raise BrowserProviderError("download_size_or_kind", certainty="not_dispatched") from error
 
     async def desktop(self, allocation: Allocation, request: dict) -> dict:
         return desktop_result(await desktop_guest.call(allocation.root / "data" / "desktop", request))

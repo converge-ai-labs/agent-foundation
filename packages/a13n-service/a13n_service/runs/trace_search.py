@@ -1,5 +1,6 @@
 """Authorize a whole-window metric query and delegate execution to the trace provider."""
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal, Self
@@ -12,7 +13,7 @@ from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import ObjectId
 from a13n_service.infra.telemetry import correlation_attributes
 from a13n_service.providers.traces import SpanQuery, unavailable
-from a13n_service.providers.traces.search import SearchQuery, TraceSearchPage, matches_root
+from a13n_service.providers.traces.search import _CONTENT_ATTRIBUTES, SearchQuery, TraceSearchPage, matches_root
 from a13n_service.runs import traces
 from a13n_service.runs.runtime import Runtime
 from a13n_service.tenancy.authorize import Principal
@@ -113,6 +114,11 @@ async def search(runtime: Runtime, actor: Principal, workspace_id: str, query: T
     except TimeoutError:
         raise ServiceError("request_timeout", "Trace search timed out. Narrow the time range and try again.") from None
     # Providers scope aggregate inputs; independently recheck every returned root before exposing its metrics.
-    if any(not matches_root(item.root, roots) for item in page.items):
+    # The Provider checks the original selectors before redacting root summaries.
+    # Recheck retained selectors and mandatory correlation against the returned roots.
+    projected = replace(
+        roots, attributes={key: value for key, value in roots.attributes.items() if key not in _CONTENT_ATTRIBUTES}
+    )
+    if any(not matches_root(item.root, projected) for item in page.items):
         raise unavailable(provider.type)
     return page

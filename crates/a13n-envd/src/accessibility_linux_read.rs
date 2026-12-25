@@ -173,11 +173,8 @@ impl Native {
                     let proxy = self.selection(node).await?;
                     let count = b.call(proxy.n_selected_children()).await?.max(0) as usize;
                     property(out, "selected_count", "atspi.Selection", json!(count), b);
-                    if count > b.limit("max_items") {
-                        b.mark("item_limit");
-                    }
-                    for i in 0..count.min(b.limit("max_items")) {
-                        if b.check().is_err() {
+                    for i in 0..count {
+                        if !b.node_room(out) || b.check().is_err() {
                             break;
                         }
                         let child = b.call(proxy.get_selected_child(i as i32)).await?;
@@ -525,8 +522,7 @@ impl Native {
 
         'cells: for row in first_row..end_row {
             for column in first_column..end_column {
-                if out["nodes"].as_array().unwrap().len() >= b.limit("max_items") {
-                    b.mark("item_limit");
+                if !b.node_room(out) {
                     break 'cells;
                 }
                 if b.check().is_err() {
@@ -562,8 +558,7 @@ impl Native {
         }
         if r["include_headers"] == true {
             for row in first_row..end_row {
-                if out["nodes"].as_array().unwrap().len() >= b.limit("max_items") {
-                    b.mark("item_limit");
+                if !b.node_room(out) {
                     break;
                 }
                 let header = b.call(table.get_row_header(row)).await?;
@@ -580,8 +575,7 @@ impl Native {
                 );
             }
             for column in first_column..end_column {
-                if out["nodes"].as_array().unwrap().len() >= b.limit("max_items") {
-                    b.mark("item_limit");
+                if !b.node_room(out) {
                     break;
                 }
                 let header = b.call(table.get_column_header(column)).await?;
@@ -669,8 +663,7 @@ impl Native {
                     json!(b.text(b.call(p.get_uri(anchor as i32)).await?)),
                     b,
                 );
-                if out["nodes"].as_array().unwrap().len() >= b.limit("max_items") {
-                    b.mark("item_limit");
+                if !b.node_room(out) {
                     break;
                 }
                 let object = b.call(p.get_object(anchor as i32)).await?;

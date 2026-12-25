@@ -377,3 +377,44 @@ async def test_powershell_argv_preserves_script_boundaries(tmp_path: Path) -> No
     assert base64.b64decode(encoded).decode() == script
     assert ". ([scriptblock]::Create([scriptblock]::Create(" in loader
     assert ".ToString() + [char]10 + [char]10 + 'if (-not $?) { exit 1 }'" in loader
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="POSIX sessions with inherited pipes")
+@pytest.mark.parametrize("overflow", ["retain", "fail"])
+async def test_root_exit_settles_with_partial_output_when_a_pipe_stays_open(tmp_path, overflow):
+    stop = tmp_path / "stop"
+    child_script = (
+        "import os,sys,time; deadline=time.monotonic()+10\n"
+        "while time.monotonic()<deadline and not os.path.exists(sys.argv[1]): time.sleep(.02)"
+    )
+    root_script = (
+        "import os,subprocess,sys; "
+        f"subprocess.Popen([sys.executable, '-c', {child_script!r}, {str(stop)!r}], "
+        "stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True); "
+        "print('root output',flush=True); sys.exit(7)"
+    )
+    try:
+        async with _processes(tmp_path) as processes:
+            request = _request(root_script)
+            if overflow == "fail":
+                request = request.model_copy(
+                    update={
+                        "output_policy": EnvironmentOutputPolicy(
+                            max_inline_bytes=8, max_output_bytes=8, overflow="fail"
+                        )
+                    }
+                )
+                with pytest.raises(EnvironmentError) as caught:
+                    await asyncio.wait_for(processes.exec(request), timeout=3)
+                assert caught.value.code == "environment_too_large"
+                return
+            result = await asyncio.wait_for(processes.exec(request), timeout=3)
+            assert result.status.exit_code == 7
+            assert result.output.stdout.inline == b"root output\n"
+            assert result.output.stdout.produced_bytes is None
+            assert result.output.stdout.observation_closed
+            assert not result.output.stdout.content_complete
+            assert result.output.stdout.reason == "connection_lost"
+            assert result.output.stderr.content_complete
+    finally:
+        stop.touch()

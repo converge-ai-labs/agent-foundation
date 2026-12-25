@@ -39,17 +39,24 @@ async def search(
 
 
 class DuckDuckGoParser(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, limit: int = 100) -> None:
         super().__init__(convert_charrefs=True)
+        self._limit = limit
         self.results: list[WebSearchResult] = []
         self._active: str | None = None
         self._href: str | None = None
         self._title: list[str] = []
         self._snippet: list[str] = []
+        self._snippet_tag: str | None = None
+        self._snippet_depth = 0
         self._pending: tuple[str, str] | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if len(self.results) >= 100:
+        if len(self.results) >= self._limit:
+            return
+        if self._snippet_tag is not None:
+            if tag == self._snippet_tag:
+                self._snippet_depth += 1
             return
         values = dict(attrs)
         classes = set((values.get("class") or "").split())
@@ -59,6 +66,8 @@ class DuckDuckGoParser(HTMLParser):
             self._title = []
         elif "result__snippet" in classes:
             self._active = "snippet"
+            self._snippet_tag = tag
+            self._snippet_depth = 1
             self._snippet = []
 
     def handle_data(self, data: str) -> None:
@@ -73,7 +82,11 @@ class DuckDuckGoParser(HTMLParser):
             title = " ".join("".join(self._title).split())
             self._pending = (title[:4096], url) if title and url else None
             self._active = None
-        elif self._active == "snippet" and tag in {"a", "div", "span"}:
+        elif tag == self._snippet_tag:
+            self._snippet_depth -= 1
+            if self._snippet_depth:
+                return
+            self._snippet_tag = None
             if self._pending:
                 title, url = self._pending
                 self.results.append(

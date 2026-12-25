@@ -164,7 +164,7 @@ async def test_binary_large_special_and_path_limits(tmp_path: Path) -> None:
 async def test_capture_requires_reviewed_revision_and_keeps_exact_lines(tmp_path: Path) -> None:
     files = HostFiles(enabled=True)
     path = tmp_path / "a.py"
-    path.write_bytes(b"one\r\ntwo\r\nthree")
+    path.write_bytes("one\u2028part\u2029two\rtwo\r\nthree".encode())
     revision = (await files.read_text(FileReadRequest(path=str(path)))).entry.revision
     capture = await files.capture(
         FileCaptureRequest(path=str(path), expected_revision=revision, start_line=2, end_line=2)

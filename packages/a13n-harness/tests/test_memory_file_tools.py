@@ -191,11 +191,12 @@ async def test_an_observed_target_conflicts_even_when_the_anchor_still_matches()
     assert store.files["prefs.md"].version == "v3"
 
 
-async def test_edit_needs_exactly_one_occurrence_of_an_existing_file() -> None:
-    tools = _user(FakeFileStore({"a.md": "tea\ntea\n"}))
-    ambiguous = await _fails(tools.edit(_ctx(), "user", "a.md", "tea", "coffee"))
+@pytest.mark.parametrize(("content", "anchor"), [("tea\ntea\n", "tea"), ("aaa", "aa")])
+async def test_edit_needs_exactly_one_occurrence_of_an_existing_file(content, anchor) -> None:
+    tools = _user(FakeFileStore({"a.md": content}))
+    ambiguous = await _fails(tools.edit(_ctx(), "user", "a.md", anchor, "coffee"))
     assert ambiguous["error"] == "ambiguous_match"
-    assert ambiguous["current"]["content"] == "tea\ntea\n"
+    assert ambiguous["current"]["content"] == content
     missing = await _fails(tools.edit(_ctx(), "user", "b.md", "tea", "coffee"))
     assert missing == {"error": "not_found", "message": missing["message"], "current": None}
 

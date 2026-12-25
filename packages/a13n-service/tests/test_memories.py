@@ -357,6 +357,13 @@ async def test_the_store_checks_each_write_against_the_version_read(service) -> 
     with pytest.raises(MemoryStoreError) as occupied:
         await files_store.move("prefs.md", "archive/old.md", expected=v2, origin=RUN)
     assert occupied.value.code == "already_exists"
+    assert occupied.value.current is not None and occupied.value.current.text == "old\n"
+    with pytest.raises(MemoryStoreError) as invalid:
+        await files_store.write("bad.md", "bad\x00text", expected=None, origin=RUN)
+    assert invalid.value.code == "invalid_file"
+    with pytest.raises(MemoryStoreError) as pattern:
+        await files_store.search("bad\x00text", regex=False, case_sensitive=True, path="", limit=1)
+    assert pattern.value.code == "invalid_pattern"
     moved = await files_store.move("prefs.md", "user/prefs.md", expected=v2, origin=RUN)
     assert [entry.path for entry in await files_store.list()] == ["archive/old.md", "user/prefs.md"]
     assert (await files_store.read("user/prefs.md")).version == moved

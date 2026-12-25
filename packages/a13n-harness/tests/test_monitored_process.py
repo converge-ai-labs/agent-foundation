@@ -861,7 +861,6 @@ def test_output_projection_reports_retention_omission_without_false_advancement(
         stream,
         requested_offset=0,
         data=b"ret",
-        full_page_bytes=7,
     )
 
     assert projected["requested_offset"] == 0

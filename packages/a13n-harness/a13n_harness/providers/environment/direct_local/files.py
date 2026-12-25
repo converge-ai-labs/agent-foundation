@@ -15,6 +15,7 @@ import sys
 import tempfile
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
+from io import StringIO
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, BinaryIO
 
@@ -282,6 +283,8 @@ class LocalFileOperator:
         return await apply_file_batch(self, operations)
 
     async def write_archive(self, path: str, archive: FileArchive) -> FileMutationResult:
+        if any(size > self._policy.max_value_bytes for _, size in archive.entries):
+            raise EnvironmentError("Archive member exceeds the configured limit.", code="environment_too_large")
         return await extract_archive_files(self, path, archive)
 
     def __init__(
@@ -808,6 +811,7 @@ class LocalFileOperator:
                     request.context_lines,
                     request.max_line_length,
                     min(self._policy.max_value_bytes, request.max_file_bytes),
+                    request.max_file_bytes,
                 )
             except OverflowError as exc:
                 raise EnvironmentError(str(exc), code="environment_too_large") from exc
@@ -1146,21 +1150,29 @@ def _iter_native_paths(
 
 
 def _load_git_ignore(path: Path) -> GitIgnoreSpec | None:
+    limit = 1024 * 1024
     try:
-        if is_protected_local_file(path) or not path.is_file() or path.stat().st_size > 1024 * 1024:
+        metadata = path.lstat()
+        if not stat_module.S_ISREG(metadata.st_mode) or is_protected_local_file(path):
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as file:
+            if not os.path.samestat(metadata, os.fstat(file.fileno())):
+                return None
+            data = file.read(limit + 1)
+        if len(data) > limit:
             return None
         patterns: list[GitIgnoreSpecPattern] = []
         invalid_count = 0
         invalid_lines: list[int] = []
-        with path.open("r", encoding="utf-8", errors="replace") as file:
-            for line_number, line in enumerate(file, start=1):
-                try:
-                    patterns.append(GitIgnoreSpecPattern(line))
-                except GitIgnorePatternError:
-                    # Ignore only the rejected rule, not valid rules before or after it.
-                    invalid_count += 1
-                    if len(invalid_lines) < 10:
-                        invalid_lines.append(line_number)
+        for line_number, line in enumerate(StringIO(data.decode("utf-8", errors="replace"), newline=None), start=1):
+            try:
+                patterns.append(GitIgnoreSpecPattern(line))
+            except GitIgnorePatternError:
+                # Ignore only the rejected rule, not valid rules before or after it.
+                invalid_count += 1
+                if len(invalid_lines) < 10:
+                    invalid_lines.append(line_number)
         if invalid_count:
             get_logger(__name__).warning(
                 "gitignore_invalid_pattern",
@@ -1226,7 +1238,7 @@ def _collect_query_slice(
         if not matcher.matches(relative):
             continue
         kind = _native_kind(item)
-        if kinds is not None and kind not in kinds:
+        if kinds and kind not in kinds:
             continue
         if matched < offset:
             matched += 1

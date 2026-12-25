@@ -258,3 +258,14 @@ async def test_deleted_thread_library_reclaims_stored_bytes(tmp_path):
     await prune(tmp_path, ObjectStoreSettings(), exists=exists)
     assert await store.list() == []
     assert not (tmp_path / "object-library" / "thread_deleted" / item.object_id).exists()
+
+
+async def test_catalog_pages_do_not_follow_read_recency(tmp_path):
+    store = ThreadObjectStore(tmp_path, "thread_order")
+    for item in (b"first", b"second", b"third"):
+        await store.put(item, media_type="text/plain")
+    original = await store.list()
+    for index, expected in enumerate(original):
+        [actual] = await store.list(offset=index, limit=1)
+        assert actual == expected
+        await store.read(actual.object_id)

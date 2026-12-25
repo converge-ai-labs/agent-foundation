@@ -80,28 +80,27 @@ class _OutputCollector:
         self._preview_bytes = b""
         self.reference: BoundOutputReference | None = None
         self.complete = False
+        self.interrupted = False
         self._storage_failed = False
         self._finished_capture: EnvironmentOutputCapture | None = None
 
     async def consume(self, stream: asyncio.StreamReader) -> None:
-        try:
-            while chunk := await stream.read(65_536):
-                self.produced += len(chunk)
-                preview_remaining = self.buffer_limit - len(self.preview)
-                if preview_remaining > 0:
-                    self.preview.extend(chunk[:preview_remaining])
-                if self.writer is not None:
-                    storage_remaining = self.policy.max_output_bytes - self.stored
-                    if storage_remaining > 0:
-                        try:
-                            self.stored += await self.writer.write(chunk[:storage_remaining])
-                        except (EnvironmentError, OSError):
-                            # Keep draining the pipe so a spool failure cannot block
-                            # the child or replace its eventual native exit status.
-                            self._storage_failed = True
-                            await self._abort_spool()
-        finally:
-            self.complete = True
+        while chunk := await stream.read(65_536):
+            self.produced += len(chunk)
+            preview_remaining = self.buffer_limit - len(self.preview)
+            if preview_remaining > 0:
+                self.preview.extend(chunk[:preview_remaining])
+            if self.writer is not None:
+                storage_remaining = self.policy.max_output_bytes - self.stored
+                if storage_remaining > 0:
+                    try:
+                        self.stored += await self.writer.write(chunk[:storage_remaining])
+                    except (EnvironmentError, OSError):
+                        # Keep draining the pipe so a spool failure cannot block
+                        # the child or replace its eventual native exit status.
+                        self._storage_failed = True
+                        await self._abort_spool()
+        self.complete = not self.interrupted
 
     async def finish(self) -> EnvironmentOutputCapture:
         preview = bytes(self.preview)
@@ -110,7 +109,7 @@ class _OutputCollector:
                 if self.stored > len(preview):
                     self.reference = await self.writer.commit(
                         producer_complete=self.complete,
-                        content_complete=self.produced == self.stored,
+                        content_complete=self.complete and self.produced == self.stored,
                         produced_bytes=self.produced,
                         dropped_bytes=max(self.produced - self.stored, 0),
                     )
@@ -125,7 +124,7 @@ class _OutputCollector:
             capture = EnvironmentOutputCapture(
                 kind="retained",
                 producer_complete=self.complete,
-                content_complete=self.produced == self.stored,
+                content_complete=self.complete and self.produced == self.stored,
                 produced_bytes=self.produced,
                 captured_bytes=self.stored,
                 dropped_bytes=max(self.produced - self.stored, 0),
@@ -138,7 +137,7 @@ class _OutputCollector:
             capture = EnvironmentOutputCapture(
                 kind="empty" if not preview else "inline",
                 producer_complete=self.complete,
-                content_complete=True,
+                content_complete=self.complete,
                 produced_bytes=self.produced,
                 captured_bytes=len(preview),
                 dropped_bytes=0,
@@ -155,6 +154,15 @@ class _OutputCollector:
                 dropped_bytes=max(self.produced - len(preview), 0),
                 inline=preview,
                 available_end=len(preview),
+            )
+        if not self.complete:
+            capture = capture.model_copy(
+                update={
+                    "observation_closed": True,
+                    "coverage": "partial",
+                    "reason": "connection_lost",
+                    "produced_bytes": None,
+                }
             )
         self._finished_capture = capture
         self.preview.clear()
@@ -271,8 +279,11 @@ class NativeProcessTrees:
                         async with asyncio.timeout(0.25):
                             await self._wait_initial_exit(process)
                     await self._terminate_process(process)
-                    await process.wait()
+                    with suppress(TimeoutError):
+                        async with asyncio.timeout(self._terminate_grace_seconds):
+                            await process.wait()
                 finally:
+                    process._transport.close()  # ty: ignore[missing-attribute]
                     stdout_drain.cancel()
                     stderr_drain.cancel()
                     await asyncio.gather(stdout_drain, stderr_drain, return_exceptions=True)
@@ -312,7 +323,9 @@ class NativeProcessTrees:
                 if job is not None:
                     job.close()
                     job = None
-                await process.wait()
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self._wait_initial_exit(process), timeout=self._terminate_grace_seconds)
+                process._transport.close()
             if job is not None:
                 job.close()
             raise
@@ -325,20 +338,15 @@ class NativeProcessTrees:
             await asyncio.sleep(0.01)
 
     async def _terminate_process(self, process: asyncio.subprocess.Process) -> None:
-        if os.name == "nt":
-            await self._cleanup_tree(process.pid)
-            await self._wait_initial_exit(process)
-            return
-        if process.returncode is not None:
-            await self._cleanup_group(process.pid)
-            return
-        _signal_group(process.pid, os_signal.SIGTERM)
-        try:
-            await asyncio.wait_for(process.wait(), timeout=self._terminate_grace_seconds)
-        except TimeoutError:
-            _signal_group(process.pid, os_signal.SIGKILL)
-            await process.wait()
-        await self._cleanup_group(process.pid)
+        if os.name != "nt" and process.returncode is None:
+            _signal_group(process.pid, os_signal.SIGTERM)
+            try:
+                await asyncio.wait_for(self._wait_initial_exit(process), timeout=self._terminate_grace_seconds)
+            except TimeoutError:
+                _signal_group(process.pid, os_signal.SIGKILL)
+        await self._cleanup_tree(process.pid)
+        with suppress(TimeoutError):
+            await asyncio.wait_for(self._wait_initial_exit(process), timeout=self._terminate_grace_seconds)
 
     async def _cleanup_tree(self, process_id: int) -> None:
         if os.name != "nt":
@@ -427,12 +435,17 @@ class LocalProcessManager(NativeProcessTrees):
             process = await self.wait(
                 handle,
                 condition="tree_cleaned",
-                timeout_seconds=self._effective_wall_time(request) + self._policy.terminate_grace_seconds * 2 + 1,
+                timeout_seconds=self._effective_wall_time(request) + self._policy.terminate_grace_seconds * 5 + 1,
             )
             assert process.output is not None
-            assert process.output.stdout.producer_complete and process.output.stderr.producer_complete
+            assert process.output.stdout.observation_closed and process.output.stderr.observation_closed
             if request.output_policy.overflow == "fail" and any(
-                capture.produced_bytes is not None and capture.produced_bytes > request.output_policy.max_output_bytes
+                (
+                    capture.produced_bytes
+                    if capture.produced_bytes is not None
+                    else capture.captured_bytes + (capture.dropped_bytes or 0)
+                )
+                > request.output_policy.max_output_bytes
                 for capture in (process.output.stdout, process.output.stderr)
             ):
                 raise EnvironmentError(
@@ -563,7 +576,7 @@ class LocalProcessManager(NativeProcessTrees):
             if process is not None:
                 await asyncio.shield(self._terminate_process(process))
             if ownership_committed and record is not None:
-                if record.watcher is not None:
+                if record.process.returncode is not None and record.watcher is not None:
                     await asyncio.shield(record.watcher)
                 if record.status.cleanup == "complete":
                     await self.release(record.handle)
@@ -667,6 +680,8 @@ class LocalProcessManager(NativeProcessTrees):
             if wait_task not in done:
                 reason = "timeout"
                 await self._terminate_process(record.process)
+                # The watcher owns the native exit evidence. Control and scope
+                # shutdown are bounded independently of its reaping wait.
                 await wait_task
             return_code = record.process.returncode
             if return_code is not None and return_code < 0 and reason == "exit":
@@ -690,6 +705,19 @@ class LocalProcessManager(NativeProcessTrees):
             record.stdin_open = False
             record.terminal.set()
             await self._cleanup_tree(record.process.pid)
+            _, pending = await asyncio.wait((stdout_task, stderr_task), timeout=self._terminate_grace_seconds)
+            if pending:
+                # Close inherited read pipes, not the consumers: a spool write
+                # already in flight must finish and be accounted before commit.
+                transport = record.process._transport  # ty: ignore[missing-attribute]
+                for fd, task, collector in ((1, stdout_task, record.stdout), (2, stderr_task, record.stderr)):
+                    if (
+                        task in pending
+                        and (pipe := transport.get_pipe_transport(fd)) is not None
+                        and not pipe.is_closing()
+                    ):
+                        collector.interrupted = True
+                        pipe.close()
             await asyncio.gather(stdout_task, stderr_task)
             record.output = ProcessOutputSnapshot(
                 stdout=await record.stdout.finish(),
@@ -699,6 +727,7 @@ class LocalProcessManager(NativeProcessTrees):
         except BaseException:
             if record.process.returncode is None:
                 await asyncio.shield(self._terminate_process(record.process))
+            record.process._transport.close()  # ty: ignore[missing-attribute]
             for task in (stdout_task, stderr_task):
                 if not task.done():
                     task.cancel()
@@ -724,6 +753,7 @@ class LocalProcessManager(NativeProcessTrees):
             )
             raise
         finally:
+            wait_task.cancel()
             record.terminal.set()
             self._slots.release()
 
@@ -833,11 +863,19 @@ class LocalProcessManager(NativeProcessTrees):
                 raise EnvironmentError("Process stdin is closed.", code="environment_conflict")
             if record.stdin_limit is not None and record.stdin_bytes + len(data) > record.stdin_limit:
                 raise EnvironmentError("Stdin write exceeds its finite limit.", code="environment_too_large")
-            record.process.stdin.write(data)
-            record.stdin_bytes += len(data)
-            await record.process.stdin.drain()
-            if close_after_write:
-                await self._close_stdin(record)
+            try:
+                record.process.stdin.write(data)
+                record.stdin_bytes += len(data)
+                await record.process.stdin.drain()
+                if close_after_write:
+                    await self._close_stdin(record)
+            except (BrokenPipeError, ConnectionResetError) as exc:
+                record.stdin_open = False
+                raise EnvironmentError(
+                    "Process closed stdin during the write; the accepted byte count is unknown.",
+                    code="environment_conflict",
+                    details={"accepted_bytes": None, "dispatch_stage": "dispatched"},
+                ) from exc
             stdin_open = record.stdin_open
         return ProcessWriteStdinResult(
             accepted_bytes=len(data),
@@ -848,15 +886,16 @@ class LocalProcessManager(NativeProcessTrees):
     async def close_stdin(self, handle: BoundProcessHandle) -> EnvironmentOperationReceipt:
         record = self._record(handle)
         async with record.stdin_lock:
-            await self._close_stdin(record)
+            with suppress(BrokenPipeError, ConnectionResetError):
+                await self._close_stdin(record)
         return self._receipt()
 
     @staticmethod
     async def _close_stdin(record: _ProcessRecord) -> None:
         if record.stdin_open and record.process.stdin is not None:
             record.process.stdin.close()
-            await record.process.stdin.wait_closed()
             record.stdin_open = False
+            await record.process.stdin.wait_closed()
 
     async def signal(
         self,
@@ -897,6 +936,12 @@ class LocalProcessManager(NativeProcessTrees):
     async def kill(self, handle: BoundProcessHandle) -> ProcessControlResult:
         record = self._record(handle)
         await self._terminate_process(record.process)
+        if record.process.returncode is None:
+            raise EnvironmentError(
+                "The process has not confirmed termination.",
+                code="environment_timeout",
+                details={"dispatch_stage": "dispatched"},
+            )
         if record.watcher is not None:
             await asyncio.shield(record.watcher)
         return ProcessControlResult(process=self._info(record), receipt=self._receipt())
@@ -971,6 +1016,9 @@ class LocalProcessManager(NativeProcessTrees):
             *(self._terminate_process(record.process) for record in records if record.process.returncode is None),
             return_exceptions=True,
         )
+        for record in records:
+            if record.watcher is not None and record.process.returncode is None:
+                record.watcher.cancel()
         watchers = tuple(record.watcher for record in records if record.watcher is not None)
         if watchers:
             await asyncio.gather(*watchers, return_exceptions=True)

@@ -134,3 +134,23 @@ async def test_small_text_result_does_not_create_recovery_files(tmp_path: Path) 
         await disclose_text_fields(cast(Any, context), value, text_fields=("content",), content_complete=True) == value
     )
     assert context.files == {}
+
+
+async def test_native_text_parts_share_one_budget_and_keep_media():
+    from a13n_harness.tools._output import _apply_native_tool_return_policy
+    from a13n_harness.tools.metadata import ToolOutputPolicy
+    from pydantic_ai import BinaryContent, TextContent, ToolReturn
+
+    native = BinaryContent(b"data", media_type="image/png")
+    ordinary = ToolReturn("ok", content=["雪" * 200, TextContent("馬" * 200), native, "end"])
+    bounded = await _apply_native_tool_return_policy(
+        ordinary, ToolOutputPolicy(max_inline_bytes=1024, max_output_bytes=1024), context=None, reject_non_json=True
+    )
+    assert isinstance(bounded.content, list)
+    assert native in bounded.content
+    sections = [
+        item if isinstance(item, str) else item.content
+        for item in bounded.content
+        if isinstance(item, str | TextContent)
+    ]
+    assert len(json.dumps("ok")) + sum(len(part.encode()) for part in sections) <= 1024

@@ -881,22 +881,16 @@ def _validate_dependency_graph(tasks: Mapping[str, Task]) -> None:
         for blocker_id in task.blocked_by:
             if blocker_id not in tasks or task.id not in tasks[blocker_id].blocks:
                 raise ValueError("task dependency relationships must be reciprocal")
-    visiting: set[str] = set()
-    visited: set[str] = set()
-
-    def visit(task_id: str) -> None:
-        if task_id in visiting:
-            raise ValueError("task dependency graph must be acyclic")
-        if task_id in visited:
-            return
-        visiting.add(task_id)
-        for blocker in tasks[task_id].blocked_by:
-            visit(blocker)
-        visiting.remove(task_id)
-        visited.add(task_id)
-
-    for task_id in tasks:
-        visit(task_id)
+    remaining = {task_id: len(task.blocked_by) for task_id, task in tasks.items() if task.blocked_by}
+    ready = [task_id for task_id in tasks if task_id not in remaining]
+    while ready:
+        for dependent in tasks[ready.pop()].blocks:
+            remaining[dependent] -= 1
+            if remaining[dependent] == 0:
+                del remaining[dependent]
+                ready.append(dependent)
+    if remaining:
+        raise ValueError("task dependency graph must be acyclic")
 
 
 def _validate_model[T: BaseModel](value: T, model_type: type[T]) -> T:

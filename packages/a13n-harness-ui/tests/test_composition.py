@@ -332,6 +332,17 @@ async def test_new_run_summary_reminder_restores_legacy_capture_values(tmp_path:
         assert serialized.get(key) == ({"enabled": True} if legacy else None)
 
 
+async def test_legacy_capture_without_working_directory_mode_keeps_custom_bundle(tmp_path: Path) -> None:
+    source = await load_harness_ui_configuration(_write_source(tmp_path))
+    selection = replace(_selection(), working_directory_mode="project", local_roots=(str(tmp_path / "workspace"),))
+    composition = AgentCompositionResolver(_catalog()).resolve_run(source, selection)
+    legacy = composition.model_dump(mode="json", exclude={"working_directory_mode"})
+    restored = ResolvedRunComposition.model_validate_json(json.dumps(legacy))
+    assert restored.working_directory_mode == "custom"
+    assert restored.project_roots == composition.project_roots
+    assert restored.model_dump(mode="json") == legacy
+
+
 async def test_new_run_summary_reminder_excludes_acp(tmp_path: Path) -> None:
     path = _write_source(tmp_path)
     path.write_text(path.read_text() + "webui: {new_run_summary_reminder: {enabled: true, threshold: 0.75}}\n")

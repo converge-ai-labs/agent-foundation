@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from a13n_harness.environment.files import FileEntriesResult, FileMetadata
@@ -178,6 +179,67 @@ async def test_file_toolset_creates_nested_parents_and_returns_stable_missing_er
     assert missing["error"]["code"] == "environment_not_found"
 
 
+async def test_file_toolset_creates_parent_on_a_mutation_only_mount(tmp_path, monkeypatch):
+    from a13n_harness import RunBindings
+    from a13n_harness.environment import EnvironmentAction, EnvironmentMount, EnvironmentPermissionSet
+    from a13n_harness.environment.advanced import create_environment_runtime
+
+    from .environment_helpers import DeferredDirectLocalSource
+
+    stat = AsyncMock(side_effect=AssertionError("write must not call stat"))
+    monkeypatch.setattr(LocalFileOperator, "stat", stat)
+    runtime = create_environment_runtime(
+        mounts={
+            "local": EnvironmentMount(
+                source=DeferredDirectLocalSource(tmp_path),
+                permission_ceiling=EnvironmentPermissionSet(
+                    operations=frozenset({EnvironmentAction.FILE_WRITE_TEXT, EnvironmentAction.FILE_MKDIR})
+                ),
+            )
+        },
+        default_mount="local",
+    )
+    async with runtime.bind(
+        thread_id="thread", run_id="run", instance=RunBindings.embedded().instance, host_refs={}
+    ) as env:
+        tools = FileToolset(file_scopes=env)
+        ctx = SimpleNamespace(deps=SimpleNamespace(environment=env))
+        result = await tools.write(ctx, "sub/notes.txt", "written")
+
+    assert result["ok"]
+    assert (tmp_path / "sub/notes.txt").read_text() == "written"
+    stat.assert_not_awaited()
+
+
+async def test_file_toolset_writes_through_an_existing_directory_symlink(tmp_path, file_tools, monkeypatch):
+    from a13n_harness.environment import EnvironmentError
+
+    tools, ctx = file_tools
+    target, link = tmp_path / "real", tmp_path / "link"
+    target.mkdir()
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"Directory symlinks unavailable: {exc}")
+
+    mkdir = LocalFileOperator.mkdir
+    attempts = []
+
+    async def mkdir_without_following_symlink(self, path, **kwargs):
+        attempts.append(path)
+        if Path(path) == link:
+            raise EnvironmentError("Directory entry already exists", code="environment_conflict")
+        return await mkdir(self, path, **kwargs)
+
+    monkeypatch.setattr(LocalFileOperator, "mkdir", mkdir_without_following_symlink)
+    direct = await tools.write(ctx, (link / "notes.txt").as_posix(), "direct")
+    nested = await tools.write(ctx, (link / "sub/notes.txt").as_posix(), "nested")
+    assert direct["ok"] and nested["ok"]
+    assert (target / "notes.txt").read_text() == "direct"
+    assert (target / "sub/notes.txt").read_text() == "nested"
+    assert attempts == [link.as_posix(), (link / "sub").as_posix()]
+
+
 async def test_batch_changes_resolve_each_path_from_its_mount_directory(tmp_path, monkeypatch):
     from a13n_harness import RunBindings
     from a13n_harness.environment import EnvironmentMount
@@ -220,6 +282,48 @@ async def test_batch_changes_resolve_each_path_from_its_mount_directory(tmp_path
     ]
 
 
+async def test_copy_closes_source_before_returning_destination_failure(tmp_path, monkeypatch):
+    from a13n_harness import RunBindings
+    from a13n_harness.environment import EnvironmentError, EnvironmentMount
+    from a13n_harness.environment.advanced import create_environment_runtime
+    from a13n_harness.toolsets.files import FileCopyPair
+
+    from .environment_helpers import DeferredDirectLocalSource
+
+    closed = []
+
+    async def read(self, path, **kwargs):
+        try:
+            yield b"data"
+        finally:
+            closed.append(path)
+
+    async def reject(self, path, stream, *, mode):
+        assert await anext(stream) == b"data"
+        raise EnvironmentError("Destination full", code="environment_too_large")
+
+    monkeypatch.setattr(LocalFileOperator, "read_bytes_stream", read)
+    monkeypatch.setattr(LocalFileOperator, "write_bytes_stream", reject)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    runtime = create_environment_runtime(
+        mounts={
+            "local": EnvironmentMount(source=DeferredDirectLocalSource(tmp_path)),
+            "shared": EnvironmentMount(source=DeferredDirectLocalSource(shared)),
+        },
+        default_mount="local",
+    )
+    async with runtime.bind(
+        thread_id="thread", run_id="run", instance=RunBindings.embedded().instance, host_refs={}
+    ) as env:
+        tools = FileToolset(file_scopes=env)
+        ctx: Any = SimpleNamespace(deps=SimpleNamespace(environment=env))
+        for alias in ("local", "shared"):
+            result = await tools.copy(ctx, [FileCopyPair(src="input", dst_alias=alias, dst="copy")])
+            assert not result["ok"]
+            assert closed.pop() == (tmp_path / "input").as_posix()
+
+
 async def test_exact_edits_are_agent_friendly_and_failed_batch_is_not_published(tmp_path: Path, file_tools) -> None:
     target = tmp_path / "edit.txt"
     target.write_text("alpha\nbeta\nbeta\n")
@@ -242,6 +346,33 @@ async def test_exact_edits_are_agent_friendly_and_failed_batch_is_not_published(
     }
     assert observed[1]["ok"] is True
     assert target.read_text() == "alpha\ngamma\ngamma\n"
+
+
+async def test_edit_rejects_overlapping_anchors_but_replace_all_uses_non_overlapping_matches(tmp_path, file_tools):
+    tools, ctx = file_tools
+    path = tmp_path / "target"
+    path.write_bytes(b"aaa")
+    result = await tools.edit(ctx, path.as_posix(), "aa", "b")
+    assert result["error"]["code"] == "environment_edit_ambiguous"
+    assert path.read_bytes() == b"aaa"
+    assert (await tools.edit(ctx, path.as_posix(), "aa", "b", replace_all=True))["ok"]
+    assert path.read_bytes() == b"ba"
+
+
+async def test_multi_edit_tracks_utf8_size_before_expanding(tmp_path, file_tools, monkeypatch):
+    tools, ctx = file_tools
+    path = tmp_path / "target"
+    path.write_bytes(b"aa!")
+    monkeypatch.setattr("a13n_harness.toolsets.files._MAX_MODEL_EDIT_BYTES", 7)
+    edits = [
+        FileTextEdit(old_string="a", new_string="茶", replace_all=True),
+        FileTextEdit(old_string="!", new_string="é"),
+    ]
+    result = await tools.multi_edit(ctx, path.as_posix(), edits)
+    assert result["error"]["code"] == "environment_too_large"
+    assert path.read_bytes() == b"aa!"
+    assert (await tools.multi_edit(ctx, path.as_posix(), edits[:1]))["ok"]
+    assert path.read_text(encoding="utf-8") == "茶茶!"
 
 
 @pytest.mark.parametrize("suffix", [b"\x00", b"\xff"])

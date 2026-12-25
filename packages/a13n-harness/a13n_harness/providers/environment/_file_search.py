@@ -18,6 +18,7 @@ def search_text_file(
     context_lines: int,
     max_line_length: int,
     max_line_bytes: int,
+    max_file_bytes: int,
 ) -> tuple[list[tuple[int, str, bool, str, int]], int] | None:
     """Scan one UTF-8 file incrementally and emit bounded matches with inline context."""
     selected: list[tuple[int, str, bool, str, int]] = []
@@ -27,7 +28,11 @@ def search_text_file(
     stop_after_context = False
     with path.open("rb") as file:
         line_number = 0
-        while raw := file.readline(max_line_bytes + 2):
+        remaining_bytes = max_file_bytes
+        while raw := file.readline(min(max_line_bytes + 2, remaining_bytes + 1)):
+            remaining_bytes -= len(raw)
+            if remaining_bytes < 0:
+                return None
             line_number += 1
             terminated = raw.endswith(b"\n")
             content = raw[:-1] if terminated else raw
@@ -100,10 +105,15 @@ def search_text_file(
             before.append((line_number, rendered))
         if stop_after_context:
             # A binary suffix must invalidate earlier matches regardless of the page size.
-            chunks = iter(lambda: file.read(65_536), b"")
+            decoder = codecs.getincrementaldecoder("utf-8")()
             try:
-                if any("\x00" in text for text in codecs.iterdecode(chunks, "utf-8")):
-                    return None
+                while True:
+                    chunk = file.read(min(65_536, remaining_bytes + 1))
+                    remaining_bytes -= len(chunk)
+                    if remaining_bytes < 0 or "\x00" in decoder.decode(chunk, final=not chunk):
+                        return None
+                    if not chunk:
+                        break
             except UnicodeDecodeError:
                 return None
         for item in pending:

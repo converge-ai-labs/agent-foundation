@@ -7,6 +7,7 @@ import httpx2
 import pytest
 from a13n_harness import (
     AgentSpec,
+    FileUnderstandingPolicy,
     HarnessBuilder,
     HarnessModelCharacteristics,
     ModelCapability,
@@ -25,6 +26,7 @@ from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.profiles import ModelProfile
 
 pytestmark = pytest.mark.anyio
 VIDEO = "https://cdn.example.com/video.mp4"
@@ -573,6 +575,34 @@ async def test_google_wire_inline_video_payload_repair_preserves_canonical_annot
         update={"a13n.input-provenance": {"kind": "task", "run_id": result.run_id}}
     )
     assert saved == [ContentItem(native, expected_annotation)] and native.vendor_metadata is None
+
+
+@pytest.mark.parametrize("payload", [b"small", b"oversize"])
+async def test_file_understanding_keeps_inline_video_budget_without_a_capability_declaration(payload):
+    video = BinaryContent(payload, media_type="video/mp4", vendor_metadata={"fps": 1})
+    delivered = []
+
+    async def respond(messages, _):
+        delivered.extend(messages)
+        yield "ok"
+
+    model = FunctionModel(stream_function=respond, profile=ModelProfile(supports_video_input=True))
+    spec = AgentSpec(
+        file_understanding=FileUnderstandingPolicy(),
+        model_characteristics=HarnessModelCharacteristics(
+            capabilities=set(), video_input=VideoInputPolicy(max_video_bytes=8)
+        ),
+    )
+    result = await HarnessBuilder().build(spec, output_type=str, model=model).run([video])
+    assert result.output_or_raise() == "ok"
+    if len(payload) > 6:
+        assert not binary_videos(delivered)
+        assert "video_input_too_large" in repr(delivered)
+    else:
+        [projected] = binary_videos(delivered)
+        assert projected is not video
+        assert projected.data is video.data
+        assert projected.vendor_metadata == video.vendor_metadata
 
 
 def test_video_projection_detaches_recovery_envelopes_without_copying_tool_json(monkeypatch):

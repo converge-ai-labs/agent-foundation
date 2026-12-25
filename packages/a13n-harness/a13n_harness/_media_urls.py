@@ -74,7 +74,7 @@ async def download_media(
                 declared = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
                 resolved = (
                     declared
-                    if declared and declared != "application/octet-stream"
+                    if declared and declared not in {"application/octet-stream", "binary/octet-stream"}
                     else media_type or _infer_media_type(endpoint)
                 )
                 resolved = normalize_audio_media_type(resolved)

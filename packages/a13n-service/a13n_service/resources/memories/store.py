@@ -216,6 +216,15 @@ async def _change(session: AsyncSession, memory_id: str, origin: Origin) -> _Cha
     return _Change(session, store, origin, await now(session))
 
 
+def _describe(text: str, fmt: FileFormat) -> str | None:
+    if "\x00" in text:
+        raise MemoryStoreError("invalid_file", "Memory files cannot contain NUL characters.")
+    description = describe(text, fmt)
+    if description is not None and "\x00" in description:
+        raise MemoryStoreError("invalid_file", "Memory file descriptions cannot contain NUL characters.")
+    return description
+
+
 async def write_file(
     session: AsyncSession,
     settings: MemorySettings,
@@ -231,7 +240,7 @@ async def write_file(
     """Create the file (`expected` None) or replace the version `expected` names; the same text changes nothing."""
     fmt = file_format(settings)
     path = validate_path(path, fmt)
-    description = describe(text, fmt)
+    description = _describe(text, fmt)
     change = await _change(session, memory_id, origin)
     await _check_dependencies(session, settings, memory_id, dependencies)
     row = await find_file(session, memory_id, path)
@@ -298,8 +307,8 @@ async def move_file(
     row = await find_file(session, memory_id, source)
     _check(row, expected)
     assert row is not None
-    if await find_file(session, memory_id, destination) is not None:
-        raise MemoryStoreError("already_exists", f"A file exists at {destination}.")
+    if (existing := await find_file(session, memory_id, destination)) is not None:
+        raise MemoryStoreError("already_exists", f"A file exists at {destination}.", current=file_text(existing))
     change.revise(source, "move_out", row.content, destination)
     version = change.revise(destination, "move_in", None, source)
     row.path = destination
@@ -320,7 +329,7 @@ async def replace_files(
 ) -> int:
     """Publish one complete tree in the caller's transaction, preserving unchanged file identities."""
     fmt = file_format(settings)
-    descriptions = {validate_path(path, fmt): describe(content, fmt) for path, content in files.items()}
+    descriptions = {validate_path(path, fmt): _describe(content, fmt) for path, content in files.items()}
     total = sum(_size(content) for content in files.values())
     if total > settings.max_total_bytes:
         raise MemoryStoreError("memory_full", "The replacement exceeds the memory byte limit.")
@@ -411,6 +420,8 @@ async def search_lines(
 ) -> Matches:
     """Matching lines under `path` in path and line order, and whether more matched; regular expressions use
     PostgreSQL's syntax."""
+    if "\x00" in pattern:
+        raise MemoryStoreError("invalid_pattern", "Search patterns cannot contain NUL characters.")
     directory = validate_directory(path, file_format(settings))
     await store_row(session, memory_id)
     lines = (

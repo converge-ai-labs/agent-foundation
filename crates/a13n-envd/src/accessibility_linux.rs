@@ -348,6 +348,23 @@ impl Budget {
             }
         }
     }
+    fn content_node_limit(&self) -> (usize, &'static str) {
+        let nodes = self.limit("max_nodes");
+        let items = self.limit("max_items");
+        if nodes <= items {
+            (nodes, "node_limit")
+        } else {
+            (items, "item_limit")
+        }
+    }
+    fn node_room(&self, out: &Value) -> bool {
+        let (limit, reason) = self.content_node_limit();
+        if out["nodes"].as_array().unwrap().len() >= limit {
+            self.mark(reason);
+            return false;
+        }
+        true
+    }
     fn mark(&self, reason: &'static str) {
         if self.reason.get().is_none() || matches!(reason, "deadline" | "call_limit") {
             self.reason.set(Some(reason));
@@ -1162,7 +1179,7 @@ impl Native {
                             if let Some(&index) = node_indices.get(&node) {
                                 let parent: &mut Value = &mut nodes[index];
                                 let children = parent["children"].as_array_mut().unwrap();
-                                if children.len() < b.limit("max_items").min(512) {
+                                if children.len() < 2048 {
                                     if page.child(&reference, !children.is_empty())? {
                                         children.push(reference);
                                     } else {
@@ -1302,14 +1319,17 @@ fn bound_collections(value: &mut Value, b: &Budget, tree: bool) {
                 continue;
             }
             if let Some(items) = child.as_array_mut() {
-                let max = if tree && key == "nodes" {
-                    b.limit("max_nodes")
-                } else {
-                    b.limit("max_items")
+                let (max, reason) = match key.as_str() {
+                    "nodes" if tree => (b.limit("max_nodes"), "node_limit"),
+                    "nodes" => b.content_node_limit(),
+                    _ => (b.limit("max_items"), "item_limit"),
                 };
                 if items.len() > max {
                     items.truncate(max);
-                    b.mark("item_limit");
+                    b.mark(reason);
+                }
+                if tree && key == "nodes" {
+                    continue;
                 }
                 for item in items {
                     bound_collections(item, b, false);

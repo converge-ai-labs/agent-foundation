@@ -207,7 +207,10 @@ class Docker(SelfHosted):
             finally:
                 chunks.close()
 
-        return await blocking(read)
+        try:
+            return await blocking(read)
+        except NotFound as error:
+            raise BrowserProviderError("download_missing", certainty="not_dispatched") from error
 
     async def desktop(self, allocation: Allocation, request: dict) -> dict:
         container = await self.container(allocation)
