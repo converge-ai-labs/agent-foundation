@@ -1130,6 +1130,129 @@ async def test_two_pcm_interruptions_preserve_playback_and_model_guarantees(
                 assert json.loads(frame)["type"] in {"sealed", "transcript"}
 
 
+@pytest.fixture
+async def pcm_call(executing, runs_kit, monkeypatch):
+    provider = ScriptedRealtimeProvider()
+    monkeypatch.setattr(OpenAIRealtimeModel, "connect", provider.connect)
+    voice = await create_voice_agent(executing, runs_kit)
+    response = await executing.client.post(f"{executing.api}/realtime/sessions", json={"agent_id": voice["id"]})
+    ticket = response.json()
+    async with (
+        serve_http(executing.app, lifespan="off") as url,
+        connect(
+            url.replace("http://", "ws://") + ticket["websocket_path"],
+            subprotocols=[ticket["subprotocol"], ticket["ticket"]],
+        ) as ws,
+    ):
+        async with asyncio.timeout(10):
+            assert json.loads(await ws.recv())["type"] == "accepted"
+            assert json.loads(await ws.recv())["type"] == "ready"
+        yield ws, provider.connection
+        async with asyncio.timeout(10):
+            await ws.send('{"type":"stop"}')
+            async for frame in ws:
+                assert json.loads(frame)["type"] in {"sealed", "transcript"}
+
+
+async def test_provider_reconnect_drains_queued_pcm_and_keeps_the_call_audible(pcm_call, monkeypatch):
+    ws, connection = pcm_call
+    held, stale, fresh = (bytes([value]) * 480 for value in (1, 2, 3))
+    in_flight = asyncio.Event()
+    queued = asyncio.Event()
+    release = asyncio.Event()
+    send = Pipe.send
+    emit = realtime.Channel.emit
+
+    async def hold_first_packet(pipe, frame):
+        if frame.startswith(b"b") and frame[9:] == held:
+            in_flight.set()
+            await release.wait()
+        await send(pipe, frame)
+
+    def observe_queue(channel, frame):
+        emit(channel, frame)
+        if frame == stale:
+            queued.set()
+
+    monkeypatch.setattr(Pipe, "send", hold_first_packet)
+    monkeypatch.setattr(realtime.Channel, "emit", observe_queue)
+    async with asyncio.timeout(10):
+        await ws.send('{"type":"text","text":"start"}')
+        assert await connection.outgoing.get() == "start"
+        connection.incoming.put_nowait(AudioDelta(held, item_id="before"))
+        await in_flight.wait()
+        connection.incoming.put_nowait(AudioDelta(stale, item_id="before"))
+        await queued.wait()
+        connection.incoming.put_nowait(ResponseDone())
+        connection.incoming.put_nowait(RealtimeSessionReconnectEvent(state_restored=True))
+        # The ordered transcript proves the Worker has handled the reconnect before we unblock media.
+        connection.incoming.put_nowait(OutputTranscript("resumed", is_final=True))
+        connection.incoming.put_nowait(ResponseDone())
+        while (event := json.loads(await ws.recv())).get("text") != "resumed":
+            assert event["type"] == "transcript"
+        release.set()
+        connection.incoming.put_nowait(AudioDelta(fresh, item_id="after"))
+        assert await _next_playback_frame(ws) == held
+        assert await _next_playback_frame(ws) == {"type": "playback_position", "offset": len(held) + len(stale)}
+        assert await _next_playback_frame(ws) == fresh
+
+
+async def _next_playback_frame(ws):
+    while True:
+        raw = await ws.recv()
+        if isinstance(raw, bytes):
+            return raw
+        frame = json.loads(raw)
+        if frame["type"] != "transcript":
+            return frame
+
+
+async def test_unconfirmed_interrupt_releases_waiting_pcm_after_the_error(pcm_call, monkeypatch):
+    ws, connection = pcm_call
+    monkeypatch.setattr(ScriptedConnection, "transport_errors", (OSError,))
+    monkeypatch.setattr(ScriptedConnection, "_can_reconnect", True)
+    send = connection.send
+    receive = Pipe.receive
+    failed = asyncio.Event()
+    buffered = asyncio.Event()
+    first, fresh = bytes(4800), bytes([1]) * 480
+
+    async def drop_command(content):
+        if isinstance(content, TruncateOutput):
+            failed.set()
+            await buffered.wait()
+            raise OSError("interrupt delivery unknown")
+        if content == "drop text":
+            raise OSError("text delivery unknown")
+        return await send(content)
+
+    async def observe_media(pipe):
+        raw = await receive(pipe)
+        if pipe.side == "control" and raw.startswith(b"b") and raw[9:] == fresh:
+            buffered.set()
+        return raw
+
+    monkeypatch.setattr(connection, "send", drop_command)
+    monkeypatch.setattr(Pipe, "receive", observe_media)
+    async with asyncio.timeout(10):
+        await ws.send('{"type":"text","text":"drop text"}')
+        error = await _next_playback_frame(ws)
+        assert error["type"] == "error" and error["code"] == "delivery_unconfirmed" and error["recoverable"]
+        _server_frame_validators()[1]["error"].validate(error)
+        await ws.send('{"type":"text","text":"start"}')
+        assert await connection.outgoing.get() == "start"
+        connection.incoming.put_nowait(AudioDelta(first, item_id="before"))
+        assert await _next_playback_frame(ws) == first
+        await ws.send('{"type":"interrupt","played_bytes":1200}')
+        await failed.wait()
+        connection.incoming.put_nowait(ResponseDone())
+        connection.incoming.put_nowait(AudioDelta(fresh, item_id="after"))
+        assert await _next_playback_frame(ws) == error
+        assert await _next_playback_frame(ws) == fresh
+        connection.incoming.put_nowait(AudioDelta(first, item_id="after"))
+        assert await _next_playback_frame(ws) == first
+
+
 async def test_split_realtime_stops_when_no_capable_worker_attaches(
     settings, serve, service_app, runs_kit, monkeypatch
 ):
@@ -2161,19 +2284,6 @@ async def test_stale_run_removed_during_reconcile_does_not_skip_next_run(setting
         await realtime_cleanup.reconcile(service.runtime)
         assert set(visited) == set(ids)
         assert (await runs_kit.get_run(service, visited[1]))["status"] == "failed"
-
-
-async def test_realtime_reconnect_drops_only_relayed_playback():
-    channel = realtime.Channel("owner", "workspace")
-    channel.emit(b"prior")
-    channel.reset_playback()
-    assert channel.pcm.empty() and channel.playback_epoch == 1
-    channel.emit(b"next")
-    epoch, data = channel.pcm.get_nowait()
-    assert epoch == 1 and data[8:] == b"next"
-    peer = realtime.Channel("owner", "workspace", webrtc_offer=OPENAI_AUDIO_OFFER)
-    peer.reset_playback()
-    assert peer.playback_epoch == 0 and peer.outgoing.empty()
 
 
 async def test_realtime_commands_do_not_acknowledge_or_retry_a_failed_send(monkeypatch):

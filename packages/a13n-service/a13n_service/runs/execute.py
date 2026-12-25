@@ -1254,7 +1254,7 @@ class _Attempt:
                         ):
                             interrupted_approvals.add(item.event.part.tool_call_id)
                         if isinstance(item.event, RealtimeSessionReconnectEvent) and not channel.closed.is_set():
-                            channel.reset_playback()
+                            channel.clear_playback()
                             if not item.event.state_restored:
                                 for call_id in interrupted_approvals:
                                     channel.emit({"type": "approval_expired", "call_id": call_id})
@@ -1453,7 +1453,8 @@ class _Attempt:
             try:
                 if isinstance(payload, Media):
                     if payload.type == "interrupt":
-                        channel.reset_playback()
+                        channel.playback_epoch += 1
+                        channel.clear_playback()
                         cancelled = await stream.barge_in(
                             played_bytes=payload.played_bytes if channel.webrtc_offer is None else None
                         )
@@ -1490,14 +1491,16 @@ class _Attempt:
             except RealtimeError as error:
                 if not stream.is_reconnecting_send(error):
                     raise
-                channel.emit(
-                    {
-                        "type": "error",
-                        "code": "delivery_unconfirmed",
-                        "recoverable": True,
-                        "message": "The provider is reconnecting. Command delivery is unconfirmed.",
-                    }
-                )
+                failure: ControlFrame = {
+                    "type": "error",
+                    "code": "delivery_unconfirmed",
+                    "recoverable": True,
+                    "message": "The provider is reconnecting. Command delivery is unconfirmed.",
+                }
+                if isinstance(payload, Media) and payload.type == "interrupt":
+                    # Settle this interrupt on the ordered bridge without acknowledging provider delivery.
+                    failure["_interrupt"] = True
+                channel.emit(failure)
 
     async def _realtime_audio(self, pcm: AsyncIterator[bytes], channel: Channel) -> None:
         async for chunk in pcm:
