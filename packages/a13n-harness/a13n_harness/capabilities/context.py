@@ -1232,32 +1232,46 @@ class CompactionCapability(AbstractCapability[AgentContext]):
             if cutoff == 0:
                 return request
             prefix = ctx.messages[:cutoff]
-            summary_messages = _project_compaction_media(ctx, prefix, request.model)
-            for capability in ctx.capabilities.values():
-                if isinstance(capability, ImageFilterCapability):
-                    # Background evaluation calls the resolved model directly; it has no attempt hooks.
-                    summary_messages = await capability.project_for_model(summary_messages, request.model)
-                    break
             retained = _compaction_replay_prefix(
                 ctx.deps._steering.replay_requests(ctx.run_id, ctx.conversation_id),
                 prefix,
             )
-            input = CompactionInput.create(
-                operation_id=f"compaction-{token_urlsafe(9)}",
-                thread_id=ctx.deps.thread_id,
-                run_id=ctx.deps.run_id,
-                messages=prefix,
-                summary_messages=summary_messages,
-                retained_requests=retained,
-                model_id=request.model_id,
-                model_name=request.model.model_name,
-                provider_name=request.model.system,
-                parameters=request.model_request_parameters,
-                settings=await _background_request_settings(ctx, request),
-                request_limit=(limits.request_limit - ctx.usage.requests - 1)
+            request_limit = (
+                limits.request_limit - ctx.usage.requests - 1
                 if limits is not None and limits.request_limit is not None
-                else None,
+                else None
             )
+            if self.operator.target is not None:
+                input = self.operator.target.prepare(
+                    thread_id=ctx.deps.thread_id,
+                    run_id=ctx.deps.run_id,
+                    messages=prefix,
+                    retained_requests=retained,
+                    request_limit=request_limit,
+                )
+                if input is None:
+                    return request
+            else:
+                summary_messages = _project_compaction_media(ctx, prefix, request.model)
+                for capability in ctx.capabilities.values():
+                    if isinstance(capability, ImageFilterCapability):
+                        # Background evaluation calls the resolved model directly; it has no attempt hooks.
+                        summary_messages = await capability.project_for_model(summary_messages, request.model)
+                        break
+                input = CompactionInput.create(
+                    operation_id=f"compaction-{token_urlsafe(9)}",
+                    thread_id=ctx.deps.thread_id,
+                    run_id=ctx.deps.run_id,
+                    messages=prefix,
+                    summary_messages=summary_messages,
+                    retained_requests=retained,
+                    model_id=request.model_id,
+                    model_name=request.model.model_name,
+                    provider_name=request.model.system,
+                    parameters=request.model_request_parameters,
+                    settings=await _background_request_settings(ctx, request),
+                    request_limit=request_limit,
+                )
             operation = await self.operator.submit(input)
             await emit_harness_event(
                 ctx.deps.events,
@@ -1522,7 +1536,7 @@ async def _restore_compacted_state(ctx: RunContext[AgentContext], request: Model
         return request
     if ctx.deps._tool_executions.history_calls or _requires_exact_boundary(ctx, ctx.messages):
         return request
-    from a13n_harness.tools.discovery import finish_discovery_replacement, retain_discovery
+    from a13n_harness.tools.discovery import retain_discovery
 
     discovery, names = await retain_discovery(ctx, request, restore=True)
     # Compaction leaves the discovery slot immediately after the summary.
@@ -1537,6 +1551,14 @@ async def _restore_compacted_state(ctx: RunContext[AgentContext], request: Model
         messages,
         names,
     )
+    await _confirm_compaction(ctx, state)
+    ctx.messages[:] = messages
+    return replacement
+
+
+async def _confirm_compaction(ctx: RunContext[AgentContext], state: _CompactionState) -> None:
+    from a13n_harness.tools.discovery import finish_discovery_replacement
+
     assert state.operation_id is not None
     summary = restored_history_summary(ctx.messages)
     if summary is None:
@@ -1557,8 +1579,6 @@ async def _restore_compacted_state(ctx: RunContext[AgentContext], request: Model
     await ctx.deps.state.write(
         COMPACTION_CAPABILITY_ID, state.model_copy(update={"restoration_pending": False}), version="1"
     )
-    ctx.messages[:] = messages
-    return replacement
 
 
 def is_compaction_summary(ctx: RunContext[AgentContext]) -> bool:

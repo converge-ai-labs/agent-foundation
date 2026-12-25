@@ -153,6 +153,10 @@ def _normalize_route(route: str) -> tuple[ComputerModelProvider, str] | None:
     return None
 
 
+def is_computer_model(route: str) -> bool:
+    return _normalize_route(route) is not None
+
+
 def route_matches_preset(route: str, spec: QuickModelSpec) -> bool:
     return _normalize_route(route) == _normalize_route(spec.route)
 

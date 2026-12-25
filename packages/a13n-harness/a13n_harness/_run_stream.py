@@ -1446,8 +1446,9 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
             close_tool_calls=close_tool_calls and remaining is None,
         )
 
-    async def _prepare_history(self, current_input: SemanticRunInput) -> None:
-        """Jointly restore canonical history and ready work before recovery can rewrite it."""
+    async def _hydrate_history(
+        self, next_request: ModelRequest | None = None
+    ) -> tuple[tuple[ModelMessage, ...], _CompactionState | None]:
         context = self.context
         raw_history = self._previous_state.message_history_json
         history = await context._storage.resolve_messages(
@@ -1463,13 +1464,28 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
                 messages=history,
                 previous=previous,
                 exact=self._accepted_deferred_resume is not None,
-                next_request=(
-                    ModelRequest(parts=[UserPromptPart(native_content(current_input.value))])
-                    if current_input.value is not None
-                    else None
-                ),
+                next_request=next_request,
             )
             history = tuple(messages)
+        return history, marker
+
+    async def _publish_history(self, history: tuple[ModelMessage, ...], marker: _CompactionState | None) -> None:
+        # State.write suspends only before mutation. Publish history and recovery
+        # without another await so cancellation cannot checkpoint mismatched provenance.
+        if marker is not None:
+            await self.context.state.write(COMPACTION_CAPABILITY_ID, marker, version="1")
+        self._initial_history = history
+        self._latest_messages = history
+        self._new_message_index = len(history)
+
+    async def _prepare_history(self, current_input: SemanticRunInput) -> None:
+        """Jointly restore canonical history and ready work before recovery can rewrite it."""
+        context = self.context
+        history, marker = await self._hydrate_history(
+            ModelRequest(parts=[UserPromptPart(native_content(current_input.value))])
+            if self._compaction_result is not None and current_input.value is not None
+            else None
+        )
         accepted = self._accepted_deferred_resume
         recovery = (
             prepare_tool_recovery(history, self._tool_recovery_mode, accepted)
@@ -1481,13 +1497,7 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
         )
         if recovery is not None:
             recovery.messages = history
-        # State.write suspends only before mutation. Publish history and recovery
-        # without another await so cancellation cannot checkpoint mismatched provenance.
-        if marker is not None:
-            await context.state.write(COMPACTION_CAPABILITY_ID, marker, version="1")
-        self._initial_history = history
-        self._latest_messages = history
-        self._new_message_index = len(history)
+        await self._publish_history(history, marker)
         if recovery is not None:
             target = context._tool_recovery
             assert target is not None

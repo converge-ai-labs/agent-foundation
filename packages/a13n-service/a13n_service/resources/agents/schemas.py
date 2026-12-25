@@ -311,6 +311,7 @@ class AgentConfig(_Frozen):
     # Native settings layered over the model's own defaults.
     model_settings: ModelSettings = Field(default_factory=dict)
     model_characteristics: AgentModelCharacteristics = Field(default_factory=AgentModelCharacteristics)
+    compaction_model: Key | None = None
     background_compaction: BackgroundCompactionPolicy = Field(default_factory=BackgroundCompactionPolicy)
     # Offers explicit context handoff through the Harness summarize tool.
     summarize: bool = False
@@ -400,6 +401,7 @@ class AgentConfigurationChanges(_Frozen):
     model: Key | MISSING = Field(default=MISSING)
     model_settings: ModelSettings | MISSING = Field(default=MISSING)
     model_characteristics: AgentModelCharacteristics | MISSING = Field(default=MISSING)
+    compaction_model: Key | MISSING | None = Field(default=MISSING)
     background_compaction: BackgroundCompactionPolicy | MISSING = Field(default=MISSING)
     summarize: bool | MISSING = Field(default=MISSING)
     reference_duplicate_images: bool | MISSING = Field(default=MISSING)
@@ -450,7 +452,7 @@ class RetryOverride(_Frozen):
 class AgentOverride(_Frozen):
     """What one run changes of its revision's configuration; an omitted or null field keeps the revision's.
 
-    `toolsets` replaces whole toolsets; `retries` replaces supplied members.
+    An explicit null clears `compaction_model`. `toolsets` replaces whole toolsets; `retries` replaces supplied members.
     Every other field, including `subagents`, replaces the whole value.
     """
 
@@ -458,6 +460,7 @@ class AgentOverride(_Frozen):
     reviewer: AgentReviewer | None = None
     media_understanding: MediaUnderstandingSelection | None = None
     model: Key | None = None
+    compaction_model: Key | MISSING | None = Field(default=MISSING)
     model_settings: ModelSettings | None = None
     model_characteristics: AgentModelCharacteristics | None = None
     reference_duplicate_images: bool | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -504,6 +507,8 @@ def apply_override(
     """The configuration a run executes: its revision's with the override applied, validated as a whole."""
     fields: dict[str, object] = dict(config)
     fields.update((name, value) for name in _REPLACED if (value := getattr(override, name)) is not None)
+    if override.compaction_model is not MISSING:
+        fields["compaction_model"] = override.compaction_model
     if override.toolsets is not None:
         fields["toolsets"] = {**config.toolsets, **override.toolsets}
     if override.retries is not None:

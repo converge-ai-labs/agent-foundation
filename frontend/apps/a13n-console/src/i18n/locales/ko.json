@@ -4941,6 +4941,8 @@
   "Export interval": "내보내기 간격",
   "Wait before backgrounding": "백그라운드 전환 전 대기",
   "Review timeout": "검토 제한 시간",
+  "Compaction model (optional)": "압축 모델(선택 사항)",
+  "Realtime calls need a text model for summaries. Other runs use the agent model by default.": "실시간 통화 요약에는 텍스트 모델이 필요합니다. 다른 실행은 기본적으로 에이전트 모델을 사용합니다.",
   "Wait for compaction at": "이 시점에 압축 대기",
   "Cost limit": "비용 한도",
   "{{size}} produced": "{{size}} 생성됨",

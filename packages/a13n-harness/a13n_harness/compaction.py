@@ -8,22 +8,27 @@ from __future__ import annotations
 
 import asyncio
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from random import uniform
+from secrets import token_urlsafe
 from typing import Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model_validator
 from pydantic_ai import ModelSettings
 from pydantic_ai.messages import (
+    BaseToolCallPart,
+    BaseToolReturnPart,
     CompactionPart,
     ModelMessage,
     ModelRequest,
     ModelResponse,
     NativeToolCallPart,
+    SpeechPart,
     SystemPromptPart,
+    TextContent,
     TextPart,
     ToolCallPart,
     UserPromptPart,
@@ -47,10 +52,12 @@ __all__ = [
     "CompactionOperation",
     "CompactionOperator",
     "CompactionResult",
+    "CompactionTarget",
     "apply_compaction",
     "compaction_disposition",
     "compaction_tail",
     "generate_compaction",
+    "prepare_live_compaction",
 ]
 
 COMPACTION_CAPABILITY_ID = "a13n.compaction"
@@ -265,6 +272,96 @@ class CompactionOperation(BaseModel):
         return self
 
 
+@dataclass(frozen=True, slots=True)
+class CompactionTarget:
+    """A Host-selected ordinary model for detached text-only summaries."""
+
+    model_id: str
+    model_name: str
+    provider_name: str
+    settings: ModelSettings
+
+    def prepare(
+        self,
+        *,
+        thread_id: str,
+        run_id: str,
+        messages: Sequence[ModelMessage],
+        retained_requests: Sequence[ModelRequest] = (),
+        request_limit: int | None = None,
+        minimum_bytes: int = 0,
+    ) -> CompactionInput | None:
+        transcript = "\n".join(_transcript(messages))
+        if not transcript or len(transcript.encode()) < minimum_bytes:
+            return None
+        # Transport credentials and remote conversations belong to the client,
+        # never to a replayable summary request.
+        excluded = {
+            "extra_headers",
+            "extra_body",
+            "tool_choice",
+            "openai_previous_response_id",
+            "openai_conversation_id",
+            "google_cached_content",
+            "anthropic_container",
+        }
+        settings = cast(ModelSettings, {k: v for k, v in self.settings.items() if k not in excluded})
+        return CompactionInput.create(
+            operation_id=f"compaction-{token_urlsafe(9)}",
+            thread_id=thread_id,
+            run_id=run_id,
+            messages=messages,
+            summary_messages=[ModelRequest(parts=[UserPromptPart(transcript)])],
+            retained_requests=retained_requests,
+            model_id=self.model_id,
+            model_name=self.model_name,
+            provider_name=self.provider_name,
+            parameters=ModelRequestParameters(),
+            settings=settings,
+            request_limit=request_limit,
+        )
+
+
+def _transcript(messages: Sequence[ModelMessage]) -> Iterator[str]:
+    for message in messages:
+        for part in message.parts:
+            if isinstance(part, UserPromptPart):
+                content = [part.content] if isinstance(part.content, str) else part.content
+                for item in content:
+                    if isinstance(item, str):
+                        yield f"user: {item}"
+                    elif isinstance(item, TextContent):
+                        yield f"user: {item.content}"
+            elif isinstance(part, SpeechPart) and part.transcript:
+                yield f"{part.speaker}: {part.transcript}"
+            elif isinstance(part, TextPart):
+                yield f"assistant: {part.content}"
+            elif isinstance(part, BaseToolCallPart):
+                yield f"call {part.tool_name}: {part.args_as_json_str()}"
+            elif isinstance(part, BaseToolReturnPart):
+                yield f"result {part.tool_name}: {part.model_response_str()}"
+
+
+async def prepare_live_compaction(
+    state: HarnessState,
+    *,
+    run_id: str,
+    target: CompactionTarget,
+    state_store: StateStore | None = None,
+) -> CompactionInput | None:
+    """Freeze a closed Live checkpoint, never the provider's mutable session seed."""
+    storage = RunStorage(state_store)
+    namespaces = AgentContextState(await storage.resolve_context(state.agent_context_state))
+    previous = await namespaces.read(COMPACTION_CAPABILITY_ID, _CompactionState, version="1")
+    if previous is not None and previous.restoration_pending:
+        return None
+    raw = state.message_history_json
+    messages = await storage.resolve_messages(state.message_history, raw_json=raw if isinstance(raw, bytes) else None)
+    if _requires_exact_history(list(messages)) or not any(isinstance(m, ModelRequest) for m in messages):
+        return None
+    return target.prepare(thread_id=state.thread_id, run_id=run_id, messages=messages, minimum_bytes=64 * 1024)
+
+
 class CompactionOperator(ABC):
     """Host-owned execution independent of the submitting Run.
 
@@ -273,6 +370,8 @@ class CompactionOperator(ABC):
     and waiting never consume results. Cancellation of a waiter must not cancel
     execution. The Host retires a result only after committing its disposition.
     """
+
+    target: CompactionTarget | None = None
 
     @abstractmethod
     async def submit(self, input: CompactionInput) -> CompactionOperation: ...

@@ -5,14 +5,18 @@ import {
   SwitchField,
   UnitNumberField,
 } from "../../../shared/forms";
+import type { useAgentChoices } from "../choices";
+import { RequestModelField } from "./request-model-field";
 import type { AgentDraft } from "./draft";
 
 export function CompactionSection({
   draft,
+  choices,
   readOnly,
   error,
 }: {
   draft: AgentDraft;
+  choices: ReturnType<typeof useAgentChoices>;
   readOnly: boolean;
   error?: string;
 }) {
@@ -28,6 +32,17 @@ export function CompactionSection({
         onCheckedChange={(enabled) =>
           draft.setBackgroundCompaction({ ...policy, enabled })
         }
+      />
+      <RequestModelField
+        label={t("Compaction model (optional)")}
+        description={t(
+          "Realtime calls need a text model for summaries. Other runs use the agent model by default.",
+        )}
+        choices={choices}
+        value={draft.compactionModel}
+        onValueChange={draft.setCompactionModel}
+        readOnly={readOnly}
+        disabled={!enabled}
       />
       <UnitNumberField
         data-field-layout="setting"

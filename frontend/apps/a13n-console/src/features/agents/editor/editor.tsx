@@ -429,6 +429,7 @@ export function AgentEditor({
                 )}
               >
                 <CompactionSection
+                  choices={choices}
                   draft={draft}
                   readOnly={configurationReadonly}
                   error={

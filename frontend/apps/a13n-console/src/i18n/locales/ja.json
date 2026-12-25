@@ -4941,6 +4941,8 @@
   "Export interval": "エクスポート間隔",
   "Wait before backgrounding": "バックグラウンドに移すまでの待機時間",
   "Review timeout": "レビューのタイムアウト",
+  "Compaction model (optional)": "圧縮モデル（任意）",
+  "Realtime calls need a text model for summaries. Other runs use the agent model by default.": "リアルタイム通話の要約にはテキストモデルが必要です。その他の実行では既定でエージェントのモデルを使用します。",
   "Wait for compaction at": "コンテキスト圧縮を待つタイミング",
   "Cost limit": "費用の上限",
   "{{size}} produced": "{{size}} を出力",

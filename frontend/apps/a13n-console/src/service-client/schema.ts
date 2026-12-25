@@ -6566,6 +6566,8 @@ export interface components {
        * @default []
        */
       client_tools?: components["schemas"]["ClientToolDefinition"][];
+      /** Compaction Model */
+      compaction_model?: string | null;
       /**
        * Connection Tools
        * @default []
@@ -6673,6 +6675,8 @@ export interface components {
        * @default []
        */
       client_tools?: components["schemas"]["ClientToolDefinition"][];
+      /** Compaction Model */
+      compaction_model?: string | null;
       /**
        * Connection Tools
        * @default []
@@ -6818,7 +6822,7 @@ export interface components {
      * AgentOverride
      * @description What one run changes of its revision's configuration; an omitted or null field keeps the revision's.
      *
-     *     `toolsets` replaces whole toolsets; `retries` replaces supplied members.
+     *     An explicit null clears `compaction_model`. `toolsets` replaces whole toolsets; `retries` replaces supplied members.
      *     Every other field, including `subagents`, replaces the whole value.
      */
     "AgentOverride-Input": {
@@ -6826,6 +6830,8 @@ export interface components {
       builtin_skills?: components["schemas"]["BuiltinSkillName"][] | null;
       /** Client Tools */
       client_tools?: components["schemas"]["ClientToolDefinition"][] | null;
+      /** Compaction Model */
+      compaction_model?: string | null;
       /** Connection Tools */
       connection_tools?: components["schemas"]["ConnectionSelection"][] | null;
       /** Instructions */
@@ -6874,7 +6880,7 @@ export interface components {
      * AgentOverride
      * @description What one run changes of its revision's configuration; an omitted or null field keeps the revision's.
      *
-     *     `toolsets` replaces whole toolsets; `retries` replaces supplied members.
+     *     An explicit null clears `compaction_model`. `toolsets` replaces whole toolsets; `retries` replaces supplied members.
      *     Every other field, including `subagents`, replaces the whole value.
      */
     "AgentOverride-Output": {
@@ -6882,6 +6888,8 @@ export interface components {
       builtin_skills?: components["schemas"]["BuiltinSkillName"][] | null;
       /** Client Tools */
       client_tools?: components["schemas"]["ClientToolDefinition"][] | null;
+      /** Compaction Model */
+      compaction_model?: string | null;
       /** Connection Tools */
       connection_tools?: components["schemas"]["ConnectionSelection"][] | null;
       /** Instructions */

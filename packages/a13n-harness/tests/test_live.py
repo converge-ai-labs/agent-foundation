@@ -1401,3 +1401,119 @@ async def test_live_recall_only_charges_sent_chunks_and_does_not_confirm_partial
             await live._bridge.inject(ModelContextProjection((block,)))
         await live.close()
         await _collect(live)
+
+
+async def test_live_compaction_freezes_hydrated_prefix_and_sends_only_text():
+    from a13n_harness.compaction import (
+        CompactionResult,
+        CompactionTarget,
+        compaction_disposition,
+        prepare_live_compaction,
+    )
+    from a13n_harness.storage import RunStorage
+
+    from .test_state_store import MemoryStore
+
+    target = CompactionTarget(
+        "text", "ordinary", "test", {"max_tokens": 400, "extra_headers": {"Authorization": "private"}}
+    )
+    store = MemoryStore()
+    image = BinaryImage(data=b"private picture" * 200, media_type="image/png")
+    speech = SpeechPart(speaker="user", transcript="find the order " + "x" * 65536)
+    prefix = [
+        ModelRequest(parts=[UserPromptPart(["describe", image]), speech]),
+        ModelResponse(parts=[ToolCallPart("lookup", {"id": 42}, "call")], provider_details={"secret": "token"}),
+        ModelRequest(parts=[ToolReturnPart("lookup", ["shipped", image], "call")]),
+        ModelResponse(parts=[SpeechPart(speaker="assistant", transcript="on its way"), FilePart(image)]),
+    ]
+    assert (
+        await prepare_live_compaction(HarnessState.new(message_history=prefix[:2]), run_id="one", target=target) is None
+    )
+    small = HarnessState.new(message_history=[ModelRequest(parts=[UserPromptPart([image, "short"])])])
+    assert await prepare_live_compaction(small, run_id="one", target=target) is None
+    state = await RunStorage(store).export(HarnessState.new(message_history=prefix))
+    assert state.refs
+    input = await prepare_live_compaction(state, run_id="one", target=target, state_store=store)
+    assert input is not None and input.model_id == "text" and input.settings == {"max_tokens": 400}
+    assert not input.parameters.function_tools
+    assert all(
+        isinstance(part, UserPromptPart) and isinstance(part.content, str)
+        for message in input.request_messages
+        for part in message.parts
+    )
+    transcript = input.request_messages[0].parts[0].content
+    assert all(text in transcript for text in ["find the order", "lookup", '"id":42', "shipped", "on its way"])
+    assert "token" not in input.request_json and "binary" not in input.request_json
+    result = CompactionResult.from_summary(input.basis, "Order 42 shipped")
+    executable = HarnessBuilder().build(AgentSpec(), output_type=str)
+    async with executable.live(
+        model=_Model(), previous_state=state, compaction_result=result, bindings=RunBindings.embedded(state_store=store)
+    ) as live:
+        saved = await live.export_state()
+        assert await compaction_disposition(saved, basis=result.basis, state_store=store) == "applied"
+        assert saved.agent_context_state.get("a13n.compaction").data["restoration_pending"] is False
+        await live.close()
+        await _collect(live)
+
+
+async def test_live_compaction_restores_once_per_session_and_chains_to_ordinary(monkeypatch):
+    from a13n_harness.capabilities.context import ContextRestoredEvent
+    from a13n_harness.compaction import CompactionResult, CompactionTarget, prepare_live_compaction
+    from a13n_harness.live import LiveWebRTC
+    from pydantic_ai.models.function import FunctionModel
+    from pydantic_ai.realtime.model import WebRTCAnswer, WebRTCSession
+
+    from .test_background_compaction import _input, _previous
+
+    events = []
+
+    class Listener(AbstractCapability):
+        async def on_event(self, ctx, *, event):
+            if isinstance(event, ContextRestoredEvent):
+                events.append(event.operation_id)
+
+    async def stream(messages, info):
+        assert "second summary" in str(messages)
+        yield "continued"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(), model=FunctionModel(stream_function=stream), output_type=str, capabilities=(Listener(),)
+    )
+    model = _Model()
+    monkeypatch.setitem(model._profile, "supports_webrtc", True)
+
+    async def answer(offer, **kwargs):
+        assert events == []
+        return WebRTCAnswer(sdp="answer", session=WebRTCSession(provider_name="test", session_id="test"))
+
+    async def delivered(sdp):
+        assert not events
+
+    async def hang_up(session):
+        pass
+
+    def attach(session, **kwargs):
+        return model.connect(**kwargs)
+
+    monkeypatch.setattr(model, "answer_webrtc_offer", answer)
+    monkeypatch.setattr(model, "connect_webrtc", attach)
+    monkeypatch.setattr(model, "hang_up", hang_up)
+    state = _previous()
+    result = CompactionResult.from_summary(_input(state).basis, "first summary")
+    async with executable.live(
+        model=model, previous_state=state, compaction_result=result, webrtc=LiveWebRTC("offer", delivered)
+    ) as live:
+        assert events == [result.basis.operation_id]
+        assert "first summary" in str(model.messages)
+        await live.send("next turn " + "x" * 65536, respond=False)
+        await live.close()
+        await _collect(live)
+    saved = await live.export_state()
+    second = await prepare_live_compaction(
+        saved, run_id=live.run_id, target=CompactionTarget("text", "test", "test", {})
+    )
+    assert second is not None
+    result = CompactionResult.from_summary(second.basis, "second summary")
+    ordinary = await executable.run("continue", previous_state=saved, compaction_result=result)
+    assert ordinary.output_or_raise() == "continued"
+    assert events == ["compaction-test", result.basis.operation_id]

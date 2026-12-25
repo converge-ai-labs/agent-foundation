@@ -631,6 +631,10 @@ async def start_run(
     created_at = current
     if parent is not None and lineage == "continue":
         created_at = max(current, parent.created_at + timedelta(microseconds=1))
+    frozen_options = options.model_dump(mode="json", exclude_none=True, exclude={"configuration"})
+    if options.overrides is not None and options.overrides.compaction_model is None:
+        # Null clears the target; omission inherits the revision's selection.
+        frozen_options["overrides"]["compaction_model"] = None
     run = RunRow(
         id=run_id,
         created_at=created_at,
@@ -648,7 +652,7 @@ async def start_run(
         principal_id=principal.id,
         authority=source.authority.model_dump(mode="json"),
         options={
-            **options.model_dump(mode="json", exclude_none=True, exclude={"configuration"}),
+            **frozen_options,
             "configuration": configuration.model_dump(mode="json", exclude_none=True),
         },
         app_activation=app_activation.model_dump(mode="json"),

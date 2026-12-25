@@ -5,7 +5,12 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from a13n_harness import HarnessState
-from a13n_harness.compaction import COMPACTION_CAPABILITY_ID, CompactionOperation, compaction_disposition
+from a13n_harness.compaction import (
+    COMPACTION_CAPABILITY_ID,
+    CompactionBasis,
+    CompactionOperation,
+    compaction_disposition,
+)
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
@@ -55,14 +60,23 @@ class CompactionRepository:
             )
             return CompactionOperation.model_validate_json(row.payload) if row is not None else None
 
-    async def settlement(self, state: HarnessState) -> CompactionSettlement | None:
+    async def settlement(
+        self, state: HarnessState, *, failed: CompactionBasis | None = None
+    ) -> CompactionSettlement | None:
         """Prepare a matching native marker; only checkpoint commit may settle it."""
         entries_raw = state.agent_context_state.entries_json
-        if isinstance(entries_raw, bytes) and COMPACTION_CAPABILITY_ID.encode() not in entries_raw and not state.refs:
+        if (
+            failed is None
+            and isinstance(entries_raw, bytes)
+            and COMPACTION_CAPABILITY_ID.encode() not in entries_raw
+            and not state.refs
+        ):
             return None
         operation = await self.get(state.thread_id)
         if operation is None:
             return None
+        if operation.status == "failed" and operation.input.basis == failed:
+            return CompactionSettlement(operation.input.basis.operation_id, "skipped")
         disposition = await compaction_disposition(state, basis=operation.input.basis)
         return CompactionSettlement(operation.input.basis.operation_id, disposition) if disposition else None
 

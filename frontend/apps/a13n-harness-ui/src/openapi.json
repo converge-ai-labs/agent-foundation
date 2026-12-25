@@ -19311,6 +19311,16 @@
               }
             ]
           },
+          "compaction_model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "thinking": {
             "type": "string",
             "enum": [

@@ -18,7 +18,13 @@ from typing import Literal, cast
 
 import anyio
 from a13n_harness import HarnessState, StateStore
-from a13n_harness.compaction import CompactionInput, CompactionOperation, CompactionResult, compaction_disposition
+from a13n_harness.compaction import (
+    CompactionBasis,
+    CompactionInput,
+    CompactionOperation,
+    CompactionResult,
+    compaction_disposition,
+)
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -272,11 +278,15 @@ class Acknowledgement:
     disposition: Literal["applied", "skipped"]
 
 
-async def acknowledgement(runtime: Runtime, state: HarnessState, state_store: StateStore) -> Acknowledgement | None:
+async def acknowledgement(
+    runtime: Runtime, state: HarnessState, state_store: StateStore, *, failed: CompactionBasis | None = None
+) -> Acknowledgement | None:
     observed = await observe(runtime, state.thread_id)
     if observed is None:
         return None
     operation = await load(runtime, observed)
+    if operation.status == "failed" and operation.input.basis == failed:
+        return Acknowledgement(observed.id, observed.input_digest, "skipped")
     disposition = await compaction_disposition(state, basis=operation.input.basis, state_store=state_store)
     return Acknowledgement(observed.id, observed.input_digest, disposition) if disposition is not None else None
 

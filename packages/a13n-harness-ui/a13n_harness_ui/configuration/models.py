@@ -452,6 +452,7 @@ class ComputerConfiguration(ConfigurationModel):
 
     enabled: bool = False
     model: ResourceId | None = None
+    compaction_model: ResourceId | None = None
     thinking: Literal["minimal", "low", "medium", "high"] = "low"
     voice: str | None = Field(default=None, min_length=1, max_length=128)
     default_mode: Literal["guide", "control"] = "guide"
@@ -1816,6 +1817,13 @@ class LoadedHarnessUiConfiguration(ConfigurationModel):
         for item in self.document.mcp.protocol_overrides:
             _require_reference(item, self.mcp_servers, "mcp.protocol_overrides")
         _require_reference(self.document.memory.auto_organize.model, self.models, "memory.auto_organize.model")
+        target = self.document.webui.computer.compaction_model
+        if target is not None:
+            from a13n_harness_ui.computer_models import is_computer_model
+
+            _require_reference(target, self.models, "webui.computer.compaction_model")
+            if is_computer_model(self.models[target].route):
+                raise ValueError("webui.computer.compaction_model requires an ordinary request Model")
         bot_agent = self.document.webui.bot.agent
         if bot_agent in self.acp_agents:
             # Old generations remain readable while the YAML is repaired and

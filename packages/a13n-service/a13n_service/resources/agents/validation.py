@@ -109,6 +109,13 @@ async def validate_config(
             session, actor, scope, config.model, verb=verb, authority=authority, registry=registry
         )
     model_settings(model.config, model.provider, config.model_settings, registry=registry, field="model_settings")
+    if config.compaction_model is not None:
+        with at_field("compaction_model"):
+            target = await resolve_model(
+                session, actor, scope, config.compaction_model, verb=verb, authority=authority, registry=registry
+            )
+        require_request_model(target, field="compaction_model")
+        model_settings(target.config, target.provider, {}, registry=registry, field="compaction_model")
     policy = config.subagents.dynamic
     if policy.default_model is not None and policy.default_model not in {config.model, *policy.allowed_models}:
         raise invalid("subagents.dynamic.default_model", "Must be the parent model or an allowed model")

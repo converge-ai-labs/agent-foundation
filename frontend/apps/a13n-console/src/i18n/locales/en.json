@@ -4999,6 +4999,8 @@
   "Export interval": "Export interval",
   "Wait before backgrounding": "Wait before backgrounding",
   "Review timeout": "Review timeout",
+  "Compaction model (optional)": "Compaction model (optional)",
+  "Realtime calls need a text model for summaries. Other runs use the agent model by default.": "Realtime calls need a text model for summaries. Other runs use the agent model by default.",
   "Wait for compaction at": "Wait for compaction at",
   "Cost limit": "Cost limit",
   "{{size}} produced": "{{size}} produced",

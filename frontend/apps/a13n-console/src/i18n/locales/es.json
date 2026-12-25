@@ -5057,6 +5057,8 @@
   "Export interval": "Intervalo de exportación",
   "Wait before backgrounding": "Espera antes de pasar a segundo plano",
   "Review timeout": "Tiempo de espera de revisión",
+  "Compaction model (optional)": "Modelo de compactación (opcional)",
+  "Realtime calls need a text model for summaries. Other runs use the agent model by default.": "Las llamadas en tiempo real requieren un modelo de texto para los resúmenes. Las demás ejecuciones usan el modelo del agente de forma predeterminada.",
   "Wait for compaction at": "Esperar la compactación al alcanzar",
   "Cost limit": "Límite de costo",
   "{{size}} produced": "{{size}} generados",

@@ -315,7 +315,7 @@ it("saves an opt-in background compaction policy with a percentage threshold", (
         <AgentEditor
           readonly={readonly}
           id="compaction-form"
-          initial={{ model: "test" }}
+          initial={{ model: "test", compaction_model: "summary" }}
           pending={false}
           error={undefined}
           submit={submit}
@@ -368,6 +368,7 @@ it("saves an opt-in background compaction policy with a percentage threshold", (
   expect(submit.mock.lastCall?.[0]).toEqual(
     expect.objectContaining({
       background_compaction: { enabled: false, blocking_threshold: 0.925 },
+      compaction_model: "summary",
     }),
   );
   rerender(editor(true));

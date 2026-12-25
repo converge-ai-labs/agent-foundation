@@ -212,6 +212,7 @@ async def test_real_runs_overlap_then_commit_compaction(
         service,
         scripted_model,
         background_compaction={"enabled": True},
+        compaction_model="scripted" if next_run else None,
         model_settings={"max_tokens": 100},
         model_characteristics={"context_window_tokens": 10000, "compact_threshold": 0.001},
         **runs_kit.LOOKUP,
@@ -234,6 +235,9 @@ async def test_real_runs_overlap_then_commit_compaction(
     assert sorted(request.get("stream", False) for request in requests) == [False, True]
     operation = await service.runtime.compactions.inspect(thread_id)
     assert operation is not None and operation.status == "running"
+    if next_run:
+        assert not operation.input.parameters.function_tools
+        assert "max_tokens" not in operation.input.settings
     operation_id = operation.input.basis.operation_id
     # Both HTTP requests reached the provider while the summary remains blocked.
     revision = "r2"
@@ -627,3 +631,27 @@ async def test_periodic_budget_refuses_background_compaction_before_dispatch(ser
     assert scripted_model.requests.empty()
     async with transaction(service.runtime.storage) as session:
         assert (await session.scalars(select(ModelDispatchRow).filter_by(run_id=lease.run_id))).all() == []
+
+
+async def test_disabled_admission_settles_only_the_observed_failed_input(service, scripted_model, runs_kit):
+    lease = await setup(service, scripted_model, runs_kit, background=False)
+    input = frozen(lease)
+    owner = await compactions.reserve(service.runtime, lease, input)
+    assert owner is not None
+    await compactions.publish(service.runtime, owner, input)
+    await compactions.fail(service.runtime, owner, "generation_failed")
+    plan = await _plan(service.runtime, lease)
+    assert plan.failed_compaction == input.basis
+    attempt = _Attempt(service.runtime, lease, AttemptControl(), plan)
+    await attempt._commit(plan.state, cursors={}, snapshot=attempt.fold.snapshot())
+    async with transaction(service.runtime.storage) as session:
+        row = await session.get_one(CompactionRow, owner.operation_id)
+        assert row.disposition == "skipped"
+    assert await compactions.reserve(service.runtime, lease, frozen(lease, identity="next")) is not None
+
+
+async def test_compaction_override_null_survives_run_acceptance(service, scripted_model, runs_kit):
+    agent = await runs_kit.create_agent(service, scripted_model, compaction_model="scripted")
+    await runs_kit.start_thread(service, agent, "hi", options={"overrides": {"compaction_model": None}})
+    [lease] = await claim(service.runtime, worker_id="test", worker_build="test", limit=1)
+    assert (await _plan(service.runtime, lease)).agent.compaction_model is None
