@@ -94,7 +94,7 @@ The selector never infers eligibility from final name, description, JSON Schema,
 
 An effective true policy means only that the owner supports programmatic invocation from restricted CodeAct subject to normal runtime checks. It does not imply bypassed approval, inheritance to another Agent, read-only behavior, idempotency, retry safety, determinism, or transactional behavior.
 
-The Computer Toolset opts in its available desktop, batch, clipboard, and Accessibility tools. The optional Overlay Capability opts in `overlay_set`. Both runners preserve [Live Desktop admission](08-environment-integration.md#screen-streaming-and-live-control) when a share is active.
+The Computer Toolset opts in its available desktop, clipboard, and Accessibility tools. The optional Overlay Capability opts in `overlay_set`. Both runners preserve [Live Desktop admission](08-environment-integration.md#screen-streaming-and-live-control) when a share is active.
 
 The effective execution catalog is the intersection of:
 

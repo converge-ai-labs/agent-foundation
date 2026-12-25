@@ -37,7 +37,7 @@ async def test_live_mount_adds_context_and_callable_tools_on_the_next_ordinary_r
     principal = Principal("user", "user", ())
     authority = ExecutionAuthority(principal_id="user", organization_id="org", workspace_id="ws", verbs={"run"})
     accepted = EnvironmentMount(name="added", environment_id=ENVIRONMENT)
-    row = SimpleNamespace(environment_mounts=[], options={})
+    row = SimpleNamespace(id=lease.run_id, environment_mounts=[], options={})
     in_transaction = False
 
     @asynccontextmanager

@@ -64,23 +64,6 @@ def test_share_mode_respects_enabled_tools_permissions_and_mount(click_enabled, 
     assert select_desktop(config, [mount], connection_types={}) == ((mount, mode) if mode else None)
 
 
-@pytest.mark.parametrize(
-    ("tools", "permission", "operation", "mode"),
-    [
-        (("batch",), "allow", "click", "control"),
-        (("batch", "overlay"), "ask", "press_keys", "control"),
-        (("batch", "overlay"), "deny", "click", "guide"),
-        (("batch",), "allow", "write_clipboard", "guide"),
-        (("batch",), "allow", "ax_focus", "guide"),
-        (("overlay",), "allow", "click", "guide"),
-    ],
-)
-def test_batch_admits_control_only_with_a_permitted_batch_step(tools, permission, operation, mode):
-    config = configured("observe", *tools, permissions={"batch": permission})
-    mount = desktop("observe", operation)
-    assert select_desktop(config, [mount], connection_types={}) == (mount, mode)
-
-
 def test_overlay_selection_distinguishes_disabled_and_denied_tools():
     disabled = configured("observe")
     assert enabled_tool(disabled.toolsets, "computer", "overlay") is None

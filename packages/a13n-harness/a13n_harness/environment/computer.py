@@ -8,7 +8,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
 from string import ascii_lowercase, digits
-from typing import TYPE_CHECKING, Annotated, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -109,66 +109,46 @@ type ComputerDispatchCheck = Callable[[], None]
 type ComputerButton = Literal["left", "right", "middle"]
 
 
-class ComputerClickStep(BaseModel):
+class ComputerClick(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal["click"]
+    kind: Literal["click"] = "click"
     point: ComputerPoint
     button: ComputerButton = "left"
     count: int = Field(default=1, ge=1, le=2)
-
-
-class ComputerClick(ComputerClickStep, extra="ignore"):
-    kind: Literal["click"] = "click"
     observation: ComputerObservation
 
 
-class ComputerMoveStep(BaseModel):
+class ComputerMove(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal["move"]
-    point: ComputerPoint
-
-
-class ComputerMove(ComputerMoveStep, extra="ignore"):
     kind: Literal["move"] = "move"
+    point: ComputerPoint
     observation: ComputerObservation
 
 
-class ComputerDragStep(BaseModel):
+class ComputerDrag(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal["drag"]
+    kind: Literal["drag"] = "drag"
     start: ComputerPoint
     end: ComputerPoint
     button: ComputerButton = "left"
     duration_ms: int = Field(default=500, ge=100, le=3000)
-
-
-class ComputerDrag(ComputerDragStep, extra="ignore"):
-    kind: Literal["drag"] = "drag"
     observation: ComputerObservation
 
 
-class ComputerScrollStep(BaseModel):
+class ComputerScroll(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal["scroll"]
+    kind: Literal["scroll"] = "scroll"
     point: ComputerPoint
     delta_x: int = Field(default=0, ge=-10000, le=10000)
     delta_y: int = Field(default=0, ge=-10000, le=10000)
     unit: Literal["pixels", "steps"] = "pixels"
-
-
-class ComputerScroll(ComputerScrollStep, extra="ignore"):
-    kind: Literal["scroll"] = "scroll"
     observation: ComputerObservation
 
 
-class ComputerTypeTextStep(BaseModel):
+class ComputerTypeText(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal["type_text"]
-    text: str = Field(min_length=1, max_length=16384)
-
-
-class ComputerTypeText(ComputerTypeTextStep, extra="ignore"):
     kind: Literal["type_text"] = "type_text"
+    text: str = Field(min_length=1, max_length=16384)
 
 
 _KEY_PUNCTUATION = "=-[]';\\,/.`"
@@ -183,25 +163,10 @@ COMPUTER_KEY_NAMES_DESCRIPTION = (
 )
 
 
-class ComputerPressKeysStep(BaseModel):
+class ComputerPressKeys(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal["press_keys"]
-    keys: tuple[str, ...] = Field(min_length=1, max_length=8, description=COMPUTER_KEY_NAMES_DESCRIPTION)
-
-
-class ComputerPressKeys(ComputerPressKeysStep, extra="ignore"):
     kind: Literal["press_keys"] = "press_keys"
-
-
-type ComputerBatchStep = Annotated[
-    ComputerClickStep
-    | ComputerMoveStep
-    | ComputerDragStep
-    | ComputerScrollStep
-    | ComputerTypeTextStep
-    | ComputerPressKeysStep,
-    Field(discriminator="kind"),
-]
+    keys: tuple[str, ...] = Field(min_length=1, max_length=8, description=COMPUTER_KEY_NAMES_DESCRIPTION)
 
 
 type ComputerInput = ComputerClick | ComputerMove | ComputerDrag | ComputerScroll | ComputerTypeText | ComputerPressKeys

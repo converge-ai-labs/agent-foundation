@@ -15,6 +15,7 @@ from a13n_harness.environment.providers import EnvironmentRuntime
 from a13n_harness.tool_execution import ToolExecutionLost, execution_cleanup_active
 
 from a13n_service.infra.db import transaction
+from a13n_service.resources.agents import stored
 from a13n_service.resources.providers.service import read_provider
 from a13n_service.resources.providers.tables import EnvironmentProviderRow
 from a13n_service.runs.attempts import AuthorityRevoked, Lease, LeaseLost
@@ -67,7 +68,9 @@ async def prepare(runtime: Runtime, lease: Lease, execution_id: str, mount_name:
         shell = ShellExecutionState.model_validate(execution.shell)
         if shell.mount_name != mount.name:
             raise ToolExecutionLost("The original Shell mount selection changed.")
-        configuration = RunOptions.model_validate(run.options).configuration or RunConfiguration()
+        configuration = (
+            stored.require(RunOptions, run.options, kind="run", id=run.id).configuration or RunConfiguration()
+        )
         environment = await session.get(EnvironmentRow, mount.environment_id)
         if environment is None or environment.status != "ready":
             raise ToolExecutionLost("The original Shell environment is no longer ready.")

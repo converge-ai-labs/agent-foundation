@@ -276,7 +276,7 @@ async def test_computer_duplex_checkpoint_and_resume(tmp_path, monkeypatch):
                 state = await receive_frame(socket, "state")
                 assert state["mode"] == "control" and not state["native_overlay"]
                 assert state["target_id"] == DISPLAY.target_id
-                assert {"computer_batch", "computer_zoom", "memory_file_view"} <= model.tools
+                assert {"computer_click", "computer_zoom", "memory_file_view"} <= model.tools
                 codeact = {"run_code", "store", "load", "forget"}
                 assert codeact <= model.tools
                 assert all(

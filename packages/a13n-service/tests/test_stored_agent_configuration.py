@@ -7,11 +7,71 @@ from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.runs.schedules import dispatch
 from a13n_service.runs.schedules.tables import OccurrenceRow
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 
 from .test_schedule_dispatch import schedule_for, trigger
 
 pytestmark = pytest.mark.anyio
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_retired_batch_is_omitted_from_stored_revision_and_run_override(
+    service, scripted_model, runs_kit, enabled
+):
+    from a13n_service.resources.agents.tables import AgentRevisionRow
+    from a13n_service.runs.tables import RunRow
+
+    await runs_kit.pause_sweeps(service)
+    computer = {"enabled": enabled, "tools": {"click": {"enabled": False}}}
+    agent = await runs_kit.create_agent(
+        service,
+        scripted_model,
+        toolsets={
+            "computer": computer,
+            "environments": {"enabled": True, "tools": {"connect_environment": {"permission": "allow"}}},
+        },
+    )
+    revision_id = agent["default_revision_id"]
+    started = await runs_kit.start_thread(
+        service, agent, "Continue with the old revision", options={"overrides": {"toolsets": {"computer": computer}}}
+    )
+    run_id = started["run"]["id"]
+    legacy_tool = {"enabled": True, "permission": "allow", "config": {}}
+    async with transaction(service.runtime.storage) as session:
+        # Seed historical immutable rows as an older Service would have written them.
+        await session.execute(text("SET LOCAL session_replication_role = replica"))
+        revision = await session.get_one(AgentRevisionRow, revision_id)
+        run = await session.get_one(RunRow, run_id)
+        revision_config = revision.config
+        run_options = run.options
+        revision_config["toolsets"]["computer"]["tools"]["batch"] = legacy_tool
+        run_options["overrides"]["toolsets"]["computer"]["tools"]["batch"] = legacy_tool
+        await session.execute(
+            update(AgentRevisionRow).where(AgentRevisionRow.id == revision_id).values(config=revision_config)
+        )
+        await session.execute(update(RunRow).where(RunRow.id == run_id).values(options=run_options))
+
+    for path in (f"/agents/{agent['id']}/revisions/{revision_id}", f"/runs/{run_id}/agent"):
+        response = await service.client.get(service.api + path)
+        assert response.status_code == 200, response.text
+        selection = response.json()["config"]["toolsets"]["computer"]
+        assert selection["enabled"] is enabled
+        assert "batch" not in selection["tools"]
+        assert selection["tools"]["click"]["enabled"] is False
+
+    async with runs_kit.platform_runtime(service) as runtime:
+        scripted_model.say("Done")
+        await (await runs_kit.attempt(service, runtime=runtime))
+    sealed = await runs_kit.get_run(service, run_id)
+    assert sealed["status"] == "completed", sealed
+    request = await scripted_model.request()
+    names = {tool["function"]["name"] for tool in request.get("tools", [])}
+    assert "connect_environment" in names  # Exercises live mount preparation against the frozen override.
+    assert "computer_batch" not in names
+
+    async with short_session(service.runtime.storage) as session:
+        assert (await session.get_one(AgentRevisionRow, revision_id)).config == revision_config
+        assert (await session.get_one(RunRow, run_id)).options == run_options
 
 
 async def test_historical_database_reads_and_executable_mutations(service, scripted_model, runs_kit):

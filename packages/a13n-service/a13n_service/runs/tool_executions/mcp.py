@@ -106,7 +106,7 @@ async def _binding(
     thread = await session.get(ThreadRow, run.thread_id)
     if thread is None:
         raise LeaseLost()
-    options = RunOptions.model_validate(run.options)
+    options = stored.require(RunOptions, run.options, kind="run", id=run.id)
     revision = await definitions.resolve(
         session,
         thread,
@@ -162,7 +162,7 @@ async def _poll(
             if not cancelled and current >= state.expires_at:
                 raise ToolFailed("MCP task expired.")
             connection, headers, unattended = await _binding(session, runtime, run, state)
-            options = RunOptions.model_validate(run.options)
+            options = stored.require(RunOptions, run.options, kind="run", id=run.id)
 
         async def check(dispatch: ToolDispatch) -> None:
             async with transaction(runtime.storage) as session:

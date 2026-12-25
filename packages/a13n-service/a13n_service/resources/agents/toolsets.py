@@ -381,13 +381,6 @@ _TOOLSETS: tuple[_Toolset, ...] = (
                 description="Press a desktop key combination",
             ),
             _Tool(
-                "batch",
-                "Batch input",
-                "environment.computer.batch",
-                "computer_batch",
-                description="Execute an ordered sequence of desktop inputs",
-            ),
-            _Tool(
                 "read_clipboard",
                 "Read clipboard",
                 "environment.computer.read_clipboard",
@@ -807,8 +800,11 @@ def normalize_toolsets(
     value: dict[ToolsetKey, ToolsetSelection], info: ValidationInfo | None = None
 ) -> dict[ToolsetKey, ToolsetSelection]:
     """Every toolset of the catalogue with its defaults materialized and its typed config validated."""
-    if info is not None and info.context and info.context.get("preserve_toolsets"):
-        return _read_legacy_web(value)
+    if info is not None and info.context:
+        if info.context.get("stored_toolsets"):
+            value = _without_retired_computer_tools(value)
+        if info.context.get("preserve_toolsets"):
+            return _read_legacy_web(value)
     return {toolset.key: _normalize(toolset, value.get(toolset.key)) for toolset in _TOOLSETS}
 
 
@@ -816,9 +812,20 @@ def normalize_toolset_overrides(
     value: dict[ToolsetKey, ToolsetSelection], info: ValidationInfo | None = None
 ) -> dict[ToolsetKey, ToolsetSelection]:
     """Only the submitted toolsets, each a whole replacement; omitted toolsets keep the revision's."""
-    if info is not None and info.context and info.context.get("preserve_toolsets"):
-        return _read_legacy_web(value)
+    if info is not None and info.context:
+        if info.context.get("stored_toolsets"):
+            value = _without_retired_computer_tools(value)
+        if info.context.get("preserve_toolsets"):
+            return _read_legacy_web(value)
     return {key: _normalize(_BY_KEY[key], selected) for key, selected in value.items()}
+
+
+def _without_retired_computer_tools(value: dict[ToolsetKey, ToolsetSelection]) -> dict[ToolsetKey, ToolsetSelection]:
+    computer = value.get("computer")
+    if computer is None or "batch" not in computer.tools:
+        return value
+    tools = {key: tool for key, tool in computer.tools.items() if key != "batch"}
+    return {**value, "computer": computer.model_copy(update={"tools": tools})}
 
 
 def _read_legacy_web(value: dict[ToolsetKey, ToolsetSelection]) -> dict[ToolsetKey, ToolsetSelection]:
