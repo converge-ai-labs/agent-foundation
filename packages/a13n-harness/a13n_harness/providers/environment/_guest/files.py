@@ -41,10 +41,12 @@ class FileRequestError(ValueError):
         super().__init__(reason)
 
 
-def require_regular_file(path: Path) -> None:
+def require_regular_file(path: Path) -> int:
     # stat preserves missing/denied errors that is_file() can collapse into False.
-    if not stat.S_ISREG(path.stat().st_mode):
+    mode = path.stat().st_mode
+    if not stat.S_ISREG(mode):
         raise FileRequestError("path", "not_file", "Select a regular file, not a directory or special file.")
+    return mode
 
 
 def metadata(root: Path, path: Path) -> dict:
@@ -313,16 +315,14 @@ def execute(request: dict) -> dict:
             os.link(staged, path)
             staged.unlink()
         else:
-            if mode == "replace":
-                require_regular_file(path)
             try:
-                original_mode = path.stat().st_mode
+                original_mode = require_regular_file(path)
             except FileNotFoundError:
-                pass
+                if mode == "replace":
+                    raise
             else:
-                if stat.S_ISREG(original_mode):
-                    # Apply access/executable bits to the candidate before atomic publication, never set-ID bits.
-                    staged.chmod(original_mode & 0o777)
+                # Apply access/executable bits to the candidate before atomic publication, never set-ID bits.
+                staged.chmod(original_mode & 0o777)
             os.replace(staged, path)
         return {}
     if action == "write_text":
@@ -386,6 +386,7 @@ def execute(request: dict) -> dict:
         if destination == root or destination.is_symlink():
             raise PermissionError()
         if path == destination:
+            path.lstat()
             return {}
         if arguments["replace"]:
             try:

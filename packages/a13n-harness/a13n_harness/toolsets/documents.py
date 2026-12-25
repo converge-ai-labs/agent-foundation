@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import posixpath
-from collections.abc import AsyncIterable
 from pathlib import PurePosixPath
 from typing import Annotated, Literal, NotRequired, Protocol, TypedDict, runtime_checkable
 from uuid import uuid4
@@ -14,6 +13,7 @@ from pydantic_ai import RunContext
 from pydantic_ai.toolsets import FunctionToolset
 
 from a13n_harness.context import AgentContext
+from a13n_harness.environment._streams import InvalidFileChunk, read_bounded_bytes
 from a13n_harness.environment.files import FileOperator
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.providers import FileScopeProvider
@@ -266,10 +266,12 @@ class DocumentsToolset:
                     return _document_error("document_source_invalid")
                 if metadata.size is not None and metadata.size > self.configuration.max_source_bytes:
                     return _document_error("document_source_too_large", max_bytes=self.configuration.max_source_bytes)
-                source = await _read_bounded(
-                    files.read_bytes_stream(file_path),
-                    self.configuration.max_source_bytes,
-                )
+                try:
+                    source = await read_bounded_bytes(files, file_path, self.configuration.max_source_bytes)
+                except InvalidFileChunk:
+                    return _document_error("document_source_invalid")
+                if source is None:
+                    return _document_error("document_source_too_large")
                 request = DocumentConversionRequest(
                     kind=kind,
                     source_name=f"{stem}{extension}",
@@ -426,17 +428,6 @@ def _validate_relative_asset_path(path: str) -> None:
 
 def _join(parent: str, child: str) -> str:
     return f"{parent.rstrip('/')}/{child.lstrip('/')}" if parent else child.lstrip("/")
-
-
-async def _read_bounded(stream: AsyncIterable[bytes], limit: int) -> bytes:
-    output = bytearray()
-    async for chunk in stream:
-        if not isinstance(chunk, bytes):
-            raise DocumentConversionError("document_source_invalid")
-        output.extend(chunk)
-        if len(output) > limit:
-            raise DocumentConversionError("document_source_too_large")
-    return bytes(output)
 
 
 async def _one_chunk(data: bytes):

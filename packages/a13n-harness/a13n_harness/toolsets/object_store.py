@@ -9,6 +9,7 @@ from pydantic import Field
 from pydantic_ai import RunContext, ToolFailed
 
 from a13n_harness.context import AgentContext
+from a13n_harness.environment._streams import read_bounded_bytes
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.objects import ObjectStore, ObjectStoreError, object_id
 from a13n_harness.tools.diagnostics import system_failure, tool_error_text
@@ -32,7 +33,6 @@ class ObjectStoreTools:
     ) -> dict[str, object]:
         """Snapshot an authorized Environment file into temporary LRU storage; return its exact object ref."""
         environment = ctx.deps.environment
-        data = bytearray()
         try:
             selected = environment.select_files(path, alias=alias)
             async with environment.open_files(selected) as files:
@@ -41,15 +41,14 @@ class ObjectStoreTools:
                     raise system_failure("invalid_argument", "Only a regular file can be imported.")
                 if metadata.size is not None and metadata.size > self.configuration.max_object_bytes:
                     raise system_failure("object_too_large", "File exceeds the Object Store import limit.")
-                async for chunk in files.read_bytes_stream(selected.logical_path):
-                    data.extend(chunk)
-                    if len(data) > self.configuration.max_object_bytes:
-                        raise system_failure("object_too_large", "File exceeds the Object Store import limit.")
+                data = await read_bounded_bytes(files, selected.logical_path, self.configuration.max_object_bytes)
+                if data is None:
+                    raise system_failure("object_too_large", "File exceeds the Object Store import limit.")
         except EnvironmentError as exc:
             raise ToolFailed(tool_error_text(environment_failure(exc)["error"])) from exc
         try:
             info = await self._store(ctx).put(
-                bytes(data),
+                data,
                 media_type=media_type or mimetypes.guess_type(path)[0] or "application/octet-stream",
                 name=path.replace("\\", "/").rsplit("/", 1)[-1],
             )

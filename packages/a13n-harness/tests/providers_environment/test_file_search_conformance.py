@@ -6,6 +6,7 @@ import json
 import shlex
 import subprocess
 import sys
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -223,9 +224,60 @@ async def test_search_literal_zero_binary_symlink_and_file_ceiling(tmp_path, sea
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("max_matches", [1, 10])
+async def test_growing_file_is_discarded_after_one_overflow_byte(tmp_path, search_files, monkeypatch, max_matches):
+    path = tmp_path / "events.log"
+    content = b"needle\nneedle\n"
+    path.write_bytes(content)
+    arguments = dict(root="/events.log", pattern="needle", max_matches=max_matches, max_file_bytes=len(content))
+    exact = await search_files("search", **arguments)
+    assert len(exact["matches"]) == min(max_matches, 2)
+
+    class GrowingFile(BytesIO):
+        def close(self):
+            self.consumed = self.tell()
+            super().close()
+
+    grown = GrowingFile(content + b"more\n" * 1000)
+    original_open = Path.open
+
+    def open_after_stat(self, mode="r", *args, **kwargs):
+        if self == path and mode == "rb":
+            return grown
+        return original_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_after_stat)
+    result = await search_files("search", **arguments)
+    assert not result["matches"] and not result["has_more"]
+    assert grown.consumed == len(content) + 1
+
+
+@pytest.mark.anyio
+async def test_search_validates_utf8_split_across_suffix_chunks_and_at_eof(tmp_path, search_files):
+    path = tmp_path / "events.log"
+    content = b"needle\nneedle\n" + b"x" * 65535 + "茶".encode()
+    path.write_bytes(content)
+    page = await search_files("search", pattern="needle", max_matches=1, max_file_bytes=len(content))
+    assert len(page["matches"]) == 1 and page["has_more"]
+    path.write_bytes(content[:-1])
+    page = await search_files("search", pattern="needle", max_matches=1, max_file_bytes=len(content))
+    assert not page["matches"] and not page["has_more"]
+
+
+@pytest.mark.anyio
+async def test_empty_query_kinds_do_not_filter_entries(tmp_path, search_files):
+    (tmp_path / "directory").mkdir()
+    (tmp_path / "file").touch()
+    page = await search_files("query", pattern="*", kinds=[])
+    assert [item["kind"] for item in page["entries"]] == ["directory", "file"]
+
+
+@pytest.mark.anyio
 async def test_provider_diagnostics(search_files):
     for arguments, field, reason in (
         ({"pattern": "(", "regex": True}, "pattern", "invalid_regex"),
+        ({"pattern": "a{999999999999999}", "regex": True}, "pattern", "invalid_regex"),
+        ({"pattern": "(" * 2000 + ")" * 2000, "regex": True}, "pattern", "invalid_regex"),
         ({"pattern": ""}, "pattern", "empty_pattern"),
         ({"pattern": "ok", "include": "{broken}"}, "include", "invalid_glob"),
     ):

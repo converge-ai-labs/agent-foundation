@@ -38,14 +38,25 @@ async def discover_documents(
     """Compatibility implementation selected explicitly by non-native providers."""
     if entries is None:
         entries = await files.list(request.root, max_results=request.max_entries, include_hidden=False)
-    if entries.has_more:
+    observed = list(entries.entries)
+    while entries.has_more and len(observed) <= request.max_entries:
+        if not entries.entries:
+            raise EnvironmentError("Document listing made no progress.", code="environment_provider_failure")
+        entries = await files.list(
+            request.root,
+            offset=len(observed),
+            max_results=request.max_entries + 1 - len(observed),
+            include_hidden=False,
+        )
+        observed.extend(entries.entries)
+    if len(observed) > request.max_entries:
         raise EnvironmentError(
             "Document discovery exceeds its entry bound.",
             code="environment_too_large",
             details={"reason": "entries_exceeded"},
         )
     try:
-        for entry in entries.entries:
+        for entry in observed:
             entry.path.encode("utf-8")
     except UnicodeEncodeError as error:
         raise EnvironmentError(
@@ -59,7 +70,7 @@ async def discover_documents(
         posixpath.join(request.root, request.basename),
         *(
             posixpath.join(request.root, posixpath.basename(item.path), request.basename)
-            for item in sorted(entries.entries, key=lambda item: item.path)
+            for item in sorted(observed, key=lambda item: item.path)
             if item.kind == "directory"
         ),
     ]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import hashlib
 import secrets
 import tempfile
@@ -187,6 +188,11 @@ class GuestFiles:
     async def write_bytes_stream(
         self, path: str, stream: AsyncIterable[bytes], *, mode: FileWriteMode
     ) -> FileWriteResult:
+        return await self._write_stream(path, stream, mode=mode, text=False)
+
+    async def _write_stream(
+        self, path: str, stream: AsyncIterable[bytes], *, mode: FileWriteMode, text: bool
+    ) -> FileWriteResult:
         if mode not in {"create", "replace", "upsert", "append"}:
             raise EnvironmentError("Invalid Guest write mode.", code="environment_request_invalid")
         # Keep local memory bounded even for SDK uploads; publish only a finished transfer.
@@ -197,12 +203,17 @@ class GuestFiles:
         maximum = self.commands.configuration.max_file_bytes
         with tempfile.TemporaryFile("w+b") as file:
             if mode == "append":
+                decoder = codecs.getincrementaldecoder("utf-8")() if text else None
                 try:
                     async with closing_stream(self.read_bytes_stream(path)) as previous:
                         async for chunk in previous:
+                            if decoder is not None:
+                                _text(chunk, decoder, final=False)
                             size += len(chunk)
                             digest.update(chunk)
                             await asyncio.to_thread(file.write, chunk)
+                        if decoder is not None:
+                            _text(b"", decoder, final=True)
                 except EnvironmentError as error:
                     if error.code != "environment_not_found" or size:
                         raise
@@ -267,17 +278,11 @@ class GuestFiles:
     async def write_text(self, path: str, text: str, *, mode: FileWriteMode) -> FileWriteResult:
         if "\x00" in text:
             raise EnvironmentError("Text contains NUL.", code="environment_unsupported")
-        if mode == "append":
-            try:
-                _text(await self.read_bytes(path))
-            except EnvironmentError as error:
-                if error.code != "environment_not_found":
-                    raise
 
         async def content() -> AsyncIterator[bytes]:
             yield text.encode("utf-8")
 
-        return await self.write_bytes_stream(path, content(), mode=mode)
+        return await self._write_stream(path, content(), mode=mode, text=True)
 
     async def patch_text(self, path: str, patch: str) -> FilePatchResult:
         updated, count = apply_unified_diff(
@@ -326,16 +331,15 @@ class GuestFiles:
         return await self._mutate("remove", {"path": path, "recursive": recursive})
 
     async def copy(self, source: str, destination: str, *, replace: bool = False) -> FileCopyResult:
-        result = await self.write_bytes_stream(
-            destination, self.read_bytes_stream(source), mode="upsert" if replace else "create"
-        )
+        async with closing_stream(self.read_bytes_stream(source)) as stream:
+            result = await self.write_bytes_stream(destination, stream, mode="upsert" if replace else "create")
         return FileCopyResult(path=destination, bytes_copied=result.bytes_written, receipt=result.receipt)
 
 
-def _text(data: bytes) -> str:
+def _text(data: bytes, decoder: codecs.IncrementalDecoder | None = None, *, final: bool = True) -> str:
     try:
         if b"\x00" in data:
             raise ValueError("NUL")
-        return data.decode("utf-8")
+        return decoder.decode(data, final=final) if decoder is not None else data.decode("utf-8")
     except ValueError:
         raise EnvironmentError("File is not UTF-8 text.", code="environment_unsupported") from None

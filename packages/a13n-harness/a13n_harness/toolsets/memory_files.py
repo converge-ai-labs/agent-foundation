@@ -194,11 +194,11 @@ class MemoryFileToolset:
     ) -> dict[str, JsonValue]:
         def edited(current: FileText | None) -> str:
             current = self._existing(current, path)
-            count = current.text.count(old_string)
-            if count != 1:
-                where = "does not occur" if count == 0 else f"occurs {count} times"
+            first = current.text.find(old_string)
+            if first == -1 or current.text.find(old_string, first + 1) != -1:
+                where = "does not occur" if first == -1 else "occurs more than once"
                 raise _unmet(
-                    "no_match" if count == 0 else "ambiguous_match",
+                    "no_match" if first == -1 else "ambiguous_match",
                     f"old_string {where} in {path}; nothing changed. Read the current content and retry with text "
                     "that occurs exactly once.",
                     current,

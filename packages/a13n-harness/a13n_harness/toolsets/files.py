@@ -18,7 +18,7 @@ from a13n_harness._json import redact_bearer_lines, redact_json
 from a13n_harness.audio_input import AUDIO_OVERSIZE_GUIDANCE
 from a13n_harness.context import AgentContext, SkillPath, ToolMetadataKey
 from a13n_harness.environment._mount_path import is_path_within, operation_path_parent
-from a13n_harness.environment._streams import closing_stream
+from a13n_harness.environment._streams import read_bounded_bytes
 from a13n_harness.environment.files import (
     FileMetadata,
     FileOperator,
@@ -439,16 +439,12 @@ class FileToolset:
                             code="environment_too_large",
                         )
                     self._guard_unscoped_step()
-                    content = bytearray()
-                    async with closing_stream(files.read_bytes_stream(file_path)) as stream:
-                        async for chunk in stream:
-                            if len(content) + len(chunk) > maximum:
-                                raise EnvironmentError(
-                                    "Media file exceeds the model view limit.",
-                                    code="environment_too_large",
-                                )
-                            content.extend(chunk)
-                    data = bytes(content)
+                    data = await read_bounded_bytes(files, file_path, maximum)
+                    if data is None:
+                        raise EnvironmentError(
+                            "Media file exceeds the model view limit.",
+                            code="environment_too_large",
+                        )
                     source = (
                         files.select_files(file_path).require_resolved_path()
                         if isinstance(files, ScopedFileOperator)
@@ -1087,11 +1083,8 @@ class FileToolset:
                     pending = edits[1:]
                     write_mode = "create"
                 else:
-                    data = await files.read_bytes(
-                        file_path,
-                        length=_MAX_MODEL_EDIT_BYTES + 1,
-                    )
-                    if len(data) > _MAX_MODEL_EDIT_BYTES:
+                    data = await read_bounded_bytes(files, file_path, _MAX_MODEL_EDIT_BYTES)
+                    if data is None:
                         raise EnvironmentError(
                             "Edit target exceeds the model edit limit.",
                             code="environment_too_large",
@@ -1511,7 +1504,8 @@ def _apply_text_edits(
     edits: tuple[FileTextEdit, ...],
     start_index: int = 1,
 ) -> str:
-    if len(content.encode("utf-8")) > _MAX_MODEL_EDIT_BYTES:
+    size = len(content.encode("utf-8"))
+    if size > _MAX_MODEL_EDIT_BYTES:
         raise EnvironmentError("Edit target exceeds the model edit limit.", code="environment_too_large")
     for index, item in enumerate(edits, start=start_index):
         if item.old_string == "":
@@ -1520,26 +1514,24 @@ def _apply_text_edits(
                 code="environment_request_invalid",
                 details={"edit_index": index},
             )
-        occurrences = content.count(item.old_string)
-        if occurrences == 0:
+        first = content.find(item.old_string)
+        if first == -1:
             raise EnvironmentError(
                 "Exact edit text was not found.",
                 code="environment_edit_not_found",
                 details={"edit_index": index},
             )
-        if occurrences > 1 and not item.replace_all:
+        if not item.replace_all and content.find(item.old_string, first + 1) != -1:
             raise EnvironmentError(
                 "Exact edit text is not unique; add context or set replace_all.",
                 code="environment_edit_ambiguous",
-                details={"edit_index": index, "occurrences": occurrences},
+                details={"edit_index": index},
             )
-        content = content.replace(
-            item.old_string,
-            item.new_string,
-            -1 if item.replace_all else 1,
-        )
-        if len(content.encode("utf-8")) > _MAX_MODEL_EDIT_BYTES:
+        count = content.count(item.old_string) if item.replace_all else 1
+        size += count * (len(item.new_string.encode("utf-8")) - len(item.old_string.encode("utf-8")))
+        if size > _MAX_MODEL_EDIT_BYTES:
             raise EnvironmentError("Edited file exceeds the model edit limit.", code="environment_too_large")
+        content = content.replace(item.old_string, item.new_string, count)
     return content
 
 

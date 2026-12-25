@@ -44,12 +44,18 @@ async def extract_archive_files(files: FileOperator, path: str, archive: FileArc
                 await files.mkdir(f"{path}/{directory}", parents=True, exist_ok=True)
             for name, item in selected:
                 with source.open(item) as reader:
-                    await files.write_bytes_stream(f"{path}/{name}", _chunks(reader), mode="create")
+                    await files.write_bytes_stream(f"{path}/{name}", _chunks(reader, item.file_size), mode="create")
             return result
     except (BadZipFile, CompressionError, EOFError, ValueError, KeyError, NotImplementedError) as error:
         raise EnvironmentError("Archive does not match its manifest.", code="environment_request_invalid") from error
 
 
-async def _chunks(reader: IO[bytes]) -> AsyncIterator[bytes]:
-    while chunk := await to_thread.run_sync(reader.read, 65536):
+async def _chunks(reader: IO[bytes], remaining: int) -> AsyncIterator[bytes]:
+    # The writer commits on exhaustion, so verify the expanded size before returning EOF.
+    while chunk := await to_thread.run_sync(reader.read, min(65536, remaining + 1)):
+        remaining -= len(chunk)
+        if remaining < 0:
+            raise EnvironmentError("Archive does not match its manifest.", code="environment_request_invalid")
         yield chunk
+    if remaining:
+        raise EnvironmentError("Archive does not match its manifest.", code="environment_request_invalid")
