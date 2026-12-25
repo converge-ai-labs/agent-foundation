@@ -7,10 +7,15 @@ import subprocess
 import time
 from http.client import HTTPConnection
 from importlib.metadata import version
+from typing import TYPE_CHECKING
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from a13n_harness.providers.endpoint_policy import EndpointPolicy
 
 PAGE_SIZE = 4096
 DEVICE_ID = "service-wheel-smoke"
+LOOPBACK_HOST = "127.0.0.1"
 
 
 def docker(*args: str) -> str:
@@ -25,7 +30,7 @@ def wait_for_envd(port: int) -> None:
     # HTTP endpoint directly, without proxy settings or retries on authenticated EIP.
     deadline = time.monotonic() + 30
     while (remaining := deadline - time.monotonic()) > 0:
-        connection = HTTPConnection("127.0.0.1", port, timeout=min(1, remaining))
+        connection = HTTPConnection(LOOPBACK_HOST, port, timeout=min(1, remaining))
         try:
             connection.request("POST", "/eip/control")
             with connection.getresponse() as response:
@@ -40,14 +45,13 @@ def wait_for_envd(port: int) -> None:
     raise TimeoutError("Envd did not answer the HTTP readiness probe")
 
 
-async def check_pair(endpoint: str, token: str) -> None:
+async def check_pair(endpoint: str, token: str, endpoint_policy: EndpointPolicy) -> None:
     from a13n_harness.environment.commands import ArgvCommand, CommandRequest
     from a13n_harness.environment.retention import EnvironmentOutputPolicy
-    from a13n_harness.providers.endpoint_policy import EndpointPolicy
     from a13n_service.providers import envd
 
     connector = await envd.connect(
-        endpoint, token, environment_id=DEVICE_ID, device_id=DEVICE_ID, policy=EndpointPolicy()
+        endpoint, token, environment_id=DEVICE_ID, device_id=DEVICE_ID, policy=endpoint_policy
     )
     policy = EnvironmentOutputPolicy(max_inline_bytes=PAGE_SIZE, max_output_bytes=16_384, overflow="retain")
     expected = (b"A" * PAGE_SIZE, b"B" * PAGE_SIZE, b"wheel smoke\n")
@@ -94,7 +98,7 @@ async def check_pair(endpoint: str, token: str) -> None:
         print(f"Read and released {offset} retained bytes in {len(expected)} pages (page limit {PAGE_SIZE} bytes).")
 
 
-async def check_session_recovery(endpoint: str, token: str) -> None:
+async def check_session_recovery(endpoint: str, token: str, endpoint_policy: EndpointPolicy) -> None:
     from a13n_harness.environment.session_recovery import EnvdSessionRecovery, EnvdSessionState
     from a13n_harness.providers.environment.remote_envd.configuration import (
         HttpEnvdConnectionConfiguration,
@@ -103,7 +107,7 @@ async def check_session_recovery(endpoint: str, token: str) -> None:
     from a13n_harness.providers.environment.remote_envd.http import HttpEnvdProviderRuntime
     from pydantic import SecretStr
 
-    configuration = HttpEnvdConnectionConfiguration(endpoint=endpoint)
+    configuration = HttpEnvdConnectionConfiguration(endpoint=endpoint).with_endpoint_policy(endpoint_policy)
     credential = HttpEnvdCredential(token=SecretStr(token))
     required_methods = frozenset({"environment.readiness"})
     async with asyncio.timeout(30), HttpEnvdProviderRuntime(configuration, credential) as runtime:
@@ -131,6 +135,13 @@ async def check_session_recovery(endpoint: str, token: str) -> None:
 
 
 def check_sandbox(image: str, envd_version: str) -> None:
+    from a13n_harness.configuration import RunConfiguration
+    from a13n_harness.providers.endpoint_policy import EndpointPolicy
+
+    # The disposable sandbox is exposed only on IPv4 loopback.
+    endpoint_policy = EndpointPolicy(
+        configuration=RunConfiguration(allowed_hosts=frozenset({LOOPBACK_HOST}), private_network_access="allow_local")
+    )
     name = f"a13n-service-wheel-smoke-{uuid4().hex}"
     docker(
         "run",
@@ -138,7 +149,7 @@ def check_sandbox(image: str, envd_version: str) -> None:
         "--name",
         name,
         "--publish",
-        "127.0.0.1::8888",
+        f"{LOOPBACK_HOST}::8888",
         "--env",
         f"A13N_ENVD_DEVICE_ID={DEVICE_ID}",
         "--env",
@@ -150,15 +161,15 @@ def check_sandbox(image: str, envd_version: str) -> None:
         image,
     )
     try:
-        port = int(docker("port", name, "8888/tcp").removeprefix("127.0.0.1:"))
+        port = int(docker("port", name, "8888/tcp").removeprefix(f"{LOOPBACK_HOST}:"))
         actual_version = docker("exec", name, "a13n-envd", "--version")
         assert actual_version == f"a13n-envd {envd_version}", actual_version
         print(f"Testing {image} ({actual_version})", flush=True)
         wait_for_envd(port)
         token = docker("exec", name, "cat", "/var/lib/a13n-envd/http-token")
-        endpoint = f"http://127.0.0.1:{port}"
-        asyncio.run(check_pair(endpoint, token))
-        asyncio.run(check_session_recovery(endpoint, token))
+        endpoint = f"http://{LOOPBACK_HOST}:{port}"
+        asyncio.run(check_pair(endpoint, token, endpoint_policy))
+        asyncio.run(check_session_recovery(endpoint, token, endpoint_policy))
     finally:
         docker("rm", "--force", "--volumes", name)
 
