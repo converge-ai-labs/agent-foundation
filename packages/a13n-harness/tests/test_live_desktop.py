@@ -425,14 +425,18 @@ async def test_batch_prevalidates_every_action_and_runs_fifo():
         move = ComputerMoveStep(kind="move", point=point)
         toolset = tools.get_toolset().tools
         assert "computer_batch" in toolset and "computer_type_text" not in toolset
-        assert not (await tools.computer_batch("live", [move, ComputerTypeTextStep(kind="type_text", text="denied")]))[
-            "ok"
-        ]
-        assert not (
-            await tools.computer_batch(
-                "live", [move, ComputerClickStep(kind="click", point=ComputerPoint(x=1001, y=2))]
-            )
-        )["ok"]
+        denied = await tools.computer_batch("live", [move, ComputerTypeTextStep(kind="type_text", text="denied")])
+        assert denied["error"]["details"]["step"] == 2
+        offscreen = ComputerClickStep(kind="click", point=ComputerPoint(x=1001, y=2))
+        invalid = await tools.computer_batch("live", [move, offscreen])
+        assert invalid["error"]["details"]["step"] == 2
+        chord = ComputerPressKeysStep(kind="press_keys", keys=("private-key-name",))
+        first_error = await tools.computer_batch("live", [chord, offscreen])
+        assert first_error["error"]["details"]["step"] == 1
+        rejected = await tools.computer_batch("live", [move] * 7 + [chord])
+        assert rejected["error"]["details"]["step"] == 8
+        assert rejected["error"]["details"]["dispatch_stage"] == "pre_dispatch"
+        assert "private-key-name" not in json.dumps(rejected)
         assert not computer.inputs
         computer.hold_step = 1
         first = asyncio.create_task(tools.computer_batch("live", [move, ComputerClickStep(kind="click", point=point)]))

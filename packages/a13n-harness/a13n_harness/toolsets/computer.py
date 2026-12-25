@@ -631,8 +631,13 @@ class ComputerToolset:
                 mount = next((m for m in self._environment.snapshot.mounts if m.name == selected), None)
                 if mount is None or mount.descriptor.generation != observation.observed_generation:
                     raise EnvironmentError("Observation belongs to a stale mount.", code="environment_stale_mount")
-                requests = tuple(self._project(step, observation) for step in steps)
-                for index, request in enumerate(requests, start=1):
+                requests: list[ComputerInput] = []
+                for index, step in enumerate(steps, start=1):
+                    try:
+                        request = self._project(step, observation)
+                    except EnvironmentError as error:
+                        error.details["step"] = index
+                        raise
                     action = COMPUTER_INPUT_ACTIONS[request.kind]
                     if action not in mount.permission_ceiling.operations:
                         raise EnvironmentError(
@@ -641,7 +646,8 @@ class ComputerToolset:
                             details={"step": index, "action": action.value, "dispatch_stage": "pre_dispatch"},
                         )
                     self._validate_step(request, index)
-                return requests, selected, observation.execution_id
+                    requests.append(request)
+                return tuple(requests), selected, observation.execution_id
 
             async def execute(prepared: tuple[tuple[ComputerInput, ...], str | None, str]) -> dict[str, Any]:
                 requests, selected, execution_id = prepared
