@@ -390,37 +390,79 @@ async def _fit_native_tool_text(
         if index != notice_slot and text_sizes[index] > len(marker.encode("utf-8")):
             markers[index] = marker
     markers[notice_slot] = notice  # Let the largest slot use any remaining budget.
-    spare_chars = char_limit - sum(len(markers.get(index, text)) for index, text in text_items.items())
-    spare_bytes = byte_limit - sum(
-        len(markers[index].encode("utf-8")) if index in markers else size for index, size in text_sizes.items()
-    )
-    if json_result and (chars > spare_chars or size > spare_bytes):
-        # The notice already carries the recovery reference if there is no room to repeat it.
-        preview = preview_json(spare_chars, spare_bytes, spill)
-        if preview is None and text_spill is not None:
-            preview = preview_json(spare_chars, spare_bytes, None)
-        if preview is None:
-            if result_only_spill and intact_text_preview is not None:
-                return intact_text_preview, text_items
-            raise _output_limit_failure(policy)
-        return_value = preview
-        chars, size, _, _ = _scan_json(return_value, keep_bytes=0)
-    remaining_chars, remaining_bytes = spare_chars - chars, spare_bytes - size
-    if min(remaining_chars, remaining_bytes) < 0:
-        raise _output_limit_failure(policy)
 
-    # Split remaining budget among these slots; unused capacity rolls into the next slot.
-    projected = text_items.copy()
-    for slots_left, (index, marker) in zip(range(len(markers), 0, -1), markers.items(), strict=True):
-        marker_bytes = len(marker.encode("utf-8"))
-        limit_chars = len(marker) + remaining_chars // slots_left
-        limit_bytes = marker_bytes + remaining_bytes // slots_left
-        text = text_items[index]
-        if index == notice_slot or len(text) > limit_chars or text_sizes[index] > limit_bytes:
-            text = _bounded_head_tail_text(text, marker=marker, char_limit=limit_chars, byte_limit=limit_bytes)
-        projected[index] = text
-        remaining_chars -= len(text) - len(marker)
-        remaining_bytes -= len(text.encode("utf-8")) - marker_bytes
+    def try_fit(candidate_markers: dict[int, str], *, empty_others: bool) -> tuple[Any, int, int] | None:
+        if empty_others:
+            min_chars = sum(len(marker) for marker in candidate_markers.values())
+            min_bytes = sum(len(marker.encode("utf-8")) for marker in candidate_markers.values())
+        else:
+            min_chars = sum(len(candidate_markers.get(index, text)) for index, text in text_items.items())
+            min_bytes = sum(
+                len(candidate_markers[index].encode("utf-8")) if index in candidate_markers else item_size
+                for index, item_size in text_sizes.items()
+            )
+        spare_chars, spare_bytes = char_limit - min_chars, byte_limit - min_bytes
+        if min(spare_chars, spare_bytes) < 0:
+            return None
+        candidate, c_chars, c_size = return_value, chars, size
+        if json_result and (c_chars > spare_chars or c_size > spare_bytes):
+            # The notice already carries the recovery reference if there is no room to repeat it.
+            preview = preview_json(spare_chars, spare_bytes, spill)
+            if preview is None and text_spill is not None:
+                preview = preview_json(spare_chars, spare_bytes, None)
+            if preview is None:
+                return None
+            candidate = preview
+            c_chars, c_size, _, _ = _scan_json(candidate, keep_bytes=0)
+        rem_chars, rem_bytes = spare_chars - c_chars, spare_bytes - c_size
+        if min(rem_chars, rem_bytes) < 0:
+            return None
+        return candidate, rem_chars, rem_bytes
+
+    fitted = try_fit(markers, empty_others=False)
+    if fitted is not None:
+        return_value, remaining_chars, remaining_bytes = fitted
+        # Split remaining budget among these slots; unused capacity rolls into the next slot.
+        projected = text_items.copy()
+        for slots_left, (index, marker) in zip(range(len(markers), 0, -1), markers.items(), strict=True):
+            marker_bytes = len(marker.encode("utf-8"))
+            limit_chars = len(marker) + remaining_chars // slots_left
+            limit_bytes = marker_bytes + remaining_bytes // slots_left
+            text = text_items[index]
+            if index == notice_slot or len(text) > limit_chars or text_sizes[index] > limit_bytes:
+                text = _bounded_head_tail_text(text, marker=marker, char_limit=limit_chars, byte_limit=limit_bytes)
+            projected[index] = text
+            remaining_chars -= len(text) - len(marker)
+            remaining_bytes -= len(text.encode("utf-8")) - marker_bytes
+        return return_value, projected
+
+    if result_only_spill and intact_text_preview is not None:
+        return intact_text_preview, text_items
+
+    # Fall back to one complete truncation notice when per-slot markers alone exhaust the budget.
+    single_notice_slot = max(index for index, item_size in text_sizes.items() if item_size)
+    fitted = try_fit({single_notice_slot: notice}, empty_others=True)
+    if fitted is None:
+        raise _output_limit_failure(policy)
+    return_value, remaining_chars, remaining_bytes = fitted
+    projected = {}
+    for index, text in text_items.items():
+        if index == single_notice_slot:
+            continue
+        if len(text) <= remaining_chars and text_sizes[index] <= remaining_bytes:
+            kept = text
+        else:
+            kept = _bounded_text_prefix(text, char_limit=remaining_chars, byte_limit=remaining_bytes)
+        projected[index] = kept
+        remaining_chars -= len(kept)
+        remaining_bytes -= len(kept.encode("utf-8"))
+    notice_bytes = len(notice.encode("utf-8"))
+    projected[single_notice_slot] = _bounded_head_tail_text(
+        text_items[single_notice_slot],
+        marker=notice,
+        char_limit=len(notice) + remaining_chars,
+        byte_limit=notice_bytes + remaining_bytes,
+    )
     return return_value, projected
 
 

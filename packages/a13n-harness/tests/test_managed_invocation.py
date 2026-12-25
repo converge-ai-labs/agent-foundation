@@ -521,6 +521,33 @@ async def test_native_tool_return_does_not_overreserve_marker_characters_for_sho
     assert len(body.encode("utf-8")) <= 65536
 
 
+@pytest.mark.parametrize("overflow", ["truncate", "spill"])
+async def test_native_tool_return_falls_back_to_single_notice_for_many_short_slots(
+    overflow: str, native_tool_spill
+) -> None:
+    texts = [f"item-{index:02d}-" + "x" * 12 for index in range(40)]
+    image = ImageUrl("https://example.com/image.png")
+    content = [*texts[:20], image, *texts[20:]]
+    context, writes = native_tool_spill
+    policy = ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=4096, overflow=overflow)
+    projected = await _apply_result_policy(ToolReturn("ok", content=content), policy, context=context)
+
+    assert projected.return_value == "ok"
+    assert len(projected.content) == len(content)
+    assert projected.content[20] is image
+    assert projected.content[0] == texts[0]
+    assert "[tool result truncated; output_chars=800; output_bytes=800; output_file=" in projected.content[-1]
+    text_total = sum(len(item.encode("utf-8")) for item in projected.content if isinstance(item, str))
+    assert len(json.dumps(projected.return_value).encode("utf-8")) + text_total <= 512
+    if overflow == "spill":
+        ref_json, _ = projected.content[-1].split("output_file=", 1)[1].split("]\n", 1)
+        ref = json.loads(ref_json)
+        assert writes == [Path(ref["path"])]
+        assert json.loads(writes[0].read_bytes()) == {"return_value": "ok", "content": texts}
+    else:
+        assert "output_file=unavailable]\n" in projected.content[-1] and not writes
+
+
 async def test_native_tool_return_fails_if_minimum_disclosure_would_not_fit() -> None:
     from pydantic_ai.exceptions import ToolFailed
 
