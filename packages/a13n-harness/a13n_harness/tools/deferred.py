@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -46,6 +47,11 @@ class DeferredToolCall:
     def forwarded(self) -> bool:
         return self.model_call.tool_call_id != self.target_call.tool_call_id
 
+    @property
+    def gated(self) -> bool:
+        """A native definition gate shares its model call ID with the target."""
+        return not self.forwarded and self.model_call.tool_name != self.target_call.tool_name
+
 
 @dataclass(kw_only=True)
 class DeferredToolRequests:
@@ -57,7 +63,7 @@ class DeferredToolRequests:
 
     def __post_init__(self) -> None:
         if any(item.terminal for item in (*self.calls, *self.approvals)) and (
-            len(self.calls) != 1 or self.approvals or self.calls[0].forwarded
+            len(self.calls) != 1 or self.approvals or self.calls[0].forwarded or self.calls[0].gated
         ):
             raise ValueError("A terminal output must be the only call in its deferred batch")
 
@@ -164,6 +170,7 @@ class DeferredInputState:
     pending: DeferredToolResume | None = None
     # Current-step associations are observations, not another executable registry.
     calls: dict[str, DeferredToolCall] = field(default_factory=dict)
+    gate_calls: dict[str, ToolCallPart] = field(default_factory=dict)
     metadata: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def record_metadata(self, call_id: str, metadata: Mapping[str, Any]) -> None:
@@ -188,7 +195,7 @@ class DeferredInputState:
                 item = self.calls.get(part.tool_call_id)
                 if item is None:
                     raise RunError("Deferred call has no captured identity.", code="deferred_request_missing")
-                if not item.forwarded:
+                if not item.forwarded and not item.gated:
                     item = replace(item, model_call=part, target_call=part)
                 target_id = item.target_call.tool_call_id
                 metadata[target_id] = {
@@ -253,10 +260,16 @@ def preflight_deferred_resume(
             "Deferred results must exactly cover their request categories.",
             code="deferred_results_incomplete",
         )
-    for approval in detached.results.approvals.values():
+    for item in detached.requests.approvals:
+        approval = detached.results.approvals[item.target_call.tool_call_id]
         if type(approval) is not bool and not isinstance(approval, ToolApproved | ToolDenied):
             raise RunError(
                 "Deferred approval results must use the native approval value types.",
+                code="deferred_approval_invalid",
+            )
+        if item.gated and isinstance(approval, ToolApproved) and approval.override_args is not None:
+            raise RunError(
+                "A definition-gated tool call must be approved or denied without argument overrides.",
                 code="deferred_approval_invalid",
             )
     from a13n_harness.tools.identity import source_tool_id
@@ -365,7 +378,17 @@ def validate_deferred_requests(requests: DeferredToolRequests) -> tuple[set[str]
         try:
             require_finite_json(model.args_as_dict())
             require_finite_json(target.args_as_dict())
-            if not model.tool_name or not target.tool_name or (not item.forwarded and model != target):
+            if not model.tool_name or not target.tool_name:
+                raise ValueError("Tool name is missing")
+            if item.gated:
+                args = model.args_as_dict()
+                if (
+                    args.get("tool_name") != target.tool_name
+                    or not isinstance(encoded := args.get("args_json"), str)
+                    or json.loads(encoded) != target.args_as_dict()
+                ):
+                    raise ValueError("Inconsistent gated call")
+            elif not item.forwarded and model != target:
                 raise ValueError("Inconsistent direct call")
         except (TypeError, ValueError, RecursionError) as exc:
             raise RunError("Deferred call association is invalid.", code="deferred_request_invalid") from exc

@@ -16,6 +16,7 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
     ModelSettingsDeltaPart,
+    StatePart,
     SystemPromptPart,
     TextPart,
     ThinkingPart,
@@ -47,6 +48,7 @@ from pydantic_core import PydanticSerializationError
                     SystemPromptPart("budget", scope="request", metadata={"owner": "test"}),
                     ModelSettingsDeltaPart(settings={"thinking": "high"}, top_level=True),
                     CompactionPart("portable summary", metadata={"owner": "test"}),
+                    StatePart(key="cart", content="two items"),
                 ]
             ),
             ModelResponse(parts=[TextPart("ok")], canonical_system="openai"),

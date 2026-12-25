@@ -41,7 +41,7 @@ dependencies = [
     "packaging>=24,<25.1",
     "prometheus-client>=0.21,<0.28",
     "pydantic[email]>=2.12,<3",
-    "pydantic-ai-slim==2.82.*",
+    "pydantic-ai-slim==2.84.*",
     "pydantic-core>=2.41,<3",
     "psycopg[binary]>=3.2,<3.4",
     "python-multipart>=0.0.32,<0.1",

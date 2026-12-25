@@ -220,6 +220,10 @@ async def resolve(
                 registry=registry,
                 field="reviewer.model_settings",
             )
+        connections = await connection_info(
+            session, scope.workspace_id, [item.connection_id for item in config.connection_tools]
+        )
+        definition.validate_tool_search_connections(config, connections)
         return ResolvedAgent(
             agent_id=agent_id,
             definition_id=definition_id,
@@ -231,9 +235,7 @@ async def resolve(
             media=await resolve_readers(
                 scope.workspace_id, config.media_understanding, defaults, model, registry=registry
             ),
-            connections=await connection_info(
-                session, scope.workspace_id, [item.connection_id for item in config.connection_tools]
-            ),
+            connections=connections,
             subagents=subagents,
             auto_prompt_cache=registry.auto_prompt_cache,
         )

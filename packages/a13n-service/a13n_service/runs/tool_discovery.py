@@ -19,7 +19,7 @@ def native_discovery(
     if not isinstance(config.tool_search, NativeToolSearch):
         return None
     selected = config.tool_search.sources
-    discovered = definition.discovered_connections(config)
+    discovered = definition.discovered_connections(config, connections)
     prefixes = tuple(
         source_tool_prefix(item.connection_id, kind="mcp" if connections[item.connection_id].type == "mcp" else "tool")
         for item in config.connection_tools

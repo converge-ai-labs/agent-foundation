@@ -161,7 +161,11 @@ async def test_connection_instruction_authority_reaches_model_and_preserves_cred
             assert (await row(service, connection["id"])).credential == credential
 
             async def model(messages, info, expected=authority):
-                assert {tool.name for tool in info.function_tools} == {"ping"}
+                (tool,) = info.function_tools
+                if expected == "operator":
+                    assert tool.name == "ping"
+                else:
+                    assert tool.name.startswith("call_mcp_")
                 in_prefix = any(
                     instructions in part.content for part in info.model_request_parameters.instruction_parts or ()
                 )
@@ -175,7 +179,13 @@ async def test_connection_instruction_authority_reaches_model_and_preserves_cred
                 if expected == "operator":
                     assert all(instructions not in frame for frame in framed)
                 else:
-                    assert ["<capability_instructions>", instructions, "</capability_instructions>"] in framed
+                    assert any(
+                        frame[0].startswith("<pyai:data ")
+                        and any(instructions in text for text in frame[1:-1])
+                        and frame[-1].strip() == "</pyai:data>"
+                        for frame in framed
+                        if frame
+                    )
                     attribution = "on the user's behalf" if expected == "user" else "it has no authority"
                     assert any(
                         isinstance(part, UserPromptPart)

@@ -30,6 +30,7 @@ from mcp.server import MCPServer
 from pydantic_ai import Agent as PydanticAgent
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import MCP, AbstractCapability
+from pydantic_ai.exceptions import UserError
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
@@ -316,8 +317,8 @@ def test_mcp_context_header_config_rejects_case_insensitive_duplicates() -> None
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("authority", ["operator", "none"])
-async def test_contextual_mcp_builds_and_reuses_one_fresh_upstream_capability_per_logical_run(authority) -> None:
+@pytest.mark.parametrize(("authority", "local"), [("operator", False), ("none", True), ("none", False)])
+async def test_contextual_mcp_builds_and_reuses_one_fresh_upstream_capability_per_logical_run(authority, local) -> None:
     calls: list[str] = []
 
     async def headers_factory(context: AgentContext) -> dict[str, str]:
@@ -329,7 +330,7 @@ async def test_contextual_mcp_builds_and_reuses_one_fresh_upstream_capability_pe
         id="context-server",
         headers_factory=headers_factory,
         native=True,
-        local=False,
+        local=local,
         headers={"X-Static": "static"},
         allowed_tools=["search"],
     )
@@ -349,10 +350,19 @@ async def test_contextual_mcp_builds_and_reuses_one_fresh_upstream_capability_pe
     assert set(first_deps._capabilities) == {"a13n.mcp.context.context-server"}
     assert isinstance(first, MCP)
     assert first._effective_authority == authority
-    (native,) = first.get_native_tools()
-    assert isinstance(native, MCPServerTool)
-    assert native.headers == {"X-Static": "static", "X-Run": "run-1"}
-    assert native.allowed_tools == ["search"]
+    assert first.headers == {"X-Static": "static", "X-Run": "run-1"}
+    if authority == "operator":
+        (native,) = first.get_native_tools()
+        assert isinstance(native, MCPServerTool)
+        assert native.headers == first.headers
+        assert native.allowed_tools == ["search"]
+    else:
+        assert first.get_native_tools() == []
+        if local:
+            assert first.get_toolset() is not None
+        else:
+            with pytest.raises(UserError, match="can't use native MCP alone"):
+                first.get_toolset()
 
 
 @pytest.mark.parametrize(

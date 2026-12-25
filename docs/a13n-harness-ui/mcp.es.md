@@ -53,6 +53,8 @@ Habilita el servidor agregando `mcp_servers: [mcp-docs]` a un Agente (`agents/*.
 
 Configura `authority` en el recurso o dentro de una entrada con nombre de `mcpServers`. Para editar un servidor en la WebUI, abre **Settings → Connections**, selecciona el servidor y cambia **Advanced → Server instructions**. El editor mantiene ocultas las credenciales guardadas y no altera los permisos de las herramientas.
 
+Con `user` o `none`, el modelo lee el catálogo de herramientas como datos y las invoca mediante una pasarela local de definiciones (Definition Gate). La herramienta de destino conserva su identidad y sus permisos. El MCP nativo del proveedor, los grupos explícitos de Proxy Tool Search y las sesiones Live requieren `operator`. Cada llamada exitosa a través de la pasarela consume dos unidades de `tool_calls_limit`. Al aprobarla no se pueden cambiar los argumentos originales.
+
 La función Roots de MCP permite que el servidor descubra los directorios locales guardados del Hilo por nombre y URI `file://`. Incluye los directorios locales de Hilos sin Proyecto y excluye las vinculaciones con dispositivos. Los cambios en un Proyecto solo afectan a los valores predeterminados de los Hilos nuevos. Para actualizar un Hilo existente, usa **Apply Project environments**.
 
 Tras actualizar Harness UI, los servidores stdio existentes sin este campo empiezan a recibir las raíces. Configura `expose_roots: false` para no compartir las rutas con un servidor que se ejecuta como comando. Activa `expose_roots: true` solo en servidores HTTP a los que confiarías rutas locales absolutas. Este campo se configura en el recurso o en una entrada con nombre de `mcpServers`.

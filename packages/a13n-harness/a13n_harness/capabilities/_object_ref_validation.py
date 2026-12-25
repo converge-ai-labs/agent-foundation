@@ -12,6 +12,7 @@ from typing import Any, cast
 
 from pydantic import JsonValue, TypeAdapter
 from pydantic.plugin._schema_validator import PluggableSchemaValidator
+from pydantic_ai._function_schema import _ModelChosenValueValidator, resetting_file_url_force_download
 from pydantic_core import SchemaValidator, core_schema
 
 from a13n_harness.errors import DefinitionError
@@ -54,10 +55,10 @@ class ReferenceValidator:
 
     @classmethod
     def create(cls, original: Any) -> ReferenceValidator:
-        validator = original
-        # Pydantic's plugin wrapper has no public schema export. This one private
-        # unwrap is isolated here and covered by compatibility tests against the
-        # pinned dependency line. Never reconstruct types from JSON Schema.
+        # Pydantic AI validates model-chosen values in a scope that resets FileUrl.force_download.
+        resets_force_download = type(original) is _ModelChosenValueValidator
+        validator = original.validator if resets_force_download else original
+        # Pydantic's plugin wrapper has no public schema export. Never reconstruct types from JSON Schema.
         if isinstance(validator, PluggableSchemaValidator):
             validator = validator._schema_validator
         if not isinstance(validator, SchemaValidator):
@@ -66,7 +67,10 @@ class ReferenceValidator:
                 code="object_ref_validator_unsupported",
             )
         arguments = cast(tuple[Any, ...], validator.__reduce__()[1])
-        return cls(original, SchemaValidator(_widen(arguments[0]), *arguments[1:]))
+        references = SchemaValidator(_widen(arguments[0]), *arguments[1:])
+        if resets_force_download:
+            references = resetting_file_url_force_download(references)
+        return cls(original, references)
 
     def validate_python(self, value: Any, **kwargs: Any) -> Any:
         validator = self.references if contains_object_ref(value) else self.original

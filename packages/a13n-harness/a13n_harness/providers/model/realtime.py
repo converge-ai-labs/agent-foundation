@@ -151,7 +151,7 @@ def prepare_live_desktop_settings(
 
 
 def reconnecting_send(session: RealtimeSession, error: BaseException) -> bool:
-    # Match RealtimeSession.send_audio in Pydantic AI 2.82. There is no public reconnect-in-progress flag.
+    # Match RealtimeSession.send_audio in Pydantic AI 2.84. There is no public reconnect-in-progress flag.
     connection = session._connection
     return (
         isinstance(error, RealtimeError)

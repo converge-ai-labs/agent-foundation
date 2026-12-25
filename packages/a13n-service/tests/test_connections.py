@@ -1756,6 +1756,7 @@ async def test_composio_account_is_set_up_through_hosted_flow_and_runs_its_pinne
 async def test_two_github_connections_dispatch_the_same_native_action_by_prefix(service, monkeypatch) -> None:
     from a13n_service.resources.agents.definition import connection_tool_prefixes
     from a13n_service.resources.agents.schemas import AgentConfig
+    from a13n_service.resources.agents.validation import connection_info
 
     from .test_agents import create_agent, create_model, revision_config
 
@@ -1790,7 +1791,9 @@ async def test_two_github_connections_dispatch_the_same_native_action_by_prefix(
                 workspace,
                 config.connection_tools,
                 {},
-                tool_prefixes=connection_tool_prefixes(config),
+                tool_prefixes=connection_tool_prefixes(
+                    config, await connection_info(session, workspace.workspace_id, [personal["id"], work["id"]])
+                ),
                 authority=execution_authority(actor, workspace),
             )
         dispatches: list[ToolDispatch] = []

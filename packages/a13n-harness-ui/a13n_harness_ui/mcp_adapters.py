@@ -121,8 +121,7 @@ class HarnessUiMCP(MCPServer):
         return capability(
             id=self._recipe.server_id,
             native=False,
-            # MCP accepts any AbstractToolset at runtime, not just MCPToolset.
-            local=local,  # ty: ignore[invalid-argument-type]
+            local=local,
         )
 
     async def _start_toolset(

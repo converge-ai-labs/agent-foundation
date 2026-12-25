@@ -294,6 +294,10 @@ class ContextualMCP(NativeMCP[AgentContext]):
         self.description = description
         self.defer_loading = defer_loading
 
+    def get_toolset(self) -> None:
+        # Only the replacement has a local client to which upstream can apply its authority rules.
+        return None
+
     async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
         cache_id = f"a13n.mcp.context.{self._recipe.capability_id}"
         existing = ctx.deps._run_capability(cache_id)
@@ -656,8 +660,7 @@ class _UnavailableMCP(NativeMCP[AgentContext]):
         super().__init__(
             id=server_id,
             native=False,
-            # MCP accepts any AbstractToolset at runtime, not just MCPToolset.
-            local=UnavailableMCPToolset(server_id, selected_tools),  # ty: ignore[invalid-argument-type]
+            local=UnavailableMCPToolset(server_id, selected_tools),
         )
 
     def get_instructions(self) -> str:
@@ -726,8 +729,7 @@ class MCPServer(NativeMCP[AgentContext]):
         super().__init__(
             id=id,
             native=False,
-            # MCP accepts any AbstractToolset at runtime, not just MCPToolset.
-            local=FunctionToolset(id=id),  # ty: ignore[invalid-argument-type]
+            local=FunctionToolset(id=id),
             defer_loading=defer_loading,
         )
         self._prepare = prepare
