@@ -50,6 +50,8 @@ curl -X POST "${A13N_SERVICE_URL%/}/api/v1/memories" \
 
 运行启动时若启用了 `recall`（默认 `true`），会自动检索并注入最相关的前若干条记录（`memory.recall_limit`，默认 5 条）。可通过 `/api/v1/memories/{id}/records` 直接管理记录：`GET`（分页列表）、`POST .../search`（`{query}`）、`POST`（`{text}`）、`PUT .../{record_id}`（`{text}`）与 `DELETE .../{record_id}`。
 
+如果 Supermemory 创建或更新记录的响应中包含 `"indexing": true`，请保留返回的 ID。此时写入已被接受，搜索结果可能仍显示之前的状态。请等新文本出现后再编辑或删除该记录。重复创建可能产生重复记录。
+
 ## 在线程上挂载记忆
 
 携带**线程**的 `If-Match` 在单个线程上挂载最多 8 个独立记忆（也可在智能体 `config.memory_mounts` 中设置默认挂载）：

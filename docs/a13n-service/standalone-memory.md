@@ -50,6 +50,8 @@ For Supermemory, use `type: "supermemory"` on both the provider and the memory. 
 
 At run start, `recall` (default `true`) injects the top matching records (`memory.recall_limit`, default 5). Manage records directly via `/api/v1/memories/{id}/records`: `GET` (paginate), `POST .../search` (`{query}`), `POST` (`{text}`), `PUT .../{record_id}` (`{text}`), and `DELETE .../{record_id}`.
 
+When a Supermemory create or update response includes `"indexing": true`, keep the returned ID. Supermemory has accepted the write and search may still show the previous state. Wait for the record to appear with the new text before editing or deleting it. Repeating a create can add a duplicate.
+
 ## Mount a memory on a thread
 
 Attach up to 8 standalone memories per thread using the **thread's** `If-Match` (or set agent-wide defaults in `agent.config.memory_mounts`):

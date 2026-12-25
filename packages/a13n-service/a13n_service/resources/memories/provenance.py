@@ -99,6 +99,8 @@ async def views(storage: Storage, memory_id: str, items: Sequence[MemoryRecord])
             }
             by_id = {row.record_id: row for row in rows}
             for item in result:
+                if item.indexing:  # The submitted text is not a provider readback yet.
+                    continue
                 if (row := by_id.get(item.id)) is not None:
                     item.provenance = MemoryRecordProvenance(
                         created=_source(row, "created", names) if row.created_confirmed_at is not None else None,

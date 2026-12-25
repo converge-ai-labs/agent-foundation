@@ -7,6 +7,7 @@ import secrets
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime
+from itertools import islice
 from typing import Annotated
 from urllib.parse import quote
 
@@ -16,6 +17,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    JsonValue,
     SecretStr,
     StringConstraints,
     ValidationError,
@@ -66,6 +68,10 @@ class _Source(BaseModel):
     id: str = Field(min_length=1, max_length=255)
 
 
+class _Receipt(_Source):
+    status: str | None = None
+
+
 class _System(BaseModel):
     status: str
     updated_at: datetime | None = Field(None, alias="updatedAt")
@@ -73,14 +79,22 @@ class _System(BaseModel):
 
 class _Document(_Source):
     content: str | None
+    metadata: dict[str, JsonValue] | None = None
     system: _System
 
     def record(self, score: float | None = None) -> MemoryRecord:
         if self.content is None:
             raise _unavailable()
+        text = self.content
+        metadata = dict(self.metadata or {})
+        # v5 trims the source text. Restore only whitespace saved by this adapter.
+        match metadata.pop("a13n_padding", None):
+            case [str(left), str(right)] if not left.strip() and not right.strip():
+                if len(left) + len(text) + len(right) <= 8000 and text == text.strip():
+                    text = left + text + right
         return MemoryRecord(
             id=self.id,
-            text=self.content,
+            text=text,
             score=score,
             updated_at=self.system.updated_at,
         )
@@ -177,9 +191,10 @@ class _SupermemoryStore:
         return document
 
     @asynccontextmanager
-    async def _mutation(self, record_id: str | None = None) -> AsyncGenerator[None]:
+    async def _mutation(self, record_id: str | None = None) -> AsyncGenerator[_Document | None]:
         """Share one deadline across the ownership check, mutation and confirmation reads."""
         timeout = self._http.timeout.read
+        document = None
         writing = False
         try:
             with anyio.fail_after(30 if timeout is None else timeout):
@@ -190,43 +205,49 @@ class _SupermemoryStore:
                     if document.system.status in _PROCESSING:
                         raise _unavailable()
                 writing = True
-                yield
+                yield document
         except TimeoutError:
             raise (_unconfirmed() if writing else _unavailable()) from None
 
     async def search(self, query: str, *, limit: int) -> tuple[MemoryRecord, ...]:
+        if limit <= 0:
+            return ()
         body: dict[str, object] = {
             "query": query,
             "searchMode": "hybrid",
             "include": {"documents": True},
-            "limit": min(limit, 100),
         }
-        result = await self._request("POST", "/search", _Search, body=body)
-        assert result is not None
-        # Both chunks and learned facts can match the same source. Keep its first rank.
-        scores: dict[str, float] = {}
-        for hit in result.results:
-            if hit.included and hit.included.document:
-                scores.setdefault(hit.included.document.id, hit.similarity)
-                if len(scores) == limit:
-                    break
-
+        # The API limits hits, but a record can have several matching chunks and facts.
         records: dict[str, MemoryRecord] = {}
-        limiter = anyio.CapacityLimiter(5)
+        scores: dict[str, float] = {}
 
         async def resolve(record_id: str) -> None:
-            async with limiter:
-                document = await self._get(record_id)
-                if document is not None and document.content is not None:
-                    records[record_id] = document.record(scores[record_id])
+            document = await self._get(record_id)
+            if document is not None and document.content is not None:
+                records[record_id] = document.record(scores[record_id])
 
-        try:
-            async with anyio.create_task_group() as tasks:
-                for record_id in scores:
-                    tasks.start_soon(resolve, record_id)
-        except* MemoryStoreError:
-            raise _unavailable() from None
-        return tuple(records[key] for key in scores if key in records)
+        window = min(limit * 2, 100)
+        while True:
+            body["limit"] = window
+            result = await self._request("POST", "/search", _Search, body=body)
+            assert result is not None
+            candidates = []
+            for hit in result.results:
+                if hit.included and hit.included.document and hit.included.document.id not in scores:
+                    key = hit.included.document.id
+                    scores[key] = hit.similarity
+                    candidates.append(key)
+            remaining = iter(candidates)
+            try:
+                while batch := list(islice(remaining, min(5, limit - len(records)))):
+                    async with anyio.create_task_group() as tasks:
+                        for key in batch:
+                            tasks.start_soon(resolve, key)
+            except* MemoryStoreError:
+                raise _unavailable() from None
+            if len(records) == limit or len(result.results) < window or window == 100:
+                return tuple(records[key] for key in scores if key in records)
+            window = min(2 * window, 100)
 
     async def list(self, *, limit: int, cursor: str | None = None) -> RecordPage:
         # Supermemory's raw cursors require a constant limit. A record offset permits resizing pages.
@@ -255,40 +276,63 @@ class _SupermemoryStore:
 
     async def _write(self, record_id: str | None, text: str) -> MemoryRecord:
         validate_record_text(text, max_chars=8000)
-        body: dict[str, object] = {"content": text, "taskType": "memory"}
+        content = text.strip()
+        body: dict[str, object] = {"content": content, "taskType": "memory"}
+        tags: dict[str, list[str]] = {}
         if record_id is None:
             # Reusing a caller-defined ID would append to an existing source.
             body["id"] = "rec_" + secrets.token_urlsafe(16)
             method, path = "POST", "/document"
         else:
             method, path = "PATCH", _path(record_id)
-        async with self._mutation(record_id):
+        async with self._mutation(record_id) as previous:
+            if content != text:
+                left, _, right = text.partition(content)
+                tags["a13n_padding"] = [left, right]
+            elif previous and "a13n_padding" in (previous.metadata or {}):
+                # PATCH merges metadata, so remove any previous padding.
+                tags["a13n_padding"] = []
+            if tags:
+                body["metadata"] = tags
             source = await self._request(
-                method, path, _Source, body=body, write=True, allow_missing=record_id is not None
+                method, path, _Receipt, body=body, write=True, allow_missing=record_id is not None
             )
             if source is None:
                 raise _missing()
-            if record_id is not None and source.id != record_id:
+            if source.id != (body["id"] if record_id is None else record_id):
                 raise _unconfirmed()
-            return await self._confirm(source.id, text)
+            if source.status not in _PROCESSING and source.status not in (None, "done"):
+                raise _unconfirmed()
+            # Allow quick writes to become immediately readable without turning a
+            # queued receipt into a failed tool call when indexing takes longer.
+            remaining = anyio.current_effective_deadline() - anyio.current_time()
+            with anyio.move_on_after(min(1.0, remaining / 2)):
+                confirmed = await self._confirm(source.id, text)
+                if confirmed is not None:
+                    return confirmed
+            if source.status not in _PROCESSING:
+                raise _unconfirmed()
+            return MemoryRecord(id=source.id, text=text, indexing=True)
 
-    async def _confirm(self, record_id: str, text: str) -> MemoryRecord:
-        # Indexed chunks are enough for hybrid recall. Learned memories can form later.
+    async def _confirm(self, record_id: str, text: str) -> MemoryRecord | None:
         delay = 0.1
-        try:
-            while True:
+        while True:
+            try:
                 document = await self._get(record_id)
-                if document is None:
-                    break
-                if document.system.status == "done" and document.content == text:
-                    return document.record()
-                if document.system.status not in _PROCESSING:
-                    break
-                await anyio.sleep(delay)
-                delay = min(1.0, delay * 2)
-        except MemoryStoreError:
-            raise _unconfirmed() from None
-        raise _unconfirmed()
+            except MemoryStoreError as error:
+                if error.code == "unavailable":
+                    return None
+                raise _unconfirmed() from None
+            if document is not None and document.system.status not in _PROCESSING:
+                break
+            await anyio.sleep(delay)
+            delay *= 2
+        if document.system.status != "done" or document.content is None:
+            raise _unconfirmed()
+        record = document.record()
+        if record.text != text:
+            raise _unconfirmed()
+        return record
 
     async def delete(self, record_id: str) -> None:
         async with self._mutation(record_id):

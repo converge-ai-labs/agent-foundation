@@ -70,6 +70,7 @@ def test_invalid_namespace(namespace: str) -> None:
 async def test_each_add_has_a_fresh_source_and_patch_replaces_it_without_waiting_for_dreaming() -> None:
     sources: dict[str, str] = {}
     processing: set[str] = set()
+    tags: dict[str, dict[str, object]] = {}
 
     def handle(request: httpx2.Request) -> httpx2.Response:
         path = request.url.path
@@ -78,7 +79,7 @@ async def test_each_add_has_a_fresh_source_and_patch_replaces_it_without_waiting
             if key in processing:
                 processing.remove(key)
                 return httpx2.Response(200, json=_doc(key, None, "indexing"))
-            return httpx2.Response(200, json=_doc(key, sources[key]))
+            return httpx2.Response(200, json={**_doc(key, sources[key]), "metadata": tags[key]})
         body = json.loads(request.content)
         if request.method == "POST":
             assert path == f"/ns/{_NS}/document"
@@ -87,18 +88,20 @@ async def test_each_add_has_a_fresh_source_and_patch_replaces_it_without_waiting
         else:
             key = path.split("/")[-1]
             assert request.method == "PATCH" and key in sources
-        assert body == {"content": body["content"], "taskType": "memory"}
-        sources[key] = body["content"]
+        assert body["taskType"] == "memory"
+        tags.setdefault(key, {}).update(body.get("metadata", {}))
+        sources[key] = body["content"].strip()
         processing.add(key)
         return httpx2.Response(200, json={"id": key, "status": "queued"})
 
     async with _store(handle) as store:
-        text = "  绿茶\nno sugar  "
+        text = "  绿茶\nno sugar\n"
         first = await store.add(text)
         second = await store.add(text)
         assert first.id != second.id and first.text == second.text == text
+        assert await store.update(first.id, "coffee\n") == MemoryRecord(first.id, "coffee\n")
         assert await store.update(first.id, "coffee") == MemoryRecord(first.id, "coffee")
-        assert sources == {first.id: "coffee", second.id: text}
+        assert sources == {first.id: "coffee", second.id: text.strip()}
 
 
 async def test_hybrid_search_resolves_distinct_sources_in_rank_order_with_exact_text() -> None:
@@ -107,10 +110,12 @@ async def test_hybrid_search_resolves_distinct_sources_in_rank_order_with_exact_
     def handle(request: httpx2.Request) -> httpx2.Response:
         if request.method == "POST":
             assert request.url.path.endswith("/search")
-            assert json.loads(request.content) == {
+            body = json.loads(request.content)
+            window = body.pop("limit")
+            assert 1 <= window <= 100
+            assert body == {
                 "query": "drinks",
                 "searchMode": "hybrid",
-                "limit": 5,
                 "include": {"documents": True},
             }
             return httpx2.Response(
@@ -122,7 +127,7 @@ async def test_hybrid_search_resolves_distinct_sources_in_rank_order_with_exact_
                         {"id": "orphan", "similarity": 0.7},
                         {"id": "gone", "similarity": 0.6, "included": {"document": {"id": "deleted"}}},
                         {"id": "other", "similarity": 0.5, "included": {"document": {"id": "b"}}},
-                    ]
+                    ][:window]
                 },
             )
         key = request.url.path.split("/")[-1]
@@ -132,11 +137,36 @@ async def test_hybrid_search_resolves_distinct_sources_in_rank_order_with_exact_
         return httpx2.Response(200, json=_doc(key, {"a": "  green tea\n", "b": "Coffee"}[key]))
 
     async with _store(handle) as store:
-        assert await store.search("drinks", limit=5) == (
+        assert await store.search("drinks", limit=2) == (
             MemoryRecord("a", "  green tea\n", 0.9),
             MemoryRecord("b", "Coffee", 0.5),
         )
         assert sorted(fetched) == ["a", "b", "deleted"]
+
+
+@pytest.mark.parametrize("readback", ["queued", "unavailable", "missing"])
+async def test_queued_mutations_return_the_receipt_while_indexing_continues(readback: str) -> None:
+    writes = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET":
+            key = request.url.path.split("/")[-1]
+            if key == "existing" and len(writes) == 1:
+                return httpx2.Response(200, json=_doc(key, "old"))
+            if readback == "unavailable":
+                raise httpx2.ReadTimeout("index read timed out")
+            if readback == "missing":
+                return httpx2.Response(404)
+            return httpx2.Response(200, json=_doc(key, None, "queued"))
+        key = json.loads(request.content).get("id", "existing")
+        writes.append(key)
+        return httpx2.Response(200, json={"id": key, "status": "queued"})
+
+    async with _store(handle, timeout=0.1) as store:
+        added = await store.add("tea")
+        assert added == MemoryRecord(writes[0], "tea", indexing=True)
+        assert await store.update("existing", "coffee") == MemoryRecord("existing", "coffee", indexing=True)
+        assert writes == [added.id, "existing"]
 
 
 async def test_list_resizes_pages_and_skips_unpublished_sources() -> None:
@@ -216,7 +246,7 @@ async def test_delete_checks_individual_failure_even_on_http_success() -> None:
         await store.delete("a")
 
 
-@pytest.mark.parametrize("failure", ["transport", "malformed", "server", "changed", "failed", "timeout"])
+@pytest.mark.parametrize("failure", ["transport", "malformed", "server", "changed", "failed", "timeout", "wrong_id"])
 async def test_uncertain_writes_are_never_retried(failure: str) -> None:
     writes = 0
 
@@ -230,9 +260,12 @@ async def test_uncertain_writes_are_never_retried(failure: str) -> None:
                 return httpx2.Response(200, content=b"{")
             if failure == "server":
                 return httpx2.Response(503)
-            return httpx2.Response(200, json={"id": "a"})
+            key = json.loads(request.content)["id"]
+            if failure == "wrong_id":
+                return httpx2.Response(200, json={"id": "foreign", "status": "queued"})
+            return httpx2.Response(200, json={"id": key} if failure == "timeout" else {"id": key, "status": "queued"})
         state = {"changed": "done", "failed": "failed", "timeout": "queued"}[failure]
-        return httpx2.Response(200, json=_doc("a", "trimmed", state))
+        return httpx2.Response(200, json=_doc(request.url.path.split("/")[-1], "trimmed", state))
 
     async with _store(handle, timeout=0.03 if failure == "timeout" else 5) as store:
         with anyio.fail_after(2), pytest.raises(MemoryStoreError) as exc:

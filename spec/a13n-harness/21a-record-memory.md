@@ -23,7 +23,7 @@ The Harness owns the store contract, the Memory Provider definition type, the Me
 
 ## Store Contract
 
-`RecordStore` is bound to one memory's namespace. A record is `MemoryRecord(id, text, score=None, updated_at=None)`; `score` is the backend's similarity for a search result.
+`RecordStore` is bound to one memory's namespace. A record is `MemoryRecord(id, text, score=None, updated_at=None, indexing=False)`; `score` is the backend's similarity for a search result.
 
 | Operation                     | Contract                                                                                                  |
 | ----------------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -68,8 +68,9 @@ Both talk to mem0 over REST with the same rules:
 `SUPERMEMORY` (type `supermemory`) uses [Supermemory v5](https://supermemory.ai/docs/v5/api-reference/overview) with `SupermemoryConfiguration.base_url` (default `https://api.supermemory.ai`) and a required `SupermemoryCredential(api_key)` sent as a Bearer token. All paths below are relative to `/ns/{namespace}`. A namespace has 1 to 100 ASCII letters, digits, underscores, colons or hyphens.
 
 - Each `add` uses a fresh source ID with `POST /document`. A source can yield several learned memories. The record keeps the source's public ID and full text. `update` replaces the text with `PATCH /document/{id}`. Both submit 1 to 8000 characters with `taskType: "memory"`.
-- Within the HTTP client's read timeout (30 seconds if unset), both writes poll `GET /document/{id}` for `system.status: "done"` and verify the exact text. A lost or mismatched confirmation raises `write_unconfirmed`. Memory formation (`system.dreamingStatus`) can finish later.
-- `POST /search` requests hybrid hits with source documents included. Resolve each distinct source in first-hit order with its first similarity score. Skip hits without a source, deleted sources and unpublished content. `POST /list/documents` includes published content, skips null content and uses a record offset for paging. An absent namespace lists as empty.
+- Both writes check the receipt ID and poll `GET /document/{id}` for up to one second within the mutation deadline. On `system.status: "done"` the store verifies the exact text. The adapter preserves leading and trailing whitespace in private `a13n_padding` metadata and restores it on reads. Memory formation (`system.dreamingStatus`) can finish later.
+- When a valid processing receipt is still pending at the end of the read window, return the ID and submitted text with `indexing=True`. This acknowledges acceptance without promising search visibility. A lost receipt, mismatched ID, failed processing or mismatched published text raises `write_unconfirmed`.
+- `POST /search` requests hybrid hits with source documents included. Resolve each distinct source in first-hit order with its first similarity score. If duplicate or unavailable hits leave too few records, widen a full result window up to 100 hits. Skip hits without a source, deleted sources and unpublished content. `POST /list/documents` includes published content, skips null content and uses a record offset for paging. An absent namespace lists as empty.
 - Before update or delete, a scoped read must find the requested ID. Missing IDs raise `record_not_found` and processing sources raise `unavailable`. `DELETE /document` sends one ID and requires one deletion with no per-ID errors. A refused change raises `unavailable`. An ambiguous mutation raises `write_unconfirmed`.
 - `purge` deletes the whole namespace with `DELETE /ns/{namespace}` and accepts confirmed deletion or absence. A busy namespace raises `unavailable` for later delivery.
 
@@ -96,7 +97,7 @@ The Capability's ID is `RECORD_MEMORY_CAPABILITY_ID` (`a13n.memory.record`). Its
 | `memory_record_delete` | `memory.record.delete` | Deletes a record                                                                 | write  | `delete` |
 
 - A tool is offered when it is enabled and some mount's access allows it. Its `memory` enum lists exactly those mounts, and each call checks the mount again: an unknown name fails with `unknown_memory`, and a write to a `read` mount fails with `forbidden`.
-- A record in a result has `id`, `text`, and, when the store reports them, `score` and `updated_at`. Writes return the record's `id`.
+- A record in a result has `id`, `text`, and, when the store reports them, `score` and `updated_at`. Writes return the record's `id`. Add and update also return `indexing: true` when the provider is still indexing the accepted write.
 - `add` and `update` check the text with `validate_record_text` and `record_chars` before calling the store.
 - A failure is a native tool failure whose message is JSON: `{"error": code, "message": ...}`, where `code` is a store code, `unknown_memory`, or `forbidden`.
 

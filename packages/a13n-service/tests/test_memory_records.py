@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from a13n_harness.capabilities import DEFAULT_RECORD_GUIDE
+from a13n_harness.providers.memory import MemoryRecord
 from a13n_service.distribution import OSS
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.db import short_session, transaction
@@ -20,7 +21,7 @@ from a13n_service.tenancy.authorize import BUILT_IN_ROLES, Grant, Principal
 from sqlalchemy import func, select, update
 
 from .conftest import _signed_in
-from .records_support import BACKEND, FAKE_RECORDS, create_record_memory, with_fake_records
+from .records_support import BACKEND, FAKE_RECORDS, FakeRecordStore, create_record_memory, with_fake_records
 from .test_app_plugin_providers import APP, installed, set_app_enabled
 from .test_providers import Replying, add_workspace, serving
 
@@ -169,6 +170,25 @@ async def test_a_record_memory_needs_a_usable_enabled_provider(service) -> None:
     # A disabled provider also stops the records API of the memories that use it.
     listed = await service.client.get(f"{base}/{memory['id']}/records")
     assert listed.status_code == 422 and error(listed)["code"] == "disabled"
+
+
+async def test_pending_record_attribution_waits_for_published_text(
+    service: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = await with_fake_records(service)
+    memory = await create_record_memory(service, provider)
+    collection = f"{service.api}/memories/{memory['id']}/records"
+
+    async def accept(store: FakeRecordStore, text: str) -> MemoryRecord:
+        return MemoryRecord("pending", text, indexing=True)
+
+    monkeypatch.setattr(FakeRecordStore, "add", accept)
+    response = await service.client.post(collection, json={"text": "Tea.\n"})
+    assert response.status_code == 201
+    assert response.json()["indexing"] is True and response.json()["provenance"] is None
+    BACKEND.records["pending"] = (memory["namespace"], "Tea.\n")
+    [published] = (await service.client.get(collection)).json()["items"]
+    assert "indexing" not in published and published["provenance"]["content_matches"] is True
 
 
 async def test_records_are_listed_searched_and_edited_in_the_backend(service) -> None:  # type: ignore[no-untyped-def]

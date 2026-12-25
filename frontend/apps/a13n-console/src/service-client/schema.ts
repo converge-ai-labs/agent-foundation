@@ -13007,6 +13007,11 @@ export interface components {
     MemoryRecordView: {
       /** Id */
       id: string;
+      /**
+       * Indexing
+       * @default false
+       */
+      indexing?: boolean;
       provenance?: components["schemas"]["MemoryRecordProvenance"] | null;
       /** Score */
       score?: number | null;
