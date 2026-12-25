@@ -53,6 +53,8 @@ Activez le serveur en ajoutant `mcp_servers: [mcp-docs]` à un Agent (`agents/*.
 
 Définissez `authority` sur la ressource ou dans une entrée nommée de `mcpServers`. Pour modifier un serveur dans WebUI, ouvrez **Settings → Connections**, sélectionnez le serveur et modifiez **Advanced → Server instructions**. L’éditeur garde les identifiants enregistrés masqués et conserve les permissions d’outils.
 
+Avec `user` ou `none`, le modèle lit le catalogue d’outils comme des données et appelle les outils via une passerelle de définitions locale (Definition Gate). L’outil cible conserve son identité et ses autorisations. Le MCP natif du fournisseur, les groupes explicites de Proxy Tool Search et les sessions Live exigent `operator`. Chaque appel réussi via la passerelle compte pour deux unités dans `tool_calls_limit`. L’approbation ne permet pas de modifier les arguments d’origine.
+
 Avec MCP Roots, un serveur découvre le nom et l’URI `file://` des répertoires locaux enregistrés dans le Thread. Les répertoires des Threads sans Project sont inclus, tandis que les liaisons Device restent exclues. Modifier un Project change uniquement les valeurs par défaut des nouveaux Threads. Pour actualiser un Thread existant, utilisez **Apply Project environments**.
 
 Après une mise à niveau, les serveurs stdio existants qui ne précisent pas ce champ commencent à recevoir les racines. Avec `expose_roots: false`, vous gardez les chemins privés vis-à-vis d’un serveur lancé par commande. Pour un serveur HTTP, ne définissez `expose_roots: true` que si vous lui faites confiance avec vos chemins locaux absolus. Ce champ se règle sur la ressource ou dans une entrée nommée de `mcpServers`.

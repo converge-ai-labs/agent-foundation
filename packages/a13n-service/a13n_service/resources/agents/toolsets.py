@@ -39,6 +39,7 @@ from pydantic import (
     ValidationInfo,
     model_validator,
 )
+from pydantic_ai.messages import Authority
 from pydantic_core import InitErrorDetails
 
 from a13n_service.infra.errors import PublicInputError
@@ -703,6 +704,7 @@ class ConnectionInfo:
     name: str
     type: str
     tool_prefix: str | Literal[False] | None = None
+    authority: Authority = "operator"
 
 
 def connection_group_name(connection_id: str, prefix: str | bool | None = None) -> str:

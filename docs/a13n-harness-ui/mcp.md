@@ -53,6 +53,8 @@ Set `mcp_servers: [mcp-docs]` in `agents/*.yaml` or use `defaults.mcp_servers` i
 
 Set `authority` on the resource or inside a named `mcpServers` entry. To edit an existing server in the WebUI, open **Settings → Connections → MCP servers**, select the server, and change **Advanced → Server instructions**. The editor keeps saved credentials hidden and leaves tool permissions unchanged.
 
+At `user` or `none`, the model reads the tool catalog as data and invokes tools through a local definition gate. The target tool keeps its identity and permissions. Use `operator` for provider-native MCP, explicit Proxy Tool Search groups, or Live sessions. Each successful gated call uses two `tool_calls_limit` units, and approval cannot override the original arguments.
+
 MCP Roots let a server discover the Thread’s saved local directories by name and `file://` URI. This includes local directories on projectless Threads and excludes Device bindings. A Project edit only changes the defaults for new Threads; use **Apply Project defaults** to update an existing Thread.
 
 On upgrade, existing stdio servers without this field start receiving Roots. Set `expose_roots: false` to keep paths private from a command server. Set `expose_roots: true` only for HTTP servers you trust with local absolute paths. This field belongs at the resource level or inside a named `mcpServers` entry.

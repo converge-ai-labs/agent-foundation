@@ -11,7 +11,6 @@ from a13n_harness.tools.identity import source_tool_id
 from a13n_harness.tools.tool_search import grouped_tool_name
 from pydantic import JsonValue, TypeAdapter
 from pydantic_ai import ToolDenied, ToolFailed
-from pydantic_ai.tools import DeferredToolResults
 
 from a13n_service.resources.agents.toolsets import PLATFORM_SOURCE
 from a13n_service.runs.schemas import Approve, Deny, Failed, Pending, PendingCall, Resume, Returned
@@ -74,7 +73,7 @@ def fork_results(pending: Pending) -> Resume:
 
 
 def resume(requests: DeferredToolRequests, answers: Resume) -> DeferredToolResume:
-    results = DeferredToolResults(
+    results = requests.build_results(
         approvals={
             call_id: True if isinstance(answer, Approve) else ToolDenied(answer.reason or "The call was rejected")
             for call_id, answer in answers.approvals.items()

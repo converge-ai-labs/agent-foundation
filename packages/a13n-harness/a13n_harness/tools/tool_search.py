@@ -14,6 +14,7 @@ from pydantic_ai.toolsets import ToolsetTool
 
 from a13n_harness._handoff import HANDOFF_TOOL_METADATA_KEY
 from a13n_harness.context import AgentContext
+from a13n_harness.errors import DefinitionError
 from a13n_harness.tools.diagnostics import INVALID_ARGUMENT, system_error, tool_error_text
 
 PROXY_MEMBERSHIP_KEY = "a13n.tool_search.member"
@@ -166,8 +167,10 @@ def validate_proxy_target(definition: ToolDefinition) -> None:
             f"Tool {definition.name!r} is a provider-native fallback; select native=False, local=True for grouped MCP tools."
         )
     if definition.description_authority != "operator":
-        raise UserError(
-            f"Tool {definition.name!r} has below-operator definition authority; leave it outside ToolSearch so Pydantic AI can expose its local gate."
+        raise DefinitionError(
+            f"Tool {definition.name!r} has below-operator definition authority; leave it outside ToolSearch so Pydantic AI can expose its local gate.",
+            code="tool_search_invalid",
+            details={"tool_name": definition.name},
         )
     if (
         definition.kind not in {"function", "unapproved", "external"}

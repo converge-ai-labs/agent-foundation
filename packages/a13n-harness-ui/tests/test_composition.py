@@ -26,7 +26,7 @@ from a13n_harness_ui.configuration import load_harness_ui_configuration
 from a13n_harness_ui.environment_paths import EnvironmentPathLayout
 from a13n_harness_ui.environment_profiles import SANDBOX_PROFILE_ID
 from a13n_harness_ui.environment_runtime import EnvironmentSnapshotReconstructor
-from a13n_harness_ui.errors import CompositionError, HarnessUiError
+from a13n_harness_ui.errors import CompositionError, ConfigurationError, HarnessUiError
 from a13n_harness_ui.extensions import LOCAL_ENVD_ADAPTER_KEY, HarnessUiExtensionCatalog
 from a13n_harness_ui.mcp_apps.owners import AppOwner
 from a13n_harness_ui.model_context import CurrentAgentContextCapability
@@ -477,6 +477,32 @@ async def test_unexpected_capability_constructor_failure_is_not_skipped(tmp_path
     )
     with pytest.raises(RuntimeError, match="unexpected construction failure"):
         AgentCompositionResolver(catalog).validate_generation(source)
+
+
+async def test_explicit_proxy_requires_operator_mcp_authority(tmp_path: Path) -> None:
+    path = _write_source(tmp_path)
+    agent = tmp_path / "agents/assistant.yaml"
+    document = yaml.safe_load(agent.read_text())
+    document["tool_search"] = {"groups": {"knowledge": {"description": "Docs", "mcp_servers": ["mcp-docs"]}}}
+    agent.write_text(yaml.safe_dump(document))
+    catalog = _catalog()
+    source = await load_harness_ui_configuration(path)
+    composition = AgentCompositionResolver(catalog).resolve_run(source, _selection())
+    [recipe] = composition.root.mcp_servers
+    lowered = recipe.model_copy(update={"authority": "none"})
+    captured = composition.model_copy(update={"root": composition.root.model_copy(update={"mcp_servers": (lowered,)})})
+    with pytest.raises(CompositionError, match="requires operator authority") as invalid_definition:
+        AgentReconstructor(catalog).reconstruct(captured, subagent_operator=_UnusedOperator())
+    assert invalid_definition.value.code == "tool_search_invalid"
+    assert invalid_definition.value.details == {"group": "knowledge", "server_id": "mcp-docs"}
+
+    server = tmp_path / "mcp/docs.yaml"
+    server.write_text(server.read_text() + "authority: none\n")
+    with pytest.raises(
+        ConfigurationError, match=r"tool_search\.groups\.knowledge\.mcp_servers.*operator authority"
+    ) as invalid_configuration:
+        await load_harness_ui_configuration(path)
+    assert invalid_configuration.value.code == "tool_search_invalid"
 
 
 async def test_captured_capability_reconstruction_remains_strict(tmp_path: Path) -> None:

@@ -67,9 +67,9 @@ Service의 에이전트는 **내장 도구 모음**, **플랫폼 도구**, **연
 
 - 연결 메뉴에서 **Archive**를 선택하면 기본 목록과 새 에이전트의 연결 선택 목록에서 해당 연결이 숨겨집니다. 기존 에이전트와 이벤트 구독은 계속 해당 연결을 사용할 수 있습니다. **Status → Archived**에서 연결을 찾은 다음 **Unarchive**를 선택하면 다시 표시됩니다.
 - **인증 방식:** `none`, `bearer`, `headers`, `oauth` 중에서 선택합니다. `oauth`는 브라우저를 통한 `authorization_code` 방식과 M2M용 `client_credentials` 방식을 지원하며, 토큰을 자동으로 갱신합니다. `POST /api/v1/connections/{id}/test`로 연결 상태를 점검하고 `GET /api/v1/connections/{id}/tools`로 도구 스키마를 확인합니다.
-- **서버 지침:** API에서 `config.authority`를 설정하거나 Console의 **New connection** 또는 **Details**에서 **Server instructions**를 선택합니다. `operator`(System, 기본값)는 직접 연결에 시스템 지침을 적용하고, `user`는 사용자 수준의 컨텍스트를 전달합니다. `none`은 지침으로 적용할 권한 없이 참고 데이터만 전달합니다. 필요할 때 불러오는 도구 검색 그룹은 검색 결과에 `operator` 텍스트를 포함합니다. 설정을 변경해도 인증 정보와 도구 권한은 유지됩니다.
+- **서버 지침:** API에서 `config.authority`를 설정하거나 Console의 **New connection** 또는 **Details**에서 **Server instructions**를 선택합니다. `operator`(System, 기본값)는 직접 연결에 시스템 지침을 적용하고, `user`는 사용자 수준의 컨텍스트를 전달합니다. `none`은 지침으로 적용할 권한 없이 참고 데이터만 전달합니다. 필요할 때 불러오는 도구 검색 그룹은 검색 결과에 `operator` 텍스트를 포함합니다. 설정을 변경해도 인증 정보와 도구 권한은 유지됩니다. `user` 또는 `none`을 사용하면 모델은 도구 카탈로그를 데이터로 읽고 로컬 정의 게이트(Definition Gate)를 통해 도구를 호출합니다. 대상 도구의 식별자와 실행 권한은 그대로 유지됩니다. 제공자 네이티브 MCP, 명시적인 Proxy Tool Search 그룹, Live 세션에는 `operator`가 필요합니다. 게이트를 거쳐 성공한 호출은 `tool_calls_limit`에서 두 건으로 계산됩니다. 승인할 때 원래 인수를 바꿀 수 없습니다.
 - **에이전트에 바인딩:** `connection_tools`에 항목을 추가하고 기본 `permission`(`"ask"`, `"allow"`, `"deny"`)과 도구별 `permissions` 재정의 값을 지정합니다. 비밀 정보가 아닌 세션별 헤더는 `mcp_headers`로 전달합니다. 연결을 비활성화하면 이후 호출은 즉시 차단됩니다.
-- **대규모 카탈로그에서 도구 검색:** 에이전트에 `tool_search`를 설정하면 필요할 때 도구 스키마를 불러옵니다. `{"mode": "native", "sources": {}}`를 사용하거나 용도별 `groups`에 `connections`와 `capabilities`를 매핑합니다. 대화형 도구 UI는 [MCP Apps 임베드하기](mcp-apps.md)를 참조합니다.
+- **대규모 카탈로그에서 도구 검색:** 에이전트에 `tool_search`를 설정하면 필요할 때 도구 스키마를 불러옵니다. `{"mode": "native", "sources": {}}`를 사용하거나 용도별 `groups`에 `connections`와 `capabilities`를 매핑합니다. 대화형 도구 UI는 [MCP Apps 임베드하기](mcp-apps.md)를 참조합니다. 자동 Proxy Tool Search는 이러한 연결을 그룹에서 제외하고 기존 도구 접두사를 유지합니다.
 
 ### Composio 연결
 

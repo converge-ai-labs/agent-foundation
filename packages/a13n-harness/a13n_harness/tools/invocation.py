@@ -35,7 +35,7 @@ from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolDefinition, ToolDenied
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool, WrapperToolset
 from pydantic_ai.toolsets._capability_owned import CapabilityOwnedToolset, _AttributingToolset
-from pydantic_ai.toolsets._definition_gate import DefinitionGate
+from pydantic_ai.toolsets._definition_gate import DefinitionGate, visible_tool_names
 
 from a13n_harness._json import (
     dump_json_bytes,
@@ -65,6 +65,7 @@ from a13n_harness.tools.approval import (
     compact_target,
     tool_approval_scope,
 )
+from a13n_harness.tools.deferred import DeferredToolCall
 from a13n_harness.tools.diagnostics import (
     INVALID_ARGUMENT,
     ReportedToolFailure,
@@ -899,6 +900,19 @@ def _validate_resume_surface(
         raise DefinitionError(
             "The pending definition gate was replaced by an ordinary tool.", code="deferred_surface_mismatch"
         )
+
+    def validate_visible_name(item: DeferredToolCall, tool: ToolsetTool[AgentContext] | None) -> None:
+        if (
+            not item.forwarded
+            and tool is not None
+            and visible_tool_names([tool.tool_def], ctx) != [item.model_call.tool_name]
+        ):
+            raise DefinitionError(
+                "The pending tool's model-visible name changed.",
+                code="deferred_surface_mismatch",
+                details={"tool_name": item.target_call.tool_name},
+            )
+
     for item in requests.calls:
         call = item.target_call
         name = call.tool_name
@@ -917,6 +931,7 @@ def _validate_resume_surface(
             # dispatcher, including when its caller was a proxy.
             continue
         validate_forwarded_call(item, tools)
+        validate_visible_name(item, tool)
         if tool is not None and tool_identity(tool.tool_def).tool_id != item.target_identity:
             raise DefinitionError("The pending target identity changed.", code="deferred_surface_mismatch")
         from a13n_harness.tools.client import CLIENT_TOOL_MARKER_KEY
@@ -944,6 +959,7 @@ def _validate_resume_surface(
         validate_forwarded_call(item, tools)
         request = item.target_call
         tool = tools.get(request.tool_name)
+        validate_visible_name(item, tool)
         if tool is not None and tool_identity(tool.tool_def).tool_id != item.target_identity:
             raise DefinitionError("The pending target identity changed.", code="deferred_surface_mismatch")
         if tool is None or tool.tool_def.kind not in {"function", "unapproved"}:

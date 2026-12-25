@@ -40,6 +40,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.tools import DeferredToolResults
+from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import UsageLimits
 
 pytestmark = pytest.mark.anyio
@@ -242,18 +243,19 @@ async def test_proxy_rejects_grouped_mcp_below_operator_authority(authority):
     def lookup() -> str:
         return "found"
 
-    result, _ = await _run(
-        (
-            ToolSearchCapability(
-                groups={"mcp": ToolSearchGroup(MCP(id="grouped", local=server).with_authority(authority), "MCP")}
+    from a13n_harness import DefinitionError
+
+    with pytest.raises(DefinitionError, match="below-operator definition authority") as error:
+        await _run(
+            (
+                ToolSearchCapability(
+                    groups={"mcp": ToolSearchGroup(MCP(id="grouped", local=server).with_authority(authority), "MCP")}
+                ),
             ),
-        ),
-        [],
-        inspect=lambda *_: pytest.fail("the incompatible group must be rejected before the model request"),
-    )
-    assert result.status == "failed"
-    assert result.failure is not None
-    assert result.failure.details == {"exception_type": "UserError"}
+            [],
+            inspect=lambda *_: pytest.fail("the incompatible group must be rejected before the model request"),
+        )
+    assert error.value.code == "tool_search_invalid"
 
 
 @pytest.mark.parametrize(
@@ -350,6 +352,51 @@ async def test_low_authority_mcp_gate_preserves_tool_permissions_and_budget(limi
     else:
         assert result.usage.tool_calls == 2
         assert calls == ["lookup"]
+
+
+@pytest.mark.parametrize(("before", "after"), [("operator", "none"), ("none", "operator")])
+@pytest.mark.parametrize("deferred", [False, True], ids=["approval", "external"])
+async def test_resume_rejects_changed_mcp_gate(before, after, deferred):
+    from a13n_harness import DefinitionError
+    from pydantic_ai import CallDeferred
+
+    def lookup() -> str:
+        if deferred:
+            raise CallDeferred()
+        pytest.fail("the changed surface must not dispatch the approved tool")
+
+    async def model(messages, info):
+        name = (
+            next(tool.name for tool in info.function_tools if tool.name.startswith("call_mcp_"))
+            if before == "none"
+            else "lookup"
+        )
+        args = '{"tool_name":"lookup","args_json":"{}"}' if before == "none" else "{}"
+        yield {0: DeltaToolCall(name=name, json_args=args)}
+
+    def build(authority):
+        return HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=FunctionModel(stream_function=model),
+            capabilities=(
+                MCP(id="gated", local=FunctionToolset([lookup])).with_authority(authority),
+                ToolPermissionsCapability(ToolPermissions(default="allow" if deferred else "ask")),
+            ),
+        )
+
+    first = await build(before).run("look up")
+    assert first.status == "suspended" and first.deferred is not None
+    requests = first.deferred
+    results = (
+        requests.build_results(calls={requests.calls[0].target_call.tool_call_id: "found"})
+        if deferred
+        else requests.build_results(approve_all=True)
+    )
+    with pytest.raises(DefinitionError, match="model-visible name changed") as error:
+        await build(after).run(previous_state=first.state, deferred_resume=DeferredToolResume(requests, results))
+    assert error.value.code == "deferred_surface_mismatch"
+    assert error.value.details == {"tool_name": "lookup"}
 
 
 async def test_gate_validation_deferral_resumes_the_actual_mcp_call() -> None:

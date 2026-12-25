@@ -626,3 +626,77 @@ async def test_mcp_deadline_arbitrates_on_monotonic_time_and_reschedules_waiter(
     finally:
         await inputs.close()
         await task
+
+
+@pytest.mark.parametrize(("before", "after"), [("operator", "none"), ("none", "operator")])
+async def test_root_approval_rejects_changed_mcp_gate(tmp_path, monkeypatch, before, after):
+    import a13n_harness_ui.mcp_adapters as adapters
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+    from a13n_harness_ui.surfaces import ApprovalDecision, DecisionResponseBatch, RootOperationStatus
+    from a13n_harness_ui.thread_service import RootThreadDefaults
+    from fastmcp import FastMCP
+
+    from .app_test_support import _write_configuration
+
+    config = _write_configuration(tmp_path)
+    with (tmp_path / "agents/assistant.yaml").open("a") as agent:
+        agent.write(
+            "mcp_servers: [mcp-docs]\ncapabilities:\n"
+            "  - capability: ToolPermissionsCapability\n    configuration: {default: ask}\n"
+        )
+    server_config = tmp_path / "mcp/docs.yaml"
+    server_config.parent.mkdir()
+    mcp_yaml = (
+        'schema_version: "1"\nkind: mcp_server\nid: mcp-docs\nname: Docs\n'
+        "tool_prefix: false\ntransport: {url: https://example.test/mcp}\n"
+    )
+    server_config.write_text(mcp_yaml + f"authority: {before}\n")
+    server = FastMCP("Docs")
+    effects: list[str] = []
+    requests = 0
+
+    @server.tool
+    def lookup() -> str:
+        effects.append("lookup")
+        return "found"
+
+    async def stream(messages, info):
+        nonlocal requests
+        requests += 1
+        assert requests == 1
+        name = (
+            next(tool.name for tool in info.function_tools if tool.name.startswith("call_mcp_"))
+            if before == "none"
+            else "lookup"
+        )
+        args = '{"tool_name":"lookup","args_json":"{}"}' if before == "none" else "{}"
+        yield {0: DeltaToolCall(name=name, json_args=args, tool_call_id="approve-lookup")}
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=stream)
+
+    monkeypatch.setattr(adapters, "StreamableHttpTransport", lambda *args, **kwargs: FastMCPTransport(server))
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui", instrumentation=None) as app:
+        thread = await app.create_thread(defaults=RootThreadDefaults(project_id="project-main"))
+        run = await app.submit_thread(thread_id=thread.thread_id, prompt="Look up")
+        waiting = await app.wait_root_operation(run.receipt_id, timeout_seconds=10)
+        assert waiting.status is RootOperationStatus.suspended, waiting.failure
+        server_config.write_text(mcp_yaml + f"authority: {after}\n")
+        await app.reload_configuration()
+        detail = await app.get_thread(thread.thread_id)
+        assert detail.continuation_id is not None
+        resume = await app.respond_decisions(
+            thread_id=thread.thread_id,
+            response=DecisionResponseBatch(
+                expected_continuation_id=detail.continuation_id,
+                responses=(ApprovalDecision(request_id="approve-lookup", approved=True),),
+            ),
+        )
+        result = await app.wait_root_operation(resume.receipt_id, timeout_seconds=10)
+        assert result.status is RootOperationStatus.failed
+        assert result.failure is not None and result.failure.code == "deferred_surface_mismatch"
+        assert effects == [] and requests == 1
