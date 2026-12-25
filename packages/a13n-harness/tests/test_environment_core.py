@@ -4,11 +4,14 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import a13n_harness.environment.coordinator as environment_coordinator
 import pytest
+from a13n_envd_client.eip import v1 as eip
 from a13n_harness import (
     AgentIdentityRef,
     AgentInstanceContext,
@@ -48,6 +51,7 @@ from a13n_harness.environment.files import FileMkdirOperation, FileMutationResul
 from a13n_harness.environment.models import EnvironmentOperationReceipt, EnvironmentState
 from a13n_harness.environment.operations import EnvironmentOperations as EnvironmentProviderOperations
 from a13n_harness.environment.retention import EnvironmentOutputCapture, EnvironmentOutputPolicy, OpaqueProcessHandle
+from a13n_harness.providers.environment.eip.files import EIPFileOperator
 
 pytestmark = pytest.mark.anyio
 
@@ -1862,6 +1866,45 @@ async def test_foreground_entry_points_share_dispatch_and_reject_retained_output
         assert provider.bound.ready_calls == [frozenset({"shell"})]
 
 
+class _CopyFiles(_Files):
+    async def copy(self, source: str, destination: str, *, replace: bool):
+        raise AssertionError("Cross-mount copy must stream")
+
+
+async def test_cross_mount_copy_closes_source_when_destination_stops_early() -> None:
+    reader = MagicMock()
+    reader.__aiter__.return_value = [b"payload", b"unread"]
+    session = SimpleNamespace(
+        descriptor=SimpleNamespace(
+            path_style=eip.PathStyle.POSIX, working_directory="/", available_methods=("file.open_reader",)
+        ),
+        open_reader=lambda path: reader,
+    )
+    source = EIPFileOperator(session=session, environment_id="env", execution_id="workspace", generation="1")
+
+    class DestinationFiles(_CopyFiles):
+        async def write_bytes_stream(self, path: str, stream, *, mode: str) -> FileWriteResult:
+            assert await anext(stream) == b"payload"
+            raise EnvironmentError("Destination full", code="environment_too_large")
+
+    mounts = {}
+    for name, files, action in (
+        ("source", source, EnvironmentAction.FILE_COPY_SOURCE),
+        ("destination", DestinationFiles(), EnvironmentAction.FILE_COPY_DESTINATION),
+    ):
+        permissions = frozenset({action})
+        binding = _Binding(name, operations=EnvironmentProviderOperations(files=files), permissions=permissions)
+        mounts[name] = _runtime_mount(binding, permissions=permissions)
+    runtime = create_environment_runtime(mounts=mounts, default_mount="source")
+    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
+        with pytest.raises(EnvironmentError) as caught:
+            await environment.copy_files(
+                environment.select_files("/input"), environment.select_files("/output", alias="destination")
+            )
+        assert caught.value.code == "environment_too_large"
+        reader.__aexit__.assert_awaited_once()
+
+
 @pytest.mark.parametrize("rebuild", [False, True])
 async def test_copy_keeps_destination_generation_while_source_prepares(rebuild: bool) -> None:
 
@@ -1869,15 +1912,11 @@ async def test_copy_keeps_destination_generation_while_source_prepares(rebuild: 
     release_source = asyncio.Event()
     writes: list[bytes] = []
 
-    class CopyFiles(_Files):
-        async def copy(self, source: str, destination: str, *, replace: bool):
-            raise AssertionError("Cross-mount copy must stream")
-
-    class SourceFiles(CopyFiles):
+    class SourceFiles(_CopyFiles):
         async def read_bytes_stream(self, path: str):
             yield b"payload"
 
-    class DestinationFiles(CopyFiles):
+    class DestinationFiles(_CopyFiles):
         async def write_bytes_stream(self, path: str, stream, *, mode: str) -> FileWriteResult:
             writes.append(b"".join([chunk async for chunk in stream]))
             assert destination.mount_id is not None

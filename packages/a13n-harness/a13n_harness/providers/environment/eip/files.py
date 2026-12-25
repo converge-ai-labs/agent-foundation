@@ -178,7 +178,7 @@ class EIPFileOperator:
             async with reader:
                 async for chunk in reader:
                     yield chunk
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, GeneratorExit):
             raise
         except BaseException as error:
             raise_converted(error)
