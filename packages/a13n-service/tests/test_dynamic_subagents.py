@@ -397,7 +397,7 @@ async def test_snapshot_options_reject_changes_and_preserve_omitted_values(servi
     parent = await runs_kit.create_agent(service, scripted_model, subagents={"dynamic": {"enabled": True}})
     options = {
         "context": {"headers": {"x-task": "original"}},
-        "configuration": {"extensions": {"test.role": "original"}},
+        "configuration": {"private_network_access": "allow_local", "extensions": {"test.role": "original"}},
         "execution": {"environment": {"TASK": "original"}},
         "max_usage": {"requests": 3},
     }

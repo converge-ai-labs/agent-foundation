@@ -8,6 +8,7 @@ import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_serializer, field_validator
@@ -36,15 +37,15 @@ class HostNotAllowedError(ValueError):
     """A URL's declared hostname is outside the accepted Run's allowed hosts."""
 
 
-class RunConfiguration(BaseModel):
-    """An accepted snapshot, independent of Agent definitions and Capability configuration.
+type PrivateNetworkAccess = Literal["deny", "allow_local"]
 
-    Consumers explicitly opt into namespaced extensions and own their validation.
-    Extension lookups return detached values, not mutable shared state.
-    """
+
+class RunConfigurationInput(BaseModel):
+    """Submitted Run options; null or omitted private network access inherits a host-selected default."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", validate_default=True)
 
+    private_network_access: PrivateNetworkAccess | None = Field(default=None, exclude_if=lambda value: value is None)
     allowed_hosts: frozenset[str] | None = Field(
         default=None,
         description=(
@@ -83,6 +84,24 @@ class RunConfiguration(BaseModel):
     @field_serializer("extensions")
     def _serialize_extensions(self, value: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
         return dict(value)
+
+    def resolve(self, default: PrivateNetworkAccess) -> RunConfiguration:
+        """Freeze the submitted values with an explicit private network policy."""
+        return RunConfiguration(
+            private_network_access=self.private_network_access or default,
+            allowed_hosts=self.allowed_hosts,
+            extensions=self.extensions,
+        )
+
+
+class RunConfiguration(RunConfigurationInput):
+    """An accepted snapshot, independent of Agent definitions and Capability configuration.
+
+    Consumers explicitly opt into namespaced extensions and own their validation.
+    Extension lookups return detached values, not mutable shared state.
+    """
+
+    private_network_access: PrivateNetworkAccess = Field(default="deny", exclude_if=lambda value: value == "deny")
 
     def authorize_url(self, url: str) -> None:
         """Check a declared HTTP(S) hostname without resolving DNS or inspecting routing."""

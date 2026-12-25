@@ -199,12 +199,12 @@ async def read_json(
     url: str,
     *,
     timeout: float,
+    policy: EndpointPolicy,
     headers: Mapping[str, str],
     params: Mapping[str, str] | None = None,
     body: JsonValue = None,
 ) -> JsonValue:
     """Send one read under a deadline and the response bound, returning the decoded JSON body."""
-    policy = EndpointPolicy()
     try:
         with anyio.fail_after(timeout):
             async with open_http(policy, timeout=timeout, max_bytes=MAX_RESPONSE_BYTES) as client:

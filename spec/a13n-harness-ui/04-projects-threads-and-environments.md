@@ -141,6 +141,8 @@ When `auto_followup` is enabled, the WebUI Host attempts to run or steer a Coord
 
 ## Sticky Thread Configuration
 
+The Thread may override `private_network_access` with `deny` or `allow_local`. A configuration patch leaves the override unchanged when omitted and clears it when set to `null`. The [Run composition](02-agent-composition-and-snapshots.md#resolution) resolves the effective value at admission.
+
 ```python
 class AgentResourceSource(BaseModel):
     agent: AgentId

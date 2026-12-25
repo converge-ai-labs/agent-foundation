@@ -231,10 +231,11 @@ async def open_models(
     runtime: Runtime,
     agent: ResolvedAgent,
     *,
-    configuration: RunConfiguration | None = None,
+    configuration: RunConfiguration,
     request_context: RequestContext | None = None,
 ) -> dict[str, Model]:
-    """Every model of the agent and its inline subagents, by model key, opened once and closed by `stack`."""
+    """Open the Agent's Models once under the captured Run configuration."""
+    policy = runtime.endpoint_policy.for_run(configuration)
     opened: dict[str, Model] = {}
     for model in agent.models():
         if model.key not in opened and model.config.model_api not in PROTOCOLS:
@@ -244,7 +245,7 @@ async def open_models(
                     registry=runtime.registry,
                     storage=runtime.storage,
                     keys=runtime.keys,
-                    policy=runtime.endpoint_policy.for_run(configuration or RunConfiguration()),
+                    policy=policy,
                     settings=runtime.settings.providers,
                     request_context=request_context,
                 )

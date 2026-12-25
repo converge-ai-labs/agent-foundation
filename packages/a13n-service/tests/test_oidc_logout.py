@@ -13,7 +13,7 @@ from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.crypto import secret_hash
 from a13n_service.infra.db import short_session, transaction
 from a13n_service.infra.errors import ServiceError
-from a13n_service.settings import OIDC, Authentication, OIDCGrantSpec, OIDCProvider
+from a13n_service.settings import OIDC, Authentication, OIDCGrantSpec, OIDCProvider, oidc_endpoint_policy
 from a13n_service.tenancy import oidc
 from a13n_service.tenancy.authenticate import authenticate_secret, session_cookie
 from a13n_service.tenancy.tables import PrincipalRow, TokenRow
@@ -29,6 +29,7 @@ PROVIDER = OIDCProvider(
     client_id="console",
     client_secret=SecretStr("test-secret"),
 )
+POLICY = oidc_endpoint_policy(PROVIDER.issuer)
 EVENT = "http://schemas.openid.net/event/backchannel-logout"
 BACKCHANNEL = "/api/v1/auth/oidc/team/backchannel-logout"
 
@@ -102,7 +103,7 @@ async def test_verify_logout_token(monkeypatch, signing, valid):
         claims["sid"] = "idp-session"
     if valid != "sid":
         claims.update(sub="subject", exp=int(time()) + 60)
-    target = await oidc.verify_logout_token(PROVIDER, logout_token(signing, **claims))
+    target = await oidc.verify_logout_token(PROVIDER, logout_token(signing, **claims), policy=POLICY)
     assert (target.subject, target.sid) == (claims.get("sub"), claims.get("sid"))
 
 
@@ -131,7 +132,9 @@ async def test_verify_logout_token(monkeypatch, signing, valid):
 async def test_reject_invalid_logout_claims(monkeypatch, signing, claims, omit):
     upstream(monkeypatch, jwk=signing[2])
     with pytest.raises(oidc.Failure):
-        await oidc.verify_logout_token(PROVIDER, logout_token(signing, omit=omit, **{"sid": "idp-session", **claims}))
+        await oidc.verify_logout_token(
+            PROVIDER, logout_token(signing, omit=omit, **{"sid": "idp-session", **claims}), policy=POLICY
+        )
 
 
 async def test_reject_untrusted_logout_signature_and_algorithm(monkeypatch, signing):
@@ -143,9 +146,13 @@ async def test_reject_untrusted_logout_signature_and_algorithm(monkeypatch, sign
         else ec.generate_private_key(ec.SECP256R1())
     )
     with pytest.raises(oidc.Failure):
-        await oidc.verify_logout_token(PROVIDER, logout_token((other, algorithm, jwk), sid="idp-session"))
+        await oidc.verify_logout_token(
+            PROVIDER, logout_token((other, algorithm, jwk), sid="idp-session"), policy=POLICY
+        )
     with pytest.raises(oidc.Failure):
-        await oidc.verify_logout_token(PROVIDER, jwt.encode({"sid": "idp-session"}, key=None, algorithm="none"))
+        await oidc.verify_logout_token(
+            PROVIDER, jwt.encode({"sid": "idp-session"}, key=None, algorithm="none"), policy=POLICY
+        )
 
 
 @pytest.fixture

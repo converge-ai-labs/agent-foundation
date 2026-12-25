@@ -228,11 +228,13 @@ async def test_record_memory_uses_the_accepted_run_configuration(service, script
     monkeypatch.setattr(execution, "open_record_store", capture)
     agent = await runs_kit.create_agent(service, scripted_model)
     scripted_model.say("Noted")
-    await runs_kit.start_thread(
+    started = await runs_kit.start_thread(
         service, agent, "tea", memories=[mount(memory)], options={"configuration": configuration}
     )
+    accepted = started["run"]["options"]["configuration"]
+    assert accepted == {**configuration, "private_network_access": "allow_local"}
     await (await runs_kit.attempt(service))
-    assert seen == [configuration]
+    assert seen == [accepted]
 
 
 async def test_reply_sources_match_live_end_and_saved_history(service, scripted_model, runs_kit):

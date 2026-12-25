@@ -94,7 +94,8 @@ async def build_api_key_model(
             )
         if configuration.allowed_hosts is not None:
             raise ValueError("This native Model route cannot enforce Run allowed hosts")
-        return await build_inferred_route(f"{provider_name}:{model_name}", credential, base_url=base_url)
+        inferred = await build_inferred_route(f"{provider_name}:{model_name}", credential, base_url=base_url)
+        return configured_model(inferred, configuration)
     return await _build_declared_route(
         selected,
         model_name,
@@ -135,8 +136,8 @@ async def _build_declared_route(
         model.provider._http_client_factory = client_factory
         if route.post_construct is not None:
             profile = apply_media_profile({}, media_profile) if media_profile is not None else None
-            model = route.post_construct(model_name, model, profile)
-        return configured_model(model, configuration)
+            return configured_model(route.post_construct(model_name, model, profile), configuration)
+        return model
     except BaseException:
         with move_on_after(5, shield=True):
             await client.aclose()

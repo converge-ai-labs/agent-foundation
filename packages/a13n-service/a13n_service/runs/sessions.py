@@ -52,6 +52,7 @@ def new_session(
         organization_id=organization_id,
         workspace_id=workspace_id,
         auto_recreate_lost_environment=details.auto_recreate_lost_environment,
+        private_network_access=details.private_network_access,
         title=details.title,
         origin=details.origin.model_dump(mode="json") if details.origin is not None else None,
         labels=dict(details.labels),
@@ -123,6 +124,7 @@ async def _views(session: AsyncSession, rows: Sequence[SessionRow]) -> list[Sess
                 "app_id": row.app_id,
                 "workspace_id": row.workspace_id,
                 "auto_recreate_lost_environment": row.auto_recreate_lost_environment,
+                "private_network_access": row.private_network_access,
                 "title": row.title,
                 "origin": row.origin,
                 "labels": row.labels,
@@ -338,6 +340,8 @@ async def update_session(
         require_match(if_match, row.id, row.version)
         if isinstance(body.auto_recreate_lost_environment, bool):
             row.auto_recreate_lost_environment = body.auto_recreate_lost_environment
+        if body.private_network_access is not MISSING:
+            row.private_network_access = body.private_network_access
         if body.title is not MISSING:
             row.title = body.title
         if body.origin is not MISSING:

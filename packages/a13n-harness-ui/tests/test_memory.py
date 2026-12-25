@@ -8,6 +8,7 @@ from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
 from a13n_harness.providers.memory import DirectoryFileStore, MemoryStoreError, Origin
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.configuration import load_harness_ui_configuration
+from a13n_harness_ui.configuration.models import default_ui_run_configuration
 from a13n_harness_ui.memory import MEMORY_USE_GUIDE, ORGANIZATION_PROMPT, bind_memory, memory_scopes
 from a13n_harness_ui.memory_organization import (
     MemoryOrganizer,
@@ -195,7 +196,11 @@ async def test_file_memory_survives_fresh_harness_runs_and_injects_external_chan
             model=FunctionModel(stream_function=model),
             capabilities=[capability],
         )
-        result = await executable.run("hello", bindings=RunBindings.embedded(), previous_state=previous)
+        result = await executable.run(
+            "hello",
+            bindings=RunBindings.embedded(configuration=default_ui_run_configuration()),
+            previous_state=previous,
+        )
         result.output_or_raise()
         return result.state, cursors.snapshot()
 
@@ -226,7 +231,11 @@ async def test_own_effects_confirm_but_concurrent_write_never_advances_manifest(
 
 async def test_organizer_runs_real_restricted_harness_and_gates_clean_or_cooled_scopes(tmp_path, monkeypatch):
     root, source, scope, store = await _seed(tmp_path)
-    configuration = {"allowed_hosts": ["model.test"], "extensions": {"example.reader": {"images": True}}}
+    configuration = {
+        "allowed_hosts": ["model.test"],
+        "private_network_access": "deny",
+        "extensions": {"example.reader": {"images": True}},
+    }
     value = yaml.safe_load(root.read_text())
     value["run_configuration"] = configuration
     root.write_text(yaml.safe_dump(value))
@@ -241,7 +250,8 @@ async def test_organizer_runs_real_restricted_harness_and_gates_clean_or_cooled_
         yield "No reorganization needed."
 
     async def resolve(self, context, model_id):
-        assert self.configuration.model_dump(mode="json") == configuration
+        assert self.configuration == source.document.run_configuration
+        assert self.configuration.private_network_access == "deny"
         assert context.deps.configuration == self.configuration
         return FunctionModel(stream_function=model)
 

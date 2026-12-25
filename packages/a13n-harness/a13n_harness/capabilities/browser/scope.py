@@ -10,6 +10,8 @@ from typing import Literal
 
 from pydantic import JsonValue
 
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
+
 from . import (
     BrowserError,
     BrowserHumanControl,
@@ -20,7 +22,7 @@ from . import (
     BrowserTabAction,
 )
 from .actions import Action, Clip, Condition
-from .cdp import Chromium, Page
+from .cdp import _DEFAULT_ENDPOINT_POLICY, Chromium, Page
 from .geometry import BrowserResizeResult, ViewportSize
 
 
@@ -288,9 +290,11 @@ class CdpBrowserBackend:
 
     @classmethod
     @asynccontextmanager
-    async def connect(cls, cdp_url: str) -> AsyncIterator[CdpBrowserBackend]:
-        """Standalone convenience: own a tab scope and client, never the browser process."""
-        browser = await Chromium.connect(cdp_url)
+    async def connect(
+        cls, cdp_url: str, *, endpoint_policy: EndpointPolicy = _DEFAULT_ENDPOINT_POLICY
+    ) -> AsyncIterator[CdpBrowserBackend]:
+        """Own a tab scope and guarded client, never the browser process."""
+        browser = await Chromium.connect(cdp_url, endpoint_policy=endpoint_policy)
         backend = None
         try:
             backend = cls(browser, await browser.create())

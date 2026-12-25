@@ -301,6 +301,7 @@ async def test_resume_input_survives_model_checkpoint_crash_once(skill_service, 
 
     configuration = {
         "allowed_hosts": [urlsplit(scripted_model.url).hostname],
+        "private_network_access": "allow_local",
         "extensions": {"example.reader": {"images": True}},
     }
     _, waiting = await mixed_wait(service, scripted_model, runs_kit, options={"configuration": configuration})

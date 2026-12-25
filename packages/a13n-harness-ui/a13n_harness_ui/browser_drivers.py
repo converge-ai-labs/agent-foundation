@@ -16,10 +16,12 @@ from pathlib import Path
 from typing import ClassVar, Literal, Protocol
 from urllib.parse import urlsplit
 
+from a13n_harness import RunConfiguration
 from a13n_harness.capabilities.browser import BrowserError
 from a13n_harness.capabilities.browser.cdp import Chromium, DirectBrowserWebSocket
 from a13n_harness.capabilities.browser.discovery import discover_cdp
 from a13n_harness.capabilities.browser.geometry import BrowserSize, DisplaySize
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from pydantic import Field, ValidationError
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
@@ -40,6 +42,8 @@ from a13n_harness_ui.configuration.models import (
 )
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyStore
 from a13n_harness_ui.surfaces import SurfaceModel
+
+_LOCAL_BROWSER_ENDPOINT_POLICY = EndpointPolicy(configuration=RunConfiguration(private_network_access="allow_local"))
 
 
 class BrowserFeatures(SurfaceModel):
@@ -302,7 +306,7 @@ class LocalBrowserDriver:
                         break
                 await asyncio.sleep(0.05)
         self.address = f"ws://127.0.0.1:{parts[0]}{parts[1]}"
-        chromium = await Chromium.connect(self.address)
+        chromium = await Chromium.connect(self.address, endpoint_policy=None, use_proxy=False)
         try:
             downloads = self.root.parent / "downloads"
             await asyncio.to_thread(downloads.mkdir, mode=0o700, parents=True, exist_ok=True)
@@ -413,7 +417,7 @@ class ExternalCdpDriver:
             name: await read_credential(source, self.keys) for name, source in self.configuration.headers.items()
         }
         async with asyncio.timeout(5):
-            discovered = await discover_cdp(endpoint, headers)
+            discovered = await discover_cdp(endpoint, headers, endpoint_policy=_LOCAL_BROWSER_ENDPOINT_POLICY)
             chromium = await Chromium.connect(
                 discovered.url,
                 headers=headers,
@@ -421,6 +425,7 @@ class ExternalCdpDriver:
                 discover=False,
                 verify_browser=True,
                 discover_targets=not check,
+                endpoint_policy=_LOCAL_BROWSER_ENDPOINT_POLICY,
             )
         return BrowserAttachment(chromium, discovered.runtime_id)
 
@@ -658,6 +663,7 @@ class A13nRuntimeDriver:
                 timeout=5,
                 discover=False,
                 verify_browser=True,
+                endpoint_policy=_LOCAL_BROWSER_ENDPOINT_POLICY,
             )
         except BrowserError:
             active = await self.describe()

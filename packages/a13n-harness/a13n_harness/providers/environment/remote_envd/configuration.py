@@ -6,9 +6,10 @@ from urllib.parse import urlsplit
 
 from a13n_envd_client.eip.v1.models import AbsoluteEIPPath
 from a13n_envd_client.http import normalize_http_endpoint
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, field_validator, model_validator
 
 from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement, EnvdSessionConfiguration
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
 
 
 class RemoteEnvdEnvironmentConfiguration(BaseModel):
@@ -65,6 +66,13 @@ def is_https_origin(endpoint: str) -> bool:
 class HttpEnvdConnectionConfiguration(RemoteEnvdConnectionConfiguration):
     endpoint: str = Field(min_length=1, max_length=2048)
     allow_plaintext_private_link: bool = False
+    _endpoint_policy: EndpointPolicy = PrivateAttr(default_factory=EndpointPolicy)
+
+    def with_endpoint_policy(self, policy: EndpointPolicy) -> HttpEnvdConnectionConfiguration:
+        """Attach a live Host policy without changing the serialized connection description."""
+        configuration = self.model_copy()
+        configuration._endpoint_policy = policy
+        return configuration
 
     @model_validator(mode="after")
     def _endpoint(self) -> HttpEnvdConnectionConfiguration:

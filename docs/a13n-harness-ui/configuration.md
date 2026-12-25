@@ -32,6 +32,8 @@ Default root path: `~/.a13n-harness-ui/a13n-harness-ui.yaml`. Pass `--config /pa
 
 New conversations resolve defaults in order: **explicit CLI/UI choice → Project defaults → Agent defaults → root `defaults`**. Active Runs keep their captured configuration; edits apply to subsequent Runs.
 
+Harness UI defaults to `run_configuration.private_network_access: allow_local` so native chats can reach local models and tools. Set the root value to `deny` to restrict direct connections to public addresses. An Agent YAML resource may set `private_network_access` at its top level. A Thread’s configuration may set the same field and takes precedence over its Agent; set an override to `null` to inherit. Changes apply to later Runs.
+
 ## Minimal root file
 
 ```yaml title="a13n-harness-ui.yaml"
@@ -107,6 +109,8 @@ Native chats use the model and context from the last reply. For ACP chats, pick 
 Open **Settings → Chats → Behavior → Advanced** to choose the title model or give it instructions such as “Use English and keep titles under five words.” The same instructions (`chat_title_instructions` in `a13n-harness-ui.yaml`) apply to new chats and **Rename chat → Generate title**. Turning off automatic titles leaves **Generate title** available.
 
 Title requests send up to 4,000 characters of your global `AGENTS.md` to the title model for reference. Without custom instructions, the title follows the language of your messages and uses the global communication preference only when there is no clear language, such as for an image alone.
+
+Chat title URL hints use public destinations only and respect the Run’s host rules, even when the Run allows private network access.
 
 ## Chat retention
 

@@ -71,7 +71,11 @@ async def test_remote_mcp_uses_https_proxy_without_sending_origin_credentials(mo
 async def test_plaintext_loopback_mcp_stays_local_and_does_not_redirect(monkeypatch: pytest.MonkeyPatch) -> None:
     async with endpoint() as (proxy, unused), endpoint(302) as (origin, requests):
         monkeypatch.setenv("ALL_PROXY", proxy)
-        async with _no_redirect_client(timeout=httpx2.Timeout(2), follow_redirects=True) as client:
+        async with _no_redirect_client(
+            timeout=httpx2.Timeout(2),
+            follow_redirects=True,
+            configuration=RunConfiguration(private_network_access="allow_local"),
+        ) as client:
             assert (await client.get(origin)).status_code == 302
     assert len(requests) == 1
     assert not unused
@@ -115,7 +119,9 @@ async def test_web_client_uses_native_proxy_or_no_proxy_route(monkeypatch: pytes
             max_header_bytes=8192,
             max_stream_chunk_bytes=1024,
         )
-        response = await HttpxWebClient().request(request, policy=HttpWebPolicy())
+        response = await HttpxWebClient(RunConfiguration(private_network_access="allow_local")).request(
+            request, policy=HttpWebPolicy()
+        )
         try:
             assert response.status_code == 200
             assert response.final_url == url
@@ -174,7 +180,7 @@ async def test_web_client_closes_transport_when_response_close_fails(monkeypatch
 
     monkeypatch.setattr(redirect, "aclose", fail_close)
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _: redirect), trust_env=False)
-    monkeypatch.setattr(httpx2, "AsyncClient", lambda **_: client)
+    monkeypatch.setattr("a13n_harness_ui.capability_runtime.EnvironmentProxyClient", lambda *_, **__: client)
     request = WebRequest(
         url="http://example.test/",
         purpose="fetch",
@@ -206,11 +212,9 @@ async def test_web_allowed_hosts_check_each_redirect_without_dns(monkeypatch: py
             return httpx2.Response(302, headers={"location": "http://127.0.0.1/private"})
         return httpx2.Response(200, content=b"ok")
 
-    native_client = httpx2.AsyncClient
     monkeypatch.setattr(
-        httpx2,
-        "AsyncClient",
-        lambda **kwargs: native_client(transport=httpx2.MockTransport(respond), trust_env=False, **kwargs),
+        "a13n_harness_ui.capability_runtime.GuardedHTTPTransport",
+        lambda *_args, **_kwargs: httpx2.MockTransport(respond),
     )
     request = WebRequest(
         url="http://public.test/",

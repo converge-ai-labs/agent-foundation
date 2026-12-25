@@ -425,7 +425,11 @@ class RequestCoordinator(EIPRequester):
                 if not best_effort and pending.owner is not None:
                     pending.owner.fail(error)
         except Exception as error:
-            failure = error if isinstance(error, EIPClientError) else EIPTransportError("failed to send EIP request")
+            if isinstance(error, EIPClientError):
+                failure = error
+            else:
+                failure = EIPTransportError("failed to send EIP request")
+                failure.__cause__ = error
             # HTTP exchanges and confirmed pre-admission failures leave no late response.
             if isinstance(self._transport, HttpTransferLifecycle) or (
                 best_effort and isinstance(failure, EIPPreAdmissionError)

@@ -77,12 +77,17 @@ sender = "agents@example.com"
 
 ## Solicitudes salientes
 
+Para conectar Service directamente a un servidor privado de Ollama, vLLM, Langfuse o MCP, o a un webhook, configura `providers.private_network_access` como `allow_local`. El valor predeterminado es `deny`; la variable de entorno es `A13N_PROVIDERS__PRIVATE_NETWORK_ACCESS`.
+
 De forma predeterminada, Service requiere HTTPS para las conexiones a proveedores, servidores MCP y webhooks. Si necesitas usar HTTP, autoriza explícitamente los orígenes internos de confianza:
 
 ```toml
 [providers]
+private_network_access = "allow_local"
 http_origins = ["http://host.docker.internal:11434"]
 ```
+
+Las direcciones conocidas de metadatos de nube siguen bloqueadas en conexiones directas. Los proxies, las cargas de Envd y los entornos aislados del navegador aplican sus propias políticas de red. Consulta las [opciones de red por ejecución](execution-options.md#private-network-access).
 
 Puedes pasar una lista de destinos permitidos por ejecución mediante `options.configuration.allowed_hosts`. Consulta las [reglas de hosts](../a13n-harness/context.md#host-rules-and-regular-expressions).
 

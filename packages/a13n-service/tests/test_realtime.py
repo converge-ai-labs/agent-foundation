@@ -1513,11 +1513,14 @@ async def test_service_agent_can_run_realtime_from_a_thread_checkpoint(
 
     scripted_model.say("Tracking will follow.")
     async with AsyncExitStack() as stack:
-        models = await agent.open_models(stack, runtime, resolved)
+        configuration = RunConfiguration.model_validate(run["options"]["configuration"])
+        models = await agent.open_models(stack, runtime, resolved, configuration=configuration)
         ordinary = await build_agent(resolved).run(
             "What happens next?",
             previous_state=restored.harness,
-            bindings=RunBindings.embedded(model_resolver=agent.model_resolver(resolved, models)),
+            bindings=RunBindings.embedded(
+                configuration=configuration, model_resolver=agent.model_resolver(resolved, models)
+            ),
         )
     assert ordinary.output == "Tracking will follow."
     request = await scripted_model.request()

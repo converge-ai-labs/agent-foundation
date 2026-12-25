@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from types import FunctionType, MethodType
 from typing import Literal
 
-from a13n_harness import RunConfiguration, ToolExecutionConfig
+from a13n_harness import PrivateNetworkAccess, RunConfiguration, ToolExecutionConfig
 from a13n_harness.capabilities.web import validate_native_tool_ids, validate_web_tool_conflicts
 from a13n_harness.environment import (
     EnvironmentRunExtensionFactoryContext,
@@ -127,6 +127,7 @@ class ThreadCompositionSelection:
     mcp_server_ids: tuple[str, ...]
     local_roots: tuple[str, ...] = ()
     default_model_id: str | None = None
+    private_network_access: PrivateNetworkAccess | None = None
     model_controls: ModelControlSelection = field(default_factory=ModelControlSelection)
     environment_bindings: tuple[EnvironmentBindingSelection, ...] = ()
     browser_bindings: BrowserBindingKeys = DEFAULT_BROWSER_BINDINGS
@@ -169,6 +170,7 @@ class ThreadCompositionSelection:
             agent_source_kind=source.kind,
             agent_source_id=source.id,
             default_model_id=configuration.default_model_id,
+            private_network_access=configuration.private_network_access,
             model_controls=configuration.model_controls,
             environment_profile_id=configuration.environment_profile_id,
             environment_bindings=configuration.environment_bindings,
@@ -236,6 +238,15 @@ class ThreadCompositionSelection:
                 ),
             )
         return selection
+
+
+def run_configuration_for(
+    source: LoadedHarnessUiConfiguration, *, agent_id: str | None, override: PrivateNetworkAccess | None
+) -> RunConfiguration:
+    configuration = source.document.run_configuration
+    agent = source.agents.get(agent_id) if agent_id is not None else None
+    access = override or (agent.private_network_access if agent is not None else None)
+    return configuration if access is None else configuration.model_copy(update={"private_network_access": access})
 
 
 class AgentCompositionResolver:
@@ -442,6 +453,20 @@ class AgentCompositionResolver:
     ) -> ResolvedRunComposition:
         """Resolve one exact Thread head against one accepted source generation."""
         creation = source.document.agent_creation
+        agent_id = (
+            app_root.base_agent_id
+            if app_root is not None
+            else source.bot_agent_id
+            if selection.agent_source_kind == "bot"
+            else selection.agent_source_id
+            if selection.agent_source_kind == "agent"
+            else None
+        )
+        configuration = (
+            run_configuration
+            if run_configuration is not None
+            else run_configuration_for(source, agent_id=agent_id, override=selection.private_network_access)
+        )
         allowed_acp = any(creation.allows_agent(agent_id) for agent_id in source.acp_agents)
         allowed_native = tuple(agent for agent_id, agent in source.agents.items() if creation.allows_agent(agent_id))
         can_create_threads = bool(
@@ -484,7 +509,7 @@ class AgentCompositionResolver:
                 project_roots=selection.local_roots,
                 memory_enabled=source.document.memory.enabled,
                 can_create_threads=can_create_threads,
-                run_configuration=source.document.run_configuration,
+                run_configuration=configuration,
                 tool_execution=ToolExecutionConfig.model_validate(source.document.tools.execution.model_dump()),
                 ask_user_question_mode=source.document.tools.question_mode,
                 agent_creation=creation,
@@ -591,7 +616,7 @@ class AgentCompositionResolver:
             background_compaction=source.document.background_compaction.model_copy(update={"enabled": False})
             if isinstance(root, ResolvedAcpNode)
             else source.document.background_compaction,
-            run_configuration=run_configuration or source.document.run_configuration,
+            run_configuration=configuration,
             tool_execution=ToolExecutionConfig.model_validate(source.document.tools.execution.model_dump()),
             ask_user_question_mode=source.document.tools.question_mode,
             agent_creation=creation,

@@ -37,13 +37,15 @@ from a13n_harness.configuration import HostNotAllowedError, RunConfiguration
 from a13n_harness.context import AgentContext, RunBindings
 from a13n_harness.http import outbound_tls_verify
 from a13n_harness.media_types import text_charset
+from a13n_harness.providers.http_transport import EnvironmentProxyClient, GuardedHTTPTransport
+from a13n_harness.providers.ssrf import PrivateNetworkError
 from a13n_harness.providers.web.vendors.duckduckgo import DuckDuckGoParser
 from a13n_harness.toolsets.web import WebConfiguration
 from anyio import to_thread
 from pydantic_ai import RunContext
 from pydantic_ai.messages import FilePart
 
-from a13n_harness_ui.configuration.models import WebProviderResource
+from a13n_harness_ui.configuration.models import WebProviderResource, default_ui_run_configuration
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyStore
 from a13n_harness_ui.settings import ObjectStoreSettings
 
@@ -59,7 +61,7 @@ class HttpWebPolicy(WebPolicy):
     """Validate HTTP(S) URLs against the accepted Run's exact allowed hosts."""
 
     def __init__(self, configuration: RunConfiguration | None = None) -> None:
-        self.configuration = configuration or RunConfiguration()
+        self.configuration = configuration or default_ui_run_configuration()
 
     async def authorize(self, url: str, *, purpose: str) -> None:
         del purpose
@@ -77,9 +79,14 @@ class HttpWebPolicy(WebPolicy):
 class HttpxWebClient:
     """Bounded async HTTP transport with explicit per-hop policy checks."""
 
+    def __init__(self, configuration: RunConfiguration | None = None) -> None:
+        self.configuration = configuration or default_ui_run_configuration()
+
     async def request(self, request: WebRequest, *, policy: WebPolicy) -> WebResponse:
-        client = httpx2.AsyncClient(
-            verify=outbound_tls_verify(),
+        verify = outbound_tls_verify()
+        client = EnvironmentProxyClient(
+            GuardedHTTPTransport(self.configuration.private_network_access, verify=verify),
+            verify=verify,
             follow_redirects=False,
             timeout=httpx2.Timeout(request.deadline_seconds),
             headers={"User-Agent": _USER_AGENT},
@@ -139,12 +146,14 @@ class HttpxWebClient:
                 redirect_count=redirects,
                 _close=close,
             )
-        except BaseException:
+        except BaseException as error:
             try:
                 if response is not None:
                     await response.aclose()
             finally:
                 await client.aclose()
+            if isinstance(error, PrivateNetworkError):
+                raise WebProviderError("web_destination_denied") from error
             raise
 
 
@@ -273,7 +282,7 @@ def web_run_binding(
 
     from a13n_harness_ui.web_providers import account_backend_bindings
 
-    client = HttpxWebClient()
+    client = HttpxWebClient(configuration)
     policy = HttpWebPolicy(configuration)
     search, scrape = account_backend_bindings(
         web_configuration or WebConfiguration(),

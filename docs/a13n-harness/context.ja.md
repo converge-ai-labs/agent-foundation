@@ -58,6 +58,8 @@ class WorkspaceGuide(AbstractModelContextCapability):
 
 `RunBindings` に `RunConfiguration` を渡すと、拡張設定と HTTP(S) ホストの許可リストを各ツールやプラグインで共有できます。
 
+SDK の Run は既定で `private_network_access="deny"` を使用し、公開アドレスへの直接接続だけを許可します。ローカルの Ollama、開発サーバー、MCP エンドポイントを使う場合は `RunBindings(configuration=RunConfiguration(private_network_access="allow_local"))` を渡します。`allowed_hosts` は独立して適用され、直接接続では既知のクラウドメタデータアドレスへのアクセスが引き続き遮断されます。
+
 ### ホストの許可ルールと正規表現
 
 `allowed_hosts=None` はすべてのホストを許可し、空の集合はすべてを拒否します。各項目は、正規化されたホスト名全体に完全一致で適用されます。ホスト名をそのまま指定するか、`regex:` パターンを指定します（`re.fullmatch`）。

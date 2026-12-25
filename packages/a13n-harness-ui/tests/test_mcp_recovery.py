@@ -8,8 +8,9 @@ import pytest
 from a13n_harness import AgentSpec, HarnessBuilder, HarnessState, RunBindings
 from a13n_harness import mcp as client_module
 from a13n_harness.mcp import InitializationRetryClient
+from a13n_harness_ui import mcp_adapters
 from a13n_harness_ui.composition.models import ResolvedMcpRecipe
-from a13n_harness_ui.configuration.models import McpRemoteTransport
+from a13n_harness_ui.configuration.models import McpRemoteTransport, default_ui_run_configuration
 from a13n_harness_ui.mcp_adapters import HarnessUiMCP, prepare_mcp_transport
 from a13n_harness_ui.mcp_apps.connections import Connections as AppConnections
 from a13n_harness_ui.mcp_runtime.connections import Connections
@@ -76,7 +77,7 @@ async def test_initialization_retries_then_later_run_recovers(ownership, monkeyp
                 await agent.run(
                     "Fail this input",
                     previous_state=HarnessState.new(thread_id="thread_recovery"),
-                    bindings=RunBindings.embedded(),
+                    bindings=RunBindings.embedded(configuration=default_ui_run_configuration()),
                 )
             assert attempts == 3
             assert delays == [1, 2]
@@ -84,7 +85,7 @@ async def test_initialization_retries_then_later_run_recovers(ownership, monkeyp
                 await agent.run(
                     "Fresh opportunity",
                     previous_state=HarnessState.new(thread_id="thread_recovery"),
-                    bindings=RunBindings.embedded(),
+                    bindings=RunBindings.embedded(configuration=default_ui_run_configuration()),
                 )
             ).output_or_raise() == "recovered"
             assert attempts == 4
@@ -119,7 +120,7 @@ async def test_only_transient_http_initialization_errors_retry(status, protocol,
 
     # Use the production HTTP factory, hooks and SDK negotiation. Only the wire
     # transport is replaced so SDK error conversion remains under test.
-    monkeypatch.setattr(httpx2, "AsyncHTTPTransport", lambda **kwargs: httpx2.MockTransport(respond))
+    monkeypatch.setattr(mcp_adapters, "GuardedHTTPTransport", lambda *args, **kwargs: httpx2.MockTransport(respond))
     monkeypatch.setattr(client_module, "sleep", backoff)
     transport, _, timeout = await prepare_mcp_transport(
         ResolvedMcpRecipe(
@@ -246,7 +247,9 @@ async def test_default_skip_keeps_other_tools_and_recovers_on_later_run(
         try:
             state = HarnessState.new(thread_id="thread_recovery")
             result = await agent.run(
-                "Continue despite missing server", previous_state=state, bindings=RunBindings.embedded()
+                "Continue despite missing server",
+                previous_state=state,
+                bindings=RunBindings.embedded(configuration=default_ui_run_configuration()),
             )
             assert result.output_or_raise() == "continued"
             assert attempts == (3 if transient else 1)
@@ -262,7 +265,11 @@ async def test_default_skip_keeps_other_tools_and_recovers_on_later_run(
             assert len(warnings) == 1 and warnings[0].server_id == "mcp-recovering"
             assert "private-server-response" not in warnings[0].getMessage()
             available = True
-            result = await agent.run("Try again", previous_state=result.state, bindings=RunBindings.embedded())
+            result = await agent.run(
+                "Try again",
+                previous_state=result.state,
+                bindings=RunBindings.embedded(configuration=default_ui_run_configuration()),
+            )
             assert result.output_or_raise() == "continued"
             assert attempts == (4 if transient else 2)
             assert inventories[1] == {"healthy_tool", "recovered_tool"}
@@ -317,7 +324,7 @@ async def test_later_run_replaces_closed_generation_without_retargeting_old_proj
                 response.headers["mcp-session-id"] = f"fixture-{initializations}"
             return response
 
-        monkeypatch.setattr(httpx2, "AsyncHTTPTransport", lambda **kwargs: httpx2.MockTransport(respond))
+        monkeypatch.setattr(mcp_adapters, "GuardedHTTPTransport", lambda *args, **kwargs: httpx2.MockTransport(respond))
         agent = HarnessBuilder().build(
             AgentSpec(),
             output_type=str,
@@ -340,7 +347,7 @@ async def test_later_run_replaces_closed_generation_without_retargeting_old_proj
             result = await agent.run(
                 "First Run",
                 previous_state=HarnessState.new(thread_id="thread_retained"),
-                bindings=RunBindings.embedded(),
+                bindings=RunBindings.embedded(configuration=default_ui_run_configuration()),
             )
             assert result.output_or_raise() == "ready"
             old = connections.get("thread_retained", "mcp-retained")
@@ -366,7 +373,9 @@ async def test_later_run_replaces_closed_generation_without_retargeting_old_proj
 
             await reject_old_projection()
             result = await agent.run(
-                "Next Run still selects server", previous_state=result.state, bindings=RunBindings.embedded()
+                "Next Run still selects server",
+                previous_state=result.state,
+                bindings=RunBindings.embedded(configuration=default_ui_run_configuration()),
             )
             assert result.output_or_raise() == "ready"
             new = connections.get("thread_retained", "mcp-retained")
@@ -444,7 +453,9 @@ async def test_default_skip_propagates_run_cancellation_during_startup(ownership
         agent = HarnessBuilder().build(
             AgentSpec(), output_type=str, model=FunctionModel(stream_function=model), capabilities=(capability,)
         )
-        task = asyncio.create_task(agent.run("Cancel startup", bindings=RunBindings.embedded()))
+        task = asyncio.create_task(
+            agent.run("Cancel startup", bindings=RunBindings.embedded(configuration=default_ui_run_configuration()))
+        )
         try:
             await asyncio.wait_for(backing_off.wait(), 5)
             task.cancel()
@@ -471,6 +482,8 @@ async def test_default_skip_does_not_swallow_post_ready_tool_discovery_errors(mo
         agent = HarnessBuilder().build(
             AgentSpec(), output_type=str, model=FunctionModel(stream_function=model), capabilities=(capability,)
         )
-        result = await agent.run("List tools", bindings=RunBindings.embedded())
+        result = await agent.run(
+            "List tools", bindings=RunBindings.embedded(configuration=default_ui_run_configuration())
+        )
         assert result.status == "failed"
         assert result.failure.details["exception_type"] == "RuntimeError"

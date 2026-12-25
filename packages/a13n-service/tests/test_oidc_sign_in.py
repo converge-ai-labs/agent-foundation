@@ -30,6 +30,7 @@ from pydantic import SecretStr, ValidationError
 from redis.exceptions import RedisError
 from sqlalchemy import delete, select, update
 from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 pytestmark = pytest.mark.anyio
 
@@ -501,6 +502,41 @@ async def test_callback_diagnostics_are_bounded(service, caplog, monkeypatch):
         if case == "exception":
             assert record.levelno == logging.ERROR
             assert any(frame["function"] == "explode" for frame in record.exception_details[0]["frames"])
+
+
+@pytest.mark.parametrize("private_network_access", ["deny", "allow_local"])
+async def test_oidc_discovery_respects_deployment_private_network_access(
+    serve, settings, listen, private_network_access
+):
+    received = []
+
+    async def identity_server(scope, receive, send):
+        received.append(scope["path"])
+        response = JSONResponse(
+            {
+                "issuer": issuer,
+                "authorization_endpoint": f"{issuer}/authorize",
+                "token_endpoint": f"{issuer}/token",
+                "jwks_uri": f"{issuer}/jwks",
+            }
+        )
+        await response(scope, receive, send)
+
+    async with listen(identity_server) as issuer:
+        provider = OIDCProvider.model_validate({**PROVIDER.model_dump(), "issuer": issuer})
+        auth = Authentication(
+            oidc=OIDC(providers={"team": provider}, defaults=[OIDCGrantSpec(workspace_id="fixture", role="runner")])
+        )
+        providers = settings.providers.model_copy(update={"private_network_access": private_network_access})
+        async with serve(settings=settings.model_copy(update={"auth": auth, "providers": providers})) as service:
+            response = await service.client.get("/api/v1/auth/oidc/team/start", follow_redirects=False)
+        assert response.status_code == 303
+        if private_network_access == "allow_local":
+            assert response.headers["location"].startswith(f"{issuer}/authorize?")
+            assert received == ["/.well-known/openid-configuration"]
+        else:
+            assert response.headers["location"] == "/login?oidc=failed"
+            assert received == []
 
 
 async def test_oidc_start_budget_is_per_peer_and_separate(service, caplog, monkeypatch):

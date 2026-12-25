@@ -4,12 +4,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from a13n_harness.configuration import RunConfiguration
 from a13n_harness.tools.permissions import ToolPermissionsCapability
 
 from a13n_harness_ui.composition.auxiliary import capability_configuration
 from a13n_harness_ui.composition.mcp_presentation import mcp_presentation
 from a13n_harness_ui.composition.models import ResolvedAgentNode, ResolvedMcpRecipe, ResolvedRunComposition
-from a13n_harness_ui.composition.resolver import AgentCompositionResolver, ThreadCompositionSelection
+from a13n_harness_ui.composition.resolver import (
+    AgentCompositionResolver,
+    ThreadCompositionSelection,
+    run_configuration_for,
+)
 from a13n_harness_ui.composition.service import CompositionAcceptanceService
 from a13n_harness_ui.configuration.models import LoadedHarnessUiConfiguration
 from a13n_harness_ui.errors import HarnessUiError
@@ -25,6 +30,7 @@ class AppOwner:
     root_thread_id: str
     node: ResolvedAgentNode
     route: tuple[str, ...]
+    run_configuration: RunConfiguration
 
     def recipe(self, server_id: str) -> ResolvedMcpRecipe:
         recipe = next((item for item in self.node.mcp_servers if item.server_id == server_id), None)
@@ -82,12 +88,17 @@ class CurrentOwners:
         if thread.configuration.agent_source.kind == "acp_agent":
             raise HarnessUiError("MCP Apps are unavailable in outbound ACP Threads.", code="mcp_app_owner_unavailable")
         node = await self._resolve_agent(source, thread)
+        configuration = run_configuration_for(
+            source,
+            agent_id=node.source_id if node.source_kind == "agent" else node.base_agent_id,
+            override=thread.configuration.private_network_access,
+        )
         for name in reversed(route):
             edge = next((item for item in node.children if item.name == name), None)
             if edge is None:
                 raise HarnessUiError("The App's child route is no longer selected.", code="mcp_app_owner_unavailable")
             node = edge.definition
-        return AppOwner(thread_id, thread.thread_id, node, tuple(reversed(route)))
+        return AppOwner(thread_id, thread.thread_id, node, tuple(reversed(route)), configuration)
 
     async def retire_unselected(self, connections: Connections) -> None:
         """Generic children own sticky selections; App authority follows the current root route."""

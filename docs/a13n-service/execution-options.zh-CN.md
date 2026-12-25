@@ -25,6 +25,16 @@ description: 在创建 Service 线程时导入历史对话记录、透传按连�
 
 如果最终值由应用提供，可添加一个 `client_tool` 选项，指定 `name`、可选的 `description` 和用于校验对象参数的 `schema`。当 `pending.calls` 中出现 `terminal: true` 时，调用 `POST /runs/{run}/resume` 提交回执：在 `calls` 中用对应的 `tool_call_id` 作为键，并传入 `"approvals": {}`。`returned` 回执使后继 Run 成功完成，输出回执的 `value`；`failed` 回执则使其失败。两种情况都不会再次请求模型。如果返回值超过配置的 Run 输出大小限制，恢复请求会返回 `413 payload_too_large`；可用更小的值重试同一个等待中的 Run。后续文本应作为单独的消息提交。
 
+## 私有网络访问
+
+要为某次运行指定私有网络访问策略，请将 `options.configuration.private_network_access` 设为 `deny` 或 `allow_local`。省略该字段或传入 `null` 时，Service 依次采用会话覆盖值、实际生效的 agent 设置和[部署默认值](configuration.md#outbound-requests)。部署的 `providers.private_network_access` 同时是权限上限：设为 `deny` 时，新运行无法开启私有网络访问。
+
+下面的请求片段将运行的目标主机限定为 `vllm.internal`，并沿用继承的私有网络访问策略。如需仅允许公网目标，可在 `configuration` 内加入 `"private_network_access": "deny"`。引导消息若提供配置，主机规则和扩展必须与当前运行一致；省略网络策略时沿用当前运行的值。
+
+```json
+{"options": {"configuration": {"allowed_hosts": ["vllm.internal"]}}}
+```
+
 ## 导入对话上下文
 
 要继续外部对话，在 `POST /threads` 中将已完成历史放在当前消息旁，并替换 agent 占位符：

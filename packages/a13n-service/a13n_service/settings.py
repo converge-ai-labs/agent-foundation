@@ -8,6 +8,7 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping
+from dataclasses import replace
 from functools import cached_property
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -15,6 +16,7 @@ from typing import Annotated, Any, Literal, cast, get_args, get_origin
 from urllib.parse import urlsplit
 
 from a13n_envd_client.transport import MIN_RESPONSE_BYTES
+from a13n_harness.configuration import PrivateNetworkAccess, RunConfiguration
 from a13n_harness.http import (
     FORWARD_CONTEXT_HEADERS_ENV,
     OUTBOUND_TLS_VERIFY_ENV,
@@ -255,13 +257,16 @@ _ENTRA_V2_ISSUER = re.compile(
 )
 
 
-def oidc_endpoint_policy(issuer: str) -> EndpointPolicy:
+def oidc_endpoint_policy(issuer: str, *, deployment: EndpointPolicy | None = None) -> EndpointPolicy:
     parts = urlsplit(issuer)
     hostname = parts.hostname or ""
     local = parts.scheme == "http" and (hostname in (*LOOPBACK_NAMES, "::1") or hostname.endswith(".localhost"))
-    return EndpointPolicy.from_http_origins(
+    issuer_policy = EndpointPolicy.from_http_origins(
         require_https=True, http_origins=(f"http://{parts.netloc}",) if local else ()
     )
+    if deployment is None:
+        return issuer_policy
+    return replace(deployment, require_https=True, allowed_http_origins=issuer_policy.allowed_http_origins)
 
 
 # OAuth 2.0 scope-token excludes spaces, quotes and backslashes.
@@ -842,6 +847,7 @@ class Providers(Section):
 
     http_origins: tuple[str, ...] = ()
     require_https: bool = True
+    private_network_access: PrivateNetworkAccess = "deny"
     # Exact URLs a browser authorization may return to after the connection callback, besides any page on the
     # origin of `server.public_url`, where the Console is served.
     return_urls: tuple[str, ...] = ()
@@ -895,9 +901,10 @@ class Providers(Section):
 
     @property
     def endpoint_policy(self) -> EndpointPolicy:
-        return EndpointPolicy.from_http_origins(
-            http_origins=self.http_origins,
-            require_https=self.require_https,
+        return replace(
+            EndpointPolicy.from_http_origins(http_origins=self.http_origins, require_https=self.require_https),
+            configuration=RunConfiguration(private_network_access=self.private_network_access),
+            private_network_ceiling=self.private_network_access,
         )
 
 
@@ -942,10 +949,11 @@ class Telemetry(Section):
             return None
         return LogFile(path=self.log_file, max_bytes=self.log_file_max_mb * 1024 * 1024, backups=self.log_file_backups)
 
-    def trace_config(self) -> TraceProvider | None:
+    def trace_config(self, policy: EndpointPolicy | None = None) -> TraceProvider | None:
         """The selected backend, for export and query; None when disabled. Each backend checks its own keys."""
         url = self.trace_url.rstrip("/") if self.trace_url else None
         timeout = self.trace_query_timeout
+        policy = policy or EndpointPolicy()
         match self.trace_backend:
             case "none":
                 return None
@@ -956,6 +964,7 @@ class Telemetry(Section):
                     self.langfuse_secret_key,
                     project_id=self.langfuse_project_id,
                     timeout=timeout,
+                    policy=policy,
                 )
             case "logfire":
                 return Logfire.configure(
@@ -963,6 +972,7 @@ class Telemetry(Section):
                     self.logfire_write_token,
                     self.logfire_read_token,
                     timeout=timeout,
+                    policy=policy,
                 )
 
 

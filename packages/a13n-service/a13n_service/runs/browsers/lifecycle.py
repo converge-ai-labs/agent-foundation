@@ -149,7 +149,11 @@ async def connect_external(runtime: Runtime, state: dict, policy: EndpointPolicy
         policy, state["cdp_url"], state["headers"], timeout=min(5, runtime.settings.browsers.operation_seconds)
     )
     browser = await Chromium.connect(
-        discovered.url, headers=state["headers"], timeout=runtime.settings.browsers.operation_seconds, discover=False
+        discovered.url,
+        headers=state["headers"],
+        timeout=runtime.settings.browsers.operation_seconds,
+        discover=False,
+        endpoint_policy=policy,
     )
     try:
         # Browser-only command: reject a page-level debugger socket before exposing native tools.
@@ -505,7 +509,7 @@ async def ready_target(
         runtime,
         workspace_id,
         browser_id,
-        policy=runtime.endpoint_policy.for_run(configuration or RunConfiguration()),
+        policy=runtime.endpoint_policy if configuration is None else runtime.endpoint_policy.for_run(configuration),
         activation=activation,
     )
     async with short_session(runtime.storage) as session:

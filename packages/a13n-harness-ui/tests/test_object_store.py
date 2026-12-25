@@ -488,10 +488,11 @@ async def test_payload_validation_logs_identity_and_bounded_fields_without_priva
         "DiagnosticPayload", __config__=ConfigDict(extra="forbid"), models=(dict[str, entry], ...)
     )
     store, _ = _object_store(tmp_path)
+    sentinel = "payload-secret-sentinel"
     envelope = await store.publish(
         object_kind=ObjectKind.configuration_generation,
         object_schema_version="1",
-        payload={"models": {f"private-key-{i}": {"context_window_tokens": "/private/config"} for i in range(12)}},
+        payload={"models": {f"{sentinel}-{i}": {"context_window_tokens": f"/{sentinel}/config"} for i in range(12)}},
     )
     with pytest.raises(ObjectIntegrityError) as error:
         await store.read_model(envelope.ref, payload_type)
@@ -504,8 +505,8 @@ async def test_payload_validation_logs_identity_and_bounded_fields_without_priva
     assert record.validation_error_count == 12
     assert len(record.validation_errors) == 8
     assert record.validation_errors[0] == {"location": "models.*.context_window_tokens", "type": "int_type"}
-    assert "private" not in repr(record.__dict__)
-    assert "private" not in repr(error.value.details)
+    assert sentinel not in repr(record.__dict__)
+    assert sentinel not in repr(error.value.details)
     assert await store.read(envelope.ref) == envelope
 
 

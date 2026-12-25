@@ -54,6 +54,7 @@ from a13n_service.runs.schemas import (
     InitialMounts,
     RealtimeCompletionReason,
     RunOptions,
+    RunOptionsInput,
     SessionCreate,
     SessionOrigin,
     UsageLimit,
@@ -270,7 +271,7 @@ class RealtimeSessionCreate(BaseModel):
     audio: bool = True
     transport: Transport = "websocket"
     max_usage: UsageLimit | None = None
-    options: RunOptions = Field(default_factory=RunOptions)
+    options: RunOptionsInput = Field(default_factory=RunOptionsInput)
     memory: SessionMemorySettings | None = None
     memories: MemoryMounts = ()
     environments: InitialMounts = ()
@@ -290,7 +291,7 @@ class RealtimeSessionCreate(BaseModel):
             raise ValueError("Realtime tickets do not accept request headers or model routing configuration")
         if self.max_usage and self.options.max_usage:
             raise ValueError("Choose a single request limit")
-        if self.fork_run_id and (self.max_usage is not None or self.options != RunOptions()):
+        if self.fork_run_id and (self.max_usage is not None or self.options != RunOptionsInput()):
             raise ValueError("A fork inherits the source Run options and usage limit")
         if self.transport == "webrtc" and not self.audio:
             raise ValueError("WebRTC requires audio input")

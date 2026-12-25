@@ -125,7 +125,7 @@ async def test_prediction_replays_settled_prefix_and_persists_only_text(tmp_path
         assert continuation_id and detail.thread.title is None
         await asyncio.wait_for(started.wait(), timeout=2)
 
-        async def manual_title(thread_id, messages, source, model_id):
+        async def manual_title(thread_id, messages, source, model_id, *, configuration):
             assert messages == [TitleMessage("user", "Draft a note."), TitleMessage("assistant", "I wrote the draft.")]
             return "Manual title"
 

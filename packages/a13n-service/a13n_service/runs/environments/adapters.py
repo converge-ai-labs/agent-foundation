@@ -114,7 +114,7 @@ async def execution_connector(
     session_recovery: EnvdSessionBorrower | None = None,
 ) -> EnvironmentConnector:
     """Check Host endpoint policy, then construct an inert connector to the published target."""
-    policy = runtime.endpoint_policy.for_run(configuration or RunConfiguration())
+    policy = runtime.endpoint_policy if configuration is None else runtime.endpoint_policy.for_run(configuration)
     account = target.account
     if isinstance(account, ExternalAccount):
         return await envd.connect(

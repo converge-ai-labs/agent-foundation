@@ -124,6 +124,8 @@ async def test_managed_sampler_bootstrap_enables_real_envd_without_exporter(daem
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
+    from a13n_harness import RunConfiguration
+    from a13n_harness.providers.endpoint_policy import EndpointPolicy
     from a13n_harness.providers.environment.e2b.shared import E2BProviderRuntime
     from a13n_harness.providers.environment.remote_envd.configuration import (
         HttpEnvdConnectionConfiguration,
@@ -148,8 +150,10 @@ async def test_managed_sampler_bootstrap_enables_real_envd_without_exporter(daem
     bootstrap = run.call_args_list[0].kwargs["envs"]
     assert not any(name.startswith("OTEL_") for name in bootstrap)
     daemon = await daemons.start("env_sampled", daemon_config=bootstrap["A13N_ENVD_CONFIG_JSON"])
+    policy = EndpointPolicy(configuration=RunConfiguration(private_network_access="allow_local"))
     async with HttpEnvdProviderRuntime(
-        HttpEnvdConnectionConfiguration(endpoint=daemon.endpoint), HttpEnvdCredential(token=SecretStr(TOKEN))
+        HttpEnvdConnectionConfiguration(endpoint=daemon.endpoint).with_endpoint_policy(policy),
+        HttpEnvdCredential(token=SecretStr(TOKEN)),
     ) as runtime:
         device = await runtime.acquire_device(expected_device_id="env_sampled")
         assert "device.metrics" in device.descriptor.available_methods
@@ -841,7 +845,12 @@ async def test_retained_shell_recovers_original_process_after_run_seals(
             runs_kit.message(
                 agent,
                 "Continue while it runs",
-                options={"configuration": {"extensions": {"test.partition": "successor"}}},
+                options={
+                    "configuration": {
+                        "extensions": {"test.partition": "successor"},
+                        "private_network_access": "allow_local",
+                    },
+                },
             ),
         )
         assert following.status_code == 201, following.text
@@ -1010,6 +1019,7 @@ async def test_retained_shell_survives_worker_replacement(
             {key: value.get_secret_value() for key, value in settings.encryption.keys.items()}
         ),
         A13N_PROVIDERS__REQUIRE_HTTPS="false",
+        A13N_PROVIDERS__PRIVATE_NETWORK_ACCESS="allow_local",
         A13N_SERVER__HOST="127.0.0.1",
         A13N_SERVER__READINESS_TIMEOUT="30",
         A13N_WORKER__LEASE_SECONDS="6",

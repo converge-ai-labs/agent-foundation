@@ -272,6 +272,7 @@ class RunCompositionService:
             selection = replace(
                 ThreadCompositionSelection.from_configuration(selection.thread_id, policy),
                 version=selection.version,
+                private_network_access=selection.private_network_access,
                 app_key=selection.app_key,
             )
         elif selection.project_id is not None and selection.project_id not in source.projects:

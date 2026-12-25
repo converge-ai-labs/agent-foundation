@@ -316,7 +316,10 @@ async def test_fetch_follows_redirects_and_enforces_run_hosts(runtime, tenant, l
     async def fetch(runtime: Any, url: str, configuration: RunConfiguration | None = None) -> Any:
         script = Script([("fetch", {"url": url}, "call_fetch"), "done"])
         async with open_web(
-            web, call_check(runtime, tenant), runtime=runtime, configuration=configuration or RunConfiguration()
+            web,
+            call_check(runtime, tenant),
+            runtime=runtime,
+            configuration=configuration if configuration is not None else runtime.endpoint_policy.configuration,
         ) as binding:
             result = await run(script, [WebCapability(web_configuration(tools))], web=binding)
         assert result.output == "done"

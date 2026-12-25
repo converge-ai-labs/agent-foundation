@@ -221,7 +221,7 @@ async def read(
         connection = HttpEnvdConnectionConfiguration(
             endpoint=account.endpoint,
             request_timeout=runtime.settings.monitoring.request_seconds,
-        )
+        ).with_endpoint_policy(runtime.endpoint_policy)
         credential = HttpEnvdCredential(token=SecretStr(account.reveal_token(runtime.keys)))
         async with HttpEnvdProviderRuntime(connection, credential) as carrier:
             return await observe(carrier, account.device_id)

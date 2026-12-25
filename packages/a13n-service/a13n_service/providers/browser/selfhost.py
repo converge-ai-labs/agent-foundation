@@ -173,7 +173,9 @@ class SelfHosted(ABC):
 
     async def connect(self, state: dict[str, JsonValue]) -> Chromium:
         async with self.running(state) as (allocation, current):
-            browser = await Chromium.connect(str(current.state["cdp_url"]), timeout=15, discover=False)
+            browser = await Chromium.connect(
+                str(current.state["cdp_url"]), timeout=15, discover=False, endpoint_policy=None
+            )
             try:
                 await browser.configure_downloads(self.download_directory(allocation))
             except BaseException:

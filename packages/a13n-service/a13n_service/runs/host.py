@@ -268,6 +268,7 @@ class Host:
                 else None
             ),
             file_media_understanding=media_understanding(agent, self.models),
+            media_endpoint_policy=self.runtime.endpoint_policy,
         )
 
 

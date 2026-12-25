@@ -39,6 +39,7 @@ from a13n_harness_ui.configuration import (
     GrokSubscriptionAuthentication,
     PluginSubscriptionAuthentication,
 )
+from a13n_harness_ui.configuration.models import default_ui_run_configuration
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyStore
 from a13n_harness_ui.model_accounts.managed import SubscriptionAccount, SubscriptionAccounts
 from a13n_harness_ui.model_accounts.routing import AccountSelectionEvent, SubscriptionGroupModel
@@ -172,7 +173,7 @@ class HarnessUiModelResolver:
         api_keys: ApiKeyStore | None = None,
         configuration: RunConfiguration | None = None,
     ) -> None:
-        self.configuration = configuration or RunConfiguration()
+        self.configuration = configuration or default_ui_run_configuration()
         self._api_keys = api_keys
         self._recipes = MappingProxyType({key: value.model_copy(deep=True) for key, value in recipes.items()})
         self._subscription_sources = MappingProxyType(dict(subscription_sources or {}))

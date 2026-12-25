@@ -25,6 +25,8 @@ async def test_http_original_activation_approval_reconciliation_and_close_use_re
     root = _write_configuration(tmp_path)
     document = yaml.safe_load(root.read_text())
     document["webui"] = {"mcp_apps": {"enabled": True, "servers": ["mcp-counter"]}}
+    if admission_wait == "capture":
+        document["run_configuration"] = {"private_network_access": "deny"}
     root.write_text(yaml.safe_dump(document))
     script = tmp_path / "counter.py"
     script.write_text(_SERVER)

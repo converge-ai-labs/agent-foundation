@@ -25,6 +25,16 @@ Cette option remplace le contrat de sortie de l’agent pour cette seule exécut
 
 Pour que votre application fournisse la valeur finale, ajoutez une alternative `client_tool` avec `name`, une `description` facultative et un `schema` de paramètres de type objet. Lorsque `pending.calls` indique `terminal: true`, renvoyez le résultat de l’appel via `POST /runs/{run}/resume` en utilisant exactement `tool_call_id` comme clé dans `calls`, avec `"approvals": {}`. Un résultat `returned` termine l’exécution de reprise avec sa `value` ; un résultat `failed` la fait échouer. Aucun second appel au modèle n’a lieu. Si la valeur renvoyée dépasse la limite de sortie configurée pour l’exécution, la reprise renvoie `413 payload_too_large`. Réessayez sur la même exécution en attente avec une valeur plus petite. Envoyez tout texte de suivi dans un message distinct.
 
+## Accès au réseau privé
+
+Pour une exécution, définissez `options.configuration.private_network_access` sur `deny` ou `allow_local`. Si le champ est absent ou vaut `null`, Service applique d’abord le réglage de la session, puis le réglage effectif de l’agent, puis la [valeur de déploiement](configuration.md#outbound-requests). `providers.private_network_access` fixe la limite de l’opérateur : `deny` interdit aux nouvelles exécutions d’activer cet accès.
+
+Ce fragment limite l’exécution à `vllm.internal` et conserve la politique héritée. Ajoutez `"private_network_access": "deny"` dans `configuration` pour exiger des destinations publiques. Si un message de pilotage contient une configuration, ses règles d’hôtes et ses extensions doivent correspondre à celles de l’exécution active. Si le message omet la politique réseau, celle de l’exécution active reste en vigueur.
+
+```json
+{"options": {"configuration": {"allowed_hosts": ["vllm.internal"]}}}
+```
+
 ## Importer le contexte d’une conversation
 
 Pour poursuivre une conversation externe, transmettez son historique terminé à côté du nouveau message dans `POST /threads`. Remplacez l’identifiant fictif de l’agent :

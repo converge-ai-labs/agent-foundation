@@ -594,6 +594,7 @@ def _create_inline_child_bindings(
         metadata=parent.metadata,
         request_context=parent.request_context,
         configuration=parent.configuration,
+        media_endpoint_policy=parent.media_endpoint_policy,
     )
     factory = child.declaration.run_bindings_factory
     if factory is None:
@@ -612,7 +613,10 @@ def _create_inline_child_bindings(
         raise DefinitionError(
             "Child bindings cannot enable unsupported deferred tools.", code="subagent_binding_invalid"
         )
-    if resolved.configuration != bindings.configuration:
+    if (
+        resolved.configuration != bindings.configuration
+        or resolved.media_endpoint_policy != bindings.media_endpoint_policy
+    ):
         raise DefinitionError("Child bindings cannot replace Run configuration.", code="subagent_binding_invalid")
     if resolved.model_call_check is not bindings.model_call_check:
         raise DefinitionError("Child bindings cannot replace the model call check.", code="subagent_binding_invalid")

@@ -186,9 +186,8 @@ class _CheckedScrape:
 
 @dataclass(frozen=True, slots=True)
 class _EndpointGuard:
-    """Refuses early what the operator endpoint policy refuses by scheme, name or literal address.
-
-    Resolved addresses are checked by the host transport when it connects, so a DNS answer cannot bypass it.
+    """Checks the URL before routing. The direct transport checks IPs at connect time;
+    a configured proxy owns the destination check for proxied traffic.
     """
 
     endpoints: EndpointPolicy

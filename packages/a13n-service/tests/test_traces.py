@@ -12,6 +12,7 @@ from gzip import decompress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import patch
 from urllib.parse import urljoin
 
@@ -38,14 +39,14 @@ from a13n_service.runs.schemas import NewThread
 from a13n_service.runs.submit import create_thread
 from a13n_service.runs.tables import RunRow
 from a13n_service.runs.trace_routes import router as traces_router
-from a13n_service.settings import Telemetry
+from a13n_service.settings import Providers, Telemetry
 from a13n_service.tenancy.authorize import BUILT_IN_ROLES, Grant, Principal
 from a13n_service.tenancy.tables import WorkspaceRow
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from requests import Session
 
 from .conftest import domain_http
@@ -54,6 +55,8 @@ from .mcp_support import client as mcp_client
 from .mcp_support import key as mcp_key
 
 pytestmark = pytest.mark.anyio
+
+_LOCAL_POLICY = Providers(require_https=False, private_network_access="allow_local").endpoint_policy
 
 TRACE = "0af7651916cd43dd8448eb211c80319c"
 THREAD, SESSION, OTHER_SESSION = "thread_" + "1" * 32, "sess_" + "1" * 24, "sess_" + "2" * 24
@@ -83,10 +86,10 @@ class Backend:
         return self
 
     def logfire(self, *, timeout: float = 5) -> Logfire:
-        return Logfire(self.url, "write-token", "read-token", timeout)
+        return Logfire(self.url, "write-token", "read-token", timeout, policy=_LOCAL_POLICY)
 
     def langfuse(self) -> Langfuse:
-        return Langfuse(self.url, "pk-lf-1", "sk-lf-1", 5)
+        return Langfuse(self.url, "pk-lf-1", "sk-lf-1", 5, policy=_LOCAL_POLICY)
 
     def respond(self, handler: BaseHTTPRequestHandler) -> None:
         body = handler.rfile.read(int(handler.headers.get("content-length", "0")))
@@ -611,7 +614,7 @@ async def test_exact_langfuse_reads_continue_empty_and_out_of_scope_pages(trace_
             "langfuse_project_id": "project",
             "langfuse_secret_key": "sk-lf-1",
         }
-    ).trace_config()
+    ).trace_config(_LOCAL_POLICY)
     assert isinstance(provider, Langfuse)
     assert provider.otlp_headers == {
         "Authorization": "Bearer sk-lf-1",
@@ -1348,3 +1351,31 @@ async def test_attempt_trace_continues_a_window_longer_than_global_search(trace_
     second = await api.client.get(path, params={"cursor": cursor})
     assert second.status_code == 200 and [item["id"] for item in second.json()["items"]] == ["last"]
     assert len(backend.requests) == 2
+
+
+@pytest.mark.parametrize("access", ["deny", "allow_local"])
+async def test_trace_queries_follow_deployment_private_network_policy(
+    backend: Backend, access: Literal["deny", "allow_local"]
+):
+    policy = Providers(require_https=False, private_network_access=access).endpoint_policy
+    provider = Telemetry(
+        trace_backend="logfire",
+        trace_url=backend.url,
+        logfire_write_token=SecretStr("write-test"),
+        logfire_read_token=SecretStr("read-test"),
+    ).trace_config(policy)
+    assert provider is not None
+    backend.answer(httpx2.Response(200, json={"data": []}))
+    query = SpanQuery(
+        attributes={},
+        started_after=datetime(2026, 9, 1, tzinfo=UTC),
+        started_before=datetime(2026, 9, 2, tzinfo=UTC),
+        limit=10,
+    )
+    if access == "deny":
+        with pytest.raises(ServiceError):
+            await provider.query(query)
+        assert not backend.requests
+    else:
+        await provider.query(query)
+        assert len(backend.requests) == 1

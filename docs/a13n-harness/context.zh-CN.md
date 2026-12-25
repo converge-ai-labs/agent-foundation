@@ -58,6 +58,8 @@ class WorkspaceGuide(AbstractModelContextCapability):
 
 通过 `RunBindings` 传入 `RunConfiguration`，在工具与插件之间共享扩展配置及 HTTP(S) 目标主机白名单：
 
+SDK 运行的 `private_network_access` 默认为 `deny`，直连仅允许访问公网地址。要连接本地 Ollama、开发服务器或 MCP 端点，请传入 `RunBindings(configuration=RunConfiguration(private_network_access="allow_local"))`。`allowed_hosts` 仍会独立生效；直连时始终阻止访问已知的云元数据地址。
+
 ### 主机规则与正则表达式
 
 `allowed_hosts=None` 允许访问任意主机；空集合禁止访问所有主机。条目按规范化完整主机名执行 `re.fullmatch`，支持精确域名或 `regex:` 正则模式：

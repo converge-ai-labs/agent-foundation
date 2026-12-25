@@ -123,7 +123,7 @@ class AppOperations:
         if self.oauth is not None:
             recipe = await self.oauth.bind(recipe)
         transport, effective, init_timeout = await prepare_mcp_transport(
-            recipe, self.configuration_root, oauth=self.oauth
+            recipe, self.configuration_root, configuration=owner.run_configuration, oauth=self.oauth
         )
         connection = await self.snapshots.connections.acquire(
             reference.thread_id,
@@ -182,9 +182,14 @@ class AppOperations:
         recipe = owner.recipe(view.value.reference.server_id)
         connection = view.connection
         connection.require_admission()
-        tools = await connection.client.list_tools()
+        configuration = owner.run_configuration
         transport_recipe = await self.oauth.bind(recipe) if self.oauth is not None else recipe
-        _, effective, _ = await prepare_mcp_transport(transport_recipe, self.configuration_root, oauth=self.oauth)
+        _, effective, _ = await prepare_mcp_transport(
+            transport_recipe, self.configuration_root, configuration=configuration, oauth=self.oauth
+        )
+        if connection.recipe != effective:
+            raise HarnessUiError("The MCP binding changed. Activate this App again.", code="mcp_app_binding_changed")
+        tools = await connection.client.list_tools()
         # Directory/credential I/O can outlive a View or a policy change. Resolve
         # mutable Host authority last; no further await occurs before admission.
         owner = await self.owners.resolve(view.value.reference.thread_id)
@@ -193,7 +198,7 @@ class AppOperations:
         if (
             owner.recipe(recipe.server_id) != recipe
             or self.snapshots.connections.get(owner.thread_id, recipe.server_id) is not connection
-            or connection.recipe != effective
+            or owner.run_configuration != configuration
         ):
             raise HarnessUiError("The MCP binding changed. Activate this App again.", code="mcp_app_binding_changed")
         if self._closed or view.closed:

@@ -6,10 +6,11 @@ from dataclasses import replace
 
 import httpx2
 import pytest
-from a13n_harness import HarnessBuilder, HarnessState
+from a13n_harness import HarnessBuilder, HarnessState, RunConfiguration
 from a13n_harness.capabilities import RuntimeContextCapability
 from a13n_harness.compaction import CompactionInput, CompactionResult
 from a13n_harness.models.responses import ResponsesModel
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.state import encode_messages
 from openai import AsyncAzureOpenAI, AsyncOpenAI
 from pydantic_ai import Agent
@@ -38,6 +39,7 @@ from .test_first_party_events import _collect_extensions, _payloads
 
 pytestmark = pytest.mark.anyio
 PARAMETERS = ModelRequestParameters()
+_LOCAL_POLICY = EndpointPolicy(configuration=RunConfiguration(private_network_access="allow_local"))
 INSTRUCTION_TRANSPORT_CASES = [
     ("gpt-6.2-sol", "full"),
     ("gpt-6.2-sol", "http-auto"),
@@ -66,6 +68,11 @@ def responses_provider(*, azure=False, **client_options):
             )
         )
     return OpenAIProvider(openai_client=AsyncOpenAI(api_key="test-key", **client_options))
+
+
+async def _test_ips(host, **options):
+    assert host == "chatgpt.com"
+    return ("127.0.0.1",)
 
 
 def events(response_id="resp-test"):
@@ -167,6 +174,7 @@ async def endpoint(
                 settings={"openai_transport": "websocket", "openai_store": False} if settings is None else settings,
                 profile=profile,
             )
+            model.endpoint_policy = _LOCAL_POLICY
             yield model, sockets, requests, http_requests
 
 
@@ -461,7 +469,14 @@ async def test_actual_transport_event_without_instrumentation(transport):
         assert (requests or http_requests)[0]["service_tier"] == "ultrafast"
 
 
-async def test_native_auto_continuation_reuses_socket_with_store_false():
+async def test_native_auto_continuation_reuses_socket_with_store_false(monkeypatch):
+    lookups = []
+
+    async def resolve(host, **options):
+        lookups.append((host, options["private_network_access"]))
+        return ("127.0.0.2", "127.0.0.1")
+
+    monkeypatch.setattr("a13n_harness.models.responses.resolve_and_validate_ips", resolve)
     async with endpoint() as (model, sockets, requests, http_requests):
         messages = [ModelRequest(parts=[UserPromptPart("One")])]
         async with model:
@@ -469,6 +484,7 @@ async def test_native_auto_continuation_reuses_socket_with_store_false():
             messages.extend([first, ModelRequest(parts=[UserPromptPart("Two")])])
             second = await consume(model, messages)
             assert second.provider_details["transport"] == "websocket"
+        assert lookups == [("127.0.0.1", "allow_local")]
         assert len(sockets) == 1
         assert len(requests) == 2
         assert requests[0]["store"] is False
@@ -732,10 +748,12 @@ async def test_codex_websocket_auth_and_turn_state(monkeypatch, refresh, transit
         async def routed(url, **options):
             assert url == "wss://chatgpt.com/backend-api/codex/responses"
             options.pop("ssl", None)
+            options.pop("host", None)
             options["proxy"] = None
             return await connect(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/responses", **options)
 
         monkeypatch.setattr(sdk, "_WebSocketConnect", routed)
+        monkeypatch.setattr("a13n_harness.models.responses.resolve_and_validate_ips", _test_ips)
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(http_respond)) as http:
             model = CodexRequestModel(
                 "gpt-5", credential_source=source, http_client=http, thread_id="thread-test", response_headers=observe
@@ -845,6 +863,7 @@ async def test_static_instruction_prefix_and_tool_continuation(model_name, path)
         if path.endswith("-auto"):
             settings["openai_previous_response_id"] = "auto"
         model = ResponsesModel(model_name, provider=provider, settings=settings)
+        model.endpoint_policy = _LOCAL_POLICY
 
         async def send(messages, instruction):
             parameters = ModelRequestParameters(
@@ -1057,10 +1076,12 @@ async def test_codex_websocket_omits_auto_service_tier(monkeypatch):
         async def routed(url, **options):
             assert url == "wss://chatgpt.com/backend-api/codex/responses"
             options.pop("ssl", None)
+            options.pop("host", None)
             options["proxy"] = None
             return await connect(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/responses", **options)
 
         monkeypatch.setattr(sdk, "_WebSocketConnect", routed)
+        monkeypatch.setattr("a13n_harness.models.responses.resolve_and_validate_ips", _test_ips)
         for run_id, tier_settings in (
             (
                 "run-auto",
@@ -1087,3 +1108,15 @@ async def test_codex_websocket_omits_auto_service_tier(monkeypatch):
     assert len(frames) == 2
     assert "service_tier" not in frames[0]
     assert frames[1]["service_tier"] == "default"
+
+
+async def test_responses_websocket_refuses_private_direct_target(monkeypatch):
+    from a13n_harness.providers.ssrf import PrivateNetworkError
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    async with endpoint() as (model, sockets, requests, http_requests):
+        model.endpoint_policy = EndpointPolicy()
+        async with model:
+            with pytest.raises(PrivateNetworkError):
+                await consume(model, [])
+        assert not sockets and not requests and not http_requests

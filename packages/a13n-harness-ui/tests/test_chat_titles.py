@@ -133,7 +133,8 @@ async def test_async_first_title_and_explicit_regeneration(tmp_path, monkeypatch
     started, release = Event(), Event()
     async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=root, host_mode="webui") as app:
 
-        async def resolve(source, model_id, thread_id):
+        async def resolve(source, model_id, thread_id, *, configuration):
+            assert configuration.private_network_access == "allow_local"
             model_ids.append(model_id)
             started.set()
             await release.wait()
@@ -239,7 +240,7 @@ async def test_pending_automatic_title_joins_app_shutdown_after_root_completion(
                         await wait_for_title()
                     return ModelResponse(parts=[TextPart("Generated title")])
 
-                async def utility_model(source, model_id, thread_id):
+                async def utility_model(source, model_id, thread_id, *, configuration):
                     return FunctionModel(model), SimpleNamespace(settings={}, model_characteristics=None)
 
                 update = app.update_thread_metadata
@@ -345,10 +346,11 @@ class _Stream(httpx2.AsyncByteStream):
 
 
 def _mock_title_http(monkeypatch, handler):
-    client = httpx2.AsyncClient
-    monkeypatch.setattr(
-        httpx2, "AsyncClient", lambda **kwargs: client(**kwargs, transport=httpx2.MockTransport(handler))
-    )
+    def direct(access, **kwargs):
+        assert access == "deny"
+        return httpx2.MockTransport(handler)
+
+    monkeypatch.setattr("a13n_harness_ui.chat_titles.GuardedHTTPTransport", direct)
 
 
 @pytest.mark.anyio
@@ -689,7 +691,7 @@ async def test_manual_title_samples_history_edges_and_only_conversation_parts(tm
         )
         assert await app._store.publish_work(thread_id, replacement, value.harness_state)
 
-        async def utility_model(source, model_id, thread_id):
+        async def utility_model(source, model_id, thread_id, *, configuration):
             return _captured_title_model(calls)
 
         monkeypatch.setattr(app, "_utility_model", utility_model)

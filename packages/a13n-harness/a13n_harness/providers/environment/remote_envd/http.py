@@ -8,6 +8,7 @@ from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
+from typing import TYPE_CHECKING
 
 from a13n_envd_client import EIPDeviceConnection, HttpTransport
 from a13n_envd_client.eip.v1 import DeviceDescriptor, DirectoryListParams, DirectoryListResult, ErrorType
@@ -42,6 +43,10 @@ from a13n_harness.providers.environment.remote_envd.environment import (
     describe_environment,
     target_identity,
 )
+from a13n_harness.providers.ssrf import PrivateNetworkError
+
+if TYPE_CHECKING:
+    import httpx2
 
 HTTP_PROVIDER_KEY = "http_envd"
 
@@ -56,6 +61,7 @@ class HttpEnvdProviderRuntime:
 
     credential_resolver: EnvdCredentialResolver = field(default_factory=EnvironmentEnvdCredentialResolver, repr=False)
     verify_before_open: bool = False
+    _trusted_managed_link: bool = field(default=False, init=False, repr=False)
 
     # Only a per-execution runtime can hand off its carrier. Host-supplied
     # runtimes keep ownership across independent Sessions and discovery calls.
@@ -97,6 +103,7 @@ class HttpEnvdProviderRuntime:
                 self._device = None
             if self._device is None:
                 configuration = self.configuration
+                await configuration._endpoint_policy.validate(configuration.endpoint)
                 transport = HttpTransport(
                     configuration.endpoint,
                     self.credential.token.get_secret_value(),
@@ -104,6 +111,7 @@ class HttpEnvdProviderRuntime:
                     verify=self.verify,
                     request_timeout=configuration.request_timeout,
                     allow_plaintext_private_link=configuration.allow_plaintext_private_link,
+                    client_factory=None if self._trusted_managed_link else self._new_client,
                 )
                 try:
                     connection = _ExecutionDevice if self._execution_scope is not None else EIPDeviceConnection
@@ -123,6 +131,18 @@ class HttpEnvdProviderRuntime:
             if expected_device_id is not None and self._device.descriptor.device_id != expected_device_id:
                 raise provider_error(HTTP_PROVIDER_KEY, "provider_device_mismatch", Category.INVALID)
             return self._device
+
+    def _new_client(
+        self, *, verify: ssl.SSLContext, timeout: float, follow_redirects: bool, trust_env: bool
+    ) -> httpx2.AsyncClient:
+        from a13n_harness.providers.http_transport import EnvironmentProxyClient, GuardedHTTPTransport
+
+        transport = GuardedHTTPTransport(
+            self.configuration._endpoint_policy.effective_private_network_access, verify=verify, trust_env=False
+        )
+        return EnvironmentProxyClient(
+            transport, verify=verify, timeout=timeout, follow_redirects=follow_redirects, trust_env=trust_env
+        )
 
     async def describe(self, *, expected_device_id: str | None) -> DeviceDescriptor:
         return await (await self.acquire_device(expected_device_id=expected_device_id)).describe()
@@ -179,6 +199,8 @@ class HttpEnvdProviderRuntime:
 
 
 def _connection_error(error: Exception, expected_device_id: str | None, *, session_admission: bool) -> Exception:
+    if isinstance(error, PrivateNetworkError) or isinstance(error.__cause__, PrivateNetworkError):
+        return provider_error(HTTP_PROVIDER_KEY, "provider_endpoint_denied", Category.INVALID)
     if isinstance(error, (TimeoutError, EIPRequestTimeoutError)):
         return provider_error(HTTP_PROVIDER_KEY, "provider_connection_timeout", Category.TIMEOUT)
     # Connection probes retain their public unavailable response. Execution

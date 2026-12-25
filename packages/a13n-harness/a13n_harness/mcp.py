@@ -47,6 +47,7 @@ from a13n_harness.context import AgentContext
 from a13n_harness.errors import DefinitionError, RunError
 from a13n_harness.events import ToolProgressPayload, emit_harness_event
 from a13n_harness.http import outbound_tls_verify
+from a13n_harness.providers.http_transport import EnvironmentProxyClient, GuardedHTTPTransport
 from a13n_harness.tools.prefix import BoundedPrefixToolset, ToolPrefix, derive_tool_prefix
 
 _TRANSIENT_HTTP_STATUS = {408, 429, 502, 503, 504}
@@ -322,29 +323,28 @@ class ContextualMCP(NativeMCP[AgentContext]):
         _require_no_header_conflicts(static_headers, validated_dynamic_headers)
         merged_headers = {**static_headers, **validated_dynamic_headers}
 
-        client: httpx2.AsyncClient | None = None
-        if ctx.deps.configuration.allowed_hosts is not None:
-
-            async def authorize(request: httpx2.Request) -> None:
-                ctx.deps.configuration.authorize_url(str(request.url))
-
-            client = httpx2.AsyncClient(
-                verify=outbound_tls_verify(), follow_redirects=False, event_hooks={"request": [authorize]}
-            )
-            ctx.deps._register_run_cleanup(cache_id, client.aclose)
-
         local: bool | ProgressMCPToolset = False
         if self._recipe.local is not False:
             local_headers = dict(merged_headers)
             if self._recipe.authorization_token:
                 local_headers["Authorization"] = self._recipe.authorization_token
-            # A Host-owned HTTP client carries its own headers and request guards.
-            if client is not None:
-                client.headers.update(local_headers)
+
+            async def authorize(request: httpx2.Request) -> None:
+                ctx.deps.configuration.authorize_url(str(request.url))
+
+            verify = outbound_tls_verify()
+            client = EnvironmentProxyClient(
+                GuardedHTTPTransport(ctx.deps.configuration.private_network_access, verify=verify),
+                verify=verify,
+                timeout=httpx2.Timeout(30.0, read=300.0),
+                follow_redirects=False,
+                headers=local_headers,
+                event_hooks={"request": [authorize]},
+            )
+            ctx.deps._register_run_cleanup(cache_id, client.aclose)
             local = ProgressMCPToolset(
                 self._recipe.url,
                 id=self._recipe.capability_id,
-                headers=(local_headers or None) if client is None else None,
                 http_client=client,
                 include_instructions=True,
                 roots=self._recipe.roots,

@@ -18,6 +18,7 @@ from a13n_logging import get_logger
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.protocol import State
+from websockets.uri import get_proxy, parse_uri
 
 from a13n_harness.capabilities.browser import (
     BrowserElement,
@@ -25,6 +26,8 @@ from a13n_harness.capabilities.browser import (
     BrowserObservation,
     BrowserQuery,
 )
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
+from a13n_harness.providers.ssrf import resolve_and_validate_ips
 
 from .geometry import BrowserResizeResult, BrowserSize
 
@@ -35,6 +38,7 @@ if TYPE_CHECKING:
     from .visual import View
 
 _LOGGER = get_logger(__name__)
+_DEFAULT_ENDPOINT_POLICY = EndpointPolicy()
 
 
 async def websocket_url(cdp_url: str) -> str:
@@ -158,15 +162,17 @@ class Chromium:
         use_proxy: bool = True,
         verify_browser: bool = False,
         discover_targets: bool = True,
+        endpoint_policy: EndpointPolicy | None = _DEFAULT_ENDPOINT_POLICY,
     ) -> Chromium:
+        """Connect with a guarded direct route; pass None for a trusted managed link."""
         from cdp_use import CDPClient
+
+        from .discovery import authorize_cdp_url, discover_cdp
 
         # cdp-use start() logs the full endpoint and follows redirects. Keep the
         # bounded handshake here and use the same message loop as injected transports.
         if discover:
-            from .discovery import discover_cdp
-
-            url = (await discover_cdp(endpoint, headers, timeout=min(timeout, 5))).url
+            url = (await discover_cdp(endpoint, headers, timeout=min(timeout, 5), endpoint_policy=endpoint_policy)).url
         else:
             url = endpoint
         parsed = urlsplit(url)
@@ -178,17 +184,38 @@ class Chromium:
         transport_logger.propagate = False
         transport_logger.disabled = True
         try:
-            async with asyncio.timeout(timeout):
-                transport = await DirectBrowserWebSocket(
-                    url,
-                    additional_headers=headers,
-                    proxy=True if use_proxy else None,
-                    open_timeout=timeout,
-                    close_timeout=5,
-                    max_size=client.max_ws_frame_size,
-                    logger=transport_logger,
-                )
-                return await cls._attach_transport(client, transport, verify_browser, discover_targets)
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + timeout
+            async with asyncio.timeout_at(deadline):
+                if endpoint_policy is not None:
+                    await authorize_cdp_url(endpoint_policy, url)
+                proxy = get_proxy(parse_uri(url)) if use_proxy else None
+                addresses: tuple[str | None, ...] = (None,)
+                if endpoint_policy is not None and proxy is None:
+                    addresses = await resolve_and_validate_ips(
+                        parsed.hostname,
+                        private_network_access=endpoint_policy.effective_private_network_access,
+                        timeout=timeout,
+                    )
+                for index, address in enumerate(addresses):
+                    connection_options: dict[str, Any] = {"host": address} if address is not None else {}
+                    try:
+                        transport = await DirectBrowserWebSocket(
+                            url,
+                            additional_headers=headers,
+                            proxy=proxy,
+                            open_timeout=(deadline - loop.time()) / (len(addresses) - index),
+                            close_timeout=5,
+                            max_size=client.max_ws_frame_size,
+                            logger=transport_logger,
+                            **connection_options,
+                        )
+                    except OSError:
+                        if index == len(addresses) - 1:
+                            raise
+                    else:
+                        return await cls._attach_transport(client, transport, verify_browser, discover_targets)
+                raise AssertionError("Address resolution returned no destinations")
         except Exception:
             raise BrowserError("Cannot connect to the browser CDP endpoint.") from None
 

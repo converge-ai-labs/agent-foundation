@@ -77,12 +77,17 @@ sender = "agents@example.com"
 
 ## Ausgehende Anfragen
 
+Für direkte Verbindungen zu privaten Ollama-, vLLM-, Langfuse- oder MCP-Servern oder Webhooks setze `providers.private_network_access` auf `allow_local`. Der Standardwert ist `deny`; die Umgebungsvariable heißt `A13N_PROVIDERS__PRIVATE_NETWORK_ACCESS`.
+
 Für Anbieter-, MCP- und Webhook-Ziele verlangt Service standardmäßig HTTPS. Erlaube vertrauenswürdige interne HTTP-Origins bei Bedarf ausdrücklich:
 
 ```toml
 [providers]
+private_network_access = "allow_local"
 http_origins = ["http://host.docker.internal:11434"]
 ```
+
+Bekannte Cloud-Metadatenadressen bleiben bei direkten Verbindungen gesperrt. Proxys, Envd-Workloads und Browser-Sandboxes setzen eigene Netzwerkregeln durch. Siehe [Netzwerkoptionen pro Run](execution-options.md#private-network-access).
 
 Mit `options.configuration.allowed_hosts` kannst du für einen Run zulässige Ziele angeben (siehe [Host-Regeln](../a13n-harness/context.md#host-rules-and-regular-expressions)).
 

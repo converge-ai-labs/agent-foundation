@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 import httpx2
-from a13n_harness import HarnessInstrumentation, PluginPostRunContext
+from a13n_harness import HarnessInstrumentation, PluginPostRunContext, RunConfiguration
 from a13n_harness.content import ContentItem, ContentMetadata
 from a13n_harness.environment import EnvironmentRunExtensionFactory
 from a13n_harness.errors import ModelResolutionError
@@ -105,6 +105,7 @@ from a13n_harness_ui.composition import (
     ThreadCompositionSelection,
 )
 from a13n_harness_ui.composition.models import ResolvedMcpRecipe, ResolvedModelRecipe
+from a13n_harness_ui.composition.resolver import run_configuration_for
 from a13n_harness_ui.computer import ComputerService
 from a13n_harness_ui.computer_models import (
     QUICK_MODEL_SPECS_BY_ID,
@@ -1152,7 +1153,12 @@ class HarnessUiApp:
                 return True
 
     async def _utility_model(
-        self, source: LoadedHarnessUiConfiguration, model_id: str, thread_id: str
+        self,
+        source: LoadedHarnessUiConfiguration,
+        model_id: str,
+        thread_id: str,
+        *,
+        configuration: RunConfiguration | None = None,
     ) -> tuple[Model, ResolvedModelRecipe]:
         recipe = AgentCompositionResolver(self._catalog).model_recipe(source.models[model_id], source)
         key = model_recipe_id(recipe)
@@ -1160,7 +1166,7 @@ class HarnessUiApp:
             {key: recipe},
             api_keys=self._api_keys,
             subscription_sources=self._subscription_sources,
-            configuration=source.document.run_configuration,
+            configuration=configuration or source.document.run_configuration,
         )
         return await resolver.resolve(key, thread_id=thread_id), recipe
 
@@ -1180,13 +1186,29 @@ class HarnessUiApp:
                 model_id = config.next_model_id
             if not model_id or model_id not in source.models:
                 raise ThreadError("Select a chat title model in Settings.", code="chat_title_model_unavailable")
-            return await self._generate_chat_title(thread_id, messages, source, model_id)
+            thread = await self._threads.get(thread_id)
+            selected = thread.configuration.agent_source
+            agent_id = (
+                selected.id if selected.kind == "agent" else source.bot_agent_id if selected.kind == "bot" else None
+            )
+            if selected.kind == "app" and (options := source.document.app_plugins.apps.get(selected.id)) is not None:
+                agent_id = options.agent
+            configuration = run_configuration_for(
+                source, agent_id=agent_id, override=thread.configuration.private_network_access
+            )
+            return await self._generate_chat_title(thread_id, messages, source, model_id, configuration=configuration)
 
     async def _generate_chat_title(
-        self, thread_id: str, messages: list[TitleMessage], source: LoadedHarnessUiConfiguration, model_id: str
+        self,
+        thread_id: str,
+        messages: list[TitleMessage],
+        source: LoadedHarnessUiConfiguration,
+        model_id: str,
+        *,
+        configuration: RunConfiguration,
     ) -> str:
         try:
-            model, recipe = await self._utility_model(source, model_id, thread_id)
+            model, recipe = await self._utility_model(source, model_id, thread_id, configuration=configuration)
         except ModelResolutionError as exc:
             raise HarnessUiError(str(exc), code=exc.code) from None
         global_guidance = _global_guidance(source)
@@ -1194,7 +1216,7 @@ class HarnessUiApp:
             messages,
             model,
             recipe,
-            configuration=source.document.run_configuration,
+            configuration=configuration,
             read_attachment=partial(self._thread_files.read, thread_id),
             global_guidance=global_guidance,
             custom_instructions=source.document.chat_title_instructions,
@@ -1223,6 +1245,7 @@ class HarnessUiApp:
                     [message],
                     admission.source,
                     title_model_id,
+                    configuration=admission.published.value.run_configuration,
                 )
             except HarnessUiError as exc:
                 get_logger(__name__).info(

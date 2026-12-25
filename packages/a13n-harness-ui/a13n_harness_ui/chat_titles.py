@@ -15,6 +15,7 @@ from xml.sax.saxutils import escape
 import httpx2
 from a13n_harness.content import ContentMetadata, content_items, project_input_content
 from a13n_harness.http import outbound_tls_verify
+from a13n_harness.providers.http_transport import EnvironmentProxyClient, GuardedHTTPTransport
 from a13n_harness.spec import ModelCapability
 from anyio import create_task_group, move_on_after
 from pydantic import JsonValue
@@ -374,7 +375,11 @@ async def _url_hints(messages: Sequence[TitleMessage], configuration: RunConfigu
         return ""
     hints: dict[str, tuple[str, str]] = {}
     try:
-        async with httpx2.AsyncClient(timeout=10.0, verify=outbound_tls_verify()) as client:
+        verify = outbound_tls_verify()
+        # Conversation-provided hints are independent of the utility Model's route.
+        async with EnvironmentProxyClient(
+            GuardedHTTPTransport("deny", verify=verify), timeout=10.0, verify=verify
+        ) as client:
 
             async def fetch(url: str) -> None:
                 if (hint := await _url_hint(client, url, configuration)) is not None:

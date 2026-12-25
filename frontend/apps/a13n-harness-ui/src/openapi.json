@@ -28523,6 +28523,16 @@
       "NewThreadDefaults": {
         "additionalProperties": false,
         "properties": {
+          "private_network_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrivateNetworkAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "project_id": {
             "anyOf": [
               {
@@ -30069,6 +30079,13 @@
           "daily_time"
         ]
       },
+      "PrivateNetworkAccess": {
+        "enum": [
+          "deny",
+          "allow_local"
+        ],
+        "type": "string"
+      },
       "ProjectDefaults": {
         "properties": {
           "agent": {
@@ -30196,6 +30213,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/AgentSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "private_network_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrivateNetworkAccess"
               },
               {
                 "type": "null"
@@ -30847,6 +30874,16 @@
           },
           "agent_source": {
             "$ref": "#/components/schemas/AgentSource"
+          },
+          "private_network_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrivateNetworkAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "default_model_id": {
             "anyOf": [
@@ -35253,6 +35290,17 @@
       "ThreadConfigurationView": {
         "additionalProperties": false,
         "properties": {
+          "private_network_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrivateNetworkAccess"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "version": {
             "minimum": 1,
             "title": "Version",
@@ -43269,6 +43317,16 @@
       "ThreadConfigurationPatch": {
         "additionalProperties": false,
         "properties": {
+          "private_network_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrivateNetworkAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "project_id": {
             "anyOf": [
               {

@@ -285,8 +285,11 @@ async def test_epub_bounds_archive_entries_and_expanded_bytes(
 
 
 def _use_mock_http(monkeypatch: pytest.MonkeyPatch, transport: httpx2.MockTransport) -> None:
-    client = httpx2.AsyncClient
-    monkeypatch.setattr(httpx2, "AsyncClient", lambda **kwargs: client(transport=transport, **kwargs))
+    monkeypatch.setattr(
+        capability_runtime,
+        "EnvironmentProxyClient",
+        lambda _transport, **kwargs: httpx2.AsyncClient(transport=transport, **kwargs),
+    )
 
 
 @pytest.mark.parametrize("body", [b"12345678", b"123456789", b"123456789XYZ"])

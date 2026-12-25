@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from urllib.parse import SplitResult, parse_qsl, urlsplit, urlunsplit
 
-from a13n_harness.configuration import HostNotAllowedError, RunConfiguration, normalize_host
+from a13n_harness.configuration import HostNotAllowedError, PrivateNetworkAccess, RunConfiguration, normalize_host
 
 _SENSITIVE_QUERY_NAMES = frozenset(
     {
@@ -31,11 +31,12 @@ class EndpointPolicyError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class EndpointPolicy:
-    """URL syntax, HTTPS and Run hostname authorization; no DNS or IP policy."""
+    """Endpoint authorization and the ceiling for direct network connections."""
 
     configuration: RunConfiguration = field(default_factory=RunConfiguration)
     require_https: bool = False
     allowed_http_origins: frozenset[str] = frozenset()
+    private_network_ceiling: PrivateNetworkAccess | None = None
 
     @classmethod
     def from_http_origins(cls, *, require_https: bool = False, http_origins: Iterable[str] = ()) -> EndpointPolicy:
@@ -44,7 +45,13 @@ class EndpointPolicy:
             allowed_http_origins=frozenset(_normalize_http_origin(value) for value in http_origins),
         )
 
+    @property
+    def effective_private_network_access(self) -> PrivateNetworkAccess:
+        return "deny" if self.private_network_ceiling == "deny" else self.configuration.private_network_access
+
     def for_run(self, configuration: RunConfiguration) -> EndpointPolicy:
+        if self.private_network_ceiling == "deny" and configuration.private_network_access != "deny":
+            configuration = configuration.model_copy(update={"private_network_access": "deny"})
         return replace(self, configuration=configuration)
 
     async def validate(self, endpoint: str) -> str:

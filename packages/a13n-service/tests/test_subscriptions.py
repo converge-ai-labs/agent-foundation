@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from a13n_harness import RunConfiguration
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_service.infra import outbox
 from a13n_service.infra.audit import AuditEventRow
@@ -507,9 +508,16 @@ async def test_destinations_are_checked_again_at_delivery(service: SimpleNamespa
         assert await status(runtime, refused) == ("dead", 1, "EndpointPolicyError") and received == []
         # An exact HTTP origin exception permits the same destination on the next attempt.
         allowed = await queue(runtime, subscription["id"], 2, url=url)
-        policy = EndpointPolicy.from_http_origins(require_https=True, http_origins=(url.removesuffix("/hook"),))
+        policy = EndpointPolicy.from_http_origins(
+            require_https=True, http_origins=(url.removesuffix("/hook"),)
+        ).for_run(runtime.endpoint_policy.configuration)
         await send(runtime, attempts=1, policy=policy)
         assert await status(runtime, allowed) == ("delivered", 1, None) and len(received) == 1
+
+        # A plaintext-origin exception does not grant private network access.
+        refused = await queue(runtime, subscription["id"], 3, url=url)
+        await send(runtime, attempts=1, policy=policy.for_run(RunConfiguration()))
+        assert await status(runtime, refused) == ("dead", 1, "PrivateNetworkError") and len(received) == 1
 
 
 @pytest.mark.parametrize("reverse_result", [False, True])

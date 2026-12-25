@@ -46,7 +46,7 @@ async def _open(
     policy: EndpointPolicy,
 ) -> AsyncGenerator[WebProvider]:
     """One backend owns its HTTP pool for the attempt; exchanges close only their responses."""
-    client = provider_client()
+    client = provider_client(policy)
     try:
         async with registry.get("web", provider.type).open(
             provider.config,

@@ -5,9 +5,11 @@ from unittest.mock import patch
 
 import httpx2
 import pytest
+from a13n_harness.configuration import RunConfiguration
 from a13n_harness.media_profile import explicitly_unsupported
 from a13n_harness.models.google_ai_plan import GoogleAIPlanModel
 from a13n_harness.providers.authentication import Authentication, AuthenticationCase, CredentialMode
+from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.providers.model.apis import MODEL_APIS
 from a13n_harness.providers.model.builtins import BUILT_IN_MODEL_PROVIDERS
 from google.auth.credentials import AnonymousCredentials
@@ -240,6 +242,9 @@ async def test_hosted_open_models_preserve_native_profiles_and_request_wiring():
                     credential={"api_key": "fixture-key"},
                     http_client=client,
                     extra_headers={"x-routing-key": "team-1"},
+                    endpoint_policy=EndpointPolicy(
+                        configuration=RunConfiguration(private_network_access="allow_local")
+                    ),
                 )
                 assert isinstance(model, OpenAIChatModel)
                 assert isinstance(model.provider, native_type)

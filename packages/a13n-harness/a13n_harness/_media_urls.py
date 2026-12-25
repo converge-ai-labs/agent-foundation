@@ -7,13 +7,13 @@ from collections.abc import Callable
 from pathlib import PurePosixPath
 from urllib.parse import urljoin, urlsplit
 
-import httpx2
 from pydantic_ai import AudioUrl, BinaryContent, ImageUrl, VideoUrl
 
 from a13n_harness._urls import require_audience_safe_url
 from a13n_harness.http import ProviderHttpError, bounded_response_body, outbound_tls_verify
 from a13n_harness.media_types import audio_mime_for_extension, normalize_audio_media_type
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
+from a13n_harness.providers.http_transport import EnvironmentProxyClient, GuardedHTTPTransport
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
 
 
@@ -47,9 +47,15 @@ async def download_media(
     if media_type is not None:
         media_type = normalize_audio_media_type(media_type)
         media_kind(media_type)
+    verify = outbound_tls_verify()
     async with (
         asyncio.timeout(120.0),
-        httpx2.AsyncClient(verify=outbound_tls_verify(), timeout=30.0, follow_redirects=False) as client,
+        EnvironmentProxyClient(
+            GuardedHTTPTransport(policy.effective_private_network_access, verify=verify),
+            verify=verify,
+            timeout=30.0,
+            follow_redirects=False,
+        ) as client,
     ):
         endpoint = await policy.validate(url)
         for hop in range(6):
