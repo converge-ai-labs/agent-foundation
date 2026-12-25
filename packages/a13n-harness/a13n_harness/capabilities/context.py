@@ -14,6 +14,7 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 from pydantic_ai import CallToolsNode, ModelRetry, ModelSettings, RunContext
+from pydantic_ai._usage_reservations import reserved_requests
 from pydantic_ai.capabilities import AbstractCapability, AgentNode, CapabilityOrdering
 from pydantic_ai.capabilities.model_fallback import ModelFallback
 from pydantic_ai.exceptions import ModelContextWindowExceededError, SkipToolExecution
@@ -1690,7 +1691,9 @@ async def _compact_with_same_agent(
     # standing system/instruction prefix, and full history; append the no-tools
     # compaction directive instead. Execution is still blocked locally below.
     # https://platform.claude.com/docs/en/build-with-claude/prompt-caching#what-invalidates-the-cache
-    request_limit = ctx.usage.requests + 1
+    # The outer request is already reserved while its hook runs. Give the summary one
+    # additional request on the shared usage counter, still capped by the Run's limit.
+    request_limit = ctx.usage.requests + reserved_requests(ctx.usage) + 1
     if ctx.usage_limits is None:
         usage_limits = UsageLimits(request_limit=request_limit)
     else:

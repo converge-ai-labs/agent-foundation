@@ -16,7 +16,7 @@ from a13n_harness.objects import SUPPORTS_OBJECT_REFS, ObjectInfo, object_not_fo
 from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
 from pydantic import Field
 from pydantic_ai.capabilities import Capability
-from pydantic_ai.messages import BinaryContent, ModelRequest, ToolReturnPart
+from pydantic_ai.messages import BinaryContent, ImageUrl, ModelRequest, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.tools import Tool
 from pydantic_ai.toolsets import FunctionToolset
@@ -85,11 +85,13 @@ async def test_opted_in_strict_schema_and_original_validator_receive_exact_bytes
     store = Store()
     item = await store.put(PAYLOAD, media_type="image/png")
     seen, validated, schemas = [], [], []
+    arguments = {"data_base64": item.ref, "image": {"url": "https://example.com/image.png", "force_download": True}}
 
-    def validate(ctx, data_base64):
+    def validate(ctx, data_base64, image):
         validated.append(data_base64)
 
-    def send(data_base64: Annotated[str, Field(pattern=r"^[A-Za-z0-9+/]+=*$")]) -> str:
+    def send(data_base64: Annotated[str, Field(pattern=r"^[A-Za-z0-9+/]+=*$")], image: ImageUrl) -> str:
+        assert image.force_download is False
         seen.append(base64.b64decode(data_base64))
         return "sent"
 
@@ -98,7 +100,7 @@ async def test_opted_in_strict_schema_and_original_validator_receive_exact_bytes
 
     executable = HarnessBuilder().build(
         AgentSpec(),
-        model=model_call("send", {"data_base64": item.ref}, inspect),
+        model=model_call("send", arguments, inspect),
         output_type=str,
         capabilities=(
             ObjectStoreCapability(),
@@ -119,7 +121,7 @@ async def test_opted_in_strict_schema_and_original_validator_receive_exact_bytes
     assert store.reads == 1
     assert "a13n-object" in json.dumps(schemas)
     calls = [part for message in result.all_messages() for part in message.parts if part.part_kind == "tool-call"]
-    assert calls[0].args_as_dict() == {"data_base64": item.ref}
+    assert calls[0].args_as_dict() == arguments
     assert base64.b64encode(PAYLOAD).decode() not in json.dumps([part.args for part in calls])
 
 

@@ -16,6 +16,8 @@ Pydantic AI owns each inner Agent loop, model/tool execution, native deferred an
 
 The Live entrypoint requires an explicit native `RealtimeModel`. Entering the async context prepares the Run and opens the connection. The Host consumes the single semantic iterator concurrently with input and optional audio playback. `close()` ends the native session normally; `cancel()` requests a cancelled Run. Neither a completed conversational turn nor a completed `close()` call is a terminal Harness receipt. A `HarnessRunResultEvent` follows successful wrapper unwind and teardown, with `output=None`. Early context exit closes resources and retains a checkpoint without manufacturing that receipt. Connection, provider, plugin, or cleanup errors propagate and do not produce a successful terminal result.
 
+Native realtime sessions lack a data channel for the catalogs of tools defined below `operator` authority. Pydantic AI rejects those tools before session connection or when a deferred capability would load them. Use an agent without such tool definitions for Live.
+
 Inline native approval handlers may wait, approve, reject, or supply external results. They retain current tool permissions and native cancellation. Live does not suspend a socket into an out-of-band `DeferredToolResume`; an unresolved approval or external call receives the native failed tool result. Interruption cancels speech, optionally truncating it at the Host's playback position; it does not undo tools, cancel the Harness Run, or terminate detached processes.
 
 ## Boundary

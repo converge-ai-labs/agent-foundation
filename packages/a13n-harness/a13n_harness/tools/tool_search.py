@@ -165,6 +165,10 @@ def validate_proxy_target(definition: ToolDefinition) -> None:
         raise UserError(
             f"Tool {definition.name!r} is a provider-native fallback; select native=False, local=True for grouped MCP tools."
         )
+    if definition.description_authority != "operator":
+        raise UserError(
+            f"Tool {definition.name!r} has below-operator definition authority; leave it outside ToolSearch so Pydantic AI can expose its local gate."
+        )
     if (
         definition.kind not in {"function", "unapproved", "external"}
         or definition.tool_kind is not None

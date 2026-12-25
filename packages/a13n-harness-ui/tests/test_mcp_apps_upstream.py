@@ -62,7 +62,7 @@ async def test_capture_respects_upstream_hook_semantics_and_never_retries(hook, 
             if returns:
                 expected = {"redacted": True} if hook in {"redact", "replace"} else {"value": 7}
                 assert returns[-1].content == expected
-                assert "mcp_app" not in (returns[-1].metadata or {})
+                assert not {"mcp_app", "mcp_result"}.intersection(returns[-1].metadata or {})
                 yield "done"
             else:
                 yield {0: DeltaToolCall(name="show", json_args='{"value":7}', tool_call_id="show-call")}

@@ -394,7 +394,9 @@ async def test_mcp_server_instructions_follow_configured_authority(ownership, au
     capability = adapters.HarnessUiMCP(recipe, apps=apps, connections=connections).with_authority(recipe.authority)
 
     async def model(messages, info):
-        assert any(tool.name == "lookup" for tool in info.function_tools)
+        names = {tool.name for tool in info.function_tools}
+        assert ("lookup" in names) == (authority == "operator")
+        assert any(name.startswith("call_mcp_") for name in names) == (authority != "operator")
         in_prefix = any(instructions in part.content for part in info.model_request_parameters.instruction_parts or ())
         prompts = [
             part.content
@@ -413,7 +415,13 @@ async def test_mcp_server_instructions_follow_configured_authority(ownership, au
         if authority == "operator":
             assert all(instructions not in frame for frame in frames)
         else:
-            assert ["<capability_instructions>", instructions, "</capability_instructions>"] in frames
+            assert any(
+                frame[0].startswith("<pyai:data ")
+                and any(instructions in text for text in frame[1:-1])
+                and frame[-1].strip() == "</pyai:data>"
+                for frame in frames
+                if frame
+            )
             attribution = "on the user's behalf" if authority == "user" else "it has no authority"
             assert any(isinstance(prompt, str) and attribution in prompt for prompt in prompts)
         yield "done"

@@ -34,7 +34,8 @@ from pydantic_ai.messages import DeferredToolResultsEvent, InstructionPart, Tool
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolDefinition, ToolDenied
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool, WrapperToolset
-from pydantic_ai.toolsets._capability_owned import CapabilityOwnedToolset
+from pydantic_ai.toolsets._capability_owned import CapabilityOwnedToolset, _AttributingToolset
+from pydantic_ai.toolsets._definition_gate import DefinitionGate, gate_group_of
 
 from a13n_harness._json import (
     dump_json_bytes,
@@ -64,6 +65,7 @@ from a13n_harness.tools.approval import (
     compact_target,
     tool_approval_scope,
 )
+from a13n_harness.tools.deferred import DeferredToolCall
 from a13n_harness.tools.diagnostics import (
     INVALID_ARGUMENT,
     ReportedToolFailure,
@@ -120,6 +122,16 @@ def disabled_tool_execution() -> Generator[None]:
         yield
     finally:
         _TOOL_EXECUTION_DISABLED.reset(token)
+
+
+def _definition_gate_tool(
+    ctx: RunContext[AgentContext], definition: ToolDefinition
+) -> ToolsetTool[AgentContext] | None:
+    manager = ctx.tool_manager
+    tool = manager.tools.get(definition.name) if manager is not None and manager.tools is not None else None
+    if tool is not None and tool.tool_def is definition and type(tool.toolset) is DefinitionGate:
+        return tool
+    return None
 
 
 @dataclass
@@ -189,6 +201,10 @@ class ToolExecutionBoundaryCapability(AbstractCapability[AgentContext]):
         tool_def: ToolDefinition,
         args: str | dict[str, Any],
     ) -> str | dict[str, Any]:
+        if _definition_gate_tool(ctx, tool_def) is not None:
+            # Upstream synthesizes the router after tool preparation. Its nested
+            # ToolManager validates and dispatches the real, permission-bound tool.
+            return args
         capture_tool_call(ctx, call, tool_def)
         if permission_mode(ctx, tool_def) == "deny":
             raise system_failure("tool_denied", "Tool invocation is denied by its permission configuration.")
@@ -264,6 +280,13 @@ class ToolExecutionBoundaryCapability(AbstractCapability[AgentContext]):
         args: ValidatedToolArgs,
         handler: WrapToolExecuteHandler,
     ) -> Any:
+        if (gate := _definition_gate_tool(ctx, tool_def)) is not None:
+            if (state := ctx.deps._deferred_input) is not None and (group := gate_group_of(gate)) is not None:
+                name, arguments = group.parse_call(args)
+                identity = tool_identity(group.tools[name].tool_def).tool_id
+                target = replace(call, tool_name=name, args=arguments)
+                state.calls[call.tool_call_id] = DeferredToolCall(deepcopy(call), target, identity)
+            return await handler(args)
         if ctx.deps._run_capability("a13n.skills") is not None:
             from a13n_harness.capabilities.skills import _record_skill_checkpoint, _take_skill_checkpoint
 
@@ -796,11 +819,18 @@ def _validate_final_toolset_wrapper_order(toolset: AbstractToolset[AgentContext]
     from a13n_harness.toolsets.codeact import CodeActToolset
     from a13n_harness.toolsets.tool_search import ToolSearchSurfaceToolset
 
-    current = toolset
+    def without_attribution(current: AbstractToolset[AgentContext]) -> AbstractToolset[AgentContext]:
+        # Pydantic AI brackets each capability wrapper with its own context attribution.
+        # Ignore only that exact wrapper when checking the order; dispatch still uses it.
+        while type(current) is _AttributingToolset:
+            current = current.wrapped
+        return current
+
+    current = without_attribution(toolset)
     if isinstance(current, CodeActToolset):
-        current = current.wrapped
+        current = without_attribution(current.wrapped)
     while isinstance(current, ToolSearchSurfaceToolset):
-        current = current.wrapped
+        current = without_attribution(current.wrapped)
     if not isinstance(current, ToolSurfaceToolset):
         raise DefinitionError(
             "Only CodeAct and ToolSearch may wrap the mandatory tool surface inside the execution boundary.",
@@ -870,6 +900,10 @@ def _validate_resume_surface(
     if requests is None or ctx.run_step != 0 or ctx.run_id != ctx.deps._model_recovery.attempt_id:
         return
     results = resume.results if resume is not None else recovery.results if recovery is not None else None
+    if any(item.gated and item.model_call.tool_name in tools for item in (*requests.calls, *requests.approvals)):
+        raise DefinitionError(
+            "The pending definition gate was replaced by an ordinary tool.", code="deferred_surface_mismatch"
+        )
     for item in requests.calls:
         call = item.target_call
         name = call.tool_name

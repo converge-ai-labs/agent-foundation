@@ -907,7 +907,8 @@ async def test_guidance_rebuild_preserves_all_native_retry_fields(structured) ->
         deps=SimpleNamespace(
             instruction_reference_root=EnvironmentFileRef(alias="builtin-skills", path="/release-guidance"),
             _run_capability=lambda _: None,
-        )
+        ),
+        tool_manager=None,
     )
     with pytest.raises(ToolRetryError) as raised:
         await ToolExecutionBoundaryCapability().wrap_tool_execute(

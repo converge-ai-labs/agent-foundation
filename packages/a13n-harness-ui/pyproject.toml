@@ -29,7 +29,7 @@ dependencies = [
     "opentelemetry-sdk>=1.39,<1.45",
     "packaging>=24,<25.1",
     "pydantic>=2.12,<3",
-    "pydantic-ai-slim==2.82.*",
+    "pydantic-ai-slim==2.84.*",
     "pyyaml>=6.0.2,<6.1",
     "ruamel-yaml>=0.19,<0.20",
     "prompt-toolkit>=3.0.52,<3.1",

@@ -6,11 +6,24 @@ import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from functools import lru_cache
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, computed_field, create_model, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    GetCoreSchemaHandler,
+    GetPydanticSchema,
+    JsonValue,
+    RootModel,
+    TypeAdapter,
+    computed_field,
+    create_model,
+    field_validator,
+)
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
+from pydantic_core import CoreSchema, core_schema
 
 from a13n_harness._json import dump_json_bytes
 from a13n_harness.environment.models import EnvironmentState
@@ -146,6 +159,16 @@ class AgentContextStateSnapshot(BaseModel):
         return _CAPABILITY_ENTRIES_ADAPTER.validate_json(cast(bytes, self.entries_json))
 
 
+def _portable_message_schema(_source: Any, handler: GetCoreSchemaHandler) -> CoreSchema:
+    # Build message dataclasses in their own config scope: the envelope's extra="allow"
+    # would otherwise propagate to upstream parts with init=False fields.
+    model_schema = handler.resolve_ref_schema(handler.generate_schema(RootModel[ModelMessage]))
+    return cast(core_schema.ModelSchema, model_schema)["schema"]
+
+
+_PortableMessage = Annotated[ModelMessage, GetPydanticSchema(_portable_message_schema)]
+
+
 class HarnessState(BaseModel):
     """The complete portable continuation value understood by the Harness. Fields it does not know, such as those a
     later Harness adds, are kept unchanged and never read."""
@@ -157,7 +180,7 @@ class HarnessState(BaseModel):
         pattern=r"^(?:thread-[a-f0-9]{32}|[a-z][a-z0-9]*_[a-z0-9]+)$",
         max_length=256,
     )
-    message_history_json: bytes | Sequence[ModelMessage] = Field(
+    message_history_json: bytes | Sequence[_PortableMessage] = Field(
         default=_EMPTY_MESSAGES_JSON,
         alias="message_history",
         exclude=True,
@@ -213,7 +236,7 @@ class HarnessState(BaseModel):
 
     @computed_field
     @property
-    def message_history(self) -> tuple[ModelMessage, ...]:
+    def message_history(self) -> tuple[_PortableMessage, ...]:
         """Return a detached copy of the continuation history."""
         return decode_messages(cast(bytes, self.message_history_json))
 

@@ -353,8 +353,7 @@ def mcp_capability(
             local = BoundedPrefixToolset(local, effective_prefix)
         return AppMCP(
             id=connection_id,
-            # MCP accepts any AbstractToolset at runtime, not just MCPToolset.
-            local=local,  # ty: ignore[invalid-argument-type]
+            local=local,
             defer_loading=False,
         )
 

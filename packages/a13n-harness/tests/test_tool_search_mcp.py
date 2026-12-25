@@ -5,26 +5,31 @@ import json
 import socket
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pytest
 import uvicorn
 from a13n_harness import (
     AgentSpec,
+    DeferredToolResume,
     HarnessBuilder,
     HarnessEvent,
     HarnessExtensionEvent,
     ModelRecoveryPolicy,
     RunBindings,
     RunConfiguration,
+    RunError,
 )
 from a13n_harness.capabilities import CodeActCapability, ToolSearchCapability, ToolSearchGroup
 from a13n_harness.mcp import ContextualMCP, InitializationRetryClient, MCPServer
+from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
 from a13n_harness.toolsets import CodeActPolicyToolset, CodeActToolPolicy
 from fastmcp import Context, FastMCP
 from fastmcp.server.dependencies import get_http_headers
 from fastmcp.server.middleware import Middleware
-from pydantic_ai.capabilities import MCP, WrapperCapability
+from pydantic_ai import ToolApproved
+from pydantic_ai.capabilities import MCP, HandleDeferredToolCalls, WrapperCapability
+from pydantic_ai.exceptions import UserError
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import (
     ModelMessage,
@@ -34,6 +39,8 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.tools import DeferredToolResults
+from pydantic_ai.usage import UsageLimits
 
 pytestmark = pytest.mark.anyio
 
@@ -225,6 +232,126 @@ async def test_contextual_mcp_native_path_is_rejected_by_proxy() -> None:
         await _run((ToolSearchCapability(groups={"native": ToolSearchGroup(contextual, "Native MCP")}),), [])
 
 
+@pytest.mark.parametrize("authority", ["user", "none"])
+async def test_proxy_rejects_grouped_mcp_below_operator_authority(authority):
+    from .test_tool_search import _run
+
+    server = FastMCP("grouped")
+
+    @server.tool
+    def lookup() -> str:
+        return "found"
+
+    result, _ = await _run(
+        (
+            ToolSearchCapability(
+                groups={"mcp": ToolSearchGroup(MCP(id="grouped", local=server).with_authority(authority), "MCP")}
+            ),
+        ),
+        [],
+        inspect=lambda *_: pytest.fail("the incompatible group must be rejected before the model request"),
+    )
+    assert result.status == "failed"
+    assert result.failure is not None
+    assert result.failure.details == {"exception_type": "UserError"}
+
+
+@pytest.mark.parametrize(
+    ("limit", "permission", "inline"),
+    [
+        (1, "allow", None),
+        (2, "allow", None),
+        (2, "deny", None),
+        (2, "ask", None),
+        (2, "ask", "approve"),
+        (2, "ask", "override"),
+    ],
+)
+async def test_low_authority_mcp_gate_preserves_tool_permissions_and_budget(limit, permission, inline) -> None:
+    server = FastMCP("gated")
+    calls: list[str] = []
+
+    @server.tool
+    def lookup() -> str:
+        calls.append("lookup")
+        return "found"
+
+    async def model(messages, info):
+        returns = [part for message in messages for part in message.parts if isinstance(part, ToolReturnPart)]
+        if returns:
+            expected = "denied" if permission == "deny" else "found"
+            assert expected in str(returns[-1].content).lower()
+            yield "done"
+        else:
+            (gate,) = (tool for tool in info.function_tools if tool.name.startswith("call_mcp_"))
+            yield {0: DeltaToolCall(name=gate.name, json_args='{"tool_name":"lookup","args_json":"{}"}')}
+
+    async def decide(ctx, requests):
+        (approval,) = requests.approvals
+        assert approval.tool_name == "lookup"
+        assert requests.validated_args == {approval.tool_call_id: {}}
+        return DeferredToolResults(
+            approvals={approval.tool_call_id: ToolApproved(override_args={}) if inline == "override" else True}
+        )
+
+    executable = HarnessBuilder().build(
+        AgentSpec(usage_limits=UsageLimits(tool_calls_limit=limit)),
+        output_type=str,
+        model=FunctionModel(stream_function=model),
+        capabilities=(
+            MCP(id="gated", local=server).with_authority("none"),
+            ToolPermissionsCapability(ToolPermissions(default=permission)),
+            *((HandleDeferredToolCalls(handler=decide),) if inline is not None else ()),
+        ),
+    )
+    if inline == "override":
+        with pytest.raises(UserError, match="without argument overrides"):
+            await executable.run("look up")
+        assert calls == []
+        return
+    result = await executable.run("look up")
+    if limit == 1:
+        assert result.failure is not None and result.failure.code == "usage_limit_exceeded"
+        assert calls == []
+        return
+    if permission == "ask" and inline is None:
+        assert result.status == "suspended" and result.deferred is not None
+        requests = result.deferred
+        (approval,) = requests.approvals
+        assert approval.target_call.tool_name == "lookup"
+        assert approval.model_call.tool_name.startswith("call_mcp_")
+        assert approval.model_call.tool_call_id == approval.target_call.tool_call_id
+        with pytest.raises(RunError, match="without argument overrides"):
+            await executable.run(
+                previous_state=result.state,
+                deferred_resume=DeferredToolResume(
+                    requests,
+                    requests.build_results(
+                        approvals={approval.target_call.tool_call_id: ToolApproved(override_args={})}
+                    ),
+                ),
+            )
+        changed = replace(approval, target_call=replace(approval.target_call, args={"other": True}))
+        with pytest.raises(RunError, match="association is invalid"):
+            await executable.run(
+                previous_state=result.state,
+                deferred_resume=DeferredToolResume(
+                    replace(requests, approvals=[changed]), requests.build_results(approve_all=True)
+                ),
+            )
+        assert calls == []
+        result = await executable.run(
+            previous_state=result.state,
+            deferred_resume=DeferredToolResume(requests, requests.build_results(approve_all=True)),
+        )
+    assert result.output_or_raise() == "done"
+    if permission == "deny":
+        assert calls == []
+    else:
+        assert result.usage.tool_calls == 2
+        assert calls == ["lookup"]
+
+
 async def test_mcp_server_instruction_authority():
     instructions = "MCP fixture instructions."
     server = FastMCP("instruction-fixture", instructions=instructions)
@@ -249,7 +376,13 @@ async def test_mcp_server_instruction_authority():
                     if authority == "operator":
                         assert all(instructions not in frame for frame in framed)
                     else:
-                        assert ["<capability_instructions>", instructions, "</capability_instructions>"] in framed
+                        assert any(
+                            frame[0].startswith("<pyai:data ")
+                            and any(instructions in text for text in frame[1:-1])
+                            and frame[-1] == "</pyai:data>"
+                            for frame in framed
+                            if frame
+                        )
                         attribution = "on the user's behalf" if authority == "user" else "it has no authority"
                         assert any(
                             isinstance(part, UserPromptPart)

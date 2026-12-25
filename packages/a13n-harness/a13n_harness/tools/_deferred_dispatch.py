@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from pydantic_ai import RunContext, ToolApproved, ToolReturn
 from pydantic_ai.capabilities import WrapperCapability
-from pydantic_ai.exceptions import ApprovalRequired, CallDeferred
+from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, UserError
 from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.tools import DeferredToolRequests as NativeDeferredToolRequests
 from pydantic_ai.tools import DeferredToolResults, ToolDefinition
@@ -83,14 +83,34 @@ class _DeferredDispatch(WrapperCapability["AgentContext"]):
                 await _record_skill_checkpoint(ctx.deps, delivery)
                 skill_results[call_id] = delivery.tool_return()
 
-        remaining = NativeDeferredToolRequests(
-            calls=[call for call in remaining_calls if call.tool_call_id not in skill_results],
-            approvals=actual(requests.approvals),
-            metadata=requests.metadata,
+        remaining_calls = [call for call in remaining_calls if call.tool_call_id not in skill_results]
+        remaining_approvals = actual(requests.approvals)
+        remaining = replace(
+            requests,
+            calls=remaining_calls,
+            approvals=remaining_approvals,
+            validated_args={
+                call.tool_call_id: requests.validated_args[call.tool_call_id]
+                for call in (*remaining_calls, *remaining_approvals)
+                if call.tool_call_id in requests.validated_args
+            },
         )
         result = None
         if remaining.calls or remaining.approvals:
             result = await self.wrapped.handle_deferred_tool_calls(ctx, requests=remaining)
+            if result is not None:
+                for call in remaining_approvals:
+                    item = calls.get(call.tool_call_id)
+                    decision = result.approvals.get(call.tool_call_id)
+                    if (
+                        item is not None
+                        and item.gated
+                        and isinstance(decision, ToolApproved)
+                        and decision.override_args is not None
+                    ):
+                        raise UserError(
+                            "A definition-gated tool call must be approved or denied without argument overrides."
+                        )
             for call in (*remaining.calls, *remaining.approvals):
                 state.record_metadata(call.tool_call_id, remaining.metadata.get(call.tool_call_id, {}))
         if not skill_results:
