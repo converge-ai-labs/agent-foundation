@@ -164,8 +164,11 @@ class ReconstructedAgent:
 def _finish_silently(ctx: RunContext[AgentContext]) -> None:
     """Finish this turn only when no final user-facing reply is needed.
 
-    Use after delivering the response elsewhere or after inspecting a lifecycle
-    notice with no new outcome to report. Never use to ignore a user request.
+    Use on a non-user wake that needs no reply, such as a lifecycle notice with
+    no new outcome or a worker turn already reported to its Coordinator. Never
+    use for a direct user request, after dispatching workers for the user, or
+    as a placeholder while waiting on background work. Give a brief status
+    reply if the turn needs to end while work is pending.
     """
     if ctx.pending_messages:
         raise ModelRetry("Handle the pending input before finishing this turn.")

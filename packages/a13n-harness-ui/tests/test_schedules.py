@@ -348,6 +348,50 @@ async def test_acp_schedule_tool_scope_follows_each_root_admission(tmp_path: Pat
         assert {item["schedule_id"] for item in reply["schedules"]["items"]} == {first.schedule_id, second.schedule_id}
 
 
+@pytest.mark.real_acp_transport
+async def test_acp_schedule_quiet_guidance_does_not_leak_to_human_prompt(tmp_path: Path) -> None:
+    import json
+
+    from .test_acp_execution import _latest_reply_text, _ui_peer_config
+
+    journal = tmp_path / "wire.jsonl"
+    config = _ui_peer_config(tmp_path, "unique-session", f"steer-journal={journal}")
+    # Use the same question mode for both admissions to keep the peer tool catalog resident.
+    config.write_text(config.read_text() + "tools:\n  ask_user_question_mode: sync\n")
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=config, host_mode="webui") as app:
+        thread = await app.create_thread()
+        controller = app.schedules()
+        schedule = await controller.create(
+            ScheduleCreate(
+                name="Silent ACP check",
+                prompt="quiet-scheduled-wake",
+                target=ExistingThread(thread_id=thread.thread_id),
+                rule=IntervalRule(kind="interval", interval_seconds=3600),
+            )
+        )
+
+        dispatched = await controller.run_now(schedule.schedule_id)
+        assert dispatched.receipt_id is not None
+        scheduled = await app.wait_root_operation(dispatched.receipt_id)
+        assert scheduled.status is RootOperationStatus.completed
+        assert scheduled.outcome is not None and scheduled.outcome.execution.output is None
+        occurrence = await controller.repository.occurrence(schedule.schedule_id, dispatched.occurrence_id)
+        assert occurrence.status == "quiet"
+
+        human = await app.submit_thread(thread_id=thread.thread_id, prompt="echo-tools")
+        reply = await app.wait_root_operation(human.receipt_id)
+        assert reply.status is RootOperationStatus.completed
+        human_reply = json.loads(await _latest_reply_text(app, thread.thread_id))
+
+        frames = [json.loads(line) for line in journal.read_text().splitlines()]
+        assert [frame["kind"] for frame in frames if frame["kind"] in {"session/new", "session/resume"}] == [
+            "session/new"
+        ]
+        first, second = [frame for frame in frames if frame["kind"] == "session/prompt"]
+        assert first["sessionId"] == second["sessionId"] == human_reply["session"]
+        assert "[FINISH_SILENTLY]" not in json.dumps(second["prompt"])
+
+
 @pytest.mark.parametrize(
     ("wake", "scheduled", "inherits"),
     [
