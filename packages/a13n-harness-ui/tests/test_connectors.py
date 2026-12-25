@@ -685,7 +685,7 @@ await call_connector_tool(group={group!r}, tool='lookup', arguments={{'query': '
         ("run_code", {"code": source})
         if codeact
         else ("call_connector_tool", {"group": group, "tool": "lookup", "arguments": {"query": "direct"}}),
-        ("offer_connector_setup", {"connector_key": "github", "text": "Connect your GitHub account"}),
+        ("offer_connector_setup", {"connector_key": "github", "text": "  \n "}),
     ]
     seen = []
 
@@ -800,6 +800,7 @@ await call_connector_tool(group={group!r}, tool='lookup', arguments={{'query': '
             offers = await app._store.connectors.offers(thread.thread_id)
             assert len(offers) == 1 and offers[0].tool_call_id == "connector-call-3"
             assert offers[0].connector_key == "github"
+            assert offers[0].text == "Configure GitHub to continue."
             assert len(await app.connectors().instances()) == 2  # Offering creates no connection.
 
             service = app.connectors().service("connector-first", "mcp", api_version=1, expected_type=RemoteMcpService)

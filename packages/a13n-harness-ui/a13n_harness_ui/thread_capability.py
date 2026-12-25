@@ -397,6 +397,9 @@ class ThreadToolController:
                 "Agent creation is disabled because no agents are allowed in Settings > Agents.",
                 code="creation_agent_not_allowed",
             )
+        source_project = (
+            source_composition.project_id if source_composition is not None and not worker else configuration.project_id
+        )
         selected_agent_id = agent_id if agent_id is not None else policy.default_agent
         inheriting_self = (
             project_id == "current"
@@ -429,7 +432,30 @@ class ThreadToolController:
                 environment_run_extension_ids=configuration.environment_run_extension_ids,
                 mcp_server_ids=configuration.mcp_server_ids,
             )
-            if not worker and configuration.working_directory_mode == "custom":
+            if source_composition is not None and not worker:
+                captured = source_composition
+                profile = captured.base_environment_profile or captured.environment_profile
+                root = captured.root
+                defaults = NewThreadDefaults(
+                    project_id=source_project,
+                    agent_id=inherited_agent,
+                    default_model_id=inherited_model_id,
+                    environment_profile_id=profile.profile_id,
+                    local_roots=captured.project_roots,
+                    environment_bindings=tuple(item.selection for item in captured.environment_bindings),
+                    default_environment=captured.default_environment,
+                    browser_bindings=captured.browser_bindings,
+                    harness_plugin_ids=(
+                        tuple(item.plugin_id for item in root.harness_plugins if item.app_id is None)
+                        if isinstance(root, ResolvedAgentNode)
+                        else ()
+                    ),
+                    environment_run_extension_ids=tuple(
+                        item.extension_id for item in captured.environment_run_extensions
+                    ),
+                    mcp_server_ids=tuple(item.server_id for item in root.mcp_servers if item.generic_selected),
+                )
+            elif not worker and configuration.working_directory_mode == "custom":
                 defaults = defaults.model_copy(
                     update={
                         "local_roots": configuration.local_roots,
@@ -442,7 +468,7 @@ class ThreadToolController:
             # Explicit selections (including agent_creation.default_agent) use normal Project/Agent defaults,
             # not the source's MCP or tool selection.
             defaults = NewThreadDefaults(
-                project_id=configuration.project_id if project_id == "current" else project_id,
+                project_id=source_project if project_id == "current" else project_id,
                 agent_id=selected_agent_id,
             )
         target = resolve_thread_configuration(current, RootThreadDefaults.from_surface(defaults))

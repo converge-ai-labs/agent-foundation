@@ -7,6 +7,7 @@ import errno
 import hashlib
 import mimetypes
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -544,12 +545,15 @@ class HostFiles:
                 if len(data) > MAX_TEXT_BYTES or b"\x00" in data:
                     raise _error("selection_invalid", "Line selection requires editable UTF-8 text within 512 KiB.")
                 try:
-                    lines = data.decode("utf-8").splitlines(keepends=True)
+                    # The editor counts only CRLF, CR and LF as line breaks.
+                    text = data.decode("utf-8")
+                    starts = [0, *(match.end() for match in re.finditer(r"\r\n|\r|\n", text))]
                 except UnicodeDecodeError:
                     raise _error("selection_invalid", "Binary files cannot be selected by line.") from None
-                if request.end_line > len(lines):
+                if request.end_line > len(starts):
                     raise _error("selection_invalid", "Selected lines exceed the file.")
-                data = "".join(lines[request.start_line - 1 : request.end_line]).encode("utf-8")
+                end = starts[request.end_line] if request.end_line < len(starts) else len(text)
+                data = text[starts[request.start_line - 1] : end].encode("utf-8")
             return SelectedFile(
                 FileContextSource(
                     path=request.path,

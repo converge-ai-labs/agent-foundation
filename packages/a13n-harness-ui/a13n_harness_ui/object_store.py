@@ -71,8 +71,8 @@ class ThreadObjectStore:
                     return info
                 if action == "list":
                     return [
-                        ObjectInfo.model_validate(entry["info"])
-                        for entry in list(entries.values())[args["offset"] : args["offset"] + args["limit"]]
+                        ObjectInfo.model_validate(entries[key]["info"])
+                        for key in sorted(entries)[args["offset"] : args["offset"] + args["limit"]]
                     ]
                 if action == "prune":
                     return None

@@ -408,11 +408,14 @@ async def test_cross_project_create_uses_target_project_default_agent_and_curren
         assert other_thread.configuration.project_id == "project-other"
         assert other_thread.configuration.agent_source.id == "agent-worker"
         assert (await app.wait_root_operation(other["receipt"]["receipt_id"])).status is RootOperationStatus.completed
-        # With project_id="current", editing source's sticky agent mid-Run still inherits the captured Agent & roots.
+        # Editing the source Thread mid-run does not change the captured choices.
+        new_root = tmp_path / "new-root"
+        new_root.mkdir()
         await app.patch_thread_configuration(
             thread_id=source.thread_id,
             mutation=ThreadConfigurationMutationInput(
-                expected_version=1, patch=ThreadConfigurationPatch(agent_id="agent-worker")
+                expected_version=1,
+                patch=ThreadConfigurationPatch(agent_id="agent-worker", local_roots=(str(new_root),)),
             ),
         )
         same = await tools.create_thread(
@@ -557,7 +560,7 @@ async def test_worker_can_ask_requester_receive_answer_and_report_results(
         assert "Use Markdown." in worker_history and "validation passed" in worker_history
 
 
-@pytest.mark.parametrize("project_id", [None, "project-captured"])
+@pytest.mark.parametrize("project_id", [None, "project-other"])
 async def test_requester_identity_uses_run_capture_not_future_thread_selections(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, project_id: str | None
 ) -> None:
