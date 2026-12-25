@@ -531,7 +531,9 @@ async def test_logfire_search_omits_root_payloads_and_their_attribute_copies(ser
     row = logfire_row("1" * 16, attributes)
     row.update(total=1, remaining=1, duration_seconds_text="1", trace_cost_text=None)
     backend.answer(metrics_page(row))
-    result = await service.client.get(f"{service.api}/traces/search", params=PARAMS)
+    result = await service.client.get(
+        f"{service.api}/traces/search", params={**PARAMS, "attribute": "gen_ai.input.messages:private request"}
+    )
     assert result.status_code == 200, result.text
     root = result.json()["items"][0]["root"]
     assert root["tags"] == ["Bearer [REDACTED]"]
