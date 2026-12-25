@@ -24,6 +24,7 @@ from pathspec.gitignore import GitIgnoreSpec
 from pathspec.patterns.gitignore import GitIgnorePatternError
 from pathspec.patterns.gitignore.spec import GitIgnoreSpecPattern
 
+from a13n_harness.environment._streams import closing_stream
 from a13n_harness.environment.archives import FileArchive, extract_archive_files
 from a13n_harness.environment.batches import apply_file_batch
 from a13n_harness.environment.discovery import discover_documents, document_failure
@@ -997,11 +998,8 @@ class LocalFileOperator:
         *,
         replace: bool = False,
     ) -> FileCopyResult:
-        result = await self.write_bytes_stream(
-            destination,
-            self.read_bytes_stream(source),
-            mode="upsert" if replace else "create",
-        )
+        async with closing_stream(self.read_bytes_stream(source)) as stream:
+            result = await self.write_bytes_stream(destination, stream, mode="upsert" if replace else "create")
         return FileCopyResult(
             path=destination,
             bytes_copied=result.bytes_written,

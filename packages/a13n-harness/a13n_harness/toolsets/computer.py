@@ -254,7 +254,7 @@ class ComputerToolset:
             return ToolReturn(
                 return_value={
                     "ok": True,
-                    **screenshot.observation.model_dump(mode="json", exclude={"mount_id", "observed_generation"}),
+                    **screenshot.observation.model_dump(mode="json", exclude={"execution_id", "observed_generation"}),
                     "observation_id": reference,
                     "alias": selected_alias,
                     "coordinate_space": self._coordinate_space,
@@ -475,7 +475,8 @@ class ComputerToolset:
                 code="environment_request_invalid",
                 details={
                     "field": "point",
-                    "coordinate_space": self._coordinate_space,
+                    "reason": "out_of_bounds",
+                    "hint": "Use normalized_1000 coordinates from 0 to 1000 on each axis.",
                     "dispatch_stage": "pre_dispatch",
                 },
             )
@@ -643,7 +644,12 @@ class ComputerToolset:
                         raise EnvironmentError(
                             "Batch step is denied on the selected mount.",
                             code="environment_denied",
-                            details={"step": index, "action": action.value, "dispatch_stage": "pre_dispatch"},
+                            details={
+                                "step": index,
+                                "reason": "mount_action_denied",
+                                "dispatch_stage": "pre_dispatch",
+                                "hint": f"The selected mount does not allow {action.value}. No batch input was sent.",
+                            },
                         )
                     self._validate_step(request, index)
                     requests.append(request)
@@ -691,25 +697,36 @@ class ComputerToolset:
 
     @staticmethod
     def _validate_step(request: ComputerInput, index: int) -> None:
-        invalid = False
-        if isinstance(request, ComputerTypeText):
-            try:
-                invalid = "\0" in request.text or not 1 <= len(request.text.encode("utf-8")) <= 16384
-            except UnicodeEncodeError:
-                invalid = True
-        elif isinstance(request, ComputerPressKeys):
-            invalid = any(key not in _KEY_NAMES for key in request.keys)
-        else:
-            points = (request.start, request.end) if isinstance(request, ComputerDrag) else (request.point,)
-            invalid = any(p.x >= request.observation.width or p.y >= request.observation.height for p in points)
-            if isinstance(request, ComputerScroll) and request.unit == "steps":
-                invalid |= max(abs(request.delta_x), abs(request.delta_y)) > 100
-        if invalid:
-            raise EnvironmentError(
+        def invalid(field: str, hint: str) -> EnvironmentError:
+            return EnvironmentError(
                 "Invalid computer batch step.",
                 code="environment_request_invalid",
-                details={"step": index, "dispatch_stage": "pre_dispatch"},
+                details={"step": index, "dispatch_stage": "pre_dispatch", "field": field, "hint": hint},
             )
+
+        if isinstance(request, ComputerTypeText):
+            try:
+                size = len(request.text.encode("utf-8"))
+            except UnicodeEncodeError:
+                size = 0
+            if "\0" in request.text or not 1 <= size <= 16384:
+                raise invalid("text", "Supply 1 to 16384 UTF-8 bytes without NUL characters.")
+        elif isinstance(request, ComputerPressKeys):
+            if any(key not in _KEY_NAMES for key in request.keys):
+                raise invalid("keys", "Use supported key names from computer_press_keys.")
+        else:
+            points = (
+                (("start", request.start), ("end", request.end))
+                if isinstance(request, ComputerDrag)
+                else (("point", request.point),)
+            )
+            for field, point in points:
+                if point.x >= request.observation.width or point.y >= request.observation.height:
+                    raise invalid(field, "Use coordinates inside the observed screenshot.")
+            if isinstance(request, ComputerScroll) and request.unit == "steps":
+                for field, delta in (("delta_x", request.delta_x), ("delta_y", request.delta_y)):
+                    if abs(delta) > 100:
+                        raise invalid(field, "Scroll at most 100 steps per axis.")
 
     async def _execute(
         self,
@@ -727,12 +744,14 @@ class ComputerToolset:
                 before_dispatch=before_dispatch,
             )
             response: dict[str, Any] = {
-                "ok": result.effect == "executed" and result.input_cleanup_complete,
+                "ok": result.receipt.outcome == "succeeded"
+                and result.effect == "executed"
+                and result.input_cleanup_complete,
                 "effect": result.effect,
                 "input_cleanup_complete": result.input_cleanup_complete,
                 "receipt": result.receipt.model_dump(mode="json"),
             }
-            if result.effect in {"partial", "unknown"} or not result.input_cleanup_complete:
+            if not response["ok"] and (result.effect != "not_executed" or not result.input_cleanup_complete):
                 response["hint"] = (
                     "Input may already have affected the shared desktop. Capture a fresh image and inspect "
                     "the application before another action; do not automatically replay the gesture or switch "

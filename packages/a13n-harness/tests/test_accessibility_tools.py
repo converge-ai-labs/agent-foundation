@@ -167,6 +167,25 @@ async def test_backend_tool_schema_has_only_union_of_mount_permissions():
         denied = await tool.function(ref=roots["nodes"][0]["reference"], request={"op": "toggle"})
         assert not denied["ok"]
         assert denied["error"]["code"] == "environment_request_invalid"
+        details = denied["error"]["details"]
+        assert details["field"] == "request"
+        assert details["reason"] == "union_tag_invalid"
+        assert details["hint"] and "toggle" not in json.dumps(denied)
+
+
+@pytest.mark.anyio
+async def test_accessibility_handler_validation_failure_is_not_an_argument_error(monkeypatch):
+    mount, provider = _mount("one")
+    runtime = create_environment_runtime(mounts={"one": mount}, default_mount="one")
+
+    async def malformed_description():
+        return AccessibilityDescription.model_validate({})
+
+    monkeypatch.setattr(provider, "describe", malformed_description)
+    async with runtime.bind(thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}) as env:
+        tool = ComputerToolset(env).get_toolset().tools["computer_accessibility_describe"]
+        with pytest.raises(ValidationError):
+            await tool.function()
 
 
 @pytest.mark.anyio
@@ -425,9 +444,13 @@ async def test_screenshot_hit_test_and_projection_keep_original_mount_and_coordi
         point = {"x": 500, "y": 250}
         scope = {"kind": "screenshot_point", "observation_id": reference, "point": point}
         rejected = await tools["computer_accessibility_roots"].function(
-            scope={**scope, "point": {**point, "unknown": True}}
+            scope={**scope, "point": {**point, "unknown": "private value"}}
         )
         assert not rejected["ok"] and rejected["error"]["code"] == "environment_request_invalid"
+        details = rejected["error"]["details"]
+        assert details["field"] == "scope.screenshot_point.point.unknown"
+        assert details["reason"] == "extra_forbidden"
+        assert details["hint"] and "private value" not in json.dumps(rejected)
         assert calls == observed == []
 
         roots = await tools["computer_accessibility_roots"].function(scope=scope)

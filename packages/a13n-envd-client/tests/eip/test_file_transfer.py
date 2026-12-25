@@ -522,8 +522,20 @@ def test_repeated_writer_abandonment_consumes_reset_acknowledgements() -> None:
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("exit_mode", ["normal", "cancel", "closed-session", "closed-device"])
-def test_reader_abandonment_joins_retirement_or_reports_closed_owner(exit_mode: str) -> None:
+@pytest.mark.parametrize(
+    ("exit_mode", "error"),
+    [
+        ("normal", None),
+        ("cancel", None),
+        ("cancel", GeneratorExit()),
+        ("cancel", ValueError("consumer failed")),
+        ("closed-session", None),
+        ("closed-device", None),
+    ],
+)
+def test_reader_abandonment_joins_retirement_or_reports_closed_owner(
+    exit_mode: str, error: BaseException | None
+) -> None:
     async def scenario() -> None:
         transport = FakeTypedTransport()
         device = RequestCoordinator(transport, request_timeout=1)
@@ -583,7 +595,7 @@ def test_reader_abandonment_joins_retirement_or_reports_closed_owner(exit_mode: 
                 assert not session._requester._retired
                 assert transport.outbound.empty()
                 break
-            cleanup = asyncio.create_task(reader.__aexit__(None, None, None))
+            cleanup = asyncio.create_task(reader.__aexit__(type(error) if error is not None else None, error, None))
             reset = await transport.outbound.get()
             assert isinstance(reset, DataFrame) and reset.kind is DataFrameKind.RESET
             if exit_mode == "cancel":
@@ -607,6 +619,23 @@ def test_reader_abandonment_joins_retirement_or_reports_closed_owner(exit_mode: 
         await device.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failure", [asyncio.CancelledError, OSError])
+def test_cleanup_failure_does_not_replace_the_consumer_error(failure: type[BaseException]) -> None:
+    from a13n_envd_client.file_transfer import _ignore_cleanup_failure
+
+    async def cleanup() -> None:
+        raise failure
+
+    async def scenario() -> None:
+        try:
+            raise ValueError("consumer failed")
+        finally:
+            await _ignore_cleanup_failure(cleanup())
+
+    with pytest.raises(ValueError, match="consumer failed"):
+        asyncio.run(scenario())
 
 
 def test_queued_peer_reader_reset_does_not_consume_retired_capacity() -> None:

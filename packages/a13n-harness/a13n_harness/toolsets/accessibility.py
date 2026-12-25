@@ -44,7 +44,7 @@ from a13n_harness.environment.providers import BoundEnvironment
 from a13n_harness.tools.metadata import HARNESS_TOOL_METADATA_KEY, HarnessToolMetadata, ToolOutputPolicy
 
 from ._accessibility_references import AccessibilityReferences
-from ._results import environment_failure
+from ._results import environment_failure, validation_failure
 
 if TYPE_CHECKING:
     from a13n_harness.live_desktop import LiveDesktopBinding
@@ -198,21 +198,11 @@ class AccessibilityToolset:
 
         async def invoke(**arguments: Any) -> Any:
             try:
-                parsed = validate(arguments)
+                try:
+                    parsed = validate(arguments)
+                except ValidationError as error:
+                    return validation_failure("environment_request_invalid", error)
                 return await handler(parsed)
-            except ValidationError as error:
-                return environment_failure(
-                    EnvironmentError(
-                        "Accessibility arguments are invalid.",
-                        code="environment_request_invalid",
-                        details={
-                            "errors": [
-                                {"type": item["type"], "message": item["msg"], "location": list(item["loc"])}
-                                for item in error.errors(include_input=False, include_context=False)
-                            ]
-                        },
-                    )
-                )
             except EnvironmentError as error:
                 return environment_failure(error)
 

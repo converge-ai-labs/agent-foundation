@@ -12,14 +12,18 @@ from a13n_harness.environment.computer import (
     ComputerActionResult,
     ComputerCall,
     ComputerClick,
+    ComputerClickStep,
     ComputerClipboard,
     ComputerClipboardWriteResult,
     ComputerDescription,
+    ComputerDragStep,
     ComputerObservation,
     ComputerPoint,
     ComputerRegion,
     ComputerScreenshot,
+    ComputerScrollStep,
     ComputerTypeText,
+    ComputerTypeTextStep,
     ComputerZoom,
     ComputerZoomImage,
 )
@@ -286,7 +290,7 @@ async def test_observe_only_mount_returns_direct_image_and_does_not_allow_input(
         again = await tools.computer_observe(alias="desktop")
         assert result.content[0].identifier != again.content[0].identifier
         assert result.content[0].data == again.content[0].data
-        assert "mount_id" not in result.return_value
+        assert not {"execution_id", "observed_generation"}.intersection(result.return_value)
         denied = await tools.computer_click(result.return_value["observation_id"], ComputerPoint(x=1, y=1))
         assert denied["ok"] is False and denied["error"]["code"] == "environment_denied"
         assert computer.inputs == []
@@ -449,6 +453,53 @@ async def test_text_input_provider_failure_does_not_claim_pre_dispatch_or_replac
         assert result["error"]["retry_hint"] == "reconcile_first"
         assert "private" not in str(result)
         assert len(computer.inputs) == 1
+
+
+@pytest.mark.parametrize("outcome", ["timed_out", "cancelled"])
+async def test_batch_stops_when_posted_input_has_an_unsuccessful_receipt(monkeypatch, outcome):
+    runtime, computer = mount(COMPUTER_ACTIONS)
+    execute = computer.execute
+
+    async def interrupted(request):
+        posted = await execute(request)
+        return replace(posted, receipt=posted.receipt.model_copy(update={"outcome": outcome}))
+
+    monkeypatch.setattr(computer, "execute", interrupted)
+    async with runtime.bind(thread_id="t", run_id="r", instance=_instance(), host_refs={}) as environment:
+        tools = ComputerToolset(environment)
+        reference = (await tools.computer_observe()).return_value["observation_id"]
+        result = await tools.computer_batch(
+            reference,
+            [
+                ComputerClickStep(kind="click", point=ComputerPoint(x=1, y=1)),
+                ComputerTypeTextStep(kind="type_text", text="stop"),
+            ],
+        )
+        assert not result["ok"] and result["failed_step"] == 1 and result["completed_steps"] == 0
+        failure = result["failure"]
+        assert failure["effect"] == "executed" and failure["input_cleanup_complete"]
+        assert failure["receipt"]["outcome"] == outcome
+        assert "do not automatically replay" in failure["hint"]
+        assert [step.kind for step in computer.inputs] == ["click"]
+
+
+@pytest.mark.parametrize(
+    ("step", "field"),
+    [
+        (ComputerTypeTextStep(kind="type_text", text="é" * 8193), "text"),
+        (ComputerDragStep(kind="drag", start=ComputerPoint(x=1, y=1), end=ComputerPoint(x=640, y=0)), "end"),
+        (ComputerScrollStep(kind="scroll", point=ComputerPoint(x=1, y=1), unit="steps", delta_y=-101), "delta_y"),
+    ],
+)
+async def test_batch_rejects_invalid_input_before_dispatch_with_field_guidance(step, field):
+    runtime, computer = mount(COMPUTER_ACTIONS)
+    async with runtime.bind(thread_id="t", run_id="r", instance=_instance(), host_refs={}) as environment:
+        tools = ComputerToolset(environment)
+        reference = (await tools.computer_observe()).return_value["observation_id"]
+        result = await tools.computer_batch(reference, [ComputerTypeTextStep(kind="type_text", text="first"), step])
+        details = result["error"]["details"]
+        assert details["step"] == 2 and details["field"] == field and details["hint"]
+        assert not computer.inputs
 
 
 async def test_incomplete_input_explains_reconciliation_and_never_replays(monkeypatch):

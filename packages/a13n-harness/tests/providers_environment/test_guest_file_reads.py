@@ -107,6 +107,19 @@ async def test_complete_read_uses_one_resolution_and_one_native_download(guest):
         assert guest.reader.closed
 
 
+async def test_copy_closes_guest_reader_when_destination_is_cancelled(guest, monkeypatch):
+    guest.reader.path.write_bytes(b"payload")
+
+    async def cancel_write(path, stream, *, mode):
+        assert await anext(stream) == b"payload"
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(guest.files, "write_bytes_stream", cancel_write)
+    with pytest.raises(asyncio.CancelledError):
+        await guest.files.copy(guest.reader.path.as_posix(), "/destination")
+    assert guest.reader.closed
+
+
 async def test_default_limit_rejects_above_100_mib_and_closes_reader(guest):
     maximum = guest.commands.configuration.max_file_bytes
     assert maximum == 100 * 1024 * 1024
