@@ -1,5 +1,6 @@
 """Credential management in short transactions; secret values never enter resource views."""
 
+import os
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from functools import partial
@@ -12,16 +13,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from a13n_service.infra import cursors
 from a13n_service.infra.crypto import Envelope, KeyRing, SecretLocation
 from a13n_service.infra.db import Storage, after_commit, assign, short_session, transaction
-from a13n_service.infra.errors import at_field, conflict, invalid, not_found
+from a13n_service.infra.errors import ServiceError, at_field, conflict, invalid, not_found
 from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import new_object_id
+from a13n_service.infra.secret_backends import BackendRegistry, SecretUnavailable
 from a13n_service.resources.egress_credentials.notifications import notify
+from a13n_service.resources.egress_credentials.resolver import (
+    for_input,
+    load_registry,
+    project_reference,
+    protect_source,
+)
 from a13n_service.resources.egress_credentials.schemas import (
     Credential,
     CredentialCreate,
     CredentialPage,
     CredentialRotation,
     CredentialUpdate,
+    SecretOption,
+    SecretOptions,
     SecretReference,
 )
 from a13n_service.resources.egress_credentials.tables import CredentialRow
@@ -37,6 +47,8 @@ def location(row: CredentialRow) -> SecretLocation:
 def reveal(keys: KeyRing, row: CredentialRow) -> SecretStr:
     require_active(row)
     assert row.value is not None
+    if "external_v1" in row.value:
+        raise conflict(row.KIND, row.id, "external_resolution_required")
     return SecretStr(keys.reveal(Envelope.model_validate(row.value), location(row)).decode())
 
 
@@ -77,12 +89,56 @@ async def validate_references(
                 raise invalid("inject_hosts", "Injection hosts exceed the credential's allowed hosts")
 
 
+async def secret_options(storage: Storage, actor: Principal, workspace_id: str) -> SecretOptions:
+    async with short_session(storage) as session:
+        scope = await workspace_scope(session, actor, workspace_id, "write")
+    if not os.environ.get("SERVICE_SECRET_BINDINGS_FILE"):
+        return SecretOptions(project_id=None, items=[])
+    try:
+        registry = await load_registry()
+        project = registry.project_id(scope.organization_id, scope.workspace_id)
+        if project is None:
+            return SecretOptions(project_id=None, items=[])
+        items = await registry.list_secrets(scope.organization_id, scope.workspace_id)
+        return SecretOptions(project_id=project, items=[SecretOption.model_validate(item) for item in items])
+    except SecretUnavailable:
+        raise ServiceError("unavailable", "Secret discovery unavailable") from None
+
+
+async def authorize_selection(
+    storage: Storage,
+    actor: Principal,
+    workspace_id: str,
+    registry: BackendRegistry,
+    alias: str,
+    *,
+    hosts: tuple[str, ...] = (),
+    credential_id: str | None = None,
+    if_match: str | None = None,
+) -> None:
+    async with short_session(storage) as session:
+        scope = await workspace_scope(session, actor, workspace_id, "write")
+        if credential_id is not None:
+            row = await find_row(session, actor, CredentialRow, scope, credential_id, "write")
+            require_operator_managed(row)
+            require_active(row)
+            require_match(if_match, row.id, row.version)
+            hosts = tuple(row.allowed_hosts)
+    try:
+        await registry.validate_project(alias, scope.organization_id, scope.workspace_id, hosts)
+    except SecretUnavailable:
+        raise invalid("secret_ref", "Secret unavailable for this workspace or destination") from None
+
+
 async def create_credential(
     storage: Storage, keys: KeyRing, actor: Principal, workspace_id: str, body: CredentialCreate
 ) -> Credential:
+    registry = await for_input(body)
+    if registry is not None and isinstance(body.secret_ref, str) and project_reference(body.secret_ref):
+        await authorize_selection(storage, actor, workspace_id, registry, body.secret_ref, hosts=body.allowed_hosts)
     async with transaction(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "write")
-        return await insert_credential(session, keys, actor, scope, body)
+        return await insert_credential(session, keys, actor, scope, body, registry=registry)
 
 
 async def insert_credential(
@@ -93,6 +149,7 @@ async def insert_credential(
     body: CredentialCreate,
     *,
     app_id: str | None = None,
+    registry: BackendRegistry | None = None,
 ) -> Credential:
     row = CredentialRow(
         id=new_object_id("ecred"),
@@ -105,7 +162,7 @@ async def insert_credential(
         created_by_id=actor.id,
         updated_by_id=actor.id,
     )
-    row.value = keys.protect(body.value.get_secret_value().encode(), location(row)).model_dump(mode="json")
+    row.value = protect_source(keys, row, body, registry)
     session.add(row)
     audit_credential(session, actor, row, "create", version=1)
     await session.flush()
@@ -183,12 +240,17 @@ async def rotate_credential(
     if_match: str | None,
     redis: Redis,
 ) -> Credential:
+    registry = await for_input(body)
+    if registry is not None and isinstance(body.secret_ref, str) and project_reference(body.secret_ref):
+        await authorize_selection(
+            storage, actor, workspace_id, registry, body.secret_ref, credential_id=credential_id, if_match=if_match
+        )
     async with transaction(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "write")
         row = await find_row(session, actor, CredentialRow, scope, credential_id, "write", lock=True)
         require_operator_managed(row)
         require_match(if_match, row.id, row.version)
-        return await rotate_locked(session, keys, actor, row, body, redis=redis)
+        return await rotate_locked(session, keys, actor, row, body, redis=redis, registry=registry)
 
 
 async def rotate_locked(
@@ -199,9 +261,10 @@ async def rotate_locked(
     body: CredentialRotation,
     *,
     redis: Redis,
+    registry: BackendRegistry | None = None,
 ) -> Credential:
     require_active(row)
-    row.value = keys.protect(body.value.get_secret_value().encode(), location(row)).model_dump(mode="json")
+    row.value = protect_source(keys, row, body, registry)
     return await record_value_change(session, actor, row, "rotate", redis=redis)
 
 

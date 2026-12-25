@@ -4397,6 +4397,23 @@
       ],
       "workspace_scoped": true
     },
+    "list_egress_secret_options": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "environments",
+        "egress_credentials"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/egress-credentials/secret-options",
+      "retry": "safe_read",
+      "sdk_method": "list_secret_options",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "list_environment_credential_sessions": {
       "idempotency_key": false,
       "if_match": "none",

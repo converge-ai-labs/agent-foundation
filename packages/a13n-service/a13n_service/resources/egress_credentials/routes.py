@@ -11,6 +11,7 @@ from a13n_service.resources.egress_credentials.schemas import (
     CredentialPage,
     CredentialRotation,
     CredentialUpdate,
+    SecretOptions,
 )
 from a13n_service.resources.requests import CurrentRuntime
 from a13n_service.tenancy.requests import Actor, WorkspaceId
@@ -37,6 +38,14 @@ async def list_egress_credentials(
     return await service.list_credentials(
         runtime.storage, actor, workspace_id, limit=limit, cursor=cursor, app_id=app_id
     )
+
+
+@router.get("/secret-options", response_model=SecretOptions)
+async def list_egress_secret_options(
+    response: Response, workspace_id: WorkspaceId, actor: Actor, runtime: CurrentRuntime
+) -> SecretOptions:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await service.secret_options(runtime.storage, actor, workspace_id)
 
 
 @router.get(

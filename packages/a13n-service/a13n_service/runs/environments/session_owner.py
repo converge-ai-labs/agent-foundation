@@ -7,7 +7,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from a13n_envd_client import EIPDeviceConnection, EIPSession
-from a13n_envd_client.eip.v1 import AllowlistDestinations, EgressMode, EgressPolicy, ErrorType, SessionDescriptor
+from a13n_envd_client.eip.v1 import (
+    AllowlistDestinations,
+    EgressMode,
+    EgressPolicy,
+    EgressUpdateParams,
+    ErrorType,
+    SessionDescriptor,
+)
 from a13n_envd_client.errors import EIPMethodError
 from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement
 from a13n_harness.environment.models import EnvironmentError
@@ -156,15 +163,28 @@ class SessionOwner:
 
     async def _sync(self, session: EIPSession, mount: EnvironmentMount) -> Snapshot:
         """The caller holds the owner lock; native I/O never holds a database transaction."""
-        for attempt in range(3):
-            await self._read(mount)
-            snapshot = await credentials.load(
-                self.runtime.storage, self.runtime.keys, self.scope, mount.session_configuration
-            )
+
+        async def remove_revoked(names: tuple[str, ...]) -> None:
             descriptor = await session.describe()
             if descriptor.egress is None:
                 raise EnvironmentError("Session does not support controlled egress", code="egress_unsupported")
+            await session.client.egress_update(
+                EgressUpdateParams(expected_revision=descriptor.egress.revision, remove_secrets=names)
+            )
+
+        for attempt in range(3):
+            await self._read(mount)
             try:
+                snapshot = await credentials.load(
+                    self.runtime.storage,
+                    self.runtime.keys,
+                    self.scope,
+                    mount.session_configuration,
+                    remove_revoked=remove_revoked,
+                )
+                descriptor = await session.describe()
+                if descriptor.egress is None:
+                    raise EnvironmentError("Session does not support controlled egress", code="egress_unsupported")
                 result = await session.client.egress_update(snapshot.update(descriptor.egress))
             except EIPMethodError as error:
                 if error.error.data.error_type == ErrorType.CONFLICT and attempt < 2:

@@ -40,6 +40,18 @@ export function credentialQueries(client: Client, workspaceId: string) {
       })
       .then(data);
   return {
+    secretOptions: () =>
+      queryOptions({
+        // Credential writes do not change the external directory.
+        queryKey: ["credential-secret-options", workspaceId],
+        queryFn: ({ signal }) =>
+          http
+            .GET("/api/v1/egress-credentials/secret-options", { signal })
+            .then(data),
+        gcTime: 0,
+        retry: false,
+        refetchOnWindowFocus: false,
+      }),
     directory: () =>
       queryOptions({
         queryKey: keys.directory,

@@ -162,6 +162,104 @@ afterEach(() => {
   context.client.close();
 });
 
+it.each(["create", "rotate"] as const)(
+  "uses only an explicitly selected Bitwarden reference for %s",
+  async (kind) => {
+    const user = userEvent.setup();
+    const id = "aeb38017-3ac9-46e1-b895-b514c07df000";
+    fetcher
+      .mockResolvedValueOnce(
+        json({
+          project_id: "project",
+          items: [
+            {
+              id,
+              name: "Repository token",
+              allowed_hosts: ["api.github.com", "github.com"],
+            },
+            {
+              id: "aeb38017-3ac9-46e1-b895-b514c07df001",
+              name: "Restricted",
+              allowed_hosts: [],
+            },
+            {
+              id: "aeb38017-3ac9-46e1-b895-b514c07df002",
+              name: "Other service",
+              allowed_hosts: ["other.example"],
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(json(credential));
+    mount(
+      <CredentialEditor
+        operation={kind === "create" ? { kind } : { kind, credential }}
+      />,
+    );
+    await user.click(
+      screen.getByRole("button", {
+        name: kind === "create" ? "Add credential" : "Rotate credential",
+      }),
+    );
+    if (kind === "create") fill();
+    expect(fetcher).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("combobox", { name: "Source" }));
+    await user.click(await screen.findByRole("option", { name: "Bitwarden" }));
+    expect(screen.queryByLabelText("Token")).toBeNull();
+    const picker = await screen.findByRole("combobox", {
+      name: "Bitwarden secret",
+    });
+    const [get] = requests("GET");
+    expect(new URL(get.url).pathname).toBe(
+      "/api/v1/egress-credentials/secret-options",
+    );
+    expect(get.headers.get("X-Workspace-ID")).toBe("ws_test");
+    const save = screen.getByRole("button", {
+      name: kind === "create" ? "Create credential" : "Save new token",
+    });
+    expect(save.hasAttribute("disabled")).toBe(true);
+    await user.click(picker);
+    expect(
+      (await screen.findByRole("option", { name: /Restricted/ })).getAttribute(
+        "aria-disabled",
+      ),
+    ).toBe("true");
+    if (kind === "rotate") {
+      await user.click(screen.getByRole("option", { name: /Other service/ }));
+      expect(save.hasAttribute("disabled")).toBe(true);
+      expect(screen.getByText(/All domains must be authorized/)).toBeTruthy();
+      await user.click(picker);
+    }
+    await user.click(
+      await screen.findByRole("option", { name: /Repository token/ }),
+    );
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    if (kind === "create") {
+      const domains = screen.getByRole("textbox", { name: "Domains" });
+      fireEvent.change(domains, {
+        target: { value: "api.github.com, other.example" },
+      });
+      expect(save.hasAttribute("disabled")).toBe(true);
+      fireEvent.change(domains, { target: { value: "API.GitHub.com." } });
+    }
+    await user.click(save);
+    const method = kind === "create" ? "POST" : "PUT";
+    await waitFor(() => expect(requests(method)).toHaveLength(1));
+    const [request] = requests(method);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(await request.json()).toEqual({
+      secret_ref: id,
+      ...(kind === "create"
+        ? {
+            name: credential.name,
+            description: "",
+            allowed_hosts: credential.allowed_hosts,
+          }
+        : {}),
+    });
+  },
+);
+
 it("creates a credential without caching its token and clears input on close and success", async () => {
   const user = userEvent.setup();
   fetcher.mockResolvedValue(json(credential, 201));

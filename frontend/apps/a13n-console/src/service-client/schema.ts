@@ -1890,6 +1890,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/egress-credentials/secret-options": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List Egress Secret Options */
+    get: operations["list_egress_secret_options"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/egress-credentials/{credential_id}": {
     parameters: {
       query?: never;
@@ -9360,8 +9377,10 @@ export interface components {
       /** @default  */
       description?: components["schemas"]["Description"];
       name: components["schemas"]["Name"];
-      value: components["schemas"]["CredentialValue"];
-    };
+      /** Secret Ref */
+      secret_ref?: string;
+      value?: components["schemas"]["CredentialValue"];
+    } & (unknown | unknown);
     /**
      * CredentialMode
      * @enum {string}
@@ -9376,8 +9395,10 @@ export interface components {
     };
     /** CredentialRotation */
     CredentialRotation: {
-      value: components["schemas"]["CredentialValue"];
-    };
+      /** Secret Ref */
+      secret_ref?: string;
+      value?: components["schemas"]["CredentialValue"];
+    } & (unknown | unknown);
     /** CredentialUpdate */
     CredentialUpdate: {
       description?: components["schemas"]["Description"] | null;
@@ -16482,6 +16503,22 @@ export interface components {
       schedule?: components["schemas"]["ScheduleRule"];
       target?: components["schemas"]["ScheduleTarget"];
     };
+    /** SecretOption */
+    SecretOption: {
+      /** Allowed Hosts */
+      allowed_hosts: string[];
+      /** Id */
+      id: string;
+      /** Name */
+      name: string;
+    };
+    /** SecretOptions */
+    SecretOptions: {
+      /** Items */
+      items: components["schemas"]["SecretOption"][];
+      /** Project Id */
+      project_id: string | null;
+    };
     /** SecretReference */
     SecretReference: {
       /** Credential Id */
@@ -23121,6 +23158,31 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["Credential"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  list_egress_secret_options: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SecretOptions"];
         };
       };
       400: components["responses"]["Error"];

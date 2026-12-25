@@ -1,6 +1,13 @@
 import { PlusIcon } from "@phosphor-icons/react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Button, FormField, Input, ModalFrame, useToast } from "a13n-ui";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Button,
+  ChoiceField,
+  FormField,
+  Input,
+  ModalFrame,
+  useToast,
+} from "a13n-ui";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../auth/context";
@@ -11,7 +18,7 @@ import { ConflictNotice } from "../../shared/dialogs";
 import { ErrorNotice } from "../../shared/feedback";
 import { FormActions, FormSection, TextAreaField } from "../../shared/forms";
 import shared from "../../shared/shared.module.css";
-import { credentialKeys, type Credential } from "./api";
+import { credentialKeys, credentialQueries, type Credential } from "./api";
 import {
   metadataPatch,
   parseHosts,
@@ -120,6 +127,23 @@ function CredentialForm({
   });
   const [hosts, setHosts] = useState("");
   const [token, setToken] = useState("");
+  const [external, setExternal] = useState(false);
+  const [secretId, setSecretId] = useState<string>();
+  const options = useQuery({
+    ...credentialQueries(client, workspace.id).secretOptions(),
+    enabled: external,
+  });
+  const items = options.data?.items ?? [];
+  const secret = items.find((item) => item.id === secretId);
+  const requestedHosts = basis?.allowed_hosts ?? parseHosts(hosts);
+  const mismatch =
+    secret &&
+    !requestedHosts.every((host) => secret.allowed_hosts.includes(host));
+  const source = !external
+    ? { value: token }
+    : secret && secret.allowed_hosts.length && !mismatch
+      ? { secret_ref: secret.id }
+      : undefined;
   const [validation, setValidation] = useState<{
     hosts?: string;
     token?: string;
@@ -145,14 +169,15 @@ function CredentialForm({
     onSettled: () => onPendingChange(false),
     // Token values stay out of mutation variables, response data and query keys.
     mutationFn: async () => {
+      if (!source) throw new Error(t("Not authorized"));
       if (!basis)
         return data(
           await http.POST("/api/v1/egress-credentials", {
             body: {
               name: draft.name.trim(),
               description: draft.description,
-              allowed_hosts: parseHosts(hosts),
-              value: token,
+              allowed_hosts: requestedHosts,
+              ...source,
             },
           }),
         );
@@ -163,7 +188,7 @@ function CredentialForm({
             await http.PUT("/api/v1/egress-credentials/{credential_id}/value", {
               params,
               headers,
-              body: { value: token },
+              body: source,
             }),
           )
         : data(
@@ -193,7 +218,13 @@ function CredentialForm({
   const stale = save.error instanceof ApiError && save.error.status === 412;
   const revoked = operation.kind === "rotate" && basis?.state === "revoked";
   const blocked =
-    save.isPending || reload.isPending || stale || unconfirmed || revoked;
+    save.isPending ||
+    reload.isPending ||
+    stale ||
+    unconfirmed ||
+    revoked ||
+    !source ||
+    (external && (options.isFetching || options.isError));
   return (
     <form
       className={shared.form}
@@ -201,14 +232,14 @@ function CredentialForm({
         event.preventDefault();
         if (blocked) return;
         const errors = {
-          ...(operation.kind === "create" && !validHosts(parseHosts(hosts))
+          ...(operation.kind === "create" && !validHosts(requestedHosts)
             ? {
                 hosts: t(
                   "Enter 1–256 exact DNS domains, without URLs, IP addresses or wildcards.",
                 ),
               }
             : {}),
-          ...(operation.kind !== "edit" && !validToken(token)
+          ...(operation.kind !== "edit" && !external && !validToken(token)
             ? {
                 token: t(
                   "Enter a token of up to 8192 UTF-8 bytes, without line breaks or control characters.",
@@ -282,6 +313,70 @@ function CredentialForm({
           </div>
         )}
         {operation.kind !== "edit" && (
+          <ChoiceField
+            label={t("Source")}
+            value={external ? "bitwarden" : "manual"}
+            options={[
+              { value: "manual", label: t("Manual") },
+              { value: "bitwarden", label: t("Bitwarden") },
+            ]}
+            onValueChange={(value) => {
+              setExternal(value === "bitwarden");
+              setToken("");
+              setSecretId(undefined);
+              setValidation({});
+            }}
+          />
+        )}
+        {external && (
+          <>
+            <ChoiceField
+              label={t("Bitwarden secret")}
+              value={secret?.id}
+              onValueChange={setSecretId}
+              error={
+                mismatch
+                  ? t("All domains must be authorized for this secret.")
+                  : undefined
+              }
+              required
+              disabled={options.isFetching || !items.length}
+              placeholder={
+                options.isFetching
+                  ? t("Loading…")
+                  : !items.length
+                    ? t("No available resources")
+                    : t("Select…")
+              }
+              options={items.map((item) => ({
+                value: item.id,
+                label: item.name,
+                hint: item.allowed_hosts.length
+                  ? item.id.slice(0, 8)
+                  : t("Not authorized"),
+                disabled: !item.allowed_hosts.length,
+              }))}
+              description={
+                secret && (
+                  <span className={styles.domains}>
+                    {t("Allowed domains")}: {secret.allowed_hosts.join(", ")}
+                  </span>
+                )
+              }
+            />
+            <ErrorNotice error={options.error} />
+            {options.isError && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void options.refetch()}
+              >
+                {t("Retry")}
+              </Button>
+            )}
+          </>
+        )}
+        {operation.kind !== "edit" && !external && (
           <FormField
             label={t("Token")}
             error={validation.token}

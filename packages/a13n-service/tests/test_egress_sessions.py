@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from a13n_envd_client import SessionSelector
@@ -13,6 +14,8 @@ from a13n_envd_client.eip import v1 as eip
 from a13n_envd_client.errors import EIPMethodError
 from a13n_harness.environment.models import EnvironmentError
 from a13n_service.infra.db import short_session, transaction
+from a13n_service.infra.secret_backends import SecretUnavailable
+from a13n_service.resources.egress_credentials import resolver
 from a13n_service.runs.attempts import LeaseLost
 from a13n_service.runs.claim import claim
 from a13n_service.runs.environments.egress.synchronization import Synchronizer
@@ -21,6 +24,7 @@ from a13n_service.runs.environments.tables import ThreadExecutionContextRow, Thr
 from a13n_service.runs.schemas import EnvironmentMount, Outcome
 from a13n_service.runs.seal import seal
 from a13n_service.runs.tables import AttemptRow, RunRow, ThreadRow, ToolExecutionRow
+from pydantic import SecretStr
 from sqlalchemy import select
 
 from .environments_support import start, with_fake_providers
@@ -152,6 +156,10 @@ class Session:
 
 @pytest.fixture
 async def prepared(service, runs_kit):
+    return await prepare(service, runs_kit)
+
+
+async def prepare(service, runs_kit, external_id=None):
     await runs_kit.pause_sweeps(service)
     tasks = [task for task in service.runtime.tasks.services if task.get_name() == "session-credentials"]
     for task in tasks:
@@ -167,13 +175,16 @@ async def prepared(service, runs_kit):
         },
     )
     assert created.status_code == 201, created.text
+    configuration = selection(created.json()["id"])
+    if external_id is not None:
+        configuration["egress"]["secrets"].extend(selection(external_id, env="OTHER_TOKEN")["egress"]["secrets"])
     started = await start(
         env,
         options={
             "environment": {
                 "mode": "fresh",
                 "template_id": env.template["id"],
-                "session_configuration": selection(created.json()["id"]),
+                "session_configuration": configuration,
             }
         },
     )
@@ -218,6 +229,7 @@ async def applied(prepared):
             await db.scalars(
                 select(SessionCredentialRow).where(
                     SessionCredentialRow.thread_id == prepared.lease.thread_id,
+                    SessionCredentialRow.credential_id == prepared.credential["id"],
                 )
             )
         ).one()
@@ -278,6 +290,38 @@ async def test_rotation_during_update_records_only_sent_version_and_repairs_unkn
         assert await p.synchronizer.scan() == 0  # Backoff does not claim success.
         assert await p.synchronizer.scan(force=True) == 1
         assert (await applied(p)).applied_credential_version == 4
+
+
+async def test_live_revocation_survives_external_resolution_failure(service, runs_kit, monkeypatch):
+    registry = Mock()
+    registry.resolve = AsyncMock(return_value=SecretStr("external-token"))
+    monkeypatch.setattr(resolver, "load_registry", AsyncMock(return_value=registry))
+    path = f"{service.api}/egress-credentials"
+    external = await service.client.post(
+        path, json={"name": "Other", "allowed_hosts": ["api.github.com"], "secret_ref": "reader"}
+    )
+    assert external.status_code == 201, external.text
+    p = await prepare(service, runs_kit, external.json()["id"])
+    async with p.borrower.borrow(p.device, **p.options) as session:
+        assert session.values == {"GH_TOKEN": "initial-private-token", "OTHER_TOKEN": "external-token"}
+        registry.resolve.side_effect = SecretUnavailable("offline")
+        target = f"{path}/{p.credential['id']}"
+        current = await service.client.get(target)
+        revoked = await service.client.post(f"{target}/revoke", headers={"if-match": current.headers["etag"]})
+        assert revoked.status_code == 202, revoked.text
+        assert await p.synchronizer.scan() == 0
+        assert "GH_TOKEN" not in session.values
+        assert (await applied(p)).applied_credential_version == 1
+        assert p.borrower.owner.sync_failed
+        assert await p.synchronizer.scan() == 0
+
+        registry.resolve.side_effect = None
+        registry.resolve.return_value = SecretStr("recovered-token")
+        assert await p.synchronizer.scan(force=True) == 1
+        assert session.values == {"OTHER_TOKEN": "recovered-token"}
+        assert (await applied(p)).applied_credential_version == 2
+        assert not p.borrower.owner.sync_failed
+        assert await p.synchronizer.scan() == 0
 
 
 async def test_idle_revocation_removes_on_attach_and_refuses_new_commands(prepared):

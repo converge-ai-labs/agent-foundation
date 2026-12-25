@@ -3,9 +3,18 @@
 import ipaddress
 import re
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.infra.ids import ObjectId
@@ -73,8 +82,22 @@ class CredentialDefinition(BaseModel):
     allowed_hosts: Hosts
 
 
-class CredentialCreate(CredentialDefinition):
-    value: CredentialValue = Field(repr=False)
+class CredentialSource(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", json_schema_extra={"oneOf": [{"required": ["value"]}, {"required": ["secret_ref"]}]}
+    )
+    value: CredentialValue | MISSING = Field(default=MISSING, repr=False)
+    secret_ref: str | MISSING = Field(default=MISSING, pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$", repr=False)
+
+    @model_validator(mode="after")
+    def exactly_one_source(self) -> Self:
+        if (self.value is MISSING) == (self.secret_ref is MISSING):
+            raise ValueError("Provide exactly one of value or secret_ref")
+        return self
+
+
+class CredentialCreate(CredentialDefinition, CredentialSource):
+    pass
 
 
 class CredentialUpdate(BaseModel):
@@ -83,9 +106,8 @@ class CredentialUpdate(BaseModel):
     description: Description | MISSING | None = MISSING
 
 
-class CredentialRotation(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    value: CredentialValue = Field(repr=False)
+class CredentialRotation(CredentialSource):
+    pass
 
 
 class Credential(BaseModel):
@@ -105,6 +127,17 @@ class Credential(BaseModel):
     created_at: datetime
     updated_at: datetime
     revoked_at: datetime | None
+
+
+class SecretOption(BaseModel):
+    id: str
+    name: str
+    allowed_hosts: tuple[str, ...]
+
+
+class SecretOptions(BaseModel):
+    project_id: str | None
+    items: list[SecretOption]
 
 
 class CredentialPage(BaseModel):

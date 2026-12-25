@@ -8244,6 +8244,18 @@
       },
       "CredentialCreate": {
         "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "value"
+            ]
+          },
+          {
+            "required": [
+              "secret_ref"
+            ]
+          }
+        ],
         "properties": {
           "allowed_hosts": {
             "$ref": "#/components/schemas/Hosts"
@@ -8255,14 +8267,18 @@
           "name": {
             "$ref": "#/components/schemas/Name"
           },
+          "secret_ref": {
+            "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$",
+            "title": "Secret Ref",
+            "type": "string"
+          },
           "value": {
             "$ref": "#/components/schemas/CredentialValue"
           }
         },
         "required": [
           "name",
-          "allowed_hosts",
-          "value"
+          "allowed_hosts"
         ],
         "title": "CredentialCreate",
         "type": "object"
@@ -8306,14 +8322,28 @@
       },
       "CredentialRotation": {
         "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "value"
+            ]
+          },
+          {
+            "required": [
+              "secret_ref"
+            ]
+          }
+        ],
         "properties": {
+          "secret_ref": {
+            "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$",
+            "title": "Secret Ref",
+            "type": "string"
+          },
           "value": {
             "$ref": "#/components/schemas/CredentialValue"
           }
         },
-        "required": [
-          "value"
-        ],
         "title": "CredentialRotation",
         "type": "object"
       },
@@ -28082,6 +28112,60 @@
         "title": "ScheduleUpdate",
         "type": "object"
       },
+      "SecretOption": {
+        "properties": {
+          "allowed_hosts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Allowed Hosts",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "allowed_hosts"
+        ],
+        "title": "SecretOption",
+        "type": "object"
+      },
+      "SecretOptions": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SecretOption"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          }
+        },
+        "required": [
+          "project_id",
+          "items"
+        ],
+        "title": "SecretOptions",
+        "type": "object"
+      },
       "SecretReference": {
         "additionalProperties": false,
         "properties": {
@@ -35595,7 +35679,7 @@
   },
   "info": {
     "title": "a13n Service",
-    "version": "0.0.0"
+    "version": "1.3.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -46988,6 +47072,63 @@
           }
         ],
         "summary": "Create Egress Credential",
+        "tags": [
+          "egress-credentials"
+        ]
+      }
+    },
+    "/api/v1/egress-credentials/secret-options": {
+      "get": {
+        "operationId": "list_egress_secret_options",
+        "parameters": [
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretOptions"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "loginSession": []
+          }
+        ],
+        "summary": "List Egress Secret Options",
         "tags": [
           "egress-credentials"
         ]
