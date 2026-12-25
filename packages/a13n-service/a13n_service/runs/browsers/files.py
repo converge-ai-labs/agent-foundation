@@ -95,9 +95,13 @@ class Files:
                         self.state, guid, max_bytes=self.runtime.settings.objects.max_bytes
                     )
                 except BrowserProviderError as error:
-                    if error.code != "download_too_large":
+                    if error.certainty != "not_dispatched" or error.code not in {
+                        "download_too_large",
+                        "download_size_or_kind",
+                        "download_missing",
+                    }:
                         raise
-                    item.update(state="failed", error="download_too_large")
+                    item.update(state="failed", error=error.code)
                     continue
                 principal = await self.authorize("write")
                 name = posixpath.basename(item["name"].replace("\\", "/"))[:255] or "download"

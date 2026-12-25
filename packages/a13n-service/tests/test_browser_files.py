@@ -161,6 +161,8 @@ async def test_download_bad_item_does_not_block_later_assets(service, runs_kit, 
         {
             "downloads": [
                 {"name": "huge.txt", "state": "completed", "path": "/private/huge"},
+                {"name": "gone.txt", "state": "completed", "path": "/private/gone"},
+                {"name": "link.txt", "state": "completed", "path": "/private/link"},
                 {"name": "bad\u0000name", "state": "completed", "path": "/private/bad"},
                 {"name": "good.txt", "state": "completed", "path": "/private/good"},
             ]
@@ -168,16 +170,19 @@ async def test_download_bad_item_does_not_block_later_assets(service, runs_kit, 
     )
 
     async def download(state, guid, *, max_bytes):
-        if guid == "huge":
-            raise BrowserProviderError("download_too_large", certainty="not_dispatched")
+        failures = {"huge": "download_too_large", "gone": "download_missing", "link": "download_size_or_kind"}
+        if guid in failures:
+            raise BrowserProviderError(failures[guid], certainty="not_dispatched")
         return b"content"
 
     transfer.provider.download_file.side_effect = download
     first = json.loads(await transfer.downloads(native))
     second = json.loads(await transfer.downloads(native))
     assert first == second
-    huge, bad, good = first["downloads"]
+    huge, gone, link, bad, good = first["downloads"]
     assert huge["state"] == "failed" and huge["error"] == "download_too_large"
+    assert gone["state"] == "failed" and gone["error"] == "download_missing"
+    assert link["state"] == "failed" and link["error"] == "download_size_or_kind"
     assert bad["name"] == "download" and bad["asset_id"].startswith("ast_")
     assert good["name"] == "good.txt" and good["asset_id"].startswith("ast_")
     assert all("path" not in item for item in first["downloads"])

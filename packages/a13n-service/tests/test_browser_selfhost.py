@@ -204,23 +204,35 @@ async def test_native_start_spawn_and_record_failure(tmp_path, monkeypatch, fail
             await child.wait()
 
 
-async def test_download_size_classification_for_real_provider_readers(tmp_path):
+async def test_download_classification_for_real_provider_readers(tmp_path):
     import io
+    import os
     import tarfile
     from types import SimpleNamespace
     from unittest.mock import Mock
 
     from a13n_service.providers.browser.docker import Configuration, Docker
     from a13n_service.providers.browser.selfhost import Allocation
+    from docker.errors import NotFound
 
     allocation = Allocation("browser_files", tmp_path, {})
     directory = tmp_path / "data" / "downloads"
     directory.mkdir(parents=True)
     (directory / "big").write_bytes(b"12345")
+    (directory / "link").symlink_to("big")
+    (directory / "folder").mkdir()
+    os.mkfifo(directory / "pipe")
     native = Native(tmp_path, "chromium")
-    with pytest.raises(BrowserProviderError) as error:
-        await native.read_download(allocation, "big", 4)
-    assert error.value.code == "download_too_large"
+    for guid, code in [
+        ("big", "download_too_large"),
+        ("missing", "download_missing"),
+        ("link", "download_size_or_kind"),
+        ("folder", "download_size_or_kind"),
+        ("pipe", "download_size_or_kind"),
+    ]:
+        with pytest.raises(BrowserProviderError) as error:
+            await native.read_download(allocation, guid, 4)
+        assert (error.value.code, error.value.certainty) == (code, "not_dispatched")
 
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w") as archive:
@@ -239,6 +251,10 @@ async def test_download_size_classification_for_real_provider_readers(tmp_path):
     with pytest.raises(BrowserProviderError) as error:
         await docker.read_download(allocation, "big", 4)
     assert error.value.code == "download_size_or_kind"
+    container.get_archive.side_effect = NotFound("no such file")
+    with pytest.raises(BrowserProviderError) as error:
+        await docker.read_download(allocation, "missing", 4)
+    assert (error.value.code, error.value.certainty) == ("download_missing", "not_dispatched")
 
 
 def iter_chunks(data):
