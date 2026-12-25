@@ -40,10 +40,10 @@ def _release_tags(component: str, current_tag: str) -> list[str]:
     return result.stdout.splitlines()
 
 
-def _release_exists(repository: str, tag: str) -> bool:
+def _release_is_draft(repository: str, tag: str) -> bool | None:
     try:
         result = subprocess.run(
-            ["gh", "release", "view", tag, "--repo", repository, "--json", "tagName"],
+            ["gh", "release", "view", tag, "--repo", repository, "--json", "isDraft", "--jq", ".isDraft"],
             capture_output=True,
             text=True,
             check=False,
@@ -51,9 +51,12 @@ def _release_exists(repository: str, tag: str) -> bool:
     except OSError as error:
         raise ValueError(f"Cannot read GitHub Release {tag}: {error}") from error
     if result.returncode == 0:
-        return True
+        state = result.stdout.strip()
+        if state in {"true", "false"}:
+            return state == "true"
+        raise ValueError(f"Cannot read GitHub Release {tag}: unexpected draft status")
     if result.stderr.strip() == "release not found":
-        return False
+        return None
     raise ValueError(f"Cannot read GitHub Release {tag}: {result.stderr.strip()}")
 
 
@@ -80,10 +83,15 @@ def main() -> None:
         tags = _release_tags(args.component, expected_tag)
         if expected_tag not in tags:
             raise ValueError(f"Release tag is missing from the checkout: {expected_tag}")
-        if not args.dry_run and _release_exists(repository, expected_tag):
+        if not args.dry_run and _release_is_draft(repository, expected_tag) is not None:
             print(f"GitHub Release {expected_tag} already exists; leaving its notes and assets unchanged")
             return
         previous_tag = previous_release_tag(args.component, args.version, tags)
+        if args.component == "a13n-service":
+            # A failed Service publication can leave an immutable tag without a published release.
+            while previous_tag is not None and _release_is_draft(repository, previous_tag) is not False:
+                tags.remove(previous_tag)
+                previous_tag = previous_release_tag(args.component, args.version, tags)
         manual_notes = read_manual_release_notes(Path.cwd(), args.component, args.version)
 
         missing_assets = [asset for asset in args.assets if not Path(asset).is_file()]
