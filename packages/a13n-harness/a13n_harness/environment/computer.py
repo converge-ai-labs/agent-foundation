@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
+from string import ascii_lowercase, digits
 from typing import TYPE_CHECKING, Annotated, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -170,10 +171,22 @@ class ComputerTypeText(ComputerTypeTextStep, extra="ignore"):
     kind: Literal["type_text"] = "type_text"
 
 
+_KEY_PUNCTUATION = "=-[]';\\,/.`"
+_SPECIAL_KEYS = "meta control alt shift enter tab escape space backspace delete left right up down home end page_up page_down".split()
+_FUNCTION_KEYS = tuple(f"f{i}" for i in range(1, 13))
+
+COMPUTER_KEY_NAMES = frozenset(ascii_lowercase + digits + _KEY_PUNCTUATION).union(_SPECIAL_KEYS, _FUNCTION_KEYS)
+COMPUTER_KEY_NAMES_DESCRIPTION = (
+    f"Use canonical lowercase key names: letters a-z, digits 0-9, punctuation ({_KEY_PUNCTUATION}), "
+    f"{', '.join(_SPECIAL_KEYS)}, and {_FUNCTION_KEYS[0]} through {_FUNCTION_KEYS[-1]}. "
+    "Use meta for Command/Super and alt for Option/Alt."
+)
+
+
 class ComputerPressKeysStep(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     kind: Literal["press_keys"]
-    keys: tuple[str, ...] = Field(min_length=1, max_length=8)
+    keys: tuple[str, ...] = Field(min_length=1, max_length=8, description=COMPUTER_KEY_NAMES_DESCRIPTION)
 
 
 class ComputerPressKeys(ComputerPressKeysStep, extra="ignore"):
