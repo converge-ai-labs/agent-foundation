@@ -12,7 +12,15 @@ from importlib import import_module
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from a13n_harness import HarnessEvent, RunBindings, RunConfiguration
+from a13n_harness import (
+    AgentDefinition,
+    AgentSpec,
+    HarnessBuilder,
+    HarnessEvent,
+    HarnessState,
+    RunBindings,
+    RunConfiguration,
+)
 from a13n_harness.providers.endpoint_policy import EndpointPolicy, EndpointPolicyError
 from a13n_harness.providers.model.azure_openai import DEFINITION as AZURE
 from a13n_harness.providers.model.google_gemini import DEFINITION as GOOGLE
@@ -40,11 +48,16 @@ from pydantic_ai.messages import (
     BinaryAudio,
     BinaryImage,
     ModelMessage,
+    ModelRequest,
+    ModelResponse,
     RealtimeSessionReconnectEvent,
     RealtimeTurnCompleteEvent,
+    ToolCallPart,
+    UserPromptPart,
 )
 from pydantic_ai.models import ModelRequestParameters
-from pydantic_ai.realtime import RealtimeModelSettings, WebRTCAnswer, WebRTCSession
+from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.realtime import RealtimeError, RealtimeModelSettings, WebRTCAnswer, WebRTCSession
 from pydantic_ai.realtime.azure import AzureRealtimeModel
 from pydantic_ai.realtime.codec import (
     AudioDelta,
@@ -579,6 +592,9 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
             assert resumed["items"][0]["id"] == "resumed" and resumed["target"]["share_epoch"] > epoch
             assert isinstance(await provider.connection.outgoing.get(), ToolResult)
             await provider.connection.incoming.put(ResponseDone())
+            await provider.connection.incoming.put(RealtimeSessionReconnectEvent(state_restored=False))
+            warning = await receive("error")
+            assert warning["code"] == "desktop_control_lost" and warning["recoverable"]
             automatic = await control.get(runtime, actor, workspace, environment)
             human = await control.takeover(
                 runtime,
@@ -841,6 +857,8 @@ async def test_app_opens_realtime_over_http_and_websocket(
                                 "supports_interruption": interruption,
                             }
                             assert "lookup_order" in provider.offer_tools & provider.tools
+                            # The next control frame is a tool approval on this same sideband, never another answer/ready.
+                            await provider.connection.incoming.put(RealtimeSessionReconnectEvent(state_restored=True))
                         else:
                             assert server_frame(await socket.recv()) == {
                                 "type": "ready",
@@ -1110,6 +1128,129 @@ async def test_two_pcm_interruptions_preserve_playback_and_model_guarantees(
             await ws.send('{"type":"stop"}')
             async for frame in ws:
                 assert json.loads(frame)["type"] in {"sealed", "transcript"}
+
+
+@pytest.fixture
+async def pcm_call(executing, runs_kit, monkeypatch):
+    provider = ScriptedRealtimeProvider()
+    monkeypatch.setattr(OpenAIRealtimeModel, "connect", provider.connect)
+    voice = await create_voice_agent(executing, runs_kit)
+    response = await executing.client.post(f"{executing.api}/realtime/sessions", json={"agent_id": voice["id"]})
+    ticket = response.json()
+    async with (
+        serve_http(executing.app, lifespan="off") as url,
+        connect(
+            url.replace("http://", "ws://") + ticket["websocket_path"],
+            subprotocols=[ticket["subprotocol"], ticket["ticket"]],
+        ) as ws,
+    ):
+        async with asyncio.timeout(10):
+            assert json.loads(await ws.recv())["type"] == "accepted"
+            assert json.loads(await ws.recv())["type"] == "ready"
+        yield ws, provider.connection
+        async with asyncio.timeout(10):
+            await ws.send('{"type":"stop"}')
+            async for frame in ws:
+                assert json.loads(frame)["type"] in {"sealed", "transcript"}
+
+
+async def test_provider_reconnect_drains_queued_pcm_and_keeps_the_call_audible(pcm_call, monkeypatch):
+    ws, connection = pcm_call
+    held, stale, fresh = (bytes([value]) * 480 for value in (1, 2, 3))
+    in_flight = asyncio.Event()
+    queued = asyncio.Event()
+    release = asyncio.Event()
+    send = Pipe.send
+    emit = realtime.Channel.emit
+
+    async def hold_first_packet(pipe, frame):
+        if frame.startswith(b"b") and frame[9:] == held:
+            in_flight.set()
+            await release.wait()
+        await send(pipe, frame)
+
+    def observe_queue(channel, frame):
+        emit(channel, frame)
+        if frame == stale:
+            queued.set()
+
+    monkeypatch.setattr(Pipe, "send", hold_first_packet)
+    monkeypatch.setattr(realtime.Channel, "emit", observe_queue)
+    async with asyncio.timeout(10):
+        await ws.send('{"type":"text","text":"start"}')
+        assert await connection.outgoing.get() == "start"
+        connection.incoming.put_nowait(AudioDelta(held, item_id="before"))
+        await in_flight.wait()
+        connection.incoming.put_nowait(AudioDelta(stale, item_id="before"))
+        await queued.wait()
+        connection.incoming.put_nowait(ResponseDone())
+        connection.incoming.put_nowait(RealtimeSessionReconnectEvent(state_restored=True))
+        # The ordered transcript proves the Worker has handled the reconnect before we unblock media.
+        connection.incoming.put_nowait(OutputTranscript("resumed", is_final=True))
+        connection.incoming.put_nowait(ResponseDone())
+        while (event := json.loads(await ws.recv())).get("text") != "resumed":
+            assert event["type"] == "transcript"
+        release.set()
+        connection.incoming.put_nowait(AudioDelta(fresh, item_id="after"))
+        assert await _next_playback_frame(ws) == held
+        assert await _next_playback_frame(ws) == {"type": "playback_position", "offset": len(held) + len(stale)}
+        assert await _next_playback_frame(ws) == fresh
+
+
+async def _next_playback_frame(ws):
+    while True:
+        raw = await ws.recv()
+        if isinstance(raw, bytes):
+            return raw
+        frame = json.loads(raw)
+        if frame["type"] != "transcript":
+            return frame
+
+
+async def test_unconfirmed_interrupt_releases_waiting_pcm_after_the_error(pcm_call, monkeypatch):
+    ws, connection = pcm_call
+    monkeypatch.setattr(ScriptedConnection, "transport_errors", (OSError,))
+    monkeypatch.setattr(ScriptedConnection, "_can_reconnect", True)
+    send = connection.send
+    receive = Pipe.receive
+    failed = asyncio.Event()
+    buffered = asyncio.Event()
+    first, fresh = bytes(4800), bytes([1]) * 480
+
+    async def drop_command(content):
+        if isinstance(content, TruncateOutput):
+            failed.set()
+            await buffered.wait()
+            raise OSError("interrupt delivery unknown")
+        if content == "drop text":
+            raise OSError("text delivery unknown")
+        return await send(content)
+
+    async def observe_media(pipe):
+        raw = await receive(pipe)
+        if pipe.side == "control" and raw.startswith(b"b") and raw[9:] == fresh:
+            buffered.set()
+        return raw
+
+    monkeypatch.setattr(connection, "send", drop_command)
+    monkeypatch.setattr(Pipe, "receive", observe_media)
+    async with asyncio.timeout(10):
+        await ws.send('{"type":"text","text":"drop text"}')
+        error = await _next_playback_frame(ws)
+        assert error["type"] == "error" and error["code"] == "delivery_unconfirmed" and error["recoverable"]
+        _server_frame_validators()[1]["error"].validate(error)
+        await ws.send('{"type":"text","text":"start"}')
+        assert await connection.outgoing.get() == "start"
+        connection.incoming.put_nowait(AudioDelta(first, item_id="before"))
+        assert await _next_playback_frame(ws) == first
+        await ws.send('{"type":"interrupt","played_bytes":1200}')
+        await failed.wait()
+        connection.incoming.put_nowait(ResponseDone())
+        connection.incoming.put_nowait(AudioDelta(fresh, item_id="after"))
+        assert await _next_playback_frame(ws) == error
+        assert await _next_playback_frame(ws) == fresh
+        connection.incoming.put_nowait(AudioDelta(first, item_id="after"))
+        assert await _next_playback_frame(ws) == first
 
 
 async def test_split_realtime_stops_when_no_capable_worker_attaches(
@@ -2143,3 +2284,74 @@ async def test_stale_run_removed_during_reconcile_does_not_skip_next_run(setting
         await realtime_cleanup.reconcile(service.runtime)
         assert set(visited) == set(ids)
         assert (await runs_kit.get_run(service, visited[1]))["status"] == "failed"
+
+
+async def test_realtime_commands_do_not_acknowledge_or_retry_a_failed_send(monkeypatch):
+    from a13n_service.runs.execute import _Attempt
+
+    provider = ScriptedRealtimeProvider()
+    monkeypatch.setattr(OpenAIRealtimeModel, "connect", provider.connect)
+    monkeypatch.setattr(ScriptedConnection, "transport_errors", (OSError,))
+    monkeypatch.setattr(ScriptedConnection, "_can_reconnect", True)
+    model = OpenAIRealtimeModel(
+        "gpt-realtime", provider=OpenAIProvider(api_key="unused"), profile={"supports_output_truncation": False}
+    )
+    executable = HarnessBuilder().build(AgentDefinition(output_type=str, agent=AgentSpec()))
+    channel = realtime.Channel("owner", "workspace")
+    output = Mock()
+    async with executable.live(model=model) as stream, asyncio.timeout(5):
+        fail = AsyncMock(side_effect=OSError("disconnected"))
+        monkeypatch.setattr(provider.connection, "send", fail)
+        async with asyncio.TaskGroup() as tasks:
+            receive = tasks.create_task(_Attempt._realtime_input(Mock(), stream, channel, output, tasks))
+            for payload in (
+                "text",
+                realtime.Media(type="interrupt"),
+                realtime.Media(type="audio_commit"),
+                realtime.Media(type="input_discontinuity"),
+            ):
+                channel.incoming.put_nowait(payload)
+                error = await channel.outgoing.get()
+                assert error["type"] == "error" and error["code"] == "delivery_unconfirmed" and error["recoverable"]
+            assert fail.await_count == 4
+            output.realtime_input.assert_not_called()
+            assert channel.outgoing.empty()
+            receive.cancel()
+        monkeypatch.setattr(ScriptedConnection, "_can_reconnect", False)
+        channel.incoming.put_nowait("permanent")
+        with pytest.raises(RealtimeError):
+            await _Attempt._realtime_input(Mock(), stream, channel, output, tasks)
+        await stream.close()
+        async for _ in stream:
+            pass
+
+
+async def test_realtime_tool_boundary_restores_canonical_seed_at_tool_cut(monkeypatch):
+    from a13n_service.runs.boundaries import Boundaries
+
+    provider = ScriptedRealtimeProvider()
+    monkeypatch.setattr(OpenAILiveModel, "connect", provider.connect)
+    model = OpenAILiveModel("gpt-live", provider=OpenAIProvider(api_key="unused"))
+    executable = HarnessBuilder().build(AgentDefinition(output_type=str, agent=AgentSpec()))
+    image = BinaryImage(data=b"original", media_type="image/jpeg")
+    state = HarnessState.new(message_history=[ModelRequest(parts=[UserPromptPart(["prompt", image])])])
+    boundaries = Boundaries(dict)
+    commit = AsyncMock()
+    boundaries.freeze_display = Mock()
+    async with executable.live(model=model, previous_state=state) as stream, boundaries.process(commit):
+        boundaries.primary = stream.run_id
+        boundaries.canonical_messages = stream.canonical_messages
+        assert "[Media omitted]" in str(provider.messages)
+        call = ToolCallPart("lookup", {}, "tool-1")
+        cut = ModelResponse(parts=[call])
+        assert stream._native_context is not None
+        ctx = replace(stream._native_context, messages=[provider.messages[0], cut])
+        await stream.send("later input", respond=False)
+        await boundaries.before_tool_execute(ctx, call=call, tool_def=Mock(), args={})
+        assert commit.await_args is not None
+        staged = commit.await_args.args[0]
+        assert staged.state.message_history == (*state.message_history, cut)
+        assert "[Media omitted]" in str(ctx.messages[0])
+        await stream.close()
+        async for _ in stream:
+            pass

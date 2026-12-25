@@ -59,6 +59,7 @@ class Boundaries(AbstractCapability[AgentContext]):
         self.wait_for_model = False
         self.staging = asyncio.Lock()
         self.pending_live: Staged | None = None
+        self.canonical_messages: Callable[[list[ModelMessage]], list[ModelMessage]] | None = None
         self.before_dispatch: Callable[[str], Awaitable[bool]] | None = None
 
     def get_ordering(self) -> CapabilityOrdering:
@@ -163,7 +164,8 @@ class Boundaries(AbstractCapability[AgentContext]):
         if ctx.run_id == self.primary:
             async with self.staging:
                 self.pending_live = None
-                completed = await self._stage(ctx, ctx.messages, "tool")
+                messages = self.canonical_messages(ctx.messages) if self.canonical_messages else ctx.messages
+                completed = await self._stage(ctx, messages, "tool")
             await asyncio.shield(completed)
             if self.before_dispatch is not None and not await self.before_dispatch(call.tool_call_id):
                 await close_realtime_tool(ctx)

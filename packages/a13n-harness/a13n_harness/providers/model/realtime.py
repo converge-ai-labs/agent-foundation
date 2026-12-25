@@ -3,14 +3,33 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, cast
+
+from pydantic_ai.exceptions import UserError
+from pydantic_ai.messages import (
+    BinaryContent,
+    CachePoint,
+    FilePart,
+    ImageUrl,
+    ModelMessage,
+    ModelRequest,
+    ModelRequestPart,
+    SpeechPart,
+    TextPart,
+    ToolReturnPart,
+    UserPromptPart,
+    is_multi_modal_content,
+)
+from pydantic_ai.realtime import RealtimeError, ReconnectPolicy
+from pydantic_ai.realtime._utils import seed_pcm_audio
 
 if TYPE_CHECKING:
     from google.genai import types as genai_types
-    from pydantic_ai.realtime import RealtimeModel, RealtimeModelSettings
+    from pydantic_ai.realtime import RealtimeModel, RealtimeModelSettings, RealtimeSession
     from pydantic_ai.realtime.google import GoogleRealtimeModelProfile, GoogleRealtimeModelSettings
+    from pydantic_ai.realtime.openai import OpenAIRealtimeModelSettings
 
 
 def context_chunks(model: RealtimeModel, text: str) -> Iterator[str]:
@@ -74,12 +93,45 @@ def google_live_profile(
     return profile
 
 
+def prepare_live_settings(model: RealtimeModel, settings: RealtimeModelSettings) -> RealtimeModelSettings:
+    """Apply provider defaults to the merged settings without loading unrelated SDKs."""
+    result = settings.copy()
+    if "pydantic_ai.realtime.google" in sys.modules:
+        from pydantic_ai.realtime.google import GoogleRealtimeModel
+
+        if isinstance(model, GoogleRealtimeModel):
+            google = cast("GoogleRealtimeModelSettings", result)
+            google.setdefault("google_context_compression", {})
+            if google.get("google_enable_session_resumption") is not False:
+                google.setdefault("reconnect", ReconnectPolicy())
+            return google
+    if "pydantic_ai.realtime.openai" in sys.modules:
+        from pydantic_ai.realtime.openai import OpenAIRealtimeModel
+
+        if isinstance(model, OpenAIRealtimeModel):
+            openai = cast("OpenAIRealtimeModelSettings", result)
+            openai.setdefault("openai_truncation", {"type": "retention_ratio", "retention_ratio": 0.8})
+            openai.setdefault("reconnect", ReconnectPolicy())
+            return openai
+    if "pydantic_ai.realtime.openai_live" in sys.modules:
+        from pydantic_ai.realtime.openai_live import OpenAILiveModel
+
+        if isinstance(model, OpenAILiveModel):
+            result.setdefault("reconnect", ReconnectPolicy())
+    if "pydantic_ai.realtime.xai" in sys.modules:
+        from pydantic_ai.realtime.xai import XaiRealtimeModel
+
+        if isinstance(model, XaiRealtimeModel):
+            result.setdefault("reconnect", ReconnectPolicy())
+    return result
+
+
 def prepare_live_desktop_settings(
     model: RealtimeModel,
     settings: RealtimeModelSettings | None = None,
 ) -> RealtimeModelSettings:
     """Keep optional tools non-blocking and include Google video in typed turns."""
-    result: RealtimeModelSettings = {**(model.settings or {}), **(settings or {})}
+    result: RealtimeModelSettings = {**(settings or {})}
     if model.profile.get("async_tool_call_mode") == "optional":
         result["async_tool_calls"] = True
     if "pydantic_ai.realtime.google" in sys.modules:
@@ -95,4 +147,70 @@ def prepare_live_desktop_settings(
                         **config,
                         "thinking_level": cast("genai_types.ThinkingLevel", level.upper()),
                     }
+    return result
+
+
+def reconnecting_send(session: RealtimeSession, error: BaseException) -> bool:
+    # Match RealtimeSession.send_audio in Pydantic AI 2.82. There is no public reconnect-in-progress flag.
+    connection = session._connection
+    return (
+        isinstance(error, RealtimeError)
+        and isinstance(error.__cause__, connection.transport_errors)
+        and connection._can_reconnect
+        and not (session._pump_finished or session._receive_ending)
+    )
+
+
+def prepare_live_history(model: RealtimeModel, messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+    """Project only the provider seed. Keep roles, tool pairs and transcripts in their original order."""
+    images = model.profile.get("supports_seeding_images", False)
+    audio = model.profile.get("supports_seeding_audio", False)
+
+    def unsupported(item: object) -> bool:
+        return is_multi_modal_content(item) and not (
+            images and (isinstance(item, ImageUrl) or (isinstance(item, BinaryContent) and item.is_image))
+        )
+
+    def request_part(part: ModelRequestPart) -> ModelRequestPart:
+        if isinstance(part, UserPromptPart) and not isinstance(part.content, str):
+            return replace(
+                part,
+                content=[
+                    "[Media omitted]" if unsupported(item) else item
+                    for item in part.content
+                    if not isinstance(item, CachePoint)
+                ],
+            )
+        if isinstance(part, ToolReturnPart) and any(unsupported(item) for item in part.files):
+            return replace(
+                part, content=["[Media omitted]" if unsupported(item) else item for item in part.content_items()]
+            )
+        if isinstance(part, SpeechPart):
+            if not part.transcript and audio and part.audio is not None:
+                # Even audio-capable targets reject retained speech recorded at another input rate.
+                try:
+                    seed_pcm_audio(
+                        audio=part.audio, provider_name=model.system, sample_rate=model.audio_input_sample_rate
+                    )
+                except UserError:
+                    pass
+                else:
+                    return part
+            return replace(part, audio=None, transcript=part.transcript or "[User audio omitted]")
+        return part
+
+    result: list[ModelMessage] = []
+    for message in messages:
+        if isinstance(message, ModelRequest):
+            result.append(replace(message, parts=[request_part(part) for part in message.parts]))
+        else:
+            parts = []
+            for part in message.parts:
+                if isinstance(part, FilePart):
+                    parts.append(TextPart("[Assistant file omitted]"))
+                elif isinstance(part, SpeechPart):
+                    parts.append(replace(part, audio=None, transcript=part.transcript or "[Assistant audio omitted]"))
+                else:
+                    parts.append(part)
+            result.append(replace(message, parts=parts))
     return result

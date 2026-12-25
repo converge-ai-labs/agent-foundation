@@ -44,6 +44,8 @@ from pydantic_ai.messages import (
     BinaryAudio,
     BinaryContent,
     BinaryImage,
+    CachePoint,
+    FilePart,
     FunctionToolResultEvent,
     ModelMessage,
     ModelRequest,
@@ -59,7 +61,10 @@ from pydantic_ai.messages import (
     SpeechPart,
     SpeechPartDelta,
     TextContent,
+    TextPart,
+    ToolCallPart,
     ToolReturnPart,
+    UserPromptPart,
 )
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.realtime import RealtimeError, RealtimeModel, RealtimeModelSettings
@@ -1297,3 +1302,102 @@ async def test_live_recall_deduplicates_across_turns_and_spends_one_byte_budget(
         assert model.connection.sent.empty()
         await live.close()
         await consumer
+
+
+async def test_live_seed_projects_media_without_changing_checkpoints_or_result():
+    from a13n_harness.providers.model.realtime import prepare_live_history
+    from pydantic_ai.providers.openai import OpenAIProvider
+    from pydantic_ai.realtime._utils import pcm_to_wav
+    from pydantic_ai.realtime.openai import OpenAIRealtimeModel
+
+    image = BinaryImage(data=b"picture", media_type="image/jpeg")
+    audio = BinaryAudio(data=pcm_to_wav(b"\x01\x00" * 40, sample_rate=24000), media_type="audio/wav")
+    state = HarnessState.new(
+        message_history=[
+            ModelRequest(
+                parts=[UserPromptPart(["hello", CachePoint(), image, audio]), SpeechPart(speaker="user", audio=audio)]
+            ),
+            ModelResponse(
+                parts=[
+                    FilePart(image),
+                    SpeechPart(speaker="assistant", audio=audio),
+                    ToolCallPart("lookup", {}, "call-1"),
+                ]
+            ),
+            ModelRequest(parts=[ToolReturnPart("lookup", ["found", image, audio], "call-1")]),
+            ModelResponse(parts=[SpeechPart(speaker="assistant", transcript="answer", audio=audio)]),
+        ]
+    )
+    original = state.message_history
+    capable = OpenAIRealtimeModel("gpt-realtime", provider=OpenAIProvider(api_key="unused"))
+    projected = prepare_live_history(capable, original)
+    prompt, speech = projected[0].parts
+    (returned,) = projected[2].parts
+    assert isinstance(prompt, UserPromptPart) and prompt.content == ["hello", image, "[Media omitted]"]
+    assert speech == original[0].parts[1]
+    assert isinstance(returned, ToolReturnPart) and returned.files == [image]
+    other_rate = OpenAIRealtimeModel(
+        "gpt-realtime", provider=OpenAIProvider(api_key="unused"), profile={"audio_input_sample_rate": 16000}
+    )
+    omitted = prepare_live_history(other_rate, original)[0].parts[1]
+    assert isinstance(omitted, SpeechPart) and omitted.audio is None
+    assert original == state.message_history
+    model = _Model()
+    executable = HarnessBuilder().build(AgentDefinition(output_type=str, agent=AgentSpec()))
+    async with executable.live(model=model, previous_state=state) as live:
+        seed = model.messages[: len(original)]
+        prompt, speech = seed[0].parts
+        file, spoken, call = seed[1].parts
+        (returned,) = seed[2].parts
+        (answer,) = seed[3].parts
+        assert isinstance(prompt, UserPromptPart) and prompt.content == ["hello", "[Media omitted]", "[Media omitted]"]
+        assert isinstance(speech, SpeechPart) and speech.transcript == "[User audio omitted]"
+        assert isinstance(file, TextPart) and file.content == "[Assistant file omitted]"
+        assert isinstance(spoken, SpeechPart) and spoken.transcript == "[Assistant audio omitted]"
+        assert isinstance(call, ToolCallPart) and isinstance(returned, ToolReturnPart)
+        assert call.tool_call_id == returned.tool_call_id == "call-1"
+        assert not returned.files and returned.content == ["found", "[Media omitted]", "[Media omitted]"]
+        assert isinstance(answer, SpeechPart) and answer.transcript == "answer" and answer.audio is None
+        await live.send("new turn", respond=False)
+        assert (await live.export_state()).message_history[: len(original)] == original
+        await live.close()
+        await _collect(live)
+    assert live.result is not None
+    assert live.result.all_messages()[: len(original)] == original
+    assert live.result.new_messages() == live.result.all_messages()[len(original) :]
+    assert "new turn" in str(live.result.new_messages())
+
+
+async def test_live_recall_only_charges_sent_chunks_and_does_not_confirm_partial_blocks(monkeypatch):
+    model = _Model()
+    executable = HarnessBuilder().build(AgentDefinition(output_type=str, agent=AgentSpec()))
+    monkeypatch.setattr(_Connection, "transport_errors", (OSError,))
+    monkeypatch.setattr(_Connection, "_can_reconnect", True)
+    monkeypatch.setattr("a13n_harness.live.context_chunks", lambda model, text: iter((text[:1], text[1:])))
+    send = model.connection.send
+
+    async def drop_second(content):
+        if isinstance(content, TextContext) and content.text == "second":
+            raise OSError("offline")
+        return await send(content)
+
+    monkeypatch.setattr(model.connection, "send", drop_second)
+    async with executable.live(model=model) as live:
+        with pytest.raises(RealtimeError) as failure:
+            await live._send_context("ésecond")
+        assert live.is_reconnecting_send(failure.value)
+        assert live._bridge is not None
+        block = ModelContextBlock("memory", ModelContextPlacement.REQUEST_EPILOGUE, "ésecond", memory_mount="notes")
+        await live._bridge.inject(ModelContextProjection((block,)))
+        assert live._bridge.recall_bytes_sent == len("é".encode())
+        assert not live._bridge.history.contains(block)
+        for flag in ("_pump_finished", "_receive_ending"):
+            with monkeypatch.context() as patch:
+                patch.setattr(live._session, flag, True)
+                assert not live.is_reconnecting_send(failure.value)
+        assert not live.is_reconnecting_send(RealtimeError(model_name="test", message=str(failure.value)))
+        monkeypatch.setattr(_Connection, "_can_reconnect", False)
+        with pytest.raises(RealtimeError):
+            await live._bridge.inject(ModelContextProjection((block,)))
+        await live.close()
+        await _collect(live)

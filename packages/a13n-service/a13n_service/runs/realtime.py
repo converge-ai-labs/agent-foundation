@@ -158,6 +158,12 @@ class Channel:
             raise ServiceError("conflict", "The realtime connection closed during WebRTC setup")
         self.emit({"type": "answer", "sdp": sdp})
 
+    def clear_playback(self) -> None:
+        """Drop queued PCM. Only a client interrupt advances both ends of the bridge."""
+        if self.webrtc_offer is None:
+            while not self.pcm.empty():
+                self.pcm.get_nowait()
+
     def emit(self, frame: Frame) -> None:
         if isinstance(frame, bytes):
             if self.pcm.full():
@@ -1322,6 +1328,8 @@ async def relay(
                 else:
                     event = _OUTPUT.validate_json(raw[1:])
                     kind = event.get("type")
+                    # Keep the failure and its epoch settlement in one ordered frame. The marker is bridge-only.
+                    interrupt_settled = event.pop("_interrupt", False) is True or kind == "interrupted"
                     if kind == "ready":
                         ready.set()
                     await socket.send_json(event)
@@ -1346,9 +1354,9 @@ async def relay(
                                     "failed" if event.get("status") == "failed" else "completed"
                                 )
                             observation.handshake("failed")
-                    if kind == "interrupted":
+                    if interrupt_settled:
                         acknowledged_epoch += 1
-                    if ready.is_set() and kind in {"ready", "interrupted"}:
+                    if ready.is_set() and (kind == "ready" or interrupt_settled):
                         while waiting_pcm and acknowledged_epoch == pipe.epoch:
                             await play(waiting_pcm.popleft())
 
@@ -1476,8 +1484,7 @@ async def _worker_io(pipe: Pipe, channel: Channel) -> AsyncIterator[None]:
                 elif isinstance(command, Media):
                     if command.type == "interrupt":
                         pipe.epoch += 1
-                        while not channel.pcm.empty():
-                            channel.pcm.get_nowait()
+                        channel.clear_playback()
                     channel.incoming.put_nowait(command)
                 elif isinstance(command, MessageInput):
                     channel.incoming.put_nowait(command)

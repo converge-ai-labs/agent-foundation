@@ -22,6 +22,7 @@ from pydantic_ai.messages import (
     AgentStreamEvent,
     EnqueuedMessagesEvent,
     FunctionToolResultEvent,
+    ModelMessage,
     ModelResponse,
     ModelResponseState,
     PartDeltaEvent,
@@ -39,6 +40,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.realtime import (
     AudioRetention,
+    RealtimeError,
     RealtimeModel,
     RealtimeModelSettings,
     RealtimeProviderSession,
@@ -65,6 +67,14 @@ from a13n_harness.model_context import (
     _project_model_context,
 )
 from a13n_harness.plugins import PluginRunExchange
+from a13n_harness.providers.model.realtime import (
+    context_chunks,
+    live_desktop_media_policy,
+    prepare_live_desktop_settings,
+    prepare_live_history,
+    prepare_live_settings,
+    reconnecting_send,
+)
 from a13n_harness.result import HarnessRunResult
 from a13n_harness.state import HarnessState
 from a13n_harness.tools._output import _NESTED_TOOL_EXECUTION, _render_tool_return
@@ -269,8 +279,10 @@ class _LiveCapability(AbstractCapability[AgentContext]):
                 size = len(text.encode())
                 if self.recall_bytes_sent + size > self.stream._memory_context_bytes:
                     continue
-                await self.stream._send_context(text)
-                self.recall_bytes_sent += size
+                sent = await self.stream._send_context(text, recall=True)
+                self.recall_bytes_sent += sent
+                if sent != size:
+                    break
                 self.delivered = ModelContextProjection((*self.delivered.blocks, block))
                 confirmed.append(block)
             projection._confirm(tuple(confirmed))
@@ -443,10 +455,9 @@ class HarnessLiveStream(HarnessRunStream[None]):
             usage_limits=usage_limits,
         )
         self._live_model = model
+        model_settings = prepare_live_settings(model, {**(model.settings or {}), **(model_settings or {})})
         self.desktop: LiveDesktopController | None = None
         if desktop is not None:
-            from a13n_harness.providers.model.realtime import live_desktop_media_policy, prepare_live_desktop_settings
-
             self.desktop = LiveDesktopController(desktop, live_desktop_media_policy(model))
             model_settings = prepare_live_desktop_settings(model, model_settings)
         self._live_model_settings = deepcopy(model_settings)
@@ -463,6 +474,7 @@ class HarnessLiveStream(HarnessRunStream[None]):
         self._webrtc = webrtc
         self._result_output_adapter = TypeAdapter(type(None))
         self._session: RealtimeSession | None = None
+        self._seed_length = 0
         self._native_context: RunContext[AgentContext] | None = None
         self._bridge: _LiveCapability | None = None
         self._session_ready = asyncio.Event()
@@ -522,12 +534,22 @@ class HarnessLiveStream(HarnessRunStream[None]):
             await self._bridge.flush_recall()
             await self._bridge.inject(await self._bridge.retrieve(text))
 
-    async def _send_context(self, text: str) -> None:
-        from a13n_harness.providers.model.realtime import context_chunks
+    def is_reconnecting_send(self, error: RealtimeError) -> bool:
+        """Whether a failed command lost transport while the session can still recover."""
+        return self._session is not None and reconnecting_send(self._session, error)
 
+    async def _send_context(self, text: str, *, recall: bool = False) -> int:
         session = self._active_session()
+        sent = 0
         for chunk in context_chunks(self._live_model, text):
-            await session.send(chunk, respond=False)
+            try:
+                await session.send(chunk, respond=False)
+            except RealtimeError as error:
+                if not recall or not reconnecting_send(session, error):
+                    raise
+                break
+            sent += len(chunk.encode())
+        return sent
 
     def enqueue_notice(self, content: Sequence[TextContent]) -> str | None:
         """Queue trusted host text at the next idle turn boundary with its source metadata."""
@@ -606,9 +628,13 @@ class HarnessLiveStream(HarnessRunStream[None]):
         """
         return deepcopy(self._usage)
 
+    def canonical_messages(self, messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+        """Restore the original seed at a native tool boundary, preserving that cut's exact suffix."""
+        return [*self._initial_history, *messages[self._seed_length :]]
+
     def _refresh_live_messages(self) -> None:
         if self._session is not None:
-            self._latest_messages = tuple(self._session.all_messages())
+            self._latest_messages = (*self._initial_history, *self._session.new_messages())
 
     def _capture_usage(self, *, check_limits: bool = True) -> None:
         """Reconcile new or revised response usage; native usage is already accumulated."""
@@ -690,7 +716,9 @@ class HarnessLiveStream(HarnessRunStream[None]):
         if initial_input is not None and not isinstance(initial_input, str):
             raise RunError("Live plugin input must be text.", code="live_input_unsupported")
         self.context.usage_attribution.model_usage_coverage = "responses_only"
-        self._latest_messages = await self.context._storage.resolve_messages(self._initial_history)
+        self._initial_history = await self.context._storage.resolve_messages(self._initial_history)
+        self._latest_messages = self._initial_history
+        self._new_message_index = len(self._initial_history)
         bridge = self._bridge = _LiveCapability(self)
         if self.desktop is not None:
             object.__setattr__(self.context, "_live_desktop", self.desktop._binding)
@@ -707,7 +735,7 @@ class HarnessLiveStream(HarnessRunStream[None]):
                     usage_limits=self._usage_limits,
                     run_id=self.run_id,
                     conversation_id=self.thread_id,
-                    message_history=list(self._latest_messages),
+                    message_history=prepare_live_history(self._live_model, self._initial_history),
                 )
                 provider_session: RealtimeProviderSession | None = None
                 if self._webrtc is not None:
@@ -749,6 +777,8 @@ class HarnessLiveStream(HarnessRunStream[None]):
                     )
                 )
                 self._session = session
+                # Native history processors can change the projected seed's length before connection.
+                self._seed_length = len(session.all_messages()) - len(session.new_messages())
                 if self.desktop is not None:
                     transport.push_async_callback(self.desktop._close)
                     await self.desktop._start(self.context, session)
@@ -783,6 +813,8 @@ class HarnessLiveStream(HarnessRunStream[None]):
                     # observations and prepared results are not delivery receipts.
                     if isinstance(event, RealtimeSessionReconnectEvent):
                         bridge.reconnected()
+                        if self.desktop is not None:
+                            await self.desktop.on_reconnected(state_restored=event.state_restored)
                     if isinstance(event, FunctionToolResultEvent):
                         bridge.settled(event)
                     if isinstance(event, EnqueuedMessagesEvent):

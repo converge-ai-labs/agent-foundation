@@ -85,6 +85,7 @@ from pydantic_ai.messages import (
     UserContent,
 )
 from pydantic_ai.models import Model, ModelResolutionContext
+from pydantic_ai.realtime import RealtimeError
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.usage import UsageLimits
 from sqlalchemy import select
@@ -1143,6 +1144,7 @@ class _Attempt:
         ):
             await claim.start(self.runtime, self.lease, harness_run_id=stream.run_id)
             self.boundaries.primary = stream.run_id
+            self.boundaries.canonical_messages = stream.canonical_messages
             await stack.enter_async_context(
                 self.boundaries.process(partial(self._boundary, stream=stream, output=output))
             )
@@ -1214,6 +1216,7 @@ class _Attempt:
             notices = tasks.create_task(self._receive_realtime_notices(stream, channel, capture=capture))
             desktop_watch = tasks.create_task(capture.watch(controller)) if capture and controller else None
             interrupted_approvals: set[str] = set()
+            controlling = desktop is not None and desktop.mode == "control"
             try:
                 async for item in stream:
                     if isinstance(item, HarnessEvent) and item.run_id == stream.run_id:
@@ -1250,11 +1253,22 @@ class _Attempt:
                             and channel.decisions[item.event.part.tool_call_id] is None
                         ):
                             interrupted_approvals.add(item.event.part.tool_call_id)
-                        if isinstance(item.event, RealtimeSessionReconnectEvent) and not item.event.state_restored:
-                            if not channel.closed.is_set():
+                        if isinstance(item.event, RealtimeSessionReconnectEvent) and not channel.closed.is_set():
+                            channel.clear_playback()
+                            if not item.event.state_restored:
                                 for call_id in interrupted_approvals:
                                     channel.emit({"type": "approval_expired", "call_id": call_id})
-                            interrupted_approvals.clear()
+                                interrupted_approvals.clear()
+                                if controlling and controller is not None and controller.config.mode == "guide":
+                                    controlling = False
+                                    channel.emit(
+                                        {
+                                            "type": "error",
+                                            "code": "desktop_control_lost",
+                                            "recoverable": True,
+                                            "message": "The provider reconnected without restoring the turn. Desktop sharing continues in Guide mode.",
+                                        }
+                                    )
                         if isinstance(item.event, RealtimeTurnCompleteEvent):
                             channel.flush_transcripts()
                         if isinstance(item.event, (RealtimeTurnCompleteEvent, EnqueuedMessagesEvent)):
@@ -1435,40 +1449,58 @@ class _Attempt:
             if isinstance(payload, bytes):
                 if channel.audio:
                     await stream.send_audio(payload)
-            elif isinstance(payload, Media):
-                if payload.type == "interrupt":
-                    channel.playback_epoch += 1
-                    cancelled = await stream.barge_in(
-                        played_bytes=payload.played_bytes if channel.webrtc_offer is None else None
-                    )
-                    channel.emit({"type": "interrupted"})
-                    if channel.webrtc_offer is not None and not cancelled:
-                        if resume is not None:
-                            resume.cancel()
-                        resume = tasks.create_task(resume_playback())
-                        # Snapshot the outstanding reply before forwarding another queued text turn.
-                        await asyncio.sleep(0)
-                elif payload.type == "audio_commit":
-                    await stream.commit_audio()
+                continue
+            try:
+                if isinstance(payload, Media):
+                    if payload.type == "interrupt":
+                        channel.playback_epoch += 1
+                        channel.clear_playback()
+                        cancelled = await stream.barge_in(
+                            played_bytes=payload.played_bytes if channel.webrtc_offer is None else None
+                        )
+                        channel.emit({"type": "interrupted"})
+                        if channel.webrtc_offer is not None and not cancelled:
+                            if resume is not None:
+                                resume.cancel()
+                            resume = tasks.create_task(resume_playback())
+                            # Snapshot the outstanding reply before forwarding another queued text turn.
+                            await asyncio.sleep(0)
+                    elif payload.type == "audio_commit":
+                        await stream.commit_audio()
+                    else:
+                        await stream.clear_audio()
+                elif isinstance(payload, MessageInput):
+                    try:
+                        images = await self._realtime_images(payload.asset_ids, field="asset_ids")
+                    except ServiceError as error:
+                        if error.code != "invalid_argument":
+                            raise
+                        channel.emit(
+                            {"type": "error", "code": error.code, "message": error.message, "recoverable": True}
+                        )
+                        continue
+                    channel.touch()
+                    if images:
+                        await self._send_realtime_images(stream, payload.text, images, respond=payload.respond)
+                    else:
+                        await stream.send(payload.text, respond=payload.respond)
+                    output.realtime_input(payload.text, payload.asset_ids)
                 else:
-                    await stream.clear_audio()
-            elif isinstance(payload, MessageInput):
-                try:
-                    images = await self._realtime_images(payload.asset_ids, field="asset_ids")
-                except ServiceError as error:
-                    if error.code != "invalid_argument":
-                        raise
-                    channel.emit({"type": "error", "code": error.code, "message": error.message, "recoverable": True})
-                    continue
-                channel.touch()
-                if images:
-                    await self._send_realtime_images(stream, payload.text, images, respond=payload.respond)
-                else:
-                    await stream.send(payload.text, respond=payload.respond)
-                output.realtime_input(payload.text, payload.asset_ids)
-            else:
-                await stream.send(payload, respond=True)
-                output.realtime_input(payload)
+                    await stream.send(payload, respond=True)
+                    output.realtime_input(payload)
+            except RealtimeError as error:
+                if not stream.is_reconnecting_send(error):
+                    raise
+                failure: ControlFrame = {
+                    "type": "error",
+                    "code": "delivery_unconfirmed",
+                    "recoverable": True,
+                    "message": "The provider is reconnecting. Command delivery is unconfirmed.",
+                }
+                if isinstance(payload, Media) and payload.type == "interrupt":
+                    # Settle this interrupt on the ordered bridge without acknowledging provider delivery.
+                    failure["_interrupt"] = True
+                channel.emit(failure)
 
     async def _realtime_audio(self, pcm: AsyncIterator[bytes], channel: Channel) -> None:
         async for chunk in pcm:

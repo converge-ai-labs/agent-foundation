@@ -22,6 +22,8 @@ The owner workbench exposes **Computer** beneath **Schedules** when enabled and 
 
 Text instructions, optional audio, session state, and projected conversation items share the duplex session. `switch` applies only its supplied display or mode without restarting the provider call. `yield` cancels remaining desktop input and returns to Guide until the user explicitly chooses Control again. `interrupt` barges into the current response and suppresses the interrupted audio, including the remaining PCM of the current speech part for non-interruptible models. `stop` or disconnect ends the session. Runtime retirement or disabling Computer revokes the session. A model screen-capture failure sends `failed` and closes the session, including failures before the first frame.
 
+On provider reconnect, the workbench clears pending playback and annotations and receives the current `state` with the new share epoch. If the provider lost the active turn, Control returns to Guide with `yielded=true` until the owner explicitly selects Control. A restored turn keeps its mode. A text or interrupt command that loses its connection during delivery produces a non-terminal `delivery_unconfirmed` error. The Host neither retries it nor records a successful input or interrupt.
+
 The reserved `thread_computer` stores its conversation in normal continuation checkpoints. The standard transcript renders saved display history plus the complementary live items. The ordinary Project, Recent, and Pinned lists exclude this Thread; ordinary submission, scheduling, and guest sharing do not authorize it. Provider sessions, pending frames and interrupted commands are not replayed from the checkpoint.
 
 ## Local macOS Overlay

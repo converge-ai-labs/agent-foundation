@@ -23,7 +23,7 @@ from a13n_logging import get_logger
 from anyio import CancelScope, sleep, to_thread
 from filelock import AsyncFileLock, Timeout
 from pydantic import Field, JsonValue
-from pydantic_ai.messages import RealtimeTurnCompleteEvent
+from pydantic_ai.messages import RealtimeSessionReconnectEvent, RealtimeTurnCompleteEvent
 
 from a13n_harness_ui import browser_macos
 from a13n_harness_ui.composition.models import (
@@ -423,6 +423,7 @@ class ComputerRun:
         self.output_rate = output_rate
         self.audio_output = audio_output
         self.yielded = False
+        self._control_requested = False
         self.native_events: asyncio.Queue[tuple[NativeOverlay, NativeOverlayEvent]] = asyncio.Queue(maxsize=4)
 
     def state(self) -> dict[str, JsonValue]:
@@ -465,7 +466,12 @@ class ComputerRun:
             ):
                 raise HarnessUiError("The selected display is no longer available.", code="computer_target_missing")
             if not initial:
+                # Permission checks can overlap a reconnect. A display-only change cannot regrant Control.
+                if change.mode is None:
+                    selection = selection.model_copy(update={"mode": desktop.config.mode})
                 await desktop.switch(selection.desktop())
+            if change.mode is not None:
+                self._control_requested = change.mode == "control"
             if initial or selection.target_id != prior.target_id or selection.mode != prior.mode:
                 self._snapshot = None
             if change.mode == "control":
@@ -482,14 +488,15 @@ class ComputerRun:
             await self._render_overlay()
 
     async def send_text(self, text: str) -> None:
+        await self.stream.send(text, respond=True)
         await self.stream.context.events.emit(
             InputTextEvent(input_id=f"input_{uuid4().hex}", source="user", content=text)
         )
-        await self.stream.send(text, respond=True)
 
     async def _yield_control(self) -> None:
         assert self.stream.desktop is not None
         await self.stream.desktop.yield_control()
+        self._control_requested = False
         self.yielded = True
         self._snapshot = None
 
@@ -565,7 +572,9 @@ class ComputerRun:
                 raise error
             await sleep(0.1)
 
-    async def observe(self, send: Callable[[dict[str, JsonValue]], Awaitable[None]]) -> None:
+    async def observe(
+        self, send: Callable[[dict[str, JsonValue]], Awaitable[None]], clear_audio: Callable[[], None]
+    ) -> None:
         from a13n_harness.capabilities.overlay import DesktopOverlayEvent
 
         async for event in self.stream:
@@ -576,6 +585,21 @@ class ComputerRun:
             self._display_dirty = True
             if isinstance(event, HarnessEvent):
                 source = event.event
+                if isinstance(source, RealtimeSessionReconnectEvent) and event.run_id == self.stream.run_id:
+                    assert self.stream.desktop is not None
+                    self._snapshot = None
+                    if (
+                        not source.state_restored
+                        and self._control_requested
+                        and self.stream.desktop.config.mode == "guide"
+                    ):
+                        self.yielded = True
+                        self._control_requested = False
+                    if self.audio_output:
+                        clear_audio()
+                        await send({"type": "interrupted"})
+                    await self._render_overlay()
+                    await send(self.state())
                 if isinstance(source, RealtimeTurnCompleteEvent):
                     await self.checkpoint(completed=True)
                     await send({"type": "checkpoint"})
