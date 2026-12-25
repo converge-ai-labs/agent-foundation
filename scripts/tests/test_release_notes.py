@@ -33,9 +33,14 @@ def _run_fake_gh(args: list[str], cwd: Path, env: dict[str, str], stdin_text: st
     published = cwd / "published-notes"
     if args[:2] == ["release", "view"]:
         error = env.get("GH_LOOKUP_ERROR")
-        if error or not published.exists():
-            return 1, "", (error or "release not found") + "\n"
-        return 0, "", ""
+        if error:
+            return 1, "", error + "\n"
+        releases = json.loads(env.get("GH_RELEASE_DRAFTS", "{}"))
+        if args[2] in releases:
+            return 0, json.dumps(releases[args[2]]) + "\n", ""
+        if published.exists():
+            return 0, "false\n", ""
+        return 1, "", "release not found\n"
     if args[:3] == ["pr", "view", "42"]:
         return (
             0,
@@ -1245,7 +1250,9 @@ def test_release_cli_reads_metadata_before_rendering_and_dry_run_never_publishes
             "--repo",
             "owner/repo",
             "--json",
-            "tagName",
+            "isDraft",
+            "--jq",
+            ".isDraft",
         ]
     assert calls[0][:5] == ["pr", "view", "42", "--repo", "owner/repo"]
     assert len(calls) == (3 if dry_run else 4)
@@ -1336,7 +1343,7 @@ def test_release_cli_retry_preserves_existing_release_and_dry_run_still_previews
     assert (root / "published-notes").read_text() == notes
     calls = _github_calls(root)
     tag = environment["GITHUB_REF_NAME"]
-    assert calls[-1] == ["release", "view", tag, "--repo", "owner/repo", "--json", "tagName"]
+    assert calls[-1] == ["release", "view", tag, "--repo", "owner/repo", "--json", "isDraft", "--jq", ".isDraft"]
     assert len(calls) == 6  # Initial lookup, three metadata queries, create, retry lookup.
 
     preview = _run_create_release([*args[:-1], "--dry-run"], cwd=root, env=environment, check=True, fake_gh=True)
@@ -1567,7 +1574,7 @@ def test_dependency_delta_reports_malformed_tagged_data(_history_repo, malformed
         collect_dependency_changes(root, "a13n-service", f"{current}^", current)
 
 
-def test_dependency_only_preview_uses_release_comparison_base(tmp_path: Path):
+def test_service_preview_uses_published_comparison_base(tmp_path: Path):
     stream = [
         "commit refs/heads/main\n",
         "mark :1\n",
@@ -1580,8 +1587,10 @@ def test_dependency_only_preview_uses_release_comparison_base(tmp_path: Path):
     for idx, (version, requirement) in enumerate(
         (
             ("1.0.0", "1.0.0"),
+            ("1.0.1", "1.0.1"),
             ("1.1.0-rc.1", "1.1.0rc1"),
             ("1.1.0-rc.2", "1.1.0rc2"),
+            ("1.1.0-rc.3", "1.1.0rc3"),
             ("1.1.0", "1.1.0"),
         ),
         start=2,
@@ -1600,15 +1609,31 @@ def test_dependency_only_preview_uses_release_comparison_base(tmp_path: Path):
         )
         parent = idx
     root = _fast_import_repo(tmp_path, "".join(stream))
-    for version, before, after in (("1.1.0-rc.2", "1.1.0rc1", "1.1.0rc2"), ("1.1.0", "1.0.0", "1.1.0")):
+    environment = {
+        "GITHUB_REPOSITORY": "owner/repo",
+        "GH_RELEASE_DRAFTS": json.dumps(
+            {
+                "release/a13n-service-v1.0.0": False,
+                "release/a13n-service-v1.1.0-rc.1": False,
+                "release/a13n-service-v1.1.0-rc.2": True,
+            }
+        ),
+    }
+    for version, previous, before, after in (
+        ("1.1.0-rc.3", "1.1.0-rc.1", "1.1.0rc1", "1.1.0rc3"),
+        ("1.1.0", "1.0.0", "1.0.0", "1.1.0"),
+    ):
         preview = _run_create_release(
             ["a13n-service", version, "Service", "--dry-run"],
             cwd=root,
-            env={**os.environ, "GITHUB_REPOSITORY": "owner/repo"},
+            env=environment,
             check=True,
+            fake_gh=True,
         )
+        assert f"release%2Fa13n-service-v{previous}...release%2Fa13n-service-v{version}" in preview.stdout
         assert f"### Dependencies\n\n- `a13n-harness`: `=={before}` → `=={after}`" in preview.stdout
         assert "No component-scoped changelog entries" not in preview.stdout
+    assert not (root / "published-notes").exists()
 
 
 def test_cli_scopes_generated_notes_to_previous_channel_tag(_cli_scopes_process) -> None:
