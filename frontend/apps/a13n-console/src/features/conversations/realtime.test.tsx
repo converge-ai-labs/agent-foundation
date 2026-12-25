@@ -68,7 +68,7 @@ function harness({
   images?: boolean;
   iceFailure?: boolean;
   singleDevice?: boolean;
-  runOptions?: Schema["RunOptions-Input"];
+  runOptions?: Schema["RealtimeSessionCreate"]["options"];
 } = {}) {
   const sockets: Socket[] = [];
   const contexts: Capture[] = [];

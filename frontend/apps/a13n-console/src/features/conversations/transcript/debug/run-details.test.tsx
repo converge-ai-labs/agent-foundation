@@ -26,7 +26,7 @@ vi.mock("react-i18next", () => ({
 }));
 
 it.each<{
-  configuration?: Schema["RunConfiguration-Output"];
+  configuration?: Schema["RunView"]["options"]["configuration"];
   visible: string[];
 }>([
   { visible: ["Unrestricted"] },

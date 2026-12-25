@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
+from a13n_harness.configuration import RunConfiguration
 from pydantic import BaseModel, JsonValue
 from sqlalchemy import Select, and_, case, exists, func, or_, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +30,7 @@ from a13n_service.runs.schemas import (
     Message,
     RequestContext,
     RunOptions,
+    RunOptionsInput,
     canonical_json,
 )
 from a13n_service.runs.tables import InboxEntryRow, RunRow, ThreadRow, ToolExecutionRow
@@ -494,14 +496,16 @@ def steers_into(entry: InboxEntryRow, run: RunRow, origin: RunRow | None) -> boo
         # The origin must be this run or a sealed one this run continues: its spawning call was committed before the
         # child could exist, so it is in the origin's last checkpoint.
         return origin is not None and (origin.id == run.id or origin.sealed_at is not None)
-    options = stored.require(RunOptions, entry.options, kind="inbox_entry", id=entry.id)
+    options = stored.require(RunOptionsInput, entry.options, kind="inbox_entry", id=entry.id)
     accepted = stored.require(RunOptions, run.options, kind="run", id=run.id)
     return compatible_steer(entry, options, run, accepted)
 
 
-def compatible_steer(entry: InboxEntryRow | Message, options: RunOptions, run: RunRow, accepted: RunOptions) -> bool:
+def compatible_steer(
+    entry: InboxEntryRow | Message, options: RunOptionsInput, run: RunRow, accepted: RunOptions
+) -> bool:
     """Use the same submitted choices to select the receiving Run at validation and assignment."""
-    configuration = accepted.configuration
+    configuration = accepted.configuration or RunConfiguration()
     requested_output = options.overrides.output_spec if options.overrides else None
     accepted_output = accepted.overrides.output_spec if accepted.overrides else None
     # Default steer options may inherit execution settings but cannot change how a message completes.
@@ -511,11 +515,14 @@ def compatible_steer(entry: InboxEntryRow | Message, options: RunOptions, run: R
         entry.delivery == "steer"
         and entry.agent_id == run.agent_id
         and entry.agent_revision_id in {None, run.agent_revision_id}
-        and (options.configuration is None or options.configuration == configuration)
+        and (
+            options.configuration is None
+            or options.configuration.resolve(configuration.private_network_access) == configuration
+        )
         and matches(accepted.execution, options.execution)
         and (options.context is None or options.context == (accepted.context or RequestContext()))
         and (
-            options.model_copy(update={"configuration": None, "execution": None, "context": None}) == RunOptions()
+            options.model_copy(update={"configuration": None, "execution": None, "context": None}) == type(options)()
             or options.digest() == run.options_digest
         )
     )

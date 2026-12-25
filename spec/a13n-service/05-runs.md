@@ -108,13 +108,13 @@ Authorized ordinary HTTP reads retain context. MCP responses omit it from typed 
 
 ## Run configuration
 
-Message `options.configuration` accepts the shared [Harness Run configuration](../a13n-harness/06-execution-context-and-lifecycle.md#run-configuration), independently of Agent revision overrides. Omission or null on a new Run selects `private_network_access` from the Session override, the effective Agent revision, then `providers.private_network_access`. Session create and update accept a nullable `private_network_access` override; null clears it, while omission on update keeps the existing value. Existing Sessions have no override. Steering retains the accepted snapshot on omission or null.
+Message `options.configuration` accepts the shared [Harness Run configuration](../a13n-harness/06-execution-context-and-lifecycle.md#run-configuration), independently of Agent revision overrides. On a new Run, omitted or null `private_network_access` inherits from the Session override, the effective Agent revision, then `providers.private_network_access`. An explicit `deny` or `allow_local` takes precedence within the operator ceiling. Session create and update accept a nullable `private_network_access` override; null clears it, while omission on update keeps the existing value. Existing Sessions have no override. Steering retains the accepted snapshot on omission or null.
 
-An explicit object selects its entire value; `{}` selects Harness defaults, including `private_network_access: deny`. `{allowed_hosts: null}` explicitly clears a hostname restriction for a new Run, while `{allowed_hosts: []}` denies every destination.
+A configuration object supplies `allowed_hosts` and `extensions` independently of the inherited network policy. `{}` selects unrestricted hostnames and empty extensions while inheriting `private_network_access`. `allowed_hosts: null` selects unrestricted hostnames; `allowed_hosts: []` denies every destination.
 
 New admissions reject a resolved `allow_local` when the [operator ceiling](08-providers.md#outbound-endpoint-policy) is `deny`. Acceptance normalizes and freezes the configuration in `Run.options` alongside the resolved selection. Connections enforce the current ceiling even when reusing an accepted snapshot. Worker recovery, handoff, resume successors and child-result continuations retain it. Inline and async child Runs inherit the parent's configuration; their usage ceilings remain independently narrowed. Input URL materialization uses the accepted snapshot before entering Harness, including steering, recovered inputs and resume input.
 
-A steer may omit configuration or match the active Run’s frozen value. `next_run` selects a new snapshot. Canonical request idempotency includes normalized configuration; the other-options steering digest excludes it and steering compares configuration separately.
+A steer may omit configuration or match the active Run’s frozen `allowed_hosts` and `extensions`. Omitted or null `private_network_access` matches the frozen policy; an explicit value must equal it. `next_run` selects a new snapshot. Canonical request idempotency includes normalized submitted configuration, including explicit `deny`; omitted or null `private_network_access` adds nothing to the digest. The other-options steering digest excludes configuration.
 
 ### Skill policy
 

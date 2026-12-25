@@ -1429,7 +1429,7 @@
           "$ref": "#/$defs/EntryKind"
         },
         "options": {
-          "$ref": "#/$defs/RunOptions"
+          "$ref": "#/$defs/RunOptionsInput"
         },
         "origin_run_id": {
           "anyOf": [
@@ -3622,6 +3622,47 @@
       "title": "RunConfiguration",
       "type": "object"
     },
+    "RunConfigurationInput": {
+      "additionalProperties": false,
+      "description": "Submitted Run options; null or omitted private network access inherits a host-selected default.",
+      "properties": {
+        "allowed_hosts": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Allowed normalized hostnames/IP literals or regex:<Python pattern> rules matched against the entire normalized hostname. Null is unrestricted; an empty array denies all.",
+          "title": "Allowed Hosts"
+        },
+        "extensions": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Extensions",
+          "type": "object"
+        },
+        "private_network_access": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrivateNetworkAccess"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "RunConfigurationInput",
+      "type": "object"
+    },
     "RunEnvironment": {
       "discriminator": {
         "mapping": {
@@ -3696,7 +3737,7 @@
     },
     "RunOptions": {
       "additionalProperties": false,
-      "description": "What a message may choose for the run it starts. A steer joins a run with the defaults or equal options.",
+      "description": "Options frozen at acceptance; older Runs may omit the configuration.",
       "properties": {
         "configuration": {
           "anyOf": [
@@ -3779,6 +3820,93 @@
         }
       },
       "title": "RunOptions",
+      "type": "object"
+    },
+    "RunOptionsInput": {
+      "additionalProperties": false,
+      "description": "What a message may choose for the run it starts. A steer joins a run with the defaults or equal options.",
+      "properties": {
+        "configuration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunConfigurationInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "environment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunEnvironment"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "execution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExecutionOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "labels": {
+          "additionalProperties": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "maxProperties": 32,
+          "propertyNames": {
+            "maxLength": 128,
+            "minLength": 1
+          },
+          "title": "Labels",
+          "type": "object"
+        },
+        "max_usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UsageLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "overrides": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "RunOptionsInput",
       "type": "object"
     },
     "RunSnapshot": {

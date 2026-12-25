@@ -77,12 +77,17 @@ sender = "agents@example.com"
 
 ## 아웃바운드 요청
 
+Service에서 비공개 Ollama, vLLM, Langfuse, MCP 서버 또는 웹훅에 직접 연결하려면 `providers.private_network_access`를 `allow_local`로 설정합니다. 기본값은 `deny`이며 환경 변수는 `A13N_PROVIDERS__PRIVATE_NETWORK_ACCESS`입니다.
+
 Service는 기본적으로 공급자, MCP, 웹훅 대상에 HTTPS를 요구합니다. 필요하면 신뢰할 수 있는 내부 HTTP 출처를 명시적으로 허용합니다.
 
 ```toml
 [providers]
+private_network_access = "allow_local"
 http_origins = ["http://host.docker.internal:11434"]
 ```
+
+직접 연결에서도 알려진 클라우드 메타데이터 주소는 계속 차단됩니다. 프록시, Envd 워크로드, 브라우저 샌드박스에는 각자의 네트워크 정책이 적용됩니다. [실행별 네트워크 옵션](execution-options.md#private-network-access)을 참고하세요.
 
 실행별로 허용할 대상 목록은 `options.configuration.allowed_hosts`로 전달할 수 있습니다([호스트 규칙](../a13n-harness/context.md#host-rules-and-regular-expressions) 참조).
 

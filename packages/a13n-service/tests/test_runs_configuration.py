@@ -124,8 +124,21 @@ def test_configuration_has_canonical_idempotency_digest():
         }
     )
     assert Request.of("key", "message", "thread", local).digest != legacy_digest
-    denied = Message.model_validate({**base, "options": {"configuration": {"allowed_hosts": []}}})
-    assert Request.of("key", "message", "thread", first).digest != Request.of("key", "message", "thread", denied).digest
+    empty = Message.model_validate({**base, "options": {"configuration": {"allowed_hosts": []}}})
+    assert Request.of("key", "message", "thread", empty).digest != legacy_digest
+    denied = Message.model_validate(
+        {
+            **base,
+            "options": {
+                "configuration": {
+                    "allowed_hosts": ["a.test", "b.test"],
+                    "private_network_access": "deny",
+                }
+            },
+        }
+    )
+    assert denied.options.model_dump(mode="json")["configuration"]["private_network_access"] == "deny"
+    assert Request.of("key", "message", "thread", denied).digest != legacy_digest
 
 
 @pytest.mark.parametrize("use_regex", [True])
@@ -142,6 +155,7 @@ async def test_steering_retains_or_matches_the_accepted_configuration(
         "extensions": {"example.filter": {"images": ["keep"]}},
         "private_network_access": "allow_local",
     }
+    host_options = {key: value for key, value in configuration.items() if key != "private_network_access"}
     gate = asyncio.Event()
     # Keep the first turn open for submissions, then let its tool call create the
     # boundary where the worker picks up the equal-config steer.
@@ -168,7 +182,12 @@ async def test_steering_retains_or_matches_the_accepted_configuration(
     running = await runs_kit.attempt(service)
     try:
         await scripted_model.request()
-        for value in ({"allowed_hosts": []}, {"allowed_hosts": None}, {"allowed_hosts": ["different.test"]}):
+        for value in (
+            {"allowed_hosts": []},
+            {"allowed_hosts": None},
+            {"allowed_hosts": ["different.test"]},
+            {**configuration, "private_network_access": "deny"},
+        ):
             body = runs_kit.message(agent, "change", options={"configuration": value})
             response = await runs_kit.submit(service, thread_id, body)
             assert response.status_code == 409, response.text
@@ -177,9 +196,14 @@ async def test_steering_retains_or_matches_the_accepted_configuration(
             service, thread_id, runs_kit.message(agent, "same config", options={"configuration": configuration})
         )
         assert equal.status_code == 201, equal.text
+        partial = await runs_kit.submit(
+            service, thread_id, runs_kit.message(agent, "inherited network", options={"configuration": host_options})
+        )
+        assert partial.status_code == 201, partial.text
+        assert "private_network_access" not in partial.json()["entry"]["options"]["configuration"]
         gate.set()
         following = runs_kit.user_texts(await scripted_model.request())
-        assert "omitted config" in str(following) and "same config" in str(following)
+        assert all(text in str(following) for text in ("omitted config", "same config", "inherited network"))
         await running
     finally:
         gate.set()
@@ -187,7 +211,7 @@ async def test_steering_retains_or_matches_the_accepted_configuration(
             running.cancel()
         await asyncio.gather(running, return_exceptions=True)
     entries = {entry["id"]: entry for entry in await runs_kit.inbox(service, thread_id)}
-    for submitted in (omitted, equal):
+    for submitted in (omitted, equal, partial):
         entry = entries[submitted.json()["entry"]["id"]]
         assert (entry["status"], entry["assigned_run_id"]) == ("consumed", run_id)
     run = await runs_kit.get_run(service, run_id)
@@ -262,7 +286,10 @@ async def test_private_network_access_precedence_and_session_clear(service, scri
         receipt = await runs_kit.start_thread(service, agent, "admit", session_id=owner["id"], **fields)
         return receipt["run"]["options"]["configuration"]
 
-    assert (await start()).get("private_network_access", "deny") == "deny"
+    assert (await start(options={"configuration": {"allowed_hosts": ["127.0.0.1"]}})) == {
+        "allowed_hosts": ["127.0.0.1"],
+        "extensions": {},
+    }
     assert (await start(options={"configuration": {"private_network_access": "allow_local"}}))[
         "private_network_access"
     ] == "allow_local"
@@ -275,13 +302,31 @@ async def test_private_network_access_precedence_and_session_clear(service, scri
     )
     assert clear.status_code == 200 and clear.json().get("private_network_access") is None, clear.text
     assert (await start())["private_network_access"] == "allow_local"
-    assert (await start(options={"configuration": {}})).get("private_network_access", "deny") == "deny"
+    assert (await start(options={"configuration": {}}))["private_network_access"] == "allow_local"
 
 
-async def test_unset_agent_and_session_inherit_deployment_default(service, scripted_model, runs_kit):
+@pytest.mark.parametrize("requested", [None, "deny"])
+async def test_host_allowlist_inherits_deployment_network_policy_unless_explicitly_denied(
+    service, scripted_model, runs_kit, requested
+):
+    await runs_kit.pause_sweeps(service)
     agent = await runs_kit.create_agent(service, scripted_model)
-    receipt = await runs_kit.start_thread(service, agent, "admit")
-    assert receipt["run"]["options"]["configuration"]["private_network_access"] == "allow_local"
+    hosts = {"allowed_hosts": ["127.0.0.1"], "extensions": {"example.filter": {"enabled": True}}}
+    configuration = hosts if requested is None else {**hosts, "private_network_access": requested}
+    scripted_model.say("Connected")
+    receipt = await runs_kit.start_thread(service, agent, "admit", options={"configuration": configuration})
+    assert receipt["entry"]["options"]["configuration"] == configuration
+    expected = {**hosts, "private_network_access": "allow_local"} if requested is None else hosts
+    assert receipt["run"]["options"]["configuration"] == expected
+    await (await runs_kit.attempt(service))
+    run = await runs_kit.get_run(service, receipt["run"]["id"])
+    assert run["options"]["configuration"] == expected
+    if requested is None:
+        assert run["status"] == "completed", run
+        assert not scripted_model.requests.empty()
+    else:
+        assert run["status"] == "failed", run
+        assert scripted_model.requests.empty()
 
 
 async def test_operator_ceiling_rejects_new_admissions_and_tightens_old_snapshots(
@@ -294,7 +339,7 @@ async def test_operator_ceiling_rejects_new_admissions_and_tightens_old_snapshot
     providers = settings.providers.model_copy(update={"private_network_access": "deny"})
     async with serve(settings=settings.model_copy(update={"providers": providers})) as service:
         agent = await runs_kit.create_agent(service, scripted_model, private_network_access="allow_local")
-        for options in ({}, {"configuration": {"private_network_access": "allow_local"}}):
+        for options in ({}, {"configuration": {}}, {"configuration": {"private_network_access": "allow_local"}}):
             response = await service.client.post(
                 f"{service.api}/threads",
                 json=runs_kit.message(agent, "admit", options=options),
@@ -307,7 +352,9 @@ async def test_operator_ceiling_rejects_new_admissions_and_tightens_old_snapshot
                 "code": "invalid_argument",
                 "message": "The Service operator does not allow Runs to connect directly to private networks.",
             }
-        await runs_kit.start_thread(service, agent, "restrict", options={"configuration": {}})
+        await runs_kit.start_thread(
+            service, agent, "restrict", options={"configuration": {"private_network_access": "deny"}}
+        )
 
     snapshot = RunConfiguration(private_network_access="allow_local")
     policy = providers.endpoint_policy.for_run(snapshot)
@@ -318,7 +365,7 @@ async def test_operator_ceiling_rejects_new_admissions_and_tightens_old_snapshot
     assert policy.configuration.private_network_access == "deny"
 
 
-def test_schedule_configuration_keeps_legacy_digest_unless_local_access_requested():
+def test_schedule_configuration_keeps_legacy_digest_when_network_policy_is_omitted():
     from a13n_service.runs.schedules.schemas import ScheduleCreate
     from a13n_service.runs.schedules.service import request_digest
 
@@ -339,5 +386,6 @@ def test_schedule_configuration_keeps_legacy_digest_unless_local_access_requeste
     default = body({})
     assert default["invocation"]["options"]["configuration"] == {"allowed_hosts": None, "extensions": {}}
     baseline = request_digest("schedule.create", "workspace", default)
-    assert request_digest("schedule.create", "workspace", body({"private_network_access": "deny"})) == baseline
+    assert request_digest("schedule.create", "workspace", body({"private_network_access": None})) == baseline
+    assert request_digest("schedule.create", "workspace", body({"private_network_access": "deny"})) != baseline
     assert request_digest("schedule.create", "workspace", body({"private_network_access": "allow_local"})) != baseline

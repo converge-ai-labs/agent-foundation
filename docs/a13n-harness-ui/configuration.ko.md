@@ -32,6 +32,8 @@ a13n-harness-ui config validate
 
 새 대화의 기본값은 **명시적인 CLI 또는 UI 선택 → 프로젝트 기본값 → 에이전트 기본값 → 루트 `defaults`** 순서로 결정합니다. 진행 중인 실행은 캡처한 설정을 유지하며 편집 내용은 이후 실행부터 적용합니다.
 
+Harness UI의 기본값은 `run_configuration.private_network_access: allow_local`입니다. 따라서 네이티브 채팅은 로컬 모델과 도구에 연결할 수 있습니다. 직접 연결을 공개 주소로 제한하려면 루트 값을 `deny`로 설정하세요. Agent YAML 리소스의 최상위에 `private_network_access`를 지정할 수 있습니다. Thread 구성의 같은 필드가 Agent보다 우선하며 `null`로 설정하면 상위 값을 상속합니다. 변경 사항은 이후 Run에 적용됩니다.
+
 ## 최소 루트 설정 파일
 
 ```yaml title="a13n-harness-ui.yaml"
@@ -107,6 +109,8 @@ security:
 **Settings → Chats → Chat titles**에서 제목용 모델을 선택하거나 “영어로 다섯 단어 미만의 제목을 작성하세요”처럼 지침을 지정합니다. 같은 지침(`a13n-harness-ui.yaml`의 `chat_title_instructions`)이 새 대화와 **Rename chat → Generate title**에 적용됩니다. 자동 제목을 꺼도 **Generate title**을 사용할 수 있습니다.
 
 제목 요청은 참조를 위해 전역 `AGENTS.md`에서 최대 4,000자를 제목 모델에 보냅니다. 사용자 지정 지침이 없다면 제목은 메시지의 언어를 따릅니다. 이미지만 보낸 경우처럼 언어가 확실하지 않을 때는 전역 커뮤니케이션 언어 설정을 사용합니다.
+
+채팅 제목의 URL 힌트는 Run이 사설 네트워크 접근을 허용해도 공개 대상만 사용하며 Run의 호스트 규칙을 따릅니다.
 
 ## 채팅 보존 기간
 

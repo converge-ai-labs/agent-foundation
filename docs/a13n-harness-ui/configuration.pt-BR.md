@@ -32,6 +32,8 @@ Caminho padrão: `~/.a13n-harness-ui/a13n-harness-ui.yaml`. Passe `--config /pat
 
 Novas conversas escolhem os valores na seguinte ordem: **escolha explícita na CLI ou na interface → padrões do projeto → padrões do agente → `defaults` no YAML principal**. Cada execução usa a configuração que recebeu ao iniciar. Alterações valem a partir da próxima execução.
 
+O Harness UI usa `run_configuration.private_network_access: allow_local` por padrão para que os chats nativos acessem modelos e ferramentas locais. Defina o valor raiz como `deny` para limitar conexões diretas a endereços públicos. Um recurso YAML de Agent pode definir `private_network_access` no nível superior. O mesmo campo na configuração da Thread tem prioridade; use `null` para herdar o valor. As alterações valem para Runs posteriores.
+
 ## Arquivo principal mínimo
 
 ```yaml title="a13n-harness-ui.yaml"
@@ -107,6 +109,8 @@ As conversas nativas usam o modelo e o contexto da última resposta. Para conver
 Abra **Configurações → Conversas → Títulos de conversas** para escolher o modelo de títulos ou dar instruções, como “Use inglês e escreva títulos de até quatro palavras”. As mesmas instruções (`chat_title_instructions` em `a13n-harness-ui.yaml`) valem para novas conversas e **Renomear conversa → Gerar título**. A opção **Gerar título** continua disponível quando a geração automática está desativada.
 
 Ao gerar um título, o Harness UI envia ao modelo até 4.000 caracteres do `AGENTS.md` global como referência. Sem instruções personalizadas, o título segue o idioma das mensagens. A preferência global de idioma só é usada quando não é possível identificar o idioma, como no envio de uma imagem sem texto.
+
+As sugestões de URL para títulos de chat usam apenas destinos públicos e respeitam as regras de host do Run, mesmo quando ele permite acesso à rede privada.
 
 ## Retenção de chats
 

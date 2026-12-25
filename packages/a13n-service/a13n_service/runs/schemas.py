@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 
-from a13n_harness.configuration import PrivateNetworkAccess, RunConfiguration
+from a13n_harness.configuration import PrivateNetworkAccess, RunConfiguration, RunConfigurationInput
 from a13n_harness.environment.models import EnvironmentPermissionSet
 from pydantic import (
     AfterValidator,
@@ -218,13 +218,12 @@ type RunEnvironment = Annotated[
 ]
 
 
-class RunOptions(_Frozen):
+class RunOptionsInput(_Frozen):
     """What a message may choose for the run it starts. A steer joins a run with the defaults or equal options."""
 
     labels: Labels = Field(default_factory=dict)
     context: RequestContext | None = Field(default=None, exclude_if=lambda value: value is None, repr=False)
-    # Omission (or null) on a steer retains the accepted snapshot. A configuration object is explicit.
-    configuration: RunConfiguration | None = None
+    configuration: RunConfigurationInput | None = None
     execution: ExecutionOverride | None = Field(default=None, exclude_if=lambda value: value is None)
     max_usage: UsageLimit | None = None
     environment: RunEnvironment | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -239,6 +238,12 @@ class RunOptions(_Frozen):
         ).hexdigest()
 
 
+class RunOptions(RunOptionsInput):
+    """Options frozen at acceptance; older Runs may omit the configuration."""
+
+    configuration: RunConfiguration | None = None
+
+
 def context_response[T: BaseModel](value: T) -> T:
     """Project typed Run options at HTTP response boundaries before fragmenting MCP reads.
 
@@ -246,7 +251,7 @@ def context_response[T: BaseModel](value: T) -> T:
     """
     if not tool_response.get():
         return value
-    if isinstance(value, RunOptions):
+    if isinstance(value, RunOptionsInput):
         return value.model_copy(update={"context": None})
     updates: dict[str, object] = {}
     for name in type(value).model_fields:
@@ -304,7 +309,7 @@ class Message(_Frozen):
     input: MessagePayload
     agent_id: ObjectId
     agent_revision_id: ObjectId | None = None
-    options: RunOptions = Field(default_factory=RunOptions)
+    options: RunOptionsInput = Field(default_factory=RunOptionsInput)
 
 
 class NewThread(Message):
@@ -354,7 +359,7 @@ class EntryUpdate(_Frozen):
     delivery: Delivery | MISSING = MISSING
     input: MessagePayload | MISSING = MISSING
     agent_revision_id: ObjectId | MISSING | None = MISSING
-    options: RunOptions | MISSING = MISSING
+    options: RunOptionsInput | MISSING = MISSING
 
 
 class InboxOrder(_Frozen):
@@ -670,7 +675,7 @@ class EntryView(BaseModel):
     input: dict[str, JsonValue]
     agent_id: str | None
     agent_revision_id: str | None
-    options: RunOptions
+    options: RunOptionsInput
     child_run_id: str | None
     origin_run_id: str | None
     assigned_run_id: str | None

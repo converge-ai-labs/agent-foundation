@@ -25,6 +25,16 @@ This replaces the Agent's output contract for this Run only. If the model select
 
 To let your application supply the final value, add a `client_tool` alternative with `name`, optional `description`, and an object parameter `schema`. When `pending.calls` shows `terminal: true`, return the receipt through `POST /runs/{run}/resume`, using the exact `tool_call_id` as the key in `calls` and `"approvals": {}`. A `returned` receipt completes the successor with its `value`; a `failed` receipt fails it. No second model request occurs. If the returned value exceeds the configured Run output limit, resume returns `413 payload_too_large`; retry the same waiting Run with a smaller value. Send any follow-up text as a separate message.
 
+## Private network access
+
+Set `options.configuration.private_network_access` to `deny` or `allow_local` for one run. When the field is omitted or `null`, Service uses the session override, the effective agent setting, then the [deployment default](configuration.md#outbound-requests). The operator’s `providers.private_network_access` is the ceiling: `deny` prevents new runs from opting in.
+
+The following request fragment limits the run to `vllm.internal` and keeps the inherited private network policy. Add `"private_network_access": "deny"` inside `configuration` to require public destinations. A steer that supplies configuration must match the active run’s host rules and extensions. If it omits the network policy, it retains the active run’s value.
+
+```json
+{"options": {"configuration": {"allowed_hosts": ["vllm.internal"]}}}
+```
+
 ## Import conversation context
 
 To continue an external conversation, put completed history beside the new message in `POST /threads`. Replace the agent placeholder:

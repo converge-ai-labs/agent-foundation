@@ -32,6 +32,8 @@ a13n-harness-ui config validate
 
 新しい会話のデフォルトは、**CLI・UI で明示的に選んだ値 → Project のデフォルト → Agent のデフォルト → ルートの `defaults`** の順で決まります。実行中の Run は開始時に取り込んだ設定を維持します。設定の変更は次の Run から適用されます。
 
+Harness UI の既定値は `run_configuration.private_network_access: allow_local` です。ネイティブチャットはローカルモデルやツールに接続できます。直接接続を公開アドレスに限定するには、ルート設定で `deny` を指定します。Agent の YAML リソースでは最上位に `private_network_access` を設定できます。Thread に同じフィールドを設定すると Agent より優先されます。`null` を指定すると上位の設定を継承します。変更は以降の Run に適用されます。
+
 ## 最小限のルートファイル
 
 ```yaml title="a13n-harness-ui.yaml"
@@ -107,6 +109,8 @@ security:
 **Settings → Chats → Chat titles** を開き、タイトル生成用のモデルを選ぶか、「英語で 5 語以内」のような指示を与えます。新しいチャットと **Rename chat → Generate title** は同じ指示（`a13n-harness-ui.yaml` の `chat_title_instructions`）を使います。自動生成をオフにしても **Generate title** は使えます。
 
 タイトルを生成する際は、グローバルの `AGENTS.md` から最大 4,000 文字を参照用にモデルへ送ります。独自の指示がなければ、メッセージの言語に合わせてタイトルを生成します。画像だけの場合など、言語が明確でないときに限り、グローバルのコミュニケーション言語の設定を使います。
+
+チャットタイトルの URL ヒントは、Run がプライベートネットワークを許可している場合でも公開アドレスだけを使い、Run のホストルールに従います。
 
 ## チャットの保存期間
 

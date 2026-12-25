@@ -77,12 +77,17 @@ sender = "agents@example.com"
 
 ## アウトバウンドリクエスト
 
+Service から非公開の Ollama、vLLM、Langfuse、MCP サーバー、Webhook に直接接続するには、`providers.private_network_access` を `allow_local` に設定します。既定値は `deny`、対応する環境変数は `A13N_PROVIDERS__PRIVATE_NETWORK_ACCESS` です。
+
 Service は既定で、プロバイダー、MCP、Webhook の接続先に HTTPS を要求します。信頼できる内部 HTTP オリジンが必要な場合は、明示的に許可します。
 
 ```toml
 [providers]
+private_network_access = "allow_local"
 http_origins = ["http://host.docker.internal:11434"]
 ```
+
+直接接続では、既知のクラウドメタデータアドレスへのアクセスは常に遮断されます。プロキシ、Envd のワークロード、ブラウザーのサンドボックスには、それぞれのネットワークポリシーが適用されます。[実行ごとのネットワーク設定](execution-options.md#private-network-access)を参照してください。
 
 実行ごとの接続先の許可リストは、`options.configuration.allowed_hosts` で渡せます（[ホストルール](../a13n-harness/context.md#host-rules-and-regular-expressions)を参照）。
 

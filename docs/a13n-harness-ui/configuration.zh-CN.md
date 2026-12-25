@@ -32,6 +32,8 @@ a13n-harness-ui config validate
 
 新对话按以下顺序解析默认值：**显式 CLI/界面选择 → 项目默认值 → 智能体默认值 → 根文件 `defaults`**。正在进行的运行保持其已捕获配置，编辑仅对后续运行生效。
 
+Harness UI 的 `run_configuration.private_network_access` 默认为 `allow_local`，原生聊天可以连接本地模型和工具。将根配置设为 `deny`，即可把直连限制在公网地址。Agent 的 YAML 资源可以在顶层设置 `private_network_access`。Thread 配置也可设置同名字段，优先级高于 Agent；将覆盖值设为 `null` 即可继承。更改对后续 Run 生效。
+
 ## 最小根配置
 
 ```yaml title="a13n-harness-ui.yaml"
@@ -107,6 +109,8 @@ security:
 打开**设置 → 对话 → 行为 → 高级**，可以选择生成标题的模型，或添加指令，例如“统一使用中文，不超过十个字”。这项设置对应 `a13n-harness-ui.yaml` 中的 `chat_title_instructions`，同时适用于新对话的自动命名和**重命名对话 → 生成标题**。关闭自动命名后，仍可手动生成标题。
 
 生成请求会将全局 `AGENTS.md` 的最多 4,000 个字符发送给标题模型作参考。未设置自定义指令时，标题跟随消息使用的语言；只发送图片等无法判断语言的情况，才使用全局沟通语言偏好。
+
+即使当前 Run 允许访问私有网络，生成聊天标题时也只从公网目标获取 URL 提示，并遵守 Run 的主机规则。
 
 ## 聊天保留期限
 

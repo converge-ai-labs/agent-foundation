@@ -25,6 +25,16 @@ description: 새 Service 스레드에 기존 메시지 기록을 가져오고, M
 
 애플리케이션에서 최종 값을 제공하려면 출력 선택지에 `client_tool`을 추가하고 `name`, 객체형 매개변수의 `schema`, 선택 사항인 `description`을 지정합니다. `pending.calls`에 `terminal: true`가 표시되면 `POST /runs/{run}/resume`으로 호출 결과를 제출합니다. `calls`의 키에 `tool_call_id`를 그대로 쓰고 `"approvals": {}`를 함께 보냅니다. 결과가 `returned`이면 후속 실행이 해당 `value`로 완료되고, `failed`이면 후속 실행이 실패합니다. 모델에 다시 요청하지 않습니다. 반환값이 설정된 실행 출력 한도를 초과하면 재개 요청에 `413 payload_too_large`가 반환됩니다. 값을 줄여 대기 중인 같은 실행에 다시 제출합니다. 후속 텍스트는 별도 메시지로 보냅니다.
 
+## 사설 네트워크 액세스
+
+개별 실행에서는 `options.configuration.private_network_access`를 `deny` 또는 `allow_local`로 설정합니다. 필드를 생략하거나 `null`로 지정하면 Service는 세션 재정의, 에이전트에 적용된 설정, [배포 기본값](configuration.md#outbound-requests) 순으로 사용합니다. `providers.private_network_access`는 운영자가 정하는 상한입니다. `deny`이면 새 실행에서 액세스를 켤 수 없습니다.
+
+아래 요청 조각은 대상을 `vllm.internal`로 제한하고 상속한 네트워크 정책을 유지합니다. 공개 주소만 허용하려면 `configuration`에 `"private_network_access": "deny"`를 추가하세요. 방향 조정 메시지에 구성이 있으면 호스트 규칙과 확장이 실행 중인 값과 일치해야 합니다. 네트워크 정책을 생략하면 현재 실행의 값이 유지됩니다.
+
+```json
+{"options": {"configuration": {"allowed_hosts": ["vllm.internal"]}}}
+```
+
 ## 대화 컨텍스트 가져오기
 
 외부에서 나눈 대화를 이어가려면 `POST /threads` 요청에 완료된 대화 기록과 새 메시지를 함께 넣습니다. 예시의 에이전트 ID를 실제 값으로 바꿉니다.

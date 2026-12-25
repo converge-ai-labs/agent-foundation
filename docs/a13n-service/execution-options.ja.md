@@ -25,6 +25,16 @@ description: インポートしたメッセージ履歴を使って Service の�
 
 アプリケーションが最終値を提供するには、選択肢に `client_tool` を追加し、`name`、任意の `description`、オブジェクト型のパラメーターを定義する `schema` を指定します。`pending.calls` に `terminal: true` があれば、受領結果を `POST /runs/{run}/resume` に送ります。`calls` のキーに正確な `tool_call_id` を使い、`"approvals": {}` を付けてください。`returned` を返すと後続の実行はその `value` で完了し、`failed` を返すと失敗します。モデルへの 2 回目のリクエストは発生しません。返す値が設定済みの実行出力の上限を超えると、再開リクエストは `413 payload_too_large` を返します。値を小さくして、同じ待機中の実行に対して再試行してください。追加のテキストは別のメッセージとして送ります。
 
+## プライベートネットワークへのアクセス
+
+実行単位で指定するには、`options.configuration.private_network_access` に `deny` または `allow_local` を設定します。省略した場合や `null` の場合は、セッションの上書き設定、エージェントの有効な設定、[デプロイの既定値](configuration.md#outbound-requests)の順に適用されます。`providers.private_network_access` は運用者が設定する上限です。`deny` の場合、新しい実行でアクセスを有効にはできません。
+
+このリクエスト断片は接続先を `vllm.internal` に限定し、継承したネットワークポリシーを維持します。公開アドレスに限る場合は `configuration` 内に `"private_network_access": "deny"` を追加します。実行中の方向修正メッセージに構成を指定する場合、ホストルールと拡張は実行中の値と一致させてください。ネットワークポリシーを省略すると、その実行の値が使われます。
+
+```json
+{"options": {"configuration": {"allowed_hosts": ["vllm.internal"]}}}
+```
+
 ## 会話のコンテキストをインポートする
 
 外部で始めた会話を続けるには、`POST /threads` の新しいメッセージと一緒に、完了済みの会話履歴を渡します。例のエージェント ID を置き換えてください。

@@ -21,7 +21,7 @@ from a13n_service.runs.schemas import (
     EntryUpdate,
     EntryView,
     InboxOrder,
-    RunOptions,
+    RunOptionsInput,
     Submitted,
     ThreadView,
 )
@@ -103,7 +103,7 @@ async def edit(
         entry = await inbox.editable_entry(session, thread, entry_id, editor_id=actor.id)
         message = inbox.edited(entry, body)
         authority = ExecutionAuthority.model_validate(entry.authority)
-        previous = stored.require(RunOptions, entry.options, kind="inbox_entry", id=entry.id)
+        previous = stored.require(RunOptionsInput, entry.options, kind="inbox_entry", id=entry.id)
         choices_changed = (
             message.delivery != entry.delivery
             or message.agent_revision_id != entry.agent_revision_id

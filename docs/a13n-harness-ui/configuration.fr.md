@@ -32,6 +32,8 @@ Chemin racine par défaut : `~/.a13n-harness-ui/a13n-harness-ui.yaml`. Pour util
 
 Pour une nouvelle conversation, l’ordre de priorité est le suivant : **choix explicite dans la CLI ou l’interface → valeurs par défaut du Project → valeurs par défaut de l’Agent → `defaults` à la racine**. Un Run actif conserve la configuration capturée à son démarrage. Les modifications s’appliquent aux Runs suivants.
 
+Harness UI utilise `run_configuration.private_network_access: allow_local` par défaut pour donner aux chats natifs accès aux modèles et outils locaux. Définissez la valeur racine sur `deny` pour limiter les connexions directes aux adresses publiques. Une ressource YAML d’Agent peut définir `private_network_access` à la racine. Le même champ dans la configuration du Thread est prioritaire ; utilisez `null` pour hériter du réglage supérieur. Les modifications s’appliquent aux Runs suivants.
+
 ## Fichier racine minimal
 
 ```yaml title="a13n-harness-ui.yaml"
@@ -107,6 +109,8 @@ Les conversations natives utilisent le modèle et le contexte de la dernière r�
 Ouvrez **Settings → Chats → Chat titles** pour choisir le modèle chargé des titres ou lui donner des consignes, par exemple « Rédigez le titre en français, en cinq mots maximum. » Les mêmes consignes (`chat_title_instructions` dans `a13n-harness-ui.yaml`) s’appliquent aux nouvelles conversations et à **Rename chat → Generate title**. Cette commande reste disponible si vous désactivez la génération automatique.
 
 Les requêtes de génération de titre transmettent jusqu’à 4 000 caractères de votre `AGENTS.md` global au modèle. Sans consigne personnalisée, le titre suit la langue de vos messages. Harness UI utilise la langue indiquée dans les préférences globales uniquement lorsque le message ne permet pas d’en déterminer une, par exemple s’il contient seulement une image.
+
+Les indices issus des URL pour les titres de chat utilisent uniquement des destinations publiques et respectent les règles d’hôtes du Run, même si celui-ci autorise l’accès au réseau privé.
 
 ## Conservation des chats
 

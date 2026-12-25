@@ -58,6 +58,8 @@ class WorkspaceGuide(AbstractModelContextCapability):
 
 Pasa `RunConfiguration` en `RunBindings` para compartir ajustes de extensiones y una lista de hosts HTTP(S) autorizados entre herramientas y plugins:
 
+Las ejecuciones del SDK usan `private_network_access="deny"` de forma predeterminada y solo se conectan directamente a direcciones públicas. Para Ollama, un servidor de desarrollo o un endpoint MCP locales, pasa `RunBindings(configuration=RunConfiguration(private_network_access="allow_local"))`. `allowed_hosts` se aplica por separado; las direcciones conocidas de metadatos de nube siguen bloqueadas en conexiones directas.
+
 ### Reglas de hosts y expresiones regulares
 
 `allowed_hosts=None` permite todos los hosts y un conjunto vacío los deniega todos. Cada entrada debe coincidir con el nombre de host normalizado completo (`re.fullmatch`), ya sea un nombre exacto o un patrón `regex:`:

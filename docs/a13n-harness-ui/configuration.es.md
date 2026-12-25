@@ -32,6 +32,8 @@ La ruta raíz predeterminada es `~/.a13n-harness-ui/a13n-harness-ui.yaml`. Pasa 
 
 Las conversaciones nuevas resuelven los valores predeterminados en este orden: **selección explícita en la CLI o la interfaz → valores del Proyecto → valores del Agente → `defaults` del archivo raíz**. Las Ejecuciones activas conservan la configuración con la que iniciaron. Los cambios se aplican en las siguientes.
 
+Harness UI usa `run_configuration.private_network_access: allow_local` de forma predeterminada para que los chats nativos puedan acceder a modelos y herramientas locales. Usa `deny` en la configuración raíz para limitar las conexiones directas a direcciones públicas. Un recurso YAML de Agent puede definir `private_network_access` en el nivel superior. El mismo campo en la configuración del Thread tiene prioridad; usa `null` para heredar el valor. Los cambios se aplican a Runs posteriores.
+
 ## Archivo raíz mínimo
 
 ```yaml title="a13n-harness-ui.yaml"
@@ -107,6 +109,8 @@ Los chats nativos usan el modelo y el contexto de la última respuesta. Para los
 Abre **Settings → Chats → Chat titles** para elegir el modelo que genera los títulos o darle instrucciones como «Escribe en español y usa menos de cinco palabras». Las mismas instrucciones (`chat_title_instructions` en `a13n-harness-ui.yaml`) se aplican a los chats nuevos y a **Rename chat → Generate title**. Si desactivas los títulos automáticos, **Generate title** sigue disponible.
 
 Cada solicitud de título envía al modelo hasta 4000 caracteres de tu `AGENTS.md` global como referencia. Sin instrucciones específicas, el título sigue el idioma de tus mensajes. Solo recurre a la preferencia de comunicación global cuando el idioma no está claro, por ejemplo, si envías únicamente una imagen.
+
+Las pistas de URL para títulos de chat solo usan destinos públicos y respetan las reglas de hosts del Run, incluso si este permite el acceso a redes privadas.
 
 ## Retención de chats
 

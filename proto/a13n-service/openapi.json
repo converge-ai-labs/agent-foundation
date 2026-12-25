@@ -10728,7 +10728,7 @@
             "$ref": "#/components/schemas/MessagePayload"
           },
           "options": {
-            "$ref": "#/components/schemas/RunOptions-Input"
+            "$ref": "#/components/schemas/RunOptionsInput-Input"
           }
         },
         "title": "EntryUpdate",
@@ -10859,7 +10859,7 @@
             "$ref": "#/components/schemas/EntryKind"
           },
           "options": {
-            "$ref": "#/components/schemas/RunOptions-Output"
+            "$ref": "#/components/schemas/RunOptionsInput-Output"
           },
           "origin_run_id": {
             "anyOf": [
@@ -13560,7 +13560,7 @@
             "type": "array"
           },
           "options": {
-            "$ref": "#/components/schemas/RunOptions-Input"
+            "$ref": "#/components/schemas/RunOptionsInput-Input"
           }
         },
         "required": [
@@ -18628,7 +18628,7 @@
             "type": "string"
           },
           "options": {
-            "$ref": "#/components/schemas/RunOptions-Input"
+            "$ref": "#/components/schemas/RunOptionsInput-Input"
           }
         },
         "required": [
@@ -20558,7 +20558,7 @@
             "$ref": "#/components/schemas/MessageHistory"
           },
           "options": {
-            "$ref": "#/components/schemas/RunOptions-Input"
+            "$ref": "#/components/schemas/RunOptionsInput-Input"
           },
           "session": {
             "anyOf": [
@@ -24497,7 +24497,7 @@
             ]
           },
           "options": {
-            "$ref": "#/components/schemas/RunOptions-Input"
+            "$ref": "#/components/schemas/RunOptionsInput-Input"
           },
           "thread_id": {
             "anyOf": [
@@ -25822,42 +25822,7 @@
         "title": "RunCompact",
         "type": "object"
       },
-      "RunConfiguration-Input": {
-        "additionalProperties": false,
-        "description": "An accepted snapshot, independent of Agent definitions and Capability configuration.\n\nConsumers explicitly opt into namespaced extensions and own their validation.\nExtension lookups return detached values, not mutable shared state.",
-        "properties": {
-          "allowed_hosts": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array",
-                "uniqueItems": true
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Allowed normalized hostnames/IP literals or regex:<Python pattern> rules matched against the entire normalized hostname. Null is unrestricted; an empty array denies all.",
-            "title": "Allowed Hosts"
-          },
-          "extensions": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/JsonValue"
-            },
-            "title": "Extensions",
-            "type": "object"
-          },
-          "private_network_access": {
-            "$ref": "#/components/schemas/PrivateNetworkAccess",
-            "default": "deny"
-          }
-        },
-        "title": "RunConfiguration",
-        "type": "object"
-      },
-      "RunConfiguration-Output": {
+      "RunConfiguration": {
         "additionalProperties": false,
         "description": "An accepted snapshot, independent of Agent definitions and Capability configuration.\n\nConsumers explicitly opt into namespaced extensions and own their validation.\nExtension lookups return detached values, not mutable shared state.",
         "properties": {
@@ -25889,6 +25854,87 @@
           }
         },
         "title": "RunConfiguration",
+        "type": "object"
+      },
+      "RunConfigurationInput-Input": {
+        "additionalProperties": false,
+        "description": "Submitted Run options; null or omitted private network access inherits a host-selected default.",
+        "properties": {
+          "allowed_hosts": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Allowed normalized hostnames/IP literals or regex:<Python pattern> rules matched against the entire normalized hostname. Null is unrestricted; an empty array denies all.",
+            "title": "Allowed Hosts"
+          },
+          "extensions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Extensions",
+            "type": "object"
+          },
+          "private_network_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrivateNetworkAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "RunConfigurationInput",
+        "type": "object"
+      },
+      "RunConfigurationInput-Output": {
+        "additionalProperties": false,
+        "description": "Submitted Run options; null or omitted private network access inherits a host-selected default.",
+        "properties": {
+          "allowed_hosts": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Allowed normalized hostnames/IP literals or regex:<Python pattern> rules matched against the entire normalized hostname. Null is unrestricted; an empty array denies all.",
+            "title": "Allowed Hosts"
+          },
+          "extensions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Extensions",
+            "type": "object"
+          },
+          "private_network_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrivateNetworkAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "RunConfigurationInput",
         "type": "object"
       },
       "RunContent": {
@@ -26299,95 +26345,14 @@
         "title": "RunMetrics",
         "type": "object"
       },
-      "RunOptions-Input": {
+      "RunOptions": {
         "additionalProperties": false,
-        "description": "What a message may choose for the run it starts. A steer joins a run with the defaults or equal options.",
+        "description": "Options frozen at acceptance; older Runs may omit the configuration.",
         "properties": {
           "configuration": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/RunConfiguration-Input"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "context": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/RequestContext"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "environment": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/RunEnvironment-Input"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "execution": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ExecutionOverride"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "labels": {
-            "additionalProperties": {
-              "maxLength": 128,
-              "type": "string"
-            },
-            "maxProperties": 32,
-            "propertyNames": {
-              "maxLength": 128,
-              "minLength": 1
-            },
-            "title": "Labels",
-            "type": "object"
-          },
-          "max_usage": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/UsageLimit"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "overrides": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/AgentOverride-Input"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "title": "RunOptions",
-        "type": "object"
-      },
-      "RunOptions-Output": {
-        "additionalProperties": false,
-        "description": "What a message may choose for the run it starts. A steer joins a run with the defaults or equal options.",
-        "properties": {
-          "configuration": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/RunConfiguration-Output"
+                "$ref": "#/components/schemas/RunConfiguration"
               },
               {
                 "type": "null"
@@ -26459,6 +26424,168 @@
           }
         },
         "title": "RunOptions",
+        "type": "object"
+      },
+      "RunOptionsInput-Input": {
+        "additionalProperties": false,
+        "description": "What a message may choose for the run it starts. A steer joins a run with the defaults or equal options.",
+        "properties": {
+          "configuration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunConfigurationInput-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RequestContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "environment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunEnvironment-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "execution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionOverride"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "labels": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 32,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Labels",
+            "type": "object"
+          },
+          "max_usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsageLimit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "overrides": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentOverride-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "RunOptionsInput",
+        "type": "object"
+      },
+      "RunOptionsInput-Output": {
+        "additionalProperties": false,
+        "description": "What a message may choose for the run it starts. A steer joins a run with the defaults or equal options.",
+        "properties": {
+          "configuration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunConfigurationInput-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RequestContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "environment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunEnvironment-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "execution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionOverride"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "labels": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 32,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Labels",
+            "type": "object"
+          },
+          "max_usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsageLimit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "overrides": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentOverride-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "RunOptionsInput",
         "type": "object"
       },
       "RunPage": {
@@ -26848,7 +26975,7 @@
             "type": "array"
           },
           "options": {
-            "$ref": "#/components/schemas/RunOptions-Output"
+            "$ref": "#/components/schemas/RunOptions"
           },
           "output": {
             "anyOf": [
@@ -27535,7 +27662,7 @@
             "type": "array"
           },
           "options": {
-            "$ref": "#/components/schemas/RunOptions-Input"
+            "$ref": "#/components/schemas/RunOptionsInput-Input"
           },
           "payload": {
             "$ref": "#/components/schemas/MessagePayload"
@@ -27598,7 +27725,7 @@
             "type": "array"
           },
           "options": {
-            "$ref": "#/components/schemas/RunOptions-Output"
+            "$ref": "#/components/schemas/RunOptionsInput-Output"
           },
           "payload": {
             "$ref": "#/components/schemas/MessagePayload"

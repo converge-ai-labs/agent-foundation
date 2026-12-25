@@ -77,12 +77,17 @@ sender = "agents@example.com"
 
 ## 出站请求
 
+要让 Service 直连私有网络中的 Ollama、vLLM、Langfuse、MCP 服务器或 webhook，请将 `providers.private_network_access` 设为 `allow_local`。默认值为 `deny`，对应的环境变量为 `A13N_PROVIDERS__PRIVATE_NETWORK_ACCESS`。
+
 Service 默认要求提供方、MCP 与 Webhook 目标使用 HTTPS。如需放行受信任的内网明文 HTTP 源站，可在配置中显式列出：
 
 ```toml
 [providers]
+private_network_access = "allow_local"
 http_origins = ["http://host.docker.internal:11434"]
 ```
+
+直连时始终阻止访问已知的云元数据地址。代理、Envd 工作负载和浏览器沙箱各自执行自己的网络策略。参见[单次运行的网络选项](execution-options.md#private-network-access)。
 
 单次运行还可通过 `options.configuration.allowed_hosts` 进一步收窄主机白名单（见[主机规则](../a13n-harness/context.md#host-rules-and-regular-expressions)）。
 
