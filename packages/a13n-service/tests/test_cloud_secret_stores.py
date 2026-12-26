@@ -12,6 +12,7 @@ import httpx2
 import pytest
 from a13n_harness.providers.http_transport import EnvironmentProxyClient
 from a13n_service.distribution import OSS
+from a13n_service.providers.secret_stores import _http
 from a13n_service.providers.secret_stores._identity import _read
 from a13n_service.providers.secret_stores.aws import AwsConfig, AwsCredential, AwsSecretsManager, AwsSSM, _signer
 from a13n_service.providers.secret_stores.azure import AzureConfig, AzureCredential, AzureKeyVault
@@ -475,6 +476,30 @@ async def test_infisical_disables_imports_checks_identity_and_never_probes_value
     assert calls[-2].url.params["expandSecretReferences"] == "false"
     with pytest.raises(SecretStoreError, match="secret_not_found"):
         await backend.resolve(selector)
+
+
+@pytest.mark.parametrize("explicit_url", [False, True])
+async def test_infisical_profile_trusts_only_an_explicit_url(wire, monkeypatch, explicit_url):
+    _, replies = wire
+    replies.extend([(200, {"accessToken": "temporary", "expiresIn": 60}, {}), (200, {"secrets": []}, {})])
+    open_http = _http.open_http
+    access = []
+
+    def capture(policy, **kwargs):
+        access.append(policy.effective_private_network_access)
+        return open_http(policy, **kwargs)
+
+    monkeypatch.setattr(_http, "open_http", capture)
+    settings = {"url": "https://app.infisical.com"} if explicit_url else {}
+    backend = Infisical().open_backend(
+        InfisicalConfig(project_id=UUID(_NATIVE_ID), environment="dev", **settings),
+        InfisicalCredential.model_validate(
+            {"mode": "universal_auth", "client_id": _NATIVE_ID, "client_secret": "test"}
+        ),
+        replace(_CONTEXT, profile_scope="workspace"),
+    )
+    await backend.probe()
+    assert access == ["allow_local" if explicit_url else "deny"] * 2
 
 
 async def test_connect_fields_and_cross_vault_rejection(wire):

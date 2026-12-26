@@ -115,7 +115,7 @@ class InfisicalBackend(Stateless):
             self.config.url,
             "POST",
             "/api/v1/auth/universal-auth/login",
-            configured=self.config.url not in _CLOUD,
+            configured="url" in self.config.model_fields_set,
             json_body={
                 "clientId": str(auth.client_id),
                 "clientSecret": auth.client_secret.get_secret_value(),
@@ -136,7 +136,7 @@ class InfisicalBackend(Stateless):
             self.config.url,
             "GET",
             path,
-            configured=self.config.url not in _CLOUD,
+            configured="url" in self.config.model_fields_set,
             headers={"Authorization": f"Bearer {token}"},
             params={
                 "projectId": str(self.config.project_id),
