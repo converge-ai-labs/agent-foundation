@@ -1,0 +1,9 @@
+{
+  "key": "health-vietnam",
+  "name": "Health Vietnam",
+  "description": "Search 8-language health guides, Vietnam medical and BHYT directory, 60 clinical calculators, and 52 health quiz methodologies (educational only, Zero-PHI).",
+  "url": "https://healthvietnam.com/mcp",
+  "auth": "none",
+  "documentation_url": "https://github.com/healthvietnam/healthvietnam.com/blob/main/mcp/README.md",
+  "requirements": "Read-only educational reference only; do not submit personal health data (PHI). Send a standard custom User-Agent header (requests with default scraper or empty User-Agent strings are blocked by edge WAF)."
+}
