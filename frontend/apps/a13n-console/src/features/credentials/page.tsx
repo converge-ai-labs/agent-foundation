@@ -1,7 +1,7 @@
 import { ComposerAction } from "../agents/composer-action";
 import { KeyIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
-import { ChoiceField } from "a13n-ui";
+import { ChoiceField, Tabs, TabsList, TabsPanel, TabsTab } from "a13n-ui";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
@@ -25,12 +25,36 @@ import {
   Timestamp,
 } from "../../shared/feedback";
 import { AppBadge } from "../../shared/identity";
-import { Page, PageActions } from "../../shared/page";
+import { Page, PageActions, useTabParam } from "../../shared/page";
+import shared from "../../shared/shared.module.css";
+import { CredentialSource, useCredentialStoreNames } from "./credential-source";
+import { SecretStoresPage } from "./secret-stores-page";
 import { credentialQueries } from "./api";
 import { useCredentialEditor } from "./editor";
 import styles from "./credentials.module.css";
 
 export function CredentialsPage() {
+  const { t } = useTranslation();
+  const [tab, setTab] = useTabParam(["egress", "secret-stores"]);
+  return (
+    <Tabs value={tab} onValueChange={(value) => setTab(String(value))}>
+      <div className={`${shared.tabStrip} ${styles.credentialTabs}`}>
+        <TabsList variant="underline" aria-label={t("Credential management")}>
+          <TabsTab value="egress">{t("Egress credentials")}</TabsTab>
+          <TabsTab value="secret-stores">{t("Secret stores")}</TabsTab>
+        </TabsList>
+      </div>
+      <TabsPanel value="egress">
+        <EgressCredentialsPage />
+      </TabsPanel>
+      <TabsPanel value="secret-stores">
+        <SecretStoresPage />
+      </TabsPanel>
+    </Tabs>
+  );
+}
+
+function EgressCredentialsPage() {
   const client = useClient(),
     { workspace, basePath, can } = useWorkspace(),
     { t } = useTranslation(),
@@ -51,6 +75,9 @@ export function CredentialsPage() {
     enabled: can("read"),
   });
   const rows = query.data?.items ?? [];
+  const stores = useCredentialStoreNames(
+    rows.some((row) => row.source === "external" && !!row.secret_store_id),
+  );
   const editor = useCredentialEditor({
     operation: { kind: "create" },
     onSaved: (saved) => void navigate(`${basePath}/credentials/${saved.id}`),
@@ -91,7 +118,7 @@ export function CredentialsPage() {
         {create}
       </PageActions>
       {query.isPending ? (
-        <Loading variant="table" columns={5} />
+        <Loading variant="table" columns={6} />
       ) : query.error ? (
         <ErrorNotice error={query.error} retry={() => void query.refetch()} />
       ) : rows.length ? (
@@ -115,6 +142,12 @@ export function CredentialsPage() {
                     icon={<KeyIcon size={16} aria-hidden="true" />}
                     to={`${basePath}/credentials/${row.id}`}
                   />
+                ),
+              },
+              {
+                label: t("Source"),
+                render: (row) => (
+                  <CredentialSource credential={row} stores={stores} />
                 ),
               },
               {
@@ -156,7 +189,7 @@ export function CredentialsPage() {
           description={t(
             filtered
               ? "Change or clear the search and filters."
-              : "Add a token and allow the domains your agents need.",
+              : "Add a token or an external secret reference for the domains your agents need.",
           )}
           action={!filtered && create}
         />

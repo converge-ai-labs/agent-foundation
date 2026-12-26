@@ -74,14 +74,46 @@ Provider 保存一个配置好的后端账号。按工作需要选择类型：
 
 ## 出站凭据
 
-出站凭据保存供 Envd 受控 HTTPS 请求使用的静态令牌。每个凭据属于一个工作空间，ID 以 `ecred_` 开头。创建、编辑、轮换和撤销均需要工作空间 `write` 权限。令牌值加密保存且只写，资源查询仅返回元数据和版本。
+出站凭据让 Envd Session 可以向指定域名发起经过认证的 HTTPS 请求。工作空间可以直接保存令牌，也可以引用外部机密管理器中的值。两种来源在 Agent 和 Session 的绑定中都使用同一个 `ecred_…` ID。
 
-在 Console 中打开**能力 → 凭据**。选择**添加凭据**创建令牌资源，然后进入详情页修改名称和说明、轮换令牌或查看 Session 应用状态。**配置**页签显示不可修改的域名和撤销入口。令牌输入框不预填旧值，关闭弹窗后清空；已保存的值无法读取。保存成功只表示 Service 已保存页面显示的版本。**同步活跃 Session**请求异步重试，不会连接空闲 Session。应用状态区域在打开期间每 10 秒刷新。环境详情也提供**凭据**区域。展开后可查看该环境中的凭据引用和应用状态。
+1. 在 Console 打开**能力 → 凭据 → 机密存储**，选择**添加机密存储**。选好后端，提供**工作空间凭据**，或选择该工作空间可用的**运维配置档案**。有工作空间 `run` 权限的用户可以选择**测试连接**，检查认证是否有效，无需选定某个机密。
+2. 在**出站凭据**页签选择**添加凭据**，填写名称和准确的允许域名，再选择**外部机密存储**。选择一个已启用的存储，填写上游键；表单要求时填写字段（例如 Vault KV v2 条目中的 `token`），后端支持时也可填写版本以固定取值。要直接输入令牌，请选择**内联值**。
+3. 按下文说明，在 Agent 或 Session 配置中绑定凭据。打开凭据详情中的 **Session 应用状态**页签，确认各 Session 已应用的版本。页面打开时每 10 秒刷新一次；要查看单个环境，可以展开环境详情的**凭据**区域。
 
-1. 通过 `POST /api/v1/egress-credentials` 创建资源，提交 `name`、可选的 `description`、`allowed_hosts` 和 `value`。允许域名必须是准确的 ASCII DNS 名称，例如 `api.github.com`；不接受 URL、IP 地址或通配符。Token 长度为 1–8192 个 UTF-8 字节，不能包含 ASCII 控制字符。
-2. 读取资源并保留 ETag。通过 `PATCH /api/v1/egress-credentials/{id}` 携带 `If-Match` 修改名称或说明。允许域名创建后固定；需要修改时创建新资源。
-3. 通过 `PUT /api/v1/egress-credentials/{id}/value` 携带 `If-Match` 和 `{"value": "<新 token>"}` 轮换。响应返回 `202` 和新的 `credential_version`。编辑元数据只增加普通 `version`。
-4. 通过 `POST /api/v1/egress-credentials/{id}/revoke` 携带 `If-Match` 撤销。此操作清空存储的值，并永久标记凭据已撤销。需要继续使用时创建新资源；不提供恢复或硬删除操作。
+```mermaid
+flowchart TD
+  Admin[工作空间写入者] --> Cred[出站凭据]
+  Cred -->|内联| Inline[加密令牌]
+  Cred -->|外部| Store[工作空间机密存储]
+  Store --> Backend[机密管理器]
+  Cred --> Session[Envd Session]
+  class Admin app
+  class Cred,Session a13n
+  class Inline,Store store
+  class Backend ext
+```
+
+**存储认证。** 两种模式都创建工作空间范围内的 `secret_stores` 资源，共用同一套 API 和列表。在工作空间凭据模式下，Service 加密保存后端认证信息；只改名称、说明或启用状态会保留原凭据，改动后端配置时需要提交完整的新凭据。在运维配置档案模式下，运维人员通过 `secrets.profiles` 管理后端配置和凭据，为每个档案配置包含 `{workspace_id}` 的键前缀模板，或显式设置互不重叠的工作空间绑定。需要放行自定义端点时，运维人员配置 `secrets.allowed_origins`。私有后端使用准确的 HTTPS 来源；HTTP 仅限显式放行的回环来源。配置字段见[配置参考](configuration-reference.md)中的 `secrets` 部分。
+
+| 传输方式                 | 内置机密管理器                                                                                                                                                                                                                        |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 受控 HTTPS               | HashiCorp Vault / OpenBao KV v2（`vault_kv2`）、Google Cloud Secret Manager（`gcp_secret_manager`）、Azure Key Vault（`azure_key_vault`）、1Password Connect（`onepassword_connect`）、Infisical（`infisical`）、Doppler（`doppler`） |
+| 受控 HTTPS 与 AWS SigV4  | AWS Secrets Manager（`aws_secrets_manager`）、AWS Systems Manager Parameter Store（`aws_ssm`）                                                                                                                                        |
+| 隔离运行的原生零知识 SDK | Bitwarden Secrets Manager（`bitwarden_sm`）、1Password Cloud（`onepassword_sdk`）                                                                                                                                                     |
+
+**原地轮换。** 选择**轮换凭据**，然后选择所需来源。内联值和外部引用可双向切换，凭据 ID、允许域名和现有绑定保持不变。轮换成功后凭据版本递增，可在 Session 应用状态中追踪更新。定位信息和令牌只写，轮换表单不会预填旧值。
+
+**上游轮换后刷新。** 选择**刷新外部机密**，或配置上游轮换 Webhook，使用具有工作空间 `write` 权限的 API 密钥调用 `POST /api/v1/egress-credentials/{id}/refresh`。对于有效的外部凭据，Service 会重新读取上游值，并在值变化、消失或恢复时递增凭据版本。Service 默认每五分钟检查活跃 Session 使用的外部凭据（`secrets.refresh_seconds`）；空闲 Session 在下次使用时获取更新。**同步活跃 Session**会再次检查应用状态，保持资源版本不变，也不会连接空闲 Session。
+
+```bash
+curl --fail-with-body -X POST \
+  -H "Authorization: Bearer $SERVICE_API_KEY" \
+  "$SERVICE_URL/api/v1/egress-credentials/$EGRESS_CREDENTIAL_ID/refresh"
+```
+
+**安全边界。** 工作空间 `read` 权限可查看元数据，`run` 可测试连接，`write` 可管理存储和凭据。删除存储前须移除对它的所有凭据引用。凭据页面显示来源和存储标识；Service 保护令牌和外部定位信息，明文不会进入 Agent 上下文或客户机进程环境。解析出的值只能用于凭据允许的 DNS 域名。直接请求走受控来源，原生 SDK 在独立进程中运行。
+
+**HTTP 生命周期。** 使用 `POST /api/v1/egress-credentials` 创建凭据，提交 `name`、可选的 `description`、`allowed_hosts` 中的准确 DNS 域名，以及 `value` 或 `secret_ref` 二者之一。引用包含 `store_id`、`key` 和可选的 `field`、`version`；后端 schema 决定是否必填字段。令牌长度为 1–8192 个 UTF-8 字节，不含 ASCII 控制字符。保存 ETag，修改元数据（`PATCH /api/v1/egress-credentials/{id}`）、轮换（`PUT /api/v1/egress-credentials/{id}/value`，可选任一来源）或撤销（`POST /api/v1/egress-credentials/{id}/revoke`）时携带 `If-Match`。撤销会永久清除令牌或引用；重新启用访问时请创建新凭据。令牌泄露时也应在上游撤销。
 
 通过 `GET /api/v1/egress-credentials/{id}/sessions` 查看各 Session 的凭据应用状态，或通过 `GET /api/v1/environments/{id}/credential-sessions` 查看一个环境。分页时保持查询目标不变，使用 `next_cursor` 继续。`applied` 表示记录中的原生 Session 已确认应用当前版本，此状态不检测连接是否在线。`pending` 和 `retry` 对应仍在跟踪的执行，分别等待同步或重试；`on_next_use` 等待下次连接，`on_create` 等待创建原生 Session，`unknown` 表示无法确认当前 Session。只有 Session 应用了撤销后的凭据版本，才确认该 Session 已完成撤销。
 

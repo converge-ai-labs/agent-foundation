@@ -74,14 +74,46 @@ Disable a provider with `PATCH {"enabled": false}` to stop new use. Maintenance 
 
 ## Egress credentials
 
-An egress credential stores a static token for controlled Envd HTTPS requests. It belongs to one workspace and uses an `ecred_…` ID. Creating, editing, rotating and revoking it requires workspace `write`. Values are encrypted and write-only; resource queries return metadata and versions only.
+Use egress credentials to let Envd Sessions authenticate HTTPS requests to exact domains. A workspace credential can hold an inline token or reference a value in an external secret manager. Both sources use the same `ecred_…` ID in Agent and Session bindings.
 
-In Console, open **Capabilities → Credentials**. Select **Add credential** to create a token resource, then open its detail page to edit metadata, rotate its token or inspect Session application. **Configuration** shows the immutable domains and the revoke action. Token fields start empty and clear when the dialog closes; saved values cannot be read back. A successful save confirms the displayed version in Service. **Sync active Sessions** requests an asynchronous retry and leaves idle Sessions disconnected. The application view refreshes every ten seconds while open. The Environment details inspector also has a **Credentials** section. Expand it to inspect the credential references and application state for that environment.
+1. In Console, open **Capabilities → Credentials → Secret stores** and select **Add secret store**. Choose a backend and supply a **Workspace credential**, or select an **Operator profile** available to this workspace. A workspace runner can use **Test connection** to check authentication without selecting a secret.
+2. On **Egress credentials**, select **Add credential**, enter the name and exact allowed domains, then choose **External secret store**. Select an enabled store and enter the upstream key; add a field when the form requires it (for example, `token` in a Vault KV v2 entry) and a version if you need to pin a supported backend version. Choose **Inline value** to enter a token directly.
+3. Bind the credential in the Agent or Session configuration below. Open the credential's **Session application** tab to confirm the version applied in each Session. The view refreshes every ten seconds while open; the Environment details **Credentials** section provides the same check for one environment.
 
-1. Create the resource with `POST /api/v1/egress-credentials`, supplying `name`, optional `description`, `allowed_hosts` and `value`. Allowed hosts are exact ASCII DNS names, such as `api.github.com`; URLs, IP addresses and wildcards are refused. The token must contain 1–8192 UTF-8 bytes without ASCII control characters.
-2. Read the resource and retain its ETag. Use `PATCH /api/v1/egress-credentials/{id}` with `If-Match` to edit its name or description. Allowed hosts are fixed after creation; create a new resource to change them.
-3. Rotate with `PUT /api/v1/egress-credentials/{id}/value`, `If-Match` and `{"value": "<new token>"}`. The response returns `202` and the new `credential_version`. Metadata edits change only the ordinary `version`.
-4. Revoke with `POST /api/v1/egress-credentials/{id}/revoke` and `If-Match`. This clears the stored value and permanently marks the credential revoked. Create a new resource to resume use; there is no restore or hard-delete operation.
+```mermaid
+flowchart TD
+  Admin[Workspace writer] --> Cred[Egress credential]
+  Cred -->|Inline| Inline[Encrypted token]
+  Cred -->|External| Store[Workspace secret store]
+  Store --> Backend[Secret manager]
+  Cred --> Session[Envd Session]
+  class Admin app
+  class Cred,Session a13n
+  class Inline,Store store
+  class Backend ext
+```
+
+**Store authentication.** Both modes create a workspace-scoped `secret_stores` resource with the same API and list. In workspace credential mode, Service encrypts the backend authentication material; editing name, description or enabled state keeps it, while changing backend configuration requires a complete replacement credential. In profile mode, the operator owns the backend configuration and credentials in `secrets.profiles`. The operator scopes each profile by a `{workspace_id}` key-prefix template or explicit, disjoint workspace bindings, and sets `secrets.allowed_origins` for custom endpoints that require allowlisting. Use an exact HTTPS origin for private backends; HTTP is limited to explicitly allowed loopback origins. See the [settings reference](configuration-reference.md) for the `secrets` section.
+
+| Transport                           | Built-in secret managers                                                                                                                                                                                                        |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Guarded HTTPS                       | HashiCorp Vault / OpenBao KV v2 (`vault_kv2`), Google Cloud Secret Manager (`gcp_secret_manager`), Azure Key Vault (`azure_key_vault`), 1Password Connect (`onepassword_connect`), Infisical (`infisical`), Doppler (`doppler`) |
+| Guarded HTTPS with AWS SigV4        | AWS Secrets Manager (`aws_secrets_manager`), AWS Systems Manager Parameter Store (`aws_ssm`)                                                                                                                                    |
+| Isolated native zero-knowledge SDKs | Bitwarden Secrets Manager (`bitwarden_sm`), 1Password Cloud (`onepassword_sdk`)                                                                                                                                                 |
+
+**Rotate in place.** Select **Rotate credential** and choose either source. Switching from inline to external or back keeps the ID, allowed domains, and bindings. Each successful rotation advances the credential version; check Session application for rollout. Existing selectors and token values are write-only and start blank in the form.
+
+**Refresh after upstream rotation.** Select **Refresh external secret** or configure an upstream rotation webhook to call `POST /api/v1/egress-credentials/{id}/refresh` with a workspace API key that has `write`. For an active external credential, Service rereads the upstream value and advances the credential version when the value changes, disappears, or returns. Service also checks external credentials used by active Sessions every five minutes by default (`secrets.refresh_seconds`); idle Sessions pick up changes on next use. **Sync active Sessions** requests another application check without changing the resource version or attaching idle Sessions.
+
+```bash
+curl --fail-with-body -X POST \
+  -H "Authorization: Bearer $SERVICE_API_KEY" \
+  "$SERVICE_URL/api/v1/egress-credentials/$EGRESS_CREDENTIAL_ID/refresh"
+```
+
+**Security boundaries.** Workspace `read` lists metadata, `run` permits a connection test, and `write` manages stores and credentials. A store in use cannot be deleted until its credential references are removed. Credential views show the source and store identity; Service protects the token and external selector and does not pass the plaintext to agent context or the guest process environment. Resolved values are scoped to the credential's allowed DNS destinations. Direct requests use controlled origins; native SDK operations run in separate processes.
+
+**HTTP lifecycle.** Create with `POST /api/v1/egress-credentials` using `name`, optional `description`, exact DNS names in `allowed_hosts`, and one of `value` or `secret_ref`. A reference has `store_id`, `key`, and optional `field` and `version`; the backend's schema determines whether it requires a field. A token is 1–8192 UTF-8 bytes without ASCII control characters. Retain the ETag and send `If-Match` to edit metadata (`PATCH /api/v1/egress-credentials/{id}`), rotate (`PUT /api/v1/egress-credentials/{id}/value` with either source), or revoke (`POST /api/v1/egress-credentials/{id}/revoke`). Revocation clears the token or reference permanently; create a new resource to resume use. For a compromised token, revoke it at the upstream provider as well.
 
 Use `GET /api/v1/egress-credentials/{id}/sessions` to inspect each Session's application state, or `GET /api/v1/environments/{id}/credential-sessions` for one Environment. Follow `next_cursor` without changing the target. `applied` means the last confirmed version matches the recorded native Session; it does not probe whether that connection is online. `pending` and `retry` refer to a live tracked execution, `on_next_use` waits for another attach, `on_create` waits for native creation, and `unknown` means the current Session cannot be confirmed. Revocation is confirmed in a Session only when the revoked credential version is applied there.
 

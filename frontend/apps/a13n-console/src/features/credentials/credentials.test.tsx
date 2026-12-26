@@ -23,6 +23,7 @@ import { CredentialsPage } from "./page";
 import { CredentialSessions } from "./sessions";
 import { RevokeCredential } from "./revoke";
 import { EnvironmentCredentials } from "./environment";
+import type { SecretStore, SecretStoreType } from "./secret-stores-api";
 
 function CredentialEditor(props: Parameters<typeof useCredentialEditor>[0]) {
   const editor = useCredentialEditor(props);
@@ -37,19 +38,26 @@ function CredentialEditor(props: Parameters<typeof useCredentialEditor>[0]) {
 const context = vi.hoisted(() => ({
   client: undefined as unknown as Client,
   write: true,
+  run: true,
 }));
 vi.mock("../../auth/context", () => ({ useClient: () => context.client }));
 vi.mock("../../layout/workspace", () => ({
   useWorkspace: () => ({
     workspace: { id: "ws_test" },
     basePath: "/workspace/ws_test",
-    can: (verb: string) => verb !== "write" || context.write,
+    can: (verb: string) =>
+      verb === "write" ? context.write : verb === "run" ? context.run : true,
   }),
 }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { defaultValue?: string; appId?: string }) =>
-      options?.defaultValue ?? key.replace("{{appId}}", options?.appId ?? ""),
+    t: (key: string, options?: Record<string, string | number>) =>
+      (typeof options?.defaultValue === "string"
+        ? options.defaultValue
+        : key
+      ).replace(/{{(\w+)}}/g, (match, name: string) =>
+        String(options?.[name] ?? match),
+      ),
     i18n: { resolvedLanguage: "en" },
   }),
 }));
@@ -147,6 +155,7 @@ function fill() {
 }
 beforeEach(() => {
   context.write = true;
+  context.run = true;
   cache = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -661,3 +670,506 @@ it("forwards the App selection to credential reads and identifies the matching r
     ),
   ).toBe(true);
 });
+
+const vaultType: SecretStoreType = {
+  type: "vault_kv2",
+  requires_field: true,
+  profiles: ["platform-prod"],
+  configuration_schema: {
+    type: "object",
+    required: ["endpoint"],
+    properties: {
+      endpoint: { type: "string", format: "uri", title: "Endpoint" },
+    },
+  },
+  credential_schema: {
+    type: "object",
+    required: ["token", "role_id"],
+    properties: {
+      token: { type: "string", minLength: 1, title: "Token" },
+      role_id: { type: "string", minLength: 1, title: "Role ID" },
+    },
+  },
+};
+const awsType: SecretStoreType = {
+  ...vaultType,
+  type: "aws_secrets_manager",
+  requires_field: false,
+  profiles: [],
+};
+const vault: SecretStore = {
+  id: "sstore_vault",
+  name: "Team vault",
+  description: "For repository automation",
+  type: vaultType.type,
+  profile: null,
+  enabled: true,
+  config: { endpoint: "https://vault.test" },
+  version: 3,
+  workspace_id: credential.workspace_id,
+  organization_id: credential.organization_id,
+  created_by_id: credential.created_by_id,
+  updated_by_id: credential.updated_by_id,
+  created_at: credential.created_at,
+  updated_at: credential.updated_at,
+};
+const aws = {
+  ...vault,
+  id: "sstore_aws",
+  type: awsType.type,
+  name: "Cloud secrets",
+};
+const managed = {
+  ...vault,
+  id: "sstore_profile",
+  name: "Managed vault",
+  profile: "platform-prod",
+  config: {},
+};
+const disabledStore = {
+  ...aws,
+  id: "sstore_disabled",
+  name: "Offline store",
+  enabled: false,
+};
+const externalCredential: Credential = {
+  ...credential,
+  source: "external",
+  secret_store_id: vault.id,
+};
+
+function storeRead(
+  request: Request,
+  stores = [vault, aws, managed, disabledStore],
+) {
+  const path = new URL(request.url).pathname;
+  if (request.method !== "GET") return undefined;
+  if (path.endsWith("/secret-store-types")) return json([vaultType, awsType]);
+  if (path.endsWith("/secret-stores")) return page(stores);
+  return undefined;
+}
+
+async function choose(
+  user: ReturnType<typeof userEvent.setup>,
+  label: string,
+  option: string | RegExp,
+) {
+  await user.click(await screen.findByRole("combobox", { name: label }));
+  await user.click(await screen.findByRole("option", { name: option }));
+}
+function changeLabel(label: string, value: string) {
+  fireEvent.change(screen.getByLabelText(label, { exact: true }), {
+    target: { value },
+  });
+}
+async function storeAction(
+  user: ReturnType<typeof userEvent.setup>,
+  store: string,
+  action: string,
+) {
+  const row = await screen.findByRole("row", { name: new RegExp(store) });
+  await user.click(within(row).getByRole("button", { name: "Actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: action }));
+}
+
+it("switches from Credentials to the store tab and filters across store pages for a reader", async () => {
+  context.write = false;
+  context.run = false;
+  const user = userEvent.setup();
+  fetcher.mockImplementation(async (request) => {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/egress-credentials")) return page([credential]);
+    if (url.pathname.endsWith("/secret-stores"))
+      return url.searchParams.has("cursor")
+        ? page([managed])
+        : page([vault, disabledStore], "next");
+    return storeRead(request) ?? json({});
+  });
+  mount(<CredentialsPage />, "/credentials");
+  expect(await screen.findByText("Inline")).toBeTruthy();
+  await user.click(screen.getByRole("tab", { name: "Secret stores" }));
+  const row = await screen.findByRole("row", { name: /Team vault/ });
+  expect(row.textContent).toContain("HashiCorp Vault KV v2");
+  expect(row.textContent).toContain("CredentialEnabled3");
+  expect(screen.queryByRole("button", { name: "Add secret store" })).toBeNull();
+  expect(within(row).queryByRole("button", { name: "Actions" })).toBeNull();
+  fireEvent.change(
+    screen.getByRole("searchbox", { name: "Search secret stores" }),
+    { target: { value: "platform-prod" } },
+  );
+  expect(
+    (await screen.findByRole("row", { name: /Managed vault/ })).textContent,
+  ).toContain("Profile: platform-prod");
+  await waitFor(() => expect(screen.queryByText("Team vault")).toBeNull());
+});
+
+it.each(["credential", "profile"] as const)(
+  "creates a store in %s mode using only that mode's payload",
+  async (mode) => {
+    const user = userEvent.setup();
+    fetcher.mockImplementation(
+      async (request) => storeRead(request, []) ?? json(vault, 201),
+    );
+    mount(<CredentialsPage />, "/credentials?tab=secret-stores");
+    await user.click(
+      await screen.findByRole("button", { name: "Add secret store" }),
+    );
+    await screen.findByRole("dialog");
+    changeLabel("Name", "New vault");
+    await choose(user, "Type", "HashiCorp Vault KV v2");
+    if (mode === "profile") {
+      await user.click(
+        screen.getByRole("button", { name: "Operator profile" }),
+      );
+      await choose(user, "Operator profile", "platform-prod");
+      expect(screen.queryByLabelText("Endpoint")).toBeNull();
+      expect(screen.queryByLabelText("Token")).toBeNull();
+    } else {
+      changeLabel("Endpoint", "https://vault.test");
+      changeLabel("Role ID", "fixture-role");
+      changeLabel("Token", "fixture-vault-token");
+    }
+    await user.click(
+      screen.getByRole("button", { name: "Create secret store" }),
+    );
+    await waitFor(() => expect(requests("POST")).toHaveLength(1));
+    expect(await requests("POST")[0].clone().json()).toEqual({
+      name: "New vault",
+      description: "",
+      enabled: true,
+      type: vaultType.type,
+      ...(mode === "profile"
+        ? { profile: "platform-prod" }
+        : {
+            config: vault.config,
+            credential: {
+              role_id: "fixture-role",
+              token: "fixture-vault-token",
+            },
+          }),
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Add secret store" }),
+      ).toBeNull(),
+    );
+  },
+);
+
+it("edits store metadata without a credential, but requires the complete credential for a different endpoint", async () => {
+  const user = userEvent.setup();
+  fetcher.mockImplementation(
+    async (request) => storeRead(request) ?? json({ ...vault, version: 4 }),
+  );
+  mount(<CredentialsPage />, "/credentials?tab=secret-stores");
+  await storeAction(user, "Team vault", "Edit secret store");
+  changeLabel("Name", "Renamed vault");
+  expect(screen.queryByLabelText("Token")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(requests("PATCH")).toHaveLength(1));
+  expect(await requests("PATCH")[0].clone().json()).toEqual({
+    name: "Renamed vault",
+  });
+  expect(requests("PATCH")[0].headers.get("If-Match")).toBe('"sstore_vault:3"');
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Edit secret store" }),
+    ).toBeNull(),
+  );
+
+  await storeAction(user, "Team vault", "Edit secret store");
+  changeLabel("Endpoint", "https://new-vault.test");
+  expect(
+    screen.getByText(
+      "Changing configuration requires a complete replacement credential.",
+    ),
+  ).toBeTruthy();
+  changeLabel("Token", "replacement");
+  expect(screen.getByLabelText("Role ID").hasAttribute("required")).toBe(true);
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  expect(requests("PATCH")).toHaveLength(1);
+  changeLabel("Role ID", "fixture-role");
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(requests("PATCH")).toHaveLength(2));
+  expect(await requests("PATCH")[1].clone().json()).toEqual({
+    config: { endpoint: "https://new-vault.test" },
+    credential: { role_id: "fixture-role", token: "replacement" },
+  });
+});
+
+it("shows operator-managed authentication as read-only while allowing a store to be disabled", async () => {
+  const user = userEvent.setup();
+  fetcher.mockImplementation(
+    async (request) =>
+      storeRead(request) ?? json({ ...managed, enabled: false, version: 4 }),
+  );
+  mount(<CredentialsPage />, "/credentials?tab=secret-stores");
+  await storeAction(user, "Managed vault", "Edit secret store");
+  const dialog = await screen.findByRole("dialog", {
+    name: "Edit secret store",
+  });
+  expect(within(dialog).getByText("Profile: platform-prod")).toBeTruthy();
+  expect(within(dialog).queryByLabelText("Endpoint")).toBeNull();
+  expect(within(dialog).queryByLabelText("Token")).toBeNull();
+  await user.click(within(dialog).getByRole("switch", { name: "Enabled" }));
+  await user.click(
+    within(dialog).getByRole("button", { name: "Save changes" }),
+  );
+  await waitFor(() => expect(requests("PATCH")).toHaveLength(1));
+  expect(await requests("PATCH")[0].clone().json()).toEqual({ enabled: false });
+});
+
+it.each([204, 503])(
+  "reports a runner's probe result (HTTP %s) without leaking diagnostics or allowing edits",
+  async (status) => {
+    context.write = false;
+    const user = userEvent.setup();
+    fetcher.mockImplementation(
+      async (request) =>
+        storeRead(request) ??
+        (status === 204
+          ? new Response(null, { status })
+          : json(
+              {
+                error: {
+                  code: "unavailable",
+                  message: "private-upstream-body",
+                  details: { reason: "secret_store_timeout" },
+                },
+              },
+              status,
+            )),
+    );
+    mount(<CredentialsPage />, "/credentials?tab=secret-stores");
+    const row = await screen.findByRole("row", { name: /Team vault/ });
+    await user.click(within(row).getByRole("button", { name: "Actions" }));
+    const test = await screen.findByRole("menuitem", {
+      name: "Test connection",
+    });
+    expect(
+      screen.queryByRole("menuitem", { name: "Edit secret store" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("menuitem", { name: "Delete secret store" }),
+    ).toBeNull();
+    await user.click(test);
+    expect(
+      await screen.findByText(
+        status === 204
+          ? "Secret store connection succeeded"
+          : "secret_store_timeout",
+      ),
+    ).toBeTruthy();
+    expect(new URL(requests("POST")[0].url).pathname).toBe(
+      `/api/v1/secret-stores/${vault.id}/test`,
+    );
+    expect(screen.queryByText("private-upstream-body")).toBeNull();
+  },
+);
+
+it("deletes a reviewed store revision only with write and explains reference conflicts", async () => {
+  context.run = false;
+  const user = userEvent.setup();
+  fetcher.mockImplementation(
+    async (request) =>
+      storeRead(request) ??
+      json(
+        {
+          error: {
+            code: "conflict",
+            message: "In use",
+            details: { reason: "secret_store_in_use" },
+          },
+        },
+        409,
+      ),
+  );
+  mount(<CredentialsPage />, "/credentials?tab=secret-stores");
+  await storeAction(user, "Team vault", "Delete secret store");
+  await user.click(
+    within(await screen.findByRole("dialog")).getByRole("button", {
+      name: "Delete secret store",
+    }),
+  );
+  expect(
+    await screen.findByText(/Rotate or revoke egress credentials/),
+  ).toBeTruthy();
+  expect(requests("DELETE")[0].headers.get("If-Match")).toBe(
+    '"sstore_vault:3"',
+  );
+  expect(
+    within(screen.getByRole("dialog")).getByText("Team vault"),
+  ).toBeTruthy();
+});
+
+it("creates from an enabled store, enforcing its required field and hiding the locator from caches", async () => {
+  const user = userEvent.setup();
+  fetcher.mockImplementation(
+    async (request) => storeRead(request) ?? json(externalCredential, 201),
+  );
+  mount(<CredentialEditor operation={{ kind: "create" }} />);
+  await user.click(screen.getByRole("button", { name: "Add credential" }));
+  changeLabel("Name", "External token");
+  changeLabel("Domains", "api.github.com");
+  await user.click(
+    screen.getByRole("button", { name: "External secret store" }),
+  );
+  await user.click(
+    await screen.findByRole("combobox", { name: "Secret store" }),
+  );
+  expect(screen.queryByRole("option", { name: /Offline store/ })).toBeNull();
+  await user.click(await screen.findByRole("option", { name: /Team vault/ }));
+  changeLabel("Secret key", "team/private-path");
+  expect(screen.getByLabelText("Secret field").hasAttribute("required")).toBe(
+    true,
+  );
+  await user.click(screen.getByRole("button", { name: "Create credential" }));
+  expect(requests("POST")).toHaveLength(0);
+  changeLabel("Secret field", "token");
+  changeLabel("Secret version (optional)", "21");
+  await user.click(screen.getByRole("button", { name: "Create credential" }));
+  await waitFor(() => expect(requests("POST")).toHaveLength(1));
+  expect(await requests("POST")[0].clone().json()).toMatchObject({
+    secret_ref: {
+      store_id: vault.id,
+      key: "team/private-path",
+      field: "token",
+      version: "21",
+    },
+  });
+  expect(await requests("POST")[0].clone().json()).not.toHaveProperty("value");
+  expect(
+    JSON.stringify(
+      cache
+        .getQueryCache()
+        .getAll()
+        .map((item) => item.state.data),
+    ),
+  ).not.toContain("team/private-path");
+  expect(
+    JSON.stringify(
+      cache
+        .getMutationCache()
+        .getAll()
+        .map((item) => item.state.variables),
+    ),
+  ).not.toContain("team/private-path");
+});
+
+it.each(["inline", "external"] as const)(
+  "rotates a credential with %s source in place to the other source",
+  async (source) => {
+    const user = userEvent.setup();
+    fetcher.mockImplementation(
+      async (request) =>
+        storeRead(request) ??
+        json(source === "inline" ? externalCredential : credential, 202),
+    );
+    mount(
+      <CredentialEditor
+        operation={{
+          kind: "rotate",
+          credential: source === "inline" ? credential : externalCredential,
+        }}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Rotate credential" }));
+    if (source === "inline") {
+      await user.click(
+        screen.getByRole("button", { name: "External secret store" }),
+      );
+      await choose(user, "Secret store", /Cloud secrets/);
+      expect(
+        screen
+          .getByLabelText("Secret field (optional)")
+          .hasAttribute("required"),
+      ).toBe(false);
+      changeLabel("Secret key", "ci/token");
+      await user.click(
+        screen.getByRole("button", { name: "Save new reference" }),
+      );
+    } else {
+      expect(
+        (await screen.findByLabelText<HTMLInputElement>("Secret key")).value,
+      ).toBe("");
+      await user.click(screen.getByRole("button", { name: "Inline value" }));
+      changeLabel("Token", "new-inline-value");
+      await user.click(screen.getByRole("button", { name: "Save new token" }));
+    }
+    await waitFor(() => expect(requests("PUT")).toHaveLength(1));
+    const request = requests("PUT")[0];
+    expect(new URL(request.url).pathname).toBe(
+      `/api/v1/egress-credentials/${credential.id}/value`,
+    );
+    expect(request.headers.get("If-Match")).toBe('"ecred_test:1"');
+    expect(await request.clone().json()).toEqual(
+      source === "inline"
+        ? { secret_ref: { store_id: aws.id, key: "ci/token" } }
+        : { value: "new-inline-value" },
+    );
+  },
+);
+
+it("shows external store metadata, refreshes the source, and syncs via the separate Session endpoint", async () => {
+  const user = userEvent.setup();
+  let current = externalCredential;
+  fetcher.mockImplementation(async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/refresh")) {
+      current = { ...current, credential_version: 7, version: 7 };
+      return json(current, 202);
+    }
+    if (path.endsWith("/sync")) return json({}, 202);
+    if (path.endsWith("/sessions")) return sessionPage([reference]);
+    return storeRead(request) ?? json(current);
+  });
+  detail("/credentials/ecred_test?tab=configuration");
+  expect(await screen.findByText("External")).toBeTruthy();
+  const link = await screen.findByRole("link", { name: "Team vault" });
+  expect(link.getAttribute("href")).toContain(
+    `tab=secret-stores&store=${vault.id}`,
+  );
+  expect(screen.queryByText("Token", { exact: true })).toBeNull();
+  await user.click(
+    screen.getByRole("button", { name: "Refresh external secret" }),
+  );
+  expect(
+    await screen.findByText("Refresh completed. Credential version: 7."),
+  ).toBeTruthy();
+  expect(screen.getByText("7", { exact: true })).toBeTruthy();
+  await user.click(screen.getByRole("tab", { name: "Session application" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Sync active Sessions" }),
+  );
+  await waitFor(() =>
+    expect(
+      requests("POST").map((request) =>
+        new URL(request.url).pathname.split("/").at(-1),
+      ),
+    ).toEqual(["refresh", "sync"]),
+  );
+});
+
+it.each(["no-write", "revoked", "inline"] as const)(
+  "does not offer refresh for credential variant %s",
+  async (variant) => {
+    context.write = variant !== "no-write";
+    const current =
+      variant === "inline"
+        ? credential
+        : {
+            ...externalCredential,
+            state: variant === "revoked" ? "revoked" : "active",
+          };
+    fetcher.mockImplementation(
+      async (request) => storeRead(request) ?? json(current),
+    );
+    detail("/credentials/ecred_test?tab=configuration");
+    expect(
+      await screen.findByText(variant === "inline" ? "Inline" : "External"),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Refresh external secret" }),
+    ).toBeNull();
+  },
+);

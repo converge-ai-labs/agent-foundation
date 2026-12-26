@@ -3,6 +3,7 @@ import {
   metadataPatch,
   parseHosts,
   rebaseMetadata,
+  secretReference,
   validHosts,
   validToken,
 } from "./draft";
@@ -52,5 +53,29 @@ it("rebases only edited metadata without inventing token or allowed-domain edits
   expect(rebaseMetadata(draft, basis, latest)).toEqual({
     name: "My name",
     description: "New description",
+  });
+});
+
+it("requires the selected store and a key, and sends only populated selector fields", () => {
+  const draft = {
+    storeId: "sstore_a",
+    key: "agents/ci",
+    field: "",
+    version: "",
+  };
+  expect(secretReference({ ...draft, storeId: "" }, false)).toBeUndefined();
+  expect(secretReference({ ...draft, key: " " }, false)).toBeUndefined();
+  expect(secretReference(draft, true)).toBeUndefined();
+  expect(secretReference(draft, false)).toEqual({
+    store_id: "sstore_a",
+    key: "agents/ci",
+  });
+  expect(
+    secretReference({ ...draft, field: "token", version: "3" }, true),
+  ).toEqual({
+    store_id: "sstore_a",
+    key: "agents/ci",
+    field: "token",
+    version: "3",
   });
 });

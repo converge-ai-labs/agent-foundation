@@ -17,6 +17,8 @@ import { DetailHeader, DetailPage, useTabParam } from "../../shared/page";
 import shared from "../../shared/shared.module.css";
 import { credentialQueries, type Credential } from "./api";
 import { useCredentialEditor } from "./editor";
+import { CredentialRefresh } from "./credential-refresh";
+import { CredentialSource, useCredentialStoreNames } from "./credential-source";
 import { CredentialSessions } from "./sessions";
 import { RevokeCredential } from "./revoke";
 import styles from "./credentials.module.css";
@@ -67,6 +69,11 @@ export function CredentialDetail() {
               {can("write") && !credential.app_id && (
                 <CredentialActions credential={credential} />
               )}
+              {can("write") &&
+                credential.source === "external" &&
+                credential.state === "active" && (
+                  <CredentialRefresh credential={credential} />
+                )}
             </>
           }
         />
@@ -108,6 +115,9 @@ function CredentialActions({ credential }: { credential: Credential }) {
 function CredentialConfiguration({ credential }: { credential: Credential }) {
   const { t } = useTranslation(),
     { can } = useWorkspace();
+  const stores = useCredentialStoreNames(
+    credential.source === "external" && !!credential.secret_store_id,
+  );
   return (
     <div className={shared.stack}>
       <SettingsSection variant="outlined" title={t("Credential configuration")}>
@@ -121,18 +131,25 @@ function CredentialConfiguration({ credential }: { credential: Credential }) {
             {credential.allowed_hosts.join(", ")}
           </span>
         </SettingsRow>
-        <SettingsRow
-          label={t("Token")}
-          description={t(
-            "Stored encrypted and never shown again. It is not included in agent context.",
-          )}
-        >
-          <span>
-            {t(
-              credential.state === "revoked" ? "Removed from Service" : "Saved",
-            )}
-          </span>
+        <SettingsRow label={t("Source")}>
+          <CredentialSource credential={credential} stores={stores} link />
         </SettingsRow>
+        {credential.source === "inline" && (
+          <SettingsRow
+            label={t("Token")}
+            description={t(
+              "Stored encrypted and never shown again. It is not included in agent context.",
+            )}
+          >
+            <span>
+              {t(
+                credential.state === "revoked"
+                  ? "Removed from Service"
+                  : "Saved",
+              )}
+            </span>
+          </SettingsRow>
+        )}
         <SettingsRow label={t("Credential version")}>
           <span>{credential.credential_version}</span>
         </SettingsRow>
@@ -150,7 +167,7 @@ function CredentialConfiguration({ credential }: { credential: Credential }) {
           <SettingsRow
             label={t("Revoke credential")}
             description={t(
-              "Prevents new use and removes the stored token. Active Sessions remove it asynchronously. This cannot be undone.",
+              "Prevents new use and removes the saved token or reference. Active Sessions remove access asynchronously. This cannot be undone.",
             )}
           >
             <RevokeCredential credential={credential} />
