@@ -87,14 +87,17 @@ class BackendContext:
     store_version: int
     profile_scope: str | None
     allowed_origins: tuple[str, ...]
+    operation_seconds: float = 5.0
 
-    def endpoint_policy(self, origin: str) -> EndpointPolicy:
+    def trusts_origin(self, origin: str, *, configured: bool = False) -> bool:
+        return origin in self.allowed_origins or (configured and self.profile_scope is not None)
+
+    def endpoint_policy(self, origin: str, *, configured: bool = False) -> EndpointPolicy:
+        trusted = self.trusts_origin(origin, configured=configured)
         return EndpointPolicy(
-            configuration=RunConfiguration(
-                private_network_access="allow_local" if origin in self.allowed_origins else "deny"
-            ),
+            configuration=RunConfiguration(private_network_access="allow_local" if trusted else "deny"),
             require_https=True,
-            allowed_http_origins=frozenset(x for x in self.allowed_origins if x.startswith("http://")),
+            allowed_http_origins=frozenset((origin,)) if trusted and origin.startswith("http://") else frozenset(),
         )
 
 

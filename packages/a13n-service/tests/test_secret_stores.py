@@ -365,14 +365,16 @@ def test_operator_profiles_fail_closed_without_disjoint_scope(scope):
 
 
 async def test_profile_is_workspace_scoped_and_immutable(settings, serve, vault_http):
-    profile = {"type": "vault_kv2", "config": STORE["config"], "credential": STORE["credential"]}
+    config = {"url": "http://127.0.0.1:8200"}
+    profile = {"type": "vault_kv2", "config": config, "credential": STORE["credential"]}
     settings = settings.model_copy(
         update={
             "secrets": Secrets(
+                operation_seconds=9,
                 profiles={
                     "ambient": {**profile, "key_prefix_template": "workspace/{workspace_id}"},
                     "hidden": {**profile, "workspace_bindings": {"ws_other": "workspace/other"}},
-                }
+                },
             )
         }
     )
@@ -380,6 +382,9 @@ async def test_profile_is_workspace_scoped_and_immutable(settings, serve, vault_
         listed = await service.client.get(f"{service.api}/secret-store-types")
         assert listed.status_code == 200 and listed.json()[0]["profiles"] == ["ambient"], listed.text
         base = f"{service.api}/secret-stores"
+        untrusted = await service.client.post(base, json={**STORE, "config": config})
+        assert untrusted.status_code == 400, untrusted.text
+        assert untrusted.json()["error"]["details"]["reason"] == "secret_store_endpoint_denied"
         payload = {"type": "vault_kv2", "name": "Shared", "profile": "hidden"}
         assert (await service.client.post(base, json=payload)).status_code == 404
         result = await service.client.post(base, json={**payload, "profile": "ambient"})
@@ -396,6 +401,7 @@ async def test_profile_is_workspace_scoped_and_immutable(settings, serve, vault_
         )
         assert created.status_code == 201, created.text
         assert f"/{result.json()['workspace_id']}/" in vault_http.requests[-1].url.path
+        assert vault_http.timeout == 9
         row, store = await read_external(service, created.json()["id"])
         vault_http.status = 404
         with pytest.raises(SecretStoreError, match="secret_not_found"):

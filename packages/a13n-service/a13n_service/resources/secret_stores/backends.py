@@ -81,13 +81,20 @@ class SecretStores:
                 definition = registry.definitions[profile.type]
                 cfg = definition.configuration_model.model_validate(profile.config)
                 cred = definition.credential_model.model_validate(profile.credential.get_secret_value())
-                definition.validate_configuration(
-                    cfg, cred, BackendContext("", 0, "validation", settings.allowed_origins)
-                )
+                definition.validate_configuration(cfg, cred, self._context(profile_scope="validation"))
             except (KeyError, ValidationError, SecretStoreError):
                 raise ValueError(f"Invalid secret store profile: {name}") from None
             profiles[name] = _Profile(definition, profile, cfg, cred)
         self.profiles = profiles
+
+    def _context(self, row: SecretStoreRow | None = None, *, profile_scope: str | None = None) -> BackendContext:
+        return BackendContext(
+            row.id if row is not None else "",
+            row.version if row is not None else 0,
+            profile_scope,
+            self.settings.allowed_origins,
+            operation_seconds=self.settings.operation_seconds,
+        )
 
     def types(self, workspace_id: str) -> list[SecretStoreType]:
         return [
@@ -125,20 +132,19 @@ class SecretStores:
         except ValidationError:
             raise invalid("credential", "invalid_secret_store_credential") from None
         try:
-            definition.validate_configuration(cfg, cred, BackendContext("", 0, None, self.settings.allowed_origins))
+            definition.validate_configuration(cfg, cred, self._context())
         except SecretStoreError as exc:
             raise upstream_error(exc, "config") from None
         return cfg.model_dump(mode="json")
 
     def bind(self, row: SecretStoreRow) -> BoundSecretStore:
-        scope = None
         if row.profile is not None:
             selected = self.profile(row.profile, row.workspace_id, row.type)
             if selected is None:
                 raise SecretStoreError("secret_access_denied")
             profile, scope = selected
             return BoundSecretStore(
-                BackendContext(row.id, row.version, scope, self.settings.allowed_origins),
+                self._context(row, profile_scope=scope),
                 profile.definition,
                 profile.config,
                 credential=profile.credential,
@@ -146,7 +152,7 @@ class SecretStores:
         try:
             definition = self.registry.definitions[row.type]
             return BoundSecretStore(
-                BackendContext(row.id, row.version, scope, self.settings.allowed_origins),
+                self._context(row),
                 definition,
                 definition.configuration_model.model_validate(row.config),
                 envelope=Envelope.model_validate(row.credential),
