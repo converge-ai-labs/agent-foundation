@@ -21,6 +21,7 @@ class SyncState(BaseModel):
     failures: int = Field(default=0, ge=0)
     retry_at: datetime | None = None
     error_code: str | None = None
+    failed_credential_ids: tuple[str, ...] = Field(default=(), exclude_if=lambda ids: not ids)
 
 
 Removal = Literal["revoked", "disabled", "not_found"]

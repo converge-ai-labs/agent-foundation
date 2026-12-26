@@ -6,14 +6,13 @@ import math
 import random
 from collections import defaultdict
 from itertools import batched
-from time import monotonic
 
 from a13n_logging import get_logger
-from cachetools import TTLCache
 from redis.exceptions import RedisError
 from sqlalchemy import select, tuple_
 
 from a13n_service.infra.db import short_session
+from a13n_service.infra.ttl_cache import TTLCache
 from a13n_service.providers.secret_stores.definition import SecretStoreError
 from a13n_service.resources.egress_credentials import external
 from a13n_service.resources.egress_credentials.tables import CredentialRow
@@ -32,9 +31,7 @@ class Synchronizer:
         self.offset = 0
         self.notified: set[str] = set()
         self.changed_stores: set[str] = set()
-        self.local_gate: TTLCache[str, float] = TTLCache(
-            maxsize=8192, ttl=2 * (runtime.settings.secrets.refresh_seconds or 1)
-        )
+        self.local_gate: TTLCache[str, bool] = TTLCache(maxsize=8192, ttl=0)
 
     async def scan(self, *, force: bool = False, selective: bool = False) -> int:
         owners = self.runtime.environment_contexts.active()
@@ -101,7 +98,11 @@ class Synchronizer:
                     targeted.add(key)
                 if applied != version and not absent:
                     pending.add(key)
-                    if state == "revoked" or enabled is False or (store_id is not None and null_tag):
+                    if (
+                        state == "revoked"
+                        or enabled is False
+                        or (store_id is not None and null_tag and (observed is None or not observed[1]))
+                    ):
                         removals.add(key)
 
         semaphore = asyncio.Semaphore(8)
@@ -130,8 +131,7 @@ class Synchronizer:
         return sum(await asyncio.gather(*(apply(owner) for owner in selected)))
 
     async def _admit_poll(self, credential_id: str, interval: float) -> bool:
-        now = monotonic()
-        if self.local_gate.get(credential_id, 0) > now:
+        if self.local_gate.get(credential_id):
             return False
         try:
             async with asyncio.timeout(0.25):
@@ -144,10 +144,10 @@ class Synchronizer:
                     )
                 )
         except (RedisError, TimeoutError):
-            self.local_gate[credential_id] = now + interval * random.uniform(1.0, 1.1)
+            self.local_gate.put(credential_id, True, ttl=interval * random.uniform(1.0, 1.1))
             return True
         if admitted:
-            self.local_gate[credential_id] = now + interval
+            self.local_gate.put(credential_id, True, ttl=interval)
         return admitted
 
     async def poll(self) -> None:
@@ -177,19 +177,16 @@ class Synchronizer:
                 except SecretStoreError as error:
                     if error.code != "secret_not_found":
                         return
-                    tag = None
-                else:
-                    assert resolved.tag is not None
-                    tag = resolved.tag
+                    resolved = None
                 current = await external.commit_observation(
                     self.runtime.storage,
                     self.runtime.redis,
+                    self.runtime.secret_resolver,
                     row,
                     store.version,
-                    tag,
-                    notify_unchanged=True,
+                    resolved,
                 )
-                if current is not None:
+                if current is not None and current.changed:
                     self.notified.add(row.id)
                     self.changed.set()
 

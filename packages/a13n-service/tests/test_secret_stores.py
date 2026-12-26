@@ -7,6 +7,7 @@ import pytest
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.db import short_session, transaction
 from a13n_service.providers.secret_stores.definition import SecretStoreError
+from a13n_service.resources.egress_credentials import external
 from a13n_service.resources.egress_credentials.external import resolve_external
 from a13n_service.resources.egress_credentials.tables import CredentialRow
 from a13n_service.resources.secret_stores.tables import SecretStoreRow
@@ -125,6 +126,8 @@ async def test_external_switch_refresh_and_revoke_frees_store(service, vault_htt
     unchanged = await service.client.post(f"{path}/refresh")
     assert unchanged.status_code == 202 and unchanged.headers["etag"] == created.headers["etag"]
     assert (await service.client.post(f"{path}/sync")).json() == body
+    unchanged_row, _ = await read_external(service, credential_id)
+    assert unchanged_row.external_observation_version == row.external_observation_version + 1
     vault_http.value = "rotated-external"
     refreshed = await service.client.post(f"{path}/refresh")
     assert refreshed.status_code == 202, refreshed.text
@@ -187,6 +190,99 @@ async def test_refresh_cannot_commit_after_store_change(service, vault_http):
     assert current.external_tag is not None
 
 
+async def test_refresh_fences_a_delayed_missing_observation_after_reading_the_restored_value(
+    service, vault_http, monkeypatch
+):
+    store = await create_store(service)
+    created = await service.client.post(f"{service.api}/egress-credentials", json=external_input(store.json()["id"]))
+    assert created.status_code == 201, created.text
+    credential_id = created.json()["id"]
+    path = f"{service.api}/egress-credentials/{credential_id}/refresh"
+    before, _ = await read_external(service, credential_id)
+    missing, release = asyncio.Event(), asyncio.Event()
+    commit = external.commit_observation
+
+    async def delay_missing(storage, redis, resolver, row, store_version, resolved, **kwargs):
+        if resolved is None:
+            missing.set()
+            await release.wait()
+        return await commit(storage, redis, resolver, row, store_version, resolved, **kwargs)
+
+    monkeypatch.setattr(external, "commit_observation", delay_missing)
+    vault_http.status = 404
+    async with asyncio.TaskGroup() as tasks:
+        stale = tasks.create_task(service.client.post(path))
+        await missing.wait()
+        vault_http.status = 200  # Upstream recovered the same value and tag.
+        recovered = await service.client.post(path)
+        assert recovered.status_code == 202 and recovered.headers["etag"] == created.headers["etag"]
+        release.set()
+    assert stale.result().status_code == 409
+    assert stale.result().json()["error"]["details"]["reason"] == "external_refresh_superseded"
+    after, _ = await read_external(service, credential_id)
+    assert after.external_tag == before.external_tag
+    assert after.credential_version == before.credential_version
+    assert after.external_observation_version == before.external_observation_version + 1
+
+
+async def test_concurrent_refresh_adopts_the_same_new_tag_and_acknowledges_absence(service, vault_http, monkeypatch):
+    store = await create_store(service)
+    base = f"{service.api}/egress-credentials"
+    payload = external_input(store.json()["id"])
+    vault_http.status = 404
+    rejected = await service.client.post(base, json=payload)
+    assert rejected.status_code == 400 and rejected.json()["error"]["details"]["reason"] == "secret_not_found"
+    vault_http.status = 200
+    created = await service.client.post(base, json=payload)
+    assert created.status_code == 201, created.text
+    credential_id = created.json()["id"]
+    path = f"{base}/{credential_id}"
+    calls = 0
+    release = asyncio.Event()
+    resolver = service.runtime.secret_resolver
+    resolve = resolver.external
+
+    async def count(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            release.set()
+        return await resolve(*args, **kwargs)
+
+    vault_http.value = "shared-new-value"
+    vault_http.requests.clear()
+    vault_http.before_read = release.wait
+    monkeypatch.setattr(resolver, "external", count)
+    first, second = await asyncio.gather(*(service.client.post(f"{path}/refresh") for _ in range(2)))
+    assert first.status_code == second.status_code == 202
+    assert first.json() == second.json() and first.json()["credential_version"] == 2
+    assert len(vault_http.requests) == 1
+    row, stored = await read_external(service, credential_id)
+    assert row.external_observation_version == 1
+    assert (
+        await resolve_external(service.runtime.secret_stores, resolver, row, stored)
+    ).value.get_secret_value() == "shared-new-value"
+    assert len(vault_http.requests) == 1  # The CAS winner populated the newly committed cache key.
+    async with short_session(service.runtime.storage) as session:
+        audits = (
+            await session.scalars(select(AuditEventRow).where(AuditEventRow.action == "egress_credential.refresh"))
+        ).all()
+        assert len(audits) == 1
+
+    vault_http.status = 404
+    missing_rotation = await service.client.put(
+        f"{path}/value", headers={"if-match": first.headers["etag"]}, json={"secret_ref": payload["secret_ref"]}
+    )
+    assert missing_rotation.status_code == 400
+    missing = await service.client.post(f"{path}/refresh")
+    assert missing.status_code == 202
+    assert (missing.json()["state"], missing.json()["credential_version"]) == ("active", 3)
+    repeat = await service.client.post(f"{path}/refresh")
+    assert repeat.status_code == 202 and repeat.headers["etag"] == missing.headers["etag"]
+    row, _ = await read_external(service, credential_id)
+    assert row.external_tag is None and row.external_observation_version == 3
+
+
 async def test_concurrent_resolution_shares_one_read_and_failed_refresh_discards_the_cached_value(service, vault_http):
     store = await create_store(service)
     created = await service.client.post(f"{service.api}/egress-credentials", json=external_input(store.json()["id"]))
@@ -229,6 +325,14 @@ async def test_concurrent_resolution_shares_one_read_and_failed_refresh_discards
         await resolve()
     assert len(vault_http.requests) == 3
 
+    # A lookup that has not committed its new tag cannot supply another caller's cached value.
+    vault_http.status = 200
+    vault_http.value = "uncommitted-value"
+    assert (await resolve()).value.get_secret_value() == "uncommitted-value"
+    vault_http.value = "test-token"
+    assert (await resolve()).value.get_secret_value() == "test-token"
+    assert len(vault_http.requests) == 5
+
 
 async def test_external_tag_baseline_update_is_unversioned(service, vault_http):
     store = await create_store(service)
@@ -243,7 +347,13 @@ async def test_external_tag_baseline_update_is_unversioned(service, vault_http):
 
 
 @pytest.mark.parametrize(
-    "scope", [{}, {"key_prefix_template": "shared"}, {"workspace_bindings": {"ws_a": "shared", "ws_b": "shared/child"}}]
+    "scope",
+    [
+        {},
+        {"key_prefix_template": "shared"},
+        {"workspace_bindings": {"ws_a": "shared", "ws_b": "shared/child"}},
+        {"key_prefix_template": "", "workspace_bindings": {"ws_a": "shared"}},
+    ],
 )
 def test_operator_profiles_fail_closed_without_disjoint_scope(scope):
     with pytest.raises(ValidationError):

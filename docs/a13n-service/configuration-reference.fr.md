@@ -331,12 +331,13 @@ Les tableaux sont générés à partir de `Settings`. Les contributeurs qui modi
 
 ## `secrets`
 
-| Paramètre                     | Variable d’environnement            | Type / choix       | Contraintes et valeur par défaut |
-| ----------------------------- | ----------------------------------- | ------------------ | -------------------------------- |
-| `secrets.allowed_origins`     | `A13N_SECRETS__ALLOWED_ORIGINS`     | tableau de chaînes | default=[]                       |
-| `secrets.profiles`            | `A13N_SECRETS__PROFILES`            | objet              | —                                |
-| `secrets.refresh_seconds`     | `A13N_SECRETS__REFRESH_SECONDS`     | nombre ou null     | minimum=1; default=300.0         |
-| `secrets.burst_cache_seconds` | `A13N_SECRETS__BURST_CACHE_SECONDS` | nombre             | minimum=0; default=5.0           |
+| Paramètre                     | Variable d’environnement            | Type / choix       | Contraintes et valeur par défaut   |
+| ----------------------------- | ----------------------------------- | ------------------ | ---------------------------------- |
+| `secrets.allowed_origins`     | `A13N_SECRETS__ALLOWED_ORIGINS`     | tableau de chaînes | default=[]                         |
+| `secrets.profiles`            | `A13N_SECRETS__PROFILES`            | objet              | —                                  |
+| `secrets.refresh_seconds`     | `A13N_SECRETS__REFRESH_SECONDS`     | nombre ou null     | minimum=1; default=300.0           |
+| `secrets.burst_cache_seconds` | `A13N_SECRETS__BURST_CACHE_SECONDS` | nombre             | minimum=0; default=5.0             |
+| `secrets.operation_seconds`   | `A13N_SECRETS__OPERATION_SECONDS`   | nombre             | minimum=1; maximum=60; default=5.0 |
 
 ## `connector_events`
 

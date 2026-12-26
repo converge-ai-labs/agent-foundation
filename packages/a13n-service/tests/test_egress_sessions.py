@@ -6,7 +6,9 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+import httpx2
 import pytest
 from a13n_envd_client import SessionSelector
 from a13n_envd_client.eip import v1 as eip
@@ -25,7 +27,7 @@ from a13n_service.runs.tables import AttemptRow, RunRow, ThreadRow, ToolExecutio
 from sqlalchemy import select
 
 from .environments_support import start, with_fake_providers
-from .test_secret_stores import create_store, external_input
+from .test_secret_stores import STORE, create_store, external_input, read_external
 from .test_session_credentials import selection
 from .test_vault_kv2 import vault_http as vault_http
 
@@ -488,6 +490,7 @@ async def dual_prepared(service, runs_kit, vault_http):
     assert created.status_code == 201, created.text
     p = await prepare(service, runs_kit, other=created.json()["id"])
     p.external = created.json()["id"]
+    p.store = store
     return p
 
 
@@ -514,6 +517,71 @@ async def test_revocation_is_applied_even_when_an_external_lookup_times_out(dual
                 pytest.fail("a timeout must refuse a new borrow")
 
 
+async def test_lookup_failure_marks_only_the_affected_credential_retry(dual_prepared, vault_http, monkeypatch):
+    p = dual_prepared
+    async with p.borrower.borrow(p.device, **p.options) as session:
+
+        async def raise_timeout():
+            raise httpx2.ReadTimeout("fixture timeout")
+
+        p.service.runtime.secret_resolver.cache.clear()
+        monkeypatch.setattr(vault_http, "before_read", raise_timeout)
+        owner = p.borrower.owner
+        with pytest.raises(EnvironmentError, match="could not be resolved"):
+            await owner.synchronize(force=True)
+        assert session.values == {"GH_TOKEN": "initial-private-token", "BACKUP_TOKEN": "test-token"}
+        base = f"{p.service.api}/egress-credentials"
+        healthy = (await p.service.client.get(f"{base}/{p.credential['id']}/sessions")).json()["items"][0]
+        failing = (await p.service.client.get(f"{base}/{p.external}/sessions")).json()["items"][0]
+        assert healthy["status"] == "applied" and healthy["error_code"] is None
+        assert failing["status"] == "retry" and failing["error_code"] == "credential_sync_timeout"
+
+
+async def test_store_update_reprobes_an_evicted_credential_without_waiting_for_poll(dual_prepared, vault_http):
+    p = dual_prepared
+    path = f"{p.service.api}/egress-credentials/{p.external}"
+    async with p.borrower.borrow(p.device, **p.options) as session:
+        vault_http.destroyed = True
+        assert (await p.service.client.post(f"{path}/refresh")).status_code == 202
+        pending = (await p.service.client.get(f"{path}/sessions")).json()["items"][0]
+        assert pending["status"] == "pending"
+        assert await p.synchronizer.scan() == 1 and "BACKUP_TOKEN" not in session.values
+        evicted = (await p.service.client.get(f"{path}/sessions")).json()["items"][0]
+        assert evicted["status"] == "applied" and evicted["applied_credential_version"] is None
+
+        vault_http.destroyed = False
+        vault_http.value = "after-store-update"
+        # Reconciliation preserves a known absence until the Store generation changes.
+        await p.borrower.owner.synchronize(force=True)
+        assert "BACKUP_TOKEN" not in session.values
+        changed = await p.service.client.patch(
+            f"{p.service.api}/secret-stores/{p.store.json()['id']}",
+            headers={"if-match": p.store.headers["etag"]},
+            json={"config": {"url": "https://other.example"}, "credential": STORE["credential"]},
+        )
+        assert changed.status_code == 200, changed.text
+        assert await p.synchronizer.scan() == 1
+        assert session.values["BACKUP_TOKEN"] == "after-store-update"
+        assert vault_http.requests[-1].url.host == "other.example"
+
+
+async def test_unchanged_poll_records_a_fresh_observation_without_waking_sessions(
+    dual_prepared, vault_http, monkeypatch
+):
+    p = dual_prepared
+    async with p.borrower.borrow(p.device, **p.options):
+        row, _ = await read_external(p.service, p.external)
+        redis = p.service.runtime.redis
+        publish = AsyncMock(wraps=redis.publish)
+        monkeypatch.setattr(redis, "publish", publish)
+        await p.synchronizer.poll()
+        after, _ = await read_external(p.service, p.external)
+        assert after.external_observation_version == row.external_observation_version + 1
+        assert after.credential_version == row.credential_version
+        assert not p.synchronizer.changed.is_set() and not p.synchronizer.notified
+        publish.assert_not_called()
+
+
 async def test_external_poll_propagates_change_and_durable_absence_without_a_notification(dual_prepared, vault_http):
     p = dual_prepared
     # A separate synchronizer models a process observing only PostgreSQL, without the publisher's local wakeups.
@@ -529,6 +597,7 @@ async def test_external_poll_propagates_change_and_durable_absence_without_a_not
         await other.poll()
         assert len(vault_http.requests) == before
         assert await other.scan() == 1 and session.values["BACKUP_TOKEN"] == "external-twice"
+        assert len(vault_http.requests) == before  # The changed observation seeded the new revision's cache key.
         await p.service.runtime.redis.delete(gate)
         p.synchronizer.local_gate.clear()
         vault_http.destroyed = True

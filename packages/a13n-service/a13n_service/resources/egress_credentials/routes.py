@@ -135,7 +135,7 @@ async def sync_egress_credential(
 async def refresh_egress_credential(
     response: Response, workspace_id: WorkspaceId, credential_id: str, actor: Actor, runtime: CurrentSecretRuntime
 ) -> Credential:
-    """Re-read an active external credential and notify existing Sessions. Advance its version only when the value changes."""
+    """Re-read an active external credential and notify existing Sessions. Advance its version when the value changes, disappears, or returns."""
     row = await external.request_refresh(
         runtime.storage,
         runtime.secret_stores,

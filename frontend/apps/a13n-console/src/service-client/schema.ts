@@ -1922,7 +1922,7 @@ export interface paths {
     put?: never;
     /**
      * Refresh Egress Credential
-     * @description Re-read an active external credential and notify existing Sessions. Advance its version only when the value changes.
+     * @description Re-read an active external credential and notify existing Sessions. Advance its version when the value changes, disappears, or returns.
      */
     post: operations["refresh_egress_credential"];
     delete?: never;

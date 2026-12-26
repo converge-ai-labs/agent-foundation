@@ -24,6 +24,7 @@ def safe_path(value: str) -> str:
     return value
 
 
+ProfileName = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")]
 SecretPath = Annotated[str, Field(strict=True, min_length=1, max_length=2048), AfterValidator(safe_path)]
 SecretVersion = (
     Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]

@@ -331,12 +331,13 @@ The tables are generated from `Settings`. Contributors updating those definition
 
 ## `secrets`
 
-| Setting                       | Environment variable                | Type / choices  | Constraints and default  |
-| ----------------------------- | ----------------------------------- | --------------- | ------------------------ |
-| `secrets.allowed_origins`     | `A13N_SECRETS__ALLOWED_ORIGINS`     | array of string | default=[]               |
-| `secrets.profiles`            | `A13N_SECRETS__PROFILES`            | object          | —                        |
-| `secrets.refresh_seconds`     | `A13N_SECRETS__REFRESH_SECONDS`     | number or null  | minimum=1; default=300.0 |
-| `secrets.burst_cache_seconds` | `A13N_SECRETS__BURST_CACHE_SECONDS` | number          | minimum=0; default=5.0   |
+| Setting                       | Environment variable                | Type / choices  | Constraints and default            |
+| ----------------------------- | ----------------------------------- | --------------- | ---------------------------------- |
+| `secrets.allowed_origins`     | `A13N_SECRETS__ALLOWED_ORIGINS`     | array of string | default=[]                         |
+| `secrets.profiles`            | `A13N_SECRETS__PROFILES`            | object          | —                                  |
+| `secrets.refresh_seconds`     | `A13N_SECRETS__REFRESH_SECONDS`     | number or null  | minimum=1; default=300.0           |
+| `secrets.burst_cache_seconds` | `A13N_SECRETS__BURST_CACHE_SECONDS` | number          | minimum=0; default=5.0             |
+| `secrets.operation_seconds`   | `A13N_SECRETS__OPERATION_SECONDS`   | number          | minimum=1; maximum=60; default=5.0 |
 
 ## `connector_events`
 

@@ -96,11 +96,19 @@ def _status(active: ColumnElement[bool]) -> ColumnElement[str]:
     session_id = descriptor["session_id"].as_string()
     generation = descriptor["generation"].as_string().cast(Numeric(20, 0))
     head_version = head["version"].as_string().cast(BigInteger)
-    failed = func.coalesce(
+    sync_matches = and_(
+        sync["session_id"].as_string() == session_id,
+        sync["device_generation"].as_string().cast(Numeric(20, 0)) == generation,
+    )
+    failed_ids = sync["failed_credential_ids"]
+    credential_failed = func.coalesce(
         and_(
-            sync["session_id"].as_string() == session_id,
-            sync["device_generation"].as_string().cast(Numeric(20, 0)) == generation,
+            sync_matches,
             sync["failures"].as_integer() > 0,
+            or_(
+                func.coalesce(func.jsonb_array_length(failed_ids), 0) == 0,
+                func.jsonb_exists(failed_ids, row.credential_id),
+            ),
         ),
         False,
     )
@@ -126,15 +134,25 @@ def _status(active: ColumnElement[bool]) -> ColumnElement[str]:
         ),
         (
             and_(
-                or_(~failed, CredentialRow.state == "revoked", SecretStoreRow.enabled.is_(False)),
+                or_(~credential_failed, CredentialRow.state == "revoked", SecretStoreRow.enabled.is_(False)),
                 row.applied_credential_version == CredentialRow.credential_version,
                 row.applied_session_id == session_id,
                 row.applied_device_generation == generation,
             ),
             "applied",
         ),
+        (
+            and_(
+                sync_matches,
+                ~credential_failed,
+                CredentialRow.source == "external",
+                CredentialRow.external_tag.is_(None),
+                row.applied_credential_version.is_(None),
+            ),
+            "applied",
+        ),
         (~active, "on_next_use"),
-        (failed, "retry"),
+        (credential_failed, "retry"),
         else_="pending",
     )
 

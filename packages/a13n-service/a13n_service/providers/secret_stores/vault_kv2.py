@@ -14,11 +14,11 @@ import httpx2
 from a13n_harness.providers.endpoint_policy import EndpointPolicyError
 from a13n_harness.providers.http_transport import EnvironmentProxyClient
 from a13n_harness.providers.ssrf import PrivateNetworkError
-from cachetools import TTLCache
 from pydantic import BaseModel, ConfigDict, Field, RootModel, SecretStr, field_validator
 
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.outbound import fetch_private, open_http
+from a13n_service.infra.ttl_cache import TTLCache
 from a13n_service.providers.secret_stores.definition import (
     BackendContext,
     SecretPath,
@@ -102,26 +102,26 @@ def _read_token(path: Path) -> str:
 
 
 class _LoginCache:
-    """Small, per-process AppRole cache. A new store version never reuses its previous login."""
+    """Small, per-process login cache. A new store version never reuses its previous login."""
 
     def __init__(self) -> None:
-        self.tokens: TTLCache[str, tuple[int, float, str]] = TTLCache(maxsize=256, ttl=60)
+        self.tokens: TTLCache[str, tuple[int, str]] = TTLCache(maxsize=256, ttl=60)
         self.locks = tuple(asyncio.Lock() for _ in range(32))
 
     async def token(self, context: BackendContext, login: Callable[[], Awaitable[tuple[str, int]]]) -> str:
         key = context.store_id
         async with self.locks[hash(key) % len(self.locks)]:
-            now = monotonic()
-            if (cached := self.tokens.get(key)) and cached[0] == context.store_version and cached[1] > now:
-                return cached[2]
+            if (cached := self.tokens.get(key)) is not None and cached[0] == context.store_version:
+                return cached[1]
+            started = monotonic()
             value, duration = await login()
-            if duration > 1:
-                self.tokens[key] = (context.store_version, now + min(duration - 1, 60), value)
+            ttl = min(duration - 1 - (monotonic() - started), 60)
+            self.tokens.put(key, (context.store_version, value), ttl=ttl)
             return value
 
     def invalidate(self, context: BackendContext, value: str) -> None:
-        if (cached := self.tokens.get(context.store_id)) and cached[0] == context.store_version and cached[2] == value:
-            del self.tokens[context.store_id]
+        if (cached := self.tokens.get(context.store_id)) and cached[0] == context.store_version and cached[1] == value:
+            self.tokens.discard(context.store_id)
 
 
 class VaultKV2:
@@ -191,7 +191,7 @@ class VaultBackend:
         response = await fetch_private(client, request)
         status = response.status_code
         if status in {401, 403}:
-            if token is not None and isinstance(self.credential, VaultAppRole):
+            if token is not None and not isinstance(self.credential, VaultToken):
                 self.cache.invalidate(self.context, token)
             raise SecretStoreError("secret_access_denied")
         if status == 404 and secret_read:
@@ -231,9 +231,7 @@ class VaultBackend:
                 raise SecretStoreError("secret_format_invalid")
             return token, ttl
 
-        if isinstance(credential, VaultAppRole):
-            return await self.cache.token(self.context, login)
-        return (await login())[0]
+        return await self.cache.token(self.context, login)
 
     async def _operation(self, selector: SecretSelector | None) -> SecretStr | None:
         policy = self.context.endpoint_policy(self.config.url)

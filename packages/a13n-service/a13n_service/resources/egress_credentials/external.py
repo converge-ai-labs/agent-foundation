@@ -1,7 +1,6 @@
 """Preflight and observe external values without retaining a database session across network I/O."""
 
 from dataclasses import dataclass, field
-from functools import partial
 
 from redis.asyncio import Redis
 from sqlalchemy import and_, select, update
@@ -107,54 +106,90 @@ async def resolve_external(
     if row.secret_ref is None or row.secret_store_id != store.id:
         raise SecretStoreError("secret_format_invalid")
     ref = resolver.open_ref(row.secret_ref, secret_location(row))
-    return await resolver.external(
-        stores.bind(store),
-        ref,
-        key=(row.id, row.credential_version, store.version),
-        bypass_cache=bypass_cache,
-    )
+    bound = stores.bind(store)
+    key = row.id, row.credential_version, store.version
+    resolved = await resolver.external(bound, ref, key=key, bypass_cache=bypass_cache)
+    # A fresh result can reach the burst cache before its observation commits.
+    if resolved.cached and resolved.tag != row.external_tag:
+        return await resolver.external(bound, ref, key=key, bypass_cache=True)
+    return resolved
+
+
+@dataclass(frozen=True, slots=True)
+class Observation:
+    row: CredentialRow
+    changed: bool
 
 
 async def commit_observation(
     storage: Storage,
     redis: Redis,
+    resolver: SecretResolver,
     previous: CredentialRow,
     store_version: int,
-    tag: str | None,
+    resolved: ResolvedSecret | None,
     *,
     actor: Principal | None = None,
     notify_unchanged: bool = False,
-) -> CredentialRow | None:
-    """CAS the observed upstream value against both credential and store versions."""
+) -> Observation | None:
+    """Fence every fresh observation, including a value whose tag has not changed."""
     store_id = previous.secret_store_id
     assert store_id is not None
+    assert resolved is None or (resolved.tag is not None and not resolved.cached)
+    tag = resolved.tag if resolved is not None else None
     async with transaction(storage) as session:
         if not await lock_store(session, previous.workspace_id, store_id, store_version):
             return None
-        conditions = (
+        identity = (
             CredentialRow.id == previous.id,
             CredentialRow.workspace_id == previous.workspace_id,
             CredentialRow.state == "active",
             CredentialRow.source == "external",
-            CredentialRow.credential_version == previous.credential_version,
-            CredentialRow.external_tag.is_not_distinct_from(previous.external_tag),
             CredentialRow.secret_store_id == store_id,
         )
         changed = tag != previous.external_tag
+        values = {"external_observation_version": CredentialRow.external_observation_version + 1}
         if changed:
-            values = {"external_tag": tag, "credential_version": CredentialRow.credential_version + 1}
+            values.update(external_tag=tag, credential_version=CredentialRow.credential_version + 1)
             if actor is not None:
                 values["updated_by_id"] = actor.id
-            row = await session.scalar(
-                update(CredentialRow).where(*conditions).values(**values).returning(CredentialRow)
+        row = await session.scalar(
+            update(CredentialRow)
+            .where(
+                *identity,
+                CredentialRow.credential_version == previous.credential_version,
+                CredentialRow.external_tag.is_not_distinct_from(previous.external_tag),
+                CredentialRow.external_observation_version == previous.external_observation_version,
             )
-            if row is not None:
-                audit_row(session, actor, row, "refresh", {"credential_version": row.credential_version})
-        else:
-            row = await session.scalar(select(CredentialRow).where(*conditions))
-        if row is not None and (changed or notify_unchanged):
-            after_commit(session, partial(notify, redis, row.id, row.credential_version))
-        return row
+            .values(**values)
+            .returning(CredentialRow)
+        )
+        if row is None:
+            changed = False
+            row = await session.scalar(
+                select(CredentialRow).where(
+                    *identity,
+                    CredentialRow.secret_ref == previous.secret_ref,
+                    CredentialRow.external_tag.is_not_distinct_from(tag),
+                    CredentialRow.external_observation_version > previous.external_observation_version,
+                )
+            )
+            if row is None:
+                return None
+        if changed:
+            audit_row(session, actor, row, "refresh", {"credential_version": row.credential_version})
+        key = row.id, row.credential_version, store_version
+        promote = resolved is not None and row.credential_version != previous.credential_version
+
+        async def publish() -> None:
+            if promote and resolved is not None:
+                resolver.cache.put(key, resolved)
+            if changed or notify_unchanged:
+                await notify(redis, *key[:2])
+
+        if promote or changed or notify_unchanged:
+            after_commit(session, publish)
+        return Observation(row, changed)
 
 
 async def request_refresh(
@@ -186,13 +221,12 @@ async def request_refresh(
     try:
         resolved = await resolve_external(stores, resolver, row, store, bypass_cache=True)
     except SecretStoreError as error:
-        if error.code == "secret_not_found":
-            await commit_observation(storage, redis, row, store.version, None, actor=actor)
-        raise upstream_error(error, "secret_ref") from None
-    assert resolved.tag is not None
+        if error.code != "secret_not_found":
+            raise upstream_error(error, "secret_ref") from None
+        resolved = None
     current = await commit_observation(
-        storage, redis, row, store.version, resolved.tag, actor=actor, notify_unchanged=True
+        storage, redis, resolver, row, store.version, resolved, actor=actor, notify_unchanged=True
     )
     if current is None:
         raise conflict(row.KIND, row.id, "external_refresh_superseded")
-    return current
+    return current.row

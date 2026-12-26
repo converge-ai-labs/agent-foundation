@@ -66,7 +66,7 @@ class CredentialRow(Stamped, Base):
             END $$
             """,
             trigger("egress_credentials", "guard_egress_credential"),
-            unversioned=("external_tag",),
+            unversioned=("external_tag", "external_observation_version"),
         ),
     )
     id: Mapped[str] = mapped_column(String(72), primary_key=True)
@@ -81,6 +81,7 @@ class CredentialRow(Stamped, Base):
     secret_store_id: Mapped[str | None] = mapped_column(String(72))
     secret_ref: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     external_tag: Mapped[str | None] = mapped_column(String(64))
+    external_observation_version: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
     state: Mapped[str] = mapped_column(server_default=text("'active'"))
     credential_version: Mapped[int] = mapped_column(BigInteger, server_default=text("1"))
     created_by_id: Mapped[str] = mapped_column(ForeignKey("principals.id"))

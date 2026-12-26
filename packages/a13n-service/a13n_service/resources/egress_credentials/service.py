@@ -29,7 +29,7 @@ from a13n_service.resources.egress_credentials.tables import CredentialRow
 from a13n_service.resources.egress_signals import notify
 from a13n_service.resources.rows import audit_row, find_row, given, record_update
 from a13n_service.resources.secret_stores.backends import SecretStores
-from a13n_service.resources.secret_stores.resolver import SecretResolver
+from a13n_service.resources.secret_stores.resolver import SecretResolver, resolve_inline
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, Verb, WorkspaceScope, authorize
 
@@ -43,7 +43,7 @@ def reveal(keys: KeyRing, row: CredentialRow) -> SecretStr:
     """Reveal an inline value; Session resolution also supports external references."""
     require_active(row)
     assert row.value is not None
-    return SecretResolver(keys, 0).inline(row.value, external.secret_location(row, "value")).value
+    return resolve_inline(keys, row.value, external.secret_location(row, "value")).value
 
 
 async def validate_references(

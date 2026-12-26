@@ -331,12 +331,13 @@ description: Service의 모든 설정 필드에 해당하는 환경 변수, 타�
 
 ## `secrets`
 
-| 설정                          | 환경 변수                           | 타입 / 선택지  | 제약 조건 및 기본값      |
-| ----------------------------- | ----------------------------------- | -------------- | ------------------------ |
-| `secrets.allowed_origins`     | `A13N_SECRETS__ALLOWED_ORIGINS`     | 문자열 배열    | default=[]               |
-| `secrets.profiles`            | `A13N_SECRETS__PROFILES`            | 객체           | —                        |
-| `secrets.refresh_seconds`     | `A13N_SECRETS__REFRESH_SECONDS`     | 숫자 또는 null | minimum=1; default=300.0 |
-| `secrets.burst_cache_seconds` | `A13N_SECRETS__BURST_CACHE_SECONDS` | 숫자           | minimum=0; default=5.0   |
+| 설정                          | 환경 변수                           | 타입 / 선택지  | 제약 조건 및 기본값                |
+| ----------------------------- | ----------------------------------- | -------------- | ---------------------------------- |
+| `secrets.allowed_origins`     | `A13N_SECRETS__ALLOWED_ORIGINS`     | 문자열 배열    | default=[]                         |
+| `secrets.profiles`            | `A13N_SECRETS__PROFILES`            | 객체           | —                                  |
+| `secrets.refresh_seconds`     | `A13N_SECRETS__REFRESH_SECONDS`     | 숫자 또는 null | minimum=1; default=300.0           |
+| `secrets.burst_cache_seconds` | `A13N_SECRETS__BURST_CACHE_SECONDS` | 숫자           | minimum=0; default=5.0             |
+| `secrets.operation_seconds`   | `A13N_SECRETS__OPERATION_SECONDS`   | 숫자           | minimum=1; maximum=60; default=5.0 |
 
 ## `connector_events`
 

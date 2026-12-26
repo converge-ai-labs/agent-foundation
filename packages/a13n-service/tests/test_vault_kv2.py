@@ -102,7 +102,7 @@ async def test_approle_reuses_token_only_for_current_version_and_invalidates_on_
     assert [r.headers.get("x-vault-token") for r in vault_http.requests if r.method == "GET"] == ["lease-token"] * 5
 
 
-async def test_kubernetes_requires_operator_profile_and_reads_jwt(vault_http, tmp_path):
+async def test_kubernetes_requires_operator_profile_and_caches_login_until_denial(vault_http, tmp_path):
     path = tmp_path / "jwt"
     path.write_text("placeholder.jwt.token\n")
     cred = {"mode": "kubernetes", "role": "fixture-role", "token_file": str(path)}
@@ -110,9 +110,20 @@ async def test_kubernetes_requires_operator_profile_and_reads_jwt(vault_http, tm
         backend(cred=cred)
     assert not vault_http.requests
     vault = backend(cred=cred, profile="workspaces/ws_fixture")
-    await vault.resolve(SecretSelector(key="item", field="token"))
-    assert vault_http.requests[0].url.path == "/v1/auth/kubernetes/login"
-    assert json.loads(vault_http.requests[0].content) == {"jwt": "placeholder.jwt.token", "role": "fixture-role"}
+    selector = SecretSelector(key="item", field="token")
+    await vault.resolve(selector)
+    path.write_text("rotated.jwt.token\n")
+    await vault.resolve(selector)
+    vault_http.status = 403
+    with pytest.raises(SecretStoreError, match="secret_access_denied"):
+        await vault.resolve(selector)
+    vault_http.status = 200
+    await vault.resolve(selector)
+    logins = [req for req in vault_http.requests if req.url.path == "/v1/auth/kubernetes/login"]
+    assert [json.loads(request.content) for request in logins] == [
+        {"jwt": "placeholder.jwt.token", "role": "fixture-role"},
+        {"jwt": "rotated.jwt.token", "role": "fixture-role"},
+    ]
 
 
 @pytest.mark.parametrize(

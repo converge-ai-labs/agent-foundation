@@ -2,7 +2,7 @@
   "Create a credential from an inline value or an external secret reference.": "使用内联值或外部密钥引用创建凭据。",
   "Replace the inline value or external secret reference and advance the credential version.": "替换内联值或外部密钥引用，并递增凭据版本。",
   "Refresh Egress Credential": "刷新出站凭据",
-  "Re-read an active external credential and notify existing Sessions. Advance its version only when the value changes.": "重新读取有效的外部凭据并通知现有 Session。仅在值发生变化时递增版本。",
+  "Re-read an active external credential and notify existing Sessions. Advance its version when the value changes, disappears, or returns.": "重新读取有效的外部凭据并通知现有 Session。当外部值变化、缺失或恢复时递增版本。",
   "List Secret Store Types": "列出密钥存储类型",
   "List registered secret store types and operator profiles available to the workspace.": "列出已注册的密钥存储类型，以及工作区可用的运维配置档。",
   "List Secret Stores": "列出密钥存储",

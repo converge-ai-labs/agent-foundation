@@ -15,6 +15,7 @@ from a13n_service.providers.secret_stores.definition import SecretStoreError
 from a13n_service.resources.egress_credentials import external
 from a13n_service.resources.egress_credentials.tables import CredentialRow
 from a13n_service.resources.environment_instances.session_configuration import SessionConfiguration
+from a13n_service.resources.secret_stores.resolver import resolve_inline
 from a13n_service.resources.secret_stores.tables import SecretStoreRow
 from a13n_service.runs.environments.egress.state import Credential, Snapshot
 from a13n_service.runs.environments.egress.tables import SessionCredentialRow
@@ -62,15 +63,15 @@ async def recheck(storage: Storage, scope: WorkspaceScope, snapshot: Snapshot) -
             checked[key] = Credential(key, previous.version, removal="not_found")
         elif (removed := _removal(row, store)) is not None:
             checked[key] = removed
-        elif row.source == "external" and row.external_tag is None:
-            checked[key] = Credential(
-                key, row.credential_version, store_version=current_store_version, removal="not_found"
-            )
         elif (row.credential_version, current_store_version) == previous.fingerprint and previous.removal not in {
             "revoked",
             "disabled",
         }:
             checked[key] = previous
+        elif row.source == "external" and row.external_tag is None:
+            checked[key] = Credential(
+                key, row.credential_version, store_version=current_store_version, removal="not_found"
+            )
         else:
             # A concurrent rotation or re-enable invalidates an already resolved value.
             checked[key] = Credential(
@@ -82,12 +83,15 @@ async def recheck(storage: Storage, scope: WorkspaceScope, snapshot: Snapshot) -
     return Snapshot(snapshot.configuration, checked)
 
 
+type Observed = dict[str, tuple[tuple[int, int | None], bool]]
+
+
 async def load(
     runtime: Runtime,
     scope: WorkspaceScope,
     configuration: SessionConfiguration,
     *,
-    refresh_missing: bool = False,
+    observed: Observed | None = None,
 ) -> Snapshot:
     references = configuration.credential_references
     if not references:
@@ -106,6 +110,8 @@ async def load(
                     key, row.credential_version, error=SecretStoreError("secret_access_denied")
                 )
             elif key not in credentials and key not in pending:
+                previous = observed.get(key) if observed is not None else None
+                refresh_missing = store is not None and (previous is None or previous[0][1] != store.version)
                 pending[key] = group.create_task(_resolve(runtime, row, store, refresh_missing=refresh_missing))
     for key, task in pending.items():
         credentials.setdefault(key, task.result())
@@ -124,7 +130,7 @@ async def _resolve(
     try:
         if row.source == "inline":
             assert row.value is not None
-            resolved = runtime.secret_resolver.inline(row.value, external.secret_location(row, "value"))
+            resolved = resolve_inline(runtime.keys, row.value, external.secret_location(row, "value"))
         else:
             assert store is not None
             if (
@@ -137,24 +143,25 @@ async def _resolve(
                 resolved = await external.resolve_external(
                     runtime.secret_stores, runtime.secret_resolver, row, store, bypass_cache=absent
                 )
-            assert resolved.tag is not None
-            if resolved.tag != row.external_tag:
+            if not resolved.cached:
                 committed = await external.commit_observation(
-                    runtime.storage, runtime.redis, row, store.version, resolved.tag
+                    runtime.storage, runtime.redis, runtime.secret_resolver, row, store.version, resolved
                 )
                 if committed is None:
                     raise SecretStoreError("secret_store_unavailable", retryable=True)
-                outcome = replace(outcome, version=committed.credential_version)
+                outcome = replace(outcome, version=committed.row.credential_version)
         return replace(outcome, value=resolved.value)
     except TimeoutError:
         return replace(outcome, error=SecretStoreError("secret_store_timeout", retryable=True))
     except SecretStoreError as error:
         if error.code == "secret_not_found":
             assert store is not None
-            committed = await external.commit_observation(runtime.storage, runtime.redis, row, store.version, None)
+            committed = await external.commit_observation(
+                runtime.storage, runtime.redis, runtime.secret_resolver, row, store.version, None
+            )
             if committed is None:
                 return replace(outcome, error=SecretStoreError("secret_store_unavailable", retryable=True))
-            return replace(outcome, version=committed.credential_version, removal="not_found")
+            return replace(outcome, version=committed.row.credential_version, removal="not_found")
         return replace(outcome, error=error)
 
 

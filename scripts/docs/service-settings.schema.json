@@ -2657,8 +2657,10 @@
           "type": "array"
         },
         "profiles": {
-          "additionalProperties": {
-            "$ref": "#/$defs/SecretProfile"
+          "patternProperties": {
+            "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$": {
+              "$ref": "#/$defs/SecretProfile"
+            }
           },
           "title": "Profiles",
           "type": "object"
@@ -2680,6 +2682,13 @@
           "default": 5.0,
           "minimum": 0,
           "title": "Burst Cache Seconds",
+          "type": "number"
+        },
+        "operation_seconds": {
+          "default": 5.0,
+          "maximum": 60,
+          "minimum": 1,
+          "title": "Operation Seconds",
           "type": "number"
         }
       },

@@ -331,12 +331,13 @@ description: Service 设置的每个字段，及其环境变量、类型、范�
 
 ## `secrets`
 
-| 设置项                        | 环境变量                            | 类型 / 选项 | 约束与默认值             |
-| ----------------------------- | ----------------------------------- | ----------- | ------------------------ |
-| `secrets.allowed_origins`     | `A13N_SECRETS__ALLOWED_ORIGINS`     | 字符串数组  | default=[]               |
-| `secrets.profiles`            | `A13N_SECRETS__PROFILES`            | 对象        | —                        |
-| `secrets.refresh_seconds`     | `A13N_SECRETS__REFRESH_SECONDS`     | 数字或 null | minimum=1; default=300.0 |
-| `secrets.burst_cache_seconds` | `A13N_SECRETS__BURST_CACHE_SECONDS` | 数字        | minimum=0; default=5.0   |
+| 设置项                        | 环境变量                            | 类型 / 选项 | 约束与默认值                       |
+| ----------------------------- | ----------------------------------- | ----------- | ---------------------------------- |
+| `secrets.allowed_origins`     | `A13N_SECRETS__ALLOWED_ORIGINS`     | 字符串数组  | default=[]                         |
+| `secrets.profiles`            | `A13N_SECRETS__PROFILES`            | 对象        | —                                  |
+| `secrets.refresh_seconds`     | `A13N_SECRETS__REFRESH_SECONDS`     | 数字或 null | minimum=1; default=300.0           |
+| `secrets.burst_cache_seconds` | `A13N_SECRETS__BURST_CACHE_SECONDS` | 数字        | minimum=0; default=5.0             |
+| `secrets.operation_seconds`   | `A13N_SECRETS__OPERATION_SECONDS`   | 数字        | minimum=1; maximum=60; default=5.0 |
 
 ## `connector_events`
 

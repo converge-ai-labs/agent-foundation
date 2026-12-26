@@ -153,7 +153,7 @@ async def test_store(
             raise disabled(row.KIND, row.id)
     try:
         bound = stores.bind(row)
-        async with asyncio.timeout(5), bound.backend(keys) as backend:
+        async with asyncio.timeout(stores.settings.operation_seconds), bound.backend(keys) as backend:
             await backend.probe()
     except TimeoutError:
         raise upstream_error(SecretStoreError("secret_store_timeout", retryable=True), "store_id") from None

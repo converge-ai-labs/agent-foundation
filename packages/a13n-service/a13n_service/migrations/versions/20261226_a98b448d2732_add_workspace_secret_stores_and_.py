@@ -1,6 +1,6 @@
 """Add workspace secret stores and external egress credentials
 
-Revision ID: 5b1bc919fb7b
+Revision ID: a98b448d2732
 Revises: d25713666af8
 """
 
@@ -8,7 +8,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "5b1bc919fb7b"
+revision = "a98b448d2732"
 down_revision = "d25713666af8"
 branch_labels = None
 depends_on = None
@@ -104,6 +104,10 @@ def upgrade() -> None:
         sa.Column("secret_ref", postgresql.JSONB(none_as_null=True, astext_type=sa.Text()), nullable=True),
     )
     op.add_column("egress_credentials", sa.Column("external_tag", sa.String(length=64), nullable=True))
+    op.add_column(
+        "egress_credentials",
+        sa.Column("external_observation_version", sa.BigInteger(), server_default=sa.text("0"), nullable=False),
+    )
     op.drop_constraint(op.f("ck_egress_credentials_state"), "egress_credentials", type_="check")
     op.create_check_constraint(
         op.f("ck_egress_credentials_source"), "egress_credentials", "source IN ('inline', 'external')"
@@ -121,7 +125,7 @@ def upgrade() -> None:
     op.execute("DROP TRIGGER stamp_resource ON egress_credentials")
     op.execute("""
         CREATE TRIGGER stamp_resource BEFORE UPDATE ON egress_credentials FOR EACH ROW
-        WHEN ((to_jsonb(OLD) - '{external_tag}'::text[]) IS DISTINCT FROM (to_jsonb(NEW) - '{external_tag}'::text[]))
+        WHEN ((to_jsonb(OLD) - '{external_tag,external_observation_version}'::text[]) IS DISTINCT FROM (to_jsonb(NEW) - '{external_tag,external_observation_version}'::text[]))
         EXECUTE FUNCTION stamp_resource()
     """)
     op.create_index(
@@ -197,6 +201,7 @@ def downgrade() -> None:
         table_name="egress_credentials",
         postgresql_where=sa.text("secret_store_id IS NOT NULL"),
     )
+    op.drop_column("egress_credentials", "external_observation_version")
     op.drop_column("egress_credentials", "external_tag")
     op.drop_column("egress_credentials", "secret_ref")
     op.drop_column("egress_credentials", "secret_store_id")

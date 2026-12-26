@@ -324,7 +324,7 @@ async def open_runtime(
     stack.push_async_callback(metrics_queries.close)
     keys = _key_ring(config.encryption)
     secret_stores = SecretStores(SecretStoreRegistry.from_factories(distribution.secret_stores), config.secrets)
-    secret_resolver = SecretResolver(keys, config.secrets.burst_cache_seconds)
+    secret_resolver = SecretResolver(keys, config.secrets.burst_cache_seconds, config.secrets.operation_seconds)
     stack.push_async_callback(secret_resolver.aclose)
     stack.push_async_callback(tasks.close, timeout=shutdown_seconds)
     access = distribution.access()

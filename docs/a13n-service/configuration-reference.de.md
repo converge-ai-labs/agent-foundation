@@ -331,12 +331,13 @@ Die Tabellen werden aus `Settings` generiert. Wer diese Definitionen ändert, ge
 
 ## `secrets`
 
-| Einstellung                   | Umgebungsvariable                   | Typ / Werte             | Einschränkungen und Standardwert |
-| ----------------------------- | ----------------------------------- | ----------------------- | -------------------------------- |
-| `secrets.allowed_origins`     | `A13N_SECRETS__ALLOWED_ORIGINS`     | Array von Zeichenketten | default=[]                       |
-| `secrets.profiles`            | `A13N_SECRETS__PROFILES`            | Objekt                  | —                                |
-| `secrets.refresh_seconds`     | `A13N_SECRETS__REFRESH_SECONDS`     | Zahl oder null          | minimum=1; default=300.0         |
-| `secrets.burst_cache_seconds` | `A13N_SECRETS__BURST_CACHE_SECONDS` | Zahl                    | minimum=0; default=5.0           |
+| Einstellung                   | Umgebungsvariable                   | Typ / Werte             | Einschränkungen und Standardwert   |
+| ----------------------------- | ----------------------------------- | ----------------------- | ---------------------------------- |
+| `secrets.allowed_origins`     | `A13N_SECRETS__ALLOWED_ORIGINS`     | Array von Zeichenketten | default=[]                         |
+| `secrets.profiles`            | `A13N_SECRETS__PROFILES`            | Objekt                  | —                                  |
+| `secrets.refresh_seconds`     | `A13N_SECRETS__REFRESH_SECONDS`     | Zahl oder null          | minimum=1; default=300.0           |
+| `secrets.burst_cache_seconds` | `A13N_SECRETS__BURST_CACHE_SECONDS` | Zahl                    | minimum=0; default=5.0             |
+| `secrets.operation_seconds`   | `A13N_SECRETS__OPERATION_SECONDS`   | Zahl                    | minimum=1; maximum=60; default=5.0 |
 
 ## `connector_events`
 

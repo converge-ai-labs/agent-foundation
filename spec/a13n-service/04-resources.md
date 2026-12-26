@@ -517,7 +517,7 @@ An egress credential supplies a workspace-owned, write-only token to a controlle
 ```text
 egress_credentials   (ecred_)
   id  organization_id  workspace_id  name  description  app_id NULL  allowed_hosts JSONB
-  source  value JSONB NULL  secret_store_id NULL  secret_ref JSONB NULL  external_tag NULL
+  source  value JSONB NULL  secret_store_id NULL  secret_ref JSONB NULL  external_tag NULL  external_observation_version
   state  credential_version  version  created_by_id  updated_by_id  created_at  updated_at  revoked_at NULL
   UNIQUE (workspace_id, id)
   source IN ('inline', 'external')  state IN ('active', 'revoked')
@@ -528,7 +528,9 @@ egress_credentials   (ecred_)
 
 Create and rotate accept exactly one of `value` or `secret_ref: {store_id, key, field?, version?}`. Create starts at credential version 1. Rotation (`PUT /egress-credentials/{id}/value`) replaces either source with either source and advances `credential_version`. External writes verify the enabled store and selector under workspace authority, resolve the value outside the read session, and commit the reference and initial tag only if the store is still current. The plaintext is discarded. `PATCH` edits name and description without advancing the credential version. `POST /egress-credentials/{id}/revoke` clears all value and reference fields, releases the store reference, records `revoked_at`, and advances the credential version. Revocation is final and rows remain in inventory. Edits, rotation and revocation require `If-Match`.
 
-`POST /egress-credentials/{id}/sync` wakes existing Session owners without resolving a value or changing a version. `POST /egress-credentials/{id}/refresh` requires `write` and no `If-Match`. It freshly resolves an active external value and returns `202` with the resource view; inline and revoked credentials return `409`. A changed tag advances the credential version if the previous tag, credential version and enabled store version still match. Service records `egress_credential.refresh` and publishes a post-commit wakeup. An unchanged tag keeps the ETag and version and still wakes owners that need to retry. Service rejects superseded refresh results rather than persisting stale observations. Session application is asynchronous and reported separately by [Environments](06-environments.md#session-credentials).
+`POST /egress-credentials/{id}/sync` wakes existing Session owners without resolving a value or changing a version. `POST /egress-credentials/{id}/refresh` requires `write` and no `If-Match`. It freshly resolves an active external value and returns `202` with the resource view; inline and revoked credentials return `409`. A confirmed upstream absence is accepted and clears the tag. New and replacement references still require a resolvable value.
+
+Fresh observations advance a private counter fenced by the previous observation and credential versions and the enabled store version. Only a changed tag advances the credential version and records `egress_credential.refresh`. Concurrent observations of the same value can adopt the committed version; superseded observations that disagree return `409`. Explicit refresh wakes owners even when the ETag and credential version stay unchanged. Session application is asynchronous and reported separately by [Environments](06-environments.md#session-credentials).
 
 `app_id` is immutable; `NULL` denotes operator ownership. An enabled installed App manages only its own inline credentials through the [App SDK](15-app-plugins.md#app-sdk). Operator metadata changes, rotation and revocation of an App-owned credential return `409 app_managed_credential`. Management reads are admitted to MCP. Writes, sync and refresh are excluded from management MCP and Run platform tools. Audit details carry changed field names or the credential version.
 

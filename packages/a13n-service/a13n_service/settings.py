@@ -53,7 +53,7 @@ from a13n_service.providers.model_settings import (
     DefaultCacheRetention,
     OpenAICacheRetention,
 )
-from a13n_service.providers.secret_stores.definition import SecretPath, normalize_origin, safe_path
+from a13n_service.providers.secret_stores.definition import ProfileName, SecretPath, normalize_origin, safe_path
 from a13n_service.providers.tools.mcp_catalog import McpServers
 from a13n_service.providers.traces import TraceProvider
 from a13n_service.providers.traces.langfuse import Langfuse
@@ -1059,9 +1059,9 @@ class SecretProfile(Section):
     @model_validator(mode="after")
     def workspace_scope(self) -> "SecretProfile":
         template = self.key_prefix_template
-        if bool(template) == bool(self.workspace_bindings):
+        if (template is not None) == bool(self.workspace_bindings):
             raise ValueError("Secret profile requires exactly one of key_prefix_template or workspace_bindings")
-        if template:
+        if template is not None:
             if "{workspace_id}" not in template:
                 raise ValueError("Secret profile template must contain {workspace_id}")
             scope = template.replace("{workspace_id}", "ws_placeholder")
@@ -1086,9 +1086,15 @@ class Secrets(Section):
     """Outbound secret-store trust, operator profiles and refresh cadence."""
 
     allowed_origins: tuple[str, ...] = ()
-    profiles: dict[str, SecretProfile] = Field(default_factory=dict)
+    profiles: dict[ProfileName, SecretProfile] = Field(default_factory=dict)
     refresh_seconds: float | None = Field(default=300.0, ge=1, allow_inf_nan=False)
     burst_cache_seconds: float = Field(default=5.0, ge=0, allow_inf_nan=False)
+    operation_seconds: float = Field(default=5.0, ge=1, le=60)
+
+    @field_validator("refresh_seconds", mode="before")
+    @classmethod
+    def disable_polling(cls, value: Any) -> Any:
+        return None if isinstance(value, str) and value.strip() in {"", "null"} else value
 
     @field_validator("allowed_origins")
     @classmethod

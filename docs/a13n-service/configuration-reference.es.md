@@ -337,6 +337,7 @@ Las tablas se generan a partir de `Settings`. Si modificas esas definiciones, vu
 | `secrets.profiles`            | `A13N_SECRETS__PROFILES`            | objeto           | —                                    |
 | `secrets.refresh_seconds`     | `A13N_SECRETS__REFRESH_SECONDS`     | número o null    | minimum=1; default=300.0             |
 | `secrets.burst_cache_seconds` | `A13N_SECRETS__BURST_CACHE_SECONDS` | número           | minimum=0; default=5.0               |
+| `secrets.operation_seconds`   | `A13N_SECRETS__OPERATION_SECONDS`   | número           | minimum=1; maximum=60; default=5.0   |
 
 ## `connector_events`
 

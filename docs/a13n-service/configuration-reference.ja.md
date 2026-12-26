@@ -331,12 +331,13 @@ description: Service の設定項目を網羅し、それぞれの環境変数�
 
 ## `secrets`
 
-| 設定項目                      | 環境変数                            | 型・選択肢      | 制約とデフォルト値       |
-| ----------------------------- | ----------------------------------- | --------------- | ------------------------ |
-| `secrets.allowed_origins`     | `A13N_SECRETS__ALLOWED_ORIGINS`     | 文字列の配列    | default=[]               |
-| `secrets.profiles`            | `A13N_SECRETS__PROFILES`            | オブジェクト    | —                        |
-| `secrets.refresh_seconds`     | `A13N_SECRETS__REFRESH_SECONDS`     | 数値または null | minimum=1; default=300.0 |
-| `secrets.burst_cache_seconds` | `A13N_SECRETS__BURST_CACHE_SECONDS` | 数値            | minimum=0; default=5.0   |
+| 設定項目                      | 環境変数                            | 型・選択肢      | 制約とデフォルト値                 |
+| ----------------------------- | ----------------------------------- | --------------- | ---------------------------------- |
+| `secrets.allowed_origins`     | `A13N_SECRETS__ALLOWED_ORIGINS`     | 文字列の配列    | default=[]                         |
+| `secrets.profiles`            | `A13N_SECRETS__PROFILES`            | オブジェクト    | —                                  |
+| `secrets.refresh_seconds`     | `A13N_SECRETS__REFRESH_SECONDS`     | 数値または null | minimum=1; default=300.0           |
+| `secrets.burst_cache_seconds` | `A13N_SECRETS__BURST_CACHE_SECONDS` | 数値            | minimum=0; default=5.0             |
+| `secrets.operation_seconds`   | `A13N_SECRETS__OPERATION_SECONDS`   | 数値            | minimum=1; maximum=60; default=5.0 |
 
 ## `connector_events`
 
