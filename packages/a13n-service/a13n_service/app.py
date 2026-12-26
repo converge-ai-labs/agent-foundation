@@ -66,8 +66,11 @@ from a13n_service.platform_artifact import validate_artifact_catalog
 from a13n_service.providers.environments import offered
 from a13n_service.providers.metrics import Queries
 from a13n_service.providers.registry import ProviderTypeRef, Registry
+from a13n_service.providers.secret_stores.definition import SecretStoreRegistry
 from a13n_service.provisioning.service import Initializer
 from a13n_service.resources.models.catalog import ModelsDevCatalog, catalog_channels, run_official_catalog
+from a13n_service.resources.secret_stores.backends import SecretStores
+from a13n_service.resources.secret_stores.resolver import SecretResolver
 from a13n_service.runs.environments.clients.routing import Routing
 from a13n_service.runs.environments.clients.tables import ClientSettingsRow
 from a13n_service.runs.environments.egress.synchronization import Synchronizer as CredentialSynchronizer
@@ -319,9 +322,15 @@ async def open_runtime(
         max_bytes=config.monitoring.query_bytes,
     )
     stack.push_async_callback(metrics_queries.close)
+    keys = _key_ring(config.encryption)
+    secret_stores = SecretStores(SecretStoreRegistry.from_factories(distribution.secret_stores), config.secrets)
+    secret_resolver = SecretResolver(keys, config.secrets.burst_cache_seconds, config.secrets.operation_seconds)
+    stack.push_async_callback(secret_resolver.aclose)
     stack.push_async_callback(tasks.close, timeout=shutdown_seconds)
     access = distribution.access()
     runtime = Runtime(
+        secret_stores=secret_stores,
+        secret_resolver=secret_resolver,
         storage=storage,
         supervisor_storage=supervisor_storage,
         objects=objects,
@@ -329,7 +338,7 @@ async def open_runtime(
         tasks=tasks,
         redis=redis,
         client_routing=client_routing,
-        keys=_key_ring(config.encryption),
+        keys=keys,
         settings=config,
         registry=registry,
         platform_mounts=platform_files.mounts,

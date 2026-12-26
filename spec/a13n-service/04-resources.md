@@ -502,26 +502,37 @@ A template is created enabled. `PATCH` (with `If-Match`) may change `provider_id
 
 Automatically provisioned templates have null creator/updater until a user changes them ([09](09-runtime.md#workspace-provisioning)).
 
+## Secret Stores
+
+A Secret Store is a workspace-owned source of external values, registered once and referenced by egress credentials. Its `sstore_` row contains workspace and organization IDs, name, description, type, optional profile, normalized configuration, optional encrypted authentication, enabled state, version, and creation/update evidence. A composite workspace key scopes references. A row takes either workspace-supplied authentication or an operator profile bound to that workspace.
+
+Workspace `write` controls creation, updates, and deletion. Type and profile are immutable. `PATCH` and `DELETE` require `If-Match`. A workspace-supplied configuration can change only in the same request as a complete replacement credential. A profile supplies both configuration and authentication, so its row permits only name, description, and enabled changes. Deletion of a referenced store returns `409` with reason `secret_store_in_use`.
+
+Workspace `read` permits list, detail, and discovery of registered type schemas and bound profile names. Reads exclude authentication and profile-owned configuration. Workspace `run` permits a bounded authentication probe outside the transaction; it accesses no selected value and reports only a classified failure. The three reads are admitted to management MCP. Writes and probes are excluded from MCP and Run platform tools.
+
 ## Egress credentials
 
-An egress credential is a workspace-owned, write-only static token for a controlled Envd Session. It is independent of provider accounts, connection authorization and the daemon transport credential. Workspace `write` manages operator-owned credentials; workspace `run` permits execution to reference either ownership kind. A stored Agent reference grants no authority. The workspace is the credential-use trust boundary; there is no per-credential ACL.
+An egress credential supplies a workspace-owned, write-only token to a controlled Envd Session. Workspace `write` manages operator-owned credentials; workspace `run` can select either ownership kind. The workspace is the credential-use trust boundary.
 
-```
+```text
 egress_credentials   (ecred_)
-  id  organization_id  workspace_id  name  description  app_id NULL  allowed_hosts JSONB  value JSONB NULL
+  id  organization_id  workspace_id  name  description  app_id NULL  allowed_hosts JSONB
+  source  value JSONB NULL  secret_store_id NULL  secret_ref JSONB NULL  external_tag NULL  external_observation_version
   state  credential_version  version  created_by_id  updated_by_id  created_at  updated_at  revoked_at NULL
   UNIQUE (workspace_id, id)
-  state IN ('active', 'revoked')
+  source IN ('inline', 'external')  state IN ('active', 'revoked')
   credential_version > 0  version > 0
 ```
 
-`allowed_hosts` is a normalized, deduplicated list of 1–256 exact ASCII DNS names. IP addresses, URLs and wildcards are refused. It is immutable: changing a credential's permitted destinations requires a new resource and explicit reference changes. `value` is a token of 1–8192 UTF-8 bytes without ASCII control characters, encrypted for its exact row and column under [credential encryption](03-tenancy.md#credential-encryption). Resource reads, audit details, traces and errors never contain its plaintext, ciphertext or Envd sentinel.
+`allowed_hosts` is an immutable set of 1–256 normalized exact ASCII DNS names. Both inline and external values must contain 1–8192 UTF-8 bytes without ASCII control characters. An active inline row holds only its encrypted `value`. An active external row holds the same-workspace store ID and an encrypted reference containing the store ID, selector, and random per-reference tag key. Service uses the key to compute an HMAC-SHA256 change tag of the resolved value. A null tag on an active external row records confirmed upstream absence. The credential version advances on transitions to and from absence and on referenced store configuration, authentication, or enablement changes. These versions fence Session reconciliation even if a wakeup is lost. Reads expose `source` and `secret_store_id`, never values, selectors, envelopes, tags, or sentinels.
 
-`POST /egress-credentials` creates an active credential at credential version 1. `GET` lists it newest-first or reads one resource. `PATCH` edits only name and description. `PUT /egress-credentials/{id}/value` replaces the encrypted value and increments `credential_version`; `POST /egress-credentials/{id}/revoke` clears the value, records `revoked_at` and increments the same counter. Both return 202 after database commit: saving a version does not prove that every existing Session has applied it. Mutations of an existing resource require its `If-Match`. Metadata edits advance only the ordinary resource version; encryption-key rewrapping does not itself rotate the upstream token. Revocation is final and retained resources are not hard-deleted.
+Create and rotate accept exactly one of `value` or `secret_ref: {store_id, key, field?, version?}`. Create starts at credential version 1. Rotation (`PUT /egress-credentials/{id}/value`) replaces either source with either source and advances `credential_version`. External writes verify the enabled store and selector under workspace authority, resolve the value outside the read session, and commit the reference and initial tag only if the store is still current. The plaintext is discarded. `PATCH` edits name and description without advancing the credential version. `POST /egress-credentials/{id}/revoke` clears all value and reference fields, releases the store reference, records `revoked_at`, and advances the credential version. Revocation is final and rows remain in inventory. Edits, rotation and revocation require `If-Match`.
 
-`app_id` is nullable, immutable metadata. `NULL` denotes an operator-owned credential. An installed App enabled for the organization can create, rotate and revoke only its own credentials through the [App SDK](15-app-plugins.md#app-sdk). The ordinary list/detail and synchronization request retain their existing permissions; operator metadata changes, rotation and revocation return `409 app_managed_credential` for an App-owned credential. App mutations record the acting principal and App ID in audit, and value changes publish the same post-commit version hint as operator changes.
+`POST /egress-credentials/{id}/sync` wakes existing Session owners without resolving a value or changing a version. `POST /egress-credentials/{id}/refresh` requires `write` and no `If-Match`. It freshly resolves an active external value and returns `202` with the resource view; inline and revoked credentials return `409`. A confirmed upstream absence is accepted and clears the tag. New and replacement references still require a resolvable value.
 
-Management reads are explicitly admitted to MCP. Credential writes are excluded from management MCP and Run platform tools. Audit actions are `egress_credential.create`, `.update`, `.rotate` and `.revoke`; details contain changed field names or the credential version, never the value. Envd Session references, application evidence and lifecycle are owned by [Environments](06-environments.md).
+Fresh observations advance a private counter fenced by the previous observation and credential versions and the enabled store version. Only a changed tag advances the credential version and records `egress_credential.refresh`. Concurrent observations of the same value can adopt the committed version; superseded observations that disagree return `409`. Explicit refresh wakes owners even when the ETag and credential version stay unchanged. Session application is asynchronous and reported separately by [Environments](06-environments.md#session-credentials).
+
+`app_id` is immutable; `NULL` denotes operator ownership. An enabled installed App manages only its own inline credentials through the [App SDK](15-app-plugins.md#app-sdk). Operator metadata changes, rotation and revocation of an App-owned credential return `409 app_managed_credential`. Management reads are admitted to MCP. Writes, sync and refresh are excluded from management MCP and Run platform tools. Audit details carry changed field names or the credential version.
 
 ## Connector event configuration
 

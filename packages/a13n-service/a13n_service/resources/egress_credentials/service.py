@@ -5,17 +5,18 @@ from datetime import UTC, datetime
 from functools import partial
 
 from pydantic import SecretStr
+from pydantic.experimental.missing_sentinel import MISSING
 from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra import cursors
-from a13n_service.infra.crypto import Envelope, KeyRing, SecretLocation
+from a13n_service.infra.crypto import KeyRing
 from a13n_service.infra.db import Storage, after_commit, assign, short_session, transaction
 from a13n_service.infra.errors import at_field, conflict, invalid, not_found
 from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import new_object_id
-from a13n_service.resources.egress_credentials.notifications import notify
+from a13n_service.resources.egress_credentials import external
 from a13n_service.resources.egress_credentials.schemas import (
     Credential,
     CredentialCreate,
@@ -25,24 +26,24 @@ from a13n_service.resources.egress_credentials.schemas import (
     SecretReference,
 )
 from a13n_service.resources.egress_credentials.tables import CredentialRow
+from a13n_service.resources.egress_signals import notify
 from a13n_service.resources.rows import audit_row, find_row, given, record_update
+from a13n_service.resources.secret_stores.backends import SecretStores
+from a13n_service.resources.secret_stores.resolver import SecretResolver, resolve_inline
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, Verb, WorkspaceScope, authorize
-
-
-def location(row: CredentialRow) -> SecretLocation:
-    return SecretLocation(row.organization_id, "egress_credentials", "value", row.id)
-
-
-def reveal(keys: KeyRing, row: CredentialRow) -> SecretStr:
-    require_active(row)
-    assert row.value is not None
-    return SecretStr(keys.reveal(Envelope.model_validate(row.value), location(row)).decode())
 
 
 def require_active(row: CredentialRow) -> None:
     if row.state != "active":
         raise conflict(row.KIND, row.id, "credential_revoked")
+
+
+def reveal(keys: KeyRing, row: CredentialRow) -> SecretStr:
+    """Reveal an inline value; Session resolution also supports external references."""
+    require_active(row)
+    assert row.value is not None
+    return resolve_inline(keys, row.value, external.secret_location(row, "value")).value
 
 
 async def validate_references(
@@ -78,11 +79,23 @@ async def validate_references(
 
 
 async def create_credential(
-    storage: Storage, keys: KeyRing, actor: Principal, workspace_id: str, body: CredentialCreate
+    storage: Storage,
+    keys: KeyRing,
+    actor: Principal,
+    workspace_id: str,
+    body: CredentialCreate,
+    *,
+    stores: SecretStores | None = None,
+    resolver: SecretResolver | None = None,
 ) -> Credential:
+    verified = None
+    if body.secret_ref is not MISSING:
+        assert stores is not None and resolver is not None
+        verified = await external.preflight(storage, stores, resolver, actor, workspace_id, body.secret_ref)
     async with transaction(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "write")
-        return await insert_credential(session, keys, actor, scope, body)
+        await external.require_current_store(session, scope, verified)
+        return await insert_credential(session, keys, actor, scope, body, verified=verified)
 
 
 async def insert_credential(
@@ -93,6 +106,7 @@ async def insert_credential(
     body: CredentialCreate,
     *,
     app_id: str | None = None,
+    verified: external.Preflight | None = None,
 ) -> Credential:
     row = CredentialRow(
         id=new_object_id("ecred"),
@@ -105,11 +119,26 @@ async def insert_credential(
         created_by_id=actor.id,
         updated_by_id=actor.id,
     )
-    row.value = keys.protect(body.value.get_secret_value().encode(), location(row)).model_dump(mode="json")
+    set_value(row, keys, body, verified)
     session.add(row)
     audit_credential(session, actor, row, "create", version=1)
     await session.flush()
     return Credential.model_validate(row)
+
+
+def set_value(row: CredentialRow, keys: KeyRing, body: CredentialRotation, verified: external.Preflight | None) -> None:
+    if verified is not None:
+        assert row.app_id is None
+        verified.set_value(row, keys)
+        return
+    assert body.value is not MISSING
+    row.source = "inline"
+    row.secret_store_id = None
+    row.secret_ref = None
+    row.external_tag = None
+    row.value = keys.protect(body.value.get_secret_value().encode(), external.secret_location(row, "value")).model_dump(
+        mode="json"
+    )
 
 
 def audit_credential(session: AsyncSession, actor: Principal, row: CredentialRow, verb: str, *, version: int) -> None:
@@ -182,13 +211,26 @@ async def rotate_credential(
     *,
     if_match: str | None,
     redis: Redis,
+    stores: SecretStores | None = None,
+    resolver: SecretResolver | None = None,
 ) -> Credential:
+    verified = None
+    if body.secret_ref is not MISSING:
+        assert stores is not None and resolver is not None
+        async with short_session(storage) as session:
+            scope = await workspace_scope(session, actor, workspace_id, "write")
+            row = await find_row(session, actor, CredentialRow, scope, credential_id, "write")
+            require_operator_managed(row)
+            require_match(if_match, row.id, row.version)
+            require_active(row)
+        verified = await external.preflight(storage, stores, resolver, actor, workspace_id, body.secret_ref)
     async with transaction(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "write")
+        await external.require_current_store(session, scope, verified)
         row = await find_row(session, actor, CredentialRow, scope, credential_id, "write", lock=True)
         require_operator_managed(row)
         require_match(if_match, row.id, row.version)
-        return await rotate_locked(session, keys, actor, row, body, redis=redis)
+        return await rotate_locked(session, keys, actor, row, body, redis=redis, verified=verified)
 
 
 async def rotate_locked(
@@ -199,9 +241,10 @@ async def rotate_locked(
     body: CredentialRotation,
     *,
     redis: Redis,
+    verified: external.Preflight | None = None,
 ) -> Credential:
     require_active(row)
-    row.value = keys.protect(body.value.get_secret_value().encode(), location(row)).model_dump(mode="json")
+    set_value(row, keys, body, verified)
     return await record_value_change(session, actor, row, "rotate", redis=redis)
 
 
@@ -219,6 +262,9 @@ async def revoke_credential(
 async def revoke_locked(session: AsyncSession, actor: Principal, row: CredentialRow, *, redis: Redis) -> Credential:
     require_active(row)
     row.value = None
+    row.secret_store_id = None
+    row.secret_ref = None
+    row.external_tag = None
     row.state = "revoked"
     row.revoked_at = datetime.now(UTC)
     return await record_value_change(session, actor, row, "revoke", redis=redis)

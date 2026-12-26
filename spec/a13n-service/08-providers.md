@@ -202,6 +202,14 @@ The ordinary Provider API allows writers to change the name or enabled setting a
 
 For the first rollout introducing these lifecycle changes, drain old control processes or temporarily disable managed Cloudflare provisioning across control replicas. Enable it on the new release after all old control replicas are stopped, because they do not understand upgrade states or cancellation requests. Installed Cloudflare Providers remain available during this cutover. Later gateway bundle changes advance the gateway revision.
 
+## Secret Store backends
+
+The distribution owns a separate registry for [Secret Stores](04-resources.md#secret-stores). Definitions declare typed configuration and authentication schemas, selector rules, resolution and probes. App provider registrations cannot extend this registry. Selectors carry a key and optional field and version. Path components exclude empty segments, `.` and `..`, percent encoding, backslashes, control characters, and surrounding whitespace.
+
+The `vault_kv2` backend supports HashiCorp Vault and OpenBao. It reads a string field under `data.data` at a KV v2 mount, optionally scoped by namespace, configured key prefix, and operator profile workspace scope. Resolution requires `metadata.destroyed` to be false and `metadata.deletion_time` to be empty. Use KV mounts without scheduled version deletion for values that must stay resolvable before their scheduled expiry. It accepts a token, AppRole, or a Kubernetes JWT. AppRole and Kubernetes client tokens are cached for up to 60 seconds, scoped to the store version, and invalidated on authentication refusal. Kubernetes JWT login reads an operator-selected token file and is available only through an operator profile. Supply a token projection with the Vault role’s configured audience and mount it into each resolving Service process at `token_file`.
+
+Requests use direct guarded transport, a pinned origin, a deadline, no redirects, and at most 256 KiB of response data. The origin configured in an operator profile and origins listed in `secrets.allowed_origins` may use private network addresses. Other origins require public network addresses. HTTP is limited to trusted loopback origins, and cloud metadata addresses are blocked. Errors classify missing secrets, missing fields, invalid format, denied access or endpoint, timeout, and unavailable service without carrying the upstream body or credentials.
+
 ## Trace backends
 
 The trace backend is operator configuration, not a provider resource or registry kind. The `telemetry` settings select one backend (`trace_backend`: `none`, `langfuse` or `logfire`) with its `trace_url` and keys, and that one backend is both the export target of Harness spans ([12](12-observability.md#traces)) and the source of trace queries ([07](07-facts-and-delivery.md#trace-query)).

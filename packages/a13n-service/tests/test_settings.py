@@ -30,6 +30,28 @@ def test_environment_overrides_the_file_and_unknown_keys_fail(
         load_settings(config)
 
 
+@pytest.mark.parametrize("value", ["null", ""])
+def test_secret_store_polling_can_be_disabled_by_environment(value, monkeypatch, clean_environment):
+    assert load_settings().secrets.refresh_seconds == 300.0
+    monkeypatch.setenv("A13N_SECRETS__REFRESH_SECONDS", value)
+    monkeypatch.setenv("A13N_SECRETS__OPERATION_SECONDS", "12.5")
+    settings = load_settings()
+    assert settings.secrets.refresh_seconds is None
+    assert settings.secrets.operation_seconds == 12.5
+
+
+def test_invalid_secret_store_profile_names_fail_settings_load(monkeypatch, clean_environment):
+    profile = {
+        "type": "vault_kv2",
+        "config": {"url": "https://example.com"},
+        "credential": {"mode": "token", "token": "fixture-token"},
+        "key_prefix_template": "tenant/{workspace_id}",
+    }
+    monkeypatch.setenv("A13N_SECRETS__PROFILES", json.dumps({"bad/name": profile}))
+    with pytest.raises(ValidationError, match="string_pattern_mismatch"):
+        load_settings()
+
+
 def test_composer_prefers_claude_5_6_with_existing_fallbacks(clean_environment: None) -> None:
     assert load_settings().composer.models == (
         "claude-opus-5-6",

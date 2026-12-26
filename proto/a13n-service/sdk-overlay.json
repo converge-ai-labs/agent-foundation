@@ -1248,6 +1248,22 @@
       ],
       "workspace_scoped": true
     },
+    "create_secret_store": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "secret_stores"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/secret-stores",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
     "create_service_account": {
       "idempotency_key": false,
       "if_match": "none",
@@ -1871,6 +1887,23 @@
       ],
       "pagination": "none",
       "path": "/api/v1/memories/{memory_id}/records/{record_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "delete_secret_store": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "secret_stores",
+        "{store_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/secret-stores/{store_id}",
       "retry": "none",
       "sdk_method": "delete",
       "success_statuses": [
@@ -3524,6 +3557,23 @@
       ],
       "workspace_scoped": true
     },
+    "get_secret_store": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "secret_stores",
+        "{store_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/secret-stores/{store_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "get_service_account": {
       "idempotency_key": false,
       "if_match": "none",
@@ -5056,6 +5106,38 @@
       ],
       "workspace_scoped": true
     },
+    "list_secret_store_types": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "secret_stores"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/secret-store-types",
+      "retry": "safe_read",
+      "sdk_method": "list_types",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_secret_stores": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "secret_stores"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/secret-stores",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "list_service_account_connections": {
       "idempotency_key": false,
       "if_match": "none",
@@ -6216,6 +6298,24 @@
       "path": "/api/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}/redeliver",
       "retry": "none",
       "sdk_method": "redeliver",
+      "success_statuses": [
+        202
+      ],
+      "workspace_scoped": true
+    },
+    "refresh_egress_credential": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments",
+        "egress_credentials",
+        "{credential_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/egress-credentials/{credential_id}/refresh",
+      "retry": "none",
+      "sdk_method": "refresh",
       "success_statuses": [
         202
       ],
@@ -7431,6 +7531,23 @@
       ],
       "workspace_scoped": true
     },
+    "test_secret_store": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "secret_stores",
+        "{store_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/secret-stores/{store_id}/test",
+      "retry": "none",
+      "sdk_method": "test",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
     "test_web_provider": {
       "idempotency_key": false,
       "if_match": "none",
@@ -7997,6 +8114,23 @@
       ],
       "workspace_scoped": true
     },
+    "update_secret_store": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "secret_stores",
+        "{store_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/secret-stores/{store_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "update_service_account": {
       "idempotency_key": false,
       "if_match": "required",
@@ -8318,6 +8452,7 @@
     "realtime",
     "runs",
     "schedules",
+    "secret_stores",
     "sessions",
     "skills",
     "subscriptions",

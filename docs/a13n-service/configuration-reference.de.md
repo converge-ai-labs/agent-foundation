@@ -329,6 +329,16 @@ Die Tabellen werden aus `Settings` generiert. Wer diese Definitionen ändert, ge
 | `providers.google_ai_plan_client_secret`  | `A13N_PROVIDERS__GOOGLE_AI_PLAN_CLIENT_SECRET`              | Zeichenkette oder null                                               | format="password"; default=null                               |
 | `providers.google_ai_plan_redirect_uri`   | `A13N_PROVIDERS__GOOGLE_AI_PLAN_REDIRECT_URI`               | Zeichenkette                                                         | default="http://127.0.0.1:1457/oauth2callback"                |
 
+## `secrets`
+
+| Einstellung                   | Umgebungsvariable                   | Typ / Werte             | Einschränkungen und Standardwert   |
+| ----------------------------- | ----------------------------------- | ----------------------- | ---------------------------------- |
+| `secrets.allowed_origins`     | `A13N_SECRETS__ALLOWED_ORIGINS`     | Array von Zeichenketten | default=[]                         |
+| `secrets.profiles`            | `A13N_SECRETS__PROFILES`            | Objekt                  | —                                  |
+| `secrets.refresh_seconds`     | `A13N_SECRETS__REFRESH_SECONDS`     | Zahl oder null          | minimum=1; default=300.0           |
+| `secrets.burst_cache_seconds` | `A13N_SECRETS__BURST_CACHE_SECONDS` | Zahl                    | minimum=0; default=5.0             |
+| `secrets.operation_seconds`   | `A13N_SECRETS__OPERATION_SECONDS`   | Zahl                    | minimum=1; maximum=60; default=5.0 |
+
 ## `connector_events`
 
 | Einstellung                               | Umgebungsvariable                               | Typ / Werte            | Einschränkungen und Standardwert              |

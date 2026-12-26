@@ -12,8 +12,10 @@ from sqlalchemy.sql.selectable import CTE
 from a13n_service.infra import cursors
 from a13n_service.infra.db import Storage, short_session
 from a13n_service.infra.errors import ServiceError
+from a13n_service.resources.egress_credentials.external import store_join
 from a13n_service.resources.egress_credentials.tables import CredentialRow
 from a13n_service.resources.rows import find_row
+from a13n_service.resources.secret_stores.tables import SecretStoreRow
 from a13n_service.runs.environments.access import find as find_environment
 from a13n_service.runs.environments.bindings import SessionHead
 from a13n_service.runs.environments.contexts import live_owner
@@ -94,11 +96,19 @@ def _status(active: ColumnElement[bool]) -> ColumnElement[str]:
     session_id = descriptor["session_id"].as_string()
     generation = descriptor["generation"].as_string().cast(Numeric(20, 0))
     head_version = head["version"].as_string().cast(BigInteger)
-    failed = func.coalesce(
+    sync_matches = and_(
+        sync["session_id"].as_string() == session_id,
+        sync["device_generation"].as_string().cast(Numeric(20, 0)) == generation,
+    )
+    failed_ids = sync["failed_credential_ids"]
+    credential_failed = func.coalesce(
         and_(
-            sync["session_id"].as_string() == session_id,
-            sync["device_generation"].as_string().cast(Numeric(20, 0)) == generation,
+            sync_matches,
             sync["failures"].as_integer() > 0,
+            or_(
+                func.coalesce(func.jsonb_array_length(failed_ids), 0) == 0,
+                func.jsonb_exists(failed_ids, row.credential_id),
+            ),
         ),
         False,
     )
@@ -124,15 +134,26 @@ def _status(active: ColumnElement[bool]) -> ColumnElement[str]:
         ),
         (
             and_(
-                ~failed,
+                or_(~credential_failed, CredentialRow.state == "revoked", SecretStoreRow.enabled.is_(False)),
                 row.applied_credential_version == CredentialRow.credential_version,
                 row.applied_session_id == session_id,
                 row.applied_device_generation == generation,
             ),
             "applied",
         ),
+        (
+            and_(
+                sync_matches,
+                ~credential_failed,
+                CredentialRow.source == "external",
+                SecretStoreRow.enabled.is_(True),
+                CredentialRow.external_tag.is_(None),
+                row.applied_credential_version.is_(None),
+            ),
+            "applied",
+        ),
         (~active, "on_next_use"),
-        (failed, "retry"),
+        (credential_failed, "retry"),
         else_="pending",
     )
 
@@ -201,10 +222,12 @@ async def _page(
             *order,
             active.label("active"),
             _status(active).label("status"),
+            SecretStoreRow.enabled.is_(False).label("store_disabled"),
         )
         .join(binding, binding_match)
         .join(EnvironmentRow, EnvironmentRow.id == row.environment_id)
         .join(CredentialRow, CredentialRow.id == row.credential_id)
+        .outerjoin(SecretStoreRow, store_join())
         .outerjoin(context, context.thread_id == row.thread_id)
         .where(row.workspace_id == scope.workspace_id)
     )
@@ -236,6 +259,7 @@ async def _page(
             CredentialRow.credential_version,
             page.c.active,
             page.c.status,
+            page.c.store_disabled,
             *summary.c,
         )
         .select_from(summary)
@@ -252,10 +276,12 @@ async def _page(
     )
     rows = [item for item in result if item[0] is not None]
     items = []
-    for reference, raw_head, env_name, name, state, version, active, status, *_counts in rows[:limit]:
+    for reference, raw_head, env_name, name, state, version, active, status, store_disabled, *_counts in rows[:limit]:
         head = SessionHead.model_validate(raw_head) if raw_head is not None else None
         sync = head.egress_sync if head is not None and status == "retry" else None
         native = head.session if head is not None and head.session_version == reference.session_version else None
+        # Keep the acknowledged version in storage for reconciliation; no value is installed for a disabled store.
+        removed = status == "applied" and state == "active" and store_disabled
         items.append(
             SessionCredential(
                 thread_id=reference.thread_id,
@@ -272,12 +298,12 @@ async def _page(
                 status=status,
                 execution_active=active,
                 native_session_id=native.descriptor.session_id if native is not None else None,
-                applied_credential_version=reference.applied_credential_version,
-                applied_session_id=reference.applied_session_id,
+                applied_credential_version=None if removed else reference.applied_credential_version,
+                applied_session_id=None if removed else reference.applied_session_id,
                 applied_device_generation=str(reference.applied_device_generation)
-                if reference.applied_device_generation is not None
+                if not removed and reference.applied_device_generation is not None
                 else None,
-                applied_at=reference.applied_at,
+                applied_at=None if removed else reference.applied_at,
                 error_code=sync.error_code if sync is not None else None,
                 retry_at=sync.retry_at if sync is not None else None,
             )

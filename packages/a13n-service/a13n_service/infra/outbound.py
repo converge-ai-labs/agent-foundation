@@ -151,15 +151,40 @@ async def open_http(
     *,
     timeout: float,
     max_bytes: int,
+    origin: str | None = None,
+    direct_only: bool = False,
     before_request: Callable[[httpx2.Request], Awaitable[None]] | None = None,
     after_response: Callable[[httpx2.Response], Awaitable[None]] | None = None,
-) -> AsyncGenerator[httpx2.AsyncClient]:
+) -> AsyncGenerator[EnvironmentProxyClient]:
     async with _http_client(
         policy,
         timeout=timeout,
-        event_hooks=_request_hooks(policy, max_bytes, before_request=before_request, after_response=after_response),
+        direct_only=direct_only,
+        event_hooks=_request_hooks(
+            policy,
+            max_bytes,
+            before_request=before_request,
+            after_response=after_response,
+            origin=httpx2.URL(origin) if origin is not None else None,
+        ),
     ) as client:
         yield client
+
+
+async def fetch_private(client: EnvironmentProxyClient, request: httpx2.Request) -> httpx2.Response:
+    """Apply the client's guards without logging a sensitive URL or opening a redirect target."""
+    for hook in client.event_hooks["request"]:
+        await hook(request)
+    response = await client.send_private(request)
+    response.request = request
+    try:
+        for hook in client.event_hooks["response"]:
+            await hook(response)
+        if response.is_success:
+            await response.aread()
+        return response
+    finally:
+        await response.aclose()
 
 
 @dataclass(slots=True)
@@ -238,10 +263,14 @@ async def _http_client(
     policy: EndpointPolicy,
     *,
     timeout: float,
+    direct_only: bool = False,
     event_hooks: Mapping[str, list[Callable]] | None = None,
 ) -> AsyncIterator[EnvironmentProxyClient]:
     client = _new_http_client(
-        private_network_access=policy.effective_private_network_access, timeout=timeout, event_hooks=event_hooks
+        private_network_access=policy.effective_private_network_access,
+        timeout=timeout,
+        event_hooks=event_hooks,
+        direct_only=direct_only,
     )
     try:
         yield client
@@ -259,6 +288,7 @@ def _new_http_client(
     *,
     private_network_access: PrivateNetworkAccess,
     timeout: float,
+    direct_only: bool = False,
     event_hooks: Mapping[str, list[Callable]] | None = None,
     cookies: CookieJar | None = None,
     limits: httpx2.Limits = _LIMITS,
@@ -273,6 +303,7 @@ def _new_http_client(
         limits=limits,
         timeout=timeout,
         follow_redirects=False,
+        trust_env=not direct_only,
         headers={"accept-encoding": "identity"},
         event_hooks=event_hooks,
         cookies=cookies,

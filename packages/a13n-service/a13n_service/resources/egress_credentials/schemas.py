@@ -5,10 +5,23 @@ import re
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 from pydantic.experimental.missing_sentinel import MISSING
 
+from a13n_service.infra.errors import PublicInputError
 from a13n_service.infra.ids import ObjectId
+from a13n_service.providers.secret_stores.definition import SecretSelector
+from a13n_service.resources.secret_stores.schemas import StoreId
+from a13n_service.resources.secret_stores.value import secret_value
 
 
 def hostname(value: str) -> str:
@@ -25,13 +38,6 @@ def hostname(value: str) -> str:
     except ValueError:
         return value
     raise ValueError("Credential injection requires a DNS hostname, not an IP address")
-
-
-def secret_value(value: SecretStr) -> SecretStr:
-    raw = value.get_secret_value()
-    if not 1 <= len(raw.encode()) <= 8192 or any(ord(char) < 32 or ord(char) == 127 for char in raw):
-        raise ValueError("Credential must contain 1 to 8192 UTF-8 bytes without control characters")
-    return value
 
 
 type Hosts = Annotated[
@@ -73,19 +79,38 @@ class CredentialDefinition(BaseModel):
     allowed_hosts: Hosts
 
 
-class CredentialCreate(CredentialDefinition):
-    value: CredentialValue = Field(repr=False)
+class ExternalSecretRef(SecretSelector):
+    store_id: StoreId
+
+    def selector(self) -> SecretSelector:
+        return SecretSelector(key=self.key, field=self.field, version=self.version)
+
+
+def _secret_choice(schema: dict) -> None:
+    schema["oneOf"] = [{"required": ["value"]}, {"required": ["secret_ref"]}]
+
+
+class CredentialRotation(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, json_schema_extra=_secret_choice)
+
+    value: CredentialValue | MISSING = Field(default=MISSING, repr=False, json_schema_extra={"writeOnly": True})
+    secret_ref: ExternalSecretRef | MISSING = Field(default=MISSING, repr=False, json_schema_extra={"writeOnly": True})
+
+    @model_validator(mode="after")
+    def one_secret(self):
+        if (self.value is MISSING) == (self.secret_ref is MISSING):
+            raise PublicInputError("Supply exactly one inline value or external secret reference", "secret_ref")
+        return self
+
+
+class CredentialCreate(CredentialDefinition, CredentialRotation):
+    pass
 
 
 class CredentialUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: Name | MISSING = MISSING
     description: Description | MISSING | None = MISSING
-
-
-class CredentialRotation(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    value: CredentialValue = Field(repr=False)
 
 
 class Credential(BaseModel):
@@ -97,6 +122,8 @@ class Credential(BaseModel):
     description: str
     allowed_hosts: tuple[str, ...]
     app_id: str | None = Field(default=None, json_schema_extra={"readOnly": True})
+    source: Literal["inline", "external"]
+    secret_store_id: str | None
     state: Literal["active", "revoked"]
     credential_version: int
     version: int

@@ -32,6 +32,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    Secret,
     SecretStr,
     StrictBool,
     field_validator,
@@ -52,6 +53,7 @@ from a13n_service.providers.model_settings import (
     DefaultCacheRetention,
     OpenAICacheRetention,
 )
+from a13n_service.providers.secret_stores.definition import ProfileName, SecretPath, normalize_origin, safe_path
 from a13n_service.providers.tools.mcp_catalog import McpServers
 from a13n_service.providers.traces import TraceProvider
 from a13n_service.providers.traces.langfuse import Langfuse
@@ -1045,6 +1047,61 @@ class RunSearch(Section):
         return self
 
 
+class SecretProfile(Section):
+    """Operator-owned configuration and mandatory workspace scope."""
+
+    type: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    config: dict[str, Any]
+    credential: Secret[dict[str, Any]]
+    key_prefix_template: str | None = None
+    workspace_bindings: dict[str, SecretPath] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def workspace_scope(self) -> "SecretProfile":
+        template = self.key_prefix_template
+        if (template is not None) == bool(self.workspace_bindings):
+            raise ValueError("Secret profile requires exactly one of key_prefix_template or workspace_bindings")
+        if template is not None:
+            if "{workspace_id}" not in template:
+                raise ValueError("Secret profile template must contain {workspace_id}")
+            scope = template.replace("{workspace_id}", "ws_placeholder")
+            if "{" in scope or "}" in scope:
+                raise ValueError("Secret profile template contains an unknown placeholder")
+            safe_path(scope)
+        else:
+            scopes = set(self.workspace_bindings.values())
+            if len(scopes) != len(self.workspace_bindings) or any(
+                "/".join(scope.split("/")[:i]) in scopes for scope in scopes for i in range(1, len(scope.split("/")))
+            ):
+                raise ValueError("Secret profile workspace scopes must not overlap")
+        return self
+
+    def scope(self, workspace_id: str) -> str | None:
+        if self.key_prefix_template is not None:
+            return self.key_prefix_template.replace("{workspace_id}", safe_path(workspace_id))
+        return self.workspace_bindings.get(workspace_id)
+
+
+class Secrets(Section):
+    """Outbound secret-store trust, operator profiles and refresh cadence."""
+
+    allowed_origins: tuple[str, ...] = ()
+    profiles: dict[ProfileName, SecretProfile] = Field(default_factory=dict)
+    refresh_seconds: float | None = Field(default=300.0, ge=1, allow_inf_nan=False)
+    burst_cache_seconds: float = Field(default=5.0, ge=0, allow_inf_nan=False)
+    operation_seconds: float = Field(default=5.0, ge=1, le=60)
+
+    @field_validator("refresh_seconds", mode="before")
+    @classmethod
+    def disable_polling(cls, value: Any) -> Any:
+        return None if isinstance(value, str) and value.strip() in {"", "null"} else value
+
+    @field_validator("allowed_origins")
+    @classmethod
+    def exact_origins(cls, origins: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(normalize_origin(origin) for origin in origins))
+
+
 class Settings(Section):
     server: Server = Field(default_factory=Server)
     database: Database = Field(default_factory=Database)
@@ -1065,6 +1122,7 @@ class Settings(Section):
     provisioning: Provisioning = Field(default_factory=Provisioning)
     memory: MemorySettings = Field(default_factory=MemorySettings)
     providers: Providers = Field(default_factory=Providers)
+    secrets: Secrets = Field(default_factory=Secrets)
     connector_events: ConnectorEvents = Field(default_factory=ConnectorEvents)
     plugins: Plugins = Field(default_factory=Plugins)
     composer: Composer = Field(default_factory=Composer)

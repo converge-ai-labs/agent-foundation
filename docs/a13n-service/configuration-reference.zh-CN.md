@@ -329,6 +329,16 @@ description: Service 设置的每个字段，及其环境变量、类型、范�
 | `providers.google_ai_plan_client_secret`  | `A13N_PROVIDERS__GOOGLE_AI_PLAN_CLIENT_SECRET`               | 字符串或 null                                          | format="password"; default=null                               |
 | `providers.google_ai_plan_redirect_uri`   | `A13N_PROVIDERS__GOOGLE_AI_PLAN_REDIRECT_URI`                | 字符串                                                 | default="http://127.0.0.1:1457/oauth2callback"                |
 
+## `secrets`
+
+| 设置项                        | 环境变量                            | 类型 / 选项 | 约束与默认值                       |
+| ----------------------------- | ----------------------------------- | ----------- | ---------------------------------- |
+| `secrets.allowed_origins`     | `A13N_SECRETS__ALLOWED_ORIGINS`     | 字符串数组  | default=[]                         |
+| `secrets.profiles`            | `A13N_SECRETS__PROFILES`            | 对象        | —                                  |
+| `secrets.refresh_seconds`     | `A13N_SECRETS__REFRESH_SECONDS`     | 数字或 null | minimum=1; default=300.0           |
+| `secrets.burst_cache_seconds` | `A13N_SECRETS__BURST_CACHE_SECONDS` | 数字        | minimum=0; default=5.0             |
+| `secrets.operation_seconds`   | `A13N_SECRETS__OPERATION_SECONDS`   | 数字        | minimum=1; maximum=60; default=5.0 |
+
 ## `connector_events`
 
 | Setting                                   | Environment variable                            | 类型 / 选项    | 约束和默认值                                  |

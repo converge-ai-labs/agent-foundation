@@ -80,6 +80,8 @@ The pre-Service-0.1 internal platform-tool replacement is a breaking cutover and
 
 The introduction of inline environments and instance-scoped idle policies requires a coordinated cutover. Pre-upgrade Control replicas use template timers when sweeping instances and cannot honor a new idle override; pre-upgrade Workers cannot execute inline instances. Stop the old `all`, `control` and `worker` processes before migrating and admitting work on the new build. Downgrade refuses inline environments, idle overrides and accepted recipes that still need to be materialized on live reservations.
 
+Deploy the Secret Store migration and replace every Control and Worker process before creating or rotating to an external egress credential. Existing inline credentials remain usable through the rollout; earlier processes cannot resolve external rows. To roll back the application, first rotate active external credentials to inline or revoke them.
+
 Background compaction generation belongs to `all` and `worker`, independently of Attempt slots and parent model clients. Process-owned tasks keep it alive through the worker drain, then cancel remaining generation before shared clients close. Cancellation attempts bounded failure publication and usage flush; an unreported owner loss is reconciled by lease expiry. Control replicas observe and retire durable operations through `reconcile_compactions`, every `control.scan_seconds`, with at most `control.sweep_batch` candidates and a 60-second pass deadline. They never execute or replay summary generation. [Compaction facts](07-facts-and-delivery.md#background-compaction-facts) own retention and settlement.
 
 ## Schema migrations
@@ -121,8 +123,12 @@ Settings are loaded and validated once per process into frozen, typed sections:
 - An optional TOML file is named by `--config` or `A13N_SETTINGS_FILE`.
 - An environment variable `A13N_<SECTION>__<FIELD>` replaces one field of the file; it is not merged with the file's value. A field that takes a list, map or section is given as JSON, as in `A13N_PLUGINS__KEYS='["…"]'`, `A13N_COMPOSER__MODELS`, `A13N_ENCRYPTION__KEYS` or `A13N_AUTH__MAIL`; a nested section is set whole, never field by field.
 - Unknown sections, fields and variable names fail loading.
-- The core sections are `server`, `database`, `objects`, `object_store`, `redis`, `auth` (with `auth.mail`), `encryption`, `control`, `schedules`, `outbox`, `worker`, `tool_executions`, `run_search`, `environments`, `client_environments`, `browsers`, `provisioning`, `memory` (with `memory.default_guide`), `providers`, `connector_events`, `plugins`, `composer`, `telemetry` and `monitoring`.
+- The core sections are `server`, `database`, `objects`, `object_store`, `redis`, `auth` (with `auth.mail`), `encryption`, `control`, `schedules`, `outbox`, `worker`, `tool_executions`, `run_search`, `environments`, `client_environments`, `browsers`, `provisioning`, `memory` (with `memory.default_guide`), `providers`, `secrets`, `connector_events`, `plugins`, `composer`, `telemetry` and `monitoring`.
 - A distribution can declare additional sections. A name collision with a core section fails loading and identifies the conflicting name.
+
+`secrets.allowed_origins` shares trust for exact HTTPS or HTTP loopback origins with workspace-created stores. `secrets.profiles` defines operator-owned backend configuration and credentials; each profile also trusts its own configured origin. Each profile must declare a key-prefix template containing `{workspace_id}` or explicit, disjoint workspace bindings. Startup validates every profile and rejects invalid or unscoped configuration. Discovery only shows profiles usable in the requesting workspace.
+
+`secrets.operation_seconds` defaults to five seconds and bounds resolution and authentication probes. `secrets.refresh_seconds` defaults to 300 seconds; null disables periodic polling. Only active Session owners' active external credentials are polled. A Redis `SET NX EX` claim bounds polling across processes, with a jittered local threshold when Redis is unavailable. Periodic polling wakes Session owners only when the tag changes. `secrets.burst_cache_seconds` defaults to five seconds; zero disables the positive cache while retaining in-flight deduplication. A timeout or resolution error never falls back to expired plaintext.
 
 The generated [configuration reference](../../docs/a13n-service/configuration-reference.md) lists every field with its default and range. Beyond per-field ranges, loading refuses:
 

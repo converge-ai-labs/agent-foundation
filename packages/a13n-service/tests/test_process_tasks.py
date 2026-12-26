@@ -1,6 +1,8 @@
 """Stopping a caller is independent of draining its children before shared resources close."""
 
 import asyncio
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
@@ -57,8 +59,28 @@ async def test_shutdown_is_bounded_even_when_a_child_ignores_cancellation() -> N
         await asyncio.gather(task, return_exceptions=True)
 
 
+def _worker_runtime(tasks, settings):
+    async def subscribe(_channel):
+        pass
+
+    async def get_message(**_kwargs):
+        await asyncio.Future()
+
+    @asynccontextmanager
+    async def pubsub():
+        yield SimpleNamespace(subscribe=subscribe, get_message=get_message)
+
+    return SimpleNamespace(
+        storage=object(),
+        tasks=tasks,
+        endpoint_policy=EndpointPolicy(),
+        settings=settings,
+        environment_contexts=SimpleNamespace(active=lambda: ()),
+        redis=SimpleNamespace(pubsub=pubsub),
+    )
+
+
 async def test_application_shutdown_owns_services_and_children_before_clients_close(monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from a13n_service import app as app_module
@@ -80,10 +102,10 @@ async def test_application_shutdown_owns_services_and_children_before_clients_cl
     async def clients_close() -> None:
         order.append("clients")
 
-    async def open_runtime(stack, *args, **kwargs):  # type: ignore[no-untyped-def]
+    async def open_runtime(stack, settings, *args, **kwargs):  # type: ignore[no-untyped-def]
         stack.push_async_callback(clients_close)
         stack.push_async_callback(tasks.close, timeout=1)
-        return SimpleNamespace(storage=object(), tasks=tasks, endpoint_policy=EndpointPolicy())
+        return _worker_runtime(tasks, settings)
 
     class Worker:
         def __init__(self, *args):  # type: ignore[no-untyped-def]
@@ -116,7 +138,6 @@ async def test_application_shutdown_owns_services_and_children_before_clients_cl
 
 
 async def test_application_shutdown_does_not_wait_forever_for_a_service(monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from a13n_service import app as app_module
@@ -125,9 +146,9 @@ async def test_application_shutdown_does_not_wait_forever_for_a_service(monkeypa
     tasks = Tasks()
     started, release = asyncio.Event(), asyncio.Event()
 
-    async def open_runtime(stack, *args, **kwargs):  # type: ignore[no-untyped-def]
+    async def open_runtime(stack, settings, *args, **kwargs):  # type: ignore[no-untyped-def]
         stack.push_async_callback(tasks.close, timeout=0.02)
-        return SimpleNamespace(storage=object(), tasks=tasks, endpoint_policy=EndpointPolicy())
+        return _worker_runtime(tasks, settings)
 
     class Worker:
         def __init__(self, *args):  # type: ignore[no-untyped-def]
