@@ -162,3 +162,46 @@ async def test_oversized_frame_never_enters_redis(redis_url):
         with pytest.raises(OSError):
             await worker.send(b"x" * 17)
         assert await worker.redis.xlen(worker.write_key) == 0
+
+
+async def test_legal_eip_window_burst_never_sleeps_and_queued_reads_use_single_eval(redis_url, monkeypatch):
+    from a13n_envd_client.eip.v1 import EIP_TRANSFER_WINDOW_CHUNKS
+
+    assert MAX_FRAMES == EIP_TRANSFER_WINDOW_CHUNKS + 2 == 10
+    async with pair(redis_url) as (worker, control):
+        sleeps = []
+        original_sleep = streams.asyncio.sleep
+
+        async def record_sleep(delay):
+            sleeps.append(delay)
+            await original_sleep(delay)
+
+        monkeypatch.setattr(streams.asyncio, "sleep", record_sleep)
+
+        # Legal 9-frame EIP bursts (ATTACH + 8 CHUNKs or 8 CHUNKs + END) fit without backoff.
+        burst = [b"attach", *(bytes(range(256)) for _ in range(EIP_TRANSFER_WINDOW_CHUNKS))]
+        for frame in burst:
+            await worker.send(frame)
+        assert sleeps == []
+        assert await worker.redis.xlen(worker.write_key) == len(burst)
+
+        commands = []
+        original_execute = control.redis.execute_command
+
+        async def record_execute(command, *args, **kwargs):
+            commands.append(command)
+            return await original_execute(command, *args, **kwargs)
+
+        monkeypatch.setattr(control.redis, "execute_command", record_execute)
+        received = [await control.receive() for _ in range(len(burst))]
+        assert received == burst
+        assert commands == ["EVAL"] * len(burst)
+        assert await control.redis.xlen(worker.write_key) == 0
+
+        # Empty stream falls back cleanly to blocking XREAD until the producer publishes.
+        reader = asyncio.create_task(control.receive())
+        await original_sleep(0.05)
+        assert not reader.done()
+        await worker.send(b"end")
+        assert await asyncio.wait_for(reader, 2) == b"end"
+        assert "XREAD" in commands

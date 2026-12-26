@@ -43,9 +43,15 @@ const RECONNECT_CAP: Duration = Duration::from_secs(30);
 const STABILITY_INTERVAL: Duration = Duration::from_secs(60);
 const SESSION_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_CONTROL_BURST: usize = 8;
-// A successful socket flush is not peer consumption. Fence each bounded data batch
-// with Ping/Pong so bulk bytes cannot indefinitely bury liveness/control frames in TCP.
+// A successful socket flush is not peer consumption. Fence each 64 KiB data batch
+// with Ping/Pong across a bounded queue-delay window so bulk bytes cannot bury
+// liveness or control frames in TCP and proxy buffers.
 const DATA_BATCH_BYTES: usize = 64 * 1024;
+const INITIAL_DATA_WINDOW_BATCHES: usize = 2;
+const MAX_DATA_WINDOW_BATCHES: usize = 16;
+const EXPAND_QUEUE_DELAY: Duration = Duration::from_millis(20);
+const SHRINK_QUEUE_DELAY: Duration = Duration::from_millis(35);
+const MIN_RTT_WINDOW: Duration = Duration::from_secs(10);
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -144,51 +150,229 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static> C
     }
 }
 
-/// A Pong may be read before the corresponding send reports its flush complete.
-#[derive(Default)]
+enum PingState {
+    Queued,
+    Flushing {
+        dispatched_at: tokio::time::Instant,
+        pong_at: Option<tokio::time::Instant>,
+    },
+    InFlight {
+        dispatched_at: tokio::time::Instant,
+        deadline: tokio::time::Instant,
+    },
+}
+
+struct InFlightPing {
+    nonce: [u8; 8],
+    is_data_batch: bool,
+    solo: bool,
+    state: PingState,
+}
+
+struct MinRtt {
+    current: Duration,
+    solo_window_started: tokio::time::Instant,
+    solo_window_min: Option<Duration>,
+}
+
+impl MinRtt {
+    fn observe(&mut self, now: tokio::time::Instant, sample: Duration, solo: bool) -> Duration {
+        if sample <= self.current {
+            self.current = sample;
+            self.solo_window_started = now;
+            self.solo_window_min = None;
+            return self.current;
+        }
+        if solo {
+            let window_min = self
+                .solo_window_min
+                .map_or(sample, |existing| existing.min(sample));
+            self.solo_window_min = Some(window_min);
+            if now.saturating_duration_since(self.solo_window_started) >= MIN_RTT_WINDOW {
+                self.current = window_min;
+                self.solo_window_started = now;
+                self.solo_window_min = None;
+            }
+        }
+        self.current
+    }
+}
+
+/// Bounded FIFO of Ping/Pong fences. A Pong may be read before its send reports flush complete.
 struct Heartbeat {
-    nonce: Option<Vec<u8>>,
-    queued: bool,
-    pong_seen: bool,
-    deadline: Option<tokio::time::Instant>,
+    inflight: VecDeque<InFlightPing>,
+    window_batches: usize,
+    min_rtt: Option<MinRtt>,
+}
+
+impl Default for Heartbeat {
+    fn default() -> Self {
+        Self {
+            inflight: VecDeque::with_capacity(MAX_DATA_WINDOW_BATCHES),
+            window_batches: INITIAL_DATA_WINDOW_BATCHES,
+            min_rtt: None,
+        }
+    }
 }
 
 impl Heartbeat {
     fn idle(&self) -> bool {
-        self.nonce.is_none()
+        self.inflight.is_empty()
+    }
+
+    fn has_unsent_ping(&self) -> bool {
+        self.inflight
+            .iter()
+            .any(|entry| matches!(entry.state, PingState::Queued | PingState::Flushing { .. }))
+    }
+
+    fn can_queue_data_ping(&self) -> bool {
+        !self.has_unsent_ping() && self.inflight.len() < MAX_DATA_WINDOW_BATCHES
+    }
+
+    fn can_send_data(&self, unpinged_data_bytes: usize) -> bool {
+        unpinged_data_bytes < DATA_BATCH_BYTES
+            && !self.has_unsent_ping()
+            && self.inflight.len() < self.window_batches
+    }
+
+    fn queue_ping(&mut self, is_data_batch: bool) {
+        debug_assert!(!self.has_unsent_ping());
+        let mut nonce = random_bytes();
+        while self.inflight.iter().any(|entry| entry.nonce == nonce) {
+            nonce = random_bytes();
+        }
+        let solo = self.inflight.is_empty();
+        self.inflight.push_back(InFlightPing {
+            nonce,
+            is_data_batch,
+            solo,
+            state: PingState::Queued,
+        });
     }
 
     fn start(&mut self) {
-        self.nonce = Some(random_bytes().to_vec());
-        self.queued = true;
-        self.pong_seen = false;
+        self.queue_ping(false);
+    }
+
+    fn queue_data_ping(&mut self) {
+        self.queue_ping(true);
     }
 
     fn take_ping(&mut self) -> Option<Vec<u8>> {
-        if !self.queued {
-            return None;
-        }
-        self.queued = false;
-        self.nonce.clone()
+        let now = tokio::time::Instant::now();
+        let entry = self
+            .inflight
+            .iter_mut()
+            .find(|entry| matches!(entry.state, PingState::Queued))?;
+        entry.state = PingState::Flushing {
+            dispatched_at: now,
+            pong_at: None,
+        };
+        Some(entry.nonce.to_vec())
     }
 
     fn sent(&mut self) {
-        if self.pong_seen {
-            *self = Self::default();
-        } else {
-            self.deadline = Some(tokio::time::Instant::now() + PONG_TIMEOUT);
+        let now = tokio::time::Instant::now();
+        let Some(index) = self
+            .inflight
+            .iter()
+            .position(|entry| matches!(entry.state, PingState::Flushing { .. }))
+        else {
+            return;
+        };
+        let window_full =
+            self.inflight[index].is_data_batch && self.inflight.len() >= self.window_batches;
+        match self.inflight[index].state {
+            PingState::Flushing {
+                dispatched_at,
+                pong_at: Some(received_at),
+            } => {
+                let entry = self.inflight.remove(index).expect("indexed flushing ping");
+                let sample = received_at.saturating_duration_since(dispatched_at);
+                self.record_rtt(
+                    received_at,
+                    sample,
+                    entry.solo,
+                    entry.is_data_batch,
+                    window_full,
+                );
+            }
+            PingState::Flushing {
+                dispatched_at,
+                pong_at: None,
+            } => {
+                self.inflight[index].state = PingState::InFlight {
+                    dispatched_at,
+                    deadline: now + PONG_TIMEOUT,
+                };
+            }
+            PingState::Queued | PingState::InFlight { .. } => {}
         }
     }
 
     fn receive(&mut self, payload: &[u8]) -> bool {
-        if self.nonce.as_deref() == Some(payload) {
-            if self.deadline.is_some() {
-                *self = Self::default();
-                return true;
-            }
-            self.pong_seen = true;
+        let now = tokio::time::Instant::now();
+        let Some(front) = self.inflight.front_mut() else {
+            return false;
+        };
+        if front.nonce.as_slice() != payload {
+            return false;
         }
-        false
+        match &mut front.state {
+            PingState::Queued => false,
+            PingState::Flushing { pong_at, .. } => {
+                if pong_at.is_none() {
+                    *pong_at = Some(now);
+                }
+                false
+            }
+            PingState::InFlight { dispatched_at, .. } => {
+                let dispatched_at = *dispatched_at;
+                let window_full = front.is_data_batch && self.inflight.len() >= self.window_batches;
+                let entry = self.inflight.pop_front().expect("front in-flight ping");
+                let sample = now.saturating_duration_since(dispatched_at);
+                self.record_rtt(now, sample, entry.solo, entry.is_data_batch, window_full);
+                true
+            }
+        }
+    }
+
+    fn record_rtt(
+        &mut self,
+        now: tokio::time::Instant,
+        sample: Duration,
+        solo: bool,
+        is_data_batch: bool,
+        window_full: bool,
+    ) {
+        let min_rtt = match &mut self.min_rtt {
+            Some(tracker) => tracker.observe(now, sample, solo),
+            None => {
+                self.min_rtt = Some(MinRtt {
+                    current: sample,
+                    solo_window_started: now,
+                    solo_window_min: None,
+                });
+                sample
+            }
+        };
+        if !is_data_batch {
+            return;
+        }
+        let queue_delay = sample.saturating_sub(min_rtt);
+        if queue_delay > SHRINK_QUEUE_DELAY {
+            self.window_batches = self.window_batches.saturating_sub(1).max(1);
+        } else if window_full && queue_delay <= EXPAND_QUEUE_DELAY {
+            self.window_batches = (self.window_batches + 1).min(MAX_DATA_WINDOW_BATCHES);
+        }
+    }
+
+    fn deadline(&self) -> Option<tokio::time::Instant> {
+        self.inflight.iter().find_map(|entry| match entry.state {
+            PingState::InFlight { deadline, .. } => Some(deadline),
+            PingState::Queued | PingState::Flushing { .. } => None,
+        })
     }
 }
 
@@ -587,12 +771,13 @@ async fn serve_connection<
     let mut heartbeat = Heartbeat::default();
     let mut immediate = VecDeque::new();
     let mut control_burst = 0_usize;
-    let mut data_bytes = 0_usize;
+    let mut unpinged_data_bytes = 0_usize;
     let outcome = loop {
-        if heartbeat.idle() && data_bytes >= DATA_BATCH_BYTES {
-            heartbeat.start();
+        if unpinged_data_bytes >= DATA_BATCH_BYTES && heartbeat.can_queue_data_ping() {
+            unpinged_data_bytes = 0;
+            heartbeat.queue_data_ping();
         }
-        let data_ready = heartbeat.idle();
+        let data_ready = heartbeat.can_send_data(unpinged_data_bytes);
         if writer.idle() {
             let next = if let Some(nonce) = heartbeat.take_ping() {
                 Some(Outbound::Ping(nonce))
@@ -621,7 +806,7 @@ async fn serve_connection<
         }
         let writing = !writer.idle();
         let pong_deadline = async {
-            match heartbeat.deadline {
+            match heartbeat.deadline() {
                 Some(deadline) => tokio::time::sleep_until(deadline).await,
                 None => pending::<()>().await,
             }
@@ -634,20 +819,20 @@ async fn serve_connection<
             }
             sent = writer.finish(), if writing => {
                 match sent {
-                    Ok(Sent::Ping) => {
-                        heartbeat.sent();
-                        if heartbeat.idle() { data_bytes = 0; }
-                    },
+                    Ok(Sent::Ping) => heartbeat.sent(),
                     Ok(Sent::Control) => control_burst = control_burst.saturating_add(1),
                     Ok(Sent::Data(bytes)) => {
                         control_burst = 0;
-                        data_bytes = data_bytes.saturating_add(bytes);
+                        unpinged_data_bytes = unpinged_data_bytes.saturating_add(bytes);
                     },
                     Err(error) => break Err(error),
                 }
             }
             _ = pong_deadline => break Err(ConnectionFailure::Transient),
-            _ = ping_interval.tick(), if heartbeat.idle() => heartbeat.start(),
+            _ = ping_interval.tick(), if heartbeat.idle() => {
+                unpinged_data_bytes = 0;
+                heartbeat.start();
+            },
             response = control_rx.recv(), if !writing => {
                 let Some(response) = response else {
                     break Err(ConnectionFailure::Transient);
@@ -716,9 +901,7 @@ async fn serve_connection<
                     // data write is pending. Keep polling the reader; do not queue a second Pong.
                     Some(Ok(Message::Ping(_))) => {}
                     Some(Ok(Message::Pong(payload))) => {
-                        if heartbeat.receive(&payload) {
-                            data_bytes = 0;
-                        }
+                        heartbeat.receive(&payload);
                     }
                     Some(Ok(Message::Close(_))) | None => break Err(ConnectionFailure::Transient),
                     Some(Ok(Message::Frame(_))) => break Err(ConnectionFailure::Fatal("unexpected raw WebSocket frame")),
@@ -1390,7 +1573,7 @@ mod tests {
         assert_eq!(writer.finish().await, Ok(Sent::Ping));
         heartbeat.sent();
         assert!(heartbeat.idle());
-        assert!(heartbeat.deadline.is_none());
+        assert!(heartbeat.deadline().is_none());
 
         // A response envelope owns its history handoff until flush, not merely write acceptance.
         let history = Arc::new(tokio::sync::RwLock::new(()));
@@ -1531,5 +1714,456 @@ mod tests {
             assert!(full_jitter(RECONNECT_CAP) <= RECONNECT_CAP);
             assert!(full_jitter(Duration::ZERO).is_zero());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pipelined_data_window_expands_under_low_queue_delay_and_caps_at_sixteen() {
+        use super::*;
+        let mut heartbeat = Heartbeat::default();
+        assert_eq!(heartbeat.window_batches, INITIAL_DATA_WINDOW_BATCHES);
+        assert!(heartbeat.can_send_data(0));
+        assert!(!heartbeat.can_send_data(DATA_BATCH_BYTES));
+
+        // Seed min_rtt at 50 ms with an initial solo keepalive Ping.
+        heartbeat.start();
+        let seed = heartbeat.take_ping().unwrap();
+        heartbeat.sent();
+        tokio::time::advance(Duration::from_millis(50)).await;
+        assert!(heartbeat.receive(&seed));
+        assert_eq!(heartbeat.window_batches, INITIAL_DATA_WINDOW_BATCHES);
+
+        // Fill each window completely and acknowledge with 12 ms standing queue (<= 20 ms).
+        for expected in (INITIAL_DATA_WINDOW_BATCHES + 1)..=MAX_DATA_WINDOW_BATCHES {
+            let target = heartbeat.window_batches;
+            let mut nonces = Vec::with_capacity(target);
+            for _ in 0..target {
+                assert!(heartbeat.can_send_data(0));
+                heartbeat.queue_data_ping();
+                let nonce = heartbeat.take_ping().unwrap();
+                heartbeat.sent();
+                nonces.push(nonce);
+            }
+            assert!(!heartbeat.can_send_data(0));
+            tokio::time::advance(Duration::from_millis(62)).await;
+            assert!(heartbeat.receive(&nonces[0]));
+            assert_eq!(heartbeat.window_batches, expected);
+            for nonce in nonces.iter().skip(1) {
+                assert!(heartbeat.receive(nonce));
+            }
+            assert!(heartbeat.idle());
+        }
+
+        // One more full 16-batch flight stays capped at MAX_DATA_WINDOW_BATCHES (1 MiB).
+        let mut nonces = Vec::with_capacity(MAX_DATA_WINDOW_BATCHES);
+        for _ in 0..MAX_DATA_WINDOW_BATCHES {
+            heartbeat.queue_data_ping();
+            nonces.push(heartbeat.take_ping().unwrap());
+            heartbeat.sent();
+        }
+        assert!(!heartbeat.can_send_data(0));
+        assert!(!heartbeat.can_queue_data_ping());
+        tokio::time::advance(Duration::from_millis(55)).await;
+        for nonce in &nonces {
+            assert!(heartbeat.receive(nonce));
+        }
+        assert_eq!(heartbeat.window_batches, MAX_DATA_WINDOW_BATCHES);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn standing_queue_shrinks_window_to_one_and_recovers_after_base_rtt_shift() {
+        use super::*;
+        let mut heartbeat = Heartbeat::default();
+
+        // Establish 20 ms base RTT and grow window_batches from 2 to 4.
+        heartbeat.start();
+        let seed = heartbeat.take_ping().unwrap();
+        heartbeat.sent();
+        tokio::time::advance(Duration::from_millis(20)).await;
+        assert!(heartbeat.receive(&seed));
+
+        for _ in 0..2 {
+            let count = heartbeat.window_batches;
+            let mut nonces = Vec::new();
+            for _ in 0..count {
+                heartbeat.queue_data_ping();
+                nonces.push(heartbeat.take_ping().unwrap());
+                heartbeat.sent();
+            }
+            tokio::time::advance(Duration::from_millis(30)).await;
+            for nonce in &nonces {
+                assert!(heartbeat.receive(nonce));
+            }
+        }
+        assert_eq!(heartbeat.window_batches, 4);
+
+        // Continuous pipelined (non-solo) 45 ms samples over > MIN_RTT_WINDOW must not inflate min_rtt.
+        heartbeat.queue_data_ping();
+        let mut pending = heartbeat.take_ping().unwrap();
+        heartbeat.sent();
+        for _ in 0..300 {
+            heartbeat.queue_data_ping();
+            let next = heartbeat.take_ping().unwrap();
+            heartbeat.sent();
+            tokio::time::advance(Duration::from_millis(45)).await;
+            assert!(heartbeat.receive(&pending));
+            pending = next;
+        }
+        tokio::time::advance(Duration::from_millis(45)).await;
+        assert!(heartbeat.receive(&pending));
+        assert_eq!(
+            heartbeat.min_rtt.as_ref().unwrap().current,
+            Duration::from_millis(20)
+        );
+
+        // Congestion spike (queue_delay = 55 ms > 35 ms) drains window_batches down to 1.
+        let mut congested = Vec::new();
+        for _ in 0..4 {
+            heartbeat.queue_data_ping();
+            congested.push(heartbeat.take_ping().unwrap());
+            heartbeat.sent();
+        }
+        tokio::time::advance(Duration::from_millis(75)).await;
+        for nonce in &congested {
+            assert!(heartbeat.receive(nonce));
+        }
+        assert_eq!(heartbeat.window_batches, 1);
+
+        // Upward route shift to 80 ms base RTT: solo batches refresh min_rtt after MIN_RTT_WINDOW.
+        for _ in 0..130 {
+            heartbeat.queue_data_ping();
+            let nonce = heartbeat.take_ping().unwrap();
+            heartbeat.sent();
+            tokio::time::advance(Duration::from_millis(80)).await;
+            assert!(heartbeat.receive(&nonce));
+        }
+        assert_eq!(
+            heartbeat.min_rtt.as_ref().unwrap().current,
+            Duration::from_millis(80)
+        );
+        assert!(
+            heartbeat.window_batches >= 2,
+            "refreshed min_rtt lets the window expand again"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pipelined_pongs_enforce_fifo_matching_and_oldest_ping_deadline() {
+        use super::*;
+        let mut heartbeat = Heartbeat::default();
+        let start = tokio::time::Instant::now();
+
+        heartbeat.queue_data_ping();
+        let first = heartbeat.take_ping().unwrap();
+        heartbeat.sent();
+
+        tokio::time::advance(Duration::from_secs(5)).await;
+        heartbeat.queue_data_ping();
+        let second = heartbeat.take_ping().unwrap();
+        heartbeat.sent();
+
+        assert_eq!(heartbeat.deadline(), Some(start + PONG_TIMEOUT));
+        assert!(!heartbeat.receive(b"spoofed!"));
+        assert!(
+            !heartbeat.receive(&second),
+            "out-of-order Pong must not retire the older unacknowledged batch"
+        );
+        assert_eq!(heartbeat.deadline(), Some(start + PONG_TIMEOUT));
+
+        assert!(heartbeat.receive(&first));
+        assert!(!heartbeat.receive(&first), "duplicate Pong is ignored");
+        assert_eq!(
+            heartbeat.deadline(),
+            Some(start + Duration::from_secs(5) + PONG_TIMEOUT)
+        );
+        assert!(heartbeat.receive(&second));
+        assert!(heartbeat.deadline().is_none());
+        assert!(heartbeat.idle());
+    }
+
+    struct DropMaskedPongIo {
+        stream: tokio::io::DuplexStream,
+        drop_pongs: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl tokio::io::AsyncRead for DropMaskedPongIo {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.stream).poll_read(cx, buf)
+        }
+    }
+
+    impl tokio::io::AsyncWrite for DropMaskedPongIo {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            // Masked client Pong with an 8-byte nonce is [0x8a, 0x88, mask(4), payload(8)] = 14 bytes.
+            if self.drop_pongs.load(std::sync::atomic::Ordering::SeqCst)
+                && buf.len() >= 14
+                && buf[0] == 0x8a
+                && buf[1] == 0x88
+            {
+                return std::task::Poll::Ready(Ok(14));
+            }
+            std::pin::Pin::new(&mut self.stream).poll_write(cx, buf)
+        }
+
+        fn poll_flush(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.stream).poll_flush(cx)
+        }
+
+        fn poll_shutdown(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.stream).poll_shutdown(cx)
+        }
+    }
+
+    #[tokio::test]
+    async fn pipelined_batches_stream_ahead_of_first_pong_while_interleaving_control() {
+        use super::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio_tungstenite::tungstenite::protocol::Role;
+
+        let tempdir = tempfile::tempdir().unwrap();
+        let mut config = Config::for_test("env-test");
+        config.default_working_directory = tempdir.path().to_str().unwrap().to_owned();
+        config.limits.max_transfer_frame_bytes = 128 * 1024;
+        let payload_path = tempdir.path().join("pipelined.bin");
+        let total_bytes = 3 * DATA_BATCH_BYTES;
+        std::fs::write(&payload_path, vec![0x5a; total_bytes]).unwrap();
+
+        let daemon = Arc::new(Daemon::new(&config).unwrap());
+        let cwd = config.default_working_directory.clone();
+        let (io, peer_io) = tokio::io::duplex(512 * 1024);
+        let socket = WebSocketStream::from_raw_socket(io, Role::Server, None).await;
+        let drop_pongs = Arc::new(AtomicBool::new(true));
+        let mut peer = WebSocketStream::from_raw_socket(
+            DropMaskedPongIo {
+                stream: peer_io,
+                drop_pongs: drop_pongs.clone(),
+            },
+            Role::Client,
+            None,
+        )
+        .await;
+        let (stop, shutdown) = watch::channel(false);
+        let serving =
+            tokio::spawn(
+                async move { serve_connection(socket, daemon, &config, shutdown, None).await },
+            );
+
+        peer.send(Message::text(
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "client": {"name": "test", "version": "1"},
+                    "expected_device_id": "env-test"
+                }
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+        let initialized: serde_json::Value =
+            serde_json::from_str(peer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        let generation = initialized["result"]["descriptor"]["generation"].clone();
+
+        peer.send(Message::text(
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session.open",
+                "params": {
+                    "expected_device_id": "env-test",
+                    "expected_generation": generation,
+                    "configuration": {"working_directory": cwd},
+                    "required_methods": []
+                }
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+        let opened: serde_json::Value =
+            serde_json::from_str(peer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        let session_id = opened["result"]["descriptor"]["session_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        peer.send(Message::text(
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "eip_session": session_id,
+                "eip_owner_epoch": 1,
+                "method": "environment.readiness",
+                "params": {"context": {"operation_id": "ready"}}
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+        let readiness: serde_json::Value =
+            serde_json::from_str(peer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(readiness["result"]["ready"], true);
+
+        peer.send(Message::text(
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "eip_session": session_id,
+                "eip_owner_epoch": 1,
+                "method": "file.open_reader",
+                "params": {
+                    "context": {"operation_id": "open"},
+                    "path": {"path": crate::device_path::from_native(&payload_path).unwrap()}
+                }
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+        let reader_opened: serde_json::Value =
+            serde_json::from_str(peer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        let handle = reader_opened["result"]["reader"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let attach = encode_data_frame(
+            &DataFrame {
+                kind: DataFrameKind::Attach,
+                session_id: session_id.clone(),
+                handle: handle.clone(),
+                offset: 0,
+                payload: Vec::new(),
+                reset_status: None,
+            },
+            128 * 1024,
+        )
+        .unwrap();
+        peer.send(Message::Binary(attach.into())).await.unwrap();
+
+        // Drain outbound frames while withholding Pongs: verify 2 full 64 KiB batches and
+        // 2 Pings stream ahead of Pong 1, then pause before the 3rd batch.
+        let mut withheld_pings = Vec::new();
+        let mut received_payload = 0_usize;
+        while withheld_pings.len() < INITIAL_DATA_WINDOW_BATCHES {
+            match tokio::time::timeout(Duration::from_secs(2), peer.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+            {
+                Message::Binary(raw) => {
+                    let frame = decode_data_frame(&raw, 128 * 1024).unwrap();
+                    if frame.kind == DataFrameKind::Chunk {
+                        received_payload += frame.payload.len();
+                    }
+                }
+                Message::Ping(nonce) => withheld_pings.push(nonce),
+                other => panic!("unexpected frame before window pause: {other:?}"),
+            }
+        }
+        assert_eq!(received_payload, 2 * DATA_BATCH_BYTES);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), peer.next())
+                .await
+                .is_err(),
+            "3rd batch must wait while the 2-batch window is unacknowledged"
+        );
+
+        // With the 2-batch data window full and Pongs suppressed, control RPC still succeeds.
+        peer.send(Message::text(
+            r#"{"jsonrpc":"2.0","id":99,"method":"device.describe","params":{}}"#,
+        ))
+        .await
+        .unwrap();
+        let control_reply = tokio::time::timeout(Duration::from_secs(2), peer.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let control_json: serde_json::Value =
+            serde_json::from_str(control_reply.to_text().unwrap()).unwrap();
+        assert_eq!(control_json["id"], 99);
+
+        // Releasing the withheld Pongs and returning cumulative EIP credit unblocks the 3rd batch and END.
+        drop_pongs.store(false, Ordering::SeqCst);
+        for nonce in withheld_pings {
+            peer.send(Message::Pong(nonce)).await.unwrap();
+        }
+        let credit = encode_data_frame(
+            &DataFrame {
+                kind: DataFrameKind::Credit,
+                session_id: session_id.clone(),
+                handle: handle.clone(),
+                offset: received_payload as u64,
+                payload: Vec::new(),
+                reset_status: None,
+            },
+            128 * 1024,
+        )
+        .unwrap();
+        peer.send(Message::Binary(credit.into())).await.unwrap();
+
+        let mut saw_end = false;
+        while !saw_end {
+            match tokio::time::timeout(Duration::from_secs(2), peer.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+            {
+                Message::Binary(raw) => {
+                    let frame = decode_data_frame(&raw, 128 * 1024).unwrap();
+                    match frame.kind {
+                        DataFrameKind::Chunk => {
+                            received_payload += frame.payload.len();
+                            let credit = encode_data_frame(
+                                &DataFrame {
+                                    kind: DataFrameKind::Credit,
+                                    session_id: session_id.clone(),
+                                    handle: handle.clone(),
+                                    offset: received_payload as u64,
+                                    payload: Vec::new(),
+                                    reset_status: None,
+                                },
+                                128 * 1024,
+                            )
+                            .unwrap();
+                            peer.send(Message::Binary(credit.into())).await.unwrap();
+                        }
+                        DataFrameKind::End => saw_end = true,
+                        _ => {}
+                    }
+                }
+                Message::Ping(nonce) => peer.send(Message::Pong(nonce)).await.unwrap(),
+                Message::Pong(_) => {}
+                other => panic!("unexpected frame after Pong release: {other:?}"),
+            }
+        }
+        assert_eq!(received_payload, total_bytes);
+
+        stop.send_replace(true);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(4), serving)
+                .await
+                .unwrap()
+                .unwrap(),
+            Ok(())
+        );
     }
 }
