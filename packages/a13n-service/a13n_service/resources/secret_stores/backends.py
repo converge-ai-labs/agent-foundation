@@ -12,6 +12,7 @@ from a13n_service.infra.errors import ServiceError, invalid
 from a13n_service.providers.secret_stores.definition import (
     BackendContext,
     Definition,
+    ProfileScopePolicy,
     SecretSelector,
     SecretStoreError,
     SecretStoreRegistry,
@@ -70,6 +71,20 @@ class _Profile:
     config: BaseModel = field(repr=False)
     credential: BaseModel = field(repr=False)
 
+    def scope(self, workspace_id: str | None) -> str | None:
+        if isinstance(self.definition, ProfileScopePolicy):
+            return self.definition.profile_scope(
+                self.source.key_prefix_template, self.source.workspace_bindings, workspace_id
+            )
+        return self.source.scope(workspace_id) if workspace_id is not None else None
+
+    def startup_scopes(self) -> tuple[str | None, ...]:
+        if isinstance(self.definition, ProfileScopePolicy):
+            return (self.scope(None),)
+        if self.source.key_prefix_template is not None:
+            return (self.source.scope("ws_" + "0" * 20),)
+        return tuple(self.source.workspace_bindings.values())
+
 
 class SecretStores:
     def __init__(self, registry: SecretStoreRegistry, settings: Secrets):
@@ -81,18 +96,22 @@ class SecretStores:
                 definition = registry.definitions[profile.type]
                 cfg = definition.configuration_model.model_validate(profile.config)
                 cred = definition.credential_model.model_validate(profile.credential.get_secret_value())
-                definition.validate_configuration(cfg, cred, self._context(profile_scope="validation"))
+                bound = _Profile(definition, profile, cfg, cred)
+                for scope in bound.startup_scopes():
+                    definition.validate_configuration(cfg, cred, self._context(profile_scope=scope))
             except (KeyError, ValidationError, SecretStoreError):
                 raise ValueError(f"Invalid secret store profile: {name}") from None
-            profiles[name] = _Profile(definition, profile, cfg, cred)
+            profiles[name] = bound
         self.profiles = profiles
 
     def _context(self, row: SecretStoreRow | None = None, *, profile_scope: str | None = None) -> BackendContext:
         return BackendContext(
-            row.id if row is not None else "",
-            row.version if row is not None else 0,
-            profile_scope,
-            self.settings.allowed_origins,
+            store_id=row.id if row is not None else "",
+            store_version=row.version if row is not None else 0,
+            profile_scope=profile_scope,
+            allowed_origins=self.settings.allowed_origins,
+            organization_id=row.organization_id if row is not None else "",
+            workspace_id=row.workspace_id if row is not None else "",
             operation_seconds=self.settings.operation_seconds,
         )
 
@@ -106,7 +125,7 @@ class SecretStores:
                 profiles=tuple(
                     name
                     for name, profile in sorted(self.profiles.items())
-                    if profile.definition is definition and profile.source.scope(workspace_id) is not None
+                    if profile.definition is definition and profile.scope(workspace_id) is not None
                 ),
             )
             for definition in self.registry.definitions.values()
@@ -115,7 +134,7 @@ class SecretStores:
     def profile(self, name: str, workspace_id: str, store_type: str) -> tuple[_Profile, str] | None:
         profile = self.profiles.get(name)
         if profile is not None and profile.definition.type == store_type:
-            if (scope := profile.source.scope(workspace_id)) is not None:
+            if (scope := profile.scope(workspace_id)) is not None:
                 return profile, scope
         return None
 

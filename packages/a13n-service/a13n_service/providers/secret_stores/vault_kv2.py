@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-import stat
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from time import monotonic
@@ -21,6 +19,8 @@ from pydantic import BaseModel, ConfigDict, Field, RootModel, SecretStr, field_v
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.outbound import fetch_private, open_http
 from a13n_service.infra.ttl_cache import TTLCache
+from a13n_service.providers.secret_stores._http import is_token
+from a13n_service.providers.secret_stores._identity import read_token_file
 from a13n_service.providers.secret_stores.definition import (
     BackendContext,
     SecretPath,
@@ -30,7 +30,6 @@ from a13n_service.providers.secret_stores.definition import (
 )
 
 _MAX_RESPONSE_BYTES = 256 * 1024
-_MAX_TOKEN_BYTES = 16 * 1024
 
 
 class _Model(BaseModel):
@@ -63,7 +62,7 @@ class VaultToken(_Model):
     @field_validator("token")
     @classmethod
     def valid_token(cls, value: SecretStr) -> SecretStr:
-        if not _is_token(value.get_secret_value()):
+        if not is_token(value.get_secret_value()):
             raise ValueError("Malformed Vault token")
         return value
 
@@ -91,17 +90,6 @@ class VaultKubernetes(_Model):
 
 class VaultCredential(RootModel[Annotated[VaultToken | VaultAppRole | VaultKubernetes, Field(discriminator="mode")]]):
     model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
-
-
-def _is_token(value: str) -> bool:
-    return 0 < len(value) <= _MAX_TOKEN_BYTES and all("!" <= c <= "~" for c in value)
-
-
-def _read_token(path: Path) -> str:
-    with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ValueError("Vault Kubernetes token file must be a regular file")
-        return stream.read(_MAX_TOKEN_BYTES + 1).decode("ascii").strip()
 
 
 class _LoginCache:
@@ -219,18 +207,12 @@ class VaultBackend:
                     "secret_id": credential.secret_id.get_secret_value(),
                 }
             else:
-                try:
-                    jwt = await asyncio.to_thread(_read_token, credential.token_file)
-                except (OSError, ValueError):
-                    raise SecretStoreError("secret_access_denied") from None
-                if not _is_token(jwt):
-                    raise SecretStoreError("secret_access_denied")
-                payload = {"jwt": jwt, "role": credential.role}
+                payload = {"jwt": await read_token_file(str(credential.token_file)), "role": credential.role}
             result = await self._request(client, "POST", f"auth/{quote(credential.auth_mount)}/login", fields=payload)
             auth = result["auth"]
             token = auth["client_token"]
             ttl = auth.get("lease_duration", 0)
-            if not isinstance(token, str) or not _is_token(token) or type(ttl) is not int:
+            if not is_token(token) or type(ttl) is not int:
                 raise SecretStoreError("secret_format_invalid")
             return token, ttl
 

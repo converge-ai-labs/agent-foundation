@@ -2,13 +2,17 @@
 
 import asyncio
 import os
+import ssl
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 
+import httpcore2
 import httpx2
 import pytest
 from a13n_harness import RunConfiguration
 from a13n_harness.providers.endpoint_policy import EndpointPolicy, EndpointPolicyError
+from a13n_service.infra import outbound
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.outbound import open_http
 
@@ -20,6 +24,69 @@ def isolated_proxy_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in tuple(os.environ):
         if key.lower() in {"http_proxy", "https_proxy", "all_proxy", "no_proxy", "request_method"}:
             monkeypatch.delenv(key)
+
+
+async def test_ordinary_client_accepts_published_guarded_transport_signature(monkeypatch):
+    def guarded_transport(private_network_access, *, verify, trust_env, limits):
+        assert private_network_access == "deny"
+        assert isinstance(verify, ssl.SSLContext)
+        assert trust_env is False
+        assert isinstance(limits, httpx2.Limits)
+        return httpx2.MockTransport(lambda request: httpx2.Response(204))
+
+    monkeypatch.setattr(outbound, "GuardedHTTPTransport", guarded_transport)
+    async with outbound._new_http_client(private_network_access="deny", timeout=2) as client:
+        assert (await client.get("https://example.test")).status_code == 204
+
+
+@pytest.mark.parametrize("ip", ["127.0.0.1", "169.254.169.253", "metadata.example.test"])
+def test_pinned_metadata_transport_rejects_other_addresses(ip):
+    with pytest.raises(ValueError, match="known metadata address"):
+        outbound._PinnedMetadataTransport(ip, verify=ssl.create_default_context(), limits=httpx2.Limits())
+
+
+@pytest.mark.parametrize("url", ["http://169.254.169.254:81", "http://169.254.170.2", "http://metadata.example.test"])
+async def test_pinned_metadata_transport_rejects_other_hosts_and_ports(monkeypatch, url):
+    connect = AsyncMock()
+    monkeypatch.setattr(httpcore2.AutoBackend, "connect_tcp", connect)
+    async with httpx2.AsyncClient(
+        transport=outbound._PinnedMetadataTransport(
+            "169.254.169.254", verify=ssl.create_default_context(), limits=httpx2.Limits()
+        )
+    ) as client:
+        with pytest.raises(EndpointPolicyError, match="pinned identity endpoint"):
+            await client.get(url)
+    connect.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "origin,direct_only",
+    [(None, True), ("http://169.254.170.2", True), ("http://169.254.169.254", False)],
+)
+async def test_metadata_client_requires_its_origin_and_direct_transport(origin, direct_only):
+    with pytest.raises(ValueError, match="pinned HTTP origin and direct transport"):
+        async with open_http(
+            EndpointPolicy(),
+            timeout=2,
+            max_bytes=4,
+            origin=origin,
+            direct_only=direct_only,
+            metadata_ip="169.254.169.254",
+        ):
+            pytest.fail("An unpinned metadata client must not open")
+
+
+@pytest.mark.parametrize("ip", ["169.254.169.254", "169.254.170.2", "169.254.170.23", "fd00:ec2::23"])
+async def test_metadata_client_routes_the_pinned_numeric_origin_directly(monkeypatch, ip):
+    monkeypatch.setenv("ALL_PROXY", "http://proxy.example.test")
+    connect = AsyncMock(side_effect=httpcore2.ConnectError("stop before dialing"))
+    monkeypatch.setattr(httpcore2.AutoBackend, "connect_tcp", connect)
+    origin = f"http://[{ip}]" if ":" in ip else f"http://{ip}"
+    policy = EndpointPolicy.from_http_origins(require_https=True, http_origins=(origin,))
+    async with open_http(policy, timeout=2, max_bytes=4, origin=origin, direct_only=True, metadata_ip=ip) as client:
+        with pytest.raises(httpx2.ConnectError, match="stop before dialing"):
+            await client.get(origin)
+    connect.assert_awaited_once_with(ip, 80, 2, None, None)
 
 
 @asynccontextmanager

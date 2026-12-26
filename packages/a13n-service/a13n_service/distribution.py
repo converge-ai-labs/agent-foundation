@@ -30,7 +30,15 @@ from a13n_service.platform_tools import Definition
 from a13n_service.providers.environments import BUILT_IN_ENVIRONMENT_PROVIDERS
 from a13n_service.providers.environments.cloudflare import smoke_gateway
 from a13n_service.providers.registry import RegisteredProvider
+from a13n_service.providers.secret_stores.aws import AwsSecretsManager, AwsSSM
+from a13n_service.providers.secret_stores.azure import AzureKeyVault
+from a13n_service.providers.secret_stores.bitwarden import BitwardenSM
 from a13n_service.providers.secret_stores.definition import DefinitionFactory
+from a13n_service.providers.secret_stores.doppler import Doppler
+from a13n_service.providers.secret_stores.gcp import GcpSecretManager
+from a13n_service.providers.secret_stores.infisical import Infisical
+from a13n_service.providers.secret_stores.onepassword import OnePasswordConnect
+from a13n_service.providers.secret_stores.onepassword_sdk import OnePasswordSDK
 from a13n_service.providers.secret_stores.vault_kv2 import VaultKV2
 from a13n_service.provisioning.tables import WorkspaceProvisioningRow
 from a13n_service.resources.agents.routes import router as agents_router
@@ -644,6 +652,17 @@ OSS = Distribution(
         *BUILT_IN_ENVIRONMENT_PROVIDERS,
         *BUILT_IN_MEMORY_PROVIDERS,
     ),
-    secret_stores=(VaultKV2,),
+    secret_stores=(
+        VaultKV2,
+        AwsSecretsManager,
+        AwsSSM,
+        GcpSecretManager,
+        AzureKeyVault,
+        OnePasswordConnect,
+        Infisical,
+        Doppler,
+        BitwardenSM,
+        OnePasswordSDK,
+    ),
     roles=BUILT_IN_ROLES,
 )

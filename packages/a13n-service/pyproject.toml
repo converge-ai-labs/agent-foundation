@@ -21,17 +21,20 @@ dependencies = [
     "anyio>=4.14.2,<4.17",
     "argon2-cffi>=25,<25.2",
     "pyjwt[crypto]>=2.14.0,<2.16",
+    "bitwarden-sdk>=2.1,<2.2",
     "botocore>=1.43.3,<1.43.57",
     "click>=8.2,<8.6",
     "cryptography>=50,<50.1",
     "fastapi>=0.143,<0.169",
     "fastmcp-slim[client,server]>=4.0,<4.3",
+    "httpcore2>=2.18,<2.19",
     "httpx2>=2.5,<2.19",
     "jieba==0.42.1",
     "jsonschema>=4.25,<4.27",
     "jsonschema-path>=0.5,<0.6",
     "kubernetes-asyncio>=34.3,<34.4",
     "mcp>=2.2,<2.5",
+    "onepassword-sdk>=0.5,<0.6",
     "opentelemetry-api>=1.39,<1.45",
     "opentelemetry-exporter-otlp-proto-common>=1.39,<1.45",
     "opentelemetry-exporter-otlp-proto-http>=1.39,<1.45",
@@ -95,4 +98,4 @@ DEP002 = ["python-multipart"]
 
 [tool.deptry]
 known_first_party = ["a13n_service"]
-package_module_name_map = { "a13n-logging" = "a13n_logging", "ag-ui-protocol" = "ag_ui", "argon2-cffi" = "argon2", "fastmcp-slim" = "fastmcp", "pyyaml" = "yaml" }
+package_module_name_map = { "a13n-logging" = "a13n_logging", "ag-ui-protocol" = "ag_ui", "argon2-cffi" = "argon2", "bitwarden-sdk" = "bitwarden_sdk", "fastmcp-slim" = "fastmcp", "onepassword-sdk" = "onepassword", "pyyaml" = "yaml" }

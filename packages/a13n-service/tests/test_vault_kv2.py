@@ -1,16 +1,14 @@
 """Vault wire behavior and strict destination/selector boundaries."""
 
 import json
-import os
 from contextlib import asynccontextmanager
-from pathlib import Path
 from types import SimpleNamespace
 
 import httpx2
 import pytest
 from a13n_harness.providers.http_transport import EnvironmentProxyClient
 from a13n_service.providers.secret_stores.definition import BackendContext, SecretSelector, SecretStoreError
-from a13n_service.providers.secret_stores.vault_kv2 import VaultConfig, VaultCredential, VaultKV2, _read_token
+from a13n_service.providers.secret_stores.vault_kv2 import VaultConfig, VaultCredential, VaultKV2
 from a13n_service.settings import Secrets
 from pydantic import ValidationError
 
@@ -127,11 +125,6 @@ async def test_kubernetes_requires_operator_profile_and_caches_login_until_denia
         {"jwt": "placeholder.jwt.token", "role": "fixture-role"},
         {"jwt": "rotated.jwt.token", "role": "fixture-role"},
     ]
-
-
-def test_kubernetes_token_reader_rejects_special_files():
-    with pytest.raises(ValueError, match="regular file"):
-        _read_token(Path(os.devnull))
 
 
 @pytest.mark.parametrize(

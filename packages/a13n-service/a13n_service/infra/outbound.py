@@ -7,14 +7,16 @@ The URL and TLS identity are never rewritten.
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from functools import partial
 from http.cookiejar import CookieJar, DefaultCookiePolicy
+from ssl import SSLContext
 from urllib.parse import urlsplit
 
 import anyio
+import httpcore2
 import httpx2
 from a13n_harness.capabilities.browser.discovery import (
     CdpEndpoint as CdpEndpoint,
@@ -34,6 +36,40 @@ from a13n_service.infra.errors import ServiceError
 _LIMITS = httpx2.Limits(max_connections=4, max_keepalive_connections=2)
 # Cover the ordinary 30 s OTLP cadence instead of discarding that connection between samples.
 _FIXED_LIMITS = httpx2.Limits(max_connections=4, max_keepalive_connections=2, keepalive_expiry=60)
+_METADATA_IPS = frozenset({"169.254.169.254", "169.254.170.2", "169.254.170.23", "fd00:ec2::23"})
+
+
+class _PinnedMetadataBackend(httpcore2.AutoBackend):
+    def __init__(self, metadata_ip: str) -> None:
+        if metadata_ip not in _METADATA_IPS:
+            raise ValueError("Expected a known metadata address")
+        self._metadata_ip = metadata_ip
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[httpcore2.SOCKET_OPTION] | None = None,
+    ) -> httpcore2.AsyncNetworkStream:
+        if host != self._metadata_ip or port != 80:
+            raise EndpointPolicyError("Connection left the pinned identity endpoint")
+        # Only the exact numeric address reaches the backend; no DNS lookup is needed.
+        return await super().connect_tcp(host, port, timeout, local_address, socket_options)
+
+
+class _PinnedMetadataTransport(httpx2.AsyncHTTPTransport):
+    """Direct metadata transport used only for the Service's cloud identity probes."""
+
+    def __init__(self, metadata_ip: str, *, verify: SSLContext, limits: httpx2.Limits) -> None:
+        self._pool = httpcore2.AsyncConnectionPool(
+            ssl_context=verify,
+            max_connections=limits.max_connections,
+            max_keepalive_connections=limits.max_keepalive_connections,
+            keepalive_expiry=limits.keepalive_expiry,
+            network_backend=_PinnedMetadataBackend(metadata_ip),
+        )
 
 
 async def validate_ws_endpoint(policy: EndpointPolicy, endpoint: str, *, allow_query: bool = False) -> None:
@@ -155,23 +191,36 @@ async def open_http(
     direct_only: bool = False,
     before_request: Callable[[httpx2.Request], Awaitable[None]] | None = None,
     after_response: Callable[[httpx2.Response], Awaitable[None]] | None = None,
+    metadata_ip: str | None = None,
 ) -> AsyncGenerator[EnvironmentProxyClient]:
+    pinned_origin = httpx2.URL(origin) if origin is not None else None
+    if metadata_ip is not None and (
+        not direct_only
+        or pinned_origin is None
+        or pinned_origin.scheme != "http"
+        or pinned_origin.host != metadata_ip
+        or pinned_origin.port not in (None, 80)
+    ):
+        raise ValueError("An identity endpoint requires its pinned HTTP origin and direct transport")
     async with _http_client(
         policy,
         timeout=timeout,
         direct_only=direct_only,
+        metadata_ip=metadata_ip,
         event_hooks=_request_hooks(
             policy,
             max_bytes,
             before_request=before_request,
             after_response=after_response,
-            origin=httpx2.URL(origin) if origin is not None else None,
+            origin=pinned_origin,
         ),
     ) as client:
         yield client
 
 
-async def fetch_private(client: EnvironmentProxyClient, request: httpx2.Request) -> httpx2.Response:
+async def fetch_private(
+    client: EnvironmentProxyClient, request: httpx2.Request, *, read_statuses: frozenset[int] = frozenset()
+) -> httpx2.Response:
     """Apply the client's guards without logging a sensitive URL or opening a redirect target."""
     for hook in client.event_hooks["request"]:
         await hook(request)
@@ -182,6 +231,14 @@ async def fetch_private(client: EnvironmentProxyClient, request: httpx2.Request)
             await hook(response)
         if response.is_success:
             await response.aread()
+        elif response.status_code in read_statuses:
+            try:
+                await response.aread()
+            except httpx2.DecodingError:
+                pass  # Preserve the status when an optional error body cannot be decoded.
+            except ServiceError as error:
+                if error.code != "payload_too_large":
+                    raise
         return response
     finally:
         await response.aclose()
@@ -265,12 +322,14 @@ async def _http_client(
     timeout: float,
     direct_only: bool = False,
     event_hooks: Mapping[str, list[Callable]] | None = None,
+    metadata_ip: str | None = None,
 ) -> AsyncIterator[EnvironmentProxyClient]:
     client = _new_http_client(
         private_network_access=policy.effective_private_network_access,
         timeout=timeout,
         event_hooks=event_hooks,
         direct_only=direct_only,
+        metadata_ip=metadata_ip,
     )
     try:
         yield client
@@ -292,18 +351,22 @@ def _new_http_client(
     event_hooks: Mapping[str, list[Callable]] | None = None,
     cookies: CookieJar | None = None,
     limits: httpx2.Limits = _LIMITS,
+    metadata_ip: str | None = None,
 ) -> EnvironmentProxyClient:
     # Native MCP owns entry/exit; model clients start lazily on first send.
     # The outer owner also closes clients that never reached native setup.
     verify = httpx2.create_ssl_context(verify=outbound_tls_verify(), trust_env=False)
-    direct_transport = GuardedHTTPTransport(private_network_access, verify=verify, trust_env=False, limits=limits)
+    if metadata_ip is None:
+        direct_transport = GuardedHTTPTransport(private_network_access, verify=verify, trust_env=False, limits=limits)
+    else:
+        direct_transport = _PinnedMetadataTransport(metadata_ip, verify=verify, limits=limits)
     return EnvironmentProxyClient(
         direct_transport,
         verify=verify,
         limits=limits,
         timeout=timeout,
         follow_redirects=False,
-        trust_env=not direct_only,
+        trust_env=metadata_ip is None and not direct_only,
         headers={"accept-encoding": "identity"},
         event_hooks=event_hooks,
         cookies=cookies,
