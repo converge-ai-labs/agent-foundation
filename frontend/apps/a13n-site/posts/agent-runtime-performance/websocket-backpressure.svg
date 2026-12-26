@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 744 544" aria-hidden="true">
+  <!-- Top half: 4 distinct completion boundaries -->
+  <text class="fi" x="14" y="23" style="font:500 15.5px var(--display)">Four distinct completion boundaries on a shared reverse WebSocket (eip.v1)</text>
+  <path class="pf" d="M12 33H732"/>
+
+  <rect class="band" x="14" y="41" width="716" height="28" rx="3"/>
+  <rect class="pa thin" x="14" y="41" width="716" height="28" rx="3"/>
+  <text class="fa" x="26" y="59" style="font:500 13px var(--mono)">1. WebSocket Pong</text>
+  <text class="fi" x="210" y="59" style="font:400 12.5px var(--text)">1..=16 x 64 KiB pipelined batch fence</text>
+  <text class="pt acc" x="718" y="59" text-anchor="end">Pong 2 covers batches 1 + 2</text>
+
+  <rect class="pl" x="14" y="74" width="716" height="28" rx="3"/>
+  <text class="fi" x="26" y="92" style="font:500 13px var(--mono)">2. EIPD CREDIT</text>
+  <text class="fi" x="210" y="92" style="font:400 12.5px var(--text)">8-chunk (512 KiB) stream window</text>
+  <text class="pt" x="718" y="92" text-anchor="end">stacks across N streams</text>
+
+  <rect class="pl" x="14" y="107" width="716" height="28" rx="3"/>
+  <text class="fi" x="26" y="125" style="font:500 13px var(--mono)">3. EIPD END_ACK</text>
+  <text class="fi" x="210" y="125" style="font:400 12.5px var(--text)">Staging sealed &amp; SHA-256 computed</text>
+  <text class="pt" x="718" y="125" text-anchor="end">sealed · target untouched</text>
+
+  <rect class="pl" x="14" y="140" width="716" height="28" rx="3"/>
+  <text class="fi" x="26" y="158" style="font:500 13px var(--mono)">4. file.commit_writer</text>
+  <text class="fi" x="210" y="158" style="font:400 12.5px var(--text)">Verifies &amp; atomically publishes target</text>
+  <text class="pt ink" x="718" y="158" text-anchor="end">pre-commit disconnect discards</text>
+
+  <!-- Bottom half: 4 concurrent streams on 4.0 MiB/s shaped link -->
+  <path class="pf" d="M12 178H732"/>
+  <g class="fi" style="font:500 13px var(--text)">
+    <text x="14" y="199">4 streams on 4.0 MiB/s link</text>
+    <text x="218" y="199">Readiness P50 (0–2,200 ms)</text>
+    <text x="444" y="199">Throughput (0–4.0 MiB/s)</text>
+  </g>
+  <path class="pf" d="M12 210H732"/>
+
+  <!-- Group 1: RTT = 2 ms -->
+  <text class="fi" x="14" y="229" style="font:500 12.5px var(--mono)">RTT = 2 ms (post-PR idle readiness P50 = 3.05 ms)</text>
+  <text class="pt" x="730" y="229" text-anchor="end">min bar 1.5 px</text>
+
+  <g transform="translate(0 238)">
+    <text class="fi" x="20" y="13" style="font:500 12px var(--mono)">1x 64 KiB stop-and-wait</text>
+    <rect class="ff" x="218" y="5" width="116" height="6"/>
+    <rect class="fi" x="218" y="5" width="1.50" height="6"/>
+    <text class="pt ink" x="342" y="12">11.51 ms</text>
+    <rect class="ff" x="444" y="5" width="108" height="6"/>
+    <rect class="fi" x="444" y="5" width="79.22" height="6"/>
+    <text class="pt ink" x="560" y="12">2.93 MiB/s</text>
+  </g>
+
+  <rect class="band" x="12" y="259" width="720" height="23" rx="3"/>
+  <g transform="translate(0 262)">
+    <text class="fa" x="20" y="13" style="font:500 12px var(--mono)">1..=16x 64 KiB pipelined</text>
+    <rect class="ff" x="218" y="5" width="116" height="6"/>
+    <rect class="fa" x="218" y="5" width="2.41" height="6"/>
+    <text class="pt acc" x="342" y="12">45.71 ms</text>
+    <rect class="ff" x="444" y="5" width="108" height="6"/>
+    <rect class="fa" x="444" y="5" width="90.69" height="6"/>
+    <text class="pt acc" x="560" y="12">3.36 MiB/s (1.14x)</text>
+  </g>
+
+  <g transform="translate(0 286)">
+    <text class="fi" x="20" y="13" style="font:500 12px var(--mono)">8-chunk credit only</text>
+    <rect class="ff" x="218" y="5" width="116" height="6"/>
+    <rect class="fi" x="218" y="5" width="29.14" height="6"/>
+    <text class="pt ink" x="342" y="12">552.66 ms</text>
+    <rect class="ff" x="444" y="5" width="108" height="6"/>
+    <rect class="fi" x="444" y="5" width="94.12" height="6"/>
+    <text class="pt ink" x="560" y="12">3.49 MiB/s</text>
+  </g>
+
+  <g transform="translate(0 309)">
+    <text class="fi" x="20" y="13" style="font:500 12px var(--mono)">Continuous push</text>
+    <rect class="ff" x="218" y="5" width="116" height="6"/>
+    <rect class="fi" x="218" y="5" width="111.64" height="6"/>
+    <text class="pt ink" x="342" y="12">2,117.26 ms</text>
+    <rect class="ff" x="444" y="5" width="108" height="6"/>
+    <rect class="fi" x="444" y="5" width="94.34" height="6"/>
+    <text class="pt ink" x="560" y="12">3.49 MiB/s</text>
+  </g>
+
+  <path class="pf" d="M12 332H732"/>
+
+  <!-- Group 2: RTT = 50 ms -->
+  <text class="fi" x="14" y="351" style="font:500 12.5px var(--mono)">RTT = 50 ms (post-PR idle readiness P50 = 51.66 ms)</text>
+
+  <g transform="translate(0 360)">
+    <text class="fi" x="20" y="13" style="font:500 12px var(--mono)">1x 64 KiB stop-and-wait</text>
+    <rect class="ff" x="218" y="5" width="116" height="6"/>
+    <rect class="fi" x="218" y="5" width="2.81" height="6"/>
+    <text class="pt ink" x="342" y="12">53.33 ms</text>
+    <rect class="ff" x="444" y="5" width="108" height="6"/>
+    <rect class="fi" x="444" y="5" width="23.11" height="6"/>
+    <text class="pt ink" x="560" y="12">0.86 MiB/s</text>
+  </g>
+
+  <rect class="band" x="12" y="381" width="720" height="23" rx="3"/>
+  <g transform="translate(0 384)">
+    <text class="fa" x="20" y="13" style="font:500 12px var(--mono)">1..=16x 64 KiB pipelined</text>
+    <rect class="ff" x="218" y="5" width="116" height="6"/>
+    <rect class="fa" x="218" y="5" width="4.07" height="6"/>
+    <text class="pt acc" x="342" y="12">77.17 ms</text>
+    <rect class="ff" x="444" y="5" width="108" height="6"/>
+    <rect class="fa" x="444" y="5" width="62.15" height="6"/>
+    <text class="pt acc" x="560" y="12">2.30 MiB/s (2.69x)</text>
+  </g>
+
+  <g transform="translate(0 408)">
+    <text class="fi" x="20" y="13" style="font:500 12px var(--mono)">8-chunk credit only</text>
+    <rect class="ff" x="218" y="5" width="116" height="6"/>
+    <rect class="fi" x="218" y="5" width="28.89" height="6"/>
+    <text class="pt ink" x="342" y="12">548.00 ms</text>
+    <rect class="ff" x="444" y="5" width="108" height="6"/>
+    <rect class="fi" x="444" y="5" width="78.73" height="6"/>
+    <text class="pt ink" x="560" y="12">2.92 MiB/s</text>
+  </g>
+
+  <g transform="translate(0 431)">
+    <text class="fi" x="20" y="13" style="font:500 12px var(--mono)">Continuous push</text>
+    <rect class="ff" x="218" y="5" width="116" height="6"/>
+    <rect class="fi" x="218" y="5" width="59.93" height="6"/>
+    <text class="pt ink" x="342" y="12">1,136.69 ms</text>
+    <rect class="ff" x="444" y="5" width="108" height="6"/>
+    <rect class="fi" x="444" y="5" width="81.35" height="6"/>
+    <text class="pt ink" x="560" y="12">3.01 MiB/s</text>
+  </g>
+
+  <path class="pf" d="M12 454H732"/>
+
+  <!-- Bottom callouts: 20 MiB/s WAN scaling & Service Redis StreamPair -->
+  <rect class="pl" x="14" y="464" width="350" height="68" rx="4"/>
+  <text class="fa" x="24" y="484" style="font:500 12.5px var(--mono)">20 MiB/s, 50 ms RTT WAN (4 streams)</text>
+  <text class="fi" x="24" y="503" style="font:400 12px var(--text)"><tspan class="fa" style="font:500 12px var(--mono)">10.02 MiB/s</tspan> · 76.48 ms readiness P50</text>
+  <text class="pt" x="24" y="521">vs 1.18 MiB/s single-batch ceiling</text>
+
+  <rect class="pl" x="380" y="464" width="350" height="68" rx="4"/>
+  <text class="fa" x="390" y="484" style="font:500 12.5px var(--mono)">Service Redis StreamPair (2 ms RTT)</text>
+  <text class="fi" x="390" y="503" style="font:400 12px var(--text)">Throughput: <tspan class="fa" style="font:500 12px var(--mono)">3.84 -&gt; 5.90 MiB/s (1.54x)</tspan></text>
+  <text class="pt acc" x="390" y="521">MAX_FRAMES=10 · 1-RTT Lua _TAKE</text>
+</svg>

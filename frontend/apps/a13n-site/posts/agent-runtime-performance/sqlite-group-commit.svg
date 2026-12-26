@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 744 410" aria-hidden="true">
+  <!-- Top half: Split pools + BEGIN IMMEDIATE with SAVEPOINT isolation -->
+  <rect class="pl" x="14" y="18" width="212" height="56" rx="4"/>
+  <text class="fi" x="26" y="41" style="font:500 13.5px var(--mono)">Async pool (5 + 10)</text>
+  <text class="pt" x="26" y="60">reads &lt;= 14 slots · WAL</text>
+
+  <rect class="pl" x="14" y="88" width="212" height="58" rx="4"/>
+  <text class="fi" x="26" y="111" style="font:500 13.5px var(--mono)">Writer queue -&gt; 1 + 0</text>
+  <text class="pt" x="26" y="131">Serializes &amp; batches callers</text>
+
+  <path class="pa" d="M226 117H254M248 112L254 117L248 122"/>
+
+  <rect class="band" x="254" y="18" width="476" height="128" rx="4"/>
+  <rect class="pa thin" x="254" y="18" width="476" height="128" rx="4"/>
+  <text class="fa" x="268" y="41" style="font:500 13.5px var(--mono)">_SQLiteWriter batch: BEGIN IMMEDIATE</text>
+
+  <rect class="pl" x="268" y="54" width="110" height="76" rx="3"/>
+  <text class="fi" x="323" y="76" text-anchor="middle" style="font:500 12.5px var(--mono)">SAVEPOINT 1</text>
+  <text class="fi" x="323" y="96" text-anchor="middle" style="font:400 12.5px var(--text)">insert ok</text>
+  <text class="pt acc" x="323" y="116" text-anchor="middle">RELEASE</text>
+
+  <rect class="pa thin dash" x="388" y="54" width="122" height="76" rx="3"/>
+  <text class="fa" x="449" y="76" text-anchor="middle" style="font:500 12.5px var(--mono)">SAVEPOINT 2</text>
+  <text class="fi" x="449" y="96" text-anchor="middle" style="font:400 12.5px var(--text)">insert error</text>
+  <text class="pt acc" x="449" y="116" text-anchor="middle">ROLLBACK TO</text>
+
+  <rect class="pl" x="520" y="54" width="110" height="76" rx="3"/>
+  <text class="fi" x="575" y="76" text-anchor="middle" style="font:500 12.5px var(--mono)">SAVEPOINT 3</text>
+  <text class="fi" x="575" y="96" text-anchor="middle" style="font:400 12.5px var(--text)">insert ok</text>
+  <text class="pt acc" x="575" y="116" text-anchor="middle">RELEASE</text>
+
+  <path class="pa thin" d="M630 92H646M641 88L646 92L641 96"/>
+  <rect class="pl" x="646" y="66" width="74" height="52" rx="3"/>
+  <text class="fa" x="683" y="89" text-anchor="middle" style="font:500 12.5px var(--mono)">COMMIT</text>
+  <text class="pt" x="683" y="107" text-anchor="middle">1 commit</text>
+
+  <!-- Bottom half: 1 / 8 / 32 writers group=False vs group=True -->
+  <path class="pf" d="M12 160H732"/>
+  <g class="fi" style="font:500 13.5px var(--text)">
+    <text x="14" y="182">SQLite WAL (3,072 updates)</text>
+    <text x="216" y="182">WAL commits</text>
+    <text x="386" y="182">Write ack P95</text>
+    <text x="556" y="182">Reader P95 (trade-off)</text>
+  </g>
+  <path class="pf" d="M12 194H732"/>
+
+  <!-- 1 writer -->
+  <g transform="translate(0 206)">
+    <text class="fi" x="14" y="14" style="font:500 14px var(--mono)">1 writer</text>
+    <text class="pt" x="136" y="13">group=off</text>
+    <text class="pt acc" x="136" y="31">group=on</text>
+
+    <path class="ff" d="M216 5h96v6H216zM216 23h96v6H216zM386 5h96v6H386zM386 23h96v6H386zM556 5h96v6H556zM556 23h96v6H556z"/>
+    <rect class="fi" x="216" y="5" width="92.16" height="6"/>
+    <rect class="fa" x="216" y="23" width="92.16" height="6"/>
+    <text class="pt ink" x="320" y="12">3,072</text>
+    <text class="pt acc" x="320" y="30">3,072</text>
+
+    <rect class="fi" x="386" y="5" width="3.72" height="6"/>
+    <rect class="fa" x="386" y="23" width="3.99" height="6"/>
+    <text class="pt ink" x="490" y="12">1.24 ms</text>
+    <text class="pt acc" x="490" y="30">1.33 ms</text>
+
+    <rect class="fi" x="556" y="5" width="29.21" height="6"/>
+    <rect class="fa" x="556" y="23" width="30.55" height="6"/>
+    <text class="pt ink" x="660" y="12">2.434 ms</text>
+    <text class="pt acc" x="660" y="30">2.546 ms</text>
+  </g>
+  <path class="pf" d="M12 246H732"/>
+
+  <!-- 8 writers -->
+  <g transform="translate(0 258)">
+    <text class="fi" x="14" y="14" style="font:500 14px var(--mono)">8 writers</text>
+    <text class="pt" x="136" y="13">group=off</text>
+    <text class="pt acc" x="136" y="31">group=on</text>
+
+    <path class="ff" d="M216 5h96v6H216zM216 23h96v6H216zM386 5h96v6H386zM386 23h96v6H386zM556 5h96v6H556zM556 23h96v6H556z"/>
+    <rect class="fi" x="216" y="5" width="92.16" height="6"/>
+    <rect class="fa" x="216" y="23" width="19.83" height="6"/>
+    <text class="pt ink" x="320" y="12">3,072</text>
+    <text class="pt acc" x="320" y="30">661</text>
+
+    <rect class="fi" x="386" y="5" width="22.38" height="6"/>
+    <rect class="fa" x="386" y="23" width="18.36" height="6"/>
+    <text class="pt ink" x="490" y="12">7.46 ms</text>
+    <text class="pt acc" x="490" y="30">6.12 ms</text>
+
+    <rect class="fi" x="556" y="5" width="39.16" height="6"/>
+    <rect class="fa" x="556" y="23" width="65.03" height="6"/>
+    <text class="pt ink" x="660" y="12">3.263 ms</text>
+    <text class="pt acc" x="660" y="30">5.419 ms</text>
+  </g>
+  <path class="pf" d="M12 298H732"/>
+
+  <!-- 32 writers (highlighted) -->
+  <rect class="band" x="12" y="302" width="720" height="46" rx="3"/>
+  <g transform="translate(0 310)">
+    <text class="fa" x="18" y="13" style="font:500 14px var(--mono)">32 writers</text>
+    <text class="pt acc" x="18" y="31">19.8/b · 2.8k/s</text>
+    <text class="pt" x="136" y="13">group=off</text>
+    <text class="pt acc" x="136" y="31">group=on</text>
+
+    <path class="ff" d="M216 5h96v6H216zM216 23h96v6H216zM386 5h96v6H386zM386 23h96v6H386zM556 5h96v6H556zM556 23h96v6H556z"/>
+    <rect class="fi" x="216" y="5" width="92.16" height="6"/>
+    <rect class="fa" x="216" y="23" width="4.65" height="6"/>
+    <text class="pt ink" x="320" y="12">3,072</text>
+    <text class="pt acc" x="320" y="30">155</text>
+
+    <rect class="fi" x="386" y="5" width="88.41" height="6"/>
+    <rect class="fa" x="386" y="23" width="54.57" height="6"/>
+    <text class="pt ink" x="490" y="12">29.47 ms</text>
+    <text class="pt acc" x="490" y="30">18.19 ms</text>
+
+    <rect class="fi" x="556" y="5" width="40.38" height="6"/>
+    <rect class="fa" x="556" y="23" width="89.32" height="6"/>
+    <text class="pt ink" x="660" y="12">3.365 ms</text>
+    <text class="pt acc" x="660" y="30">7.443 ms</text>
+  </g>
+  <path class="pf" d="M12 352H732"/>
+
+  <!-- Bottom advisory callout -->
+  <rect class="pl" x="14" y="362" width="716" height="36" rx="4"/>
+  <text class="fi" x="26" y="384" style="font:400 12.5px var(--text)">Advisory 25 ms busy_timeout yields in <tspan class="fa" style="font:500 12.5px var(--mono)">27.11 ms</tspan> P50 (180 ms peer hold); 1,689 reads stay <tspan class="fa" style="font:500 12.5px var(--mono)">0.914 ms</tspan> P95.</text>
+</svg>

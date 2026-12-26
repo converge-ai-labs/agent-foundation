@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 744 420" aria-hidden="true">
+  <!-- Top half: Single-worker pool split + Thread -> Run -> Attempt lock order -->
+  <rect class="pl" x="14" y="18" width="314" height="68" rx="4"/>
+  <text class="fi" x="26" y="43" style="font:500 14px var(--mono)">Main storage pool (32 + 0)</text>
+  <text class="fi" x="26" y="66" style="font:400 12.5px var(--text)">claim (128 sub: 9/11 SQL) · checkpoint</text>
+
+  <rect class="band" x="14" y="98" width="314" height="68" rx="4"/>
+  <rect class="pa thin" x="14" y="98" width="314" height="68" rx="4"/>
+  <text class="fa" x="26" y="123" style="font:500 14px var(--mono)">supervisor_storage (2 + 0)</text>
+  <text class="fi" x="26" y="146" style="font:400 12.5px var(--text)">Attempt observe / renew (4 / 6 SQL)</text>
+
+  <path class="pf dash" d="M342 18V168"/>
+
+  <text class="pt ink" x="358" y="29">Lock order: Thread -&gt; Run -&gt; Attempt</text>
+  <rect class="pl" x="358" y="40" width="106" height="64" rx="4"/>
+  <text class="fi" x="411" y="66" text-anchor="middle" style="font:500 13px var(--mono)">ThreadRow</text>
+  <text class="pt" x="411" y="86" text-anchor="middle">stop / commit</text>
+
+  <path class="pl" d="M464 72H488M482 67L488 72L482 77"/>
+
+  <rect class="pl" x="488" y="40" width="110" height="64" rx="4"/>
+  <text class="fi" x="543" y="66" text-anchor="middle" style="font:500 13px var(--mono)">RunRow</text>
+  <text class="pt" x="543" y="86" text-anchor="middle">claim suffix</text>
+
+  <path class="pl" d="M598 72H622M616 67L622 72L616 77"/>
+
+  <rect class="band" x="622" y="40" width="108" height="64" rx="4"/>
+  <rect class="pa thin" x="622" y="40" width="108" height="64" rx="4"/>
+  <text class="fa" x="676" y="66" text-anchor="middle" style="font:500 13px var(--mono)">AttemptRow</text>
+  <text class="pt acc" x="676" y="86" text-anchor="middle">lease fence</text>
+
+  <text class="pt ink" x="358" y="128">claim: SKIP LOCKED bypasses locked head (39.15 ms)</text>
+  <text class="pt acc" x="358" y="150">renew: lock-free Run read + SKIP LOCKED due leases</text>
+
+  <!-- Bottom half: PostgreSQL 17.12 overload comparison -->
+  <path class="pf" d="M12 182H732"/>
+  <text class="fi" x="14" y="206" style="font:500 13.5px var(--text)">PostgreSQL 17.12 · renew(128 leases) while 48 tasks contend for 32 main connections (200 ms holds)</text>
+
+  <g class="pt">
+    <text x="14" y="229">Pool used by renew(128)</text>
+    <text x="236" y="229">Latency (0–320 ms · dashed = 200 ms)</text>
+    <text x="490" y="229">&gt; 200 ms late</text>
+    <text x="598" y="229">Pinned (500 ms limit)</text>
+  </g>
+  <path class="pf" d="M12 240H732"/>
+
+  <!-- Row 1: Dedicated 2+0 supervisor_storage -->
+  <rect class="band" x="12" y="246" width="720" height="58" rx="4"/>
+  <g transform="translate(0 254)">
+    <text class="fa" x="20" y="16" style="font:500 13.5px var(--mono)">supervisor_storage (2+0)</text>
+    <text class="pt acc" x="20" y="36">dedicated heartbeat pool</text>
+
+    <path class="ff" d="M236 7h140v7H236zM236 26h140v7H236z"/>
+    <rect class="fa" x="236" y="7" width="30.73" height="7"/>
+    <rect class="fa" x="236" y="26" width="43.96" height="7"/>
+    <text class="pt acc" x="386" y="15">P50  70.24 ms</text>
+    <text class="pt acc" x="386" y="34">P95 100.49 ms</text>
+
+    <text class="fa" x="490" y="16" style="font:500 13.5px var(--mono)">0/25 (0.0%)</text>
+    <rect class="ff" x="490" y="26" width="90" height="7"/>
+
+    <text class="fa" x="598" y="16" style="font:500 13.5px var(--mono)">10/10 ok</text>
+    <text class="pt acc" x="598" y="34">70.44 ms P50</text>
+  </g>
+
+  <!-- Row 2: Shared 32+0 main storage -->
+  <g transform="translate(0 318)">
+    <text class="fi" x="20" y="16" style="font:500 13.5px var(--mono)">shared storage (32+0)</text>
+    <text class="pt" x="20" y="36">waits for 32 busy connections</text>
+
+    <path class="ff" d="M236 7h140v7H236zM236 26h140v7H236z"/>
+    <rect class="fi" x="236" y="7" width="81.57" height="7"/>
+    <rect class="fi" x="236" y="26" width="129.80" height="7"/>
+    <text class="pt ink" x="386" y="15">P50 186.44 ms</text>
+    <text class="pt ink" x="386" y="34">P95 296.69 ms</text>
+
+    <text class="fi" x="490" y="16" style="font:500 13.5px var(--mono)">8/25 (32.0%)</text>
+    <rect class="ff" x="490" y="26" width="90" height="7"/>
+    <rect class="fi" x="490" y="26" width="28.80" height="7"/>
+
+    <text class="fi" x="598" y="16" style="font:500 13.5px var(--mono)">0/5 ok</text>
+    <text class="pt" x="598" y="34">5/5 deadline timeout</text>
+  </g>
+
+  <!-- 200 ms budget marker across both latency rows -->
+  <path class="pa thin dash" d="M323.5 250V364"/>
+
+  <path class="pf" d="M12 374H732"/>
+  <text class="pt" x="14" y="398">Measured SQL: empty poll 2 (9.41 ms) · claim(128 subscribed) 9/11 (281/312 ms) · attempt renew 4/6.</text>
+</svg>
