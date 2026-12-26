@@ -2595,6 +2595,97 @@
       "title": "Schedules",
       "type": "object"
     },
+    "SecretProfile": {
+      "additionalProperties": false,
+      "description": "Operator-owned configuration and mandatory workspace scope.",
+      "properties": {
+        "type": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Type",
+          "type": "string"
+        },
+        "config": {
+          "additionalProperties": true,
+          "title": "Config",
+          "type": "object"
+        },
+        "credential": {
+          "additionalProperties": true,
+          "title": "Credential",
+          "type": "object"
+        },
+        "key_prefix_template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key Prefix Template"
+        },
+        "workspace_bindings": {
+          "additionalProperties": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Workspace Bindings",
+          "type": "object"
+        }
+      },
+      "required": [
+        "type",
+        "config",
+        "credential"
+      ],
+      "title": "SecretProfile",
+      "type": "object"
+    },
+    "Secrets": {
+      "additionalProperties": false,
+      "description": "Outbound secret-store trust, operator profiles and refresh cadence.",
+      "properties": {
+        "allowed_origins": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Origins",
+          "type": "array"
+        },
+        "profiles": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SecretProfile"
+          },
+          "title": "Profiles",
+          "type": "object"
+        },
+        "refresh_seconds": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 300.0,
+          "title": "Refresh Seconds"
+        },
+        "burst_cache_seconds": {
+          "default": 5.0,
+          "minimum": 0,
+          "title": "Burst Cache Seconds",
+          "type": "number"
+        }
+      },
+      "title": "Secrets",
+      "type": "object"
+    },
     "Server": {
       "additionalProperties": false,
       "properties": {
@@ -3231,6 +3322,9 @@
     },
     "providers": {
       "$ref": "#/$defs/Providers"
+    },
+    "secrets": {
+      "$ref": "#/$defs/Secrets"
     },
     "connector_events": {
       "$ref": "#/$defs/ConnectorEvents"

@@ -1882,7 +1882,10 @@ export interface paths {
     /** List Egress Credentials */
     get: operations["list_egress_credentials"];
     put?: never;
-    /** Create Egress Credential */
+    /**
+     * Create Egress Credential
+     * @description Create a credential from an inline value or an external secret reference.
+     */
     post: operations["create_egress_credential"];
     delete?: never;
     options?: never;
@@ -1906,6 +1909,26 @@ export interface paths {
     head?: never;
     /** Update Egress Credential */
     patch: operations["update_egress_credential"];
+    trace?: never;
+  };
+  "/api/v1/egress-credentials/{credential_id}/refresh": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Refresh Egress Credential
+     * @description Re-read an active external credential and notify existing Sessions. Advance its version only when the value changes.
+     */
+    post: operations["refresh_egress_credential"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   "/api/v1/egress-credentials/{credential_id}/revoke": {
@@ -1967,7 +1990,10 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /** Rotate Egress Credential */
+    /**
+     * Rotate Egress Credential
+     * @description Replace the inline value or external secret reference and advance the credential version.
+     */
     put: operations["rotate_egress_credential"];
     post?: never;
     delete?: never;
@@ -4652,6 +4678,98 @@ export interface paths {
     get: operations["get_schedule_status"];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/secret-store-types": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Secret Store Types
+     * @description List registered secret store types and operator profiles available to the workspace.
+     */
+    get: operations["list_secret_store_types"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/secret-stores": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Secret Stores
+     * @description List secret stores in the selected workspace.
+     */
+    get: operations["list_secret_stores"];
+    put?: never;
+    /**
+     * Create Secret Store
+     * @description Register a workspace secret store using supplied credentials or an operator profile.
+     */
+    post: operations["create_secret_store"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/secret-stores/{store_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Secret Store
+     * @description Get secret store metadata without its authentication material.
+     */
+    get: operations["get_secret_store"];
+    put?: never;
+    post?: never;
+    /**
+     * Delete Secret Store
+     * @description Delete a secret store that no egress credential references.
+     */
+    delete: operations["delete_secret_store"];
+    options?: never;
+    head?: never;
+    /**
+     * Update Secret Store
+     * @description Update a secret store. Replacing the configuration requires a complete replacement credential.
+     */
+    patch: operations["update_secret_store"];
+    trace?: never;
+  };
+  "/api/v1/secret-stores/{store_id}/test": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Test Secret Store
+     * @description Probe the secret store's authentication without accessing a selected secret.
+     */
+    post: operations["test_secret_store"];
     delete?: never;
     options?: never;
     head?: never;
@@ -9347,6 +9465,13 @@ export interface components {
       organization_id: string;
       /** Revoked At */
       revoked_at: string | null;
+      /** Secret Store Id */
+      secret_store_id: string | null;
+      /**
+       * Source
+       * @enum {string}
+       */
+      source: "inline" | "external";
       /**
        * State
        * @enum {string}
@@ -9370,8 +9495,9 @@ export interface components {
       /** @default  */
       description?: components["schemas"]["Description"];
       name: components["schemas"]["Name"];
-      value: components["schemas"]["CredentialValue"];
-    };
+      secret_ref?: components["schemas"]["ExternalSecretRef"];
+      value?: components["schemas"]["CredentialValue"];
+    } & (unknown | unknown);
     /**
      * CredentialMode
      * @enum {string}
@@ -9386,8 +9512,9 @@ export interface components {
     };
     /** CredentialRotation */
     CredentialRotation: {
-      value: components["schemas"]["CredentialValue"];
-    };
+      secret_ref?: components["schemas"]["ExternalSecretRef"];
+      value?: components["schemas"]["CredentialValue"];
+    } & (unknown | unknown);
     /** CredentialUpdate */
     CredentialUpdate: {
       description?: components["schemas"]["Description"] | null;
@@ -11137,6 +11264,17 @@ export interface components {
       /** Awaiting Response */
       awaiting_response: boolean;
       kind: components["schemas"]["ExternalExecutionKind"];
+    };
+    /** ExternalSecretRef */
+    ExternalSecretRef: {
+      /** Field */
+      field?: string | null;
+      /** Key */
+      key: string;
+      /** Store Id */
+      store_id: string;
+      /** Version */
+      version?: number | string | null;
     };
     /**
      * ExternalTargetCreate
@@ -16499,6 +16637,113 @@ export interface components {
       /** Env */
       env: string;
       inject_hosts: components["schemas"]["Hosts"];
+    };
+    /** SecretStore */
+    SecretStore: {
+      /** Config */
+      config: {
+        [key: string]: components["schemas"]["JsonValue"];
+      };
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /** Created By Id */
+      created_by_id: string;
+      /** Description */
+      description: string;
+      /** Enabled */
+      enabled: boolean;
+      /** Id */
+      id: string;
+      /** Name */
+      name: string;
+      /** Organization Id */
+      organization_id: string;
+      /** Profile */
+      profile: string | null;
+      /** Type */
+      type: string;
+      /**
+       * Updated At
+       * Format: date-time
+       */
+      updated_at: string;
+      /** Updated By Id */
+      updated_by_id: string;
+      /** Version */
+      version: number;
+      /** Workspace Id */
+      workspace_id: string;
+    };
+    /** SecretStoreCreate */
+    SecretStoreCreate: {
+      /** Config */
+      config?: {
+        [key: string]: components["schemas"]["JsonValue"];
+      };
+      /** Credential */
+      credential?: {
+        [key: string]: components["schemas"]["JsonValue"];
+      };
+      /**
+       * Description
+       * @default
+       */
+      description?: string;
+      /**
+       * Enabled
+       * @default true
+       */
+      enabled?: boolean;
+      /** Name */
+      name: string;
+      /** Profile */
+      profile?: string | null;
+      /** Type */
+      type: string;
+    };
+    /** SecretStorePage */
+    SecretStorePage: {
+      /** Items */
+      items: components["schemas"]["SecretStore"][];
+      /** Next Cursor */
+      next_cursor: string | null;
+    };
+    /** SecretStoreType */
+    SecretStoreType: {
+      /** Configuration Schema */
+      configuration_schema: {
+        [key: string]: unknown;
+      };
+      /** Credential Schema */
+      credential_schema: {
+        [key: string]: unknown;
+      };
+      /** Profiles */
+      profiles: string[];
+      /** Requires Field */
+      requires_field: boolean;
+      /** Type */
+      type: string;
+    };
+    /** SecretStoreUpdate */
+    SecretStoreUpdate: {
+      /** Config */
+      config?: {
+        [key: string]: components["schemas"]["JsonValue"];
+      };
+      /** Credential */
+      credential?: {
+        [key: string]: components["schemas"]["JsonValue"];
+      };
+      /** Description */
+      description?: string;
+      /** Enabled */
+      enabled?: boolean;
+      /** Name */
+      name?: string;
     };
     /** SecurityAdvisory */
     SecurityAdvisory: {
@@ -23201,6 +23446,35 @@ export interface operations {
       default: components["responses"]["Error"];
     };
   };
+  refresh_egress_credential: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        credential_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Credential"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
   revoke_egress_credential: {
     parameters: {
       query?: never;
@@ -29527,6 +29801,206 @@ export interface operations {
         content: {
           "application/json": components["schemas"]["ScheduleStatus"];
         };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  list_secret_store_types: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SecretStoreType"][];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  list_secret_stores: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string | null;
+      };
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SecretStorePage"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  create_secret_store: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SecretStoreCreate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SecretStore"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  get_secret_store: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        store_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SecretStore"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  delete_secret_store: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        store_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  update_secret_store: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        store_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SecretStoreUpdate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          /** @description Strong entity tag for the resource version. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SecretStore"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  test_secret_store: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        store_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
       400: components["responses"]["Error"];
       default: components["responses"]["Error"];

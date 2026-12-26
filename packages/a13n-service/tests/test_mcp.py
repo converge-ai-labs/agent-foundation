@@ -39,6 +39,16 @@ async def test_management_fidelity_and_audit(service: SimpleNamespace) -> None:
         tools = {tool["name"] for tool in discovery.json()["result"]["tools"]}
         assert {"get_workspace_storage", "list_assets", "list_budgets", "get_budget"} <= tools
         assert {"create_budget", "update_budget", "reset_budget", "delete_budget"}.isdisjoint(tools)
+        assert {"list_secret_store_types", "list_secret_stores", "get_secret_store"} <= tools
+        assert {
+            "create_secret_store",
+            "update_secret_store",
+            "delete_secret_store",
+            "test_secret_store",
+            "refresh_egress_credential",
+        }.isdisjoint(tools)
+        stores = await call(http, service, "GET", "/secret-stores")
+        assert stores["status"] == 200 and stores["body"]["items"] == []
         budgets = await call(http, service, "GET", "/budgets")
         assert budgets["status"] == 200 and budgets["body"]["items"] == []
         usage = await call(http, service, "GET", "/storage")

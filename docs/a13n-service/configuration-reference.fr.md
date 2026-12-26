@@ -329,6 +329,15 @@ Les tableaux sont générés à partir de `Settings`. Les contributeurs qui modi
 | `providers.google_ai_plan_client_secret`  | `A13N_PROVIDERS__GOOGLE_AI_PLAN_CLIENT_SECRET`               | chaîne ou null                                               | format="password"; default=null                               |
 | `providers.google_ai_plan_redirect_uri`   | `A13N_PROVIDERS__GOOGLE_AI_PLAN_REDIRECT_URI`                | chaîne                                                       | default="http://127.0.0.1:1457/oauth2callback"                |
 
+## `secrets`
+
+| Paramètre                     | Variable d’environnement            | Type / choix       | Contraintes et valeur par défaut |
+| ----------------------------- | ----------------------------------- | ------------------ | -------------------------------- |
+| `secrets.allowed_origins`     | `A13N_SECRETS__ALLOWED_ORIGINS`     | tableau de chaînes | default=[]                       |
+| `secrets.profiles`            | `A13N_SECRETS__PROFILES`            | objet              | —                                |
+| `secrets.refresh_seconds`     | `A13N_SECRETS__REFRESH_SECONDS`     | nombre ou null     | minimum=1; default=300.0         |
+| `secrets.burst_cache_seconds` | `A13N_SECRETS__BURST_CACHE_SECONDS` | nombre             | minimum=0; default=5.0           |
+
 ## `connector_events`
 
 | Paramètre                                 | Variable d’environnement                        | Type / choix   | Contraintes et valeur par défaut              |

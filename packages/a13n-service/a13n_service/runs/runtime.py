@@ -29,6 +29,8 @@ from a13n_service.providers.metrics import Queries
 from a13n_service.providers.registry import Registry
 from a13n_service.providers.traces import TraceProvider
 from a13n_service.resources.builtin_skills import BuiltinPackage, BuiltinSkillName
+from a13n_service.resources.secret_stores.backends import SecretStores
+from a13n_service.resources.secret_stores.resolver import SecretResolver
 from a13n_service.runs.admission import AdmissionPolicy
 from a13n_service.runs.mailbox import Mailbox
 from a13n_service.runs.realtime_transport import Bridge
@@ -66,6 +68,8 @@ class Runtime:
     # Who may call and what their grants mean: the distribution's authenticator, roles and grant sources.
     access: Access
     tasks: Tasks
+    secret_stores: SecretStores
+    secret_resolver: SecretResolver
     # Dedicated S3 client for checkpoint cleanup; local storage reuses objects.
     cleanup_objects: ObjectStore | None = None
     # Dedicated small database pool for lease and tool-execution supervision on worker/all roles.

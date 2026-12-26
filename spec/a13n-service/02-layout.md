@@ -36,8 +36,9 @@ a13n_service/
     connector_providers/     schemas  routes  catalog
     web_providers/    runtime
     connections/      tables  schemas  service  routes  access  authorization  oauth  account  credentials
-    egress_credentials/  tables  schemas  service  routes
-                      operations  discovery  headers  runtime
+    egress_credentials/  tables  schemas  service  routes  external
+    secret_stores/    tables  schemas  service  routes  backends  resolver
+    egress_signals.py post-commit credential and store wakeups
     uploads/          tables  schemas  service  routes
     assets/           tables  schemas  service  routes
     memories/         tables  schemas  service  routes  store  files  records  purge
@@ -76,6 +77,7 @@ a13n_service/
     tools/            the tool-source contract; mcp.py  oauth.py  connectors.py  discovery.py
                       mcp_catalog.py  mcp_servers.json
     traces/           the trace backend contract; langfuse.py  logfire.py
+    secret_stores/    the secret backend contract and Vault KV v2 adapter
 
   migrations/         env.py  runner.py  script.py.mako  versions/
   static/             the Console production build, placed before packaging; not in source control
@@ -219,7 +221,7 @@ Object IDs follow the platform's [data conventions](../data-conventions.md#servi
 | `ctl`               | control sweep claim owners (outbox delivery, environment maintenance) | `req`                 | request IDs                                  |
 | `mem`               | memories                                                              | `mfile`               | memory_files                                 |
 
-`passwords`, `thread_environments` and `thread_memories` are join tables without IDs, `thread_session_bindings` and `thread_session_credentials` use the composite keys defined by [Environments](06-environments.md), `memory_file_stores` and `memory_file_revisions` are keyed by their memory (and change `seq`), and `usage_records` keep the Harness's record IDs; other resource tables have a 72-character `id` primary key. Egress credentials use the `ecred_` prefix. Every workspace-owned row has a composite `(organization_id, workspace_id)` foreign key, except a memory's store row, files and revisions, which reach their scope through their memory ([11](11-memory.md#tables)). Display items are `itm_` plus the first 32 hex characters of a SHA-256 of their run, kind and source, so they are stable across attempts ([07](07-facts-and-delivery.md#checkpoints-and-display)). Harness tool-call IDs, provider-owned IDs, secrets, cursors and digests keep their owners' formats.
+`passwords`, `thread_environments` and `thread_memories` are join tables without IDs, `thread_session_bindings` and `thread_session_credentials` use the composite keys defined by [Environments](06-environments.md), `memory_file_stores` and `memory_file_revisions` are keyed by their memory (and change `seq`), and `usage_records` keep the Harness's record IDs; other resource tables have a 72-character `id` primary key. Egress credentials use the `ecred_` prefix and Secret Stores use `sstore_`. Every workspace-owned row has a composite `(organization_id, workspace_id)` foreign key, except a memory's store row, files and revisions, which reach their scope through their memory ([11](11-memory.md#tables)). Display items are `itm_` plus the first 32 hex characters of a SHA-256 of their run, kind and source, so they are stable across attempts ([07](07-facts-and-delivery.md#checkpoints-and-display)). Harness tool-call IDs, provider-owned IDs, secrets, cursors and digests keep their owners' formats.
 
 ## Error codes
 

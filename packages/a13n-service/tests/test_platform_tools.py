@@ -154,6 +154,25 @@ async def test_run_provider_test_discovery_and_group_scope(service, scripted_mod
         assert (await http.post("/api/v1/model-providers/mp_hidden/test")).status_code == 403
 
 
+async def test_run_platform_excludes_secret_store_mutations_and_credential_refresh(service, scripted_model, runs_kit):
+    lease, _, _ = await lease_for(service, scripted_model, runs_kit)
+    token = await issue(service.runtime, lease, frozenset(PLATFORM_GROUPS))
+    paths = service.app.openapi()["paths"]
+    async with client(service, {"secret": token}) as http:
+        discovered = (await rpc(http, "tools/list")).json()["result"]["tools"]
+        names = {tool["name"] for tool in discovered}
+        for method, path in (
+            ("post", "/api/v1/secret-stores"),
+            ("patch", "/api/v1/secret-stores/{store_id}"),
+            ("delete", "/api/v1/secret-stores/{store_id}"),
+            ("post", "/api/v1/secret-stores/{store_id}/test"),
+            ("post", "/api/v1/egress-credentials/{credential_id}/refresh"),
+        ):
+            assert tool_name(paths[path][method]["operationId"]) not in names
+            response = await http.request(method, path.format(store_id="sstore_hidden", credential_id="ecred_hidden"))
+            assert response.status_code == 403
+
+
 async def test_run_token_fails_closed_after_execution_or_authority_changes(service, scripted_model, runs_kit):
     lease, _, _ = await lease_for(service, scripted_model, runs_kit)
     token = await issue(service.runtime, lease, frozenset({"agents"}))

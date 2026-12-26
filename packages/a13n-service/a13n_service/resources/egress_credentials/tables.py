@@ -26,13 +26,24 @@ class CredentialRow(Stamped, Base):
     __table_args__ = (
         UniqueConstraint("workspace_id", "id"),
         ForeignKeyConstraint(["organization_id", "workspace_id"], ["workspaces.organization_id", "workspaces.id"]),
+        ForeignKeyConstraint(["workspace_id", "secret_store_id"], ["secret_stores.workspace_id", "secret_stores.id"]),
+        CheckConstraint("source IN ('inline', 'external')", name="source"),
         CheckConstraint("credential_version > 0 AND version > 0", name="versions"),
         CheckConstraint(
-            "(state = 'active' AND value IS NOT NULL AND revoked_at IS NULL) OR "
-            "(state = 'revoked' AND value IS NULL AND revoked_at IS NOT NULL)",
+            "(state = 'active' AND revoked_at IS NULL AND ("
+            "  (source = 'inline' AND value IS NOT NULL AND secret_store_id IS NULL AND secret_ref IS NULL AND external_tag IS NULL) OR "
+            "  (source = 'external' AND value IS NULL AND secret_store_id IS NOT NULL AND secret_ref IS NOT NULL))) OR "
+            "(state = 'revoked' AND revoked_at IS NOT NULL AND value IS NULL AND "
+            " secret_store_id IS NULL AND secret_ref IS NULL AND external_tag IS NULL)",
             name="state",
         ),
         Index("ix_egress_credentials_workspace_created", "workspace_id", "created_at", "id"),
+        Index(
+            "ix_egress_credentials_secret_store",
+            "workspace_id",
+            "secret_store_id",
+            postgresql_where=text("secret_store_id IS NOT NULL"),
+        ),
         rules(
             identity_guarded("egress_credentials"),
             """
@@ -42,17 +53,20 @@ class CredentialRow(Stamped, Base):
                 THEN RAISE EXCEPTION 'credential App ownership is immutable'; END IF;
                 IF NEW.allowed_hosts IS DISTINCT FROM OLD.allowed_hosts
                 THEN RAISE EXCEPTION 'credential injection hosts are immutable'; END IF;
-                IF OLD.state = 'revoked' AND ROW(NEW.state, NEW.value, NEW.revoked_at)
-                    IS DISTINCT FROM ROW(OLD.state, OLD.value, OLD.revoked_at)
+                IF OLD.state = 'revoked' AND ROW(NEW.state, NEW.source, NEW.revoked_at)
+                    IS DISTINCT FROM ROW(OLD.state, OLD.source, OLD.revoked_at)
                 THEN RAISE EXCEPTION 'credential revocation is final'; END IF;
                 IF NEW.credential_version < OLD.credential_version
                     OR NEW.credential_version > OLD.credential_version + 1
-                    OR (NEW.state IS DISTINCT FROM OLD.state AND NEW.credential_version <> OLD.credential_version + 1)
+                    OR (ROW(NEW.state, NEW.source, NEW.secret_store_id, NEW.secret_ref)
+                        IS DISTINCT FROM ROW(OLD.state, OLD.source, OLD.secret_store_id, OLD.secret_ref)
+                        AND NEW.credential_version <> OLD.credential_version + 1)
                 THEN RAISE EXCEPTION 'invalid credential version transition'; END IF;
                 RETURN NEW;
             END $$
             """,
             trigger("egress_credentials", "guard_egress_credential"),
+            unversioned=("external_tag",),
         ),
     )
     id: Mapped[str] = mapped_column(String(72), primary_key=True)
@@ -63,6 +77,10 @@ class CredentialRow(Stamped, Base):
     app_id: Mapped[str | None] = mapped_column(String(128))
     allowed_hosts: Mapped[list[str]] = mapped_column(JSONB)
     value: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    source: Mapped[str] = mapped_column(String(16), server_default=text("'inline'"))
+    secret_store_id: Mapped[str | None] = mapped_column(String(72))
+    secret_ref: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    external_tag: Mapped[str | None] = mapped_column(String(64))
     state: Mapped[str] = mapped_column(server_default=text("'active'"))
     credential_version: Mapped[int] = mapped_column(BigInteger, server_default=text("1"))
     created_by_id: Mapped[str] = mapped_column(ForeignKey("principals.id"))

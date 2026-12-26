@@ -12,8 +12,10 @@ from sqlalchemy.sql.selectable import CTE
 from a13n_service.infra import cursors
 from a13n_service.infra.db import Storage, short_session
 from a13n_service.infra.errors import ServiceError
+from a13n_service.resources.egress_credentials.external import store_join
 from a13n_service.resources.egress_credentials.tables import CredentialRow
 from a13n_service.resources.rows import find_row
+from a13n_service.resources.secret_stores.tables import SecretStoreRow
 from a13n_service.runs.environments.access import find as find_environment
 from a13n_service.runs.environments.bindings import SessionHead
 from a13n_service.runs.environments.contexts import live_owner
@@ -124,7 +126,7 @@ def _status(active: ColumnElement[bool]) -> ColumnElement[str]:
         ),
         (
             and_(
-                ~failed,
+                or_(~failed, CredentialRow.state == "revoked", SecretStoreRow.enabled.is_(False)),
                 row.applied_credential_version == CredentialRow.credential_version,
                 row.applied_session_id == session_id,
                 row.applied_device_generation == generation,
@@ -205,6 +207,7 @@ async def _page(
         .join(binding, binding_match)
         .join(EnvironmentRow, EnvironmentRow.id == row.environment_id)
         .join(CredentialRow, CredentialRow.id == row.credential_id)
+        .outerjoin(SecretStoreRow, store_join())
         .outerjoin(context, context.thread_id == row.thread_id)
         .where(row.workspace_id == scope.workspace_id)
     )

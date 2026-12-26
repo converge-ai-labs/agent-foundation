@@ -22,6 +22,7 @@ from anyio import CancelScope
 from sqlalchemy import select
 
 from a13n_service.infra.db import lock, short_session, transaction
+from a13n_service.providers.secret_stores.definition import SecretStoreError
 from a13n_service.runs.attempts import LeaseLost
 from a13n_service.runs.environments.bindings import SessionHead
 from a13n_service.runs.environments.egress import storage as credentials
@@ -57,6 +58,7 @@ class SessionOwner:
         self._head: SessionHead | None = None
         self._users = 0
         self._session: EIPSession | None = None
+        self._observed: dict[str, tuple[tuple[int, int | None], bool]] = {}
         self._mount: EnvironmentMount | None = None
         self.recovery = EnvdSessionRecovery(checkpoint=self._checkpoint)
 
@@ -139,6 +141,8 @@ class SessionOwner:
         ):
             sync = None
         await self._save(self._head.model_copy(update={"session": state, "egress_sync": sync}))
+        if sync is None:
+            self._observed.clear()
 
     @property
     def active(self) -> bool:
@@ -154,34 +158,54 @@ class SessionOwner:
     def sync_failed(self) -> bool:
         return self._head is not None and self._head.egress_sync is not None and self._head.egress_sync.failures > 0
 
-    async def _sync(self, session: EIPSession, mount: EnvironmentMount) -> Snapshot:
+    @property
+    def credential_ids(self) -> tuple[str, ...]:
+        return (
+            tuple(ref.credential_id for ref in self._mount.session_configuration.credential_references)
+            if self._mount is not None
+            else ()
+        )
+
+    def observed(self, credential_id: str) -> tuple[tuple[int, int | None], bool] | None:
+        return self._observed.get(credential_id)
+
+    async def _sync(
+        self,
+        session: EIPSession,
+        mount: EnvironmentMount,
+        *,
+        initial_snapshot: Snapshot | None = None,
+    ) -> Snapshot:
         """The caller holds the owner lock; native I/O never holds a database transaction."""
         for attempt in range(3):
             await self._read(mount)
-            snapshot = await credentials.load(
-                self.runtime.storage, self.runtime.keys, self.scope, mount.session_configuration
-            )
+            if attempt == 0 and initial_snapshot is not None:
+                snapshot = await credentials.recheck(self.runtime.storage, self.scope, initial_snapshot)
+            else:
+                snapshot = await credentials.load(self.runtime, self.scope, mount.session_configuration)
+            confirmed = snapshot.confirmed()
+            if snapshot.error is not None and not confirmed.credentials:
+                raise snapshot.error
             descriptor = await session.describe()
             if descriptor.egress is None:
                 raise EnvironmentError("Session does not support controlled egress", code="egress_unsupported")
             try:
-                result = await session.client.egress_update(snapshot.update(descriptor.egress))
+                result = await session.client.egress_update(confirmed.update(descriptor.egress))
             except EIPMethodError as error:
                 if error.error.data.error_type == ErrorType.CONFLICT and attempt < 2:
                     continue
                 raise
             assert self._head is not None
-            await self._save(
-                self._head.model_copy(
-                    update={
-                        "egress_sync": SyncState(
-                            session_id=descriptor.session_id,
-                            device_generation=descriptor.generation,
-                            revision=result.egress.revision,
-                        )
-                    }
-                ),
-                applied=snapshot,
+            previous = self._head.egress_sync
+            state = SyncState(
+                session_id=descriptor.session_id,
+                device_generation=descriptor.generation,
+                revision=result.egress.revision,
+                failures=previous.failures if previous is not None and snapshot.error is not None else 0,
+            )
+            await self._save(self._head.model_copy(update={"egress_sync": state}), applied=confirmed)
+            self._observed.update(
+                {key: (item.fingerprint, item.removal == "not_found") for key, item in confirmed.credentials.items()}
             )
             logger.info(
                 "Session credentials synchronized",
@@ -190,9 +214,11 @@ class SessionOwner:
                     "environment_id": self.key[0],
                     "session_id": descriptor.session_id,
                     "egress_revision": result.egress.revision,
-                    "credential_versions": {key: value.version for key, value in snapshot.credentials.items()},
+                    "credential_versions": {key: value.version for key, value in confirmed.credentials.items()},
                 },
             )
+            if snapshot.error is not None:
+                raise snapshot.error
             return snapshot
         raise AssertionError("unreachable")
 
@@ -211,14 +237,22 @@ class SessionOwner:
                 return False
             return True
 
-    async def _refresh(self, session: EIPSession, mount: EnvironmentMount) -> Snapshot:
+    async def _refresh(
+        self,
+        session: EIPSession,
+        mount: EnvironmentMount,
+        *,
+        initial_snapshot: Snapshot | None = None,
+    ) -> Snapshot:
         try:
             async with asyncio.timeout(self.runtime.settings.environments.credential_sync_timeout_seconds):
-                return await self._sync(session, mount)
+                return await self._sync(session, mount, initial_snapshot=initial_snapshot)
         except LeaseLost:
             raise
         except Exception as error:
             await self._failure(session.descriptor, error)
+            if isinstance(error, SecretStoreError):
+                raise EnvironmentError("A selected credential could not be resolved", code=error.code) from None
             raise
 
     async def _failure(self, descriptor: SessionDescriptor, error: Exception) -> None:
@@ -236,6 +270,7 @@ class SessionOwner:
                         retry_at=datetime.now(UTC) + timedelta(seconds=min(300, 10 * 2 ** min(failures - 1, 5))),
                         error_code="credential_sync_timeout"
                         if isinstance(error, TimeoutError)
+                        or (isinstance(error, SecretStoreError) and error.code == "secret_store_timeout")
                         else "credential_sync_failed",
                     )
                 }
@@ -297,14 +332,21 @@ class SessionOwner:
                 await self.recovery.retire(device, target=target)
                 assert self._head is not None
                 await self._save(self._head.model_copy(update={"session_version": mount.session_version}))
-            snapshot = await credentials.load(
-                self.runtime.storage, self.runtime.keys, self.scope, mount.session_configuration
-            )
-            if snapshot.revoked:
+            try:
+                async with asyncio.timeout(self.runtime.settings.environments.credential_sync_timeout_seconds):
+                    snapshot = await credentials.load(
+                        self.runtime, self.scope, mount.session_configuration, refresh_missing=True
+                    )
+            except TimeoutError:
+                raise EnvironmentError("Credential preparation timed out", code="credential_sync_timeout") from None
+            if any(item.removal is not None for item in snapshot.credentials.values()):
                 if self._head is None or self._head.session is None or self._head.session.status != "active":
-                    raise EnvironmentError("A selected credential has been revoked", code="credential_revoked")
-                # Attach only the original incarnation to remove bindings; never create a revoked selection.
-                original_session_id = self._head.session.descriptor.session_id
+                    snapshot.require_usable()
+                else:
+                    # Attach only the original incarnation to remove bindings from a failed selection.
+                    original_session_id = self._head.session.descriptor.session_id
+            else:
+                snapshot.require_usable()
             configuration = snapshot.native_configuration()
             if configuration.egress is None and (
                 configuration.egress_mode == EgressMode.CONTROLLED
@@ -349,9 +391,8 @@ class SessionOwner:
                     )
                 )
                 if mount.session_configuration.credential_references:
-                    snapshot = await self._refresh(session, mount)
-                    if snapshot.revoked:
-                        raise EnvironmentError("A selected credential has been revoked", code="credential_revoked")
+                    snapshot = await self._refresh(session, mount, initial_snapshot=snapshot)
+                    snapshot.require_usable()
             except BaseException:
                 with CancelScope(shield=True):
                     await lifetime.aclose()

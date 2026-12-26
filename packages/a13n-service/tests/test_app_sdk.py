@@ -13,8 +13,8 @@ from a13n_service.infra.db import short_session, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.resources.agents.routes import router as agents_router
 from a13n_service.resources.assets.routes import router as assets_router
-from a13n_service.resources.egress_credentials.notifications import CHANNEL
 from a13n_service.resources.egress_credentials.routes import router as egress_router
+from a13n_service.resources.egress_signals import CHANNEL
 from a13n_service.resources.environment_templates.routes import router as templates_router
 from a13n_service.resources.memories.space_routes import router as memories_router
 from a13n_service.resources.models.routes import router as models_router

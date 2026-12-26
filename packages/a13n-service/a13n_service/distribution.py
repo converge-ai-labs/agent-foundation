@@ -30,6 +30,8 @@ from a13n_service.platform_tools import Definition
 from a13n_service.providers.environments import BUILT_IN_ENVIRONMENT_PROVIDERS
 from a13n_service.providers.environments.cloudflare import smoke_gateway
 from a13n_service.providers.registry import RegisteredProvider
+from a13n_service.providers.secret_stores.definition import DefinitionFactory
+from a13n_service.providers.secret_stores.vault_kv2 import VaultKV2
 from a13n_service.provisioning.tables import WorkspaceProvisioningRow
 from a13n_service.resources.agents.routes import router as agents_router
 from a13n_service.resources.agents.tables import AgentRevisionRow, AgentRow
@@ -74,6 +76,8 @@ from a13n_service.resources.providers.tables import (
     ModelProviderRow,
     WebProviderRow,
 )
+from a13n_service.resources.secret_stores.routes import router as secret_stores_router
+from a13n_service.resources.secret_stores.tables import SecretStoreRow
 from a13n_service.resources.skills.routes import router as skills_router
 from a13n_service.resources.skills.tables import SkillRevisionRow, SkillRow
 from a13n_service.resources.subscriptions.delivery import WebhookSender
@@ -229,6 +233,7 @@ class Distribution:
     platform_tools: tuple[Callable[[], tuple[Definition, ...]], ...] = ()
     sweeps: tuple[SweepFactory, ...] = ()
     providers: tuple[RegisteredProvider, ...] = ()
+    secret_stores: tuple[DefinitionFactory, ...] = ()
     admission: AdmissionPolicy | None = None
     # None keeps the local password/session/API-key authenticator.
     authenticator: Authenticator | None = None
@@ -256,6 +261,7 @@ class Distribution:
             platform_tools=self.platform_tools + extension.platform_tools,
             sweeps=self.sweeps + extension.sweeps,
             providers=self.providers + extension.providers,
+            secret_stores=self.secret_stores + extension.secret_stores,
             admission=extension.admission or self.admission,
             authenticator=extension.authenticator or self.authenticator,
             grant_sources=self.grant_sources + extension.grant_sources,
@@ -493,6 +499,7 @@ OSS = Distribution(
         BrowserOperationRow,
         BrowserBlockedRow,
         EnvironmentTemplateRow,
+        SecretStoreRow,
         EgressCredentialRow,
         SessionCredentialRow,
         ConnectionRow,
@@ -576,6 +583,7 @@ OSS = Distribution(
         metrics_data_sources_router,
         dashboards_router,
         egress_credentials_router,
+        secret_stores_router,
         credential_sessions_router,
         devices_router,
         schedules_router,
@@ -636,5 +644,6 @@ OSS = Distribution(
         *BUILT_IN_ENVIRONMENT_PROVIDERS,
         *BUILT_IN_MEMORY_PROVIDERS,
     ),
+    secret_stores=(VaultKV2,),
     roles=BUILT_IN_ROLES,
 )

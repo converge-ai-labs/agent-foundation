@@ -7,8 +7,8 @@ import pytest
 from a13n_service.infra import cursors
 from a13n_service.infra.db import transaction
 from a13n_service.infra.errors import ServiceError
-from a13n_service.resources.egress_credentials.notifications import CHANNEL
 from a13n_service.resources.egress_credentials.service import request_sync
+from a13n_service.resources.egress_signals import CHANNEL
 from a13n_service.runs.claim import claim
 from a13n_service.runs.environments.egress.queries import credential_sessions
 from a13n_service.runs.environments.egress.tables import SessionCredentialRow

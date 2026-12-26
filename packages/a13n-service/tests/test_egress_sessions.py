@@ -15,6 +15,7 @@ from a13n_harness.environment.models import EnvironmentError
 from a13n_service.infra.db import short_session, transaction
 from a13n_service.runs.attempts import LeaseLost
 from a13n_service.runs.claim import claim
+from a13n_service.runs.environments.egress import storage as credential_storage
 from a13n_service.runs.environments.egress.synchronization import Synchronizer
 from a13n_service.runs.environments.egress.tables import SessionCredentialRow
 from a13n_service.runs.environments.tables import ThreadExecutionContextRow, ThreadSessionBindingRow
@@ -24,7 +25,9 @@ from a13n_service.runs.tables import AttemptRow, RunRow, ThreadRow, ToolExecutio
 from sqlalchemy import select
 
 from .environments_support import start, with_fake_providers
+from .test_secret_stores import create_store, external_input
 from .test_session_credentials import selection
+from .test_vault_kv2 import vault_http as vault_http
 
 pytestmark = pytest.mark.anyio
 
@@ -152,6 +155,10 @@ class Session:
 
 @pytest.fixture
 async def prepared(service, runs_kit):
+    return await prepare(service, runs_kit)
+
+
+async def prepare(service, runs_kit, *, other: str | None = None):
     await runs_kit.pause_sweeps(service)
     tasks = [task for task in service.runtime.tasks.services if task.get_name() == "session-credentials"]
     for task in tasks:
@@ -167,13 +174,18 @@ async def prepared(service, runs_kit):
         },
     )
     assert created.status_code == 201, created.text
+    configuration = selection(created.json()["id"])
+    if other is not None:
+        configuration["egress"]["secrets"].append(
+            {"env": "BACKUP_TOKEN", "credential_id": other, "inject_hosts": ["api.github.com"]}
+        )
     started = await start(
         env,
         options={
             "environment": {
                 "mode": "fresh",
                 "template_id": env.template["id"],
-                "session_configuration": selection(created.json()["id"]),
+                "session_configuration": configuration,
             }
         },
     )
@@ -453,3 +465,92 @@ async def test_retained_tool_keeps_rotation_live_after_run_ends_then_applies_rev
         assert await p.synchronizer.scan() == 1
         assert session.values == {}
         assert (await applied(p)).applied_credential_version == 3
+
+
+async def test_borrow_loads_the_selection_once(prepared, monkeypatch):
+    original = credential_storage.load
+    calls = 0
+
+    async def count(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(credential_storage, "load", count)
+    async with prepared.borrower.borrow(prepared.device, **prepared.options):
+        assert calls == 1
+
+
+@pytest.fixture
+async def dual_prepared(service, runs_kit, vault_http):
+    store = await create_store(service)
+    created = await service.client.post(f"{service.api}/egress-credentials", json=external_input(store.json()["id"]))
+    assert created.status_code == 201, created.text
+    p = await prepare(service, runs_kit, other=created.json()["id"])
+    p.external = created.json()["id"]
+    return p
+
+
+async def test_revocation_is_applied_even_when_an_external_lookup_times_out(dual_prepared, vault_http, monkeypatch):
+    p = dual_prepared
+    owner = p.borrower.owner
+    p.service.runtime.secret_resolver.cache.clear()
+    async with p.borrower.borrow(p.device, **p.options) as session:
+        assert session.values == {"GH_TOKEN": "initial-private-token", "BACKUP_TOKEN": "test-token"}
+        path = f"{p.service.api}/egress-credentials/{p.credential['id']}"
+        current = await p.service.client.get(path)
+        revoked = await p.service.client.post(f"{path}/revoke", headers={"if-match": current.headers["etag"]})
+        assert revoked.status_code == 202
+        p.service.runtime.secret_resolver.cache.clear()
+        monkeypatch.setattr(vault_http, "before_read", asyncio.Event().wait)
+        assert await p.synchronizer.scan() == 0
+        assert owner.sync_failed and session.values == {"BACKUP_TOKEN": "test-token"}
+        assert session.updates[-1].remove_secrets == ("GH_TOKEN",)
+        assert not session.updates[-1].set_secrets
+        evidence = await p.service.client.get(f"{path}/sessions")
+        assert evidence.json()["items"][0]["status"] == "applied"
+        with pytest.raises(EnvironmentError):
+            async with p.borrower.borrow(p.device, **p.options):
+                pytest.fail("a timeout must refuse a new borrow")
+
+
+async def test_external_poll_propagates_change_and_durable_absence_without_a_notification(dual_prepared, vault_http):
+    p = dual_prepared
+    # A separate synchronizer models a process observing only PostgreSQL, without the publisher's local wakeups.
+    other = Synchronizer(p.service.runtime)
+    await p.synchronizer.poll()
+    assert await p.service.runtime.redis.exists(f"a13n:egress-refresh-gate:{p.external}") == 0
+    async with p.borrower.borrow(p.device, **p.options) as session:
+        vault_http.value = "external-twice"
+        await p.synchronizer.poll()
+        gate = f"a13n:egress-refresh-gate:{p.external}"
+        assert await p.service.runtime.redis.ttl(gate) > 0
+        before = len(vault_http.requests)
+        await other.poll()
+        assert len(vault_http.requests) == before
+        assert await other.scan() == 1 and session.values["BACKUP_TOKEN"] == "external-twice"
+        await p.service.runtime.redis.delete(gate)
+        p.synchronizer.local_gate.clear()
+        vault_http.destroyed = True
+        await p.synchronizer.poll()
+        assert await other.scan() == 1
+        assert "BACKUP_TOKEN" not in session.values
+        async with short_session(p.service.runtime.storage) as db:
+            row = (
+                await db.scalars(select(SessionCredentialRow).where(SessionCredentialRow.credential_id == p.external))
+            ).one()
+            assert (
+                row.applied_credential_version
+                is row.applied_session_id
+                is row.applied_device_generation
+                is row.applied_at
+                is None
+            )
+        path = f"{p.service.api}/egress-credentials/{p.external}"
+        still_active = await p.service.client.get(path)
+        assert still_active.json()["state"] == "active"
+        vault_http.destroyed = False  # Reappears at the same plaintext as the last successful fetch.
+        await p.service.runtime.redis.delete(gate)
+        p.synchronizer.local_gate.clear()
+        await p.synchronizer.poll()
+        assert await other.scan() == 1 and session.values["BACKUP_TOKEN"] == "external-twice"

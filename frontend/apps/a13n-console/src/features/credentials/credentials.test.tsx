@@ -61,6 +61,8 @@ const credential: Credential = {
   description: "Repository checks",
   allowed_hosts: ["api.github.com"],
   state: "active",
+  source: "inline",
+  secret_store_id: null,
   credential_version: 1,
   version: 1,
   created_by_id: "usr_test",
