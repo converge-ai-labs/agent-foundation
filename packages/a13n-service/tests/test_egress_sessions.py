@@ -537,6 +537,57 @@ async def test_lookup_failure_marks_only_the_affected_credential_retry(dual_prep
         assert failing["status"] == "retry" and failing["error_code"] == "credential_sync_timeout"
 
 
+async def test_store_disable_and_reenable_reconcile_without_notifications(dual_prepared, monkeypatch):
+    p = dual_prepared
+    stores = f"{p.service.api}/secret-stores/{p.store.json()['id']}"
+    sessions = f"{p.service.api}/egress-credentials/{p.external}/sessions"
+    publish = AsyncMock(return_value=0)  # The committed wakeups reach no subscribers.
+    monkeypatch.setattr(p.service.runtime.redis, "publish", publish)
+
+    async def evidence():
+        response = await p.service.client.get(sessions)
+        assert response.status_code == 200, response.text
+        return response.json()["items"][0]
+
+    async with p.borrower.borrow(p.device, **p.options) as session:
+        initial = await evidence()
+        version = initial["credential_version"]
+        assert initial["status"] == "applied" and initial["applied_credential_version"] == version
+        assert session.values["BACKUP_TOKEN"] == "test-token"
+
+        disabled = await p.service.client.patch(
+            stores, headers={"if-match": p.store.headers["etag"]}, json={"enabled": False}
+        )
+        assert disabled.status_code == 200, disabled.text
+        pending = await evidence()
+        assert pending["status"] == "pending" and pending["credential_version"] == version + 1
+        assert pending["applied_credential_version"] == version
+        assert session.values["BACKUP_TOKEN"] == "test-token"
+
+        assert await p.synchronizer.scan() == 1
+        assert session.updates[-1].remove_secrets == ("BACKUP_TOKEN",)
+        assert session.values == {"GH_TOKEN": "initial-private-token"}
+        removed = await evidence()
+        assert removed["status"] == "applied" and removed["applied_credential_version"] == version + 1
+        assert await p.synchronizer.scan() == 0
+
+        enabled = await p.service.client.patch(
+            stores, headers={"if-match": disabled.headers["etag"]}, json={"enabled": True}
+        )
+        assert enabled.status_code == 200, enabled.text
+        pending = await evidence()
+        assert pending["status"] == "pending" and pending["credential_version"] == version + 2
+        assert publish.await_count == 2
+        assert not p.synchronizer.changed_stores
+
+        assert await p.synchronizer.scan() == 1
+        assert not session.updates[-1].remove_secrets
+        assert session.values == {"GH_TOKEN": "initial-private-token", "BACKUP_TOKEN": "test-token"}
+        restored = await evidence()
+        assert restored["status"] == "applied" and restored["applied_credential_version"] == version + 2
+        assert await p.synchronizer.scan() == 0
+
+
 async def test_store_update_reprobes_an_evicted_credential_without_waiting_for_poll(dual_prepared, vault_http):
     p = dual_prepared
     path = f"{p.service.api}/egress-credentials/{p.external}"
