@@ -1,6 +1,13 @@
 import { PlusIcon } from "@phosphor-icons/react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Button, FormField, Input, ModalFrame, useToast } from "a13n-ui";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Button,
+  FormField,
+  Input,
+  ModalFrame,
+  SegmentedControl,
+  useToast,
+} from "a13n-ui";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../auth/context";
@@ -18,8 +25,12 @@ import {
   rebaseMetadata,
   validHosts,
   validToken,
+  secretReference,
+  type SecretReferenceDraft,
 } from "./draft";
 import styles from "./credentials.module.css";
+import { SecretReferenceFields } from "./credential-source";
+import { secretStoreQueries } from "./secret-stores-api";
 
 type Operation =
   { kind: "create" } | { kind: "edit" | "rotate"; credential: Credential };
@@ -70,7 +81,7 @@ export function useCredentialEditor({
       closeLabel={t("Close")}
       description={t(
         operation.kind === "rotate"
-          ? "Save a new token. Active Sessions update asynchronously; idle Sessions update on next use."
+          ? "Save a new token or external reference. Active Sessions update asynchronously; idle Sessions update on next use."
           : "Allow agents to authenticate HTTPS requests to specific domains.",
       )}
     >
@@ -120,6 +131,28 @@ function CredentialForm({
   });
   const [hosts, setHosts] = useState("");
   const [token, setToken] = useState("");
+  const [source, setSource] = useState(basis?.source ?? "inline");
+  const [reference, setReference] = useState<SecretReferenceDraft>({
+    storeId: basis?.secret_store_id ?? "",
+    key: "",
+    field: "",
+    version: "",
+  });
+  const external = operation.kind !== "edit" && source === "external";
+  const stores = secretStoreQueries(client, workspace.id);
+  const directory = useQuery({ ...stores.directory(), enabled: external });
+  const types = useQuery({ ...stores.types(), enabled: external });
+  const enabledStores = directory.data?.filter((store) => store.enabled) ?? [];
+  const selectedStore = enabledStores.find(
+    (store) => store.id === reference.storeId,
+  );
+  const requiresField = !!types.data?.find(
+    (type) => type.type === selectedStore?.type,
+  )?.requires_field;
+  const secretRef = selectedStore
+    ? secretReference(reference, requiresField)
+    : undefined;
+  const [referenceInvalid, setReferenceInvalid] = useState(false);
   const [validation, setValidation] = useState<{
     hosts?: string;
     token?: string;
@@ -143,8 +176,11 @@ function CredentialForm({
     retry: false,
     onMutate: () => onPendingChange(true),
     onSettled: () => onPendingChange(false),
-    // Token values stay out of mutation variables, response data and query keys.
+    // Values and private locators stay out of mutation variables and cache data.
     mutationFn: async () => {
+      const replacement = external
+        ? { secret_ref: secretRef }
+        : { value: token };
       if (!basis)
         return data(
           await http.POST("/api/v1/egress-credentials", {
@@ -152,7 +188,7 @@ function CredentialForm({
               name: draft.name.trim(),
               description: draft.description,
               allowed_hosts: parseHosts(hosts),
-              value: token,
+              ...replacement,
             },
           }),
         );
@@ -163,7 +199,7 @@ function CredentialForm({
             await http.PUT("/api/v1/egress-credentials/{credential_id}/value", {
               params,
               headers,
-              body: { value: token },
+              body: replacement,
             }),
           )
         : data(
@@ -176,6 +212,7 @@ function CredentialForm({
     },
     onSuccess: (saved) => {
       setToken("");
+      setReference({ storeId: "", key: "", field: "", version: "" });
       cache.setQueryData(keys.item(saved.id), saved);
       void cache.invalidateQueries({ queryKey: keys.root });
       toast.add({
@@ -208,7 +245,7 @@ function CredentialForm({
                 ),
               }
             : {}),
-          ...(operation.kind !== "edit" && !validToken(token)
+          ...(operation.kind !== "edit" && !external && !validToken(token)
             ? {
                 token: t(
                   "Enter a token of up to 8192 UTF-8 bytes, without line breaks or control characters.",
@@ -217,7 +254,16 @@ function CredentialForm({
             : {}),
         };
         setValidation(errors);
+        const invalidReference =
+          external &&
+          (!secretRef ||
+            !directory.data ||
+            !types.data ||
+            !!directory.error ||
+            !!types.error);
+        setReferenceInvalid(invalidReference);
         if (
+          invalidReference ||
           Object.keys(errors).length ||
           (operation.kind !== "rotate" && !draft.name.trim())
         )
@@ -282,25 +328,57 @@ function CredentialForm({
           </div>
         )}
         {operation.kind !== "edit" && (
-          <FormField
-            label={t("Token")}
-            error={validation.token}
-            invalid={!!validation.token}
-            description={t(
-              "Stored encrypted and never shown again. It is not included in agent context.",
-            )}
-          >
-            <Input
-              type="password"
-              autoComplete="new-password"
-              required
-              maxLength={8192}
-              autoFocus={operation.kind === "rotate"}
-              value={token}
-              onChange={(event) => setToken(event.target.value)}
-              aria-invalid={!!validation.token}
+          <FormSection title={t("Credential source")}>
+            <SegmentedControl
+              label={t("Credential source")}
+              value={source}
+              onValueChange={(next) => {
+                setSource(next === "external" ? "external" : "inline");
+                setToken("");
+                setReferenceInvalid(false);
+                setValidation(({ hosts }) => ({ hosts }));
+              }}
+              options={[
+                { value: "inline", label: t("Inline value") },
+                { value: "external", label: t("External secret store") },
+              ]}
             />
-          </FormField>
+            {external ? (
+              <SecretReferenceFields
+                draft={reference}
+                onChange={setReference}
+                stores={enabledStores}
+                pending={directory.isPending || types.isPending}
+                error={directory.error ?? types.error}
+                retry={() => {
+                  void directory.refetch();
+                  void types.refetch();
+                }}
+                requiresField={requiresField}
+                invalid={referenceInvalid}
+              />
+            ) : (
+              <FormField
+                label={t("Token")}
+                error={validation.token}
+                invalid={!!validation.token}
+                description={t(
+                  "Stored encrypted and never shown again. It is not included in agent context.",
+                )}
+              >
+                <Input
+                  type="password"
+                  autoComplete="new-password"
+                  required
+                  maxLength={8192}
+                  autoFocus={operation.kind === "rotate"}
+                  value={token}
+                  onChange={(event) => setToken(event.target.value)}
+                  aria-invalid={!!validation.token}
+                />
+              </FormField>
+            )}
+          </FormSection>
         )}
       </fieldset>
       {revoked && (
@@ -337,12 +415,21 @@ function CredentialForm({
       <FormActions
         onCancel={onCancel}
         pending={save.isPending}
-        disabled={blocked}
+        disabled={
+          blocked ||
+          (external &&
+            (!enabledStores.length ||
+              !!directory.error ||
+              !!types.error ||
+              types.isPending))
+        }
         label={t(
           operation.kind === "create"
             ? "Create credential"
             : operation.kind === "rotate"
-              ? "Save new token"
+              ? external
+                ? "Save new reference"
+                : "Save new token"
               : "Save changes",
         )}
       />

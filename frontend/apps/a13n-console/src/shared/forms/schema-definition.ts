@@ -52,16 +52,33 @@ export function objectVariants(schema: Record<string, unknown>) {
   });
 }
 
-/** A populated draft identifies its alternative without retaining secret values in UI state. */
+/** A known discriminator wins over fields shared by several alternatives. */
 export function matchingVariant(
   variants: Record<string, unknown>[],
   value: Record<string, unknown>,
 ) {
-  return variants.findIndex(
-    (variant) =>
-      object(variant.properties) &&
-      Object.keys(value).some((key) =>
-        Object.hasOwn(variant.properties as Record<string, unknown>, key),
-      ),
-  );
+  let best = -1,
+    bestScore = 0;
+  for (const [index, variant] of variants.entries()) {
+    if (!object(variant.properties)) continue;
+    let score = 0;
+    for (const key of Object.keys(value)) {
+      if (!Object.hasOwn(variant.properties, key)) continue;
+      const field = fieldSchema(variant.properties[key], variant);
+      if (Object.hasOwn(field, "const")) {
+        if (value[key] !== field.const) {
+          score = 0;
+          break;
+        }
+        score += Object.keys(value).length + 1;
+      } else {
+        score += 1;
+      }
+    }
+    if (score > bestScore) {
+      best = index;
+      bestScore = score;
+    }
+  }
+  return best;
 }

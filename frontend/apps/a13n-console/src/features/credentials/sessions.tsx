@@ -31,7 +31,10 @@ import styles from "./credentials.module.css";
 
 export function applicationLabel(row: SessionCredential) {
   if (row.status === "applied")
-    return row.credential_state === "revoked" ? "Removal confirmed" : "Applied";
+    return row.credential_state === "revoked" ||
+      row.applied_credential_version === null
+      ? "Removal confirmed"
+      : "Applied";
   return {
     pending: "Awaiting synchronization",
     retry: "Retry pending",
@@ -195,9 +198,9 @@ export function CredentialSessions(
                         </span>
                         {row.applied_at ? (
                           <Timestamp value={row.applied_at} />
-                        ) : (
+                        ) : row.status !== "applied" ? (
                           <span>{t("No confirmed application")}</span>
-                        )}
+                        ) : null}
                       </div>
                     ),
                   },

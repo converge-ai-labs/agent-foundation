@@ -58,3 +58,26 @@ export function rebaseMetadata(
     ...metadataPatch(draft, basis),
   };
 }
+
+export type SecretReferenceDraft = {
+  storeId: string;
+  key: string;
+  field: string;
+  version: string;
+};
+
+export function secretReference(
+  draft: SecretReferenceDraft,
+  requiresField: boolean,
+) {
+  const key = draft.key.trim(),
+    field = draft.field.trim(),
+    version = draft.version.trim();
+  if (!draft.storeId || !key || (requiresField && !field)) return undefined;
+  return {
+    store_id: draft.storeId,
+    key,
+    ...(field ? { field } : {}),
+    ...(version ? { version } : {}),
+  };
+}

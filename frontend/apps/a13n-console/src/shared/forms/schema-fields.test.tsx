@@ -410,3 +410,41 @@ it("uses the schema's exclusive bounds for measured integer and decimal fields",
     memory_gb: 1.5,
   });
 });
+
+it("keeps a selected credential method when all alternatives share the discriminator", async () => {
+  const auth = {
+    discriminator: { propertyName: "mode" },
+    oneOf: [
+      {
+        type: "object",
+        title: "Token",
+        properties: { mode: { const: "token" }, token: { type: "string" } },
+      },
+      {
+        type: "object",
+        title: "AppRole",
+        properties: {
+          mode: { const: "approle" },
+          role_id: { type: "string", title: "Role ID" },
+        },
+      },
+    ],
+  };
+  function Editor() {
+    const [value, setValue] = useState<Record<string, unknown>>({});
+    return (
+      <SchemaFields schema={auth} value={value} onChange={setValue} secret />
+    );
+  }
+  const user = userEvent.setup();
+  render(<Editor />);
+  await user.click(
+    screen.getByRole("combobox", { name: "Authentication method" }),
+  );
+  await user.click(await screen.findByRole("option", { name: "AppRole" }));
+  await user.type(screen.getByLabelText(/Role ID/), "fixture-role");
+  expect(screen.queryByLabelText(/Token/)).toBeNull();
+  expect(
+    withSchemaValues(auth, { mode: "approle", role_id: "fixture-role" }),
+  ).toEqual({ mode: "approle", role_id: "fixture-role" });
+});
