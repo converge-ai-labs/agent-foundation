@@ -27,6 +27,7 @@ dependencies = [
     "cryptography>=50,<50.1",
     "fastapi>=0.143,<0.169",
     "fastmcp-slim[client,server]>=4.0,<4.3",
+    "httpcore2>=2.18,<2.19",
     "httpx2>=2.5,<2.19",
     "jieba==0.42.1",
     "jsonschema>=4.25,<4.27",
