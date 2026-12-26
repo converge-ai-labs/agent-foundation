@@ -4,7 +4,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from ipaddress import ip_address
 from types import MappingProxyType
-from typing import Annotated, Any, Literal, Protocol, Self
+from typing import Annotated, Any, Literal, Protocol, Self, runtime_checkable
 from unicodedata import category
 from urllib.parse import urlsplit
 
@@ -87,6 +87,9 @@ class BackendContext:
     store_version: int
     profile_scope: str | None
     allowed_origins: tuple[str, ...]
+    organization_id: str = ""
+    workspace_id: str = ""
+    operation_seconds: float = 5.0
 
     def endpoint_policy(self, origin: str) -> EndpointPolicy:
         return EndpointPolicy(
@@ -107,6 +110,13 @@ class SecretStoreDefinition[C: BaseModel, K: BaseModel](Protocol):
     def validate_configuration(self, config: C, credential: K, context: BackendContext) -> None: ...
     def validate_selector(self, selector: SecretSelector) -> None: ...
     def open_backend(self, config: C, credential: K, context: BackendContext) -> SecretBackend: ...
+
+
+@runtime_checkable
+class ProfileScopePolicy(Protocol):
+    def profile_scope(self, template: str | None, bindings: Mapping[str, str], workspace_id: str | None) -> str | None:
+        """Validate profile scopes and return the native scope; a missing workspace is startup validation."""
+        ...
 
 
 type Definition = SecretStoreDefinition[Any, Any]

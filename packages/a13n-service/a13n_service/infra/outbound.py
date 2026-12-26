@@ -155,11 +155,15 @@ async def open_http(
     direct_only: bool = False,
     before_request: Callable[[httpx2.Request], Awaitable[None]] | None = None,
     after_response: Callable[[httpx2.Response], Awaitable[None]] | None = None,
+    metadata_ip: str | None = None,
 ) -> AsyncGenerator[EnvironmentProxyClient]:
+    if metadata_ip is not None and (not direct_only or origin is None):
+        raise ValueError("An identity endpoint requires a pinned origin and direct transport")
     async with _http_client(
         policy,
         timeout=timeout,
         direct_only=direct_only,
+        metadata_ip=metadata_ip,
         event_hooks=_request_hooks(
             policy,
             max_bytes,
@@ -171,7 +175,9 @@ async def open_http(
         yield client
 
 
-async def fetch_private(client: EnvironmentProxyClient, request: httpx2.Request) -> httpx2.Response:
+async def fetch_private(
+    client: EnvironmentProxyClient, request: httpx2.Request, *, read_statuses: frozenset[int] = frozenset()
+) -> httpx2.Response:
     """Apply the client's guards without logging a sensitive URL or opening a redirect target."""
     for hook in client.event_hooks["request"]:
         await hook(request)
@@ -180,7 +186,7 @@ async def fetch_private(client: EnvironmentProxyClient, request: httpx2.Request)
     try:
         for hook in client.event_hooks["response"]:
             await hook(response)
-        if response.is_success:
+        if response.is_success or response.status_code in read_statuses:
             await response.aread()
         return response
     finally:
@@ -265,12 +271,14 @@ async def _http_client(
     timeout: float,
     direct_only: bool = False,
     event_hooks: Mapping[str, list[Callable]] | None = None,
+    metadata_ip: str | None = None,
 ) -> AsyncIterator[EnvironmentProxyClient]:
     client = _new_http_client(
         private_network_access=policy.effective_private_network_access,
         timeout=timeout,
         event_hooks=event_hooks,
         direct_only=direct_only,
+        metadata_ip=metadata_ip,
     )
     try:
         yield client
@@ -292,11 +300,14 @@ def _new_http_client(
     event_hooks: Mapping[str, list[Callable]] | None = None,
     cookies: CookieJar | None = None,
     limits: httpx2.Limits = _LIMITS,
+    metadata_ip: str | None = None,
 ) -> EnvironmentProxyClient:
     # Native MCP owns entry/exit; model clients start lazily on first send.
     # The outer owner also closes clients that never reached native setup.
     verify = httpx2.create_ssl_context(verify=outbound_tls_verify(), trust_env=False)
-    direct_transport = GuardedHTTPTransport(private_network_access, verify=verify, trust_env=False, limits=limits)
+    direct_transport = GuardedHTTPTransport(
+        private_network_access, verify=verify, trust_env=False, limits=limits, metadata_ip=metadata_ip
+    )
     return EnvironmentProxyClient(
         direct_transport,
         verify=verify,

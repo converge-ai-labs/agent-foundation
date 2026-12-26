@@ -25,6 +25,7 @@ class GuardedHTTPTransport(httpx2.AsyncHTTPTransport):
         limits: httpx2.Limits = _DEFAULT_LIMITS,
         http1: bool = True,
         http2: bool = False,
+        metadata_ip: str | None = None,
     ) -> None:
         self._pool = httpcore2.AsyncConnectionPool(
             ssl_context=httpx2.create_ssl_context(verify=verify, trust_env=trust_env),
@@ -33,7 +34,7 @@ class GuardedHTTPTransport(httpx2.AsyncHTTPTransport):
             keepalive_expiry=limits.keepalive_expiry,
             http1=http1,
             http2=http2,
-            network_backend=SSRFGuardNetworkBackend(private_network_access),
+            network_backend=SSRFGuardNetworkBackend(private_network_access, metadata_ip=metadata_ip),
         )
 
 

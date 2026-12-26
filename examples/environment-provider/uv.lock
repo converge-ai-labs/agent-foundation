@@ -203,6 +203,7 @@ dependencies = [
     { name = "alembic" },
     { name = "anyio" },
     { name = "argon2-cffi" },
+    { name = "bitwarden-sdk" },
     { name = "botocore" },
     { name = "click" },
     { name = "croniter" },
@@ -218,6 +219,7 @@ dependencies = [
     { name = "kubernetes-asyncio" },
     { name = "mcp" },
     { name = "modal" },
+    { name = "onepassword-sdk" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-exporter-otlp-proto-common" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
@@ -255,6 +257,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.17.1,<1.21" },
     { name = "anyio", specifier = ">=4.14.2,<4.17" },
     { name = "argon2-cffi", specifier = ">=25,<25.2" },
+    { name = "bitwarden-sdk", specifier = ">=2.1,<2.2" },
     { name = "botocore", specifier = ">=1.43.3,<1.43.57" },
     { name = "click", specifier = ">=8.2,<8.6" },
     { name = "croniter", specifier = ">=6,<6.3" },
@@ -270,6 +273,7 @@ requires-dist = [
     { name = "kubernetes-asyncio", specifier = ">=34.3,<34.4" },
     { name = "mcp", specifier = ">=2.2,<2.5" },
     { name = "modal", specifier = ">=1.6.3,<1.8" },
+    { name = "onepassword-sdk", specifier = ">=0.5,<0.6" },
     { name = "opentelemetry-api", specifier = ">=1.39,<1.45" },
     { name = "opentelemetry-exporter-otlp-proto-common", specifier = ">=1.39,<1.45" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.39,<1.45" },
@@ -684,6 +688,21 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/79/34/c0cfdaee9c796c8381439fed0fcab62810753b8b0adb1ec88fa7f41eaa5d/beartype-0.23.1.tar.gz", hash = "sha256:8b805f246b32931c74f2b321ea0939fe5bb2ff43c12a3eff19cc4c854b832e1d", size = 1993714, upload-time = "2026-10-11T05:36:55.251Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/1c/cb/2f6aa982e2860c1156830db3da7f823b71784ed7d533ca289ea9b6c6347a/beartype-0.23.1-py3-none-any.whl", hash = "sha256:4461b4dc57e3fdd6c8a8464b22cf118002eea107c33e9fef651c69068ab3cce3", size = 1582101, upload-time = "2026-10-11T05:36:52.431Z" },
+]
+
+[[package]]
+name = "bitwarden-sdk"
+version = "2.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "python-dateutil" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9a/8b/561140803e14f5fcb461814af08efe686ff4f07eb0fe8d6721cb887008bf/bitwarden_sdk-2.1.0-cp39-abi3-macosx_10_12_x86_64.whl", hash = "sha256:659b7e3faaab067f38556ffaaa7edf217e581047234f9a748770fa2926d2664c", size = 3720715, upload-time = "2026-05-21T22:39:54.125Z" },
+    { url = "https://files.pythonhosted.org/packages/f4/7c/b4d87586010d365c01cffe2e1b28814072fae3c7a59dcfd85c7a51d11b7e/bitwarden_sdk-2.1.0-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:8374ef97e481c17a0b65e1b8d700df492cb384ff5a4888bd2c697c37457fc332", size = 3516944, upload-time = "2026-05-21T22:39:56.418Z" },
+    { url = "https://files.pythonhosted.org/packages/cf/56/44bdc84935648f735ce80df7e88cdaa133fb45a2fee745343ea2dfa26095/bitwarden_sdk-2.1.0-cp39-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:cdf85d309aecf21c563c9245322d49a344135761d03cffa43b8703f509bc0df7", size = 3315068, upload-time = "2026-05-21T22:39:58.075Z" },
+    { url = "https://files.pythonhosted.org/packages/7e/f4/ccdcadee82f88ec3c52a3b6e0db11df4c5587db171a2c979e4e9eb76b1d4/bitwarden_sdk-2.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:b6f6b2624e340307891edc20a2860ec0b7c2140683eec2ce2e20d1076ffe9268", size = 3519632, upload-time = "2026-05-21T22:39:59.861Z" },
+    { url = "https://files.pythonhosted.org/packages/58/49/cb3ed348f7bd35cc323021c11bee70304e446f3d5a6fca678987b4c47d23/bitwarden_sdk-2.1.0-cp39-abi3-win_amd64.whl", hash = "sha256:2c5de50af003b7b2d16a9a690d3111480d1b1962eb25f39e416812d6d9d4e4d6", size = 3453431, upload-time = "2026-05-21T22:40:01.481Z" },
 ]
 
 [[package]]
@@ -2378,6 +2397,22 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/02/8b/b2c2805c3eb6fa4cdf5512fb95ac6174dde71e34dd601c5be52f4df5dc82/multidict-6.9.1-cp315-cp315t-win_amd64.whl", hash = "sha256:e96ca64383efa107262ee3949f047af5ee4f1845ba09463466c04d35a83bd3ec", size = 64984, upload-time = "2026-09-21T17:58:59.446Z" },
     { url = "https://files.pythonhosted.org/packages/fd/34/03f1d204d698c408f4754c969882609b6b7a902c0e3d16a7033f219cdeda/multidict-6.9.1-cp315-cp315t-win_arm64.whl", hash = "sha256:501ed8b02a5990c67a91c732843609d43a6be1f7576fcdfc867331239f37fbd3", size = 58742, upload-time = "2026-09-21T17:59:01.726Z" },
     { url = "https://files.pythonhosted.org/packages/be/59/e26cb779be4c591d1a910f59d29aca9fba4de70349840a833beba2652371/multidict-6.9.1-py3-none-any.whl", hash = "sha256:7bf6478188f4e47bf5686e8a33da4ae28bf43b1b2528d9ee144d28492bfac60b", size = 19176, upload-time = "2026-09-21T17:59:03.501Z" },
+]
+
+[[package]]
+name = "onepassword-sdk"
+version = "0.5.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydantic" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/8c/71/55b441e391776ca2b9f13b6cfb7aa9bf3786ac5125a498b601efca41a2e5/onepassword_sdk-0.5.0.tar.gz", hash = "sha256:ab99aedc58fba422b4538859f9bffb19a0bb63901f615d7fa5be840860e4feb1", size = 48377647, upload-time = "2026-12-01T21:28:28.824Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8f/73/4b07f4a5a8f737cc3ae59c24763e244e307094080b4aae7f51adbade87dc/onepassword_sdk-0.5.0-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:11a202a6283e2af804c4ecebece45dfdd01fdb7ad0c55aa548bf92cb450679d9", size = 10080266, upload-time = "2026-12-01T21:27:42.625Z" },
+    { url = "https://files.pythonhosted.org/packages/26/2a/228541a7c18a540d13f16ce11fc1ed6e38799b5733caa3ac53b51fb77309/onepassword_sdk-0.5.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:0f83619792cce0c17bafa9b24fbb4d8c44fd5523b37035213e612cc8c59a42ba", size = 9576992, upload-time = "2026-12-01T21:27:46.24Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/31/cd1d47ff702541c3b0ceda85e93b9725e6f68e6ecc94d9728d14a7d4db7f/onepassword_sdk-0.5.0-cp313-cp313-manylinux_2_32_aarch64.whl", hash = "sha256:80ba5116b8c43a211f8117a3929cc7ed64d9470231477daf268e659ae66414b0", size = 10078057, upload-time = "2026-12-01T21:27:49.866Z" },
+    { url = "https://files.pythonhosted.org/packages/9a/29/d79f227105d3115fc2f26bdb410b057b0e34f4b0ba1784a722972ab243eb/onepassword_sdk-0.5.0-cp313-cp313-manylinux_2_32_x86_64.whl", hash = "sha256:c2a5659011b80b1ee7af77fc4f2bcd371faa5b09d30cd1aaa49ef2cb8be2157d", size = 10300524, upload-time = "2026-12-01T21:27:53.8Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/27/a6fa273e840cc4b0eadd8c6db82573459174c2ee76a0e9a0138702f02cab/onepassword_sdk-0.5.0-cp313-cp313-win_amd64.whl", hash = "sha256:e2e53bfb410e4695363bad27deabf40448363cee588f1e6a9f054336e88afcf8", size = 8708572, upload-time = "2026-12-01T21:27:57.525Z" },
 ]
 
 [[package]]
