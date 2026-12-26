@@ -202,6 +202,7 @@ test("renders the English collection, stable anchors and vendor links with sourc
   const entries = await loadIntegrations();
   const html = await integrationsPage([
     entry(),
+    { ...entry(), key: "google", name: "Community Search" },
     entries.find((item) => item.key === "github"),
   ]);
   const doc = new JSDOM(html).window.document;
@@ -219,6 +220,7 @@ test("renders the English collection, stable anchors and vendor links with sourc
     "BreadcrumbList",
   ]);
   expect(doc.querySelectorAll('nav a[href="/integrations/"]')).toHaveLength(2);
+  expect(doc.querySelector("#google .tile").innerHTML).toBe("CS");
   const row = doc.getElementById("my-search");
   expect(row.querySelector("strong").textContent).toBe(fixture.name);
   expect(

@@ -22,11 +22,11 @@ const auth = {
 // The registry also contains CDN URLs. Only pass actual bundled SVGs to Vite's HTML loader.
 const brandDir = "/node_modules/a13n-ui/src/brand";
 const icons = new Set(readdirSync(join(import.meta.dirname, "..", brandDir)));
-function identity({ key, name }: Integration) {
+function identity({ key, name, source }: Integration) {
   const words = name.split(/\s+|(?<=[a-z])(?=[A-Z])/);
   const initials =
     [...words[0]][0] + (words.length > 1 ? [...words.at(-1)!][0] : "");
-  return icons.has(`${key}.svg`)
+  return source === "built-in" && icons.has(`${key}.svg`)
     ? `<img src="${brandDir}/${key}.svg" width="24" height="24" alt="" />`
     : esc(initials.toUpperCase());
 }
