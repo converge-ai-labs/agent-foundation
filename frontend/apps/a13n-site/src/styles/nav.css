@@ -198,11 +198,23 @@
 .nav.dark .locale-switch a {
   color: var(--ink);
 }
-@media (max-width: 540px) {
+@media (max-width: 660px) {
   .nav-links {
     gap: clamp(8px, 2.8vw, 16px);
   }
   .nav-links .stars {
+    display: none;
+  }
+}
+@media (max-width: 510px) {
+  .nav-links:has(.locale-switch) > [data-stars] {
+    display: none;
+  }
+  .nav-links > a {
+    font-size: 13px;
+    min-height: 38px;
+  }
+  .nav:has(.locale-switch) .brand-word {
     display: none;
   }
 }
@@ -212,7 +224,7 @@
     padding-inline: 10px;
   }
   .nav-links {
-    gap: 8px;
+    gap: 13px;
   }
 }
 @media (max-width: 385px) {

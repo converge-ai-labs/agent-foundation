@@ -77,6 +77,8 @@ Add a `composio` connector provider in workspace settings, then create a Connect
 
 ### MCP server suggestions
 
+Browse built-in and community Remote MCP configurations in the [integrations directory](https://a13n.dev/integrations/). Third-party providers can [submit a community listing](https://github.com/converge-ai-labs/agent-foundation/blob/main/CONTRIBUTING.md#mcp-integrations).
+
 Operators can pre-populate recommended MCP endpoints in Console via `service.toml`:
 
 ```toml title="service.toml"

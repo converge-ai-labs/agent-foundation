@@ -3,5 +3,5 @@
   "compilerOptions": {
     "tsBuildInfoFile": "./node_modules/.cache/tsc/typecheck.tsbuildinfo"
   },
-  "include": ["src", "blog", "tests", "vite.config.ts"]
+  "include": ["src", "blog", "integrations", "tests", "vite.config.ts"]
 }

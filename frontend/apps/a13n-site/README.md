@@ -1,6 +1,6 @@
 # a13n site
 
-The private landing page and blog at `https://a13n.dev/`. They are Vite and TypeScript pages without a UI framework. The documentation from `apps/a13n-docs` is published under the `/docs/` path.
+The landing page, blog, and [MCP integrations directory](integrations/README.md) at `https://a13n.dev/`. They are Vite and TypeScript pages without a UI framework. The documentation from `apps/a13n-docs` is published under the `/docs/` path.
 
 Blog text uses Helvetica Neue, Helvetica, or Arial from the reader's device, with a generic sans-serif fallback. Article titles and display type use self-hosted Space Grotesk; code and metadata use JetBrains Mono.
 
@@ -13,7 +13,7 @@ make site-serve
 make site-build
 ```
 
-`make site-serve` serves the landing page and the blog. `make site-build` builds the documentation and the landing page, and assembles the public site in `frontend/apps/a13n-site/dist`; `pnpm --dir frontend --filter a13n-site preview` serves it.
+`make site-serve` serves the landing page, blog, and integrations directory. `make site-build` builds the documentation and the landing page, and assembles the public site in `frontend/apps/a13n-site/dist`; `pnpm --dir frontend --filter a13n-site preview` serves it.
 
 ## Structure
 
@@ -44,7 +44,7 @@ The RSS 2.0 feeds at `/blog/rss.xml` and `/blog/<locale>/rss.xml` list posts fro
 
 ## Sitemaps
 
-`https://a13n.dev/sitemap.xml` lists every indexable page across all eight landing pages, the published blog editions, and the documentation. `public/robots.txt` declares this single entry point. After assembling both applications, `make site-build` reads canonical URLs from their HTML with [`parse5`](https://github.com/inikulin/parse5) and generates XML with the MIT-licensed [`sitemap`](https://github.com/ekalinin/sitemap.js) package. No URL lists or XML files are maintained by hand. Pages marked `noindex` and HTML redirects are excluded. Modification dates are omitted because the build does not track each page's content modification time.
+`https://a13n.dev/sitemap.xml` lists every indexable page across all eight landing pages, the published blog editions, `/integrations/`, and the documentation. `public/robots.txt` declares this single entry point. After assembling both applications, `make site-build` reads canonical URLs from their HTML with [`parse5`](https://github.com/inikulin/parse5) and generates XML with the MIT-licensed [`sitemap`](https://github.com/ekalinin/sitemap.js) package. No URL lists or XML files are maintained by hand. Pages marked `noindex` and HTML redirects are excluded. Modification dates are omitted because the build does not track each page's content modification time.
 
 The build rejects missing or mismatched canonical URLs, duplicate entries, missing or nonreciprocal site alternates, incomplete documentation exports, and sitemaps exceeding 50,000 URLs or 50 MB. It parses the generated XML to verify coverage and checks the root declaration in `robots.txt`. Next.js continues to publish `/docs/sitemap.xml` for existing consumers; the build verifies that it matches the documentation subset of the root sitemap. To check an existing build without regenerating it, run `pnpm --dir frontend --filter a13n-site run check:sitemap`.
 

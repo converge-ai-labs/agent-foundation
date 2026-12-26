@@ -12,6 +12,7 @@ For suspected security vulnerabilities, follow [SECURITY.md](SECURITY.md) and re
 | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
 | Report a bug                             | Search existing issues; include the component, version or commit, reproduction, expected result, and actual result               | Remove credentials and private content from logs and diagnostic reports |
 | Improve user documentation               | Edit `docs/` and preview with `make docs-serve`; see [Documentation Changes](#documentation-changes)                             | `make docs-build` and formatting for changed Markdown                   |
+| List a Remote MCP server                 | Submit a community listing as described in [MCP Integrations](#mcp-integrations)                                                 | Verify the endpoint and run the site tests                              |
 | Write a blog post                        | Add `frontend/apps/a13n-site/posts/<slug>/`, preview with `make site-serve`; see [Blog Posts](#blog-posts)                       | Site tests, `make site-build`, and formatting for changed Markdown      |
 | Improve Harness                          | [Harness quickstart](docs/a13n-harness/getting-started.md) and [local scenarios](dev/harness/README.md)                          | Focused package tests and affected consumers                            |
 | Improve Harness UI                       | [Local UI development](dev/harness-ui/README.md); `make cli` or `make webui`                                                     | Checks for the affected App, terminal, or browser behavior              |
@@ -388,6 +389,31 @@ Run migration graph, clean-upgrade, schema-parity, and relevant PostgreSQL lock/
 - Run `make docs-build` after documentation or site changes. It runs localization tests before building, then checks exported pages and links; missing API translations fail before the build.
 - The canonical documentation site is [a13n.dev/docs](https://a13n.dev/docs/). The landing page in `frontend/apps/a13n-site` owns the site root.
 - The `Site` GitHub Actions workflow builds both applications, publishes build artifacts for pull requests, and deploys `main` to the `a13n-site` Cloudflare Pages project.
+
+## MCP Integrations
+
+The [MCP integrations directory](https://a13n.dev/integrations/) publishes built-in presets and community listings. Maintainers curate the built-in Service presets in `packages/a13n-service/a13n_service/providers/tools/mcp_servers.json` and do not accept unsolicited self-nominations there. Third-party providers can submit one file per server at `frontend/apps/a13n-site/integrations/community/<key>.json`. Community listings appear on the site only.
+
+```json
+{
+  "key": "example-search",
+  "name": "Example Search",
+  "description": "Search your team's indexed documents.",
+  "url": "https://mcp.example.com/mcp",
+  "auth": "headers",
+  "header_names": ["x-api-key"],
+  "documentation_url": "https://docs.example.com/mcp/",
+  "requirements": "Create a read-only API key in workspace settings."
+}
+```
+
+- `key` must match the filename stem and `^[a-z][a-z0-9-]{0,63}$`. Use single hyphens between words so `mcp-<key>` is a valid Harness UI ID. Choose a key distinct from every built-in preset.
+- Use plain text without HTML or Markdown for `name` (1–128 characters), `description` (1–160) and optional `requirements` (1–300). Describe what the tools do and any required accounts, plans or permissions.
+- `url` must be a publicly reachable Streamable HTTP MCP endpoint. Link the vendor's official setup documentation in `documentation_url`, not a connector directory. All URLs must use HTTPS, have a public host, omit credentials and fit in 2,048 characters.
+- Set `auth` to `oauth`, `none`, `bearer` or `headers`. Only `headers` requires and allows `header_names`: 1–32 distinct lowercase [HTTP header names accepted by Service](spec/a13n-service/04-resources.md#connections), never values. Use `bearer` for `Authorization`.
+- If you publish a “Connect with a13n” section on your own docs site, link to [Service tools](https://a13n.dev/docs/a13n-service/tools/) or [Harness UI MCP](https://a13n.dev/docs/a13n-harness-ui/mcp/) there and include your section URL in `a13n_guide_url`. Omit `logo_url` and any other fields.
+
+In the PR description, disclose your affiliation and explain how you verified the endpoint, authentication and tool discovery. Omit credentials and private output. Run `pnpm --dir frontend --filter a13n-site run test` and preview your listing with `make site-serve`. Maintainers may remove stale or broken listings.
 
 ## Blog Posts
 

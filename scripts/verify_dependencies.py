@@ -27,6 +27,13 @@ TEST_INPUTS: dict[str, tuple[str, ...]] = {
     "packages/a13n-harness-ui/tests/test_coordinator_migration.py": (
         "packages/a13n-harness-ui/a13n_harness_ui/storage/migrations/*",
     ),
+    "packages/a13n-service/tests/test_mcp_servers.py": (
+        "packages/a13n-service/a13n_service/providers/tools/mcp_servers.json",
+    ),
+    "frontend/apps/a13n-site/tests/integrations.test.mjs": (
+        "packages/a13n-service/a13n_service/providers/tools/mcp_servers.json",
+        "frontend/apps/a13n-site/integrations/community/*.json",
+    ),
     "frontend/packages/a13n-ui/tests/license-build.test.ts": (
         "frontend/*/*/vite.config.ts",
         "frontend/packages/a13n-ui/vite.ts",

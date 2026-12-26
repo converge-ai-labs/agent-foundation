@@ -3,7 +3,7 @@ import { crc32, inflateSync } from "node:zlib";
 import { JSDOM } from "jsdom";
 import { beforeAll, expect, test } from "vitest";
 import { blogPath, ORIGIN, rssPath } from "../blog/identity.ts";
-import { blogOg, homeOg, postOg, wrapCjk } from "../blog/og.ts";
+import { blogOg, homeOg, integrationsOg, postOg, wrapCjk } from "../blog/og.ts";
 import { indexPage, postPage } from "../blog/pages.ts";
 import { blogIndexLocales, loadPosts } from "../blog/posts.ts";
 import { landingPage } from "../landing/page.ts";
@@ -196,6 +196,9 @@ test("each landing page has localized metadata and reciprocal routes that work w
       landingPage(template, locale, published),
     );
     expect(document.documentElement.lang).toBe(locale);
+    expect(
+      document.querySelectorAll('nav a[href="/integrations/"]'),
+    ).toHaveLength(2);
     expect(document.querySelector('link[rel="canonical"]').href).toBe(
       `https://a13n.dev${homePath(locale)}`,
     );
@@ -350,6 +353,10 @@ test("blog index, regular and benchmark cover cards, and a long no-cover title r
   ).toBe(true);
 }, 30_000);
 
+test("the integrations social card renders a 1200×630 PNG", async () => {
+  expectPng(await integrationsOg());
+});
+
 test("the checked-in project card is the current renderer output", async () => {
   const image = await homeOg();
   expectPng(image);
@@ -386,6 +393,9 @@ test("Chinese index and posts publish reciprocal alternates, locale-specific met
     const base = `https://a13n.dev/blog/${zh ? "zh-CN/" : ""}`;
     const { document, meta, feed } = metadata(page);
     expect(document.documentElement.lang).toBe(locale);
+    expect(
+      document.querySelectorAll('nav a[href="/integrations/"]'),
+    ).toHaveLength(2);
     expect(document.querySelector('[rel="canonical"]').href).toBe(
       `${base}${suffix}`,
     );

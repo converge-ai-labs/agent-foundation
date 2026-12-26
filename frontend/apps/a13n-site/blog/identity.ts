@@ -2,6 +2,7 @@ import { localeInfo, type Locale } from "../src/locales.ts";
 export { locales, type Locale } from "../src/locales.ts";
 
 export const ORIGIN = "https://a13n.dev";
+export const INTEGRATIONS_PATH = "/integrations/";
 export const BLOG_PATH = "/blog/";
 export const OG_WIDTH = 1200;
 export const OG_HEIGHT = 630;
@@ -25,6 +26,7 @@ export const messages = {
     brand: "a13n home",
     primary: "Primary",
     footer: "Footer",
+    integrations: "Integrations",
     docs: "Docs",
     back: "Blog",
     contents: "On this page",
@@ -49,6 +51,7 @@ export const messages = {
     brand: "a13n 首页",
     primary: "主导航",
     footer: "页脚导航",
+    integrations: "集成",
     docs: "文档",
     back: "返回博客",
     contents: "本页内容",
@@ -73,6 +76,7 @@ export const messages = {
     brand: "a13n ホーム",
     primary: "メインナビゲーション",
     footer: "フッター",
+    integrations: "連携",
     docs: "ドキュメント",
     back: "ブログに戻る",
     contents: "目次",
@@ -97,6 +101,7 @@ export const messages = {
     brand: "a13n 홈",
     primary: "주 메뉴",
     footer: "하단 메뉴",
+    integrations: "연동",
     docs: "문서",
     back: "블로그로 돌아가기",
     contents: "목차",
@@ -121,6 +126,7 @@ export const messages = {
     brand: "Inicio de a13n",
     primary: "Navegación principal",
     footer: "Pie de página",
+    integrations: "Integraciones",
     docs: "Documentación",
     back: "Volver al blog",
     contents: "En esta página",
@@ -145,6 +151,7 @@ export const messages = {
     brand: "Página inicial do a13n",
     primary: "Navegação principal",
     footer: "Rodapé",
+    integrations: "Integrações",
     docs: "Documentação",
     back: "Voltar ao blog",
     contents: "Nesta página",
@@ -169,6 +176,7 @@ export const messages = {
     brand: "a13n-Startseite",
     primary: "Hauptnavigation",
     footer: "Fußzeile",
+    integrations: "Integrationen",
     docs: "Doku",
     back: "Zum Blog",
     contents: "Auf dieser Seite",
@@ -193,6 +201,7 @@ export const messages = {
     brand: "Accueil a13n",
     primary: "Navigation principale",
     footer: "Pied de page",
+    integrations: "Intégrations",
     docs: "Docs",
     back: "Retour au blog",
     contents: "Sur cette page",
