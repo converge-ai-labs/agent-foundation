@@ -36,6 +36,8 @@
 /docs/zh-CN/a13n-harness/tool-proxy /docs/zh-CN/a13n-harness/tool-search/ 301
 /docs/zh-CN/a13n-harness/tool-proxy/ /docs/zh-CN/a13n-harness/tool-search/ 301
 
+/integrations /integrations/ 301
+
 # @locale-redirects
 
 # Service API operations renamed since publication keep their old reference URLs.

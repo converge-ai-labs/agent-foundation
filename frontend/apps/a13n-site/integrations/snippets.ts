@@ -1,0 +1,94 @@
+import { stringify as toml } from "smol-toml";
+import { stringify as yaml } from "yaml";
+import type { Integration } from "./catalog.ts";
+
+const authLabels = {
+  oauth: "OAuth",
+  none: "No authentication",
+  bearer: "Bearer token",
+  headers: "Static headers",
+};
+const envName = (value: string) =>
+  value.toUpperCase().replace(/[^A-Z0-9]/g, "_");
+
+export function snippets(item: Integration) {
+  const {
+    key,
+    name,
+    url,
+    auth,
+    header_names,
+    description,
+    documentation_url,
+    requirements,
+  } = item;
+  const console = [
+    "Connections → New connection",
+    item.source === "built-in"
+      ? `Search for ${name} and select the preset.`
+      : "Choose Custom Remote MCP.",
+    `URL: ${url}`,
+    `Auth: ${authLabels[auth]}`,
+  ];
+  if (header_names) console.push(`Header names: ${header_names.join(", ")}`);
+  const preset = {
+    key,
+    name,
+    description,
+    url,
+    auth,
+    ...(header_names && { header_names }),
+    ...(documentation_url && { documentation_url }),
+    ...(requirements && { requirements }),
+  };
+  const prefix = envName(key);
+  const transport: {
+    url: string;
+    headers?: Record<string, { env: string }>;
+    oauth?: { registration: string };
+  } = { url };
+  if (auth === "oauth") transport.oauth = { registration: "dcr" };
+  if (auth === "bearer")
+    transport.headers = { Authorization: { env: `${prefix}_AUTHORIZATION` } };
+  if (header_names) {
+    // Distinguish tokens that normalize to the same environment variable, e.g. x-key and x_key.
+    transport.headers = Object.fromEntries(
+      header_names.map((header, i) => [
+        header,
+        {
+          env: `${prefix}_${header_names.length > 1 ? `${i + 1}_` : ""}${envName(header)}`,
+        },
+      ]),
+    );
+  }
+  const resource = {
+    schema_version: "2",
+    kind: "mcp_server",
+    id: `mcp-${key}`,
+    name,
+    transport,
+  };
+  return [
+    { label: "Console", code: console.join("\n") },
+    {
+      label: "service.toml",
+      lang: "toml",
+      code: toml({ providers: { mcp_servers: [preset] } }).trimEnd(),
+      note: "This adds a preset for new connections on your deployment.",
+    },
+    {
+      label: "Harness UI YAML",
+      lang: "yaml",
+      code: yaml(resource, { lineWidth: 0, version: "1.1" }).trimEnd(),
+      note:
+        `Save as mcp/${key}.yaml.` +
+        (auth === "bearer"
+          ? ` Set ${prefix}_AUTHORIZATION to the full header value (Bearer followed by a space and your token).`
+          : auth === "oauth"
+            ? " Requires OAuth dynamic client registration (DCR)."
+            : auth === "headers"
+              ? " Set the listed environment variables to your header values."
+              : ""),
+    },
+  ];
+}

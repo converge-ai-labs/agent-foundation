@@ -2,6 +2,7 @@ import { landingCopy } from "../landing/copy.ts";
 import { readFile } from "node:fs/promises";
 import { initWasm, Resvg, type ResvgRenderOptions } from "@resvg/resvg-wasm";
 import {
+  INTEGRATIONS_PATH,
   blogPath,
   day,
   esc,
@@ -381,7 +382,7 @@ function coverPlate(cover: string) {
 }
 
 interface Card {
-  section: "BLOG" | "PROJECT";
+  section: "BLOG" | "PROJECT" | "INTEGRATIONS";
   locale?: Locale;
   title: string;
   footer: string;
@@ -469,7 +470,7 @@ async function renderCard({
   );
   const siteLabel = home
     ? "a13n.dev"
-    : `a13n.dev${blogPath(locale).slice(0, -1)}`;
+    : `a13n.dev${(section === "INTEGRATIONS" ? INTEGRATIONS_PATH : blogPath(locale)).slice(0, -1)}`;
   const siteX = home ? 1030 : 1140 - siteLabel.length * 13.25;
 
   const source = svg(`
@@ -514,6 +515,14 @@ export function postOg(post: Post) {
     title: post.title,
     footer: `${day(post.date, post.locale)} · ${readingTime(post.minutes, post.locale)} · ${authors.join(", ")}`,
     cover: post.cover,
+  });
+}
+
+export function integrationsOg() {
+  return renderCard({
+    section: "INTEGRATIONS",
+    title: "Remote MCP servers for a13n",
+    footer: "Console · Service · Harness UI",
   });
 }
 

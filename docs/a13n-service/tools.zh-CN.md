@@ -77,6 +77,8 @@ Service 中的智能体通过**内置工具集**、**平台工具**以及**连�
 
 ### MCP 服务器推荐
 
+在[集成目录](https://a13n.dev/integrations/)中可查看内置和社区提交的远程 MCP 服务器配置。第三方提供商可按[贡献指南](https://github.com/converge-ai-labs/agent-foundation/blob/main/CONTRIBUTING.md#mcp-integrations)提交社区条目。
+
 运维人员可在 `service.toml` 中预置推荐企业 MCP 服务器卡片：
 
 ```toml title="service.toml"

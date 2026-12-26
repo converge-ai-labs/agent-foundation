@@ -1,11 +1,24 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { Plugin } from "vite";
-import { BLOG_PATH, blogPath, ogPath, postPath, rssPath } from "./identity.ts";
+import {
+  CATALOG,
+  COMMUNITY,
+  loadIntegrations,
+} from "../integrations/catalog.ts";
+import { integrationsPage } from "../integrations/page.ts";
+import {
+  INTEGRATIONS_PATH,
+  BLOG_PATH,
+  blogPath,
+  ogPath,
+  postPath,
+  rssPath,
+} from "./identity.ts";
 import { homePath, locales, matchingLocale } from "../src/locales.ts";
 import { landingOgPath, landingPage } from "../landing/page.ts";
 import { localeRedirects } from "../landing/redirects.ts";
-import { blogOg, homeOg, postOg } from "./og.ts";
+import { integrationsOg, blogOg, homeOg, postOg } from "./og.ts";
 import { indexPage, postPage } from "./pages.ts";
 import { rssFeed } from "./rss.ts";
 import { blogIndexLocales, loadPosts, POSTS_DIR, type Posts } from "./posts.ts";
@@ -32,6 +45,10 @@ export function site(): Plugin {
       root = resolve(config.root ?? root);
       if (command !== "build") return;
       posts = await loadPosts();
+      built.set(
+        `${INTEGRATIONS_PATH.slice(1)}index.html`,
+        await integrationsPage(await loadIntegrations()),
+      );
       const template = await readFile(join(root, "index.html"), "utf8");
       for (const locale of locales) {
         if (locale !== "en")
@@ -64,8 +81,8 @@ export function site(): Plugin {
     },
     transformIndexHtml: {
       order: "pre",
-      async handler(html) {
-        return html.includes("{{head}}")
+      async handler(html, ctx) {
+        return ctx.path === "/index.html" && html.includes("{{head}}")
           ? landingPage(html, "en", posts ?? (await loadPosts()))
           : html;
       },
@@ -73,6 +90,7 @@ export function site(): Plugin {
     async generateBundle() {
       const emit = (path: string, source: string | Uint8Array) =>
         this.emitFile({ type: "asset", fileName: path.slice(1), source });
+      emit(ogPath(INTEGRATIONS_PATH), await integrationsOg());
       for (const locale of locales) {
         if (locale !== "en") emit(landingOgPath(locale), await homeOg(locale));
       }
@@ -105,8 +123,14 @@ export function site(): Plugin {
       );
     },
     configureServer(server) {
+      server.watcher.add(CATALOG);
       server.watcher.on("all", (_event, path) => {
-        if (path.startsWith(POSTS_DIR)) server.ws.send({ type: "full-reload" });
+        if (
+          path.startsWith(POSTS_DIR) ||
+          path.startsWith(COMMUNITY) ||
+          path === CATALOG
+        )
+          server.ws.send({ type: "full-reload" });
       });
       server.middlewares.use(async (req, res, next) => {
         const { pathname: path, search } = new URL(
@@ -114,6 +138,28 @@ export function site(): Plugin {
           "http://localhost",
         );
         try {
+          if (
+            path === INTEGRATIONS_PATH.slice(0, -1) ||
+            path === `${INTEGRATIONS_PATH}index.html`
+          ) {
+            res.writeHead(301, { Location: INTEGRATIONS_PATH + search }).end();
+            return;
+          }
+          if (path === ogPath(INTEGRATIONS_PATH)) {
+            res.setHeader("Content-Type", TYPES.png);
+            res.end(await integrationsOg());
+            return;
+          }
+          if (path === INTEGRATIONS_PATH) {
+            res.setHeader("Content-Type", "text/html; charset=utf-8");
+            res.end(
+              await server.transformIndexHtml(
+                path,
+                await integrationsPage(await loadIntegrations()),
+              ),
+            );
+            return;
+          }
           const [, prefix, tail] = path.split("/");
           const landing = matchingLocale(prefix);
           if (

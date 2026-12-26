@@ -14,8 +14,10 @@
 }
 .foot nav {
   display: flex;
+  flex-wrap: wrap;
+  row-gap: 16px;
   align-items: center;
-  gap: 28px;
+  column-gap: clamp(16px, 4vw, 28px);
   font: 400 14px/1 var(--text);
   color: var(--muted);
 }

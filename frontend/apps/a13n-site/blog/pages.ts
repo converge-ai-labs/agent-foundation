@@ -5,6 +5,7 @@ import type { Heading } from "./markdown.ts";
 import {
   alternates,
   blogPath,
+  INTEGRATIONS_PATH,
   languageSwitch,
   ogAlternates,
   messages,
@@ -30,11 +31,13 @@ const image = (path: string) => ({
   height: OG_HEIGHT,
 });
 
-function breadcrumbs(locale: Locale, post?: Post) {
+function breadcrumbs(locale: Locale, directory: boolean, post?: Post) {
   const m = messages[locale];
   const crumbs = [
     { name: m.home, item: `${ORIGIN}${homePath(locale)}` },
-    { name: m.title, item: `${ORIGIN}${blogPath(locale)}` },
+    directory
+      ? { name: m.integrations, item: `${ORIGIN}${INTEGRATIONS_PATH}` }
+      : { name: m.title, item: `${ORIGIN}${blogPath(locale)}` },
   ];
   if (post)
     crumbs.push({ name: post.title, item: `${ORIGIN}${postPath(post)}` });
@@ -50,6 +53,7 @@ function breadcrumbs(locale: Locale, post?: Post) {
 }
 
 interface Head {
+  section?: "blog" | "integrations";
   locale: Locale;
   title: string;
   description: string;
@@ -58,19 +62,34 @@ interface Head {
   availableLocales: readonly Locale[];
 }
 
-function htmlPage(
-  { locale, title, description, data, post, availableLocales }: Head,
+export function htmlPage(
+  {
+    section = "blog",
+    locale,
+    title,
+    description,
+    data,
+    post,
+    availableLocales,
+  }: Head,
   body: string,
 ) {
   const m = messages[locale];
+  const directory = section === "integrations";
   const blog = blogPath(locale);
   const docs = docsPath(locale);
   const localizedPath = (edition: Locale) =>
-    post ? postPath({ slug: post.slug, locale: edition }) : blogPath(edition);
+    directory
+      ? INTEGRATIONS_PATH
+      : post
+        ? postPath({ slug: post.slug, locale: edition })
+        : blogPath(edition);
   const path = localizedPath(locale);
   const url = `${ORIGIN}${path}`;
   const social = image(path);
-  const alt = `${m.name}${locale === "zh-CN" || locale === "ja" ? "：" : ": "}${post?.title ?? m.tagline}`;
+  const alt = directory
+    ? title
+    : `${m.name}${locale === "zh-CN" || locale === "ja" ? "：" : ": "}${post?.title ?? m.tagline}`;
   const articleMeta = post
     ? [
         `    <meta property="article:published_time" content="${esc(post.date)}" />`,
@@ -83,7 +102,7 @@ function htmlPage(
   // "<" is escaped so a title can never close the script element.
   const structured = JSON.stringify({
     "@context": "https://schema.org",
-    "@graph": [data, breadcrumbs(locale, post)],
+    "@graph": [data, breadcrumbs(locale, directory, post)],
   }).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html lang="${locale}">
@@ -116,7 +135,7 @@ function htmlPage(
     <meta name="twitter:image:alt" content="${esc(alt)}" />
 ${articleMeta}    <link rel="icon" type="image/svg+xml" href="/node_modules/a13n-ui/src/brand/a13n-logo.svg" />
     <link rel="preload" as="font" type="font/woff2" crossorigin href="/node_modules/@fontsource-variable/space-grotesk/files/space-grotesk-latin-wght-normal.woff2" />
-    <script type="module" src="/src/blog.ts"></script>
+    <script type="module" src="/src/${section}.ts"></script>
   </head>
   <body>
     <header class="nav solid blog-nav">
@@ -126,7 +145,8 @@ ${articleMeta}    <link rel="icon" type="image/svg+xml" href="/node_modules/a13n
       </a>
       <nav class="nav-links" aria-label="${m.primary}">
         <a href="${docs}">${m.docs}</a>
-        <a href="${blog}" aria-current="${post ? "true" : "page"}">${m.title}</a>
+        <a href="${INTEGRATIONS_PATH}"${directory ? ' aria-current="page"' : ""}>${m.integrations}</a>
+        <a href="${blog}"${directory ? "" : ` aria-current="${post ? "true" : "page"}"`}>${m.title}</a>
         <a href="${GITHUB}" data-stars>GitHub</a>
         ${languageSwitch(locale, availableLocales, localizedPath, true)}
       </nav>
@@ -137,6 +157,7 @@ ${body}
         <img src="/src/assets/converge-ai-lockup.svg" alt="Converge AI" />
         <nav aria-label="${m.footer}">
           <a href="${docs}">${m.docs}</a>
+          <a href="${INTEGRATIONS_PATH}">${m.integrations}</a>
           <a href="${blog}">${m.title}</a>
           <a href="${GITHUB}">GitHub</a>
           <span>Apache 2.0</span>

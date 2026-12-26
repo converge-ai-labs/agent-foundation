@@ -87,6 +87,10 @@ for (const [canonical, alternates] of siteAlternates) {
 }
 assert.ok(urls.has(`${origin}/`), "The home page must be indexed");
 assert.ok(urls.has(`${origin}/docs/`), "Assemble the documentation first");
+assert.ok(
+  urls.has(`${origin}/integrations/`),
+  "Missing MCP integrations directory",
+);
 assert.ok(urls.size <= 50_000, "The sitemap exceeds the 50,000 URL limit");
 
 // Preserve the published docs endpoint and catch drift from its source inventory.
