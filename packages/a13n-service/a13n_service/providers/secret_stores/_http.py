@@ -46,7 +46,9 @@ def bearer(value: Any) -> str:
 
 
 def allow_custom(origin: str | None, context: BackendContext, *, https: bool = False) -> None:
-    if origin is not None and (origin not in context.allowed_origins or (https and not origin.startswith("https://"))):
+    if origin is not None and (
+        not context.trusts_origin(origin, configured=True) or (https and not origin.startswith("https://"))
+    ):
         raise SecretStoreError("secret_store_endpoint_denied")
 
 
@@ -73,9 +75,10 @@ async def request(
     read_statuses: frozenset[int] = frozenset(),
     sign: Callable[[httpx2.Request], None] | None = None,
     metadata_ip: str | None = None,
+    configured: bool = False,
 ) -> httpx2.Response:
     policy = (
-        context.endpoint_policy(origin)
+        context.endpoint_policy(origin, configured=configured)
         if metadata_ip is None
         else EndpointPolicy.from_http_origins(require_https=True, http_origins=(origin,))
     )

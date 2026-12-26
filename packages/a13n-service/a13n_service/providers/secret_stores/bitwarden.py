@@ -113,6 +113,7 @@ class BitwardenBackend(Stateless):
                 "item_id": item_id,
             },
             origins=(_origin(api), _origin(identity)),
+            configured=self.config.api_url is not None,
         )
 
     async def resolve(self, selector: SecretSelector) -> SecretStr:

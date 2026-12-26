@@ -193,6 +193,7 @@ class ConnectBackend(Stateless):
             self.config.url,
             "GET",
             path,
+            configured=True,
             headers={"Authorization": f"Bearer {self.credential.token.get_secret_value()}"},
         )
         check(response, lookup=lookup)

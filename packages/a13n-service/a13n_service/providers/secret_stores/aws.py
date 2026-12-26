@@ -1,6 +1,7 @@
 """AWS Secrets Manager and Parameter Store using bounded, origin-pinned SigV4 requests."""
 
 import json
+import logging
 import os
 import re
 from collections.abc import Callable
@@ -91,10 +92,17 @@ def _static(auth: AwsKey) -> Keys:
     )
 
 
+def _safe_auth_log(record: logging.LogRecord) -> bool:
+    # SigV4 debug records include the canonical request, which can contain a session token.
+    return record.levelno > logging.DEBUG
+
+
 def _signer(service: str, region: str, keys: Keys) -> Callable[[httpx2.Request], None]:
     from botocore.auth import SigV4Auth
     from botocore.awsrequest import AWSRequest
     from botocore.credentials import Credentials
+
+    logging.getLogger("botocore.auth").addFilter(_safe_auth_log)
 
     def sign(outbound: httpx2.Request) -> None:
         signed = AWSRequest(
@@ -333,6 +341,7 @@ class AwsBackend(Stateless):
             content=json.dumps(payload, separators=(",", ":")).encode(),
             sign=_signer(product, region, keys),
             read_statuses=_AWS_ERRORS,
+            configured=self.config.endpoint_url is not None,
         )
         code = _aws_error_code(response)
         if response.status_code in {401, 403} or (response.status_code == 400 and code in _AUTH_REFUSAL):

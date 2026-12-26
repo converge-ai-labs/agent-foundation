@@ -184,6 +184,8 @@ def test_sdk_config_requires_exact_native_boundaries():
         bitwarden.open_backend(config, token, replace(_CONTEXT, allowed_origins=("https://example.test",)))
     context = replace(_CONTEXT, allowed_origins=("https://example.test", "https://identity.example.test"))
     bitwarden.open_backend(config, token, context)
+    profile = replace(_CONTEXT, profile_scope=str(_PROJECT))
+    bitwarden.open_backend(config.model_copy(update={"project_id": None}), token, profile)
     with pytest.raises(ValidationError):
         BitwardenConfig(organization_id=_ORG, project_id=_PROJECT, api_url="https://example.test/api")
     with pytest.raises(ValidationError):
@@ -223,6 +225,56 @@ async def test_loopback_proxy_refuses_wrong_targets_and_tears_down_immediately()
                 await writer.wait_closed()
     with pytest.raises(OSError):
         await asyncio.open_connection("127.0.0.1", port)
+
+
+@pytest.mark.parametrize(("configured", "expected"), [(True, b"200"), (False, b"403")])
+async def test_profile_can_tunnel_only_its_configured_private_origin(configured, expected):
+    async def close(_reader, writer):
+        writer.close()
+        await writer.wait_closed()
+
+    async with await asyncio.start_server(close, "127.0.0.1", 0) as server:
+        upstream = server.sockets[0].getsockname()[1]
+        origins = (f"https://127.0.0.1:{upstream}", "https://identity.example.test")
+        profile = replace(_CONTEXT, profile_scope=str(_PROJECT))
+        async with bitwarden_proxy(profile, origins, configured=configured) as url:
+            reader, writer = await asyncio.open_connection("127.0.0.1", urlsplit(url).port)
+            try:
+                writer.write(f"CONNECT 127.0.0.1:{upstream} HTTP/1.1\r\n\r\n".encode())
+                await writer.drain()
+                assert (await reader.readline()).split()[1] == expected
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+
+async def test_probe_backlog_cannot_block_runtime_resolution(monkeypatch):
+    probes_running = 0
+    probes_queued = asyncio.Event()
+    release = asyncio.Event()
+
+    async def run(payload, _proxy):
+        nonlocal probes_running
+        if json.loads(payload)["item_id"] is not None:
+            return b'{"value":"live"}'
+        probes_running += 1
+        await release.wait()
+        return b'{"value":null}'
+
+    async def probe(last):
+        if last:
+            probes_queued.set()
+        return await _sdk_process.run_worker(_CONTEXT, {"item_id": None})
+
+    monkeypatch.setattr(_sdk_process, "_run", run)
+    probes = [asyncio.create_task(probe(last)) for last in (False, False, True)]
+    try:
+        await probes_queued.wait()
+        assert await _sdk_process.run_worker(_CONTEXT, {"item_id": str(_ITEM)}) == "live"
+        assert probes_running == 2
+    finally:
+        release.set()
+        await asyncio.gather(*probes)
 
 
 @pytest.mark.parametrize("cancel", [False, True])

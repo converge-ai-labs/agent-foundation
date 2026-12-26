@@ -2,14 +2,19 @@
 
 import base64
 import json
+import logging
+import os
 from dataclasses import replace
+from pathlib import Path
 from uuid import UUID
 
 import httpx2
 import pytest
 from a13n_harness.providers.http_transport import EnvironmentProxyClient
 from a13n_service.distribution import OSS
-from a13n_service.providers.secret_stores.aws import AwsConfig, AwsCredential, AwsSecretsManager, AwsSSM
+from a13n_service.providers.secret_stores import _http
+from a13n_service.providers.secret_stores._identity import _read
+from a13n_service.providers.secret_stores.aws import AwsConfig, AwsCredential, AwsSecretsManager, AwsSSM, _signer
 from a13n_service.providers.secret_stores.azure import AzureConfig, AzureCredential, AzureKeyVault
 from a13n_service.providers.secret_stores.definition import (
     BackendContext,
@@ -113,6 +118,20 @@ async def test_aws_signed_read_probe_version_and_safe_missing(wire, definition):
         product = "secretsmanager" if sm else "ssm"
         await backend.resolve(SecretSelector(key=f"arn:aws:{product}:us-east-1:000000000001:secret:outside"))
     assert len(calls) == 3
+
+
+def test_aws_signing_does_not_log_session_token_at_debug(caplog):
+    token = "fixture-only-aws-session-token"
+    request = httpx2.Request("POST", "https://secretsmanager.us-east-1.amazonaws.com/", content=b"{}")
+    with caplog.at_level(logging.DEBUG, logger="botocore.auth"):
+        _signer("secretsmanager", "us-east-1", ("fixture-key", "fixture-secret", token))(request)
+    assert request.headers["X-Amz-Security-Token"] == token
+    assert all(token not in record.getMessage() for record in caplog.records)
+
+
+def test_projected_token_reader_requires_regular_file():
+    with pytest.raises(ValueError, match="projected token file"):
+        _read(Path(os.devnull))
 
 
 async def test_aws_assume_role_signs_sts_with_bound_external_id(wire):
@@ -459,6 +478,30 @@ async def test_infisical_disables_imports_checks_identity_and_never_probes_value
         await backend.resolve(selector)
 
 
+@pytest.mark.parametrize("explicit_url", [False, True])
+async def test_infisical_profile_trusts_only_an_explicit_url(wire, monkeypatch, explicit_url):
+    _, replies = wire
+    replies.extend([(200, {"accessToken": "temporary", "expiresIn": 60}, {}), (200, {"secrets": []}, {})])
+    open_http = _http.open_http
+    access = []
+
+    def capture(policy, **kwargs):
+        access.append(policy.effective_private_network_access)
+        return open_http(policy, **kwargs)
+
+    monkeypatch.setattr(_http, "open_http", capture)
+    settings = {"url": "https://app.infisical.com"} if explicit_url else {}
+    backend = Infisical().open_backend(
+        InfisicalConfig(project_id=UUID(_NATIVE_ID), environment="dev", **settings),
+        InfisicalCredential.model_validate(
+            {"mode": "universal_auth", "client_id": _NATIVE_ID, "client_secret": "test"}
+        ),
+        replace(_CONTEXT, profile_scope="workspace"),
+    )
+    await backend.probe()
+    assert access == ["allow_local" if explicit_url else "deny"] * 2
+
+
 async def test_connect_fields_and_cross_vault_rejection(wire):
     calls, replies = wire
     body = {
@@ -493,21 +536,31 @@ async def test_connect_fields_and_cross_vault_rejection(wire):
     [
         (
             AwsSecretsManager(),
-            AwsConfig(region="us-east-1", endpoint_url="https://not-allowed.example"),
+            AwsConfig(region="us-east-1", endpoint_url="http://127.0.0.1:8200"),
             AwsCredential.model_validate(_AWS_KEY),
         ),
         (
             Infisical(),
-            InfisicalConfig(url="https://not-allowed.example", project_id=UUID(_NATIVE_ID), environment="dev"),
+            InfisicalConfig(url="http://127.0.0.1:8200", project_id=UUID(_NATIVE_ID), environment="dev"),
             InfisicalCredential.model_validate(_TOKEN),
         ),
         (
             OnePasswordConnect(),
-            OnePasswordConnectConfig(url="https://not-allowed.example", vault_id=_VAULT),
+            OnePasswordConnectConfig(url="http://127.0.0.1:8200", vault_id=_VAULT),
             OnePasswordToken.model_validate(_TOKEN),
         ),
     ],
 )
-def test_configurable_http_origins_require_exact_allowlist(definition, cfg, auth):
+async def test_configurable_origins_trusted_only_by_profile_or_shared_allowlist(definition, cfg, auth, wire):
     with pytest.raises(SecretStoreError, match="secret_store_endpoint_denied"):
         definition.open_backend(cfg, auth, _CONTEXT)
+
+    calls, replies = wire
+    replies.append((503, {}, {}))
+    context = replace(_CONTEXT, profile_scope="profile")
+    if isinstance(cfg, OnePasswordConnectConfig):
+        context = replace(context, profile_scope=cfg.vault_id)
+        cfg = cfg.model_copy(update={"vault_id": None})
+    with pytest.raises(SecretStoreError, match="secret_store_unavailable"):
+        await definition.open_backend(cfg, auth, context).probe()
+    assert len(calls) == 1 and calls[0].url.host == "127.0.0.1"

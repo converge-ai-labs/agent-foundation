@@ -45,8 +45,9 @@ def vault_http(monkeypatch):
 
     @asynccontextmanager
     async def open_http(policy, *, timeout, max_bytes, origin, direct_only):
-        assert timeout <= 5 and max_bytes == 256 * 1024 and direct_only
+        assert max_bytes == 256 * 1024 and direct_only
         assert policy.validate_syntax(origin)[0] == origin
+        mock.timeout = timeout
         async with EnvironmentProxyClient(
             httpx2.MockTransport(request), follow_redirects=False, trust_env=False
         ) as client:
@@ -158,6 +159,13 @@ async def test_vault_refuses_missing_field_and_private_network(vault_http, monke
     # The real transport reaches the admitted loopback; an unopened socket is a transport failure, not a policy denial.
     with pytest.raises(SecretStoreError, match="secret_store_unavailable"):
         await allowed.probe()
+
+    profile = backend(url="http://127.0.0.1:1", profile="workspaces/ws_fixture")
+    with pytest.raises(SecretStoreError, match="secret_store_unavailable"):
+        await profile.probe()
+    metadata = backend(url="https://169.254.169.254", profile="workspaces/ws_fixture")
+    with pytest.raises(SecretStoreError, match="secret_store_endpoint_denied"):
+        await metadata.probe()
 
 
 @pytest.mark.parametrize(

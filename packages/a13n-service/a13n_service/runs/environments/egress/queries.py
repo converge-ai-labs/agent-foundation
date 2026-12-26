@@ -146,6 +146,7 @@ def _status(active: ColumnElement[bool]) -> ColumnElement[str]:
                 sync_matches,
                 ~credential_failed,
                 CredentialRow.source == "external",
+                SecretStoreRow.enabled.is_(True),
                 CredentialRow.external_tag.is_(None),
                 row.applied_credential_version.is_(None),
             ),
@@ -221,6 +222,7 @@ async def _page(
             *order,
             active.label("active"),
             _status(active).label("status"),
+            SecretStoreRow.enabled.is_(False).label("store_disabled"),
         )
         .join(binding, binding_match)
         .join(EnvironmentRow, EnvironmentRow.id == row.environment_id)
@@ -257,6 +259,7 @@ async def _page(
             CredentialRow.credential_version,
             page.c.active,
             page.c.status,
+            page.c.store_disabled,
             *summary.c,
         )
         .select_from(summary)
@@ -273,10 +276,12 @@ async def _page(
     )
     rows = [item for item in result if item[0] is not None]
     items = []
-    for reference, raw_head, env_name, name, state, version, active, status, *_counts in rows[:limit]:
+    for reference, raw_head, env_name, name, state, version, active, status, store_disabled, *_counts in rows[:limit]:
         head = SessionHead.model_validate(raw_head) if raw_head is not None else None
         sync = head.egress_sync if head is not None and status == "retry" else None
         native = head.session if head is not None and head.session_version == reference.session_version else None
+        # Keep the acknowledged version in storage for reconciliation; no value is installed for a disabled store.
+        removed = status == "applied" and state == "active" and store_disabled
         items.append(
             SessionCredential(
                 thread_id=reference.thread_id,
@@ -293,12 +298,12 @@ async def _page(
                 status=status,
                 execution_active=active,
                 native_session_id=native.descriptor.session_id if native is not None else None,
-                applied_credential_version=reference.applied_credential_version,
-                applied_session_id=reference.applied_session_id,
+                applied_credential_version=None if removed else reference.applied_credential_version,
+                applied_session_id=None if removed else reference.applied_session_id,
                 applied_device_generation=str(reference.applied_device_generation)
-                if reference.applied_device_generation is not None
+                if not removed and reference.applied_device_generation is not None
                 else None,
-                applied_at=reference.applied_at,
+                applied_at=None if removed else reference.applied_at,
                 error_code=sync.error_code if sync is not None else None,
                 retry_at=sync.retry_at if sync is not None else None,
             )

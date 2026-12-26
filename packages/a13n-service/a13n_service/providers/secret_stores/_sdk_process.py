@@ -11,7 +11,8 @@ from a13n_service.providers.secret_stores._http import MAX_BYTES, object_json
 from a13n_service.providers.secret_stores._sdk_proxy import bitwarden_proxy
 from a13n_service.providers.secret_stores.definition import BackendContext, SecretErrorCode, SecretStoreError
 
-_SLOTS = asyncio.Semaphore(8)
+_RESOLVE_SLOTS = asyncio.Semaphore(8)
+_PROBE_SLOTS = asyncio.Semaphore(2)
 _WORKER = "a13n_service.providers.secret_stores._sdk_worker"
 _CODES = frozenset(get_args(SecretErrorCode))
 _RETRYABLE = frozenset({"secret_store_timeout", "secret_store_unavailable"})
@@ -122,14 +123,18 @@ async def run_worker(
     request: dict[str, Any],
     *,
     origins: tuple[str, str] | None = None,
+    configured: bool = False,
 ) -> str | None:
     payload = json.dumps(request, ensure_ascii=True, separators=(",", ":")).encode()
     if len(payload) > MAX_BYTES:
         raise SecretStoreError("secret_format_invalid")
+    slots = _PROBE_SLOTS if request.get("item_id") is None else _RESOLVE_SLOTS
+    proxy_context = (
+        bitwarden_proxy(context, origins, configured=configured) if origins is not None else nullcontext(None)
+    )
     try:
-        async with asyncio.timeout(context.operation_seconds), _SLOTS:
-            async with bitwarden_proxy(context, origins) if origins is not None else nullcontext(None) as proxy:
-                response = object_json(await _run(payload, proxy))
+        async with asyncio.timeout(context.operation_seconds), slots, proxy_context as proxy:
+            response = object_json(await _run(payload, proxy))
     except TimeoutError:
         raise SecretStoreError("secret_store_timeout", retryable=True) from None
     except OSError:
