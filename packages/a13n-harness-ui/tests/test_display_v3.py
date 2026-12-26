@@ -5,6 +5,8 @@ from time import time
 import pytest
 from a13n_harness_ui.display_reader import DisplayAccess
 from a13n_harness_ui.errors import ObjectIntegrityError, ThreadError
+from a13n_harness_ui.saved_output_models import RootOutputLocation, SavedOutputTarget
+from a13n_harness_ui.saved_outputs import SavedOutputs
 from a13n_harness_ui.settings import StorageSettings
 from a13n_harness_ui.storage import display_directory, display_index, open_local_store
 from a13n_harness_ui.storage.continuations import (
@@ -281,6 +283,16 @@ async def test_upgrade_legacy_tail_with_missing_counts_preserves_row_pagination(
         assert await store.display_index.select(
             tid, ref.logical_digest, DisplayHeader(materialization_checked=True), sidecar
         )
+        outputs = SavedOutputs(store)
+        for row in (1, 279):
+            target = SavedOutputTarget(
+                producing_thread_id=tid, source_id=ref.logical_digest, location=RootOutputLocation(message=row, part=0)
+            )
+            assert (await outputs.output(tid, target)).text == f"answer {row // 2}"
+            pointer = next(p for p in tail.chunks if p.first_row <= row <= p.last_row)
+            assert pointer in [p async for p in display.view(objects).pages(row=row)]
+        assert (display.tail.entry_count, display.tail.turn_count) == (280, 140)
+        assert [(b.first_row, b.row_end, b.turns) for b in display.tail_directory] == [(0, 256, 128), (256, 280, 12)]
         page = await app.get_thread_transcript(thread_id=tid, limit=2)
         assert page.total == 280 and page.entries[0].position == 278
         previews = await app.get_thread_input_previews(thread_id=tid, limit=100)

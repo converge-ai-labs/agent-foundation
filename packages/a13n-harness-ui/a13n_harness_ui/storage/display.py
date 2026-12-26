@@ -137,6 +137,13 @@ def _split(archive: DisplayArchive) -> tuple[DisplayHistory, DisplayHistory] | N
     return prefix, tail
 
 
+def display_counts(history: DisplayHistory) -> tuple[int, int]:
+    from a13n_harness_ui.display_projection import _rows, display_turns
+
+    rows = _rows(history)
+    return len(rows), len(display_turns(history, rows=rows))
+
+
 async def seal_display(objects: ImmutableObjectStore, archive: DisplayArchive) -> DisplayArchive:
     """Publish reusable prefix chunks without changing any selected checkpoint.
 
@@ -146,15 +153,8 @@ async def seal_display(objects: ImmutableObjectStore, archive: DisplayArchive) -
     split = await to_thread.run_sync(_split, archive)
     if split is None:
         return archive
-    from a13n_harness_ui.display_projection import _rows, display_turns
-
     prefix, tail = split
-
-    def counts() -> tuple[int, int]:
-        rows = _rows(prefix)
-        return len(rows), len(display_turns(prefix, rows=rows))
-
-    entries, turns = await to_thread.run_sync(counts)
+    entries, turns = await to_thread.run_sync(display_counts, prefix)
     reference = archive.prefix
     completed = set(prefix.completed)
     for start in range(0, len(prefix.items), 256):

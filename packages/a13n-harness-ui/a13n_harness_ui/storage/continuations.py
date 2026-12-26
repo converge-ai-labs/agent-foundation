@@ -15,7 +15,7 @@ from a13n_harness_ui.display_history import _STATE_KEY, detach_display_history
 from a13n_harness_ui.errors import ObjectIntegrityError
 
 from .contracts import Continuation, ContinuationMetadata, ReferencedContinuation, StoredContinuation, StoredContract
-from .display import DisplayArchive, index_inputs, migrate_display
+from .display import DisplayArchive, display_counts, index_inputs, migrate_display
 from .display_directory import DIRECTORY_TURNS, DirectoryRef, DisplayDirectory, append_directory
 from .display_pages import DisplayPageRef, DisplaySpan, DisplayTail, read_page, read_span, read_value, write_tail
 from .objects import ImmutableObjectStore, ObjectKind, ObjectRef
@@ -209,9 +209,14 @@ async def _publish_display(
 async def upgrade_display(
     objects: ImmutableObjectStore, display: ContinuationDisplayV2, checkpoint_id: str
 ) -> tuple[ObjectRef, ContinuationDisplayV3]:
-    """Repack v2 metadata without reading, projecting or publishing body items."""
+    """Reuse v2 body pages, recovering missing tail counts before indexing row ranges."""
     from a13n_harness_ui.display_history import DisplayHistory
 
+    tail = display.tail
+    if tail.chunks and not tail.entry_count:
+        # Early v2 writers counted seals but left tail counts at their defaults.
+        entries, turns = await to_thread.run_sync(display_counts, await read_span(objects, tail))
+        tail = tail.model_copy(update={"entry_count": entries, "turn_count": turns})
     archive = DisplayArchive(
         tail=DisplayHistory(),
         seals=display.seals,
@@ -219,7 +224,7 @@ async def upgrade_display(
         turn_offset=display.turn_offset,
         sealed_prefixes=display.sealed_prefixes,
     )
-    return await _publish_display(objects, archive, display.tail, checkpoint_id)
+    return await _publish_display(objects, archive, tail, checkpoint_id)
 
 
 async def write_display_payload(
