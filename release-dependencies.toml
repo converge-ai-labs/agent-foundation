@@ -4,12 +4,12 @@ a13n-logging = ">=1.0.0,<2.0.0"
 
 [a13n-harness-ui]
 a13n-envd-client = ">=1.2.0,<1.3.0"
-a13n-harness = "==1.4.0"
-a13n-stream-protocol = "==1.4.0"
+a13n-harness = "==1.5.0"
+a13n-stream-protocol = "==1.5.0"
 a13n-logging = ">=1.0.0,<2.0.0"
 
 [a13n-service]
 a13n-envd-client = ">=1.2.0,<1.3.0"
 a13n-logging = ">=1.0.0,<2.0.0"
-a13n-harness = "==1.4.0"
-a13n-stream-protocol = "==1.4.0"
+a13n-harness = "==1.5.0"
+a13n-stream-protocol = "==1.5.0"
