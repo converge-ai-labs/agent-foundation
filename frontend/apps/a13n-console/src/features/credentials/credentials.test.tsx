@@ -1293,31 +1293,52 @@ it.each(["inline", "external"] as const)(
 );
 
 it.each(["credential", "environment"])(
-  "reports a confirmed upstream removal in the %s Session view",
+  "reports disabled-store removal only after confirmation in the %s Session view",
   async (view) => {
     const user = userEvent.setup();
+    const fromDisabledStore = {
+      ...externalCredential,
+      secret_store_id: disabledStore.id,
+      credential_version: reference.credential_version,
+    };
+    let confirmed = false;
     fetcher.mockImplementation(async () =>
       sessionPage(
         [
           {
             ...reference,
-            status: "applied",
-            applied_credential_version: null,
-            applied_session_id: null,
-            applied_device_generation: null,
-            applied_at: null,
+            execution_active: true,
+            status: confirmed ? "applied" : "pending",
+            applied_credential_version: confirmed
+              ? null
+              : reference.applied_credential_version,
+            applied_session_id: confirmed ? null : reference.applied_session_id,
+            applied_device_generation: confirmed
+              ? null
+              : reference.applied_device_generation,
+            applied_at: confirmed ? null : reference.applied_at,
           },
         ],
         null,
-        { ...idleSummary, on_next_use: 0, applied: 1 },
+        {
+          ...idleSummary,
+          on_next_use: 0,
+          applied: confirmed ? 1 : 0,
+          pending: confirmed ? 0 : 1,
+        },
       ),
     );
     if (view === "credential")
-      mount(<CredentialSessions credential={externalCredential} />);
+      mount(<CredentialSessions credential={fromDisabledStore} />);
     else {
       mount(<EnvironmentCredentials environmentId="env_test" />);
       await user.click(screen.getByRole("button", { name: "Credentials" }));
     }
+    expect(await screen.findByText("Awaiting synchronization")).toBeTruthy();
+    expect(screen.queryByText("Removal confirmed")).toBeNull();
+
+    confirmed = true;
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
     expect(await screen.findByText("Removal confirmed")).toBeTruthy();
     expect(screen.queryByText("No confirmed application")).toBeNull();
   },

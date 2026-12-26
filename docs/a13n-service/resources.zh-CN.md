@@ -93,7 +93,7 @@ flowchart TD
   class Backend ext
 ```
 
-**存储认证。** 两种模式都创建工作空间范围内的 `secret_stores` 资源，共用同一套 API 和列表。在工作空间凭据模式下，Service 加密保存后端认证信息；只改名称、说明或启用状态会保留原凭据，改动后端配置时需要提交完整的新凭据。在运维配置档案模式下，运维人员通过 `secrets.profiles` 管理后端配置和凭据，为每个档案配置包含 `{workspace_id}` 的键前缀模板，或显式设置互不重叠的工作空间绑定。需要放行自定义端点时，运维人员配置 `secrets.allowed_origins`。私有后端使用准确的 HTTPS 来源；HTTP 仅限显式放行的回环来源。配置字段见[配置参考](configuration-reference.md)中的 `secrets` 部分。
+**存储认证。** 两种模式都创建工作空间范围内的 `secret_stores` 资源，共用同一套 API 和列表。在工作空间凭据模式下，Service 加密保存后端认证信息；只改名称、说明或启用状态会保留原凭据，改动后端配置时需要提交完整的新凭据。在运维配置档案模式下，运维人员通过 `secrets.profiles` 管理后端配置和凭据，为每个档案配置包含 `{workspace_id}` 的键前缀模板，或显式设置互不重叠的工作空间绑定。每个配置档案默认信任自身配置的端点来源；要让工作空间自行创建的存储也能信任这些来源，请将其加入 `secrets.allowed_origins`。私有后端使用准确的 HTTPS 来源；HTTP 仅限受信任的回环来源。配置字段见[配置参考](configuration-reference.md)中的 `secrets` 部分。
 
 Doppler（`doppler`）、Bitwarden Secrets Manager（`bitwarden_sm`）、1Password Connect（`onepassword_connect`）和 1Password Cloud（`onepassword_sdk`）的配置档案必须显式设置 `workspace_bindings`，不支持 `key_prefix_template`。在每个工作空间的绑定中填写对应的容器标识，共享配置档案的 `config` 中则省略该字段：Doppler 的 `config`、Bitwarden 的 `project_id` 或 1Password 的 `vault_id`。
 
