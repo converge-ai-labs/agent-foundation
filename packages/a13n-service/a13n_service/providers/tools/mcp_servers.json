@@ -459,6 +459,16 @@
     "requirements": "Sign in with an account that can access the requested data. Provider plan and administrator policies may apply."
   },
   {
+    "key": "depot",
+    "name": "Depot",
+    "description": "Investigate failed CI runs and container builds, read their logs, and check build usage",
+    "url": "https://mcp.depot.dev/mcp",
+    "auth": "oauth",
+    "documentation_url": "https://depot.dev/docs/mcp",
+    "logo_url": "https://depot.dev/favicon-light/apple-touch-icon.png",
+    "requirements": "Sign in with a Depot account and select the organization to connect. The tools can also start, cancel, and retry CI runs and change projects, so review permissions for write tools."
+  },
+  {
     "key": "descrybe-legal-engine",
     "name": "Descrybe Legal Engine",
     "description": "Ground your work in clean, structured U.S. primary law",
