@@ -6,6 +6,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  column-gap: 16px;
   padding: 0 var(--pad);
 }
 .nav::before {
@@ -198,7 +199,7 @@
 .nav.dark .locale-switch a {
   color: var(--ink);
 }
-@media (max-width: 660px) {
+@media (max-width: 700px) {
   .nav-links {
     gap: clamp(8px, 2.8vw, 16px);
   }
@@ -206,7 +207,7 @@
     display: none;
   }
 }
-@media (max-width: 510px) {
+@media (max-width: 560px) {
   .nav-links:has(.locale-switch) > [data-stars] {
     display: none;
   }
@@ -236,6 +237,16 @@
     padding-inline: 8px;
   }
   .nav-links {
-    gap: 6px;
+    gap: 8px;
+  }
+}
+@media (max-width: 350px) {
+  .nav-links > a,
+  .locale-switch {
+    font-size: 12px;
+  }
+  .locale-switch summary {
+    gap: 4px;
+    padding-inline: 6px;
   }
 }

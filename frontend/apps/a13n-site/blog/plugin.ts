@@ -47,7 +47,7 @@ export function site(): Plugin {
       posts = await loadPosts();
       built.set(
         `${INTEGRATIONS_PATH.slice(1)}index.html`,
-        integrationsPage(await loadIntegrations()),
+        await integrationsPage(await loadIntegrations()),
       );
       const template = await readFile(join(root, "index.html"), "utf8");
       for (const locale of locales) {
@@ -155,7 +155,7 @@ export function site(): Plugin {
             res.end(
               await server.transformIndexHtml(
                 path,
-                integrationsPage(await loadIntegrations()),
+                await integrationsPage(await loadIntegrations()),
               ),
             );
             return;

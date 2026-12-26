@@ -72,11 +72,13 @@ export function snippets(item: Integration) {
     { label: "Console", code: console.join("\n") },
     {
       label: "service.toml",
+      lang: "toml",
       code: toml({ providers: { mcp_servers: [preset] } }).trimEnd(),
       note: "This adds a preset for new connections on your deployment.",
     },
     {
       label: "Harness UI YAML",
+      lang: "yaml",
       code: yaml(resource, { lineWidth: 0, version: "1.1" }).trimEnd(),
       note:
         `Save as mcp/${key}.yaml.` +

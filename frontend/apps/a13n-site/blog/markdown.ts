@@ -158,6 +158,20 @@ function linkHeadings(
   return headings;
 }
 
+/** Shiki's singleton serves both posts and the directory. The page owns the background. */
+export async function highlightedPre(source: string, lang: string) {
+  const highlighted = await codeToHast(source, {
+    lang: lang in bundledLanguages ? lang : "text",
+    theme: codeThemes.light,
+  });
+  const pre = highlighted.children[0] as Element;
+  pre.properties.style = String(pre.properties.style ?? "").replace(
+    /background-color:[^;]+;?/,
+    "",
+  );
+  return pre;
+}
+
 /** Fenced code in the shared code palette, under a bar with its file name or language and a copy button. */
 async function highlightCode(tree: Root, locale: Locale) {
   const blocks: { pre: Element; parent: Parents }[] = [];
@@ -172,16 +186,7 @@ async function highlightCode(tree: Root, locale: Locale) {
       ).replace(/^language-/, "");
       const meta = String(code.data?.meta ?? "");
       const label = /title="([^"]+)"/.exec(meta)?.[1] ?? languageTitles[lang];
-      const highlighted = await codeToHast(text(code).replace(/\n$/, ""), {
-        lang: lang in bundledLanguages ? lang : "text",
-        theme: codeThemes.light,
-      });
-      const shiki = highlighted.children[0] as Element;
-      // the page owns the background; the palette owns the text color
-      shiki.properties.style = String(shiki.properties.style ?? "").replace(
-        /background-color:[^;]+;?/,
-        "",
-      );
+      const shiki = await highlightedPre(text(code).replace(/\n$/, ""), lang);
       const block = el("div", { className: ["codeblock"] }, [
         el("div", { className: ["cb-head"] }, [
           el("span", {}, label ? [{ type: "text", value: label }] : []),

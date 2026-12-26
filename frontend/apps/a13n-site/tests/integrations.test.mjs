@@ -175,14 +175,15 @@ test("publishes every packaged server without third-party directories or remote 
   expect(builtIns.map(({ key }) => key).sort()).toEqual(
     raw.map(({ key }) => key).sort(),
   );
-  const html = integrationsPage(builtIns);
+  const html = await integrationsPage(builtIns);
   expect(html.match(/<details class="server"/g)).toHaveLength(raw.length);
   // The Yahoo Finance endpoint itself is hosted by a community gateway. Never link its directory.
-  expect(
-    html.match(
-      /(?:href="|documentation_url = &#34;)https:\/\/[^/]*(?:claude\.com|mcpservers\.org)/gi,
-    ),
-  ).toBeNull();
+  expect(html).not.toMatch(
+    /href="https:\/\/[^/]*(?:claude\.com|mcpservers\.org)/i,
+  );
+  expect(builtIns.map((item) => item.documentation_url)).not.toContainEqual(
+    expect.stringMatching(/(?:claude\.com|mcpservers\.org)\//i),
+  );
   expect(html.match(/<img[^>]+src="https?:|logo_url/gi)).toBeNull();
   expect(html).toContain("No community servers yet");
   expect(html).toContain("CONTRIBUTING.md#mcp-integrations");
@@ -199,7 +200,7 @@ test("publishes every packaged server without third-party directories or remote 
 
 test("renders the English collection, stable anchors and vendor links with source-specific attribution", async () => {
   const entries = await loadIntegrations();
-  const html = integrationsPage([
+  const html = await integrationsPage([
     entry(),
     entries.find((item) => item.key === "github"),
   ]);
@@ -220,6 +221,9 @@ test("renders the English collection, stable anchors and vendor links with sourc
   expect(doc.querySelectorAll('nav a[href="/integrations/"]')).toHaveLength(2);
   const row = doc.getElementById("my-search");
   expect(row.querySelector("strong").textContent).toBe(fixture.name);
+  expect(
+    [...row.querySelectorAll("pre code")].map((el) => el.textContent),
+  ).toEqual(snippets(entry()).map(({ code }) => code));
   expect(row.textContent).toContain(
     "Community-submitted. Not verified or endorsed by a13n.",
   );
@@ -240,13 +244,13 @@ test("renders the English collection, stable anchors and vendor links with sourc
   doc.defaultView.close();
 });
 
-test("filters by host and auth, keeps the search URL in sync and offers submissions for an empty directory", async ({
+test("copies each format from a deep link, syncs filters and offers submissions for an empty directory", async ({
   onTestFinished,
 }) => {
   const entries = (await loadIntegrations()).filter((item) =>
     ["github", "cloudflare"].includes(item.key),
   );
-  const { window } = new JSDOM(integrationsPage(entries), {
+  const { window } = new JSDOM(await integrationsPage(entries), {
     url: "https://a13n.dev/integrations/?q=other#github",
   });
   onTestFinished(() => {
@@ -273,6 +277,22 @@ test("filters by host and auth, keeps the search URL in sync and offers submissi
   expect($("#github").open).toBe(true);
   expect(window.location.search).toBe("");
   expect(window.location.hash).toBe("#github");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => vi.useRealTimers());
+  const writeText = vi.fn();
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const github = entries.find(({ key }) => key === "github");
+  $("#github .endpoint button").click();
+  expect(writeText).toHaveBeenLastCalledWith(github.url);
+  const copy = $("#github .configs button");
+  for (const [index, { code }] of snippets(github).entries()) {
+    $(`#github input[value="${index}"]`).click();
+    expect(copy.disabled).toBe(false);
+    copy.click();
+    await Promise.resolve();
+    expect(writeText).toHaveBeenLastCalledWith(code);
+  }
+  await vi.runAllTimersAsync();
   const search = $('input[type="search"]');
   search.value = "githubcopilot.com";
   search.dispatchEvent(new window.Event("input"));
