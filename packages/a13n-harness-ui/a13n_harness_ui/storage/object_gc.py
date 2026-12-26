@@ -21,9 +21,10 @@ from a13n_harness_ui.errors import ObjectIntegrityError
 from a13n_harness_ui.restart_models import RestartBatch
 
 from ._workers import settle_worker
-from .continuations import ContinuationDisplayV2, ContinuationPayload, DisplayPayload
+from .continuations import ContinuationDisplayV2, ContinuationDisplayV3, ContinuationPayload, DisplayPayload
 from .contracts import ReferencedContinuation, StoredChildCheckpoint
 from .database import DatabaseSessions, short_session
+from .display_directory import DirectoryPage
 from .display_index import DisplayIndex, live_sidecars
 from .display_pages import DisplayPage
 from .models import ChildExecutionRecord, PlannedRestartRecord, ScheduleOccurrenceRecord, ThreadRecord
@@ -40,6 +41,7 @@ _MANAGED = (
     ObjectKind.continuation_display,
     ObjectKind.continuation_state,
     ObjectKind.display_segment,
+    ObjectKind.display_directory,
     ObjectKind.display_page,
     ObjectKind.display_content,
 )
@@ -299,9 +301,12 @@ class CheckpointPruner:
                 return edges
             case ObjectKind.continuation_display:
                 display = read(ref, DisplayPayload, None).root
-                if isinstance(display, ContinuationDisplayV2):
+                if isinstance(display, ContinuationDisplayV2 | ContinuationDisplayV3):
                     return display.dependencies()
                 previous = display.archive.prefix
+            case ObjectKind.display_directory:
+                page = read(ref, DirectoryPage, None)
+                return tuple(chunk.ref for part in page.parts for chunk in part.chunks)
             case ObjectKind.display_page:
                 return read(ref, DisplayPage, None).dependencies()
             case ObjectKind.display_segment:

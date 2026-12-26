@@ -9,15 +9,15 @@ from pydantic import JsonValue
 from a13n_harness_ui.display_history import DisplayHistory
 from a13n_harness_ui.errors import ObjectIntegrityError
 
-from .continuations import ContinuationDisplayV2
+from .continuations import DisplayPayload, PagedDisplay
 from .contracts import EXPIRED_CHILD_SOURCE_PREFIX, CompactChildDisplay
 from .display_pages import read_page, read_value
 from .objects import ImmutableObjectStore, ObjectRef
 
 
-async def read_child_outcome(objects: ImmutableObjectStore, ref: ObjectRef, execution_id: str) -> ContinuationDisplayV2:
-    display = await objects.read_model(ref, ContinuationDisplayV2)
-    if display.checkpoint_id != EXPIRED_CHILD_SOURCE_PREFIX + execution_id:
+async def read_child_outcome(objects: ImmutableObjectStore, ref: ObjectRef, execution_id: str) -> PagedDisplay:
+    display = (await objects.read_model(ref, DisplayPayload)).root
+    if not isinstance(display, PagedDisplay) or display.checkpoint_id != EXPIRED_CHILD_SOURCE_PREFIX + execution_id:
         raise ObjectIntegrityError("Child outcome belongs to another execution.", code="object_payload_incompatible")
     return display
 
@@ -26,9 +26,10 @@ async def child_outcome_answer(objects: ImmutableObjectStore, ref: ObjectRef, ex
     """Resolve the final answer through the verified receipt's display content edge."""
     display = await read_child_outcome(objects, ref, execution_id)
     # The receipt has no history prefix and writes the final answer last.
-    if not display.tail.chunks:
+    pointer = await anext(display.view(objects).pages(reverse=True), None)
+    if pointer is None:
         return None
-    page = await read_page(objects, display.tail.chunks[-1])
+    page = await read_page(objects, pointer)
     item = page.items[-1]
     if item.content.get("child_final") is not True:
         return None

@@ -9,7 +9,7 @@ from a13n_harness.state import AgentContextStateSnapshot, CapabilityState, Harne
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.display_history import _message_digest, import_display_history, with_display_history
 from a13n_harness_ui.storage import ObjectKind, StoredContinuation
-from a13n_harness_ui.storage.continuations import ContinuationDisplayV2, read_continuation, write_display_payload
+from a13n_harness_ui.storage.continuations import ContinuationDisplayV3, read_continuation, write_display_payload
 from a13n_harness_ui.storage.display import DisplayArchive
 from a13n_harness_ui.storage.display_index import DisplayHeader
 from a13n_harness_ui.storage.read_models import project_continuation
@@ -206,7 +206,7 @@ async def test_history_http_pages_and_originals_never_rewrite_selected_storage(t
                         kind, value = kwargs["object_kind"], kwargs["value"]
                         assert kind in {ObjectKind.display_page, ObjectKind.display_content} or (
                             kind is ObjectKind.continuation_display
-                            and isinstance(value, ContinuationDisplayV2)
+                            and isinstance(value, ContinuationDisplayV3)
                             and value.checkpoint_id == selected.continuation.logical_digest
                         )
                         return await publish(**kwargs)

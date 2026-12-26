@@ -18,7 +18,7 @@ from a13n_harness_ui.display_reader import DisplayAccess, context_header
 from a13n_harness_ui.display_wire import compact_work
 from a13n_harness_ui.errors import ThreadError
 from a13n_harness_ui.storage import display_index, display_pages, open_local_store
-from a13n_harness_ui.storage.continuations import ContinuationDisplayV2, publish_continuation, read_display_payload
+from a13n_harness_ui.storage.continuations import ContinuationDisplayV3, publish_continuation, read_display_payload
 from a13n_harness_ui.storage.contracts import Continuation, ReferencedContinuation, ThreadReadModel
 from a13n_harness_ui.storage.display import (
     DisplayArchive,
@@ -554,7 +554,7 @@ async def test_bounded_app_card_with_externalized_envelope_is_restored_only_for_
         _,
     ):
         async with store.display_reader.selected(thread_id, ref.logical_digest) as (_, display):
-            page = await read_page(store.objects, display.pages()[-1])
+            page = await read_page(store.objects, await anext(display.view(store.objects).pages(reverse=True)))
             assert "value" in page.items[-1].content_refs
         owner = await store.display_reader.read_window(DisplayAccess(allowed), thread_id, ref.logical_digest)
         assert owner.items[-1].content["value"] == value
@@ -587,18 +587,18 @@ async def test_sidecar_adoption_and_corrupt_graph_is_disposable(tmp_path, monkey
         assert sidecar is not None
         assert native_path.read_bytes() == native_before and legacy_path.read_bytes() == legacy_before
         display = await reader._read_owned_display(sidecar, source)
-        first_page = display.pages()[0]
+        first_page = await anext(display.view(store.objects).pages())
         expired = time() - 2 * 86400
         os.utime(store.objects._path_for(first_page.ref), (expired, expired))
         assert not (await store.checkpoints.sweep(dry_run=True)).candidates
         saved = await store.read_continuation(thread_id, ref, include_display=True, for_publication=True)
-        assert saved.display and saved.display.seals
+        assert saved.display and saved.display.directory
         archived = await prepare_display(store.objects, saved.display)
         replacement = await publish_continuation(store.objects, value.model_copy(update={"display": archived}))
         wrapper = await store.objects.read_model(replacement, ReferencedContinuation)
         adopted = await read_display_payload(store.objects, wrapper)
-        assert isinstance(adopted, ContinuationDisplayV2)
-        assert adopted.seals[0].chunks == display.seals[0].chunks
+        assert isinstance(adopted, ContinuationDisplayV3)
+        assert adopted.directory == display.directory
         # Delete an older sidecar-only page that the newest window never reads.
         store.objects._path_for(first_page.ref).unlink()
         expired = time() - 2 * 86400
@@ -617,9 +617,10 @@ async def test_fork_and_rewind_share_only_earlier_pages(tmp_path, monkeypatch):
     async with selected(tmp_path, monkeypatch, history(250)) as (_, store, _, ref, value):
         wrapper = await store.objects.read_model(ref, ReferencedContinuation)
         original = await read_display_payload(store.objects, wrapper)
-        assert isinstance(original, ContinuationDisplayV2)
-        assert len(original.pages()) > 3
-        for pointer in original.pages():
+        assert isinstance(original, ContinuationDisplayV3)
+        pages = [p async for p in original.view(store.objects).pages()]
+        assert len(pages) > 3
+        for pointer in pages:
             page = await read_page(store.objects, pointer)
             assert len(page.items) <= PAGE_ITEMS
             assert len(page.model_dump_json().encode()) <= PAGE_BYTES
@@ -627,16 +628,21 @@ async def test_fork_and_rewind_share_only_earlier_pages(tmp_path, monkeypatch):
         fork_wrapper = await store.objects.read_model(fork, ReferencedContinuation)
         fork_display = await read_display_payload(store.objects, fork_wrapper)
         assert fork_wrapper.native_state != wrapper.native_state and fork_wrapper.display != wrapper.display
-        assert isinstance(fork_display, ContinuationDisplayV2) and fork_display.pages() == original.pages()
-        boundary = original.seals[0].input_keys[80]
+        assert (
+            isinstance(fork_display, ContinuationDisplayV3)
+            and fork_display.directory == original.directory
+            and fork_display.tail == original.tail
+        )
+        boundary = (await anext(original.view(store.objects).cuts())).input_keys[80]
         cut = await crop_display_archive(store.objects, value.display, boundary)
         assert cut is not None
         changed = await publish_continuation(store.objects, value.model_copy(update={"display": cut}))
         changed_wrapper = await store.objects.read_model(changed, ReferencedContinuation)
         cropped = await read_display_payload(store.objects, changed_wrapper)
-        assert isinstance(cropped, ContinuationDisplayV2)
-        assert cropped.pages()[0] == original.pages()[0]
-        assert cropped.pages()[-1] != original.pages()[1]
+        assert isinstance(cropped, ContinuationDisplayV3)
+        cropped_pages = [p async for p in cropped.view(store.objects).pages()]
+        assert cropped_pages[0] == pages[0]
+        assert cropped_pages[-1] != pages[1]
         assert cropped.next_ordinal == 161
 
 
@@ -804,7 +810,7 @@ async def test_externalized_scope_never_turns_child_output_into_guest_prose(
         reader = store.display_reader
         source = ref.logical_digest
         async with reader.selected(thread_id, source) as (_, display):
-            page = await read_page(store.objects, display.pages()[0])
+            page = await read_page(store.objects, await anext(display.view(store.objects).pages()))
             assert all((scope_field in item.content) is inline_scope for item in page.items)
             assert all(
                 any(edge.field == scope_field and edge.purpose == "private" for edge in page.fields[item.id])
@@ -972,7 +978,7 @@ async def test_legacy_multipart_sidecar_anchors_answer_and_keeps_compatibility(t
         display = await reader._read_owned_display(sidecar, source)
         links = {
             link.key: (link.item_id, link.field)
-            for pointer in display.pages()
+            async for pointer in display.view(store.objects).pages()
             for link in (await read_page(store.objects, pointer)).links
             if link.kind == "legacy"
         }
@@ -1001,7 +1007,7 @@ async def test_clear_context_rebuilds_damaged_sidecar_before_durable_publication
         await reader.materialize(thread_id, source)
         sidecar = await store.display_index.sidecar(thread_id, source)
         display = await reader._read_owned_display(sidecar, source)
-        pointer = display.seals[0].chunks[0]
+        pointer = await anext(display.view(store.objects).pages())
         if missing == "page":
             broken = pointer.ref
         else:

@@ -267,7 +267,7 @@ class SavedOutputs:
                 _,
                 display,
             ):
-                for pointer in display.pages():
+                async for pointer in display.view(self._store.objects).pages(row=location.message):
                     if (
                         pointer.first_row is None
                         or pointer.last_row is None
@@ -320,7 +320,7 @@ class SavedOutputs:
     async def _root_tool_outputs(self, thread_id: str, source_id: str, ids: set[str]) -> dict[str, str]:
         result: dict[str, str] = {}
         async with self._store.display_reader.selected(thread_id, source_id) as (_, display):
-            for pointer in reversed(display.pages()):
+            async for pointer in display.view(self._store.objects).pages(reverse=True):
                 page = await read_page(self._store.objects, pointer)
                 for item in page.items:
                     if item.id not in ids or item.kind != "tool_call" or item.content.get("a13n.legacy_part"):

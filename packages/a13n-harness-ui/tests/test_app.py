@@ -59,7 +59,7 @@ from a13n_harness_ui.model_accounts import (
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.storage import ObjectKind
 from a13n_harness_ui.storage.continuations import (
-    ContinuationDisplayV2,
+    ContinuationDisplayV3,
     ContinuationState,
     publish_continuation,
     read_continuation,
@@ -1055,7 +1055,7 @@ async def test_native_run_excludes_display_but_every_saved_checkpoint_retains_it
             value = kwargs["value"]
             if isinstance(value, ContinuationState):
                 assert saved_display_history(value.harness_state) is None
-            if isinstance(value, ContinuationDisplayV2):
+            if isinstance(value, ContinuationDisplayV3):
                 archive = await restore_archive(app._store.objects, value)
                 display = await read_display(app._store.objects, archive)
                 assert "display-only old prompt" in str(display.items)

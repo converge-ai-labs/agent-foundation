@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from bisect import bisect_left
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass
@@ -41,13 +40,13 @@ from a13n_harness_ui.storage import (
     LocalStore,
     Thread,
 )
-from a13n_harness_ui.storage.continuations import ContinuationDisplayV2
+from a13n_harness_ui.storage.continuations import ContinuationDisplayV3, PagedDisplay
 from a13n_harness_ui.storage.contracts import (
     Coordinator,
     ResolvedThreadConfiguration,
     ThreadConfiguration,
 )
-from a13n_harness_ui.storage.display import read_display_windows
+from a13n_harness_ui.storage.display import read_display_windows, resolve_turn
 from a13n_harness_ui.storage.display_pages import (
     DisplayPage,
     DisplaySpan,
@@ -659,21 +658,12 @@ class ThreadProjectionService:
         """Locate a tool call in the selected history; absent after rewind or another branch."""
         async with self._history(thread_id) as history:
             async for _, item in history.linked("tool", tool_call_id, reverse=True):
-                turn = next(
-                    (
-                        turn
-                        for span in history.spans
-                        for turn in span.turns
-                        if turn.input_ordinal <= item.ordinal < turn.end_ordinal
-                    ),
-                    None,
-                )
-                return history.source_id, turn.turn_id if turn else None
+                turns = await history.directory.overlays(item.ordinal, item.ordinal)
+                return history.source_id, turns[0].turn_id if turns else None
             # Older unanchored ACP calls used the Run ID as the call ID itself.
             fallback = acp_host_tool_turn_id(tool_call_id) or tool_call_id
-            return history.source_id, next(
-                (turn.turn_id for span in history.spans for turn in span.turns if turn.turn_id == fallback), None
-            )
+            found = await resolve_turn(history.directory, fallback)
+            return history.source_id, found[1].turn_id if found else None
 
     async def title_entries(self, thread_id: str) -> tuple[TranscriptEntry, ...]:
         async with self._history(thread_id) as history:
@@ -693,7 +683,7 @@ class ThreadProjectionService:
                 )
             elif (completion := thread.completion) is not None:
                 display = await self._store.display_reader.completed_display(thread)
-                if isinstance(display, ContinuationDisplayV2):
+                if isinstance(display, PagedDisplay):
                     history = await self._transcript_view(completion.continuation_id, completion.version, display)
                 else:
                     entries: list[tuple[TranscriptEntry, bool]] = []
@@ -752,7 +742,7 @@ class ThreadProjectionService:
             cursor,
             limit,
             "navigation" if navigation_only else "all",
-            lambda history, start: history.turns(start_index=start),
+            _TranscriptView.indexed_turns,
         )
         return TranscriptInputPage(continuation_id=source, turns=turns, next_cursor=next_cursor)
 
@@ -763,7 +753,7 @@ class ThreadProjectionService:
         cursor: str | None,
         limit: int,
         mode: _InputMode,
-        read: Callable[[_TranscriptView, int], AsyncIterator[T]],
+        read: Callable[[_TranscriptView, int], AsyncIterator[tuple[int, T]]],
     ) -> tuple[str, tuple[T, ...], str | None]:
         if not 1 <= limit <= 100:
             raise ThreadError("Input page is outside supported bounds.", code="thread_history_page_invalid")
@@ -779,17 +769,16 @@ class ThreadProjectionService:
             selected: list[T] = []
             # Cursors address raw turns. Look ahead to the next eligible input,
             # even if whole spans between pages contain only reports.
-            async for turn in read(history, position):
+            async for raw_position, turn in read(history, position):
                 if mode == "all" or (turn.schedule_origin is None and not turn.thread_message):
                     if len(selected) == limit:
                         next_cursor = _encode_cursor(
                             _InputCursor(
-                                thread_id=thread_id, continuation_id=history.source_id, position=position, mode=mode
+                                thread_id=thread_id, continuation_id=history.source_id, position=raw_position, mode=mode
                             )
                         )
                         return history.source_id, tuple(selected), next_cursor
                     selected.append(turn)
-                position += 1
             return history.source_id, tuple(selected), None
 
     async def transcript_entry(
@@ -1078,19 +1067,21 @@ class ThreadProjectionService:
             yield history
 
     async def _transcript_view(
-        self, source: str, version: int, display: ContinuationDisplayV2, *, root: bool = True
+        self, source: str, version: int, display: PagedDisplay, *, root: bool = True
     ) -> _TranscriptView:
+        if root and not display.tail.entry_count and isinstance(display, ContinuationDisplayV3):
+            display = await display.expanded_tail(self._store.objects)
         tail = display.tail
         old_tail = None
         if root and tail.chunks and not tail.entry_count:
             # Old v2 tails lacked row counts. Page links omit empty legacy rows.
-            offset = sum(span.entry_count for span in display.seals)
+            offset = display.entry_offset
             entries, turns = await to_thread.run_sync(
                 _transcript_rows, await read_span(self._store.objects, tail), offset
             )
             tail = tail.model_copy(update={"entry_count": len(entries), "turn_count": len(turns)})
             old_tail = (offset, entries, turns)
-        history = _TranscriptView(self._store.objects, source, version, (*display.seals, tail))
+        history = _TranscriptView(self._store.objects, source, version, display.model_copy(update={"tail": tail}))
         history._current = old_tail
         return history
 
@@ -1098,15 +1089,13 @@ class ThreadProjectionService:
 class _TranscriptView:
     """Protocol-v1 row coordinates over one selected display directory."""
 
-    def __init__(
-        self, objects: ImmutableObjectStore, source_id: str, completion_version: int, spans: tuple[DisplaySpan, ...]
-    ):
+    def __init__(self, objects: ImmutableObjectStore, source_id: str, completion_version: int, display: PagedDisplay):
         self.objects = objects
         self.source_id = source_id
         self.completion_version = completion_version
-        self.spans = spans
-        self.message_count = sum(span.entry_count for span in spans)
-        self.turn_count = sum(span.turn_count for span in spans)
+        self.directory = display.view(objects)
+        self.message_count = display.entry_offset + display.tail.entry_count
+        self.turn_count = display.turn_offset + display.tail.turn_count
         self.native_child: DisplayHistory | None = None
         self._current: tuple[int, tuple[TranscriptEntry, ...], tuple[TranscriptTurn, ...]] | None = None
 
@@ -1124,8 +1113,8 @@ class _TranscriptView:
         if self.native_child is not None and self._current is not None:
             return tuple(self._current[1][position] for position in positions)
         rows = []
-        offset = 0
-        for span in self.spans:
+        async for span in self.directory.cuts(lower=min(positions), upper=max(positions) + 1):
+            offset = span.row_offset
             end = offset + span.entry_count
             selected = [position - offset for position in positions if offset <= position < end]
             if selected:
@@ -1136,40 +1125,39 @@ class _TranscriptView:
                 break
         return tuple(rows)
 
-    async def preview_turns(self, start: int) -> AsyncIterator[DisplayTurn | TranscriptTurn]:
-        if self.native_child is not None:
-            async for turn in self.turns(start_index=start):
-                yield turn
-            return
-        offset = 0
-        for span in self.spans:
-            if start < span.turn_count:
-                if len(span.turns) != span.turn_count:
-                    _, turns = await self._span(span, offset)
-                    for turn in turns[start:]:
-                        yield turn
-                else:
-                    async for overlay in self._preview_overlays(span, start):
-                        yield overlay
-            start = max(0, start - span.turn_count)
-            offset += span.entry_count
+    async def indexed_turns(self, start: int) -> AsyncIterator[tuple[int, TranscriptTurn]]:
+        async for turn in self.turns(start_index=start):
+            yield start, turn
+            start += 1
 
-    async def _preview_overlays(self, span: DisplaySpan, start: int) -> AsyncIterator[DisplayTurn]:
-        # Turns and their input groups advance in ordinal order. Reuse the
-        # current page across turns and across a group crossing a page boundary.
+    async def preview_turns(self, start: int) -> AsyncIterator[tuple[int, DisplayTurn | TranscriptTurn]]:
+        if self.native_child is not None:
+            async for pair in self.indexed_turns(start):
+                yield pair
+            return
         page: DisplayPage | None = None
 
         async def page_at(ordinal: int) -> DisplayPage:
             nonlocal page
             if page is None or ordinal > page.items[-1].ordinal:
-                index = bisect_left(span.chunks, ordinal, key=lambda chunk: chunk.last_ordinal)
-                page = await read_page(self.objects, span.chunks[index])
+                pointer = await anext(self.directory.pages(ordinal, ordinal))
+                page = await read_page(self.objects, pointer)
             return page
 
-        for overlay in span.turns[start:]:
-            if overlay.thread_message is None and overlay.schedule_origin is None:
-                overlay = await resolve_input_turn(overlay, page_at, objects=self.objects)
-            yield overlay
+        async for position, part in self.directory.preview_parts(start):
+            if part.missing_overlays:
+                span = await anext(self.directory.cuts(cut=part.cut))
+                _, turns = await self._span(span, part.row_offset)
+                for i, turn in enumerate(turns, position):
+                    if i >= start:
+                        yield i, turn
+                continue
+            for i, overlay in enumerate(part.turns, position):
+                if i < start:
+                    continue
+                if overlay.thread_message is None and overlay.schedule_origin is None:
+                    overlay = await resolve_input_turn(overlay, page_at, objects=self.objects)
+                yield i, overlay
 
     async def turns(
         self,
@@ -1189,8 +1177,15 @@ class _TranscriptView:
                 ):
                     yield turn
             return
-        offset = index = 0
-        for span in self.spans:
+        cut = None
+        if turn_id is not None:
+            found = await resolve_turn(self.directory, turn_id)
+            if found is None:
+                return
+            cut, target = found
+            turn_id = target.turn_id
+        async for span in self.directory.cuts(lower=lower, upper=upper, cut=cut, start_index=start_index):
+            offset, index = span.row_offset, span.turn_offset
             end = offset + span.entry_count
             turn_end = index + span.turn_count
             if (
@@ -1211,7 +1206,6 @@ class _TranscriptView:
                         and (turn_id is None or turn.turn_id == turn_id)
                     ):
                         yield turn
-            offset, index = end, turn_end
 
     async def linked(
         self, kind: Literal["app", "tool"], key: str, *, reverse: bool = False
@@ -1229,9 +1223,8 @@ class _TranscriptView:
         return tuple(AppReference.model_validate(app, strict=False) for app in apps) if isinstance(apps, list) else ()
 
     async def _pages(self, *, reverse: bool = False) -> AsyncIterator[DisplayPage]:
-        for span in reversed(self.spans) if reverse else self.spans:
-            for pointer in reversed(span.chunks) if reverse else span.chunks:
-                yield await read_page(self.objects, pointer)
+        async for pointer in self.directory.pages(reverse=reverse):
+            yield await read_page(self.objects, pointer)
 
     async def prediction_entries(self, *, reverse: bool = False) -> AsyncGenerator[tuple[TranscriptEntry, bool]]:
         # Bound hydration on long worker-heavy Threads, including when fewer than three human inputs exist.
@@ -1250,8 +1243,8 @@ class _TranscriptView:
 
     async def _prediction_batch(self, positions: list[int], reverse: bool) -> list[tuple[TranscriptEntry, bool]]:
         result = []
-        offset = 0
-        for span in self.spans:
+        async for span in self.directory.cuts(lower=min(positions), upper=max(positions) + 1):
+            offset = span.row_offset
             end = offset + span.entry_count
             selected = sorted(position - offset for position in positions if offset <= position < end)
             if selected:

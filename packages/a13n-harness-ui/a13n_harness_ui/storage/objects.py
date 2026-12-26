@@ -91,6 +91,7 @@ class ObjectKind(StrEnum):
     continuation_state = "continuation-state"
     continuation_display = "continuation-display"
     display_segment = "display-segment"
+    display_directory = "display-directory"
     display_page = "display-page"
     display_content = "display-content"
     live_transcript = "live-transcript"
@@ -259,6 +260,7 @@ class ImmutableObjectStore:
             ObjectKind.continuation,
             ObjectKind.continuation_state,
             ObjectKind.continuation_display,
+            ObjectKind.display_directory,
             ObjectKind.display_page,
             ObjectKind.display_content,
             ObjectKind.child_checkpoint,
@@ -532,7 +534,9 @@ class ImmutableObjectStore:
             ObjectKind.continuation_display,
             ObjectKind.display_content,
         }
-        if trusted_payload and (object_kind == ObjectKind.display_page or bounded_display_value):
+        if trusted_payload and (
+            object_kind in {ObjectKind.display_directory, ObjectKind.display_page} or bounded_display_value
+        ):
             encoded = _canonical_json(payload, sort_keys=payload_codec_version == "1")
             return self._publish_envelope(envelope, encoded=encoded)
         if checkpoint and _CHECKPOINT_REPLAY_SLOTS.acquire(blocking=False):
@@ -798,6 +802,7 @@ class ImmutableObjectStore:
                 or envelope.object_kind
                 in {
                     ObjectKind.continuation_display,
+                    ObjectKind.display_directory,
                     ObjectKind.display_page,
                     ObjectKind.display_content,
                     ObjectKind.display_segment,

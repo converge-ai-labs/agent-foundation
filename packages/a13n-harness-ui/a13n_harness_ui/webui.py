@@ -250,6 +250,7 @@ from a13n_harness_ui.shared_drafts import (
 )
 from a13n_harness_ui.sharing import GuestToolEvents, forbidden, guest_thread_summary, guest_transcript
 from a13n_harness_ui.side import SideCancel, SideDelta, SideEvent, SideFrame, SideQuestion, SideTurn
+from a13n_harness_ui.storage.objects import ObjectKind
 from a13n_harness_ui.storage.shares import unavailable
 from a13n_harness_ui.storage.usage import ThreadUsageView
 from a13n_harness_ui.storage.usage_analytics import UsageAnalyticsView, UsageQuery
@@ -3880,6 +3881,8 @@ def openapi_document(server: FastAPI) -> dict[str, Any]:
                     operation["requestBody"]["content"]["application/json"]["schema"] = {
                         "$ref": f"#/components/schemas/{body['title']}"
                     }
+    # MCP App snapshots expose ObjectRef. Internal directory edges never cross that boundary.
+    components["ObjectKind"]["enum"] = [kind.value for kind in ObjectKind if kind != ObjectKind.display_directory]
     return document
 
 
