@@ -3,6 +3,7 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -568,8 +569,15 @@ async def test_store_disable_and_reenable_reconcile_without_notifications(dual_p
         assert session.updates[-1].remove_secrets == ("BACKUP_TOKEN",)
         assert session.values == {"GH_TOKEN": "initial-private-token"}
         removed = await evidence()
-        assert removed["status"] == "applied" and removed["applied_credential_version"] == version + 1
-        assert await p.synchronizer.scan() == 0
+        assert removed["status"] == "applied"
+        assert (
+            removed["applied_credential_version"]
+            is removed["applied_session_id"]
+            is removed["applied_device_generation"]
+            is removed["applied_at"]
+            is None
+        )
+        assert await Synchronizer(p.service.runtime).scan(force=True) == 0
 
         enabled = await p.service.client.patch(
             stores, headers={"if-match": disabled.headers["etag"]}, json={"enabled": True}
@@ -586,6 +594,65 @@ async def test_store_disable_and_reenable_reconcile_without_notifications(dual_p
         restored = await evidence()
         assert restored["status"] == "applied" and restored["applied_credential_version"] == version + 2
         assert await p.synchronizer.scan() == 0
+
+
+async def test_disable_waits_for_new_removal_after_unacknowledged_reenable(dual_prepared):
+    p = dual_prepared
+    stores = f"{p.service.api}/secret-stores/{p.store.json()['id']}"
+    sessions = f"{p.service.api}/egress-credentials/{p.external}/sessions"
+
+    async def set_enabled(enabled, etag):
+        response = await p.service.client.patch(stores, headers={"if-match": etag}, json={"enabled": enabled})
+        assert response.status_code == 200, response.text
+        return response.headers["etag"]
+
+    async def lose_acknowledgement():
+        raise LeaseLost()
+
+    async with p.borrower.borrow(p.device, **p.options) as session:
+        disabled = await set_enabled(False, p.store.headers["etag"])
+        assert await p.synchronizer.scan() == 1
+        enabled = await set_enabled(True, disabled)
+        session.after_update = lose_acknowledgement
+        assert await p.synchronizer.scan() == 0
+        assert "BACKUP_TOKEN" in session.values
+
+        await set_enabled(False, enabled)
+        pending = await p.service.client.get(sessions)
+        assert pending.json()["items"][0]["status"] == "pending"
+        assert await p.synchronizer.scan() == 1
+        assert "BACKUP_TOKEN" not in session.values
+        removed = await p.service.client.get(sessions)
+        item = removed.json()["items"][0]
+        assert item["status"] == "applied" and item["applied_credential_version"] is None
+
+
+async def test_disabled_store_removal_survives_new_session_owner(dual_prepared):
+    p = dual_prepared
+    runtime = p.service.runtime
+    path = f"{p.service.api}/secret-stores/{p.store.json()['id']}"
+    async with p.borrower.borrow(p.device, **p.options) as session:
+        assert "BACKUP_TOKEN" in session.values
+        disabled = await p.service.client.patch(
+            path, headers={"if-match": p.store.headers["etag"]}, json={"enabled": False}
+        )
+        assert disabled.status_code == 200, disabled.text
+        assert await p.synchronizer.scan() == 1
+
+    # A replacement process sees the persisted head and native Session, without the old owner's observations.
+    restarted = replace(runtime)
+    replacement = await restarted.environment_contexts.get(p.lease, p.mount)
+    assert replacement.owner.observed(p.external) is None
+    with pytest.raises(EnvironmentError, match="credential is unavailable"):
+        async with replacement.borrow(p.device, **p.options):
+            pytest.fail("A disabled credential must prevent borrowing")
+    assert p.device.opens == 1 and p.device.attaches == 1
+    assert "BACKUP_TOKEN" not in session.values
+    assert await Synchronizer(restarted).scan() == 0
+    evidence = await p.service.client.get(f"{p.service.api}/egress-credentials/{p.external}/sessions")
+    assert evidence.status_code == 200, evidence.text
+    item = evidence.json()["items"][0]
+    assert item["status"] == "applied" and item["applied_credential_version"] is None
 
 
 async def test_store_update_reprobes_an_evicted_credential_without_waiting_for_poll(dual_prepared, vault_http):

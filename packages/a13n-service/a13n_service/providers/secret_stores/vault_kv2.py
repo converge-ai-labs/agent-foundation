@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import stat
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from time import monotonic
@@ -27,7 +29,6 @@ from a13n_service.providers.secret_stores.definition import (
     normalize_origin,
 )
 
-_REQUEST_SECONDS = 4.0
 _MAX_RESPONSE_BYTES = 256 * 1024
 _MAX_TOKEN_BYTES = 16 * 1024
 
@@ -97,7 +98,9 @@ def _is_token(value: str) -> bool:
 
 
 def _read_token(path: Path) -> str:
-    with path.open("rb") as stream:
+    with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("Vault Kubernetes token file must be a regular file")
         return stream.read(_MAX_TOKEN_BYTES + 1).decode("ascii").strip()
 
 
@@ -135,7 +138,7 @@ class VaultKV2:
 
     def validate_configuration(self, config: VaultConfig, credential: VaultCredential, context: BackendContext) -> None:
         try:
-            context.endpoint_policy(config.url).validate_syntax(config.url)
+            context.endpoint_policy(config.url, configured=True).validate_syntax(config.url)
         except EndpointPolicyError:
             raise SecretStoreError("secret_store_endpoint_denied") from None
         if isinstance(credential.root, VaultKubernetes) and context.profile_scope is None:
@@ -234,13 +237,14 @@ class VaultBackend:
         return await self.cache.token(self.context, login)
 
     async def _operation(self, selector: SecretSelector | None) -> SecretStr | None:
-        policy = self.context.endpoint_policy(self.config.url)
+        policy = self.context.endpoint_policy(self.config.url, configured=True)
+        timeout = self.context.operation_seconds
         try:
             async with (
-                asyncio.timeout(_REQUEST_SECONDS),
+                asyncio.timeout(timeout),
                 open_http(
                     policy,
-                    timeout=_REQUEST_SECONDS,
+                    timeout=timeout,
                     max_bytes=_MAX_RESPONSE_BYTES,
                     origin=self.config.url,
                     direct_only=True,
