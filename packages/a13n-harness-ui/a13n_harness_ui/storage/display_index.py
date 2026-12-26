@@ -13,7 +13,7 @@ from .database import DatabaseSessions, short_session, write_transaction
 from .models import ChildExecutionRecord, DisplayIndexRecord, DisplaySidecarRecord, ThreadRecord
 from .objects import ObjectKind, ObjectRef
 
-PROJECTION_VERSION = 2
+PROJECTION_VERSION = 3
 _INDEX_BATCH = 128
 
 
@@ -25,6 +25,7 @@ class DisplayHeader(BaseModel):
     title_head: str = ""
     title_tail: str = ""
     materialization_checked: bool = False
+    materialization_version: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,7 +69,7 @@ def live_sidecars():
         select(DisplaySidecarRecord.display_digest, DisplaySidecarRecord.thread_id, DisplaySidecarRecord.source_id)
         .join(ThreadRecord, ThreadRecord.thread_id == DisplaySidecarRecord.thread_id)
         .where(
-            DisplaySidecarRecord.projection_version == PROJECTION_VERSION,
+            DisplaySidecarRecord.projection_version.in_((2, PROJECTION_VERSION)),
             DisplaySidecarRecord.source_id == _current_source(),
         )
     )
@@ -81,11 +82,14 @@ class DisplayIndex:
     async def sidecar(self, thread_id: str, source_id: str) -> ObjectRef | None:
         async with short_session(self._sessions) as session:
             digest = await session.scalar(
-                select(DisplaySidecarRecord.display_digest).where(
+                select(DisplaySidecarRecord.display_digest)
+                .where(
                     DisplaySidecarRecord.thread_id == thread_id,
                     DisplaySidecarRecord.source_id == source_id,
-                    DisplaySidecarRecord.projection_version == PROJECTION_VERSION,
+                    DisplaySidecarRecord.projection_version.in_((2, PROJECTION_VERSION)),
                 )
+                .order_by(desc(DisplaySidecarRecord.projection_version))
+                .limit(1)
             )
         return _sidecar_ref(digest)
 
@@ -104,9 +108,11 @@ class DisplayIndex:
                         DisplaySidecarRecord,
                         (DisplaySidecarRecord.thread_id == ThreadRecord.thread_id)
                         & (DisplaySidecarRecord.source_id == source_id)
-                        & (DisplaySidecarRecord.projection_version == PROJECTION_VERSION),
+                        & (DisplaySidecarRecord.projection_version.in_((2, PROJECTION_VERSION))),
                     )
                     .where(ThreadRecord.thread_id == thread_id)
+                    .order_by(desc(DisplaySidecarRecord.projection_version))
+                    .limit(1)
                 )
             ).one_or_none()
         if row is None:
@@ -123,7 +129,7 @@ class DisplayIndex:
                 .where(
                     DisplaySidecarRecord.thread_id == thread_id,
                     DisplaySidecarRecord.source_id == source_id,
-                    DisplaySidecarRecord.projection_version == PROJECTION_VERSION,
+                    DisplaySidecarRecord.projection_version.in_((2, PROJECTION_VERSION)),
                     DisplaySidecarRecord.display_digest == digest,
                 )
                 .returning(DisplaySidecarRecord.display_digest)
@@ -160,9 +166,11 @@ class DisplayIndex:
         """Install an index header and, if present, its GC root under one source CAS."""
         # Context accounting and materialization can finish in either order.
         # Only revocation clears the checked flag for a selected source.
+        if header.materialization_checked:
+            header = header.model_copy(update={"materialization_version": PROJECTION_VERSION})
         patch = header.model_dump_json(
             exclude_none=True,
-            exclude=None if header.materialization_checked else {"materialization_checked"},
+            exclude=None if header.materialization_checked else {"materialization_checked", "materialization_version"},
         )
 
         def publish(session: Session) -> bool:
@@ -184,6 +192,13 @@ class DisplayIndex:
             if display is not None:
                 if display.object_kind != ObjectKind.continuation_display:
                     raise ValueError("Invalid display sidecar kind")
+                session.execute(
+                    delete(DisplaySidecarRecord).where(
+                        DisplaySidecarRecord.thread_id == thread_id,
+                        DisplaySidecarRecord.source_id == source_id,
+                        DisplaySidecarRecord.projection_version == 2,
+                    )
+                )
                 session.execute(
                     insert(DisplaySidecarRecord)
                     .values(
@@ -221,6 +236,8 @@ class DisplayIndex:
                             DisplayIndexRecord.thread_id == ThreadRecord.thread_id,
                             DisplayIndexRecord.source_id == source,
                             func.json_extract(DisplayIndexRecord.metadata_json, "$.materialization_checked") == 1,
+                            func.json_extract(DisplayIndexRecord.metadata_json, "$.materialization_version")
+                            == PROJECTION_VERSION,
                         )
                         .exists(),
                     ),
@@ -246,7 +263,7 @@ class DisplayIndex:
             .join(ThreadRecord)
             .where(
                 (DisplaySidecarRecord.source_id != _current_source())
-                | (DisplaySidecarRecord.projection_version != PROJECTION_VERSION)
+                | (DisplaySidecarRecord.projection_version.not_in((2, PROJECTION_VERSION)))
             )
             .limit(_INDEX_BATCH)
         )

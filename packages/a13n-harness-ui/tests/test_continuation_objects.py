@@ -106,7 +106,8 @@ async def test_payloads_are_exclusive_but_sealed_pages_survive_release_and_fork(
             assert (await read_display(store.objects, kept.display)).items == (
                 await read_display(store.objects, archive)
             ).items
-        assert {page.ref for span in archive.seals for page in span.chunks} <= set(refs)
+        assert archive.directory and {block.ref for block in archive.directory} <= set(refs)
+        assert {page.ref async for page in archive.view(store.objects).pages()} <= set(refs)
 
 
 @pytest.mark.parametrize(

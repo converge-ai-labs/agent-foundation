@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from base64 import b64decode, urlsafe_b64encode
-from bisect import bisect_left, bisect_right
+from bisect import bisect_right
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -31,7 +31,9 @@ from a13n_harness_ui.storage.continuations import (
     ContinuationDisplayV2,
     ContinuationPayload,
     DisplayPayload,
+    PagedDisplay,
     read_display_payload,
+    upgrade_display,
     write_display_payload,
 )
 from a13n_harness_ui.storage.contracts import (
@@ -41,7 +43,8 @@ from a13n_harness_ui.storage.contracts import (
     StoredThreadInitialState,
     Thread,
 )
-from a13n_harness_ui.storage.display import DisplayArchive
+from a13n_harness_ui.storage.display import DisplayArchive, resolve_turn
+from a13n_harness_ui.storage.display_directory import DisplayDirectory
 from a13n_harness_ui.storage.display_index import DisplayHeader
 from a13n_harness_ui.storage.display_pages import (
     PAGE_ITEMS,
@@ -205,11 +208,11 @@ def _public(item: Item) -> Item:
 
 async def _root_display(
     objects: ImmutableObjectStore, ref: ObjectRef, thread_id: str
-) -> tuple[ObjectRef, ContinuationDisplayV2 | DisplayArchive, HarnessState | None]:
+) -> tuple[ObjectRef, PagedDisplay | DisplayArchive, HarnessState | None]:
     stored = (await objects.read_model(ref, ContinuationPayload)).root
     if isinstance(stored, ReferencedContinuation):
         display = await read_display_payload(objects, stored)
-        if isinstance(display, ContinuationDisplayV2):
+        if isinstance(display, PagedDisplay):
             return stored.run_composition, display, None
         if isinstance(display, ContinuationDisplay):
             return (
@@ -242,6 +245,8 @@ def _build_sidecar(
         sidecar = None
         if isinstance(source, DisplayArchive):
             sidecar, _ = await write_display_payload(objects, source, checkpoint_id=ref.logical_digest)
+        elif isinstance(source, ContinuationDisplayV2):
+            sidecar, _ = await upgrade_display(objects, source, ref.logical_digest)
         return composition, sidecar, objects.take_count_delta()
 
     try:
@@ -309,7 +314,7 @@ class DisplayReader:
             raise _changed()
         return thread, ref, child
 
-    async def _sidecar(self, thread_id: str, source_id: str) -> ContinuationDisplayV2 | None:
+    async def _sidecar(self, thread_id: str, source_id: str) -> PagedDisplay | None:
         ref = await self._store.display_index.sidecar(thread_id, source_id)
         if ref is None:
             return None
@@ -319,22 +324,22 @@ class DisplayReader:
             await self._store.display_index.revoke_sidecar(thread_id, source_id, ref.logical_digest)
             return None
 
-    async def _read_owned_display(self, ref: ObjectRef, owner: str) -> ContinuationDisplayV2:
+    async def _read_owned_display(self, ref: ObjectRef, owner: str) -> PagedDisplay:
         payload = (await self._store.objects.read_model(ref, DisplayPayload)).root
-        if not isinstance(payload, ContinuationDisplayV2) or payload.checkpoint_id != owner:
+        if not isinstance(payload, PagedDisplay) or payload.checkpoint_id != owner:
             raise ObjectIntegrityError("Display belongs to another source.", code="object_payload_incompatible")
         return payload
 
     @asynccontextmanager
-    async def selected(self, thread_id: str, source_id: str) -> AsyncIterator[tuple[int, ContinuationDisplayV2]]:
+    async def selected(self, thread_id: str, source_id: str) -> AsyncIterator[tuple[int, PagedDisplay]]:
         async with self._selection(thread_id, source_id, window=False) as (version, display):
-            assert isinstance(display, ContinuationDisplayV2)
+            assert isinstance(display, PagedDisplay)
             yield version, display
 
     @asynccontextmanager
     async def _selection(
         self, thread_id: str, source_id: str, *, window: bool
-    ) -> AsyncIterator[tuple[int, ContinuationDisplayV2 | LegacyWindow]]:
+    ) -> AsyncIterator[tuple[int, PagedDisplay | LegacyWindow]]:
         sidecar = None
         index = self._store.display_index
         try:
@@ -360,7 +365,7 @@ class DisplayReader:
                 stored = (await self._store.objects.read_model(ref, ContinuationPayload)).root
                 if isinstance(stored, ReferencedContinuation):
                     payload = await read_display_payload(self._store.objects, stored)
-                    if isinstance(payload, ContinuationDisplayV2):
+                    if isinstance(payload, PagedDisplay):
                         display = payload
                     elif window and isinstance(payload, ContinuationDisplay):
                         self.request_materialization(thread_id)
@@ -377,6 +382,8 @@ class DisplayReader:
                 display = await self._load(thread, source_id, ref, child)
                 if display.checkpoint_id == source_id:
                     sidecar = await index.sidecar(thread_id, source_id)
+            if isinstance(display, ContinuationDisplayV2):
+                self.request_materialization(thread_id)
             yield selection.completion_version, display
         except (ObjectIntegrityError, StoreConflictError) as exc:
             if isinstance(exc, ObjectIntegrityError) and sidecar is not None:
@@ -392,7 +399,7 @@ class DisplayReader:
         source_id: str,
         ref: ObjectRef,
         child: ChildExecutionHead | None,
-    ) -> ContinuationDisplayV2:
+    ) -> PagedDisplay:
         if (sidecar := await self._sidecar(thread.thread_id, source_id)) is not None:
             return sidecar
         objects = self._store.objects
@@ -417,7 +424,7 @@ class DisplayReader:
             )
         elif thread.continuation is not None:
             composition, source, state = await _root_display(objects, ref, thread.thread_id)
-            if isinstance(source, ContinuationDisplayV2):
+            if isinstance(source, PagedDisplay):
                 return source
             archive = source
         else:
@@ -463,7 +470,7 @@ class DisplayReader:
         ):
             raise _changed()
 
-    async def completed_display(self, thread: Thread) -> ContinuationDisplayV2 | DisplayArchive | None:
+    async def completed_display(self, thread: Thread) -> PagedDisplay | DisplayArchive | None:
         """Read the last visible completion, independently of the currently selected execution."""
         if thread.completion is None:
             return None
@@ -516,10 +523,19 @@ class DisplayReader:
                 self._requested.pop(thread_id, None)
                 try:
                     thread, ref, _ = await self._require_current(thread_id, source_id)
-                    if await self._store.display_index.sidecar(thread_id, source_id) is not None:
+                    previous = await self._sidecar(thread_id, source_id)
+                    if isinstance(previous, ContinuationDisplayV2):
+                        sidecar, _ = await upgrade_display(self._store.objects, previous, source_id)
+                        composition = (
+                            await self._store.objects.read_model(ref, ContinuationPayload)
+                        ).root.run_composition
+                    elif previous is not None:
                         continue
-                    composition, sidecar, delta = await build_sidecar_in_worker(self._store.settings, ref, thread_id)
-                    self._store.objects.record_publications(delta)
+                    else:
+                        composition, sidecar, delta = await build_sidecar_in_worker(
+                            self._store.settings, ref, thread_id
+                        )
+                        self._store.objects.record_publications(delta)
                     await self._index(thread, source_id, _header(thread, composition, None), sidecar)
                     return True
                 except (ThreadError, StoreConflictError, ObjectIntegrityError, ValueError) as exc:
@@ -632,10 +648,11 @@ class DisplayReader:
 
     async def _range(
         self,
-        display: ContinuationDisplayV2 | LegacyWindow,
+        display: PagedDisplay | LegacyWindow,
         first: int,
         last: int,
         turns: list[DisplayTurn] | None = None,
+        directory: DisplayDirectory | None = None,
     ) -> AsyncIterator[tuple[DisplayPage, Item]]:
         if first > last:
             return
@@ -647,11 +664,10 @@ class DisplayReader:
                 for item in page.items:
                     yield page, item
             return
-        pages = display.pages()
-        start = bisect_left(pages, first, key=lambda page: page.last_ordinal)
-        for pointer in pages[start:]:
-            if pointer.first_ordinal > last:
-                break
+        directory = directory or display.view(self._store.objects)
+        if turns is not None:
+            turns.extend(await directory.overlays(first, last))
+        async for pointer in directory.pages(first, last):
             page = await read_page(self._store.objects, pointer)
             for item in page.items:
                 if first <= item.ordinal <= last:
@@ -662,21 +678,21 @@ class DisplayReader:
         scope: DisplayAccess,
         thread_id: str,
         envelope: DisplayWindow,
-        display: ContinuationDisplayV2 | LegacyWindow,
+        display: PagedDisplay | LegacyWindow,
         cursor: _Cursor | None,
         turn_id: str | None,
         item: tuple[str, int] | None,
     ) -> DisplayWindow:
         count = display.next_ordinal - 1
         target = item[1] if item is not None else None
+        directory = display.view(self._store.objects) if isinstance(display, PagedDisplay) else None
         if turn_id is not None:
-            turn = (
-                await display.find_turn(self._store.objects, turn_id)
-                if isinstance(display, LegacyWindow)
-                else next(
-                    (t for span in (*display.seals, display.tail) for t in span.turns if t.turn_id == turn_id), None
-                )
-            )
+            if isinstance(display, LegacyWindow):
+                turn = await display.find_turn(self._store.objects, turn_id)
+            else:
+                assert directory is not None
+                found = await resolve_turn(directory, turn_id)
+                turn = found[1] if found else None
             if turn is None:
                 raise _missing()
             target = turn.input_ordinal
@@ -702,11 +718,7 @@ class DisplayReader:
         max_items, max_pages, max_bytes = _GUEST_CONVERSATION if scope.guest else _OWNER_CONVERSATION
         objects = self._store.objects
         legacy = LegacyConversationPages(objects, display) if isinstance(display, LegacyWindow) else None
-        directory = (
-            [(pointer, span.turns) for span in (*display.seals, display.tail) for pointer in span.chunks]
-            if isinstance(display, ContinuationDisplayV2)
-            else []
-        )
+        page_starts: dict[int, int] = {}
         pages: dict[int, tuple[DisplayPage, tuple[DisplayTurn, ...]]] = {}
         field_reads = _GUEST_CONVERSATION_FIELD_READS
         items: list[Item] = []
@@ -724,12 +736,18 @@ class DisplayReader:
                     assert legacy is not None
                     pages[page_first] = await legacy.read(page_first, page_last)
             else:
-                pointer, span_turns = directory[bisect_left(directory, ordinal, key=lambda pair: pair[0].last_ordinal)]
-                page_first = pointer.first_ordinal
-                if page_first not in pages:
+                if ordinal not in page_starts:
                     if len(pages) >= max_pages:
                         break
-                    pages[page_first] = (await read_page(objects, pointer), span_turns)
+                    assert directory is not None
+                    pointer = await anext(directory.pages(ordinal, ordinal))
+                    page_first = pointer.first_ordinal
+                    page_starts.update(dict.fromkeys(range(page_first, pointer.last_ordinal + 1), page_first))
+                    pages[page_first] = (
+                        await read_page(objects, pointer),
+                        await directory.overlays(page_first, pointer.last_ordinal),
+                    )
+                page_first = page_starts[ordinal]
             page, page_turns = pages[page_first]
             raw = page.items[ordinal - page_first]
             if item is not None and ordinal == target and (raw.id, raw.ordinal) != item:
@@ -926,11 +944,8 @@ class DisplayReader:
                     turn_id,
                     item,
                 )
-            turns = (
-                [turn for span in (*display.seals, display.tail) for turn in span.turns]
-                if isinstance(display, ContinuationDisplayV2)
-                else []
-            )
+            directory = display.view(self._store.objects) if isinstance(display, PagedDisplay) else None
+            turns: list[DisplayTurn] = []
             count = display.next_ordinal - 1
             last = count
             if decoded is not None:
@@ -946,17 +961,18 @@ class DisplayReader:
                     if not 1 <= ordinal <= count:
                         raise _missing()
                 else:
-                    turn = next((value for value in turns if value.turn_id == turn_id), None)
-                    if turn is None:
+                    assert directory is not None and turn_id is not None
+                    found = await resolve_turn(directory, turn_id)
+                    if found is None:
                         raise _missing()
-                    ordinal = turn.input_ordinal
+                    ordinal = found[1].input_ordinal
                 first = max(1, min(ordinal - limit // 2, count - limit + 1))
                 last = min(count, first + limit - 1)
             else:
                 first = max(1, count - limit + 1)
             result = []
             admitted: dict[int, DisplayPage] = {}
-            async for page, value in self._range(display, first, last, turns):
+            async for page, value in self._range(display, first, last, turns, directory):
                 admitted[value.ordinal] = page
                 result.append(await self._project(scope, page, value))
             if item is not None and not any((value.id, value.ordinal) == item for value in result):

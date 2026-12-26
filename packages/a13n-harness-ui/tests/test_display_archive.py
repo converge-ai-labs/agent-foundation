@@ -72,7 +72,7 @@ async def test_archive_reopens_without_reading_prefix_and_rebuilds_exact_coordin
         monkeypatch.setattr(store.objects, "read_model", record)
         reopened = await read_continuation(store.objects, selected, include_display=True)
         assert reopened.display is not None
-        assert reopened.display.prefix is None and reopened.display.seals
+        assert reopened.display.prefix is None and reopened.display.directory
         assert reopened.display.entry_offset == archive.entry_offset
         assert reopened.display.turn_offset == archive.turn_offset
         collector = DisplayHistoryCollector((), reopened.display.tail)

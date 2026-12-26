@@ -150,6 +150,7 @@ class DisplaySpan(BaseModel):
     entry_count: int = Field(default=0, ge=0)
     turn_count: int = Field(default=0, ge=0)
     input_keys: tuple[str, ...] = ()
+    input_ordinals: tuple[int, ...] = Field(default=(), exclude_if=lambda value: not value)
     turns: tuple[DisplayTurn, ...] = ()
     last_anchor: str | None = None
     pending_response: str | None = None
