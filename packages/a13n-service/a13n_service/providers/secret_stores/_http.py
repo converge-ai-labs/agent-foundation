@@ -127,6 +127,14 @@ def object_json(value: bytes | str) -> dict[str, Any]:
     return obj
 
 
+def error_object(response: httpx2.Response) -> dict[str, Any]:
+    """Unreadable provider error bodies do not override their HTTP status."""
+    try:
+        return object_json(response.content)
+    except (httpx2.ResponseNotRead, SecretStoreError):
+        return {}
+
+
 def object_field(obj: Any) -> dict[str, Any]:
     if not isinstance(obj, dict):
         raise SecretStoreError("secret_format_invalid")

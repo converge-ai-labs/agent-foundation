@@ -14,6 +14,7 @@ from a13n_service.providers.secret_stores._http import (
     Stateless,
     bearer,
     check,
+    error_object,
     object_field,
     object_json,
     path_segment,
@@ -156,7 +157,13 @@ class AzureBackend(Stateless):
             path,
             headers={"Authorization": f"Bearer {token}"},
             params={"api-version": "7.4", **(params or {})},
+            read_statuses=frozenset({403}) if lookup else frozenset(),
         )
+        if lookup and response.status_code == 403:
+            error = error_object(response).get("error")
+            inner = error.get("innererror") if isinstance(error, dict) else None
+            if isinstance(inner, dict) and inner.get("code") == "SecretDisabled":
+                raise SecretStoreError("secret_not_found")
         if response.status_code in {401, 403}:
             self.definition.cache.invalidate(self.context, token)
         check(response, lookup=lookup)

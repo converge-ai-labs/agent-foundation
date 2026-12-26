@@ -30,7 +30,7 @@ _OP_ITEM = "b" * 26
 
 
 def _op_token(payload: str) -> str:
-    return "ops_" + base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
+    return "ops_" + base64.b64encode(payload.encode()).decode().rstrip("=")
 
 
 _OP_TOKEN = _op_token('{"signInAddress":"account-name.1password.com"}')
@@ -128,20 +128,39 @@ def test_onepassword_sdk_reads_item_with_immutable_ids_and_refuses_otp(monkeypat
 
 
 @pytest.mark.parametrize("region", ["com", "ca", "eu"])
-def test_onepassword_accepts_cloud_service_account_credential(region):
-    token = _op_token(json.dumps({"signInAddress": f"account-name.1password.{region}"}))
+@pytest.mark.parametrize(
+    "address", ["account-name.1password.{}", "https://account-name.1password.{}", "https://account-name.1password.{}/"]
+)
+def test_onepassword_accepts_cloud_service_account_credential(region, address):
+    token = _op_token(json.dumps({"signInAddress": address.format(region)}))
     assert OnePasswordServiceAccount(mode="token", token=token).token.get_secret_value() == token
+
+
+_OP_STANDARD = _op_token('{"signInAddress":"https://account.1password.com/","name":"xx\u083e\u083f"}')
+
+
+def test_onepassword_accepts_standard_unpadded_base64():
+    assert "+" in _OP_STANDARD and "/" in _OP_STANDARD
+    assert OnePasswordServiceAccount(mode="token", token=_OP_STANDARD).token.get_secret_value() == _OP_STANDARD
 
 
 @pytest.mark.parametrize(
     "token",
     [
         "ops_malformed",
+        _OP_STANDARD.replace("+", "-"),
+        _OP_STANDARD.replace("/", "_"),
+        _OP_STANDARD + "=",
         _op_token("{}"),
         _op_token('{"signInAddress":"storage.example.test"}'),
         _op_token('{"signInAddress":"account.1password.com.example.test"}'),
         _op_token('{"signInAddress":"account.1password.com:443"}'),
-        _op_token('{"signInAddress":"https://account.1password.com"}'),
+        _op_token('{"signInAddress":"http://account.1password.com"}'),
+        _op_token('{"signInAddress":"https://account.1password.com/path"}'),
+        _op_token('{"signInAddress":"https://account.1password.com/?query=x"}'),
+        _op_token('{"signInAddress":"https://account.1password.com/#fragment"}'),
+        _op_token('{"signInAddress":"https://user@account.1password.com/"}'),
+        _op_token('{"signInAddress":"https://outside.example.test/"}'),
         _op_token('{"signInAddress":"account.1password.com","SIGNINADDRESS":"account.1password.ca"}'),
     ],
 )

@@ -76,7 +76,14 @@ class _Profile:
             return self.definition.profile_scope(
                 self.source.key_prefix_template, self.source.workspace_bindings, workspace_id
             )
-        return self.source.scope(workspace_id) if workspace_id is not None else "validation"
+        return self.source.scope(workspace_id) if workspace_id is not None else None
+
+    def startup_scopes(self) -> tuple[str | None, ...]:
+        if isinstance(self.definition, ProfileScopePolicy):
+            return (self.scope(None),)
+        if self.source.key_prefix_template is not None:
+            return (self.source.scope("ws_" + "0" * 20),)
+        return tuple(self.source.workspace_bindings.values())
 
 
 class SecretStores:
@@ -90,7 +97,8 @@ class SecretStores:
                 cfg = definition.configuration_model.model_validate(profile.config)
                 cred = definition.credential_model.model_validate(profile.credential.get_secret_value())
                 bound = _Profile(definition, profile, cfg, cred)
-                definition.validate_configuration(cfg, cred, self._context(profile_scope=bound.scope(None)))
+                for scope in bound.startup_scopes():
+                    definition.validate_configuration(cfg, cred, self._context(profile_scope=scope))
             except (KeyError, ValidationError, SecretStoreError):
                 raise ValueError(f"Invalid secret store profile: {name}") from None
             profiles[name] = bound

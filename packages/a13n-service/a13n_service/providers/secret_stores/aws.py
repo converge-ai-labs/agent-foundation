@@ -21,6 +21,7 @@ from a13n_service.providers.secret_stores._http import (
     allow_custom,
     bearer,
     check,
+    error_object,
     object_field,
     object_json,
     request,
@@ -38,6 +39,14 @@ _AWS_ARN = re.compile(r"arn:aws(?:-cn|-us-gov)?:(?:secretsmanager|ssm):[a-z0-9-]
 _AWS_ERRORS = frozenset({400, 404})
 _MISSING = {"ParameterNotFound", "ParameterVersionNotFound", "ResourceNotFoundException"}
 _RETRY = {"RequestLimitExceeded", "Throttling", "ThrottlingException", "TooManyRequestsException"}
+_AUTH_REFUSAL = {
+    "AccessDeniedException",
+    "ExpiredToken",
+    "ExpiredTokenException",
+    "IncompleteSignatureException",
+    "InvalidSignatureException",
+    "UnrecognizedClientException",
+}
 
 
 class AwsConfig(Model):
@@ -126,7 +135,7 @@ async def _sts(context: BackendContext, region: str, data: dict[str, str], keys:
         sign=_signer("sts", region, keys) if keys is not None else None,
         read_statuses=_AWS_ERRORS,
     )
-    _check_aws(response)
+    _check_aws(response, _aws_error_code(response))
     try:
         root = ElementTree.fromstring(response.content)
     except ElementTree.ParseError:
@@ -164,8 +173,6 @@ async def _ambient(context: BackendContext, region: str) -> tuple[Keys, float]:
             None,
         )
     if relative := os.getenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"):
-        if not re.fullmatch(r"/v2/credentials/[A-Za-z0-9._-]{1,128}", relative):
-            raise SecretStoreError("secret_store_endpoint_denied")
         body = await metadata(context, Metadata.AWS_ECS, relative)
     elif full := os.getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI"):
         endpoints = {
@@ -208,19 +215,26 @@ async def _credentials(
     )
 
 
-def _check_aws(response: httpx2.Response, *, lookup: bool = False) -> None:
-    if response.status_code in _AWS_ERRORS:
-        code = response.headers.get("x-amzn-errortype", "").partition(":")[0]
-        if not code and response.content.startswith(b"{"):
-            body = object_json(response.content)
-            value = body.get("__type", body.get("code", ""))
-            if isinstance(value, str):
-                code = value.rpartition("#")[2]
-        if lookup and (code in _MISSING or (not code and response.status_code == 404)):
-            raise SecretStoreError("secret_not_found")
-        if code in _RETRY:
-            raise SecretStoreError("secret_store_unavailable", retryable=True)
+def _aws_error_code(response: httpx2.Response) -> str:
+    if response.status_code not in _AWS_ERRORS:
+        return ""
+    if code := response.headers.get("x-amzn-errortype", "").partition(":")[0]:
+        return code.rpartition("#")[2]
+    body = error_object(response)
+    value = body.get("__type", body.get("code"))
+    return value.rpartition("#")[2] if isinstance(value, str) else ""
+
+
+def _check_aws(response: httpx2.Response, code: str, *, lookup: bool = False) -> None:
+    if lookup and (code in _MISSING or (not code and response.status_code == 404)):
+        raise SecretStoreError("secret_not_found")
+    if code in _RETRY:
+        raise SecretStoreError("secret_store_unavailable", retryable=True)
     check(response)
+
+
+def _ssm_reserved(name: str) -> bool:
+    return name.lower().startswith(("aws/", "ssm/"))
 
 
 class _AwsDefinition:
@@ -239,8 +253,11 @@ class _AwsDefinition:
         )
         if uses_identity and (context.profile_scope is None or config.endpoint_url is not None):
             raise SecretStoreError("secret_access_denied")
-        if config.key_prefix is not None and not self.name_pattern.fullmatch(config.key_prefix):
+        prefix = "/".join(part for part in (config.key_prefix, context.profile_scope) if part is not None)
+        if prefix and not self.name_pattern.fullmatch(f"{prefix}/x"):
             raise SecretStoreError("secret_format_invalid")
+        if prefix and self.product == "ssm" and _ssm_reserved(f"{prefix}/x"):
+            raise SecretStoreError("secret_access_denied")
 
     @property
     def name_pattern(self) -> re.Pattern[str]:
@@ -294,7 +311,7 @@ class AwsBackend(Stateless):
         if not self.definition.name_pattern.fullmatch(name):
             raise SecretStoreError("secret_format_invalid")
         if product == "ssm" and "/" in name:
-            if name.lower().startswith(("aws/", "ssm/")):
+            if _ssm_reserved(name):
                 raise SecretStoreError("secret_access_denied")
             return f"/{name}"
         return name
@@ -317,9 +334,10 @@ class AwsBackend(Stateless):
             sign=_signer(product, region, keys),
             read_statuses=_AWS_ERRORS,
         )
-        if response.status_code in {401, 403}:
+        code = _aws_error_code(response)
+        if response.status_code in {401, 403} or (response.status_code == 400 and code in _AUTH_REFUSAL):
             self.definition.cache.invalidate(self.context, keys)
-        _check_aws(response, lookup=lookup)
+        _check_aws(response, code, lookup=lookup)
         return object_json(response.content)
 
     async def resolve(self, selector: SecretSelector) -> SecretStr:

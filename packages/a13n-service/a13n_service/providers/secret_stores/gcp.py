@@ -1,6 +1,7 @@
 """Google Secret Manager over its global REST API."""
 
 import asyncio
+import re
 from base64 import b64decode
 from collections.abc import Mapping
 from time import time
@@ -95,8 +96,8 @@ class GcpSecretManager:
 
     def validate_selector(self, selector: SecretSelector) -> None:
         flat_name(selector.key)
-        if selector.version is not None:
-            flat_name(str(selector.version))
+        if selector.version is not None and not re.fullmatch(r"(?:[1-9][0-9]*|latest)", str(selector.version)):
+            raise SecretStoreError("secret_format_invalid")
 
     def open_backend(self, config: GcpConfig, credential: GcpCredential, context: BackendContext) -> "GcpBackend":
         self.validate_configuration(config, credential, context)

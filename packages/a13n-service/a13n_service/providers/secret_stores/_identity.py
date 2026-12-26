@@ -32,7 +32,7 @@ async def metadata(
     if context.profile_scope is None:
         raise SecretStoreError("secret_access_denied")
     ip, allowed_path = endpoint.value
-    if not re.fullmatch(allowed_path, path):
+    if not re.fullmatch(allowed_path, path) or any(part in {".", ".."} for part in path.split("/")):
         raise SecretStoreError("secret_store_endpoint_denied")
     origin = "http://" + (f"[{ip}]" if ":" in ip else ip)
     response = await request(context, origin, "GET", path, headers=headers, params=params, metadata_ip=ip)

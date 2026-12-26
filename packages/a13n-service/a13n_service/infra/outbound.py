@@ -186,8 +186,16 @@ async def fetch_private(
     try:
         for hook in client.event_hooks["response"]:
             await hook(response)
-        if response.is_success or response.status_code in read_statuses:
+        if response.is_success:
             await response.aread()
+        elif response.status_code in read_statuses:
+            try:
+                await response.aread()
+            except httpx2.DecodingError:
+                pass  # Preserve the status when an optional error body cannot be decoded.
+            except ServiceError as error:
+                if error.code != "payload_too_large":
+                    raise
         return response
     finally:
         await response.aclose()

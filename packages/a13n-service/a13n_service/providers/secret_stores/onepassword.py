@@ -45,16 +45,19 @@ def _cloud_service_account(token: SecretStr) -> SecretStr:
     # The SDK uses the account address embedded in the token, even without a URL config field.
     value = token.get_secret_value()
     encoded = value.removeprefix("ops_")
-    if encoded == value or re.fullmatch(r"[A-Za-z0-9_-]+={0,2}", encoded) is None:
+    if encoded == value or len(encoded) % 4 == 1 or re.fullmatch(r"[A-Za-z0-9+/]+", encoded) is None:
         raise ValueError("Expected a 1Password cloud service account token")
     try:
-        raw = base64.b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True)
+        raw = base64.b64decode(encoded + "=" * (-len(encoded) % 4), validate=True)
         decoded = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_token_object)
     except (ValueError, RecursionError):
         raise ValueError("Expected a 1Password cloud service account token") from None
-    host = decoded.get("signInAddress") if isinstance(decoded, dict) else None
-    if not isinstance(host, str) or _CLOUD_ACCOUNT.fullmatch(host) is None:
-        raise ValueError("Expected a 1Password cloud account hostname")
+    address = decoded.get("signInAddress") if isinstance(decoded, dict) else None
+    if not isinstance(address, str):
+        raise ValueError("Expected a 1Password cloud account address")
+    host = address.removeprefix("https://").removesuffix("/") if address.startswith("https://") else address
+    if _CLOUD_ACCOUNT.fullmatch(host) is None:
+        raise ValueError("Expected a 1Password cloud account address")
     return token
 
 

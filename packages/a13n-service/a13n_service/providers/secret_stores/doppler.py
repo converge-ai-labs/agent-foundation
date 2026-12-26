@@ -90,9 +90,10 @@ class DopplerBackend(Stateless):
         body = await self._call("/v3/configs/config/secret", name=selector.key)
         if body.get("name") != selector.key:
             raise SecretStoreError("secret_not_found")
-        if body.get("rawVisibility") in ("restricted", "masked"):
+        raw = object_field(body.get("value")).get("raw")
+        if raw is None:
             raise SecretStoreError("secret_access_denied")
-        return select_value(object_field(body.get("value")).get("raw"), selector.field)
+        return select_value(raw, selector.field)
 
     async def probe(self) -> None:
         await self._call("/v3/configs/config")

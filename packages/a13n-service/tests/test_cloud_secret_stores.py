@@ -146,6 +146,73 @@ async def test_aws_assume_role_signs_sts_with_bound_external_id(wire):
 
 
 @pytest.mark.parametrize(
+    "error,headers",
+    [
+        ({"__type": "com.amazonaws.service#ExpiredTokenException"}, {}),
+        ({}, {"x-amzn-errortype": "ExpiredTokenException:client"}),
+    ],
+)
+async def test_aws_reacquires_sts_credentials_after_http_400_expiration(wire, error, headers):
+    calls, replies = wire
+
+    def sts(session):
+        return (
+            200,
+            (
+                f"<Response><Credentials><AccessKeyId>delegated</AccessKeyId><SecretAccessKey>local</SecretAccessKey>"
+                f"<SessionToken>{session}</SessionToken><Expiration>2100-01-01T00:00:00Z</Expiration></Credentials></Response>"
+            ).encode(),
+            {},
+        )
+
+    replies.extend(
+        [
+            sts("first"),
+            (200, {"SecretString": "ok"}, {}),
+            (400, error, headers),
+            sts("new"),
+            (200, {"SecretString": "ok"}, {}),
+        ]
+    )
+    backend = AwsSecretsManager().open_backend(
+        AwsConfig(region="us-east-1"),
+        AwsCredential.model_validate(
+            {"mode": "assume_role", "role_arn": "arn:aws:iam::123456789012:role/tenant", "source": _AWS_KEY}
+        ),
+        _CONTEXT,
+    )
+    key = SecretSelector(key="credential")
+    assert (await backend.resolve(key)).get_secret_value() == "ok"
+    with pytest.raises(SecretStoreError, match="secret_access_denied"):
+        await backend.resolve(key)
+    assert (await backend.resolve(key)).get_secret_value() == "ok"
+    assert [request.url.host for request in calls] == [
+        "sts.us-east-1.amazonaws.com",
+        "secretsmanager.us-east-1.amazonaws.com",
+        "secretsmanager.us-east-1.amazonaws.com",
+        "sts.us-east-1.amazonaws.com",
+        "secretsmanager.us-east-1.amazonaws.com",
+    ]
+    assert calls[2].headers["x-amz-security-token"] == "first"
+    assert calls[-1].headers["x-amz-security-token"] == "new"
+
+
+@pytest.mark.parametrize("suffix", [".", ".."])
+async def test_aws_ecs_dot_segments_are_denied_before_http(wire, monkeypatch, suffix):
+    calls, _ = wire
+    monkeypatch.delenv("AWS_WEB_IDENTITY_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", f"/v2/credentials/{suffix}")
+    backend = AwsSecretsManager().open_backend(
+        AwsConfig(region="us-east-1"),
+        AwsCredential.model_validate({"mode": "ambient"}),
+        replace(_CONTEXT, profile_scope="workspace"),
+    )
+    with pytest.raises(SecretStoreError, match="secret_store_endpoint_denied"):
+        await backend.resolve(SecretSelector(key="credential"))
+    assert calls == []
+
+
+@pytest.mark.parametrize(
     "definition, config, credential",
     [
         (AwsSecretsManager(), AwsConfig(region="us-east-1"), AwsCredential.model_validate({"mode": "ambient"})),
@@ -182,6 +249,53 @@ def test_flat_profile_scope_rejects_collisions_and_native_invalid_names(profile_
     )
     with pytest.raises(ValueError, match="Invalid secret store profile: shared"):
         SecretStores(SecretStoreRegistry.from_factories(OSS.secret_stores), settings)
+
+
+@pytest.mark.parametrize(
+    "profile_type, config, credential, scope",
+    [
+        (
+            "infisical",
+            {"project_id": _NATIVE_ID, "environment": "dev"},
+            _TOKEN,
+            {"workspace_bindings": {"a": "valid", "b": "not.valid"}},
+        ),
+        (
+            "infisical",
+            {"project_id": _NATIVE_ID, "environment": "dev"},
+            _TOKEN,
+            {"key_prefix_template": "not.valid/{workspace_id}"},
+        ),
+        (
+            "aws_secrets_manager",
+            {"region": "us-east-1"},
+            _AWS_KEY,
+            {"workspace_bindings": {"a": "valid", "b": "not:valid"}},
+        ),
+        ("aws_secrets_manager", {"region": "us-east-1"}, _AWS_KEY, {"key_prefix_template": "not:valid/{workspace_id}"}),
+        ("aws_ssm", {"region": "us-east-1"}, _AWS_KEY, {"workspace_bindings": {"a": "valid", "b": "Aws"}}),
+        ("aws_ssm", {"region": "us-east-1"}, _AWS_KEY, {"key_prefix_template": "ssm/{workspace_id}"}),
+    ],
+)
+def test_path_profile_validates_each_native_binding_and_rendered_template(profile_type, config, credential, scope):
+    settings = Secrets.model_validate(
+        {"profiles": {"shared": {"type": profile_type, "config": config, "credential": credential, **scope}}}
+    )
+    with pytest.raises(ValueError, match="Invalid secret store profile: shared"):
+        SecretStores(SecretStoreRegistry.from_factories(OSS.secret_stores), settings)
+
+
+@pytest.mark.parametrize("version", ["stable", "LATEST", "0", "01"])
+async def test_gcp_rejects_unsupported_versions_before_http(wire, version):
+    calls, _ = wire
+    backend = GcpSecretManager().open_backend(
+        GcpConfig(project="test-project"),
+        GcpCredential.model_validate({"mode": "ambient"}),
+        replace(_CONTEXT, profile_scope="workspace"),
+    )
+    with pytest.raises(SecretStoreError, match="secret_format_invalid"):
+        await backend.resolve(SecretSelector(key="credential", version=version))
+    assert calls == []
 
 
 async def test_gcp_access_base64_token_reuse_and_invalidation(wire, monkeypatch):
@@ -230,6 +344,12 @@ async def test_azure_version_token_and_disabled_secret(wire):
             (200, {"access_token": "token", "expires_in": 120}, {}),
             (200, {"value": "test-value", "attributes": {"enabled": True}}, {}),
             (200, {"value": "must not be returned", "attributes": {"enabled": False}}, {}),
+            (403, {"error": {"code": "Forbidden", "innererror": {"code": "SecretDisabled"}}}, {}),
+            (403, {"error": {"code": "Forbidden", "innererror": {"code": "ForbiddenByRbac"}}}, {}),
+            (200, {"access_token": "refreshed", "expires_in": 120}, {}),
+            (403, b"not a JSON response", {}),
+            (200, {"access_token": "refreshed-again", "expires_in": 120}, {}),
+            (403, b"x" * (256 * 1024 + 1), {}),
         ]
     )
     definition = AzureKeyVault()
@@ -247,8 +367,10 @@ async def test_azure_version_token_and_disabled_secret(wire):
     assert calls[1].url.host == "my-vault.vault.azure.net"
     assert calls[1].url.path == "/secrets/project-tenant-ws-" + "a" * 20 + "-user/" + "b" * 32
     assert calls[1].url.params["api-version"] == "7.4"
-    with pytest.raises(SecretStoreError, match="secret_not_found"):
-        await backend.resolve(key)
+    for expected in ("secret_not_found", "secret_not_found", *("secret_access_denied",) * 3):
+        with pytest.raises(SecretStoreError, match=expected):
+            await backend.resolve(key)
+    assert [call.url.host for call in calls].count("login.microsoftonline.com") == 3
 
 
 @pytest.mark.parametrize(
@@ -272,9 +394,20 @@ async def test_fixed_http_bounds_and_sanitizes_provider_errors(wire, status, pay
     assert len(calls) == 1
 
 
-async def test_doppler_raw_value_and_container_binding(wire):
+@pytest.mark.parametrize("visibility", ["masked", "restricted"])
+async def test_doppler_raw_value_and_container_binding(wire, visibility):
     calls, replies = wire
-    replies.extend([(200, {}, {}), (200, {"name": "ACCESS", "value": {"raw": "${other}", "computed": "outside"}}, {})])
+    replies.extend(
+        [
+            (200, {}, {}),
+            (
+                200,
+                {"name": "ACCESS", "rawVisibility": visibility, "value": {"raw": "${other}", "computed": "outside"}},
+                {},
+            ),
+            (200, {"name": "ACCESS", "rawVisibility": visibility, "value": {"raw": None, "computed": "outside"}}, {}),
+        ]
+    )
     adapter = Doppler()
     scope = adapter.profile_scope(None, {"workspace": "dev_workspace"}, "workspace")
     backend = adapter.open_backend(
@@ -284,6 +417,8 @@ async def test_doppler_raw_value_and_container_binding(wire):
     assert (await backend.resolve(SecretSelector(key="ACCESS"))).get_secret_value() == "${other}"
     assert calls[-1].url.params["config"] == "dev_workspace"
     assert calls[-1].url.params["project"] == "test"
+    with pytest.raises(SecretStoreError, match="secret_access_denied"):
+        await backend.resolve(SecretSelector(key="ACCESS"))
 
 
 @pytest.mark.parametrize("mode", ["token", "universal_auth"])
