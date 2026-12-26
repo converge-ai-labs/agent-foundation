@@ -15,7 +15,9 @@ _CONNECTIONS = 4
 
 
 @asynccontextmanager
-async def bitwarden_proxy(context: BackendContext, origins: tuple[str, str]) -> AsyncIterator[str]:
+async def bitwarden_proxy(
+    context: BackendContext, origins: tuple[str, str], *, configured: bool = False
+) -> AsyncIterator[str]:
     targets: dict[str, tuple[str, str, int]] = {}
     for origin in origins:
         address = urlsplit(origin)
@@ -33,7 +35,7 @@ async def bitwarden_proxy(context: BackendContext, origins: tuple[str, str]) -> 
         if closing or len(handlers) >= _CONNECTIONS:
             writer.close()
             return
-        task = asyncio.create_task(_tunnel(context, targets, reader, writer))
+        task = asyncio.create_task(_tunnel(context, targets, reader, writer, configured=configured))
         handlers.add(task)
         task.add_done_callback(handlers.discard)
 
@@ -58,6 +60,8 @@ async def _tunnel(
     targets: dict[str, tuple[str, str, int]],
     client: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
+    *,
+    configured: bool,
 ) -> None:
     upstream = None
     connected = False
@@ -68,7 +72,7 @@ async def _tunnel(
             if method != "CONNECT" or version not in {"HTTP/1.0", "HTTP/1.1"} or authority not in targets:
                 raise ValueError
             origin, host, port = targets[authority]
-            policy = context.endpoint_policy(origin)
+            policy = context.endpoint_policy(origin, configured=configured)
             await policy.validate(origin)
             ips = await resolve_and_validate_ips(
                 host, private_network_access=policy.effective_private_network_access, timeout=context.operation_seconds
