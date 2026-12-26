@@ -18157,6 +18157,11 @@
             "title": "Id",
             "type": "string"
           },
+          "indexing": {
+            "default": false,
+            "title": "Indexing",
+            "type": "boolean"
+          },
           "provenance": {
             "anyOf": [
               {

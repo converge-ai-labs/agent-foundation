@@ -8,7 +8,7 @@ from typing import Any, cast
 import pytest
 from a13n_harness.capabilities import RECORD_TOOL_KEYS, RecordMount, RecordToolKey
 from a13n_harness.context import AgentContext
-from a13n_harness.providers.memory import MemoryStoreError
+from a13n_harness.providers.memory import MemoryRecord, MemoryStoreError
 from a13n_harness.tools.metadata import (
     HARNESS_TOOL_METADATA_KEY,
     RECOVERY_RETRY_SAFE_METADATA_KEY,
@@ -82,6 +82,20 @@ async def test_a_record_is_not_blank_and_within_the_character_limit(text: str) -
     assert (await _fails(tools.add(_ctx(), "facts", text)))["error"] == "invalid_text"
     assert (await _fails(tools.update(_ctx(), "facts", "r1", text)))["error"] == "invalid_text"
     assert store.calls == []
+
+
+async def test_accepted_writes_tell_the_model_indexing_is_pending() -> None:
+    class IndexingStore(FakeRecordStore):
+        async def add(self, text: str) -> MemoryRecord:
+            return MemoryRecord("r1", text, indexing=True)
+
+        async def update(self, record_id: str, text: str) -> MemoryRecord:
+            return MemoryRecord(record_id, text, indexing=True)
+
+    tools = _tools(RecordMount("facts", IndexingStore(), "write"))
+    receipt = {"memory": "facts", "id": "r1", "indexing": True}
+    assert await tools.add(_ctx(), "facts", "likes tea") == receipt
+    assert await tools.update(_ctx(), "facts", "r1", "likes coffee") == receipt
 
 
 async def test_store_refusals_reach_the_model_as_failures() -> None:

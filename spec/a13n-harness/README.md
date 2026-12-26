@@ -36,7 +36,7 @@ The Harness owns code-first Agent construction, a neutral package-local official
 | [19-observation-model.md](19-observation-model.md)                                       | OpenTelemetry signals, trace levels, metrics, correlation, information boundary, Host profiles, and export-failure semantics |
 | [20-async-components-and-lifecycle.md](20-async-components-and-lifecycle.md)             | Async subagent admission, observation, parent closure, wake, restart, loss, retention, and Host shutdown                     |
 | [21-file-memory.md](21-file-memory.md)                                                   | File memory store contract, file format, mounts, tools, context cursors, and the local directory store                       |
-| [21a-record-memory.md](21a-record-memory.md)                                             | Record memory store contract, Memory Providers and mem0 over REST, mounts, tools, and recall                                 |
+| [21a-record-memory.md](21a-record-memory.md)                                             | Record memory store contract, Mem0 and Supermemory providers, mounts, tools, and recall                                      |
 | [22-provider-subsystem.md](22-provider-subsystem.md)                                     | Shared Provider core across all five domains, credential declaration, catalogs, and the installed Environment manifest       |
 
 [Object Store](24-object-store.md) owns scoped immutable binary objects, capture, management, the Object Reference Transport tool extension and the Host Store boundary.

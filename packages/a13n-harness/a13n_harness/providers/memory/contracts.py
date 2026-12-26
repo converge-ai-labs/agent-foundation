@@ -162,6 +162,7 @@ class MemoryRecord:
     text: str
     score: float | None = None
     updated_at: datetime | None = None
+    indexing: bool = False
 
 
 @dataclass(frozen=True, slots=True)

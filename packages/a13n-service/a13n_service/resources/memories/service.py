@@ -167,6 +167,13 @@ async def _backend(
     if provider.type != body.type:
         raise invalid("type", f"the memory provider is of type {provider.type}")
     namespace = body.namespace or default_namespace(memory_id)
+    if registry is not None:
+        validate_namespace = registry.get("memory", provider.type).validate_namespace
+        if validate_namespace is not None:
+            try:
+                validate_namespace(namespace)
+            except ValueError as error:
+                raise invalid("namespace", str(error)) from None
     await _claim_namespace(session, provider.id, namespace)
     return "record", provider.id, namespace
 

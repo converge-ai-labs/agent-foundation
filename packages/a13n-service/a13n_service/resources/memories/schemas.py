@@ -350,6 +350,7 @@ class MemoryRecordView(BaseModel):
     text: str
     score: float | None = None
     updated_at: datetime | None = None
+    indexing: bool = Field(default=False, exclude_if=lambda value: not value)
     provenance: MemoryRecordProvenance | None = None
 
 
