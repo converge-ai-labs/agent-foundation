@@ -120,6 +120,7 @@ async def update_store(
             values["credential"] = stores.protect(keys, row, body.credential)
         changed = assign(row, values)
         if record_update(session, actor, row, changed):
+            # guard_secret_store() bumps active references' credential_version on enabled, config, or credential changes.
             await session.flush()
             if any(name in changed for name in ("enabled", "credential", "config")):
                 after_commit(session, partial(notify_store, redis, row.id))
