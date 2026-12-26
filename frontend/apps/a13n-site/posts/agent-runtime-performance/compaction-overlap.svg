@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 744 390" aria-hidden="true">
+  <!-- Top half: [90%, 95%) parallel overlap & ownership lifecycle -->
+  <text class="pt acc" x="158" y="18" text-anchor="middle">90% context</text>
+  <path class="pa thin dash" d="M158 24V138"/>
+
+  <rect class="pl" x="14" y="28" width="132" height="46" rx="4"/>
+  <text class="fi" x="80" y="48" text-anchor="middle" style="font:500 12.5px var(--mono)">Context &lt; 90%</text>
+  <text class="pt" x="80" y="65" text-anchor="middle">prefix [1..k]</text>
+
+  <rect class="pl" x="170" y="28" width="322" height="46" rx="4"/>
+  <text class="fi" x="331" y="48" text-anchor="middle" style="font:500 12.5px var(--mono)">Foreground W in [90%, 95% context)</text>
+  <text class="pt" x="331" y="65" text-anchor="middle">continues turns &amp; tools -&gt; appends [k+1..n]</text>
+
+  <rect class="band" x="508" y="28" width="222" height="46" rx="4"/>
+  <rect class="pa thin" x="508" y="28" width="222" height="46" rx="4"/>
+  <text class="fa" x="619" y="48" text-anchor="middle" style="font:500 13px var(--mono)">Atomic head settle</text>
+  <text class="pt acc" x="619" y="65" text-anchor="middle">summary + [k+1..n] · detach IDs</text>
+
+  <path class="pa thin" d="M158 116H170"/>
+  <rect class="band" x="170" y="90" width="322" height="52" rx="4"/>
+  <rect class="pa thin" x="170" y="90" width="322" height="52" rx="4"/>
+  <text class="fa" x="331" y="111" text-anchor="middle" style="font:500 13px var(--mono)">Single owner (OS lock / PG lease) · G</text>
+  <text class="pt acc" x="331" y="130" text-anchor="middle">digest omits SystemPromptPart · no replay</text>
+
+  <path class="pa thin" d="M492 116H522V78M517 84L522 78L527 84"/>
+
+  <!-- Bottom half: G = 1,000 ms foreground stall bars -->
+  <path class="pf" d="M12 156H732"/>
+  <g class="fi" style="font:500 13.5px var(--text)">
+    <text x="14" y="179">Overlap W (G = 1,000 ms)</text>
+    <text x="236" y="179">Added foreground wait (0–1,100 ms)</text>
+    <text x="556" y="179">Sync P50</text>
+    <text x="646" y="179">Background</text>
+  </g>
+  <path class="pf" d="M12 191H732"/>
+
+  <!-- W = 0 -->
+  <g transform="translate(0 201)">
+    <text class="fi" x="14" y="14" style="font:500 13.5px var(--mono)">W = 0 ms</text>
+    <text class="pt" x="116" y="14">jump &gt; 95%</text>
+    <path class="ff" d="M236 3h300v6H236zM236 15h300v6H236z"/>
+    <rect class="fi" x="236" y="3" width="277.71" height="6"/>
+    <rect class="fa" x="236" y="15" width="281.91" height="6"/>
+    <text class="pt ink" x="556" y="15">1,018 ms</text>
+    <text class="pt acc" x="646" y="15">1,034 ms</text>
+  </g>
+  <path class="pf" d="M12 235H732"/>
+
+  <!-- W = 500 ms -->
+  <g transform="translate(0 245)">
+    <text class="fi" x="14" y="14" style="font:500 13.5px var(--mono)">W = 500 ms</text>
+    <text class="pt" x="116" y="14">0.5 x G</text>
+    <path class="ff" d="M236 3h300v6H236zM236 15h300v6H236z"/>
+    <rect class="fi" x="236" y="3" width="283.12" height="6"/>
+    <rect class="fa" x="236" y="15" width="134.18" height="6"/>
+    <text class="pt ink" x="556" y="15">1,038 ms</text>
+    <text class="pt acc" x="646" y="15">492 ms</text>
+  </g>
+  <path class="pf" d="M12 279H732"/>
+
+  <!-- W = 1,000 ms -->
+  <g transform="translate(0 289)">
+    <text class="fi" x="14" y="14" style="font:500 13.5px var(--mono)">W = 1,000 ms</text>
+    <text class="pt" x="128" y="14">1.0 x G</text>
+    <path class="ff" d="M236 3h300v6H236zM236 15h300v6H236z"/>
+    <rect class="fi" x="236" y="3" width="278.42" height="6"/>
+    <rect class="fa" x="236" y="15" width="7.72" height="6"/>
+    <text class="pt ink" x="556" y="15">1,021 ms</text>
+    <text class="pt acc" x="646" y="15">28.3 ms</text>
+  </g>
+  <path class="pf" d="M12 323H732"/>
+
+  <!-- W = 1,500 ms -->
+  <rect class="band" x="12" y="327" width="720" height="32" rx="3"/>
+  <g transform="translate(0 333)">
+    <text class="fa" x="18" y="14" style="font:500 13.5px var(--mono)">W = 1,500 ms</text>
+    <text class="pt acc" x="132" y="14">1.5 x G</text>
+    <path class="ff" d="M236 3h300v6H236zM236 15h300v6H236z"/>
+    <rect class="fi" x="236" y="3" width="272.17" height="6"/>
+    <rect class="fa" x="236" y="15" width="4.91" height="6"/>
+    <text class="pt ink" x="556" y="15">998 ms</text>
+    <text class="pt acc" x="646" y="15">18.0 ms</text>
+  </g>
+  <path class="pf" d="M12 363H732"/>
+
+  <text class="pt" x="14" y="381">Overheads: 11.68 ms admit · 7.43 ms CAS settle · prompt refresh &amp; CAS retry = 1x summary generation.</text>
+</svg>

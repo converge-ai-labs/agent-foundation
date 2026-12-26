@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="img" aria-label="Isolated runtime hot paths: paged display storage, split database pools and parallel compaction overlap, and a 64 KiB reverse WebSocket backpressure gate.">
+  <text class="pt ink" x="132" y="46" text-anchor="middle">paged history</text>
+  <text class="pt acc" x="360" y="46" text-anchor="middle">isolated lanes</text>
+  <text class="pt ink" x="588" y="46" text-anchor="middle">64 KiB fence</text>
+
+  <path class="pf" d="M36 64H684M36 296H684"/>
+
+  <!-- Left: immutable display pages + active revisable tail + externalized ContentRef -->
+  <path class="pf" d="M62 152H50V86H194V98M74 164H62V98H206V110"/>
+  <rect class="pl" x="74" y="110" width="140" height="72" rx="4"/>
+  <path class="pf" d="M74 130H214M90 144H152M90 156H194M90 168H172"/>
+  <circle class="fi" cx="88" cy="120" r="2.2"/>
+  <circle class="ff" cx="98" cy="120" r="2.2"/>
+  <circle class="ff" cx="108" cy="120" r="2.2"/>
+
+  <rect class="band" x="74" y="192" width="140" height="44" rx="4"/>
+  <rect class="pa" x="74" y="192" width="140" height="44" rx="4"/>
+  <path class="pa thin" d="M90 208H176M90 222H148"/>
+  <circle class="fa" cx="196" cy="214" r="4"/>
+
+  <path class="pf dash" d="M116 182V192M144 236V252"/>
+  <rect class="pl" x="96" y="252" width="96" height="26" rx="4"/>
+  <path class="pf" d="M110 265H162"/>
+  <circle class="fi" cx="176" cy="265" r="2.5"/>
+
+  <!-- Bridge left -> center -->
+  <path class="pa" d="M214 214H242L258 148H274"/>
+  <path class="pl" d="M214 146H236L254 228H274"/>
+  <circle class="fa" cx="214" cy="214" r="3.5"/>
+
+  <!-- Center top: busy bulk pool (32+0) vs dedicated supervisor fast lane (2+0) -->
+  <rect class="pl" x="274" y="86" width="172" height="90" rx="5"/>
+  <rect class="ff" x="288" y="98" width="32" height="22" rx="2"/>
+  <rect class="ff" x="326" y="98" width="32" height="22" rx="2"/>
+  <rect class="ff" x="364" y="98" width="32" height="22" rx="2"/>
+  <rect class="ff" x="402" y="98" width="30" height="22" rx="2"/>
+  <path class="pl" d="M288 98h32v22h-32zM326 98h32v22h-32zM364 98h32v22h-32z"/>
+  <path class="pf dash" d="M402 98h30v22h-30z"/>
+
+  <rect class="band" x="288" y="132" width="144" height="32" rx="4"/>
+  <rect class="pa" x="288" y="132" width="144" height="32" rx="4"/>
+  <path class="pa" d="M304 148H342L352 139L364 157L374 148H416"/>
+  <circle class="fa" cx="274" cy="148" r="3.5"/>
+  <circle class="fa" cx="446" cy="148" r="3.5"/>
+
+  <!-- Center bottom: foreground timeline overlapping background compaction -->
+  <rect class="pl" x="274" y="192" width="172" height="86" rx="5"/>
+  <path class="pl" d="M290 214H428M421 209L428 214L421 219"/>
+  <circle class="fi" cx="312" cy="214" r="3"/>
+  <circle class="fi" cx="358" cy="214" r="3"/>
+  <path class="pf dash" d="M312 217V250"/>
+  <rect class="band" x="312" y="236" width="88" height="26" rx="4"/>
+  <rect class="pa thin" x="312" y="236" width="88" height="26" rx="4"/>
+  <path class="pa" d="M326 249H386M400 249H412L420 218"/>
+  <circle class="fa" cx="422" cy="214" r="4"/>
+
+  <!-- Bridge center -> right -->
+  <path class="pa" d="M446 148H474L494 236H522"/>
+  <path class="pl" d="M446 228H470L492 136H522"/>
+
+  <!-- Right: 4 bulk streams gated by 64 KiB Ping/Pong fence while control lane passes through -->
+  <path class="pl" d="M500 104H522M500 124H522M500 144H522M500 164H522"/>
+  <rect class="pl" x="522" y="86" width="144" height="192" rx="5"/>
+  <path class="pf" d="M522 204H666"/>
+
+  <!-- Bulk chamber with 8-chunk ticks and 64 KiB fence bar -->
+  <rect class="ff" x="538" y="100" width="64" height="88" rx="3"/>
+  <path class="pl" d="M548 112V132M557 112V132M566 112V132M575 112V132M584 112V132M593 112V132"/>
+  <path class="pa thick" d="M616 100V188"/>
+  <path class="pa" d="M616 144H650M643 138L650 144L643 150"/>
+  <path class="pa thin dash" d="M648 172H624M630 167L624 172L630 177"/>
+
+  <!-- Priority control lane at bottom of shared carrier -->
+  <rect class="band" x="538" y="218" width="112" height="44" rx="4"/>
+  <rect class="pa" x="538" y="218" width="112" height="44" rx="4"/>
+  <path class="pa" d="M554 240H634M627 234L634 240L627 246"/>
+  <circle class="fa" cx="522" cy="236" r="3.5"/>
+  <circle class="fa" cx="666" cy="240" r="3.5"/>
+
+  <text class="pt" x="132" y="330" text-anchor="middle">pages + tail</text>
+  <text class="pt acc" x="360" y="330" text-anchor="middle">locks + overlap</text>
+  <text class="pt" x="588" y="330" text-anchor="middle">ping / pong</text>
+</svg>

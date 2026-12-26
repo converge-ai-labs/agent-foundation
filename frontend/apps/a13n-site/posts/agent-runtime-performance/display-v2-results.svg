@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 744 396" aria-hidden="true">
+  <g class="fi" style="font:500 13.5px var(--text)">
+    <text x="14" y="24">Display Storage v2 vs v3 · raw-64</text>
+    <text x="272" y="24">Open P50</text>
+    <text x="440" y="24">Save P50</text>
+    <text x="608" y="24">Decompressed</text>
+  </g>
+  <path class="pf" d="M12 38H732"/>
+
+  <!-- Row 1: 50k items / 250 turns -->
+  <g transform="translate(0 52)">
+    <text class="fi" x="14" y="14" style="font:500 13.5px var(--mono)">50k items / 250 turns</text>
+    <text class="pt" x="14" y="32">1 dir + 2 / 392 body pages</text>
+    <text class="pt" x="244" y="13">v2</text>
+    <text class="pt acc" x="244" y="31">v3</text>
+
+    <path class="ff" d="M272 5h66v6H272zM272 23h66v6H272zM440 5h66v6H440zM440 23h66v6H440zM608 5h52v6H608zM608 23h52v6H608z"/>
+    <rect class="fi" x="272" y="5" width="1.50" height="6"/>
+    <rect class="fa" x="272" y="23" width="1.50" height="6"/>
+    <text class="pt ink" x="346" y="12">16.85 ms</text>
+    <text class="pt acc" x="346" y="30">12.06 ms</text>
+
+    <rect class="fi" x="440" y="5" width="1.50" height="6"/>
+    <rect class="fa" x="440" y="23" width="1.50" height="6"/>
+    <text class="pt ink" x="514" y="12">38.78 ms</text>
+    <text class="pt acc" x="514" y="30">5.60 ms</text>
+
+    <rect class="fi" x="608" y="5" width="1.50" height="6"/>
+    <rect class="fa" x="608" y="23" width="1.50" height="6"/>
+    <text class="pt ink" x="668" y="12">0.38 MB</text>
+    <text class="pt acc" x="668" y="30">0.22 MB</text>
+  </g>
+  <path class="pf" d="M12 100H732"/>
+
+  <!-- Row 2: 5,001 items / 1 giant turn -->
+  <g transform="translate(0 114)">
+    <text class="fi" x="14" y="14" style="font:500 13.5px var(--mono)">5,001 items / 1 giant turn</text>
+    <text class="pt" x="14" y="32">0 dir · unsealed active tail</text>
+    <text class="pt" x="244" y="13">v2</text>
+    <text class="pt acc" x="244" y="31">v3</text>
+
+    <path class="ff" d="M272 5h66v6H272zM272 23h66v6H272zM440 5h66v6H440zM440 23h66v6H440zM608 5h52v6H608zM608 23h52v6H608z"/>
+    <rect class="fi" x="272" y="5" width="1.50" height="6"/>
+    <rect class="fa" x="272" y="23" width="1.50" height="6"/>
+    <text class="pt ink" x="346" y="12">9.78 ms</text>
+    <text class="pt acc" x="346" y="30">7.91 ms</text>
+
+    <rect class="fi" x="440" y="5" width="5.13" height="6"/>
+    <rect class="fa" x="440" y="23" width="5.47" height="6"/>
+    <text class="pt ink" x="514" y="12">310.98 ms</text>
+    <text class="pt acc" x="514" y="30">331.82 ms</text>
+
+    <rect class="fi" x="608" y="5" width="1.50" height="6"/>
+    <rect class="fa" x="608" y="23" width="1.50" height="6"/>
+    <text class="pt ink" x="668" y="12">0.15 MB</text>
+    <text class="pt acc" x="668" y="30">0.15 MB</text>
+  </g>
+  <path class="pf" d="M12 162H732"/>
+
+  <!-- Row 3: 50k items / 25,000 turns (highlighted in indigo) -->
+  <rect class="band" x="12" y="168" width="720" height="58" rx="4"/>
+  <g transform="translate(0 180)">
+    <text class="fa" x="18" y="14" style="font:500 13.5px var(--mono)">50k items / 25,000 turns</text>
+    <text class="pt acc" x="18" y="32">1 dir + 2 body (345x open P50)</text>
+    <text class="pt" x="244" y="13">v2</text>
+    <text class="pt acc" x="244" y="31">v3</text>
+
+    <path class="ff" d="M272 5h66v6H272zM272 23h66v6H272zM440 5h66v6H440zM440 23h66v6H440zM608 5h52v6H608zM608 23h52v6H608z"/>
+    <rect class="fi" x="272" y="5" width="62.90" height="6"/>
+    <rect class="fa" x="272" y="23" width="1.50" height="6"/>
+    <text class="pt ink" x="346" y="12">3,811.83 ms</text>
+    <text class="pt acc" x="346" y="30">11.06 ms</text>
+
+    <rect class="fi" x="440" y="5" width="48.70" height="6"/>
+    <rect class="fa" x="440" y="23" width="1.50" height="6"/>
+    <text class="pt ink" x="514" y="12">2,951.29 ms</text>
+    <text class="pt acc" x="514" y="30">21.11 ms</text>
+
+    <rect class="fi" x="608" y="5" width="46.72" height="6"/>
+    <rect class="fa" x="608" y="23" width="1.50" height="6"/>
+    <text class="pt ink" x="668" y="12">22.46 MB</text>
+    <text class="pt acc" x="668" y="30">0.27 MB</text>
+  </g>
+  <path class="pf" d="M12 232H732"/>
+
+  <g class="pt">
+    <text x="14" y="250">Linear scales (1.5 px min tick)</text>
+    <text x="272" y="250">0–4,000 ms</text>
+    <text x="440" y="250">0–4,000 ms</text>
+    <text x="608" y="250">0–25 MB</text>
+  </g>
+
+  <!-- Bottom callout row: dense field offload & body-page-reusing v2 -> v3 upgrade -->
+  <rect class="pl" x="12" y="266" width="352" height="114" rx="4"/>
+  <text class="fa" x="24" y="290" style="font:500 13px var(--mono)">150 KiB dense field expand</text>
+  <text class="fi" x="24" y="313" style="font:400 12.5px var(--text)">Expand P50: <tspan class="fa" style="font:500 12.5px var(--mono)">320.57 -&gt; 8.77 ms</tspan></text>
+  <text class="fi" x="24" y="335" style="font:400 12.5px var(--text)">Folded open: 313.60 -&gt; 12.00 ms</text>
+  <text class="pt" x="24" y="359">5k / 2,500t · 1 ContentRef read on expand</text>
+
+  <rect class="pl" x="380" y="266" width="352" height="114" rx="4"/>
+  <text class="fa" x="392" y="290" style="font:500 13px var(--mono)">v2 -&gt; v3 upgrade: body pages reused</text>
+  <text class="fi" x="392" y="313" style="font:400 12.5px var(--text)"><tspan class="fa" style="font:500 12.5px var(--mono)">392 / 392</tspan> v2 body pages kept unchanged</text>
+  <text class="fi" x="392" y="335" style="font:400 12.5px var(--text)">Root payload: 22.40 MB -&gt; 169 KB</text>
+  <text class="pt acc" x="392" y="359">196 new DirectoryPages · 13.65 ms open</text>
+</svg>

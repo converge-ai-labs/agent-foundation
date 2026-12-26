@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 744 392" aria-hidden="true">
+  <g class="fi" style="font:500 16.5px var(--display)">
+    <text x="16" y="26">Execution state</text>
+    <text x="254" y="26">Display v3 root, immutable directory &amp; body pages, active tail</text>
+  </g>
+  <path class="pf" d="M12 40H732M12 354H732"/>
+  <path class="pf dash" d="M238 48V346"/>
+
+  <!-- Left top: HarnessState -->
+  <rect class="pl" x="14" y="52" width="212" height="142" rx="4"/>
+  <text class="fi" x="26" y="77" style="font:500 14.5px var(--mono)">HarnessState</text>
+  <text class="fi" x="26" y="99" style="font:400 12.5px var(--text)">Opaque model history &amp; tools</text>
+  <path class="pf" d="M26 116H212M26 130H190M26 144H204"/>
+  <rect class="ff" x="26" y="159" width="188" height="21" rx="3"/>
+  <text class="pt ink" x="120" y="173" text-anchor="middle">skipped on window open</text>
+
+  <!-- Left bottom: Externalized ContentRef blobs -->
+  <rect class="pl" x="14" y="226" width="212" height="118" rx="4"/>
+  <text class="fi" x="26" y="251" style="font:500 14.5px var(--mono)">ContentRef blobs</text>
+  <text class="fi" x="26" y="273" style="font:400 12.5px var(--text)">Local &gt; 16 KiB lossless</text>
+  <text class="fi" x="26" y="293" style="font:400 12.5px var(--text)">Service &gt; 32 KiB (&lt;= 16 MiB)</text>
+  <text class="pt" x="26" y="316">0 blob reads when folded</text>
+  <circle class="fa" cx="226" cy="284" r="3.5"/>
+
+  <!-- Right tier 1: Cold DirPages <- DirectoryPage m <- Display v3 root -->
+  <rect class="ff" x="254" y="52" width="140" height="72" rx="4"/>
+  <rect class="pf" x="254" y="52" width="140" height="72" rx="4"/>
+  <text class="pt ink" x="324" y="73" text-anchor="middle">DirPages 1..m-1</text>
+  <text class="pt" x="324" y="92" text-anchor="middle">128 turns / 256 KiB</text>
+  <text class="pt" x="324" y="111" text-anchor="middle">0 reads on open</text>
+
+  <rect class="pl" x="406" y="52" width="154" height="72" rx="4"/>
+  <text class="fa" x="483" y="73" text-anchor="middle" style="font:500 13px var(--mono)">DirectoryPage m</text>
+  <text class="fi" x="483" y="92" text-anchor="middle" style="font:400 12px var(--text)">&lt;= 128 turns / 256 KiB</text>
+  <text class="pt acc" x="483" y="111" text-anchor="middle">1 dir page read</text>
+
+  <path class="pa thin" d="M574 88H560M565 84L560 88L565 92"/>
+
+  <rect class="band" x="574" y="52" width="156" height="72" rx="4"/>
+  <rect class="pa thin" x="574" y="52" width="156" height="72" rx="4"/>
+  <text class="fa" x="652" y="73" text-anchor="middle" style="font:500 13px var(--mono)">Display v3 root</text>
+  <text class="fi" x="652" y="92" text-anchor="middle" style="font:400 12px var(--text)">dir ranges + tail ref</text>
+  <text class="pt acc" x="652" y="111" text-anchor="middle">169 KB @ 25k turns</text>
+
+  <!-- Direct topology connectors: DirectoryPage m -> k-1, v3 root -> tail page k -->
+  <path class="pa thin" d="M483 124V148M479 143L483 148L487 143"/>
+  <text class="pt acc" x="475" y="140" text-anchor="end">turn spans</text>
+
+  <path class="pa thin" d="M652 124V148M648 143L652 148L656 143"/>
+  <text class="pt acc" x="660" y="140">tail ref</text>
+
+  <!-- Right tier 2: Cold sealed pages, sealed DisplayPage k-1 (with ContentRef), tail DisplayPage k -->
+  <rect class="ff" x="254" y="148" width="140" height="80" rx="4"/>
+  <rect class="pf" x="254" y="148" width="140" height="80" rx="4"/>
+  <text class="pt ink" x="324" y="170" text-anchor="middle">Pages 1 .. k-2</text>
+  <text class="pt" x="324" y="189" text-anchor="middle">128 items / 256 KiB</text>
+  <text class="pt" x="324" y="209" text-anchor="middle">0 reads on open</text>
+
+  <rect class="pl" x="406" y="148" width="154" height="80" rx="4"/>
+  <text class="fi" x="483" y="170" text-anchor="middle" style="font:500 13px var(--mono)">DisplayPage k-1</text>
+  <text class="fi" x="483" y="189" text-anchor="middle" style="font:400 12px var(--text)">preview + ContentRef</text>
+  <text class="pt acc" x="483" y="209" text-anchor="middle">sealed page read (1)</text>
+
+  <rect class="pl" x="572" y="148" width="158" height="80" rx="4"/>
+  <text class="fi" x="651" y="170" text-anchor="middle" style="font:500 13px var(--mono)">DisplayPage k</text>
+  <text class="fi" x="651" y="189" text-anchor="middle" style="font:400 12px var(--text)">2-item tail page</text>
+  <text class="pt acc" x="651" y="209" text-anchor="middle">tail page read (2)</text>
+
+  <!-- Lazy ContentRef arrow from DisplayPage k-1 to ContentRef blobs -->
+  <text class="pt acc" x="330" y="243" text-anchor="middle">lazy read_field_content</text>
+  <path class="pa thin dash" d="M422 228V249H246V284H230"/>
+  <path class="pa thin" d="M236 279L230 284L236 289"/>
+
+  <!-- Right tier 3 left: Paging cursor -->
+  <rect class="pl" x="254" y="264" width="204" height="80" rx="4"/>
+  <text class="fa" x="268" y="286" style="font:500 13.5px var(--mono)">Paging cursor</text>
+  <text class="fi" x="268" y="305" style="font:500 12.5px var(--mono)">source_id + ordinal</text>
+  <text class="fi" x="268" y="325" style="font:400 12px var(--text)">Scan boundary; UI pins item</text>
+  <path class="pa thin" d="M446 264V232M442 238L446 232L450 238"/>
+
+  <!-- Right tier 3 right: Revisable active tail -->
+  <rect class="band" x="472" y="264" width="258" height="80" rx="4"/>
+  <rect class="pa thin" x="472" y="264" width="258" height="80" rx="4"/>
+  <text class="fa" x="486" y="286" style="font:500 13.5px var(--mono)">Active turn tail</text>
+  <text class="fi" x="486" y="305" style="font:400 12px var(--text)">Revisable in-progress turn items</text>
+  <path class="pa thin" d="M486 324H648"/>
+  <circle class="fa" cx="660" cy="324" r="3"/>
+  <text class="pt acc" x="670" y="328">append</text>
+
+  <!-- Repage arrow from active turn tail up to DisplayPage k -->
+  <path class="pl" d="M704 264V232M700 238L704 232L708 238"/>
+  <text class="pt" x="698" y="250" text-anchor="end">repage tail</text>
+
+  <text class="fa" x="372" y="377" text-anchor="middle" style="font:500 12.5px var(--text)">25,000-turn open reads v3 root + 1 DirectoryPage + 2 DisplayPages (0.27 MB) — cold pages &amp; blobs stay unread.</text>
+</svg>
