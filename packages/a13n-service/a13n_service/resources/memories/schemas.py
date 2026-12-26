@@ -5,8 +5,17 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from a13n_harness.mount_names import MOUNT_NAME_PATTERN
-from a13n_harness.providers.memory import MemoryAccess
-from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from a13n_harness.providers.memory import MemoryAccess, RecordFilter, RecordMetadata
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StringConstraints,
+    model_validator,
+)
 from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.infra.ids import Key, ObjectId
@@ -350,6 +359,7 @@ class MemoryRecordView(BaseModel):
     text: str
     score: float | None = None
     updated_at: datetime | None = None
+    metadata: dict[str, JsonValue] | None = Field(default=None, exclude_if=lambda v: v is None)
     provenance: MemoryRecordProvenance | None = None
 
 
@@ -362,11 +372,13 @@ class MemoryRecordPage(BaseModel):
 class MemoryRecordText(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: RecordText
+    metadata: RecordMetadata | None = None
 
 
 class MemoryRecordSearch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: RecordText
+    filter: RecordFilter | None = None
     limit: int = Field(default=10, ge=1, le=100)
 
 

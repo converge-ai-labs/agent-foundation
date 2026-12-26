@@ -663,7 +663,7 @@ After successful nested generation and replacement-history construction, compact
 
 ## Record Memory
 
-`RecordMemoryCapability` mounts Host-opened record memories in the same way: run-frozen instructions list each mount with its access and guide, its Toolset contributes the `memory_record_*` tools, and it contributes escaped `INPUT_PREAMBLE` recall blocks only at a run's first input, with the records closest to the input's text in each mount whose recall is on. A failed or slow recall is skipped. After `ContextRestoredEvent` from its own run it delivers nothing more in that run. [Record Memory](21a-record-memory.md) owns the store contract, Memory Providers, tools, and recall.
+`RecordMemoryCapability` mounts Host-opened record memories in the same way: run-frozen instructions list each mount with its access and guide, its Toolset contributes the enabled record tools supported by each mount, and it contributes escaped `INPUT_PREAMBLE` recall blocks only at a run's first input, with the records closest to the input's text in each mount whose recall is on. A failed or slow recall is skipped. After `ContextRestoredEvent` from its own run it delivers nothing more in that run. [Record Memory](21a-record-memory.md) owns the store contract, Memory Providers, tools, and recall.
 
 ## State Ownership
 

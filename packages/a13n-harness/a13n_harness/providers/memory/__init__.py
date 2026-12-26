@@ -1,4 +1,4 @@
-"""Agent memory: the store contracts, the file format every file store applies, a local directory store, and the Memory Provider definitions with mem0 over REST."""
+"""Agent memory: the store contracts, the file format every file store applies, a local directory store, and the Memory Provider definitions for Mem0 and Supermemory."""
 
 from .builtins import BUILT_IN_MEMORY_PROVIDERS
 from .contracts import (
@@ -28,11 +28,14 @@ from .mem0 import (
     Mem0OSSConfiguration,
     Mem0PlatformConfiguration,
 )
+from .supermemory import SUPERMEMORY, SupermemoryConfiguration, SupermemoryCredential
+from .supermemory_options import RecordFilter, RecordMetadata, SupermemoryStore
 
 __all__ = [
     "BUILT_IN_MEMORY_PROVIDERS",
     "MEM0_OSS",
     "MEM0_PLATFORM",
+    "SUPERMEMORY",
     "Changes",
     "DirectoryFileStore",
     "FileEntry",
@@ -50,9 +53,14 @@ __all__ = [
     "MemoryRecord",
     "MemoryStoreError",
     "Origin",
+    "RecordFilter",
+    "RecordMetadata",
     "RecordPage",
     "RecordStore",
     "SearchableFileStore",
+    "SupermemoryConfiguration",
+    "SupermemoryCredential",
+    "SupermemoryStore",
     "describe",
     "validate_directory",
     "validate_path",

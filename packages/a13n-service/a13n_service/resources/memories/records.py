@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 import httpx2
 from a13n_harness.configuration import RunConfiguration
 from a13n_harness.providers.endpoint_policy import EndpointPolicyError
-from a13n_harness.providers.memory import MemoryStoreError, RecordStore, validate_record_text
+from a13n_harness.providers.memory import MemoryStoreError, RecordStore, supermemory_options, validate_record_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.app_plugins import AppActivation
@@ -127,6 +127,10 @@ def refusals(memory: RecordMemory, record_id: str | None = None, *, write: bool 
                 raise not_found(RECORD_KIND, record_id or "") from None
             case "invalid_text":
                 raise invalid("text", message) from None
+            case "invalid_metadata":
+                raise invalid("metadata", message) from None
+            case "invalid_filter":
+                raise invalid("filter", message) from None
             case "invalid_cursor":
                 raise invalid("cursor", message) from None
             case "write_unconfirmed":
@@ -184,7 +188,7 @@ async def search_records(
     memory = await _memory(runtime, actor, workspace_id, memory_id, "read")
     async with open_record_store(runtime, memory.provider, memory.namespace) as store:
         with refusals(memory):
-            found = await store.search(body.query, limit=body.limit)
+            found = await supermemory_options.search_records(store, body.query, body.limit, body.filter)
     return MemoryRecordPage(items=await provenance.views(runtime.storage, memory.id, found), next_cursor=None)
 
 
@@ -195,7 +199,7 @@ async def add_record(
     memory = await _memory(runtime, actor, workspace_id, memory_id, "run")
     async with open_record_store(runtime, memory.provider, memory.namespace) as store:
         with refusals(memory, write=True):
-            added = await store.add(text)
+            added = await supermemory_options.add_record(store, text, body.metadata)
     source = MemoryRecordSource(
         principal_id=actor.id, run_id=None, attempt_id=None, tool_call_id=None, confirmed_at=datetime.now(UTC)
     )
@@ -212,7 +216,7 @@ async def update_record(
     memory = await _memory(runtime, actor, workspace_id, memory_id, "run")
     async with open_record_store(runtime, memory.provider, memory.namespace) as store:
         with refusals(memory, record_id, write=True):
-            updated = await store.update(record_id, text)
+            updated = await supermemory_options.update_record(store, record_id, text, body.metadata)
     source = MemoryRecordSource(
         principal_id=actor.id, run_id=None, attempt_id=None, tool_call_id=None, confirmed_at=datetime.now(UTC)
     )

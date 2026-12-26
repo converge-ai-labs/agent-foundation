@@ -33,6 +33,7 @@ class MemoryProviderDefinition[C: BaseModel, K: BaseModel](ProviderDefinition[C,
     DOMAIN: ClassVar[str] = "Memory"
 
     open_store: OpenStore[C, K]
+    validate_namespace: Callable[[str], None] | None = None
 
     def validate_domain(self) -> None:
         if self.type in RESERVED_MEMORY_TYPES:
@@ -50,6 +51,8 @@ class MemoryProviderDefinition[C: BaseModel, K: BaseModel](ProviderDefinition[C,
 
         Without `http`, the store owns a client that reaches public HTTPS endpoints only.
         """
+        if self.validate_namespace is not None:
+            self.validate_namespace(namespace)
         parsed = self.configuration_model.model_validate(configuration)
         return self._open(parsed, self.parse_credential(parsed, credential), namespace, http)
 

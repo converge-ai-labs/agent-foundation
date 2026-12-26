@@ -32,12 +32,19 @@ class Mount(Protocol):
     @property
     def access(self) -> MemoryAccess: ...
 
+    @property
+    def store(self) -> object: ...
+
 
 @dataclass(frozen=True, slots=True)
 class MemoryTool:
     access: MemoryAccess
     max_output_bytes: int
     description: str
+    name: str | None = None
+    # A store may be required for the entire tool or just one optional argument.
+    requires: type[object] | None = None
+    option: str | None = None
 
 
 def memory_toolset[K: str](
@@ -54,9 +61,16 @@ def memory_toolset[K: str](
     """
     offered: list[Tool[AgentContext]] = []
     for key, spec in tools.items():
+        if key not in enabled:
+            continue
         names = [name for name, mount in mounts.items() if allows(mount.access, spec.access)]
-        if key in enabled and names:
-            offered.append(_tool(getattr(owner, key), kind, key, spec, names))
+        supported = names
+        if spec.requires is not None:
+            supported = [name for name in names if isinstance(mounts[name].store, spec.requires)]
+            if spec.option is None:
+                names = supported
+        if names:
+            offered.append(_tool(getattr(owner, key), kind, key, spec, names, supported))
     if not offered:
         return None
     return InstructionFunctionToolset(
@@ -70,16 +84,29 @@ def memory_tool_name(kind: str, key: str) -> str:
     return f"memory_{kind}_{key}"
 
 
-def _tool(function: Callable[..., Any], kind: str, key: str, spec: MemoryTool, names: list[str]) -> Tool[AgentContext]:
+def _tool(
+    function: Callable[..., Any],
+    kind: str,
+    key: str,
+    spec: MemoryTool,
+    names: list[str],
+    supported: list[str],
+) -> Tool[AgentContext]:
     def prepare(ctx: RunContext[AgentContext], tool_def: ToolDefinition) -> ToolDefinition:
         del ctx
         schema = deepcopy(tool_def.parameters_json_schema)
-        schema["properties"]["memory"]["enum"] = names.copy()
+        properties = schema["properties"]
+        properties["memory"]["enum"] = names.copy()
+        if spec.option is not None:
+            if supported:
+                properties[spec.option]["description"] += f" Supported mounts: {', '.join(supported)}."
+            else:
+                del properties[spec.option]
         return replace(tool_def, parameters_json_schema=schema)
 
     tool = HarnessTool(
         function,
-        name=memory_tool_name(kind, key),
+        name=spec.name or memory_tool_name(kind, key),
         description=spec.description,
         prepare=prepare,
         harness_metadata=HarnessToolMetadata(

@@ -18040,6 +18040,19 @@
       "MemoryRecordSearch": {
         "additionalProperties": false,
         "properties": {
+          "filter": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "description": "Metadata predicate {field, operator, value} or a group with operator \"and\" or \"or\" and operands.",
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filter"
+          },
           "limit": {
             "default": 10,
             "maximum": 100.0,
@@ -18137,6 +18150,39 @@
       "MemoryRecordText": {
         "additionalProperties": false,
         "properties": {
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
+          },
           "text": {
             "maxLength": 8000,
             "minLength": 1,
@@ -18156,6 +18202,20 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
           },
           "provenance": {
             "anyOf": [

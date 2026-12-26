@@ -3,13 +3,13 @@ title: 记忆
 description: 在跨对话中沉淀团队长期知识，运行自动化 Dreams 风格提炼工作流，并在发布前审查候选差异（Diff）。
 ---
 
-在 Service 中使用**记忆空间（Memory Spaces）**（带自动整理与候选审查的团队/会话 Markdown 知识库）或[独立记忆](standalone-memory.md)（挂载在线程上的独立文件树与 Mem0 语义记录）跨会话沉淀长期知识。
+在 Service 中使用**记忆空间（Memory Spaces）**（带自动整理与候选审查的团队/会话 Markdown 知识库）或[独立记忆](standalone-memory.md)（挂载在线程上的独立文件树与语义记录）跨会话沉淀长期知识。
 
-| 业务需求                                 | 推荐方案                                                  |
-| ---------------------------------------- | --------------------------------------------------------- |
-| 团队共享知识、会话交接笔记与候选差异审查 | [记忆空间（Memory Spaces）](#memory-spaces)               |
-| 绑定到特定线程的独立版本化文件树         | [独立文件记忆](standalone-memory.md#create-a-file-memory) |
-| 按语义相似度检索的短事实记录             | [Mem0 记录记忆](standalone-memory.md#record-memories)     |
+| 业务需求                                 | 推荐方案                                                             |
+| ---------------------------------------- | -------------------------------------------------------------------- |
+| 团队共享知识、会话交接笔记与候选差异审查 | [记忆空间（Memory Spaces）](#memory-spaces)                          |
+| 绑定到特定线程的独立版本化文件树         | [独立文件记忆](standalone-memory.md#create-a-file-memory)            |
+| 按语义相似度检索的短事实记录             | [Mem0 或 Supermemory 记录记忆](standalone-memory.md#record-memories) |
 
 ## 记忆空间（Memory Spaces）
 
