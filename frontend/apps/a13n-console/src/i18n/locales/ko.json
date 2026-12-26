@@ -13,7 +13,7 @@
   "All types": "모든 유형",
   "Authentication mode": "인증 방식",
   "Changing configuration requires a complete replacement credential.": "구성을 변경하려면 새 자격 증명을 모두 입력해야 합니다.",
-  "Check the configuration and complete all required credential fields.": "구성을 확인하고 필수 자격 증명 필드를 모두 입력하세요.",
+  "The saved configuration changed. Review it and re-enter the credential.": "저장된 구성이 변경되었습니다. 구성을 확인하고 자격 증명을 다시 입력하세요.",
   "Check the secret store list before creating another store.": "새 저장소를 만들기 전에 시크릿 저장소 목록을 확인하세요.",
   "Connect a workspace secret store or use an operator profile.": "워크스페이스의 시크릿 저장소를 연결하거나 운영자 프로필을 사용하세요.",
   "Connect external secret managers for egress credentials.": "송신 자격 증명에 사용할 외부 시크릿 관리 서비스를 연결합니다.",

@@ -13,7 +13,7 @@
   "All types": "Todos os tipos",
   "Authentication mode": "Modo de autenticação",
   "Changing configuration requires a complete replacement credential.": "Para alterar a configuração, informe todas as credenciais de substituição.",
-  "Check the configuration and complete all required credential fields.": "Confira a configuração e preencha todos os campos obrigatórios das credenciais.",
+  "The saved configuration changed. Review it and re-enter the credential.": "A configuração salva mudou. Revise-a e insira novamente a credencial.",
   "Check the secret store list before creating another store.": "Confira a lista de repositórios antes de criar outro.",
   "Connect a workspace secret store or use an operator profile.": "Conecte um repositório ao espaço de trabalho ou use um perfil de operador.",
   "Connect external secret managers for egress credentials.": "Conecte gerenciadores externos de segredos para credenciais de saída.",

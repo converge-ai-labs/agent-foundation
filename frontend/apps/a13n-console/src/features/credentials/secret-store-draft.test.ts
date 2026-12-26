@@ -3,6 +3,7 @@ import {
   configurationChanged,
   storeConnection,
   storeMetadata,
+  workspaceConfigurationSchema,
   workspaceCredentialSchema,
 } from "./secret-store-draft";
 import type { SecretStore, SecretStoreType } from "./secret-stores-api";
@@ -69,18 +70,18 @@ it("compares effective config without treating defaults or object order as a rep
 });
 
 it("requires a complete nested credential with a valid config", () => {
-  expect(
+  expect(() =>
     storeConnection(definition, reviewed.config, {
       auth: { role: "automation" },
     }),
-  ).toBeUndefined();
-  expect(
+  ).toThrow(/required property 'secret'/);
+  expect(() =>
     storeConnection(
       definition,
       {},
       { auth: { role: "automation", secret: "fixture" } },
     ),
-  ).toBeUndefined();
+  ).toThrow(/required property 'endpoint'/);
   expect(
     storeConnection(definition, reviewed.config, {
       auth: { role: "automation", secret: "fixture" },
@@ -92,6 +93,97 @@ it("requires a complete nested credential with a valid config", () => {
   expect(
     storeMetadata({ ...reviewed, name: " Test ", enabled: false }, reviewed),
   ).toEqual({ enabled: false });
+});
+
+it.each([
+  ["doppler", "config"],
+  ["bitwarden_sm", "project_id"],
+  ["onepassword_connect", "vault_id"],
+  ["onepassword_sdk", "vault_id"],
+])(
+  "requires the %s workspace container without changing the profile schema",
+  (type, field) => {
+    const rawField = {
+      anyOf: [{ type: "string", minLength: 1 }, { type: "null" }],
+      default: null,
+    };
+    const backend = {
+      ...definition,
+      type,
+      configuration_schema: {
+        type: "object",
+        properties: { [field]: rawField },
+      },
+    };
+    const credential = { auth: { role: "automation", secret: "fixture" } };
+    expect(workspaceConfigurationSchema(backend)).toMatchObject({
+      required: [field],
+      properties: { [field]: { type: "string", minLength: 1 } },
+    });
+    expect(backend.configuration_schema.properties[field]).toBe(rawField);
+    expect(() => storeConnection(backend, {}, credential)).toThrow(
+      `required property '${field}'`,
+    );
+    expect(() =>
+      storeConnection(backend, { [field]: null }, credential),
+    ).toThrow(/must be string/);
+    expect(
+      storeConnection(backend, { [field]: "workspace-container" }, credential)
+        .config,
+    ).toEqual({ [field]: "workspace-container" });
+  },
+);
+
+it("requires static source keys for workspace AWS AssumeRole", () => {
+  const credentialSchema = {
+    $defs: {
+      AwsKey: {
+        type: "object",
+        required: ["mode", "access_key_id", "secret_access_key"],
+        properties: {
+          mode: { const: "static" },
+          access_key_id: { type: "string" },
+          secret_access_key: { type: "string" },
+        },
+      },
+      AwsAssumeRole: {
+        type: "object",
+        required: ["mode", "role_arn"],
+        properties: {
+          mode: { const: "assume_role" },
+          role_arn: { type: "string" },
+          source: {
+            anyOf: [{ $ref: "#/$defs/AwsKey" }, { type: "null" }],
+            default: null,
+          },
+        },
+      },
+    },
+    oneOf: [{ $ref: "#/$defs/AwsKey" }, { $ref: "#/$defs/AwsAssumeRole" }],
+  };
+  const type = {
+    ...definition,
+    type: "aws_secrets_manager",
+    credential_schema: credentialSchema,
+  };
+  const assumeRole = { mode: "assume_role", role_arn: "test-role" };
+  expect(() => storeConnection(type, reviewed.config, assumeRole)).toThrow(
+    /settings\/source must have required property 'access_key_id'/,
+  );
+  expect(() =>
+    storeConnection(type, reviewed.config, { ...assumeRole, source: null }),
+  ).toThrow(/source must be object/);
+  const sourced = {
+    ...assumeRole,
+    source: {
+      mode: "static",
+      access_key_id: "test-key",
+      secret_access_key: "test-secret",
+    },
+  };
+  expect(storeConnection(type, reviewed.config, sourced).credential).toEqual(
+    sourced,
+  );
 });
 
 it("filters operator-only identity and marks the GCP service-account PEM as multiline", () => {

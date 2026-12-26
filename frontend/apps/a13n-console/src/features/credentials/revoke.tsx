@@ -109,7 +109,7 @@ function RevokeForm({
     >
       <p className={styles.note}>
         {t(
-          "Prevents new use and removes the stored token. Active Sessions remove it asynchronously. This cannot be undone.",
+          "Prevents new use and removes the saved token or reference. Active Sessions remove access asynchronously. This cannot be undone.",
         )}
       </p>
       <div className={styles.summary}>

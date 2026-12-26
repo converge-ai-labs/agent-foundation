@@ -27,7 +27,7 @@ import {
 import { AppBadge } from "../../shared/identity";
 import { Page, PageActions, useTabParam } from "../../shared/page";
 import shared from "../../shared/shared.module.css";
-import { CredentialSource, useCredentialStoreNames } from "./credential-source";
+import { CredentialSource, useCredentialStores } from "./credential-source";
 import { SecretStoresPage } from "./secret-stores-page";
 import { credentialQueries } from "./api";
 import { useCredentialEditor } from "./editor";
@@ -65,19 +65,20 @@ function EgressCredentialsPage() {
   const term = search.trim().toLocaleLowerCase(),
     filtered = !!term || state !== "all" || !!appId;
   const page = useCursor({ term, state, appId });
+  const storeDirectory = useCredentialStores(true);
+  const stores = storeDirectory.data;
+  const searchNeedsStores = !!term && !stores;
   const query = useQuery({
     ...credentialQueries(client, workspace.id).list(
       page.cursor,
       term,
       state,
       appId,
+      stores,
     ),
-    enabled: can("read"),
+    enabled: can("read") && !searchNeedsStores,
   });
   const rows = query.data?.items ?? [];
-  const stores = useCredentialStoreNames(
-    rows.some((row) => row.source === "external" && !!row.secret_store_id),
-  );
   const editor = useCredentialEditor({
     operation: { kind: "create" },
     onSaved: (saved) => void navigate(`${basePath}/credentials/${saved.id}`),
@@ -117,7 +118,12 @@ function EgressCredentialsPage() {
         <ComposerAction target={{ kind: "credentials" }} />
         {create}
       </PageActions>
-      {query.isPending ? (
+      {searchNeedsStores && storeDirectory.error ? (
+        <ErrorNotice
+          error={storeDirectory.error}
+          retry={() => void storeDirectory.refetch()}
+        />
+      ) : searchNeedsStores || query.isPending ? (
         <Loading variant="table" columns={6} />
       ) : query.error ? (
         <ErrorNotice error={query.error} retry={() => void query.refetch()} />

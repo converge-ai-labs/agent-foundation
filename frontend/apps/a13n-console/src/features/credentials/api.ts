@@ -51,25 +51,37 @@ export function credentialQueries(client: Client, workspaceId: string) {
       term: string,
       state: string,
       appId?: string,
-    ) =>
-      queryOptions({
-        queryKey: [...keys.lists, cursor, term, state, appId],
+      stores?: Pick<Schema["SecretStore"], "id" | "name">[],
+    ) => {
+      const matchingStoreIds = term
+        ? (stores ?? [])
+            .filter((store) => matchesSearch(term, store.name))
+            .map((store) => store.id)
+        : [];
+      return queryOptions({
+        queryKey: [...keys.lists, cursor, term, state, appId, matchingStoreIds],
         queryFn: ({ signal }) =>
           matchingPage(
             (next, limit) => read(signal, next, limit, appId),
             cursor,
             term || state !== "all"
               ? (item) =>
-                  matchesSearch(
+                  (matchesSearch(
                     term,
                     item.name,
                     item.description,
+                    item.id,
+                    item.source,
+                    item.secret_store_id,
                     ...item.allowed_hosts,
-                  ) &&
+                  ) ||
+                    (item.secret_store_id !== null &&
+                      matchingStoreIds.includes(item.secret_store_id))) &&
                   (state === "all" || item.state === state)
               : undefined,
           ),
-      }),
+      });
+    },
     item: (id: string) =>
       queryOptions({
         queryKey: keys.item(id),

@@ -65,13 +65,18 @@ it("requires the selected store and a key, and sends only populated selector fie
   };
   expect(secretReference({ ...draft, storeId: "" }, false)).toBeUndefined();
   expect(secretReference({ ...draft, key: " " }, false)).toBeUndefined();
-  expect(secretReference(draft, true)).toBeUndefined();
-  expect(secretReference(draft, false)).toEqual({
+  expect(secretReference({ ...draft, field: " " }, true)).toBeUndefined();
+  expect(
+    secretReference(
+      { ...draft, key: " agents/ci ", field: " ", version: " " },
+      false,
+    ),
+  ).toEqual({
     store_id: "sstore_a",
     key: "agents/ci",
   });
   expect(
-    secretReference({ ...draft, field: "token", version: "3" }, true),
+    secretReference({ ...draft, field: " token ", version: " 3 " }, true),
   ).toEqual({
     store_id: "sstore_a",
     key: "agents/ci",

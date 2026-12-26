@@ -13,7 +13,7 @@
   "All types": "すべての種類",
   "Authentication mode": "認証モード",
   "Changing configuration requires a complete replacement credential.": "設定を変更するには、新しい認証情報をすべて入力してください。",
-  "Check the configuration and complete all required credential fields.": "設定を確認し、認証情報の必須項目をすべて入力してください。",
+  "The saved configuration changed. Review it and re-enter the credential.": "保存済みの設定が変更されました。設定を確認し、認証情報を入力し直してください。",
   "Check the secret store list before creating another store.": "再作成する前にシークレットストアの一覧を確認してください。",
   "Connect a workspace secret store or use an operator profile.": "ワークスペースのストアを接続するか、運用者プロファイルを使います。",
   "Connect external secret managers for egress credentials.": "エグレス認証情報用の外部シークレット管理サービスを接続します。",

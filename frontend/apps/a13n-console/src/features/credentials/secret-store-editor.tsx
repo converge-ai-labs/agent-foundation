@@ -24,11 +24,15 @@ import {
 } from "../../shared/forms";
 import shared from "../../shared/shared.module.css";
 import { hasFields } from "../providers/schemas";
+import { credentialKeys } from "./api";
 import styles from "./credentials.module.css";
 import {
   configurationChanged,
+  rebaseConnectionConfiguration,
+  sameConfiguration,
   storeConnection,
   storeMetadata,
+  workspaceConfigurationSchema,
   workspaceCredentialSchema,
   type StoreDraft,
 } from "./secret-store-draft";
@@ -72,12 +76,20 @@ export function SecretStoreEditor({
           <ErrorNotice error={types.error} retry={() => void types.refetch()} />
         )
       ) : (
-        <SecretStoreForm
-          initial={store}
-          types={types.data ?? []}
-          onClose={onClose}
-          onPendingChange={onPendingChange}
-        />
+        <>
+          {store?.profile === null && types.error && (
+            <ErrorNotice
+              error={types.error}
+              retry={() => void types.refetch()}
+            />
+          )}
+          <SecretStoreForm
+            initial={store}
+            types={types.data ?? []}
+            onClose={onClose}
+            onPendingChange={onPendingChange}
+          />
+        </>
       )}
     </ModalFrame>
   );
@@ -116,8 +128,14 @@ function SecretStoreForm({
   const [replacing, setReplacing] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>();
-  const [invalidConnection, setInvalidConnection] = useState(false);
+  const [validationError, setValidationError] = useState<string>();
+  const [reloadError, setReloadError] = useState<unknown>();
+  const [connectionReset, setConnectionReset] = useState(false);
   const definition = types.find((item) => item.type === type);
+  const configurationSchema = useMemo(
+    () => definition && workspaceConfigurationSchema(definition),
+    [definition],
+  );
   const credentialSchema = useMemo(
     () => definition && workspaceCredentialSchema(definition),
     [definition],
@@ -140,14 +158,24 @@ function SecretStoreForm({
       (!basis && (!definition || (profileMode && !profile)))
     )
       return;
-    const connection =
-      needsConnection && definition
-        ? storeConnection(definition, config, credential)
-        : undefined;
-    setInvalidConnection(needsConnection && !connection);
-    if (needsConnection && !connection) return;
+    let connection: ReturnType<typeof storeConnection> | undefined;
+    setValidationError(undefined);
+    if (needsConnection) {
+      if (!definition) return;
+      try {
+        connection = storeConnection(definition, config, credential);
+      } catch (failure) {
+        setValidationError(
+          failure instanceof Error
+            ? failure.message
+            : t("Enter a JSON object."),
+        );
+        return;
+      }
+    }
     const metadata = storeMetadata(draft, basis);
-    setCredential({});
+    const affectsCredentials =
+      basis && (connection || metadata.enabled !== undefined);
     setPending(true);
     onPendingChange(true);
     setError(undefined);
@@ -180,12 +208,23 @@ function SecretStoreForm({
           }),
         );
       }
+      setCredential({});
       cache.setQueryData(queries.item(saved.id).queryKey, saved);
       void cache.invalidateQueries({ queryKey: queries.root });
+      if (affectsCredentials)
+        void cache.invalidateQueries({
+          queryKey: credentialKeys(workspace.id).root,
+        });
       onClose();
     } catch (failure) {
       if (!(failure instanceof ApiError) || failure.status >= 500) {
-        await cache.invalidateQueries({ queryKey: queries.root });
+        await Promise.all([
+          cache.invalidateQueries({ queryKey: queries.root }),
+          affectsCredentials &&
+            cache.invalidateQueries({
+              queryKey: credentialKeys(workspace.id).root,
+            }),
+        ]);
       }
       setError(failure);
     } finally {
@@ -196,6 +235,7 @@ function SecretStoreForm({
 
   async function reload(reviewed: SecretStore) {
     setPending(true);
+    setReloadError(undefined);
     try {
       const latest = data(
         await http.GET("/api/v1/secret-stores/{store_id}", {
@@ -208,22 +248,20 @@ function SecretStoreForm({
         enabled: latest.enabled,
         ...storeMetadata(draft, reviewed),
       });
-      // Keep the changed config fields; refresh any fields the user left alone.
-      const edited = Object.fromEntries(
-        Object.entries(config).filter(
-          ([key, value]) => value !== reviewed.config[key],
-        ),
-      );
-      const cleared = Object.keys(reviewed.config).filter(
-        (key) => !Object.hasOwn(config, key),
-      );
-      const next = { ...latest.config, ...edited };
-      for (const key of cleared) delete next[key];
-      setConfig(next);
+      if (!profileMode && !sameConfiguration(latest.config, reviewed.config)) {
+        // Draft authentication belongs to the previous connection.
+        setConfig(
+          rebaseConnectionConfiguration(config, reviewed.config, latest.config),
+        );
+        setCredential({});
+        setReplacing(needsConnection);
+        setConnectionReset(needsConnection);
+      }
+      setValidationError(undefined);
       setBasis(latest);
       setError(undefined);
-    } catch {
-      setError(new Error());
+    } catch (failure) {
+      setReloadError(failure);
     } finally {
       setPending(false);
     }
@@ -231,7 +269,7 @@ function SecretStoreForm({
 
   return (
     <form className={shared.form} onSubmit={(event) => void submit(event)}>
-      <fieldset className={styles.fields} disabled={pending}>
+      <fieldset className={styles.fields} disabled={pending || stale}>
         <FormSection title={t("Basic information")}>
           <FormField label={t("Name")}>
             <Input
@@ -270,7 +308,7 @@ function SecretStoreForm({
                 setProfile("");
                 setConfig({});
                 setCredential({});
-                setInvalidConnection(false);
+                setValidationError(undefined);
               }}
             />
           )}
@@ -294,7 +332,7 @@ function SecretStoreForm({
                   onValueChange={(next) => {
                     setMode(next);
                     setCredential({});
-                    setInvalidConnection(false);
+                    setValidationError(undefined);
                   }}
                   options={[
                     { value: "credential", label: t("Workspace credential") },
@@ -337,6 +375,13 @@ function SecretStoreForm({
             )}
             {needsConnection && credentialSchema && (
               <>
+                {connectionReset && (
+                  <p className={styles.note}>
+                    {t(
+                      "The saved configuration changed. Review it and re-enter the credential.",
+                    )}
+                  </p>
+                )}
                 {basis && (
                   <p className={styles.note}>
                     {t(
@@ -361,6 +406,8 @@ function SecretStoreForm({
                     onClick={() => {
                       setReplacing(false);
                       setCredential({});
+                      setConnectionReset(false);
+                      setValidationError(undefined);
                     }}
                   >
                     {t("Keep saved credential")}
@@ -371,25 +418,24 @@ function SecretStoreForm({
           </FormSection>
         )}
         {!profileMode &&
-          definition &&
-          hasFields(definition.configuration_schema) && (
+          configurationSchema &&
+          hasFields(configurationSchema) && (
             <FormSection title={t("Configuration")}>
               <SchemaFields
                 key={type}
-                schema={definition.configuration_schema}
+                schema={configurationSchema}
                 value={config}
                 onChange={setConfig}
               />
             </FormSection>
           )}
       </fieldset>
-      {invalidConnection && (
-        <p role="alert">
-          {t(
-            "Check the configuration and complete all required credential fields.",
-          )}
+      {validationError && (
+        <p role="alert" className={styles.error}>
+          {validationError}
         </p>
       )}
+      <ErrorNotice error={reloadError} />
       {stale || unconfirmed ? (
         <ConflictNotice
           title={t(
@@ -403,7 +449,7 @@ function SecretStoreForm({
           recover={
             basis
               ? {
-                  label: t("Load current version and keep my edits"),
+                  label: t("Load current version"),
                   pending,
                   onClick: () => void reload(basis),
                 }
@@ -426,7 +472,7 @@ function SecretStoreForm({
           <SwitchField
             label={t("Enabled")}
             checked={draft.enabled}
-            disabled={pending}
+            disabled={pending || stale}
             onCheckedChange={(enabled) => setDraft({ ...draft, enabled })}
           />
         }

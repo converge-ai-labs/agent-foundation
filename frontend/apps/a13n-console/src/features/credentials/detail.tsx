@@ -18,7 +18,7 @@ import shared from "../../shared/shared.module.css";
 import { credentialQueries, type Credential } from "./api";
 import { useCredentialEditor } from "./editor";
 import { CredentialRefresh } from "./credential-refresh";
-import { CredentialSource, useCredentialStoreNames } from "./credential-source";
+import { CredentialSource, useCredentialStores } from "./credential-source";
 import { CredentialSessions } from "./sessions";
 import { RevokeCredential } from "./revoke";
 import styles from "./credentials.module.css";
@@ -115,7 +115,7 @@ function CredentialActions({ credential }: { credential: Credential }) {
 function CredentialConfiguration({ credential }: { credential: Credential }) {
   const { t } = useTranslation(),
     { can } = useWorkspace();
-  const stores = useCredentialStoreNames(
+  const { data: stores } = useCredentialStores(
     credential.source === "external" && !!credential.secret_store_id,
   );
   return (

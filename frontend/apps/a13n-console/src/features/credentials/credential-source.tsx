@@ -10,13 +10,13 @@ import type { SecretReferenceDraft } from "./draft";
 import styles from "./credentials.module.css";
 import { secretStoreQueries, type SecretStore } from "./secret-stores-api";
 
-export function useCredentialStoreNames(enabled: boolean) {
+export function useCredentialStores(enabled: boolean) {
   const client = useClient();
   const { workspace, can } = useWorkspace();
   return useQuery({
     ...secretStoreQueries(client, workspace.id).directory(),
     enabled: enabled && can("read"),
-  }).data;
+  });
 }
 
 export function CredentialSource({
@@ -92,6 +92,7 @@ export function SecretReferenceFields({
         options={stores.map((store) => ({
           value: store.id,
           label: store.name,
+          hint: store.id,
         }))}
       />
       {!storeSelected && invalid && (

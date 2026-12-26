@@ -13,7 +13,7 @@
   "All types": "All types",
   "Authentication mode": "Authentication mode",
   "Changing configuration requires a complete replacement credential.": "Changing configuration requires a complete replacement credential.",
-  "Check the configuration and complete all required credential fields.": "Check the configuration and complete all required credential fields.",
+  "The saved configuration changed. Review it and re-enter the credential.": "The saved configuration changed. Review it and re-enter the credential.",
   "Check the secret store list before creating another store.": "Check the secret store list before creating another store.",
   "Connect a workspace secret store or use an operator profile.": "Connect a workspace secret store or use an operator profile.",
   "Connect external secret managers for egress credentials.": "Connect external secret managers for egress credentials.",

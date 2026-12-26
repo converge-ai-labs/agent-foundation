@@ -13,7 +13,7 @@
   "All types": "सभी प्रकार",
   "Authentication mode": "प्रमाणीकरण का तरीका",
   "Changing configuration requires a complete replacement credential.": "कॉन्फ़िगरेशन बदलने के लिए सभी नए क्रेडेंशियल देने होंगे।",
-  "Check the configuration and complete all required credential fields.": "कॉन्फ़िगरेशन जाँचें और क्रेडेंशियल के सभी ज़रूरी फ़ील्ड भरें।",
+  "The saved configuration changed. Review it and re-enter the credential.": "सहेजा गया कॉन्फ़िगरेशन बदल गया है। उसकी समीक्षा करें और क्रेडेंशियल दोबारा दर्ज करें।",
   "Check the secret store list before creating another store.": "नया स्टोर बनाने से पहले सीक्रेट स्टोर की सूची देखें।",
   "Connect a workspace secret store or use an operator profile.": "वर्कस्पेस का सीक्रेट स्टोर कनेक्ट करें या ऑपरेटर प्रोफ़ाइल इस्तेमाल करें।",
   "Connect external secret managers for egress credentials.": "इग्रेस क्रेडेंशियल के लिए बाहरी सीक्रेट मैनेजर कनेक्ट करें।",

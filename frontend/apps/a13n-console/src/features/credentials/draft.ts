@@ -70,16 +70,14 @@ export function secretReference(
   draft: SecretReferenceDraft,
   requiresField: boolean,
 ) {
-  if (
-    !draft.storeId ||
-    !draft.key.trim() ||
-    (requiresField && !draft.field.trim())
-  )
-    return undefined;
+  const key = draft.key.trim(),
+    field = draft.field.trim(),
+    version = draft.version.trim();
+  if (!draft.storeId || !key || (requiresField && !field)) return undefined;
   return {
     store_id: draft.storeId,
-    key: draft.key,
-    ...(draft.field ? { field: draft.field } : {}),
-    ...(draft.version ? { version: draft.version } : {}),
+    key,
+    ...(field ? { field } : {}),
+    ...(version ? { version } : {}),
   };
 }

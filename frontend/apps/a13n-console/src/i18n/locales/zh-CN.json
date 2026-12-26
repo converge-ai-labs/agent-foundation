@@ -13,7 +13,7 @@
   "All types": "所有类型",
   "Authentication mode": "认证方式",
   "Changing configuration requires a complete replacement credential.": "更改配置时，需要提交完整的新凭据。",
-  "Check the configuration and complete all required credential fields.": "检查配置并填写所有必填的凭据字段。",
+  "The saved configuration changed. Review it and re-enter the credential.": "已保存的配置发生了变化。请核对配置并重新输入凭据。",
   "Check the secret store list before creating another store.": "再次创建前，请先查看机密存储列表。",
   "Connect a workspace secret store or use an operator profile.": "连接工作空间的机密存储，或使用运维配置档案。",
   "Connect external secret managers for egress credentials.": "连接供出站凭据使用的外部机密管理器。",
