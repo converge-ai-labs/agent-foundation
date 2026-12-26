@@ -154,7 +154,7 @@ enum PingState {
     Queued,
     Flushing {
         dispatched_at: tokio::time::Instant,
-        pong_at: Option<tokio::time::Instant>,
+        pong_at: Option<(tokio::time::Instant, bool)>,
     },
     InFlight {
         dispatched_at: tokio::time::Instant,
@@ -164,7 +164,7 @@ enum PingState {
 
 struct InFlightPing {
     nonce: [u8; 8],
-    is_data_batch: bool,
+    data_bytes: usize,
     solo: bool,
     state: PingState,
 }
@@ -230,13 +230,42 @@ impl Heartbeat {
         !self.has_unsent_ping() && self.inflight.len() < MAX_DATA_WINDOW_BATCHES
     }
 
+    fn inflight_data_bytes(&self) -> usize {
+        self.inflight.iter().fold(0_usize, |total, entry| {
+            total.saturating_add(entry.data_bytes)
+        })
+    }
+
+    fn window_budget_bytes(&self) -> usize {
+        self.window_batches.saturating_mul(DATA_BATCH_BYTES)
+    }
+
+    fn window_utilized(&self) -> bool {
+        self.inflight.len() >= self.window_batches
+            || self.inflight_data_bytes() >= self.window_budget_bytes()
+    }
+
+    fn should_queue_data_ping(&self, unpinged_data_bytes: usize) -> bool {
+        unpinged_data_bytes > 0
+            && self.can_queue_data_ping()
+            && (unpinged_data_bytes >= DATA_BATCH_BYTES
+                || self
+                    .inflight_data_bytes()
+                    .saturating_add(unpinged_data_bytes)
+                    >= self.window_budget_bytes())
+    }
+
     fn can_send_data(&self, unpinged_data_bytes: usize) -> bool {
         unpinged_data_bytes < DATA_BATCH_BYTES
             && !self.has_unsent_ping()
             && self.inflight.len() < self.window_batches
+            && self
+                .inflight_data_bytes()
+                .saturating_add(unpinged_data_bytes)
+                < self.window_budget_bytes()
     }
 
-    fn queue_ping(&mut self, is_data_batch: bool) {
+    fn queue_ping(&mut self, data_bytes: usize) {
         debug_assert!(!self.has_unsent_ping());
         let mut nonce = random_bytes();
         while self.inflight.iter().any(|entry| entry.nonce == nonce) {
@@ -245,18 +274,19 @@ impl Heartbeat {
         let solo = self.inflight.is_empty();
         self.inflight.push_back(InFlightPing {
             nonce,
-            is_data_batch,
+            data_bytes,
             solo,
             state: PingState::Queued,
         });
     }
 
     fn start(&mut self) {
-        self.queue_ping(false);
+        self.queue_ping(0);
     }
 
-    fn queue_data_ping(&mut self) {
-        self.queue_ping(true);
+    fn queue_data_ping(&mut self, data_bytes: usize) {
+        debug_assert!(data_bytes > 0);
+        self.queue_ping(data_bytes);
     }
 
     fn take_ping(&mut self) -> Option<Vec<u8>> {
@@ -281,12 +311,10 @@ impl Heartbeat {
         else {
             return;
         };
-        let window_full =
-            self.inflight[index].is_data_batch && self.inflight.len() >= self.window_batches;
         match self.inflight[index].state {
             PingState::Flushing {
                 dispatched_at,
-                pong_at: Some(received_at),
+                pong_at: Some((received_at, window_full)),
             } => {
                 let entry = self.inflight.remove(index).expect("indexed flushing ping");
                 let sample = received_at.saturating_duration_since(dispatched_at);
@@ -294,7 +322,7 @@ impl Heartbeat {
                     received_at,
                     sample,
                     entry.solo,
-                    entry.is_data_batch,
+                    entry.data_bytes > 0,
                     window_full,
                 );
             }
@@ -313,26 +341,30 @@ impl Heartbeat {
 
     fn receive(&mut self, payload: &[u8]) -> bool {
         let now = tokio::time::Instant::now();
-        let Some(front) = self.inflight.front_mut() else {
+        let Some(index) = self.inflight.iter().position(|entry| {
+            !matches!(entry.state, PingState::Queued) && entry.nonce.as_slice() == payload
+        }) else {
             return false;
         };
-        if front.nonce.as_slice() != payload {
-            return false;
-        }
-        match &mut front.state {
+        let window_full = self.inflight[index].data_bytes > 0 && self.window_utilized();
+        match &mut self.inflight[index].state {
             PingState::Queued => false,
             PingState::Flushing { pong_at, .. } => {
                 if pong_at.is_none() {
-                    *pong_at = Some(now);
+                    *pong_at = Some((now, window_full));
                 }
+                // RFC 6455 §5.5.3 allows a single Pong for the latest processed Ping;
+                // older in-flight Pings on the same ordered stream are implicitly acked.
+                self.inflight.drain(..index);
                 false
             }
             PingState::InFlight { dispatched_at, .. } => {
                 let dispatched_at = *dispatched_at;
-                let window_full = front.is_data_batch && self.inflight.len() >= self.window_batches;
-                let entry = self.inflight.pop_front().expect("front in-flight ping");
+                let solo = self.inflight[index].solo;
+                let is_data_batch = self.inflight[index].data_bytes > 0;
+                self.inflight.drain(..=index);
                 let sample = now.saturating_duration_since(dispatched_at);
-                self.record_rtt(now, sample, entry.solo, entry.is_data_batch, window_full);
+                self.record_rtt(now, sample, solo, is_data_batch, window_full);
                 true
             }
         }
@@ -773,9 +805,9 @@ async fn serve_connection<
     let mut control_burst = 0_usize;
     let mut unpinged_data_bytes = 0_usize;
     let outcome = loop {
-        if unpinged_data_bytes >= DATA_BATCH_BYTES && heartbeat.can_queue_data_ping() {
-            unpinged_data_bytes = 0;
-            heartbeat.queue_data_ping();
+        if heartbeat.should_queue_data_ping(unpinged_data_bytes) {
+            let batch_bytes = std::mem::take(&mut unpinged_data_bytes);
+            heartbeat.queue_data_ping(batch_bytes);
         }
         let data_ready = heartbeat.can_send_data(unpinged_data_bytes);
         if writer.idle() {
@@ -1738,7 +1770,7 @@ mod tests {
             let mut nonces = Vec::with_capacity(target);
             for _ in 0..target {
                 assert!(heartbeat.can_send_data(0));
-                heartbeat.queue_data_ping();
+                heartbeat.queue_data_ping(DATA_BATCH_BYTES);
                 let nonce = heartbeat.take_ping().unwrap();
                 heartbeat.sent();
                 nonces.push(nonce);
@@ -1756,7 +1788,7 @@ mod tests {
         // One more full 16-batch flight stays capped at MAX_DATA_WINDOW_BATCHES (1 MiB).
         let mut nonces = Vec::with_capacity(MAX_DATA_WINDOW_BATCHES);
         for _ in 0..MAX_DATA_WINDOW_BATCHES {
-            heartbeat.queue_data_ping();
+            heartbeat.queue_data_ping(DATA_BATCH_BYTES);
             nonces.push(heartbeat.take_ping().unwrap());
             heartbeat.sent();
         }
@@ -1767,6 +1799,29 @@ mod tests {
             assert!(heartbeat.receive(nonce));
         }
         assert_eq!(heartbeat.window_batches, MAX_DATA_WINDOW_BATCHES);
+
+        // Sub-64 KiB (48 KiB) frames pair into 96 KiB batches, yet total unacknowledged
+        // bytes still stop at the 1 MiB window ceiling (plus at most the frame just sent).
+        let frame_48k = 48 * 1024;
+        let max_window_bytes = MAX_DATA_WINDOW_BATCHES * DATA_BATCH_BYTES;
+        let mut unpinged = 0_usize;
+        let mut total_sent = 0_usize;
+        while heartbeat.can_send_data(unpinged) {
+            unpinged += frame_48k;
+            total_sent += frame_48k;
+            if heartbeat.should_queue_data_ping(unpinged) {
+                heartbeat.queue_data_ping(std::mem::take(&mut unpinged));
+                let _ = heartbeat.take_ping().unwrap();
+                heartbeat.sent();
+            }
+        }
+        assert_eq!(unpinged, 0);
+        assert!(heartbeat.inflight.len() < MAX_DATA_WINDOW_BATCHES);
+        assert!(total_sent >= max_window_bytes);
+        assert!(
+            total_sent < max_window_bytes + frame_48k,
+            "48 KiB frames must stop at 1 MiB + <1 frame ({total_sent} bytes), never 1.5 MiB"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1785,7 +1840,7 @@ mod tests {
             let count = heartbeat.window_batches;
             let mut nonces = Vec::new();
             for _ in 0..count {
-                heartbeat.queue_data_ping();
+                heartbeat.queue_data_ping(DATA_BATCH_BYTES);
                 nonces.push(heartbeat.take_ping().unwrap());
                 heartbeat.sent();
             }
@@ -1797,11 +1852,11 @@ mod tests {
         assert_eq!(heartbeat.window_batches, 4);
 
         // Continuous pipelined (non-solo) 45 ms samples over > MIN_RTT_WINDOW must not inflate min_rtt.
-        heartbeat.queue_data_ping();
+        heartbeat.queue_data_ping(DATA_BATCH_BYTES);
         let mut pending = heartbeat.take_ping().unwrap();
         heartbeat.sent();
         for _ in 0..300 {
-            heartbeat.queue_data_ping();
+            heartbeat.queue_data_ping(DATA_BATCH_BYTES);
             let next = heartbeat.take_ping().unwrap();
             heartbeat.sent();
             tokio::time::advance(Duration::from_millis(45)).await;
@@ -1818,7 +1873,7 @@ mod tests {
         // Congestion spike (queue_delay = 55 ms > 35 ms) drains window_batches down to 1.
         let mut congested = Vec::new();
         for _ in 0..4 {
-            heartbeat.queue_data_ping();
+            heartbeat.queue_data_ping(DATA_BATCH_BYTES);
             congested.push(heartbeat.take_ping().unwrap());
             heartbeat.sent();
         }
@@ -1830,7 +1885,7 @@ mod tests {
 
         // Upward route shift to 80 ms base RTT: solo batches refresh min_rtt after MIN_RTT_WINDOW.
         for _ in 0..130 {
-            heartbeat.queue_data_ping();
+            heartbeat.queue_data_ping(DATA_BATCH_BYTES);
             let nonce = heartbeat.take_ping().unwrap();
             heartbeat.sent();
             tokio::time::advance(Duration::from_millis(80)).await;
@@ -1847,37 +1902,60 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn pipelined_pongs_enforce_fifo_matching_and_oldest_ping_deadline() {
+    async fn pipelined_pongs_support_cumulative_ack_and_oldest_ping_deadline() {
         use super::*;
         let mut heartbeat = Heartbeat::default();
         let start = tokio::time::Instant::now();
 
-        heartbeat.queue_data_ping();
+        heartbeat.queue_data_ping(DATA_BATCH_BYTES);
         let first = heartbeat.take_ping().unwrap();
         heartbeat.sent();
 
         tokio::time::advance(Duration::from_secs(5)).await;
-        heartbeat.queue_data_ping();
+        heartbeat.queue_data_ping(DATA_BATCH_BYTES);
         let second = heartbeat.take_ping().unwrap();
         heartbeat.sent();
 
+        // A queued-only 3rd Ping has not hit the wire yet and cannot be acknowledged early.
+        heartbeat.queue_data_ping(DATA_BATCH_BYTES);
+        let queued_nonce = heartbeat.inflight.back().unwrap().nonce;
+        assert!(!heartbeat.receive(&queued_nonce));
+
+        let third = heartbeat.take_ping().unwrap();
+
         assert_eq!(heartbeat.deadline(), Some(start + PONG_TIMEOUT));
         assert!(!heartbeat.receive(b"spoofed!"));
-        assert!(
-            !heartbeat.receive(&second),
-            "out-of-order Pong must not retire the older unacknowledged batch"
-        );
         assert_eq!(heartbeat.deadline(), Some(start + PONG_TIMEOUT));
 
-        assert!(heartbeat.receive(&first));
-        assert!(!heartbeat.receive(&first), "duplicate Pong is ignored");
-        assert_eq!(
-            heartbeat.deadline(),
-            Some(start + Duration::from_secs(5) + PONG_TIMEOUT)
-        );
+        // RFC 6455 §5.5.3: a coalesced Pong for `second` cumulatively retires `first` and `second`,
+        // leaving the flushing `third` Ping at the front.
+        tokio::time::advance(Duration::from_millis(25)).await;
         assert!(heartbeat.receive(&second));
+        assert!(!heartbeat.receive(&first), "already cumulatively retired");
+        assert!(!heartbeat.receive(&second), "duplicate Pong is ignored");
+        assert!(
+            heartbeat.deadline().is_none(),
+            "only the unflushed third Ping remains"
+        );
+
+        let third_sent_at = tokio::time::Instant::now();
+        heartbeat.sent();
+        assert_eq!(heartbeat.deadline(), Some(third_sent_at + PONG_TIMEOUT));
+        assert!(heartbeat.receive(&third));
         assert!(heartbeat.deadline().is_none());
         assert!(heartbeat.idle());
+
+        // Early coalesced Pong for a still-flushing newer Ping also retires older in-flight Pings.
+        heartbeat.queue_data_ping(DATA_BATCH_BYTES);
+        let older = heartbeat.take_ping().unwrap();
+        heartbeat.sent();
+        heartbeat.queue_data_ping(DATA_BATCH_BYTES);
+        let flushing = heartbeat.take_ping().unwrap();
+        assert!(!heartbeat.receive(&flushing));
+        assert!(!heartbeat.receive(&older), "older Ping was already drained");
+        heartbeat.sent();
+        assert!(heartbeat.idle());
+        assert!(heartbeat.deadline().is_none());
     }
 
     struct DropMaskedPongIo {
@@ -1935,7 +2013,7 @@ mod tests {
 
         let tempdir = tempfile::tempdir().unwrap();
         let mut config = Config::for_test("env-test");
-        config.default_working_directory = tempdir.path().to_str().unwrap().to_owned();
+        config.default_working_directory = crate::device_path::from_native(tempdir.path()).unwrap();
         config.limits.max_transfer_frame_bytes = 128 * 1024;
         let payload_path = tempdir.path().join("pipelined.bin");
         let total_bytes = 3 * DATA_BATCH_BYTES;
