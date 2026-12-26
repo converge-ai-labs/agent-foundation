@@ -38,7 +38,7 @@ type(scope): imperative summary
 
 Keep the subject concise without a trailing period. Describe material completed behavior or boundary changes in the body when needed; do not pad it with routine staging/formatting steps or require a fixed bullet count.
 
-Do not create empty or duplicate commits, add agent co-author trailers, or invent attribution. If hooks rewrite files, inspect and stage only intended changes before committing again. Rewrite existing history only when that operation is explicitly authorized.
+Do not create empty or duplicate commits, add agent co-author trailers, or invent attribution. When shipping a championed feature, preserve or add the champion's verified `Co-authored-by` trailer per [Champions](../../../CONTRIBUTING.md#champions). If hooks rewrite files, inspect and stage only intended changes before committing again. Rewrite existing history only when that operation is explicitly authorized.
 
 ## Push
 
