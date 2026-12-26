@@ -89,11 +89,8 @@ async def resolve_and_validate_ips(
 
 
 class SSRFGuardNetworkBackend(httpcore2.AutoBackend):
-    def __init__(self, private_network_access: PrivateNetworkAccess, *, metadata_ip: str | None = None) -> None:
+    def __init__(self, private_network_access: PrivateNetworkAccess) -> None:
         self.private_network_access = private_network_access
-        if metadata_ip is not None and ip_address(metadata_ip) not in _METADATA:
-            raise ValueError("Expected a known metadata address")
-        self.metadata_ip = metadata_ip
 
     async def connect_tcp(
         self,
@@ -103,11 +100,6 @@ class SSRFGuardNetworkBackend(httpcore2.AutoBackend):
         local_address: str | None = None,
         socket_options: Iterable[httpcore2.SOCKET_OPTION] | None = None,
     ) -> httpcore2.AsyncNetworkStream:
-        if self.metadata_ip is not None:
-            # An internal identity client owns exactly this numeric address and port. It never resolves DNS.
-            if host != self.metadata_ip or port != 80:
-                raise PrivateNetworkError("Connection left the pinned identity endpoint")
-            return await super().connect_tcp(host, port, timeout, local_address, socket_options)
         deadline = None if timeout is None else anyio.current_time() + timeout
         try:
             ips = await resolve_and_validate_ips(
