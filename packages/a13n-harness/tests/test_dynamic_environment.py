@@ -2318,6 +2318,20 @@ async def test_host_working_directory_supports_file_creation_without_mkdir_and_r
     assert (working / "value.txt").read_text() == "created"
 
 
+@pytest.mark.parametrize("suffix", ["/", "/."])
+async def test_host_write_rejects_directory_operand_without_creating_parents(tmp_path: Path, suffix: str) -> None:
+    runtime = create_environment_runtime(
+        mounts={"local": _local_mount(tmp_path, host_paths=True)}, default_mount="local"
+    )
+    bindings = RunBindings.embedded(environment=runtime)
+    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}) as env:
+        toolset = FileToolset(file_scopes=env)
+        ctx = cast(Any, SimpleNamespace(deps=SimpleNamespace(environment=env), capabilities={}))
+        result = await toolset.write(ctx, file_path=f"missing/report.txt{suffix}", content="not written")
+    assert result["ok"] is False and result["error"]["code"] == "environment_request_invalid"
+    assert not (tmp_path / "missing").exists()
+
+
 @pytest.mark.parametrize("custom_directory", [False, True])
 async def test_managed_large_json_result_spills_for_the_run_and_is_cleaned(
     tmp_path: Path, custom_directory: bool

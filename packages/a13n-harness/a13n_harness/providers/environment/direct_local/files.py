@@ -372,7 +372,7 @@ class LocalFileOperator:
                 if follow_final or self._directory_reference(path):
                     # Pathlib drops trailing separators and dots, and older Python
                     # versions can resolve file/.. differently from native stat.
-                    if ".." in candidate.parts or path.endswith(("/", "/.")):
+                    if ".." in candidate.parts or self._requires_directory(path) or self._directory_reference(path):
                         os.stat(path)
                     return candidate.resolve(strict=True)
                 if ".." in candidate.parent.parts:
@@ -410,6 +410,13 @@ class LocalFileOperator:
         if os.name == "nt":
             path = path.replace("\\", "/")
         return path.rstrip("/").rsplit("/", 1)[-1] in {"", ".", ".."}
+
+    def _requires_directory(self, path: str) -> bool:
+        return self._host_paths and path.endswith(("/", "\\") if os.name == "nt" else "/")
+
+    @staticmethod
+    def _terminal_separator_error() -> EnvironmentError:
+        return EnvironmentError("A terminal separator requires a directory entry.", code="environment_request_invalid")
 
     def _resolve_mutation(self, path: str, *, require_exists: bool = False) -> Path:
         if self._host_paths and self._directory_reference(path):
@@ -950,6 +957,9 @@ class LocalFileOperator:
         self._require_writable(destination_native)
         source_metadata = source_native.lstat()
         source_is_directory = stat_module.S_ISDIR(source_metadata.st_mode) and not _is_link(source_native)
+        destination_requires_directory = self._requires_directory(destination)
+        if not source_is_directory and (self._requires_directory(source) or destination_requires_directory):
+            raise self._terminal_separator_error()
         if source_is_directory:
             self._require_mutable_directory(source_metadata)
         if str(source_native) == str(destination_native):
@@ -963,6 +973,18 @@ class LocalFileOperator:
             if case_only:
                 _rename_no_replace(source_native, destination_native)
                 return
+        destination_metadata = None
+        if destination_requires_directory or replace:
+            try:
+                destination_metadata = destination_native.lstat()
+            except FileNotFoundError:
+                pass
+        if (
+            destination_requires_directory
+            and destination_metadata is not None
+            and (not stat_module.S_ISDIR(destination_metadata.st_mode) or _is_link(destination_native))
+        ):
+            raise self._terminal_separator_error()
         if destination_native.exists() and not replace:
             raise EnvironmentError("Move destination exists.", code="environment_conflict")
         if _is_link(destination_native):
@@ -970,10 +992,6 @@ class LocalFileOperator:
         if not replace:
             _rename_no_replace(source_native, destination_native)
             return
-        try:
-            destination_metadata = destination_native.lstat()
-        except FileNotFoundError:
-            destination_metadata = None
         if destination_metadata is not None:
             destination_is_directory = stat_module.S_ISDIR(destination_metadata.st_mode)
             if source_is_directory != destination_is_directory:
@@ -1028,7 +1046,10 @@ class LocalFileOperator:
         native = self._resolve_mutation(path, require_exists=True)
         self._require_writable(native)
         metadata = native.lstat()
-        if _is_link(native):
+        is_link = _is_link(native)
+        if self._requires_directory(path) and (is_link or not stat_module.S_ISDIR(metadata.st_mode)):
+            raise self._terminal_separator_error()
+        if is_link:
             if native.is_junction():
                 native.rmdir()
             else:
@@ -1049,6 +1070,10 @@ class LocalFileOperator:
         mode: FileWriteMode,
         validate_text_append: bool,
     ) -> AsyncGenerator[_LocalWriter]:
+        if self._requires_directory(path):
+            raise EnvironmentError(
+                "A file write path cannot end in a directory separator.", code="environment_request_invalid"
+            )
         native = await asyncio.to_thread(self._resolve_mutation, path)
         self._require_writable(native)
         await asyncio.to_thread(self._validate_writer_destination, native)

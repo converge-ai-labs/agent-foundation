@@ -871,3 +871,70 @@ async def test_host_scope_protects_directory_identity_on_case_insensitive_filesy
             await files.move(sibling.as_posix(), alias.as_posix(), replace=True)
         assert failure.value.code == "environment_denied"
     assert payload.read_text() == "keep" and sibling.is_dir()
+
+
+@pytest.mark.parametrize("separator", tuple(dict.fromkeys(("/", os.sep))))
+async def test_host_scope_requires_directory_for_terminal_separator(tmp_path, separator):
+    files = LocalFileOperator(
+        root=tmp_path,
+        policy=_DirectLocalFilePolicy(1024, filesystem_scope="host"),
+        execution_id="workspace",
+        generation="test",
+    )
+    origin = tmp_path / "origin.txt"
+    existing = tmp_path / "existing.txt"
+    missing = tmp_path / "missing"
+    origin.write_text("original")
+    existing.write_text("existing")
+    directory = tmp_path / "directory"
+    directory.mkdir()
+    (directory / "child.txt").write_text("child")
+    origin_ref = origin.as_posix() + separator
+    existing_ref = existing.as_posix() + separator
+    missing_ref = missing.as_posix() + separator
+
+    for operation, args, kwargs in (
+        (files.write_text, (origin_ref, "overwrite"), {"mode": "replace"}),
+        (files.write_text, (missing_ref, "create"), {"mode": "create"}),
+        (files.remove, (origin_ref,), {"recursive": True}),
+        (files.move, (origin_ref, missing.as_posix()), {}),
+        (files.move, (origin.as_posix(), origin_ref), {"replace": True}),
+        (files.move, (origin.as_posix(), existing_ref), {"replace": True}),
+        (files.move, (origin.as_posix(), missing_ref), {}),
+        (files.move, (directory.as_posix(), existing_ref), {"replace": True}),
+    ):
+        with pytest.raises(EnvironmentError) as failure:
+            await operation(*args, **kwargs)
+        assert failure.value.code == "environment_request_invalid"
+        assert origin.read_text() == "original" and existing.read_text() == "existing"
+        assert not missing.exists()
+        assert (directory / "child.txt").read_text() == "child"
+
+    await files.move(directory.as_posix() + separator, missing_ref)
+    assert not directory.exists() and (missing / "child.txt").read_text() == "child"
+    await files.remove(missing_ref, recursive=True)
+    assert not missing.exists()
+
+
+async def test_host_scope_trailing_separator_does_not_follow_final_directory_link(tmp_path, symlink):
+    files = LocalFileOperator(
+        root=tmp_path,
+        policy=_DirectLocalFilePolicy(1024, filesystem_scope="host"),
+        execution_id="workspace",
+        generation="test",
+    )
+    target, moving, link = (tmp_path / name for name in ("real", "moving", "link"))
+    target.mkdir()
+    moving.mkdir()
+    payload = target / "keep.txt"
+    payload.write_text("keep")
+    symlink(link, target, target_is_directory=True)
+    link_ref = link.as_posix() + "/"
+
+    with pytest.raises(EnvironmentError):
+        await files.remove(link_ref, recursive=True)
+    with pytest.raises(EnvironmentError):
+        await files.move(link_ref, (tmp_path / "renamed").as_posix())
+    with pytest.raises(EnvironmentError):
+        await files.move(moving.as_posix(), link_ref, replace=True)
+    assert link.is_symlink() and payload.read_text() == "keep" and moving.is_dir()

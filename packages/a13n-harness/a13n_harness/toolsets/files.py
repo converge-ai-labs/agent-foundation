@@ -1168,6 +1168,9 @@ class FileToolset:
             path = await files.resolve_write_path(file_path)
             if operation_path_parent(path) == files.select_files(".").resolved_path.path:
                 return
+        # Let the provider handle a directory operand without creating any components first.
+        if path.endswith(("/", "/.", "/..")):
+            return
         parent = operation_path_parent(path)
         if parent and parent != "." and operation_path_parent(parent) != parent:
             try:
