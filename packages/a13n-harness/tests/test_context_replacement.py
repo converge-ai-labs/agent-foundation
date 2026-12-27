@@ -91,6 +91,33 @@ def test_replacement_drops_only_legacy_metadata_without_inspecting_discarded_par
     assert ModelMessagesTypeAdapter.dump_json(messages) == before
 
 
+@pytest.mark.parametrize(
+    "nudge",
+    [
+        None,
+        SystemPromptPart("One turn only", metadata={"origin": "capability"}),
+        SystemPromptPart("Updated at runtime", dynamic_ref="runtime"),
+    ],
+)
+def test_history_replacement_does_not_promote_conversation_nudges(nudge: SystemPromptPart | None) -> None:
+    prefix = [SystemPromptPart("First"), SystemPromptPart("Second")] if nudge else []
+    initial = ModelRequest(
+        parts=[*prefix, *([nudge] if nudge else []), UserPromptPart("Start"), SystemPromptPart("Inline reminder")]
+    )
+    messages = [
+        initial,
+        ModelResponse(parts=[TextPart("Answer")]),
+        ModelRequest(parts=[SystemPromptPart("Later reminder"), UserPromptPart("Continue")]),
+    ]
+    for rebuilt in (
+        _build_compacted_history(messages, "Summary", retained_requests=()),
+        _build_restored_history(
+            messages, _HandoffState(operation_id="handoff-test", summary="Summary"), retained_requests=()
+        ),
+    ):
+        assert [part for part in rebuilt[0].parts if isinstance(part, SystemPromptPart)] == prefix
+
+
 def test_handoff_keeps_retained_parts_and_nested_metadata_detached() -> None:
     historical = ModelRequest(
         parts=[SystemPromptPart("standing instructions"), UserPromptPart("dropped content")],
