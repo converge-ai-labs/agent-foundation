@@ -1,0 +1,9 @@
+{
+  "key": "depot",
+  "name": "Depot",
+  "description": "Investigate failed CI runs and container builds, read their logs, and check build usage.",
+  "url": "https://mcp.depot.dev/mcp",
+  "auth": "oauth",
+  "documentation_url": "https://depot.dev/docs/mcp",
+  "requirements": "Sign in with a paid or trial Depot account and select the organization to connect. The tools can also start, cancel, and retry CI runs and change projects, so review permissions for write tools."
+}
