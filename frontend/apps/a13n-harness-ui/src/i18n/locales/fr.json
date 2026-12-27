@@ -3136,7 +3136,7 @@
   "lost": "perdu",
   "Loading more inputs": "Chargement des entrées suivantes",
   "Retry input navigation": "Réessayer de parcourir les entrées",
-  "Load more inputs": "Charger plus d’entrées",
+  "Load older inputs": "Charger les entrées précédentes",
   "No saved output": "Aucune sortie enregistrée",
   "Input history": "Historique des entrées",
   "Output: {{output}}": "Sortie : {{output}}",

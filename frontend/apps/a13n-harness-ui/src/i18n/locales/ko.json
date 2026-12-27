@@ -3068,7 +3068,7 @@
   "lost": "실행 추적 유실",
   "Loading more inputs": "입력 더 불러오는 중",
   "Retry input navigation": "입력 기록 탐색 재시도",
-  "Load more inputs": "입력 더 불러오기",
+  "Load older inputs": "이전 입력 불러오기",
   "No saved output": "저장된 출력 없음",
   "Input history": "입력 기록",
   "Output: {{output}}": "출력: {{output}}",

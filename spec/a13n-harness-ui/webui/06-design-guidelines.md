@@ -113,6 +113,8 @@ New chat places draft discovery below the composer, outside its centered layout.
 
 Earlier and later pagination use controls at the reading boundary. A checkpoint keeps the reader visible during the transition. The main reader uses one floating return action for **Response needed**, **New output**, or **Back to latest**, in that order of priority. A historical subagent record uses quiet **Load newer** and **Back to latest** actions below its reader.
 
+The left input rail keeps a compact, fixed run of recent ticks with a distinct current marker. The hover wave leads to a readable input and reply preview. The history opener sits above the ticks and becomes a standalone control on narrow screens. The history list has its own scroll area and a quiet paging action at the end.
+
 Content fades continuously toward the header and composer. No hard seam, ghosted text, text-shadow halo or blurred strip crosses a readable line. Apply the effect at the reading boundary; keep controls crisp and content fully readable away from it. Prose, tables and code retain their geometry through scrolling.
 
 Chat headers use the same compact height without a bottom divider in single-column and split layouts. Saved ordinary empty chats have no central instructional hero; the New draft retains its entry heading and Project selector. Coordinator introductions follow their behavior contract.

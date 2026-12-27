@@ -347,6 +347,7 @@ class ThreadModelDisplay(SurfaceModel):
 class ThreadDetail(SurfaceModel):
     thread: ThreadSummary
     continuation_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    history_revision: int = Field(default=0, ge=0)
     detail_expired: bool = False
     deferred_requests: tuple[DeferredRequestView, ...] = ()
     available_actions: tuple[Literal["run", "respond", "wait", "steer", "cancel", "archive", "clear_context"], ...] = ()
@@ -504,6 +505,17 @@ class InputPreviewPage(SurfaceModel):
     next_cursor: str | None = None
 
 
+class InputHistoryEntry(InputPreview):
+    composer_source_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class InputHistoryPage(SurfaceModel):
+    continuation_id: str
+    history_revision: int = Field(ge=0)
+    turns: tuple[InputHistoryEntry, ...]
+    next_cursor: str | None = None
+
+
 class TranscriptInputPage(SurfaceModel):
     continuation_id: str
     turns: tuple[TranscriptTurn, ...]
@@ -612,6 +624,7 @@ class RootRunReceipt(SurfaceModel):
 class MessageEditReceipt(SurfaceModel):
     receipt: RootRunReceipt
     continuation_id: str
+    history_revision: int = Field(default=0, ge=0)
 
 
 class RootOperationFailureSummary(SurfaceModel):

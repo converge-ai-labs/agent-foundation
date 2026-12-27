@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from a13n_harness_ui.display_history import DisplayHistory, display_turn_key, ordinary_input
 
 from .display_directory import DirectoryRef, DisplayDirectory, append_directory
-from .display_pages import DisplaySpan, DisplayTurn, read_page, read_span, write_span
+from .display_pages import DisplaySpan, DisplayTurn, read_page, read_span, restore_turn_overlays, write_span
 from .objects import ImmutableObjectStore, ObjectKind, ObjectRef
 
 
@@ -340,12 +340,30 @@ async def resolve_turn(view: DisplayDirectory, key: str) -> tuple[int, DisplayTu
                 return part.cut, turn
         if key in part.input_keys:
             aliases.append(part)
+    if not aliases:
+        # An early tail can lack both the overlay and its keys. Imported
+        # aliases can also include a timestamp absent from the canonical ID.
+        matches = []
+        async for _, part in view.preview_parts(0):
+            if part.missing_overlays and (
+                not part.input_keys
+                or (key.startswith("entry:") and any(alias.startswith(f"{key}@") for alias in part.input_keys))
+            ):
+                span = await anext(view.cuts(cut=part.cut))
+                matches.extend(
+                    (span.cut, t) for t in await restore_turn_overlays(view.objects, span) if t.turn_id == key
+                )
+        return matches[0] if len(matches) == 1 else None
     if len(aliases) != 1:
         return None
     part = aliases[0]
     if part.input_ordinals:
         ordinal = part.input_ordinals[part.input_keys.index(key)]
-        turns = await view.overlays(ordinal, ordinal)
+        if part.missing_overlays:
+            span = await anext(view.cuts(cut=part.cut))
+            turns = tuple(t for t in await restore_turn_overlays(view.objects, span) if t.input_ordinal == ordinal)
+        else:
+            turns = await view.overlays(ordinal, ordinal)
         return (part.cut, turns[0]) if turns else None
     # v2 stored the set of unambiguous aliases, without their coordinates.
     span = await anext(view.cuts(cut=part.cut))
@@ -354,7 +372,8 @@ async def resolve_turn(view: DisplayDirectory, key: str) -> tuple[int, DisplayTu
     if boundary is None:
         return None
     turn_id = display_turn_key(history.items[boundary])
-    return next(((span.cut, t) for t in span.turns if t.turn_id == turn_id), None)
+    overlays = await restore_turn_overlays(view.objects, span) if span.missing_overlays else span.turns
+    return next(((span.cut, t) for t in overlays if t.turn_id == turn_id), None)
 
 
 def _input_start(items: Sequence[Item], boundary: int) -> int:

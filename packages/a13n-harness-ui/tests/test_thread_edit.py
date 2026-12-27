@@ -67,8 +67,14 @@ async def test_idle_edit_replaces_selected_suffix_in_place(tmp_path, monkeypatch
     async with open_harness_ui_app(settings(tmp_path), configuration_path=_write_configuration(tmp_path)) as app:
         thread = await app.create_thread(title="Original title")
         thread_id = thread.thread_id
-        for text in ("Prompt one", "Prompt two", "Prompt three"):
-            await send(app, thread_id, text)
+        await send(app, thread_id, "Prompt one")
+        await send(app, thread_id, "Prompt two")
+        first = await app.get_thread_input_history(thread_id=thread_id, limit=1)
+        assert first.next_cursor and first.history_revision == 0
+        await send(app, thread_id, "Prompt three")
+        older = await app.get_thread_input_history(thread_id=thread_id, cursor=first.next_cursor)
+        assert older.history_revision == first.history_revision
+        assert [item.preview for item in older.turns] == ["Prompt one"]
         selection = await selection_for(app, thread_id, position)
         original = await app._threads.get(thread_id)
         assert original.completion and original.last_execution
@@ -98,6 +104,9 @@ async def test_idle_edit_replaces_selected_suffix_in_place(tmp_path, monkeypatch
         assert edited.continuation_id == published[0]
         assert (await app.wait_root_operation(edited.receipt.receipt_id)).status is RootOperationStatus.completed
         detail = await app.get_thread(thread_id)
+        assert edited.history_revision == detail.history_revision == 1
+        with pytest.raises(ThreadError, match="Cursor belongs"):
+            await app.get_thread_input_history(thread_id=thread_id, cursor=first.next_cursor)
         assert detail.thread.title == "Original title"
         assert (await app.list_threads()).total == 1
         assert "Replacement" in calls[-1]

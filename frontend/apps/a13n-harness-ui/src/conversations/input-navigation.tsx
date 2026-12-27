@@ -7,7 +7,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
   Button,
   Popover,
@@ -18,211 +18,197 @@ import {
   TooltipTrigger,
   TooltipPopup,
 } from "a13n-ui";
-import {
-  ListBullets,
-  DotsThree,
-  CircleNotch,
-  ArrowClockwise,
-} from "@phosphor-icons/react";
+import { ListBullets } from "@phosphor-icons/react";
 import { result, type Schema } from "../transport/client";
 import { useTransport } from "../transport/context";
 import { historySignal, retryHistoryRead, useHistoryRecovery } from "./queries";
 import { inputAttachment, inputLongText } from "./input-content";
-import { inputSource, type LocalInput } from "./local-input";
-import type { DisplayPart } from "./display-projection";
+import type { LocalInput } from "./local-input";
 import styles from "./input-navigation.module.css";
 
-type InputItem = Schema<"InputPreview">;
-
-function isThreadMessage({ metadata }: Schema<"TranscriptPart">) {
-  const ui = metadata?.harness_ui;
-  return (
-    metadata?.source_id === "a13n-harness-ui.thread-message-context" ||
-    (!!ui && typeof ui === "object" && "thread_message" in ui)
-  );
-}
-
-// Unlike scrollIntoView, this never moves the transcript or the page.
-function revealCurrent(list: HTMLElement | null) {
-  const current = list?.querySelector<HTMLElement>("[aria-current]");
-  if (!list || !current || !list.clientHeight) return;
-  const top = current.offsetTop;
-  const bottom = top + current.offsetHeight;
-  if (top < list.scrollTop) list.scrollTop = top;
-  else if (bottom > list.scrollTop + list.clientHeight)
-    list.scrollTop = bottom - list.clientHeight;
-  return current;
-}
-
-export function InputNavigation({
-  threadId,
-  continuation,
-  localInputs,
-  turns,
-  hasEarlier,
-  hasLater = false,
-  reader,
-  entries,
-  onSelect,
-}: {
+const RECENT_INPUTS = 12;
+type InputItem = Schema<"InputHistoryEntry">;
+type InputPage = Schema<"InputHistoryPage">;
+type NavigationProps = {
   threadId: string;
   continuation?: string | null;
+  historyRevision: number;
   localInputs: LocalInput[];
   turns: Schema<"TranscriptTurn">[];
-  hasEarlier: boolean;
-  hasLater?: boolean;
   reader: RefObject<HTMLDivElement | null>;
-  entries: Schema<"TranscriptEntry">[];
+  pendingTurn?: string;
   onSelect: (id: string) => void;
-}) {
+};
+
+export function InputNavigation(props: NavigationProps) {
+  const { shareId } = useTransport();
+  // A checkpoint can reuse the prior page. A different access grant, Thread or
+  // rewritten history starts a new observer and closes any old history list.
+  const scope = [
+    props.threadId,
+    shareId ?? null,
+    props.historyRevision,
+  ] as const;
+  return <RecentInputs key={JSON.stringify(scope)} {...props} scope={scope} />;
+}
+
+type Scope = readonly [
+  threadId: string,
+  shareId: string | null,
+  revision: number,
+];
+
+function useInputHistoryRequest(threadId: string) {
+  const { client } = useTransport();
+  return (
+    signal: AbortSignal,
+    { cursor, continuation }: { cursor?: string; continuation?: string | null },
+  ) =>
+    result(
+      client.GET("/api/threads/{thread_id}/input-history", {
+        params: {
+          path: { thread_id: threadId },
+          query: {
+            expected_continuation_id: continuation ?? undefined,
+            cursor,
+            limit: RECENT_INPUTS,
+          },
+        },
+        signal: historySignal(signal),
+      }),
+    );
+}
+
+function itemLabel(item: InputItem, empty: string) {
+  const text = item.preview.trim().replace(/\s+/g, " ") || empty;
+  return text.length > 96 ? `${text.slice(0, 95)}…` : text;
+}
+
+// The directory returns newest first. Accepted sends appear immediately at
+// the end of the desktop rail and deduplicate against their saved turn ID.
+function inputIdentity(item: InputItem) {
+  return item.composer_source_id ?? item.turn_id;
+}
+
+function indexedInputs(saved: readonly InputItem[]) {
+  return new Set(saved.flatMap((item) => [item.turn_id, inputIdentity(item)]));
+}
+
+function mergeInputs(saved: readonly InputItem[], local: readonly InputItem[]) {
+  const savedIds = indexedInputs(saved);
+  return [
+    ...local.filter((item) => !savedIds.has(item.turn_id)).reverse(),
+    ...saved,
+  ];
+}
+
+function RecentInputs({
+  threadId,
+  continuation,
+  historyRevision,
+  localInputs,
+  turns,
+  reader,
+  pendingTurn,
+  onSelect,
+  scope,
+}: NavigationProps & { scope: Scope }) {
   const { t } = useTranslation();
-  const { client, shareId } = useTransport();
-  const inputsPath = shareId
-    ? "/api/threads/{thread_id}/inputs"
-    : "/api/threads/{thread_id}/display/inputs";
   const { owns } = useConnectivity();
   const [active, setActive] = useState<string>();
-  const [hovered, setHovered] = useState<number>();
-  const [focused, setFocused] = useState<number>();
+  const [hovered, setHovered] = useState<string>();
+  const [focused, setFocused] = useState<string>();
   const [open, setOpen] = useState(false);
-  // On phones the trigger floats over prose, so it appears while reading moves.
+  const selectedFromList = useRef(false);
   const [scrolling, setScrolling] = useState(false);
-  const waveOrigin = hovered ?? focused;
-  const rail = useRef<HTMLElement>(null);
-  const menu = useRef<HTMLElement>(null);
-  const excluded = new Set<string>();
-  const unknown = new Set<string>();
-  let index = 0;
-  for (const turn of turns) {
-    if (turn.schedule_origin || turn.thread_message) excluded.add(turn.turn_id);
-    else if (turn.thread_message == null) {
-      // Hidden prefixes occupy ordinals but produce no entries. Inspect the
-      // first request and its siblings, never a later steering request.
-      while (
-        index < entries.length &&
-        entries[index].position < turn.input_position
-      )
-        index++;
-      for (let i = index; i < entries.length; i++) {
-        const entry = entries[i];
-        if (
-          entry.position >= turn.end_position ||
-          entry.message_kind !== "request"
-        )
-          break;
-        const primary = entry.parts.some((part: DisplayPart) => {
-          const group = part.inputGroup ?? inputSource(part);
-          return group ? group === turn.turn_id : i === index;
-        });
-        if (!primary) break;
-        if (entry.parts.some(isThreadMessage)) {
-          excluded.add(turn.turn_id);
-          break;
-        }
-      }
-      if (continuation && !excluded.has(turn.turn_id))
-        unknown.add(turn.turn_id);
-    }
-  }
-  const needsDirectory =
-    !!continuation && (hasEarlier || hasLater || unknown.size > 0);
-  const query = useInfiniteQuery({
-    queryKey: ["thread", threadId, "inputs", continuation, inputsPath],
-    enabled: needsDirectory,
+  const read = useInputHistoryRequest(threadId);
+  const query = useQuery({
+    queryKey: [
+      "thread",
+      threadId,
+      "inputs",
+      continuation ?? null,
+      scope,
+      "recent",
+    ],
+    enabled: !!continuation,
     staleTime: Infinity,
     retry: retryHistoryRead,
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam, signal }) =>
-      result(
-        client.GET(inputsPath, {
-          params: {
-            path: { thread_id: threadId },
-            query: {
-              expected_continuation_id: continuation ?? undefined,
-              cursor: pageParam,
-              ...(shareId ? { navigation_only: true } : {}),
-            },
-          },
-          signal: historySignal(signal),
-        }),
-      ),
-    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    queryFn: ({ signal }) => read(signal, { continuation }),
   });
-  const retryRead = useHistoryRecovery(
+  useHistoryRecovery(
     threadId,
     continuation,
     query.error,
     query.refetch,
     query.isSuccess,
   );
-  // Merge oldest-first directory pages with loaded turns and accepted local
-  // sends, deduplicating by turn_id so newer ticks never vanish above 100 turns.
-  const loadedById = new Map<string, InputItem>(
-    turns.map((turn) => [turn.turn_id, turn]),
+  const current =
+    query.data?.history_revision === historyRevision ? query.data : undefined;
+  const lastPage = useRef<InputPage>(undefined);
+  useEffect(() => {
+    if (current) lastPage.current = current;
+  }, [current]);
+  const page = current ?? lastPage.current;
+  const accepted = localInputs.flatMap((input): InputItem[] => {
+    if (input.action !== "send" || input.state !== "accepted") return [];
+    const preview = input.parts
+      .filter((part) => part.metadata?.display !== false)
+      .map((part) => {
+        const attachment = inputAttachment(part.metadata);
+        return (
+          inputLongText(part.metadata, attachment)?.preview ||
+          (attachment?.name ?? part.text ?? "")
+        );
+      })
+      .join(" ")
+      .trim()
+      .slice(0, 512);
+    return [
+      {
+        turn_id: input.id,
+        composer_source_id: input.id,
+        preview: preview || t("Attachment"),
+      },
+    ];
+  });
+  // The transcript can reconcile a Send before the recent directory arrives.
+  // Carry its preview through that gap, until a newer directory page settles.
+  const awaitingDirectory = useRef<
+    Map<string, { item: InputItem; source?: string | null }>
+  >(new Map());
+  const acceptedIds = new Set(accepted.map((item) => item.turn_id));
+  const savedIds = indexedInputs(page?.turns ?? []);
+  const awaiting = new Map(
+    [...awaitingDirectory.current].filter(
+      ([id, { source }]) =>
+        !savedIds.has(id) &&
+        (acceptedIds.has(id) || !current || current.continuation_id === source),
+    ),
   );
-  const directoryItems: InputItem[] = [];
-  const seen = new Set(excluded);
-  for (const page of query.data?.pages ?? []) {
-    for (const turn of page.turns) {
-      if (
-        seen.has(turn.turn_id) ||
-        ("thread_message" in turn && turn.thread_message) ||
-        ("schedule_origin" in turn && turn.schedule_origin)
-      )
-        continue;
-      seen.add(turn.turn_id);
-      const loaded = loadedById.get(turn.turn_id);
-      directoryItems.push(
-        loaded && !turn.output_preview && loaded.output_preview
-          ? { ...turn, output_preview: loaded.output_preview }
-          : turn,
+  for (const item of accepted) {
+    if (!savedIds.has(item.turn_id)) {
+      const prior = awaiting.get(item.turn_id);
+      awaiting.set(
+        item.turn_id,
+        prior ? { ...prior, item } : { item, source: continuation },
       );
     }
   }
-  const tailItems: InputItem[] = [];
-  for (const turn of turns) {
-    if (seen.has(turn.turn_id) || unknown.has(turn.turn_id)) continue;
-    seen.add(turn.turn_id);
-    tailItems.push(turn);
-  }
-  for (const input of localInputs) {
-    if (
-      input.action !== "send" ||
-      input.state !== "accepted" ||
-      seen.has(input.id)
-    )
-      continue;
-    seen.add(input.id);
-    tailItems.push({
-      turn_id: input.id,
-      preview:
-        input.parts
-          .filter((part) => part.metadata?.display !== false)
-          .map((part) => {
-            const attachment = inputAttachment(part.metadata);
-            return (
-              inputLongText(part.metadata, attachment)?.preview ||
-              (attachment?.name ?? part.text ?? "")
-            );
-          })
-          .join(" ")
-          .trim()
-          .slice(0, 512) || t("Attachment"),
-    });
-  }
-  const tailNumbered =
-    directoryItems.length > 0
-      ? !query.hasNextPage && query.isSuccess
-      : !hasEarlier;
-  const items = [...directoryItems, ...tailItems];
-  const navigable = new Map(items.map((item, i) => [item.turn_id, i]));
-  const predecessor = (id: string) => {
-    const i = navigable.get(id)!;
-    // Only the first tail item can have an unloaded gap before it.
-    if (i === directoryItems.length && !tailNumbered)
-      return { known: false, id: undefined };
-    return { known: true, id: items[i - 1]?.turn_id };
-  };
+  useEffect(() => {
+    awaitingDirectory.current = awaiting;
+  });
+  const local = [...awaiting.values()].map(({ item }) => item);
+  const items = mergeInputs(page?.turns ?? [], local)
+    .slice(0, RECENT_INPUTS)
+    .reverse();
+  const wave = items.findIndex((item) => item.turn_id === (hovered ?? focused));
+  const observed = new Set([
+    ...items.map((item) => item.turn_id),
+    ...turns
+      .filter((turn) => turn.thread_message === false && !turn.schedule_origin)
+      .map((turn) => turn.turn_id),
+  ]);
   const update = useEffectEvent(() => {
     const element = reader.current;
     if (!element) return;
@@ -233,31 +219,31 @@ export function InputNavigation({
       "[data-turn-id]",
     )) {
       const id = section.dataset.turnId!;
-      if (!navigable.has(id)) continue;
+      if (!observed.has(id)) continue;
       const rect = section.getBoundingClientRect();
       if (!rect.height) continue;
-      if (rect.top <= top + 80) {
-        current = id;
-        continue;
+      if (rect.top <= top + 80) current = id;
+      else {
+        // The window may start in reports after a saved input that is no
+        // longer mounted. Only use a predecessor confirmed by the directory.
+        const index =
+          page?.turns.findIndex((turn) => turn.turn_id === id) ?? -1;
+        if (!current && index >= 0) current = page?.turns[index + 1]?.turn_id;
+        firstAfter = { id, visible: rect.top < top + element.clientHeight };
+        break;
       }
-      firstAfter = { id, visible: rect.top < top + element.clientHeight };
-      break;
     }
-    // A partial window can start in reports owned by an unmounted input.
-    if (!current && firstAfter) {
-      const prior = predecessor(firstAfter.id);
-      if (prior.known)
-        current = prior.id ?? (firstAfter.visible ? firstAfter.id : undefined);
-    }
-    if (current || firstAfter) setActive(current);
-    else
+    if (current || firstAfter) {
+      setActive(current ?? (firstAfter?.visible ? firstAfter.id : undefined));
+    } else {
       setActive((previous) =>
-        previous && navigable.has(previous) ? previous : undefined,
+        previous && observed.has(previous) ? previous : undefined,
       );
+    }
   });
   useEffect(() => {
     update();
-  }, [entries, turns, localInputs, query.data, tailNumbered]);
+  }, [turns, localInputs, page]);
   useEffect(() => {
     const element = reader.current;
     if (!element) return;
@@ -272,11 +258,7 @@ export function InputNavigation({
       element.removeEventListener("scroll", sync);
       resize?.disconnect();
     };
-  }, [reader, threadId]);
-  useEffect(() => {
-    if (!rail.current?.matches(":hover, :focus-within"))
-      revealCurrent(rail.current);
-  }, [active, query.data, waveOrigin]);
+  }, [reader]);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let revealed = false;
@@ -289,11 +271,6 @@ export function InputNavigation({
         setScrolling(false);
       }, 2000);
     };
-    // Only the reader's own touch or wheel movement reveals the trigger, so a
-    // jump that scrolls programmatically never covers the turn it lands on.
-    // Momentum scrolling keeps a revealed trigger visible. Listen at the
-    // document so a remounted reader element (for example after a workspace
-    // layout change) still reveals; scroll does not bubble, so capture.
     const gesture = (event: Event) => {
       if (
         event.target instanceof Node &&
@@ -315,183 +292,225 @@ export function InputNavigation({
       document.removeEventListener("scroll", scroll, options);
     };
   }, [reader]);
-  const select = (id: string) => {
-    setOpen(false);
-    onSelect(id);
-  };
-  const localError = query.isError && !owns(query.error);
-  const canLoad = !owns(query.error) && (query.hasNextPage || localError);
-  if (items.length < 2 && !canLoad) return null;
-  const moreLabel = query.isFetchingNextPage
-    ? t("Loading more inputs")
-    : localError
-      ? t("Retry input navigation")
-      : t("Load more inputs");
-  const loadMore = () => {
-    if (owns(query.error)) return;
-    if (query.isFetchNextPageError) void query.fetchNextPage();
-    else if (localError) void retryRead();
-    else if (query.hasNextPage) void query.fetchNextPage();
-    else void query.refetch();
-  };
-  const MoreIcon = query.isFetchingNextPage
-    ? CircleNotch
-    : localError
-      ? ArrowClockwise
-      : DotsThree;
-  const preview = (item: InputItem) => item.preview.trim() || t("Input");
-  const label = (item: InputItem, number?: number) => {
-    if (number !== undefined && !item.preview.trim())
-      return t("Input {{number}}", { number });
-    const text = preview(item).replace(/\s+/g, " ");
-    const short = text.length > 96 ? `${text.slice(0, 95)}…` : text;
-    return number === undefined
-      ? short
-      : t("Input {{number}}: {{preview}}", { number, preview: short });
-  };
-  const renderTick = (
-    item: InputItem,
-    visualIndex: number,
-    number?: number,
-  ) => (
-    <Tooltip key={item.turn_id}>
-      <TooltipTrigger
-        render={<button type="button" className={styles.tick} />}
-        aria-label={label(item, number)}
-        aria-current={active === item.turn_id ? "location" : undefined}
-        data-proximity={
-          waveOrigin === undefined
-            ? undefined
-            : Math.abs(visualIndex - waveOrigin)
-        }
-        delay={80}
-        onMouseEnter={() => setHovered(visualIndex)}
-        onFocus={() => setFocused(visualIndex)}
-        onBlur={() => setFocused(undefined)}
-        onClick={() => select(item.turn_id)}
-      >
-        <span aria-hidden="true" />
-      </TooltipTrigger>
-      <TooltipPopup side="right" align="center" className={styles.preview}>
-        <small>
-          {number !== undefined
-            ? t("Input {{number}}", { number })
-            : t("Input history")}
-        </small>
-        <p>{preview(item)}</p>
-        <div className={styles.output}>
-          <small>{t("Output")}</small>
-          <p className={!item.output_preview ? styles.emptyOutput : undefined}>
-            {item.output_preview || t("No saved output")}
-          </p>
-        </div>
-      </TooltipPopup>
-    </Tooltip>
-  );
-  const renderMenuButton = (item: InputItem, number?: number) => (
-    <button
-      type="button"
-      key={item.turn_id}
-      aria-label={label(item, number)}
-      aria-current={active === item.turn_id ? "location" : undefined}
-      onClick={() => select(item.turn_id)}
-    >
-      {number !== undefined && <small>{number}</small>}
-      <span className={styles.menuPreview}>
-        <span>{preview(item)}</span>
-        <span className={styles.menuOutput}>
-          {t("Output: {{output}}", {
-            output: item.output_preview || t("No saved output"),
-          })}
-        </span>
-      </span>
-    </button>
-  );
-  const railMore = canLoad ? (
-    <Button
-      variant="ghost"
-      size="icon-sm"
-      aria-label={moreLabel}
-      title={moreLabel}
-      disabled={query.isFetching}
-      onClick={loadMore}
-    >
-      <MoreIcon aria-hidden="true" />
-    </Button>
-  ) : null;
-  const menuMore = canLoad ? (
-    <Button
-      variant="ghost"
-      size="sm"
-      disabled={query.isFetching}
-      onClick={loadMore}
-    >
-      {moreLabel}
-    </Button>
-  ) : null;
+  if (
+    !open &&
+    !items.length &&
+    !page?.next_cursor &&
+    (!query.error || owns(query.error))
+  )
+    return null;
   return (
-    <>
+    <div className={styles.rail} data-revealed={scrolling || open || undefined}>
+      <Popover
+        open={open}
+        onOpenChange={(next) => {
+          if (next) selectedFromList.current = false;
+          setOpen(next);
+        }}
+      >
+        <PopoverTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className={styles.historyTrigger}
+            />
+          }
+          aria-label={t("Input history")}
+          aria-busy={!!pendingTurn || undefined}
+          title={t("Input history")}
+        >
+          <ListBullets aria-hidden="true" />
+        </PopoverTrigger>
+        <PopoverPopup
+          side="right"
+          align="start"
+          className={styles.menu}
+          finalFocus={() => !selectedFromList.current}
+        >
+          <PopoverTitle>{t("Input history")}</PopoverTitle>
+          {open && (
+            <InputHistoryList
+              scope={scope}
+              recent={page}
+              local={local}
+              active={active}
+              onSelect={(id) => {
+                selectedFromList.current = true;
+                setOpen(false);
+                onSelect(id);
+              }}
+            />
+          )}
+        </PopoverPopup>
+      </Popover>
       <nav
-        ref={rail}
-        className={styles.rail}
+        className={styles.ticks}
         aria-label={t("Input timeline")}
         onMouseLeave={() => setHovered(undefined)}
       >
-        {directoryItems.length === 0 && railMore}
-        {directoryItems.map((item, index) =>
-          renderTick(item, index, index + 1),
-        )}
-        {directoryItems.length > 0 && tailItems.length > 0 && railMore}
-        {tailItems.map((item, index) =>
-          renderTick(
-            item,
-            directoryItems.length + index,
-            tailNumbered ? directoryItems.length + index + 1 : undefined,
-          ),
-        )}
-        {directoryItems.length > 0 && tailItems.length === 0 && railMore}
+        {items.map((item, index) => (
+          <Tooltip key={inputIdentity(item)}>
+            <TooltipTrigger
+              render={<button type="button" className={styles.tick} />}
+              aria-label={itemLabel(item, t("Input"))}
+              aria-current={active === item.turn_id ? "location" : undefined}
+              aria-busy={pendingTurn === item.turn_id || undefined}
+              data-proximity={wave < 0 ? undefined : Math.abs(index - wave)}
+              delay={80}
+              onMouseEnter={() => setHovered(item.turn_id)}
+              onFocus={() => setFocused(item.turn_id)}
+              onBlur={() => setFocused(undefined)}
+              onClick={() => onSelect(item.turn_id)}
+            >
+              <span aria-hidden="true" />
+            </TooltipTrigger>
+            <TooltipPopup
+              side="right"
+              align="center"
+              className={styles.preview}
+            >
+              <small>{t("Input")}</small>
+              <p>{item.preview.trim() || t("Input")}</p>
+              <div className={styles.output}>
+                <small>{t("Output")}</small>
+                <p
+                  className={
+                    !item.output_preview ? styles.emptyOutput : undefined
+                  }
+                >
+                  {item.output_preview || t("No saved output")}
+                </p>
+              </div>
+            </TooltipPopup>
+          </Tooltip>
+        ))}
       </nav>
-      <div
-        className={styles.mobile}
-        data-revealed={scrolling || open || undefined}
-      >
-        <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className={styles.mobileTrigger}
-              />
-            }
-            aria-label={t("Input history")}
+    </div>
+  );
+}
+
+function InputHistoryList({
+  scope,
+  recent,
+  local,
+  active,
+  onSelect,
+}: {
+  scope: Scope;
+  recent: InputPage | undefined;
+  local: InputItem[];
+  active?: string;
+  onSelect: (id: string) => void;
+}) {
+  const { t } = useTranslation();
+  const { owns } = useConnectivity();
+  const [threadId, , revision] = scope;
+  // Start with the current recent page, then hold the list still while it is
+  // open. The rail continues refreshing independently with the selected head.
+  const [initial] = useState(() => ({ recent, local }));
+  const read = useInputHistoryRequest(threadId);
+  const query = useInfiniteQuery({
+    queryKey: [
+      "thread",
+      threadId,
+      "inputs",
+      initial.recent?.continuation_id ?? null,
+      scope,
+      "list",
+    ],
+    staleTime: Infinity,
+    initialData: initial.recent
+      ? { pages: [initial.recent], pageParams: [undefined] }
+      : undefined,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) => read(signal, { cursor: pageParam }),
+    retry: retryHistoryRead,
+    getNextPageParam: (page) =>
+      page.history_revision === revision
+        ? (page.next_cursor ?? undefined)
+        : undefined,
+  });
+  const retry = useHistoryRecovery(
+    threadId,
+    undefined,
+    query.error,
+    query.refetch,
+    query.isSuccess,
+  );
+  const saved =
+    query.data?.pages
+      .filter((page) => page.history_revision === revision)
+      .flatMap((page) => page.turns) ?? [];
+  const seen = indexedInputs(saved);
+  // Keep the open list in place. Resolve its captured local Send to the
+  // canonical saved target as soon as the independently refreshed rail knows it.
+  const confirmed = new Map(
+    recent?.turns.map((item) => [inputIdentity(item), item]),
+  );
+  const newest = initial.local
+    .filter((item) => !seen.has(item.turn_id))
+    .map((item) => confirmed.get(inputIdentity(item)) ?? item);
+  const items = mergeInputs(saved, newest);
+  const localError = query.isError && !owns(query.error);
+  const list = useRef<HTMLElement>(null);
+  const revealOnOpen = useEffectEvent(() => {
+    const current = list.current?.querySelector<HTMLElement>("[aria-current]");
+    if (
+      list.current &&
+      current &&
+      current.offsetTop + current.offsetHeight > list.current.clientHeight
+    ) {
+      list.current.scrollTop = current.offsetTop;
+    }
+  });
+  useEffect(() => revealOnOpen(), []);
+  return (
+    <nav
+      ref={list}
+      aria-label={t("Input history")}
+      aria-busy={query.isFetching || undefined}
+    >
+      {items.map((item) => (
+        <button
+          type="button"
+          key={inputIdentity(item)}
+          aria-label={itemLabel(item, t("Input"))}
+          aria-current={active === item.turn_id ? "location" : undefined}
+          onClick={() => onSelect(item.turn_id)}
+        >
+          <span className={styles.menuPreview}>
+            <span>{item.preview.trim() || t("Input")}</span>
+            <span className={styles.menuOutput}>
+              {item.output_preview || t("No saved output")}
+            </span>
+          </span>
+        </button>
+      ))}
+      {(query.hasNextPage || localError) && (
+        <div className={styles.menuAction}>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={query.isFetching}
+            onClick={() => {
+              if (query.hasNextPage) void query.fetchNextPage();
+              else void retry();
+            }}
           >
-            <ListBullets aria-hidden="true" />
-          </PopoverTrigger>
-          <PopoverPopup
-            side="bottom"
-            align="start"
-            className={styles.menu}
-            initialFocus={() => revealCurrent(menu.current) ?? true}
-          >
-            <PopoverTitle>{t("Input history")}</PopoverTitle>
-            <nav ref={menu} aria-label={t("Input history")}>
-              {directoryItems.length === 0 && menuMore}
-              {directoryItems.map((item, index) =>
-                renderMenuButton(item, index + 1),
-              )}
-              {directoryItems.length > 0 && tailItems.length > 0 && menuMore}
-              {tailItems.map((item, index) =>
-                renderMenuButton(
-                  item,
-                  tailNumbered ? directoryItems.length + index + 1 : undefined,
-                ),
-              )}
-              {directoryItems.length > 0 && tailItems.length === 0 && menuMore}
-            </nav>
-          </PopoverPopup>
-        </Popover>
-      </div>
-    </>
+            {query.isFetchingNextPage
+              ? t("Loading more inputs")
+              : localError
+                ? t("Retry input navigation")
+                : t("Load older inputs")}
+          </Button>
+        </div>
+      )}
+      {query.isPending && !items.length && (
+        <p className={styles.menuStatus} role="status">
+          {t("Loading history…")}
+        </p>
+      )}
+    </nav>
   );
 }

@@ -155,8 +155,8 @@ async def test_input_previews_skip_pages_and_externalized_tool_values(tmp_path, 
         ]
 
 
-def navigation_history():
-    original = history(210)
+def navigation_history(count=210):
+    original = history(count)
     for index, item in enumerate(original.items[::2]):
         if index in {3, 5}:
             item.content.update(
@@ -190,6 +190,29 @@ async def test_input_directory_pages_direct_inputs_across_report_only_suffix_wit
             await app.get_thread_inputs(thread_id=thread_id, cursor=first.next_cursor, navigation_only=True)
         with pytest.raises(ThreadError, match="Cursor belongs"):
             await app.get_thread_input_previews(thread_id="another", cursor=first.next_cursor)
+
+
+async def test_recent_inputs_skip_report_only_blocks_and_page_backwards(tmp_path, monkeypatch):
+    async with selected(tmp_path, monkeypatch, navigation_history(700)) as (app, store, thread_id, ref, _):
+        read_model = store.objects.read_model
+        blocks = []
+
+        async def manifest_only(reference, model):
+            assert reference.object_kind not in {ObjectKind.display_page, ObjectKind.display_content}
+            if reference.object_kind is ObjectKind.display_directory:
+                blocks.append(reference)
+            return await read_model(reference, model)
+
+        monkeypatch.setattr(store.objects, "read_model", manifest_only)
+        first = await app.get_thread_input_history(thread_id=thread_id, expected_continuation_id=ref.logical_digest)
+        assert [turn.preview for turn in first.turns] == [f"input {i}" for i in range(202, 178, -2)]
+        assert first.next_cursor and len(blocks) == 1
+        older = await app.get_thread_input_history(thread_id=thread_id, cursor=first.next_cursor, limit=35)
+        assert [turn.preview for turn in older.turns] == [f"input {i}" for i in range(178, 108, -2)]
+        assert older.next_cursor
+        final = await app.get_thread_input_history(thread_id=thread_id, cursor=older.next_cursor, limit=100)
+        assert [turn.preview for turn in final.turns] == [f"input {i}" for i in range(108, -1, -2)]
+        assert final.next_cursor is None
 
 
 def pre_flag_prefix(monkeypatch, *, missing_overlay=False):
@@ -286,7 +309,17 @@ async def test_pre_flag_input_directory_reads_only_legacy_spans(tmp_path, monkey
         page = await app.get_thread_input_previews(thread_id=thread_id)
         assert [turn.preview for turn in page.turns] == ["input 0", "input 3"]
         assert sum(ref.object_kind == ObjectKind.display_page for ref in seen) == 1
-        if not missing_overlay:
+        if missing_overlay:
+            recent = await app.get_thread_input_history(thread_id=thread_id)
+            assert [turn.turn_id for turn in recent.turns] == [turn.turn_id for turn in reversed(page.turns)]
+            listed = page.turns[0]
+            window = await store.display_reader.read_window(
+                DisplayAccess(allowed), thread_id, ref.logical_digest, window="conversation", turn_id=listed.turn_id
+            )
+            target = next(turn for turn in window.turns if turn.turn_id == listed.turn_id)
+            assert window.covered_first <= target.input_ordinal <= window.covered_last
+            assert any(item.content.get("text") == "input 0" for item in window.items)
+        else:
             (metadata,) = [ref for ref in seen if ref.object_kind == ObjectKind.display_content]
             for window in ("raw", "conversation"):
                 seen.clear()
@@ -313,8 +346,79 @@ async def test_guest_navigation_keeps_the_scoped_route_and_default_all_turns(tmp
             await client.get(path + "/inputs", headers=guest, params={"navigation_only": True, "limit": 4})
         ).json()
         assert [turn["preview"] for turn in navigation["turns"]] == ["input 0", "input 2", "input 4", "input 6"]
+        recent = await client.get(path + "/input-history", headers=guest, params={"limit": 3})
+        assert recent.status_code == 200, recent.text
+        assert [turn["preview"] for turn in recent.json()["turns"]] == ["input 202", "input 200", "input 198"]
+        other = await app.create_thread()
+        forbidden = await client.get(f"{prefix}/threads/{other.thread_id}/input-history", headers=guest)
+        assert forbidden.status_code == 401
         mismatch = await client.get(path + "/inputs", headers=guest, params={"cursor": navigation["next_cursor"]})
         assert mismatch.status_code >= 400 and "thread_history_cursor_mismatch" in mismatch.text
+
+
+@pytest.mark.parametrize("unindexed_tail", [False, True])
+async def test_input_history_lists_native_canonical_targets_and_only_composer_aliases(
+    tmp_path, monkeypatch, unindexed_tail
+):
+    from a13n_harness_ui.storage import continuations
+
+    from .test_sharing_webui import create_link, shared_server
+
+    monkeypatch.setattr(HarnessUiApp, "_migrate_display_sidecars", allowed)
+    if unindexed_tail:
+        pre_flag_prefix(monkeypatch, missing_overlay=True)
+        # Early write_tail recorded counts but did not index input aliases.
+        monkeypatch.setattr(continuations, "index_inputs", lambda _history, span: span)
+
+    source = "input_" + "a" * 32
+    internal = "private.context"
+    original = DisplayHistory(
+        items=tuple(
+            Item(
+                id=f"item_{ordinal}",
+                ordinal=ordinal,
+                kind="text_message",
+                state="completed",
+                first_stream_id="1:1",
+                last_stream_id="1:2",
+                started_at=datetime.now(UTC),
+                content={
+                    "role": "user",
+                    "text": f"input {ordinal}",
+                    "input_group": f"run_{ordinal}",
+                    "metadata": {"source_id": alias},
+                },
+            )
+            for ordinal, alias in enumerate((source, internal), 1)
+        )
+    )
+    async with shared_server(tmp_path) as (_, app, client):
+        _, thread_id, ref, _ = await select_history(app, original, legacy=False)
+        prefix, guest = await create_link(client, "thread", thread_id)
+        path = f"{prefix}/threads/{thread_id}"
+        result = await client.get(path + "/input-history", headers=guest)
+        assert result.status_code == 200, result.text
+        second, first = result.json()["turns"]
+        assert [second["turn_id"], first["turn_id"]] == ["run_2", "run_1"]
+        assert "composer_source_id" not in second and internal not in result.text
+        if not unindexed_tail:
+            assert first["composer_source_id"] == source != first["turn_id"]
+        else:
+            assert "composer_source_id" not in first
+        window = await client.get(
+            path + "/display",
+            headers=guest,
+            params={
+                "window": "conversation",
+                "continuation_id": ref.logical_digest,
+                "turn_id": first["turn_id"],
+            },
+        )
+        assert window.status_code == 200, window.text
+        body = window.json()
+        target = next(turn for turn in body["turns"] if turn["turn_id"] == first["turn_id"])
+        assert body["covered_first"] <= target["input_ordinal"] <= body["covered_last"]
+        assert any(item["content"].get("text") == "input 1" for item in body["items"])
 
 
 async def test_window_walk_and_exact_hydration_do_not_pin_or_expand_unrequested_content(tmp_path, monkeypatch):

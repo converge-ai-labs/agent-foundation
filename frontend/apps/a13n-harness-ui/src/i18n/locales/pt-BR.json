@@ -3136,7 +3136,7 @@
   "lost": "perdida",
   "Loading more inputs": "Carregando mais entradas",
   "Retry input navigation": "Tentar navegar pelas entradas novamente",
-  "Load more inputs": "Carregar mais entradas",
+  "Load older inputs": "Carregar entradas anteriores",
   "No saved output": "Nenhuma saída salva",
   "Input history": "Histórico de entradas",
   "Output: {{output}}": "Saída: {{output}}",

@@ -3,16 +3,18 @@
   inset-inline-start: 0;
   top: 50%;
   transform: translateY(-50%);
-  max-height: 65%;
-  width: 34px;
-  overflow-y: auto;
-  scroll-behavior: smooth;
-  scrollbar-width: none;
   z-index: 2;
   display: flex;
   flex-direction: column;
-  padding-block: 8px;
-  overscroll-behavior: contain;
+  align-items: flex-start;
+  gap: 8px;
+}
+.historyTrigger {
+  color: var(--a13n-secondary);
+}
+.ticks {
+  display: flex;
+  flex-direction: column;
 }
 .tick {
   flex: 0 0 16px;
@@ -96,81 +98,86 @@
 .emptyOutput {
   color: var(--a13n-secondary);
 }
-.mobile {
-  display: none;
-}
-.mobileTrigger {
-  composes: action from "./floating-action.module.css";
-}
 .menu {
-  width: min(340px, calc(100vw - 32px));
+  width: min(344px, calc(100vw - 32px));
 }
 .menu nav {
   position: relative;
   overscroll-behavior: contain;
-  max-height: 50dvh;
+  max-height: min(52dvh, 360px);
   overflow-y: auto;
-  margin-top: 12px;
+  margin-top: 8px;
+  scrollbar-width: thin;
 }
-.menu nav button {
+.menu nav > button {
   min-height: 44px;
   display: flex;
-  gap: 12px;
   width: 100%;
-  padding: 12px 8px;
+  padding: 9px 8px;
   background: transparent;
   border: 0;
   border-radius: 6px;
   text-align: start;
   cursor: pointer;
 }
-.menu nav button:hover,
-.menu nav button[aria-current] {
+.menu nav > button:hover,
+.menu nav > button[aria-current] {
   background: var(--a13n-hover);
 }
-.menu nav small {
-  color: var(--a13n-secondary);
+.menu nav > button:focus-visible {
+  outline-offset: -2px;
 }
 .menuPreview {
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .menuPreview > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
-.menuOutput {
+.menuOutput,
+.menuStatus {
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-body);
 }
+.menuAction {
+  display: flex;
+  justify-content: center;
+  padding-top: 6px;
+}
+.tick[aria-busy="true"] span {
+  background: var(--a13n-text);
+  width: 22px;
+}
 @container conversation-reader (max-width: 600px) {
-  .rail {
+  .ticks {
     display: none;
   }
-  .mobile {
-    display: block;
-    position: absolute;
+  .rail {
     inset: 0 auto auto 0;
-    z-index: 2;
+    transform: none;
     opacity: 0;
     pointer-events: none;
     transition: opacity 160ms ease-out;
   }
-  .mobile:is([data-revealed], :has(:focus-visible)) {
+  .rail:is([data-revealed], :has(:focus-visible)) {
     opacity: 1;
     pointer-events: auto;
   }
+  .historyTrigger {
+    background-color: var(--popover);
+    box-shadow: var(--a13n-shadow);
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .rail {
-    scroll-behavior: auto;
-  }
   .tick span,
   .preview,
-  .mobile {
+  .rail {
     transition: none;
   }
 }

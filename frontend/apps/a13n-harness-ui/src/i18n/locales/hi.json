@@ -3116,7 +3116,7 @@
   "lost": "खो गया",
   "Loading more inputs": "और इनपुट लोड हो रहे हैं",
   "Retry input navigation": "इनपुट नेविगेशन की फिर से कोशिश करें",
-  "Load more inputs": "और इनपुट लोड करें",
+  "Load older inputs": "पुराने इनपुट लोड करें",
   "No saved output": "कोई सहेजा गया आउटपुट नहीं",
   "Input history": "इनपुट इतिहास",
   "Output: {{output}}": "आउटपुट: {{output}}",

@@ -340,6 +340,7 @@ class Thread(StoredContract):
     pinned_at: datetime | None = None
     unread: bool = False
     read_state_version: int = Field(default=0, ge=0)
+    history_revision: int = Field(default=0, ge=0)
     configuration: ThreadConfiguration
     initial_state: ObjectRef
     continuation: ObjectRef | None = None

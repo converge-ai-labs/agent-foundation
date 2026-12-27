@@ -694,10 +694,28 @@ function ConversationContent({
     : latestPage.later_turns_cursor);
   const findTurn = useCallback(
     ({ id, inbox }: { id: string; inbox: boolean }) => {
+      // An accepted Send starts with a composer source ID. The saved window
+      // may arrive before navigation learns its canonical turn ID.
+      const entry = inbox
+        ? undefined
+        : entries.find((row) =>
+            row.parts.some((part) => inputSource(part) === id),
+          );
+      const canonical = entry
+        ? (turns.findLast(
+            (turn) =>
+              turn.input_position <= entry.position &&
+              entry.position < turn.end_position,
+          )?.turn_id ?? id)
+        : id;
       const sections =
         reader.current?.querySelectorAll<HTMLElement>("[data-turn-id]") ?? [];
       for (const section of sections) {
-        if (section.dataset.turnId !== id) continue;
+        if (
+          section.dataset.turnId !== id &&
+          section.dataset.turnId !== canonical
+        )
+          continue;
         // An answer or steer alone is not the input. A targeted window can
         // cover an unlabelled hidden prefix with no corresponding DOM row.
         if (
@@ -706,12 +724,21 @@ function ConversationContent({
           (selectedTurn === id &&
             !history.isPending &&
             !history.isPreviousHistory &&
-            history.data?.pages.some((page) => coversTurnInput(page, id)))
+            history.data?.pages.some((page) =>
+              coversTurnInput(page, canonical),
+            ))
         )
           return section;
       }
     },
-    [selectedTurn, history.isPending, history.isPreviousHistory, history.data],
+    [
+      entries,
+      turns,
+      selectedTurn,
+      history.isPending,
+      history.isPreviousHistory,
+      history.data,
+    ],
   );
   // An Inbox jump lands on its post inside the turn when that post is rendered.
   const pendingPost = useRef<string | undefined>(undefined);
@@ -1065,6 +1092,8 @@ function ConversationContent({
         return {
           ...current,
           continuation_id: replacement.continuation_id,
+          history_revision:
+            replacement.history_revision ?? (current.history_revision ?? 0) + 1,
           deferred_requests: [],
           thread: {
             ...current.thread,
@@ -1945,13 +1974,17 @@ function ConversationContent({
           {!publication && (
             <InputNavigation
               threadId={threadId}
-              continuation={continuation}
+              continuation={
+                detail.data?.continuation_id ??
+                (turns.length ? continuation : undefined)
+              }
+              historyRevision={detail.data?.history_revision ?? 0}
               localInputs={draft.localInputs}
-              turns={turns}
-              hasEarlier={!!hasEarlier}
-              hasLater={!!hasLater}
+              turns={history.isPreviousHistory ? [] : turns}
               reader={reader}
-              entries={entries}
+              pendingTurn={
+                history.isPending ? pendingJump.current?.id : undefined
+              }
               onSelect={jumpToInput}
             />
           )}

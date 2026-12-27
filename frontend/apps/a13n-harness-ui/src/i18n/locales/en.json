@@ -3102,7 +3102,7 @@
   "lost": "lost",
   "Loading more inputs": "Loading more inputs",
   "Retry input navigation": "Retry input navigation",
-  "Load more inputs": "Load more inputs",
+  "Load older inputs": "Load older inputs",
   "No saved output": "No saved output",
   "Input history": "Input history",
   "Output: {{output}}": "Output: {{output}}",

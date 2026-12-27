@@ -3068,7 +3068,7 @@
   "lost": "実行を見失いました",
   "Loading more inputs": "入力の続きを読み込み中",
   "Retry input navigation": "入力履歴の表示を再試行",
-  "Load more inputs": "入力の続きを読み込む",
+  "Load older inputs": "以前の入力を読み込む",
   "No saved output": "保存済みの出力なし",
   "Input history": "入力履歴",
   "Output: {{output}}": "出力：{{output}}",

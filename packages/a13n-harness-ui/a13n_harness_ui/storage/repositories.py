@@ -2056,6 +2056,7 @@ class ThreadRepository:
             if clear_acp_state:
                 record.acp_state_json = acp_state_json
             if edit_source is not None:
+                record.history_revision += 1
                 record.completion_run_id = None
                 record.completion_digest = None
                 record.completed_at = None
@@ -2813,6 +2814,7 @@ def _thread_value(record: ThreadRecord, configuration: ThreadConfiguration) -> T
         pinned_at=record.pinned_at,
         unread=record.unread,
         read_state_version=record.read_state_version,
+        history_revision=record.history_revision,
         configuration=configuration,
         initial_state=ObjectRef(
             object_kind=ObjectKind.thread_initial_state,

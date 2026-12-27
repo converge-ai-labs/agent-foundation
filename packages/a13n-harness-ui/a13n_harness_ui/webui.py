@@ -266,6 +266,7 @@ from a13n_harness_ui.surfaces import (
     DecisionResponseBatch,
     DisplayQuery,
     HostActivitySnapshot,
+    InputHistoryPage,
     InputPreviewPage,
     McpInputDeadlineView,
     MemoryFileEntry,
@@ -3086,6 +3087,17 @@ def create_webui(
             limit=limit,
         )
 
+    @server.get("/api/threads/{thread_id}/input-history", response_model=InputHistoryPage)
+    async def input_history(
+        thread_id: str,
+        expected_continuation_id: str | None = None,
+        cursor: str | None = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 12,
+    ) -> InputHistoryPage:
+        return await app().get_thread_input_history(
+            thread_id=thread_id, expected_continuation_id=expected_continuation_id, cursor=cursor, limit=limit
+        )
+
     @server.get("/api/threads/{thread_id}/inputs", response_model=TranscriptInputPage)
     async def transcript_inputs(
         thread_id: str,
@@ -3628,6 +3640,9 @@ def create_webui(
     guest.add_api_route("/threads/{thread_id}/transcript", transcript, methods=["GET"], response_model=TranscriptPage)
     guest.add_api_route(
         "/threads/{thread_id}/inputs", transcript_inputs, methods=["GET"], response_model=TranscriptInputPage
+    )
+    guest.add_api_route(
+        "/threads/{thread_id}/input-history", input_history, methods=["GET"], response_model=InputHistoryPage
     )
     guest.add_api_route(
         "/threads/{thread_id}/saved-output",

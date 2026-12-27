@@ -308,7 +308,19 @@ class DisplayDirectory:
             if t.input_ordinal <= last and t.end_ordinal > first
         )
 
-    async def preview_parts(self, start: int) -> AsyncIterator[tuple[int, Fragment]]:
+    async def preview_parts(self, start: int, *, reverse: bool = False) -> AsyncIterator[tuple[int, Fragment]]:
+        if reverse:
+            position = sum(block.turns for block in self.blocks) + sum(part.raw_count for part in self.inline)
+            for block in chain((None,), reversed(self.blocks)):
+                if block is not None and (position - block.turns > start or not block.has_inputs):
+                    position -= block.turns
+                    continue
+                for part in reversed(self.inline if block is None else await self.load(block)):
+                    count = part.raw_count
+                    position -= count
+                    if count and position <= start:
+                        yield position, part
+            return
         position = 0
         for block in (*self.blocks, None):
             if block is not None and (position + block.turns <= start or not block.has_inputs):

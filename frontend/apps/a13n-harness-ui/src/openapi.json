@@ -11530,6 +11530,89 @@
         }
       }
     },
+    "/api/threads/{thread_id}/input-history": {
+      "get": {
+        "summary": "Input History",
+        "operationId": "input_history_api_threads__thread_id__input_history_get",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          },
+          {
+            "name": "expected_continuation_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Continuation Id"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 12,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InputHistoryPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/threads/{thread_id}/inputs": {
       "get": {
         "summary": "Transcript Inputs",
@@ -12988,6 +13071,98 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TranscriptInputPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/shared/{share_id}/threads/{thread_id}/input-history": {
+      "get": {
+        "summary": "Input History",
+        "operationId": "input_history_api_shared__share_id__threads__thread_id__input_history_get",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          },
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          },
+          {
+            "name": "expected_continuation_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Continuation Id"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 12,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InputHistoryPage"
                 }
               }
             }
@@ -25345,6 +25520,88 @@
         ],
         "title": "InboxUnreadCounts"
       },
+      "InputHistoryEntry": {
+        "properties": {
+          "turn_id": {
+            "type": "string",
+            "title": "Turn Id"
+          },
+          "preview": {
+            "type": "string",
+            "maxLength": 512,
+            "title": "Preview"
+          },
+          "output_preview": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Preview"
+          },
+          "composer_source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Composer Source Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "turn_id",
+          "preview"
+        ],
+        "title": "InputHistoryEntry"
+      },
+      "InputHistoryPage": {
+        "properties": {
+          "continuation_id": {
+            "type": "string",
+            "title": "Continuation Id"
+          },
+          "history_revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "History Revision"
+          },
+          "turns": {
+            "items": {
+              "$ref": "#/components/schemas/InputHistoryEntry"
+            },
+            "type": "array",
+            "title": "Turns"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "continuation_id",
+          "history_revision",
+          "turns"
+        ],
+        "title": "InputHistoryPage"
+      },
       "InputPreview": {
         "properties": {
           "turn_id": {
@@ -27025,6 +27282,12 @@
           "continuation_id": {
             "type": "string",
             "title": "Continuation Id"
+          },
+          "history_revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "History Revision",
+            "default": 0
           }
         },
         "additionalProperties": false,
@@ -35584,6 +35847,12 @@
             ],
             "default": null,
             "title": "Continuation Id"
+          },
+          "history_revision": {
+            "default": 0,
+            "minimum": 0,
+            "title": "History Revision",
+            "type": "integer"
           },
           "detail_expired": {
             "default": false,
