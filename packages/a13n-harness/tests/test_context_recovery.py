@@ -1016,7 +1016,9 @@ async def test_retained_history_is_readable_after_run_and_failures_do_not_block(
         executable = HarnessBuilder().build(
             AgentSpec(), output_type=str, model=FunctionModel(stream_function=stream), capabilities=capabilities
         )
-        text = "original evidence " + "x" * (11 * 1024 * 1024 if storage == "too-large" else 40000)
+        text = "original evidence left\u2028right\u0085end " + "x" * (
+            11 * 1024 * 1024 if storage == "too-large" else 40000
+        )
         result = await executable.run(
             text,
             bindings=RunBindings.embedded(
@@ -1030,8 +1032,8 @@ async def test_retained_history_is_readable_after_run_and_failures_do_not_block(
         assert "Context recovery" in str(calls[2])
         if storage in {"readable", "too-large"}:
             retained = next((root / "history").iterdir())
-            content = retained.read_text()
-            assert "original evidence" in content
+            content = retained.read_text(encoding="utf-8")
+            assert "original evidence left\u2028right\u0085end" in content
             assert max(map(len, content.splitlines())) <= 1002
             assert "Historical evidence" in content
             if storage == "readable":
