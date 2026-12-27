@@ -10,6 +10,7 @@ from a13n_harness.capabilities.context import CompactionCapability
 from a13n_harness.capabilities.video_url import VideoUrlCapability
 from a13n_harness.filters.file_understanding import FILE_UNDERSTANDING_CAPABILITY_ID, FileUnderstandingCapability
 from a13n_harness.filters.image import ImageFilterCapability
+from a13n_harness.media_profile import MediaProfileOverride, apply_media_profile
 from a13n_harness.model_calls import ModelCallCheckError
 from a13n_harness.model_context import ModelContextCoordinatorCapability
 from a13n_harness.models.capability import SelfHealingModelCapability
@@ -160,6 +161,41 @@ async def test_attempt_dag_reads_only_for_incompatible_serving_model(streaming):
     assert len(records) == 6 and all(isinstance(record, ModelUsageRecord) for record in records)
     assert [record.source for record in records] == ["agent", *([FILE_UNDERSTANDING_CAPABILITY_ID] * 4), "agent"]
     assert {record.call_id for record in records} == {call.call_id for call in admission.calls}
+
+
+@pytest.mark.parametrize(
+    ("supported_type", "supports_documents"),
+    [("application/pdf; version=1.4", True), ("application/pdf", True), ("application/pdf; version=1.4", False)],
+)
+async def test_parameterized_pdf_respects_serving_profile(supported_type, supports_documents):
+    attachment = BinaryContent(b"%PDF-1.4", media_type="application/pdf; version=1.4")
+    seen, reader_inputs = [], []
+
+    async def serving(messages, _):
+        seen.extend(_user_items(messages))
+        yield "done"
+
+    def reader(messages, _):
+        reader_inputs.extend(item.media_type for item in _user_items(messages) if isinstance(item, BinaryContent))
+        return ModelResponse(parts=[TextPart("PDF description")])
+
+    override = MediaProfileOverride(
+        supports_document_input=supports_documents, supported_document_media_types=frozenset({supported_type})
+    )
+    executable = HarnessBuilder().build(
+        AgentSpec(file_understanding=FileUnderstandingPolicy()),
+        model=FunctionModel(stream_function=serving, profile=apply_media_profile({}, override)),
+        output_type=str,
+    )
+    result = await executable.run(
+        [attachment],
+        bindings=RunBindings.embedded(
+            file_media_understanding=AgentMediaUnderstandingProvider(models={"document": FunctionModel(reader)})
+        ),
+    )
+    assert result.output_or_raise() == "done"
+    assert reader_inputs == ([] if supports_documents else ["application/pdf"])
+    assert [item for item in seen if isinstance(item, BinaryContent)] == ([attachment] if supports_documents else [])
 
 
 @pytest.mark.parametrize("mime", ["image/png", "image/webp"])
