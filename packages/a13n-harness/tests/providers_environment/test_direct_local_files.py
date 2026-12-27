@@ -803,8 +803,17 @@ async def test_host_scope_follows_explicit_links_without_walking_them(tmp_path):
             await files.read_text(through_file.as_posix())
     else:
         assert (await files.read_text(through_file.as_posix())).text == native_text
-    with pytest.raises(EnvironmentError):
-        await _files(root).read_text((root / "SKILL.md").as_posix())
+    directory_scope = _files(root)
+    for path in (root / "SKILL.md", skill):
+        with pytest.raises(EnvironmentError) as read_failure:
+            await directory_scope.read_text(path.as_posix())
+        assert read_failure.value.code == "environment_denied"
+    with pytest.raises(EnvironmentError) as cwd_failure:
+        await directory_scope.resolve_native_directory(nested.parent.as_posix())
+    assert cwd_failure.value.code == "environment_denied"
+    with pytest.raises(EnvironmentError) as traversal_failure:
+        await directory_scope.resolve_native_directory((root / "..").as_posix())
+    assert traversal_failure.value.code == "environment_request_invalid"
 
 
 async def test_host_scope_does_not_mutate_dot_entries_or_workspace_ancestors(tmp_path):

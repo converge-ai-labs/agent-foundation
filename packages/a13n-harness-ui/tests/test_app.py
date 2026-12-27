@@ -584,10 +584,12 @@ async def test_environment_run_service_directly_prepares_and_finalizes_native_pr
                 environment.resolve_path("scratch.txt", alias="thread-files").path
                 == (scratch / "scratch.txt").as_posix()
             )
+            async with environment.open_files(environment.select_files("scratch.txt", alias="thread-files")) as files:
+                await files.write_text("scratch.txt", "scratch", mode="create")
             if os.name == "posix":
                 scratch_command = await environment.shell.exec_captured(
                     CommandRequest(
-                        command=ShellCommand(profile_id="default", script="printf scratch > scratch.txt; pwd"),
+                        command=ShellCommand(profile_id="default", script="pwd"),
                         cwd=scratch.as_posix(),
                         output_policy=EnvironmentOutputPolicy(
                             max_inline_bytes=4096, max_output_bytes=4096, overflow="truncate"
@@ -597,11 +599,12 @@ async def test_environment_run_service_directly_prepares_and_finalizes_native_pr
                 )
                 assert scratch_command.output.stdout.inline is not None
                 assert scratch_command.output.stdout.inline.decode().strip() == scratch.as_posix()
-                assert (scratch / "scratch.txt").read_text() == "scratch"
 
+            scratch_file = scratch / "scratch.txt"
             async with environment.open_files(environment.select_files(".")) as files:
-                with pytest.raises(EnvironmentError):
-                    await files.stat((scratch / "scratch.txt").as_posix())
+                assert (await files.stat(scratch_file.as_posix())).kind == "file"
+                relative = f"../{scratch_file.relative_to(Path(project_root).parent).as_posix()}"
+                assert (await files.read_text(relative)).text == "scratch"
             if os.name == "posix":
                 pwd = await environment.shell.exec_captured(
                     CommandRequest(
@@ -629,19 +632,17 @@ async def test_environment_run_service_directly_prepares_and_finalizes_native_pr
                 )
                 assert parent.output.stdout.inline is not None
                 assert parent.output.stdout.inline.decode().strip() == Path(project_root).parent.as_posix()
-                with pytest.raises(EnvironmentError) as traversal:
-                    await environment.shell.exec_captured(
-                        CommandRequest(
-                            command=ShellCommand(profile_id="default", script="pwd"),
-                            cwd=f"{project_root}/../",
-                            output_policy=EnvironmentOutputPolicy(
-                                max_inline_bytes=4096,
-                                max_output_bytes=4096,
-                                overflow="truncate",
-                            ),
-                        )
+                initial_parent = await environment.shell.exec_captured(
+                    CommandRequest(
+                        command=ShellCommand(profile_id="default", script="pwd"),
+                        cwd=f"{project_root}/../",
+                        output_policy=EnvironmentOutputPolicy(
+                            max_inline_bytes=4096, max_output_bytes=4096, overflow="truncate"
+                        ),
                     )
-                assert traversal.value.code == "environment_request_invalid"
+                )
+                assert initial_parent.output.stdout.inline is not None
+                assert initial_parent.output.stdout.inline.decode().strip() == Path(project_root).parent.as_posix()
         finalization = plan.finalization
 
     assert finalization.cleanup_errors == ()
