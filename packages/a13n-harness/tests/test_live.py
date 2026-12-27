@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from decimal import Decimal
 from typing import Any
 
@@ -61,6 +62,7 @@ from pydantic_ai.messages import (
     RetryPromptPart,
     SpeechPart,
     SpeechPartDelta,
+    SystemPromptPart,
     TextContent,
     TextPart,
     ToolCallPart,
@@ -69,6 +71,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.realtime import RealtimeError, RealtimeModel, RealtimeModelSettings
+from pydantic_ai.realtime._utils import session_instructions
 from pydantic_ai.realtime.codec import (
     AudioDelta,
     CancelResponse,
@@ -1319,6 +1322,102 @@ async def test_live_recall_deduplicates_across_turns_and_spends_one_byte_budget(
         assert model.connection.sent.empty()
         await live.close()
         await consumer
+
+
+@pytest.mark.parametrize("prompt", ["Current definition", None], ids=["replace", "clear"])
+async def test_live_resume_reconciles_definition_prompt_in_session_and_checkpoint(prompt):
+    user = UserPromptPart("original question")
+    nudge = SystemPromptPart("historical nudge")
+    response = ModelResponse(parts=[TextPart("original answer")])
+    request = ModelRequest(parts=[SystemPromptPart("Old definition"), user, nudge])
+    state = HarnessState.new(message_history=[request, response])
+    original = state.message_history
+    executable = HarnessBuilder().build(
+        AgentSpec(system_prompt=prompt, instructions="Agent instructions"), output_type=str
+    )
+    model = _Model()
+    async with executable.live(model=model, previous_state=state) as live:
+        assert model.parameters is not None
+        instructions = session_instructions(model.messages, model.parameters)
+        assert "Old definition" not in instructions
+        assert instructions.count("Agent instructions") == 1
+        if prompt:
+            assert instructions.count(prompt) == 1
+        first, second = (await live.export_state()).message_history[:2]
+        assert first.parts[-2:] == [user, nudge]
+        assert [part.content for part in first.parts[:-2]] == ([prompt] if prompt else [])
+        assert second == response
+        assert state.message_history == original
+        await live.close()
+        await _collect(live)
+
+
+@pytest.mark.parametrize("history", [[], [ModelResponse(parts=[TextPart("Welcome")])]], ids=["fresh", "assistant-only"])
+async def test_live_without_historical_request_sends_definition_prompt_once(history):
+    model = _Model()
+    executable = HarnessBuilder().build(AgentSpec(system_prompt="Current definition"), output_type=str)
+    async with executable.live(model=model, previous_state=HarnessState.new(message_history=history)) as live:
+        assert model.parameters is not None
+        assert session_instructions(model.messages, model.parameters).count("Current definition") == 1
+        await live.close()
+        await _collect(live)
+
+
+@pytest.mark.parametrize("keep", ["latest-turn", "empty", "opening-and-latest", "partial-prompt"])
+async def test_live_processed_seed_sends_definition_prompt_once(keep):
+    class TrimHistory(AbstractCapability):
+        async def process_history(self, ctx, messages):
+            if keep == "partial-prompt":
+                return [replace(messages[0], parts=messages[0].parts[1:]), *messages[1:]]
+            if keep == "opening-and-latest":
+                opening = [m for m in messages[:-2] if any(isinstance(p, SystemPromptPart) for p in m.parts)]
+                return [*opening, *messages[-2:]]
+            return messages[-2:] if keep == "latest-turn" else []
+
+    state = HarnessState.new(
+        message_history=[
+            ModelRequest(parts=[SystemPromptPart("Old definition"), UserPromptPart("first")]),
+            ModelResponse(parts=[TextPart("one")]),
+            ModelRequest(parts=[SystemPromptPart("Later nudge"), UserPromptPart("second")]),
+            ModelResponse(parts=[TextPart("two")]),
+        ]
+    )
+    executable = HarnessBuilder().build(
+        AgentSpec(system_prompt=("First block", "Second block")), output_type=str, capabilities=(TrimHistory(),)
+    )
+    model = _Model()
+    async with executable.live(model=model, previous_state=state) as live:
+        assert model.parameters is not None
+        instructions = session_instructions(model.messages, model.parameters)
+        assert "Old definition" not in instructions
+        assert [part for part in instructions.split("\n\n") if part in {"First block", "Second block"}] == [
+            "First block",
+            "Second block",
+        ]
+        users = [p.content for m in model.messages for p in m.parts if isinstance(p, UserPromptPart)]
+        assert users == {"latest-turn": ["second"], "empty": []}.get(keep, ["first", "second"])
+        if keep == "latest-turn":
+            assert "Later nudge" in instructions
+        await live.close()
+        await _collect(live)
+
+
+async def test_live_suspended_seed_retains_its_original_definition_prompt():
+    state = HarnessState.new(
+        message_history=[
+            ModelRequest(parts=[SystemPromptPart("Original definition"), UserPromptPart("start")]),
+            ModelResponse(parts=[TextPart("partial")], state="suspended"),
+        ]
+    )
+    executable = HarnessBuilder().build(AgentSpec(system_prompt="Revised definition"), output_type=str)
+    model = _Model()
+    async with executable.live(model=model, previous_state=state) as live:
+        assert model.parameters is not None
+        instructions = session_instructions(model.messages, model.parameters)
+        assert instructions.count("Original definition") == 1
+        assert "Revised definition" not in instructions
+        await live.close()
+        await _collect(live)
 
 
 async def test_live_seed_projects_media_without_changing_checkpoints_or_result():
