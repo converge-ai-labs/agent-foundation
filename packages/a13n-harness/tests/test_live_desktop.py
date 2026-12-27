@@ -481,6 +481,29 @@ async def test_host_guide_coalesces_frames_and_has_no_computer_control():
         await _finish(stream)
 
 
+async def test_host_guide_rejects_frames_after_delivery_stops_until_resumed(monkeypatch):
+    model = _Model(supports_image_input=True)
+    stream = _executable().live(model=model, desktop=LiveDesktopConfig())
+
+    async def fail(content):
+        raise EnvironmentError("Delivery failed", code="delivery_failed")
+
+    async with stream, asyncio.timeout(5):
+        desktop = stream.desktop
+        with monkeypatch.context() as patch:
+            patch.setattr(model.connection, "send", fail)
+            assert desktop.offer_frame(b"first", width=200, height=100)
+            await desktop._pump
+        assert desktop.error.code == "delivery_failed"
+        assert not desktop.offer_frame(b"dropped", width=200, height=100)
+
+        await desktop.pause()
+        await desktop.resume()
+        assert desktop.offer_frame(b"fresh", width=200, height=100)
+        assert (await _image(model)).data == b"fresh"
+        await _finish(stream)
+
+
 async def test_screen_stream_uses_existing_observe_ceiling_and_guard():
     computer = _ScreenComputer("desktop")
     model = _Model(supports_image_input=True)
