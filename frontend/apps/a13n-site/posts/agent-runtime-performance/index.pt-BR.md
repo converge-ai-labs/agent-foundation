@@ -1,6 +1,6 @@
 ---
-title: Armazenamento, bloqueios, compactação e controle de fluxo em um runtime de agentes
-description: Nos testes do Agent Foundation, medimos o efeito de paginar índices de histórico, o custo de renovar concessões sob carga e a relação entre vazão e latência de controle no WebSocket.
+title: Como manter os agentes rápidos em execuções longas
+description: Como isolamos as leituras interativas, os sinais de renovação de concessões, a compactação de contexto e os comandos de controle do processamento em lote no Agent Foundation.
 date: '2026-12-26'
 authors:
   - name: Zhongsheng Ji
@@ -8,314 +8,129 @@ authors:
     avatar: https://avatars.githubusercontent.com/u/43375501?u=fc30be3ffc549b9c2ceb82590c9e2782eeaeaeef&v=4&s=80
 ---
 
-Você abre uma conversa em que vem trabalhando há três semanas. Antes da última resposta, há dezenas de milhares de mensagens e registros de ferramentas. Você quer encontrar uma compilação que falhou. Outras execuções estão salvando checkpoints no mesmo arquivo SQLite local e o agente que corrige a falha já usou 90% da janela de contexto. Bem na hora em que você rola a página para cima, chega mais um resultado de ferramenta.
+Agentes que rodam por muito tempo dividem o mesmo ambiente entre dois tipos de trabalho com tolerâncias bem diferentes à espera. Em segundo plano, as sessões acumulam dezenas de milhares de turnos. É preciso remover objetos antigos de checkpoints, registrar o consumo, resumir o contexto e transmitir megabytes de logs de compilação dos sandboxes. Enquanto isso, alguém abre uma conversa, um worker renova uma concessão de execução ou um operador clica em Parar. Quando os dois tipos de trabalho dividem um índice, um pool de conexões ou um buffer de socket sem espaço reservado, uma operação pequena acaba no fim de uma fila de tarefas que nada têm a ver com ela.
 
-Em uma instalação hospedada, um worker do Service pode ter 128 execuções para supervisionar e 32 conexões com o banco de dados no pool principal. Um sandbox está enviando megabytes de saída por um WebSocket reverso. Você clica em Parar. A solicitação cabe em poucas centenas de bytes. Quanto do log da compilação precisa passar pela conexão antes que você veja a resposta?
+Para que o [Agent Foundation](https://github.com/converge-ai-labs/agent-foundation) continuasse a responder rápido em sessões de várias semanas, aplicamos a mesma regra em seis camadas do sistema. Limitamos o volume de dados que cada leitura interativa precisa consultar, reservamos capacidade para os sinais de vida e de controle e aproveitamos o tempo que o agente já passa esperando para adiantar o trabalho de fundo inevitável.
 
-Nos dois casos, uma operação pequena pode acabar no fim de uma fila de tarefas que nada têm a ver com ela. Nem sempre é fácil achar a fila. Em um de nossos testes, a leitura de apenas duas páginas de mensagens do histórico levou quase quatro segundos. Encontramos os outros 99,7% dos bytes nos metadados.
+Ao medir as seis camadas, encontramos dois gargalos logo de saída. Com 25.000 turnos, um diretório de exibição sem paginação fazia uma leitura de 64 itens do histórico levar 3,8 segundos ([#2591](https://github.com/converge-ai-labs/agent-foundation/pull/2591)). No WebSocket reverso, esperar uma confirmação a cada lote limitava a vazão a menos de 0,9 MiB/s em uma WAN com 50 ms de ida e volta ([#2590](https://github.com/converge-ai-labs/agent-foundation/pull/2590)). As duas correções já estão na `main`. Vamos ver onde essas filas se formam nas seis camadas, o que simplificamos e quais custos ficaram.
 
-Usamos como referência o [Agent Foundation no commit `74eebcdb9`](https://github.com/converge-ai-labs/agent-foundation/tree/74eebcdb9). Repetimos os testes de armazenamento e coleta de lixo com as mudanças do [#2591](https://github.com/converge-ai-labs/agent-foundation/pull/2591) (integradas em `05f1d7a92`) e os de transporte com as do [#2590](https://github.com/converge-ai-labs/agent-foundation/pull/2590) (integradas em `491cae7d1`). Rodamos os testes no Linux com um i5-12450H e Python 3.13.7, históricos e cargas de trabalho sintéticos, repositórios locais temporários em ZFS e uma instância local do PostgreSQL. Quando o tempo de resposta do modelo importava, usamos um script para controlar as respostas. O teste anterior de checkpoints tem sua própria referência.
+## Paginar o diretório de turnos além das mensagens
 
-## Duas páginas de mensagens e um diretório de 22 MB
+Um agente pode resumir o trabalho de ontem e continuar raciocinando a partir do resumo. Já quem investiga a asserção que falhou ontem ainda precisa ver a saída original da ferramenta. Como descrevemos em [Memória de agentes e execução durável](/blog/pt-BR/agent-memory-and-durable-execution/), o manifesto do checkpoint associa o estado nativo da execução (`HarnessState`) e uma representação separada para a interface ao mesmo ponto de recuperação. Assim, abrir a conversa dispensa a leitura do estado do modelo.
 
-No [teste original de checkpoints](https://github.com/converge-ai-labs/agent-foundation/blob/74eebcdb9/dev/harness-ui/README.md#long-history-performance-benchmark), codificar e publicar um checkpoint com 50.000 itens de exibição levou 4,46 ms. Com 5.001 itens, levou 826 ms. A conversa menor consistia em um único turno longo ainda em andamento.
+Em versões anteriores do armazenamento ([#1019](https://github.com/converge-ai-labs/agent-foundation/pull/1019), [#2451](https://github.com/converge-ai-labs/agent-foundation/pull/2451), [#2453](https://github.com/converge-ai-labs/agent-foundation/pull/2453)), dividimos o histórico de exibição em objetos imutáveis `DisplayPage` de até 128 itens ou 256 KiB. Até o trecho final, ainda sujeito a alterações, é paginado. Campos grandes ficam à parte e são carregados sob demanda via `ContentRef`. O Harness UI preserva sem perdas os que passam de 16 KiB. Para os maiores que 32 KiB, o Service guarda um prefixo UTF-8 de até 16 MiB. Ao rolar para cima, o cursor combina `source_id` com o `ordinal` do limite já percorrido. Assim, os itens ocultos pelo filtro não voltam a ser examinados enquanto chegam novas saídas no fim da conversa.
 
-A primeira versão do arquivo de exibição, introduzida no [#1019](https://github.com/converge-ai-labs/agent-foundation/pull/1019), fechava os turnos anteriores em segmentos imutáveis. No cenário maior, o fechamento do histórico levou 12,08 segundos uma única vez. Só dois itens ficaram no trecho ativo. Para publicá-los junto com os demais objetos de uso frequente, foi preciso processar 20.000 bytes de JSON sem compressão, em vez dos 66,21 MB de uma gravação completa. Na conversa de um turno, ainda era preciso codificar 5,98 MB a cada gravação. Não havia turno anterior para fechar.
+Paginar as mensagens parecia suficiente até variarmos a densidade dos turnos. Com 250 turnos, passar de 5.000 para 50.000 itens quase não mudou o tempo de abertura da janela no Display v2: de 15,31 para 16,85 ms. Mantivemos então o texto dos 50.000 itens e mudamos apenas quem falava. A cada dois itens, o usuário iniciava um turno. Eram 25.000 turnos curtos e dois itens no trecho ativo. A leitura dos últimos 64 itens continuou acessando só duas páginas de conteúdo (64 KB), mas abrir a janela passou a levar 3.811,83 ms. Salvar uma edição de quatro caracteres levou 2.951,29 ms.
 
-### O que continua na tela depois que o modelo esquece
+A fila estava escondida no diretório usado para localizar as duas páginas. O Display v2 guardava o intervalo e a prévia de cada turno no próprio objeto raiz `ContinuationDisplayV2`. Para servir uma resposta de 66 KB, o leitor precisava descomprimir 22,46 MB, dos quais 22,40 MB eram do manifesto e do diretório. Ao analisar o desempenho de [`objects.py`](https://github.com/converge-ai-labs/agent-foundation/blob/74eebcdb9/packages/a13n-harness-ui/a13n_harness_ui/storage/objects.py#L787-L822), vimos que o leitor gastava de 92% a 97% do tempo conferindo o JSON canônico e calculando o hash SHA-256 dessa única raiz de 22,40 MB.
 
-Um agente pode resumir o trabalho de ontem e continuar a partir do resumo. Quem procura a asserção que falhou ontem ainda precisa do resultado original da ferramenta. Em [Memória de agentes e execução durável](/blog/pt-BR/agent-memory-and-durable-execution/), explicamos como funcionam os dois históricos. No ambiente local, o manifesto do checkpoint associa o estado nativo da execução e um histórico de exibição separado ao mesmo ponto de recuperação. Podemos ler o que aparece na tela sem reconstruir a conversa do modelo.
+No [#2591](https://github.com/converge-ai-labs/agent-foundation/pull/2591), o Display v3 passou a dividir o próprio diretório de turnos em objetos imutáveis `DirectoryPage` de até 128 turnos ou 256 KiB. A raiz do histórico de 25.000 turnos encolheu para 169 KB. O leitor busca só os intervalos do diretório que se sobrepõem à janela. As atualizações do trecho ativo reaproveitam as páginas de diretório dos turnos fechados. As páginas de conteúdo da v2, os objetos referenciados por `ContentRef` e o contrato OpenAPI da WebUI continuam os mesmos.
 
-No [Display v2](https://github.com/converge-ai-labs/agent-foundation/pull/2451), cada item recebe um número de ordem. Até o trecho final, ainda sujeito a alterações, [é dividido em páginas](https://github.com/converge-ai-labs/agent-foundation/pull/2453) de até 128 itens e 256 KiB de dados codificados por página. Uma chamada de ferramenta sem resposta pode manter milhares de itens posteriores nesse trecho. O leitor vai direto à página da chamada. O gravador ainda percorre e repagina o trecho final, reaproveitando os objetos de conteúdo idêntico.
+![O checkpoint separa o estado nativo da raiz de exibição da v3, que aponta pelo diretório para as páginas de conteúdo fechadas, a página do trecho ativo e os campos grandes](display-layers.svg "Figura 1. Ao abrir esta janela, o leitor ignora o estado nativo e lê os intervalos relevantes do diretório, uma página de conteúdo fechada e a página do trecho ativo. Para expandir um resultado grande, segue uma referência ContentRef.")
 
-Se um campo puder ser armazenado à parte e passar de 16 KiB, a página recebe uma prévia e uma referência `ContentRef`. O Harness UI conserva o valor completo até o limite padrão de 256 MiB por objeto sem compressão. Acima disso, a publicação falha e o checkpoint anterior continua selecionado. O Service armazena à parte os campos públicos de exibição com mais de 32 KiB e guarda até 16 MiB de cada um, sem cortar caracteres UTF-8 pela metade. Um valor JSON truncado volta como texto com `truncated=true`. Ao expandi-lo, o leitor recupera o prefixo preservado. Nos dois ambientes, o agente retoma a execução a partir do estado nativo.
+| Histórico (itens / turnos)                     | P50 de abertura, v2 → v3 (ms) | P50 de gravação, v2 → v3 (ms) | Dados descomprimidos na abertura, v2 → v3 |
+| ---------------------------------------------- | ----------------------------: | ----------------------------: | ----------------------------------------: |
+| 50,000 / 250 turnos (2 itens ativos)           |                 16.85 → 12.06 |                  38.78 → 5.60 |                            0.38 → 0.22 MB |
+| 5,000 / 2,500 turnos (2 itens ativos)          |                679.13 → 11.75 |                 192.73 → 8.33 |                            2.34 → 0.19 MB |
+| 50,000 / 25,000 turnos (2 itens ativos)        |              3,811.83 → 11.06 |              2,951.29 → 21.11 |                           22.46 → 0.27 MB |
+| 5,001 / 1 turno em aberto (5,001 itens ativos) |                   9.78 → 7.91 |               310.98 → 331.82 |                            0.15 → 0.15 MB |
 
-### Mesmo texto, outros interlocutores
+Com 25.000 turnos, abrir os últimos 64 itens agora exige ler a raiz, uma página de diretório e duas de conteúdo (0,27 MB). A abertura ficou 345 vezes mais rápida (11,06 ms) e a gravação, 140 vezes mais rápida (21,11 ms). Em uma conversa de 2.500 turnos, o tempo para expandir um resultado de ferramenta de 150 KiB caiu de 320,57 para 8,77 ms.
 
-Mantivemos o estado nativo em cerca de 14 KiB e medimos o tempo para o proprietário obter uma janela `raw` dos últimos 64 itens, incluindo a codificação em JSON. A cada gravação, alteramos os quatro últimos caracteres da última resposta, publicamos os objetos e fizemos a seleção condicional do novo checkpoint no SQLite. Preparamos o prefixo imutável antes de iniciar a medição. Cada mediana reúne 11 testes após dois de aquecimento. Em outra passagem, contamos os bytes descomprimidos que o leitor de objetos devolveu.
+![Tempos medianos de abertura e gravação dos mesmos históricos com o diretório embutido da v2 e o diretório paginado da v3](display-v2-results.svg "Figura 2. Paginar o diretório de turnos elimina a espera de vários segundos com 25.000 turnos. Se os 5.001 itens estiverem em um único turno em aberto, a gravação ainda precisa repaginar todo o trecho ativo.")
 
-Com 250 turnos, ao passar de 5.000 para 50.000 itens, a mediana do tempo de abertura na v2 foi de 15,31 para 16,85 ms. Depois mantivemos o texto dos 50.000 itens e mudamos apenas quais deles eram entradas do usuário. Agora, a cada dois itens começava um turno. O trecho ativo continuava com dois itens. As duas leituras acessaram duas páginas de conteúdo, cerca de 64 KB. Abrir o histórico de 25.000 turnos levou 3.811,83 ms. Salvar a alteração de quatro caracteres levou 2.951,29 ms.
+Há dois limites importantes. Se todos os 5.001 itens pertencem a um turno em aberto, por exemplo porque uma ferramenta aguarda aprovação, o turno inteiro ainda pode mudar. A gravação repagina o trecho ativo (331,82 ms), mas reaproveita os arquivos das páginas que não mudaram. Na conversão em segundo plano da v2 para a v3, as 196 novas páginas de diretório do histórico de 25.000 turnos reutilizaram as 392 páginas de conteúdo originais sem alterá-las. Se várias instâncias do Harness UI compartilham o mesmo diretório de dados, é preciso parar e atualizar todas elas antes que qualquer uma grave checkpoints da v3.
 
-Para localizar as páginas, era preciso decodificar o diretório inteiro. O leitor descomprimiu 22,46 MB, dos quais 22.399.622 bytes pertenciam ao manifesto e ao diretório. A resposta tinha apenas 66.072 bytes. Só o array `turns` ocupava 21,93 MB, incluindo as prévias. Em uma análise de desempenho à parte, duas passagens pelo objeto grande em [`objects.py`](https://github.com/converge-ai-labs/agent-foundation/blob/74eebcdb9/packages/a13n-harness-ui/a13n_harness_ui/storage/objects.py#L787-L822) consumiram de 92% a 97% do tempo: uma para conferir o JSON canônico com os bytes armazenados e outra para recalcular o hash do conteúdo.
+## Recuperar espaço sem bloquear as gravações
 
-No [#2591](https://github.com/converge-ai-labs/agent-foundation/pull/2591), paginamos o próprio diretório. A raiz `ContinuationDisplay` da v3 contém intervalos que apontam para um único nível de páginas imutáveis do tipo `display_directory`. Cada página comporta até 128 turnos e 256 KiB de dados codificados. O leitor busca os intervalos que se sobrepõem à janela. Quando só muda o trecho ativo, o gravador reutiliza o diretório dos turnos fechados. Mantivemos as páginas de conteúdo e as referências a campos da v2, além do contrato OpenAPI da WebUI.
+Identificar páginas pelo conteúdo reduz o custo das gravações incrementais e das ramificações de uma conversa. O gravador primeiro publica os objetos verificados, comprimidos com Zstandard e identificados pelo hash SHA-256. Depois avança o ponteiro da conversa em uma transação curta de comparação e troca (CAS) no SQLite. No Service ([#1357](https://github.com/converge-ai-labs/agent-foundation/pull/1357)), cada tentativa de execução também mantém em cache os bytes codificados do último trecho ativo de exibição confirmado. Se o trecho não mudou e não há páginas novas nem novos campos armazenados à parte, basta um `PUT` no repositório de objetos para gravar o estado da execução.
 
-![O checkpoint separa o estado nativo da raiz de exibição da v3, que aponta para as páginas de conteúdo e os campos grandes por meio das páginas do diretório](display-layers.svg "Figura 1. A janela lê os intervalos do diretório de que precisa. Para expandir um resultado de ferramenta, o leitor segue mais uma referência até o campo.")
+Na hora de remover objetos sem referências, surge o problema ABA. Imagine que ontem a página `P` deixou de ser alcançável e o coletor a marcou para exclusão. Hoje, um gravador produz exatamente os mesmos bytes, encontra `P` no disco e a reutiliza. Se o coletor consultar o SQLite de novo antes do commit da operação CAS, `P` ainda parece inalcançável. Remover o arquivo nesse instante faria o próximo checkpoint apontar para um arquivo que já não existe.
 
-|  Itens | Turnos | Itens no trecho ativo | P50 de abertura (ms), v2 → v3 | P50 de gravação (ms), v2 → v3 | Bytes descomprimidos na abertura, v2 → v3 |
-| -----: | -----: | --------------------: | ----------------------------: | ----------------------------: | ----------------------------------------: |
-|  5,000 |    250 |                     2 |                 15.31 → 12.48 |                  24.06 → 7.68 |                         341,413 → 225,675 |
-| 50,000 |    250 |                     2 |                 16.85 → 12.06 |                  38.78 → 5.60 |                         378,557 → 221,577 |
-|  5,000 |  2,500 |                     2 |                679.13 → 11.75 |                 192.73 → 8.33 |                       2,342,112 → 188,291 |
-| 50,000 | 25,000 |                     2 |              3,811.83 → 11.06 |              2,951.29 → 21.11 |                      22,463,620 → 270,192 |
-|  5,001 |      1 |                 5,001 |                   9.78 → 7.91 |               310.98 → 331.82 |                         150,703 → 150,809 |
+No [#2446](https://github.com/converge-ai-labs/agent-foundation/pull/2446), chegamos a implementar um mutex no SQLite entre publicação e varredura, bloqueios de arquivo do sistema operacional para manter as origens ativas no lugar e uma tabela de referências no SQLite. Removemos os três no mesmo PR. Só duas operações sobre `P` precisam de coordenação: reutilizar um arquivo antigo e removê-lo.
 
-Com 25.000 turnos, a v3 leu uma página do diretório e duas de conteúdo. A janela adaptativa `conversation` da interface retornou apenas oito itens nas duas versões. A mediana caiu de 3.043,43 para 11,11 ms. No caso de um único turno, todos os 5.001 itens ainda podiam mudar. O gravador precisou repaginar o trecho ativo inteiro e a mediana de gravação subiu de 310,98 para 331,82 ms.
+Em produção, bastam dois prazos e um bloqueio de escopo restrito. O arquivo precisa ter pelo menos 24 horas e aparecer como inalcançável em dois percursos a partir das raízes, com intervalo de pelo menos uma hora e sem alterações em `mtime`. A cada 64 exclusões, o coletor verifica se as raízes mudaram no SQLite. Ao reutilizar um arquivo com mais de 12 horas, o gravador atualiza `mtime` sob o bloqueio `objects.gc.lock`. O coletor adquire o mesmo bloqueio para conferir de novo a idade e o `mtime` logo antes de chamar `unlink`. Gravações de objetos novos e todas as leituras ficam fora do bloqueio.
 
-![Medianas dos tempos de abertura e gravação dos mesmos históricos com o diretório embutido da v2 e o diretório paginado da v3](display-v2-results.svg "Figura 2. Com 25.000 turnos, o tempo para abrir os últimos 64 itens caiu de 3.811,83 para 11,06 ms. Um único turno em aberto ainda exige reescrever todo o trecho ativo.")
+![O gravador atualiza sob bloqueio a data de uma página antiga antes da seleção enquanto outro processo examina os candidatos à exclusão](gc-aba-and-contention.svg "Figura 3. Atualizar a data do arquivo antigo sob objects.gc.lock evita a corrida ABA sem bloquear novas gravações. Com o cache de referências em memória aquecido, a etapa de marcação leva 43% menos tempo.")
 
-Também inserimos um resultado de ferramenta de 150 KiB no antepenúltimo item de um histórico de 5.000 itens. Nenhuma das versões leu o campo ao abrir a janela. Ao expandi-lo, uma única leitura do campo recuperou os bytes originais. A mediana dessa solicitação separada caiu de 12,39 para 9,87 ms com 250 turnos e de 320,57 para 8,77 ms com 2.500 turnos.
+Na referência da v2, com 384 conversas, 768 raízes e 6.402 objetos, guardamos em memória as referências verificadas dos objetos pai, usando como chave a identidade do arquivo. Com o cache aquecido, o tempo de marcação caiu 43%, de 530,41 para 300,80 ms. Medimos 640 checkpoints por modalidade. Em duas varreduras em outro processo, foram 320 gravações por varredura, uma em cada quatro reutilizando um candidato antigo. Cada varredura removeu 4.016 objetos órfãos e preservou as 80 páginas reutilizadas com os mesmos inodes. O P99 de gravação aumentou 3,90 ms, de 10,21 para 14,11 ms.
 
-<details><summary>Atualização dos arquivos antigos e interpretação dos tempos</summary>
+## Agrupar gravações no SQLite e limitar o custo para quem lê
 
-No cenário de 50.000 itens e 25.000 turnos, o worker em segundo plano criou 196 páginas de diretório e reduziu o conteúdo da raiz de exibição de 22.398.327 para 169.080 bytes. As 392 referências a páginas de conteúdo e as datas de modificação dos arquivos permaneceram iguais. O worker levou 7,51 segundos, incluindo a inicialização e a seleção do arquivo auxiliar para a mesma origem. O primeiro checkpoint durável a adotá-lo levou 2,65 segundos para verificar o grafo. Medimos esses custos pontuais fora das medianas de gravação. Na conversão dos primeiros arquivos da v2, os trechos finais sem contagem de linhas exigem uma leitura para recuperar essa informação.
+Quando dezenas de chamadas de ferramentas locais terminam juntas, é preciso organizar a disputa pelo único gravador do SQLite. Se deixarmos 32 corrotinas abrir transações de escrita diretamente, elas vão ocupar conexões de que a interface também precisa para ler.
 
-A máquina era compartilhada e os caches do sistema de arquivos continuaram aquecidos. Em duas rodadas independentes com 5.000 itens e 2.500 turnos, as medianas de abertura foram de 679,13 e 313,93 ms na v2 e de 11,75 e 11,14 ms na v3. Nas duas rodadas foram descomprimidos exatamente 2.342.112 bytes na v2 e 188.291 na v3. A contagem mede o trabalho de decodificação independentemente do tráfego físico no disco.
+O Harness UI separa os pools. Leituras curtas usam no máximo 14 vagas de um pool assíncrono `5 + 10` em modo WAL. Gravações síncronas curtas entram na fila de uma única thread de gravação com um pool síncrono exclusivo de `1 + 0`. O registro de consumo, por exemplo, prepara os lançamentos a partir de um retrato dos dados fora do bloqueio, confere a versão dentro de `BEGIN IMMEDIATE` e usa `group=True`. Assim, as solicitações que chegam enquanto o gravador está ocupado se juntam de imediato em lotes de até 32, sem temporizador de espera.
+
+Nos testes de agrupamento ([`test_sqlite_writer.py`](https://github.com/converge-ai-labs/agent-foundation/blob/74eebcdb9/packages/a13n-harness-ui/tests/test_sqlite_writer.py)), cada solicitação roda dentro do próprio `SAVEPOINT`. Uma violação comum de restrição desfaz só a operação que falhou, e as demais são confirmadas juntas. Em caso de cancelamento, o que conta é o momento da admissão. Uma tarefa que ainda está na fila pode ser retirada. Se já foi admitida, quem fez a chamada espera pelo commit ou pela reversão da transação. Quem assumir em seguida consulta o SQLite para saber de onde retomar.
+
+![Pools separados de leitura e gravação, três pontos de salvamento em um commit e comparação do número de commits, do P95 de gravação e do P95 de leitura com 1, 8 e 32 gravadores](sqlite-group-commit.svg "Figura 4. Com 32 gravadores, o agrupamento reduz em cerca de 20 vezes o número de commits no WAL e diminui o P95 de gravação. Os lotes retêm o gravador por mais tempo e o P95 das leituras simultâneas no WAL dobra.")
+
+Agrupar as gravações ajuda quem grava, mas parte do custo passa para quem lê. Em 3.072 atualizações com 32 gravadores simultâneos, `group=True` reduziu os commits no WAL de 3.072 para 155, quase dobrou a vazão (de 1.498 para 2.848 atualizações/s) e baixou o P95 de gravação de 29,47 para 18,19 ms. Com o gravador ocupado por lotes de cerca de 20 itens, o P95 de leitura simultânea subiu de 3,365 para 7,443 ms. A manutenção de baixa prioridade `advisory` cede a vez se a fila estiver ocupada e reduz `busy_timeout` para 25 ms quando é admitida. Com outro processo segurando o bloqueio por 180 ms, a manutenção cedeu a vez em 27,11 ms na mediana e o P95 das leituras ficou em 0,914 ms.
+
+## Reservar conexões do PostgreSQL para renovar as concessões
+
+Em uma instalação como a que descrevemos em [Como operar uma plataforma auto-hospedada de agentes de IA](/blog/pt-BR/self-hosted-ai-agent-platform/), um worker do Service pode supervisionar 128 execuções simultâneas com um pool principal de `32 + 0` conexões do PostgreSQL. Enquanto esperam por modelos ou sandboxes, as execuções não mantêm uma sessão aberta no banco. Mas, se muitas terminarem juntas, os commits de checkpoints e da caixa de saída podem ocupar as 32 conexões na hora em que o supervisor precisa verificar as permissões e renovar as concessões ativas.
+
+Guardar o resultado da verificação de permissões em cache, mesmo por poucos segundos, atrasaria o efeito de uma revogação de acesso ou do arquivamento de um espaço de trabalho. No [#2033](https://github.com/converge-ai-labs/agent-foundation/pull/2033), mantivemos a consulta às permissões atuais a cada sinal de vida e demos ao supervisor um pool exclusivo de duas conexões, `supervisor_storage` (`2 + 0`).
+
+Os gravadores bloqueiam as linhas na ordem `thread → run → attempt`. Para assumir o trabalho pendente, basta o trecho `run → attempt`. Com `FOR UPDATE OF runs SKIP LOCKED`, pular a primeira linha bloqueada e assumir a seguinte levou 39,15 ms no P50, 2,11 ms a mais que os 37,04 ms sem bloqueio. Assumir 128 execuções com assinante exigiu 9 instruções SQL no caso normal (281,29 ms de mediana, ou 2,20 ms por execução) e 11 na recuperação (312,18 ms). Todas esperaram pelo commit do lote. A cada sinal de vida, o supervisor consulta as permissões sem bloquear linhas com 4 instruções SQL. Se também renovar as concessões pendentes com `SKIP LOCKED`, são 6 instruções SQL ao todo, de 1 a 128 tentativas.
+
+![A atribuição de execuções pula linhas bloqueadas e a verificação de concessões usa um pool separado do que confirma os checkpoints](postgres-pools-and-locks.svg "Figura 5. Com 48 tarefas saturando as 32 conexões principais, o pool exclusivo de 2 conexões mantém o P95 da renovação de 128 concessões abaixo de 100,5 ms e evita que o prazo expire.")
+
+Quando 48 tarefas disputaram as 32 conexões principais, ocupando cada uma por 200 ms, o P95 da renovação de 128 concessões pelo pool compartilhado chegou a 296,69 ms (32% passaram de 200 ms). Quando mantivemos o pool principal ocupado além do prazo de 500 ms, 5 de 5 renovações estouraram o prazo. Com `supervisor_storage`, as renovações sob carga levaram 70,24 ms no P50 e 100,49 ms no P95. Com o pool principal ocupado, 10 de 10 foram concluídas. Também mantemos as transações curtas: o worker envia os objetos do checkpoint antes de bloquear as linhas. Se o navegador ficar para trás, o fluxo se fecha ao acumular 1.024 sinais ou 4 MiB na fila, ou após 15 segundos de bloqueio em um envio ([#2263](https://github.com/converge-ai-labs/agent-foundation/pull/2263)). O leitor pode se reconectar a partir do estado confirmado.
+
+## Compactar o contexto enquanto o agente continua trabalhando
+
+Se um teste falha quando o agente já usou 91% do contexto, muitas vezes ainda dá para rodar um teste mais específico. Começar a resumir o histórico nesse momento permite aproveitar a espera pela ferramenta para gerar o resumo. É a mesma ideia de [Como iniciar a inferência antes de o sandbox ficar pronto](/blog/pt-BR/starting-inference-before-the-sandbox-wakes/), com uma diferença: o histórico que estamos resumindo continua crescendo.
+
+No Harness UI, novas conversas raiz com compactação habilitada usam o modo em segundo plano por padrão. No núcleo do Harness e no Service, é preciso ativá-lo. A partir de 90% de uso, um prefixo completo `[1..k]` pode ser resumido em segundo plano. O trabalho em primeiro plano continua até o limiar de bloqueio de 95%. Nesse ponto, a execução espera por um resumo compatível em andamento ou recorre à compactação síncrona. Se o resumo leva `G` e o trabalho simultâneo em primeiro plano dura `W`, a espera adicional fica próxima de `max(0, G − W)` mais o custo de coordenação.
+
+![O trabalho da ferramenta em primeiro plano se sobrepõe à geração do resumo até o limiar de bloqueio](compaction-overlap.svg "Figura 6. Com 1.000–1.500 ms de trabalho em paralelo, um resumo de 1.000 ms acrescenta só 18–28 ms de espera. Se o uso saltar direto para além de 95%, a espera volta a ser síncrona.")
+
+Usamos 20 turnos, uma janela de 10.000 tokens e um modelo que levava `G = 1,000 ms` para resumir. A compactação síncrona acrescentou cerca de 1 segundo de espera para qualquer valor de `W`. Em segundo plano, a espera adicional caiu para 492,00 ms com `W = 500 ms`, 28,30 ms com `W = 1,000 ms` e 18,01 ms com `W = 1,500 ms`. Os dois últimos valores são da mesma ordem dos custos que medimos à parte: 11,68 ms para congelar o prefixo e registrar a admissão e 7,43 ms para concluir a operação via CAS. Quando o uso saltou direto para além de 95% (`W = 0`), verificar o estado antes de recorrer ao modo síncrono custou 15,40 ms a mais (1.033,67 ms contra 1.018,27 ms).
+
+Três regras permitem aplicar o resumo em outra execução com segurança:
+
+- **O hash do prefixo tolera mudanças nas instruções do sistema.** Cada conversa admite uma única operação pendente de conclusão, protegida em ambiente local por um bloqueio de arquivo do sistema operacional ([#2408](https://github.com/converge-ai-labs/agent-foundation/pull/2408)) ou, no Service, por uma concessão independente. O cálculo do hash percorre as posições das mensagens em ordem, ignorando as entradas do tipo `SystemPromptPart`. Assim, atualizar as instruções entre execuções não invalida um resumo pronto.
+- **O vínculo com a conversa remota é desfeito.** Ao trocar o prefixo por um resumo com perda de detalhes, o Harness remove `provider_response_id` e os marcadores remotos de compactação. A próxima solicitação não volta a se conectar a uma conversa no provedor que ainda contém o prefixo descartado.
+- **O resumo é consumido no commit do checkpoint.** Se houver conflito na operação CAS sobre o ponteiro atual, a transação é revertida. O resumo continua em `ready` e dá para tentar o commit de novo sem chamar o modelo outra vez.
+
+## Controlar o fluxo de vários lotes em um WebSocket reverso compartilhado
+
+Como vimos em [Como um ambiente de execução roda um comando](/blog/pt-BR/how-an-execution-environment-runs-a-command/), o sandbox remoto se conecta de volta ao host por um único WebSocket reverso (`eip.v1`). Quando você clica em Parar, a solicitação `process.kill` chega logo ao sandbox, mas a pequena resposta divide o fluxo TCP de saída com todos os dados em transferência. A fila de prioridade do daemon não pode passar à frente dos bytes que o kernel já aceitou nos buffers de envio. Mesmo com crédito EIP de 8 blocos (`512 KiB`) por fluxo, quatro fluxos simultâneos podem colocar `2 MiB` à frente de uma resposta de controle: meio segundo a 4 MiB/s.
+
+No início, o `a13n-envd` enviava um `Ping` do WebSocket a cada `64 KiB` de quadros binários e pausava os dados até receber o `Pong`. As respostas de controle e reconciliação podiam passar nesse intervalo (`MAX_CONTROL_BURST = 8`). Com quatro fluxos, o P50 das sondagens `environment.readiness` ficou em 11,51 ms com 2 ms de ida e volta (RTT) e 53,33 ms com 50 ms de RTT. O custo na WAN era alto: esperar 50 ms depois de cada lote de 16 ms limitava a vazão dos quatro fluxos a 0,856 MiB/s. Mesmo em um enlace de 20 MiB/s, o teto teórico era de 1,176 MiB/s.
+
+No [#2590](https://github.com/converge-ai-labs/agent-foundation/pull/2590), trocamos a espera a cada lote por uma janela FIFO de `1..=16` lotes de `64 KiB`. A janela começa com 2 lotes. Ao atingir `1 MiB` sem confirmação, o gravador para de admitir dados. No máximo um quadro já em trânsito pode ultrapassar o limite. O gravador estima o atraso na fila como `sample_rtt − min_rtt`. Com a janela cheia e atraso `<= 20 ms`, acrescenta 1 vaga. Acima de `35 ms`, retira 1. Para acompanhar uma rota que ficou mais lenta, `MinRtt` usa amostras de Pings enviados sem outro Ping pendente em uma janela de 10 segundos. Os quadros de controle continuam passando entre os de dados e `AdmissionClass` reserva vagas de ponta a ponta. Se a outra ponta agrupar respostas, cada `Pong` também confirma os lotes anteriores pendentes ([RFC 6455 §5.5.3](https://www.rfc-editor.org/rfc/rfc6455.html#section-5.5.3)).
+
+![Quatro etapas de confirmação do Pong do WebSocket até file.commit_writer, com latência da sondagem de prontidão e vazão de quatro fluxos a 2 ms e 50 ms de RTT](websocket-backpressure.svg "Figura 7. Quatro sinais distinguem o escoamento dos dados do socket da publicação atômica. Com RTT de 50 ms, enviar lotes de 64 KiB em pipeline multiplica a vazão por 2,69 e mantém o P50 da sondagem de prontidão em 77,17 ms.")
+
+Cada sinal confirma uma etapa. `Pong` mostra que a camada de transporte da outra ponta recebeu os bytes anteriores ao `Ping`. O `CREDIT` do EIP libera uma vaga na janela daquele fluxo. `END_ACK` fecha a cópia temporária do upload com o hash calculado, sem tocar no destino. Só `file.commit_writer` confere a política e o hash e publica o arquivo de forma atômica. Se a conexão cair antes que o commit assuma a cópia temporária, ela é descartada.
+
+| RTT e fluxos (enlace de 4.0 MiB/s) | Vazão, um lote → pipeline | P50 da sondagem, um lote → pipeline | P50 da sondagem, só crédito / envio contínuo |
+| ---------------------------------- | ------------------------: | ----------------------------------: | -------------------------------------------: |
+| 2 ms de RTT, 1 fluxo               |         2.97 → 3.37 MiB/s |                    11.34 → 33.06 ms |                         129.47 / 1,053.45 ms |
+| 2 ms de RTT, 4 fluxos              |         2.93 → 3.36 MiB/s |                    11.51 → 45.71 ms |                         552.66 / 2,117.26 ms |
+| 50 ms de RTT, 1 fluxo              | 0.84 → 2.06 MiB/s (2.46×) |                    53.25 → 73.49 ms |                           131.88 / 565.62 ms |
+| 50 ms de RTT, 4 fluxos             | 0.86 → 2.30 MiB/s (2.69×) |                    53.33 → 77.17 ms |                         548.00 / 1,136.69 ms |
+
+Com RTT de 50 ms e quatro fluxos, o pipeline multiplicou a vazão por 2,69 no enlace de 4,0 MiB/s. Em uma WAN de 20,0 MiB/s e 50 ms, chegamos a 10,02 MiB/s, com P50 de 76,48 ms na sondagem de prontidão. No enlace de 2 ms, a janela maior elevou o P50 da sondagem de 11,51 para 45,71 ms, ainda uma ordem de grandeza abaixo dos 552,66 ms com crédito apenas e dos 2.117,26 ms com envio contínuo. No Service, ampliamos a capacidade do canal `StreamPair` no Redis de 8 para 10 quadros. Cabem um `ATTACH` e oito `CHUNK` sem a pausa de 20 ms por fila cheia. Também substituímos leituras de três idas e voltas por um único script Lua atômico, `_TAKE`. No enlace entre zonas com RTT de 2 ms, a vazão do canal se multiplicou por 1,54, de 3,84 para 5,90 MiB/s.
+
+## Seis pontos de espera, uma mesma regra
+
+| Operação                   | Onde o trabalho se acumula                           | Como isolamos o caminho rápido                                                                                               | Custo que aceitamos                                                                              |
+| -------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Abrir e salvar o histórico | Índice de turnos e páginas de conteúdo               | Intervalos paginados em `DirectoryPage` (`#2591`), sem ler `HarnessState` e com `ContentRef` sob demanda                     | Um turno longo em aberto ainda exige repaginar o trecho ativo na gravação                        |
+| Recuperar espaço           | Percurso de milhares de arquivos a partir das raízes | Idade de 24 h e duas passagens com intervalo de `>= 1h`; `objects.gc.lock` só na reutilização e exclusão de arquivos antigos | Liberação de espaço adiada e 3.9 ms a mais no P99 de gravação durante a varredura                |
+| Estado local no SQLite     | Bloqueio do gravador único                           | Pool de gravação `1 + 0`, lotes `group=True` com pontos de salvamento e espera de `25 ms` na manutenção                      | Lotes mais demorados dobram o P95 das leituras simultâneas no WAL (`3.37 → 7.44 ms`)             |
+| Supervisão de execuções    | Pool principal `32 + 0` saturado                     | Pool exclusivo `2 + 0` de `supervisor_storage` (`#2033`) e atribuição com `SKIP LOCKED`                                      | Duas conexões reservadas por worker e espera pelo commit do lote inicial                         |
+| Compactação do contexto    | Segundos de geração do resumo                        | Congelar o prefixo a partir de 90%, trabalhar em paralelo até 95% e concluir via CAS                                         | Perda de detalhes e 15 ms a mais de verificação quando o uso salta para além de 95% em um turno  |
+| WebSocket reverso          | Buffer de saída TCP compartilhado                    | Janela de Ping de `1..=16 × 64 KiB` conforme o atraso na fila (`#2590`) e `_TAKE` no Redis em 1 ida e volta                  | P50 maior na sondagem em LAN (`11.5 → 45.7 ms`) em troca de 2.69× a vazão medida na WAN de 50 ms |
+
+Quando um agente fica parado por vários segundos, raramente é por causa da pequena operação solicitada. Se ler 64 mensagens leva quatro segundos, conte quantos bytes do diretório foi preciso decodificar para encontrá-las. Se um sinal de vida com seis instruções SQL estoura o prazo, meça quanto tempo ele esperou por uma conexão antes da primeira consulta. Se Parar demora a responder, registre quando `process.kill` chegou ao sandbox e quando a resposta saiu pelo socket. Separar a solicitação do trabalho que estava à frente na fila mostra onde é preciso reservar recursos.
+
+<details><summary>Configuração dos testes</summary>
+
+Rodamos os testes localmente no Linux 6.14 (`12th Gen Intel Core i5-12450H`, Python 3.13.7, Rust 1.100.1 `--release`, SQLite 3.50.4 em modo WAL com `synchronous=NORMAL`, `postgres:17-alpine` 17.12 com `fsync=on` e `synchronous_commit=on`, `redis:7-alpine` e armazenamento temporário em ZFS). Usamos como referência o [Agent Foundation `74eebcdb9`](https://github.com/converge-ai-labs/agent-foundation/tree/74eebcdb9) e repetimos os testes de armazenamento com o [#2591](https://github.com/converge-ai-labs/agent-foundation/pull/2591) (`05f1d7a92`) e os de transporte com o [#2590](https://github.com/converge-ai-labs/agent-foundation/pull/2590) (`491cae7d1`). Para a exibição, medimos uma janela `raw` de 64 itens do proprietário (11 testes após 2 de aquecimento, estado nativo de cerca de 14 KiB). Na compactação, controlamos os tempos por script (`G = 1,000 ms`), sem chamadas externas ao modelo. Nos testes de WebSocket, conectamos o `a13n-envd` e o `a13n_envd_client` reais por um proxy `TCP_NODELAY` na interface de loopback que regulava a vazão e a latência. Fizemos sondagens `environment.readiness` em sequência e comparamos com servidores simulados que usavam só crédito ou envio contínuo.
 
 </details>
-
-A janela também precisa indicar de onde retomar a leitura. Se, ao percorrer os itens 81–100, um filtro ocultar os itens 81–85, voltar uma página a partir do primeiro item visível, o 86, fará o leitor examinar os mesmos cinco itens de novo. O cursor associa `source_id` ao `ordinal` do limite já percorrido, nesse caso 81. Na tela, o navegador acompanha a posição de um item visível à medida que chegam linhas mais antigas acima dele. Novos dados abaixo podem alterar a altura do documento sem deslocar o item. Se a origem selecionada mudar, a interface localiza o item na nova origem antes de pedir outra página.
-
-## O coletor está prestes a apagar uma página que acabamos de reutilizar
-
-Ontem era possível chegar à página A a partir de uma raiz. Substituímos o checkpoint e uma varredura constatou que A já não era alcançável. Agora um gravador prepara um novo checkpoint e produz exatamente os bytes de A. Ele encontra o arquivo existente e o reutiliza. Antes que o gravador confirme a nova referência, o coletor verifica o banco outra vez. A continua inalcançável. Se o coletor remover o arquivo agora, o próximo commit pode ser bem-sucedido e ainda assim apontar para uma página inexistente.
-
-É o problema ABA em um repositório endereçado por conteúdo. O nome volta a ser o mesmo. O arquivo ganhou um novo usuário que a varredura das raízes ainda não enxerga. No [#2446](https://github.com/converge-ai-labs/agent-foundation/pull/2446), implementamos uma trava no SQLite entre a publicação e a varredura, bloqueios do sistema operacional para manter as origens em uso e um cache de referências a objetos no SQLite. Removemos os três na mesma alteração. As duas operações que precisamos coordenar são a reutilização e a remoção de um arquivo antigo.
-
-### Publicar os bytes antes de selecionar o checkpoint atual
-
-O gravador local calcula o hash SHA-256 do conteúdo canônico. `ContinuationState` chama `json.loads` para o histórico de mensagens e o estado do ambiente. Isso evita reconstruir e revalidar uma árvore de mensagens tipadas do modelo. O codificador reúne pequenos fragmentos de JSON em blocos de cerca de 1 MiB antes de enviá-los à função de hash ou ao compressor.
-
-O envelope de um novo objeto inclui o hash, então o gravador precisa dos dados outra vez depois de calculá-lo. Cada processo tem quatro buffers que podem guardar até 16 MiB cada um na primeira passagem. Se os dados excederem a capacidade de um buffer, o gravador descarta a cópia parcial e codifica tudo de novo. Se todos estiverem ocupados, processa os dados em fluxo, sem esperar. O gravador verifica o arquivo temporário comprimido antes de criar o link no destino definitivo.
-
-Quando o manifesto fica pronto, uma transação curta do SQLite compara o checkpoint selecionado com aquele de que o gravador partiu. Só se os dois coincidirem o ponteiro avança. Uma falha na operação de comparação e troca (CAS) deixa arquivos válidos sem uma nova raiz. Mesmo uma gravação bem-sucedida pode desativar um manifesto enquanto uma ramificação ainda aponta para algumas de suas páginas.
-
-No Service, o caminho padrão de `RunState.to_json_bytes()` insere os bytes já validados do histórico diretamente no JSON. No [#1357](https://github.com/converge-ai-labs/agent-foundation/pull/1357), passamos a guardar, durante a tentativa de execução atual, os bytes codificados do último trecho ativo de exibição confirmado. Se os novos bytes forem iguais e não houver páginas nem campos novos, basta um PUT no repositório de objetos para gravar o estado da execução. Um upload cuja transação foi revertida nunca vira referência para a comparação. Cada nova tentativa grava de novo seu primeiro trecho ativo.
-
-### Dois prazos cobrem intervalos de risco diferentes
-
-O coletor examina arquivos com pelo menos 24 horas de idade. Em uma transação curta, tira um retrato das raízes duráveis, incluindo os pontos de reinício preservados. Depois percorre as referências fora da transação. Registra em disco os candidatos inalcançáveis. Para excluir um arquivo, precisa observá-lo em uma segunda varredura completa pelo menos uma hora depois, com a mesma data de modificação.
-
-Antes de cada lote de até 64 exclusões, o coletor verifica se as raízes mudaram. Na mesma conexão do SQLite, `pragma_data_version` detecta commits de outras conexões e `total_changes()` cobre as gravações locais. Se houver mudanças ou a conexão for desconhecida, o coletor tira um novo retrato. As dependências das novas raízes ficam protegidas pelo resto da varredura. Se uma dependência de uma raiz ainda selecionada estiver quebrada, as exclusões param.
-
-Essa verificação detecta uma reutilização já confirmada. Para cobrir o intervalo anterior, ao reutilizar um arquivo com mais de 12 horas o publicador atualiza a data de modificação sob o bloqueio `objects.gc.lock`. O coletor usa o mesmo bloqueio apenas para conferir de novo a idade e a data de modificação e remover o arquivo. Se a reutilização vier primeiro, o arquivo volta a ser recente. Se a remoção vier primeiro, o gravador publica outra cópia. Novas publicações e leituras comuns ficam fora desse bloqueio.
-
-![A data de uma página antiga é atualizada antes da seleção enquanto outro processo verifica candidatos à exclusão](gc-aba-and-contention.svg "Figura 3. Atualizar a data de uma página antiga a protege até que a nova raiz fique visível. Uma varredura simultânea ainda aumenta a latência de gravação.")
-
-Para a referência da v2, criamos 384 conversas com 768 raízes e 6.402 arquivos. Em sete pares de varreduras antes do fim do período de carência, a mediana caiu de 530,41 para 300,80 ms na segunda passagem. A identidade e os metadados dos arquivos de 1.154 objetos pai coincidiam com os registros do cache de arestas local ao processo. Com isso, o número de leituras e verificações dos objetos pai caiu de 1.154 para zero. As duas passagens ainda inventariaram os arquivos, verificaram as folhas e registraram 4.096 candidatos. Nenhuma excluiu arquivos.
-
-Para testar a exclusão, simulamos a idade dos arquivos e o instante da primeira observação. Depois rodamos a segunda passagem normal em outro processo. Em cópias do repositório, seguimos esta sequência: repouso, varredura, varredura e repouso. Cada rodada teve 320 gravações de checkpoint. Uma em cada quatro reutilizou um candidato antigo.
-
-| Outro processo | Gravações | P50 de publicação + seleção (ms) | P95 (ms) | P99 (ms) |
-| -------------- | --------: | -------------------------------: | -------: | -------: |
-| Ocioso         |       640 |                             6.53 |     8.91 |    10.21 |
-| Em varredura   |       640 |                             7.81 |    11.09 |    14.11 |
-
-Em cada rodada com o coletor ativo, as 320 gravações ocorreram durante a varredura. O coletor removeu 4.016 arquivos e preservou as 80 páginas reutilizadas, com os mesmos inodes. Reabrimos as raízes finais e lemos e verificamos 2.306 dos 2.306 objetos alcançáveis. O gravador continuou fazendo commits durante toda a varredura. O P99 subiu 3,90 ms.
-
-Na v3, `CheckpointPruner` também percorre as páginas imutáveis `display_directory` até os objetos `display_page` e suas referências a campos. Valem a mesma idade mínima de 24 horas, o intervalo de uma hora entre verificações e o mesmo bloqueio de escopo restrito. Nas duas repetições da varredura com 6.403 objetos, verificamos todos os 2.307 objetos alcançáveis, mantivemos as 80 páginas reutilizadas e removemos 4.016 órfãos.
-
-## Trinta e dois gravadores e um arquivo SQLite
-
-Imagine 32 conversas terminando uma chamada de ferramenta ao mesmo tempo. Cada uma tem uma atualização de consumo pronta para registrar. Abrir 32 transações e deixá-las disputar o único gravador do SQLite ocuparia conexões enquanto o trabalho espera na fila. Quem abre uma conversa também precisa de uma conexão.
-
-O pool assíncrono do Harness UI tem cinco conexões e comporta mais dez sob demanda. As leituras curtas comuns podem usar 14 dessas vagas, deixando uma para gravações assíncronas. O caminho mais comum para gravações síncronas curtas tem um pool separado com uma conexão, sem vagas extras, e uma thread de gravação. Quem faz a chamada coloca uma função na fila. Quando a thread pode executá-la, obtém a conexão, adquire o bloqueio de escrita com `BEGIN IMMEDIATE`, lê os valores atuais, aplica as mudanças e confirma ou reverte a transação.
-
-Por exemplo, antes de entrar na fila, quem atualiza o consumo pode preparar os lançamentos a partir de um retrato do registro de consumo. O gravador confere o retrato de novo dentro da transação. Se alguém já atualizou o registro, quem fez a chamada repete a preparação com a nova versão. Assim, a preparação mais cara fica fora do bloqueio de escrita e dados desatualizados não sobrescrevem um lançamento mais recente.
-
-### Três inserções e dois cancelamentos
-
-Por padrão, cada gravação tem seu próprio commit. O código que faz a chamada, como o do registro de consumo, pode optar por `group=True`. A primeira solicitação agenda o lote de imediato. As próximas podem entrar no último lote compatível até a thread retirá-lo da fila, chegar uma gravação avulsa ou o lote atingir 32 solicitações. Não há temporizador para esperar o lote encher.
-
-Nos [testes do gravador](https://github.com/converge-ai-labs/agent-foundation/blob/74eebcdb9/packages/a13n-harness-ui/tests/test_sqlite_writer.py), três inserções compartilham uma transação. Cada uma roda dentro do próprio `SAVEPOINT`, inclusive o envio das alterações ao banco que pode revelar uma violação de restrição. A inserção 2 falha. O gravador desfaz as alterações até esse ponto e executa a inserção 3. Se pausarmos o gravador logo antes do commit, outra conexão verá uma tabela vazia e os três solicitantes continuarão esperando. Quando o liberamos, aparecem as linhas 1 e 3 e o solicitante 2 recebe o erro. Um erro que aborta a transação externa, como um conflito com `INSERT OR ROLLBACK`, faz o lote inteiro falhar.
-
-Agora cancelamos duas chamadas. Um dos trabalhos ainda está na fila e pode ser retirado. O gravador já admitiu o outro, e quem fez a chamada aguarda o resultado antes de passar o controle adiante. Os dois solicitantes recebem o cancelamento. A inserção admitida é confirmada e a linha permanece no banco. Quem assumir em seguida precisa consultar o banco para saber de onde retomar.
-
-![Pools separados de leitura e gravação, três pontos de salvamento em um commit e comparação do número de commits, do P95 de gravação e do P95 de leitura com 1, 8 e 32 gravadores](sqlite-group-commit.svg "Figura 4. Os pontos de salvamento isolam as falhas comuns. O commit da transação externa determina quando as gravações bem-sucedidas ficam visíveis.")
-
-### O leitor paga parte da conta
-
-Usamos o SQLite 3.50.4 em modo WAL com `synchronous=NORMAL`. Nesse modo, uma queda de energia pode causar a perda de commits recentes. Cada corrotina de gravação incrementava a própria linha e aguardava a confirmação antes de enviar outra atualização. Um leitor consultava a linha zero continuamente. Após 256 atualizações de aquecimento por cenário, reunimos os resultados de três rodadas de 1.024 atualizações cada.
-
-| Gravadores | Agrupamento | Commits | Tamanho médio do lote | P95 de gravação (ms) | P95 de leitura (ms) | Atualizações/s |
-| ---------: | ----------- | ------: | --------------------: | -------------------: | ------------------: | -------------: |
-|          1 | Não         |   3,072 |                  1.00 |                 1.24 |               2.434 |          1,309 |
-|          1 | Sim         |   3,072 |                  1.00 |                 1.33 |               2.546 |          1,220 |
-|          8 | Não         |   3,072 |                  1.00 |                 7.46 |               3.263 |          1,630 |
-|          8 | Sim         |     661 |                  4.65 |                 6.12 |               5.419 |          2,195 |
-|         32 | Não         |   3,072 |                  1.00 |                29.47 |               3.365 |          1,498 |
-|         32 | Sim         |     155 |                 19.82 |                18.19 |               7.443 |          2,848 |
-
-Com um produtor só, não há o que agrupar. Com 32, o gravador fez 155 commits para 3.072 atualizações. O P95 da espera entre a entrada da primeira solicitação do lote na fila e o início do processamento caiu de 28,50 para 11,45 ms. Depois de adquirir o bloqueio, o P95 do tempo gasto pelo gravador, incluindo o commit e a comunicação do resultado, subiu de 0,80 para 13,89 ms. As leituras curtas continuaram usando suas próprias conexões, mas o P95 delas mais que dobrou. Em uma página que faz muitas consultas, esse custo aparece mesmo quando a vazão de gravação é excelente.
-
-A manutenção pode ceder a vez. Uma solicitação `advisory` retorna de imediato se a fila local estiver ocupada. Se for aceita, altera temporariamente `busy_timeout` para 25 ms. Em cinco ocasiões, mantivemos `BEGIN IMMEDIATE` em outro processo por cerca de 180 ms. As cinco gravações de manutenção encontraram o banco ocupado e cederam a vez, com mediana de 27,11 ms. As 1.689 leituras que começaram e terminaram dentro desses intervalos de bloqueio tiveram P95 de 0,914 ms. A gravação comum seguinte voltou a ter o prazo original de 30.000 ms. O prazo curto limita a espera pelo bloqueio. Depois de adquiri-lo, ainda é preciso limitar o volume de trabalho.
-
-## Duas conexões do PostgreSQL para o que não pode esperar
-
-Em uma instalação como a descrita em [Como operar uma plataforma auto-hospedada de agentes de IA](/blog/pt-BR/self-hosted-ai-agent-platform/), um worker do Service pode cuidar de 128 execuções com um pool principal de 32 conexões, sem vagas extras. Na maior parte das execuções, boa parte do tempo é de espera por modelos ou ferramentas, sem uma sessão aberta no banco. O problema surge quando muitas terminam juntas. O worker precisa de conexões para salvar os resultados e de uma conexão para verificar se ainda tem permissão para executá-las.
-
-Guardar em cache o resultado de uma verificação de permissão, mesmo por poucos segundos, muda o efeito de uma revogação. Se um administrador revogar um acesso ou arquivar um espaço de trabalho, um acerto de cache poderá manter a execução ativa mesmo depois do próximo sinal de vida. Verificamos as permissões atuais a cada sinal. No [#2033](https://github.com/converge-ai-labs/agent-foundation/pull/2033), demos à supervisão um pool próprio, `supervisor_storage`, com duas conexões e nenhuma vaga extra. Também testamos reduzir o número de comandos `EXPIRE` enviados ao Redis para os lotes de saída em tempo real. Depois voltamos a renovar a expiração a cada lote do fluxo.
-
-### Quem fica com a próxima execução?
-
-O Redis acorda um worker. O PostgreSQL decide quem assume a execução. A thread guarda a conversa, a execução corresponde a uma rodada de trabalho e a tentativa é o período em que um worker tem uma concessão temporária para conduzir essa execução. As operações que precisam dos três registros os bloqueiam na ordem `thread → run → attempt`. Para assumir uma execução basta o trecho `run → attempt`. Com `FOR UPDATE OF runs SKIP LOCKED`, o worker pode escolher as execuções prontas por ordem de disponibilidade e deixar a primeira linha, se ocupada, com quem já a bloqueou.
-
-Uma única transação consulta as tentativas anteriores em lote, insere as novas, atualiza as execuções e registra o trabalho pendente de entrega em uma caixa de saída. Uma recuperação acrescenta a limpeza da tentativa antiga. Se houver assinante, entram também as notificações de ciclo de vida. Isso explica por que assumir uma execução pode exigir dez instruções SQL e assumir 128 pode exigir nove.
-
-Usamos o PostgreSQL 17.12 via loopback com `fsync` e `synchronous_commit` habilitados. Usamos o caminho de atribuição para um único membro, que dispensa a consulta extra para dividir o trabalho acumulado entre workers. Depois de cinco consultas de aquecimento, contamos as instruções na tarefa que fez a chamada, sem incluir o controle da transação. Uma instrução que afeta várias linhas conta uma vez. Com `executemany`, contamos cada conjunto de parâmetros.
-
-| Atribuição                      | Testes | SQL | P50 (ms) | P95 (ms) |
-| ------------------------------- | -----: | --: | -------: | -------: |
-| Fila vazia                      |     30 |   2 |     9.41 |    15.69 |
-| 1, sem assinante                |     20 |   8 |    37.04 |    42.70 |
-| 1, sem assinante, recuperação   |     20 |  10 |    41.06 |    50.94 |
-| 1, primeiro candidato bloqueado |     20 |   8 |    39.15 |    50.18 |
-| 128, com assinante              |     15 |   9 |   281.29 |   764.08 |
-| 128, com assinante, recuperação |     15 |  11 |   312.18 |   372.16 |
-
-Com o primeiro candidato bloqueado, outro worker assumiu o seguinte. A mediana ficou 2,11 ms acima da do caso sem bloqueio. Para esses lotes não vazios, a contagem foi `8 + int(recovery) + ceil(outbox_rows / 256)`. Os dois lotes grandes geraram 256 e 384 linhas na caixa de saída. Com mensagens maiores, a inserção pode atingir o limite de 1 MiB antes do limite de linhas. Ao dividir as medianas dos lotes pelo número de execuções, chegamos a 2,20 e 2,44 ms por execução. Ainda assim, todas as execuções do primeiro lote esperaram pela mesma transação, com mediana de 281,29 ms.
-
-### O sinal de vida também precisa de uma conexão do pool
-
-O supervisor verifica os cancelamentos e as permissões atuais do conjunto inteiro. Depois tenta bloquear só as tentativas que precisam de renovação, pulando as linhas ocupadas por um checkpoint. Essas tentativas continuam pendentes de renovação. Para estender a concessão, o supervisor verifica se a tentativa ainda é a atual e se o prazo não venceu pelo relógio do banco. Se o worker não receber a confirmação de uma renovação pendente, ele para de iniciar novos trabalhos.
-
-| Tentativas | SQL da verificação | P50 da verificação (ms) | SQL da verificação + renovação | P50 da verificação + renovação (ms) |
-| ---------: | -----------------: | ----------------------: | -----------------------------: | ----------------------------------: |
-|          1 |                  4 |                    8.11 |                              6 |                               14.35 |
-|         64 |                  4 |                   12.87 |                              6 |                               37.29 |
-|        128 |                  4 |                   17.58 |                              6 |                               64.09 |
-
-Cada célula resume 30 chamadas. A quantidade de instruções ficou constante. Processar e atualizar todas aquelas linhas ainda levava tempo. Para medir o custo de obter uma conexão, fizemos 48 tarefas ocupar repetidamente as 32 conexões principais por 200 ms e renovamos 128 concessões por vez.
-
-| Pool de renovação    | P50 (ms) | P95 (ms) | Acima de 200 ms | Pool principal ocupado, prazo de 500 ms |
-| -------------------- | -------: | -------: | --------------: | --------------------------------------- |
-| Dedicado 2 + 0       |    70.24 |   100.49 |       0/25 (0%) | 10/10 concluídas                        |
-| Compartilhado 32 + 0 |   186.44 |   296.69 |      8/25 (32%) | 5/5 excederam o prazo                   |
-
-Para a última coluna, mantivemos ocupadas as 32 conexões principais até o fim do teste. Uma renovação no pool compartilhado podia esgotar todo o prazo antes de emitir a primeira consulta. Com duas conexões reservadas, o supervisor continuou trabalhando no mesmo banco.
-
-![A atribuição de execuções pula linhas bloqueadas e a verificação de concessões usa um pool separado do que confirma os checkpoints](postgres-pools-and-locks.svg "Figura 5. Os bloqueios de linha decidem quem assume o trabalho. Um pool separado permite ao supervisor conferir essa atribuição quando o principal está cheio.")
-
-Para isso funcionar, precisamos liberar a conexão assim que possível. O worker envia os objetos do checkpoint fora da transação. Depois bloqueia as linhas na ordem prevista, valida o token da concessão, o prazo e a tentativa atual e verifica o ponteiro anterior antes de confirmar o novo. Se o upload terminar depois que outro worker assumiu a execução, os objetos ficam para a coleta de lixo. O ponteiro atual não muda.
-
-Um navegador lento é outro motivo para liberar a conexão. Quando um fluxo de Session chega a 1.024 sinais na fila ou a 4 MiB, para de aceitar saída em tempo real, esvazia a fila e se fecha. O [#2263](https://github.com/converge-ai-labs/agent-foundation/pull/2263) acrescentou um prazo para cada envio pela rede. Se um envio ficar bloqueado por 15 segundos, a resposta é encerrada. O leitor pode se reconectar a partir do estado de exibição confirmado. O worker pode fechar a transação do checkpoint sem esperar que o navegador coloque a leitura em dia.
-
-## Quanto trabalho cabe entre 90% e 95%?
-
-Uma ferramenta informa uma falha quando o uso do contexto chega a 91%. O agente ainda pode rodar um teste mais específico e examinar a saída. Se começarmos a resumir as mensagens antigas agora, a espera pelo teste pode cobrir quase todo o tempo de geração do resumo. Se a ferramenta produzir tanta saída que o uso salte direto para 96%, perdemos essa oportunidade.
-
-É a mesma questão de escalonamento que discutimos em [Como iniciar a inferência antes de o sandbox ficar pronto](/blog/pt-BR/starting-inference-before-the-sandbox-wakes/), com uma restrição a mais: o histórico que estamos resumindo pode mudar antes da chegada do resultado.
-
-Com a compactação em segundo plano habilitada, o Harness pode congelar um prefixo completo a partir do limiar de 90%. A solicitação de saída e os lotes de ferramentas que atravessam o ponto de corte ficam no sufixo. Se houver um limite de solicitações, ainda deve haver espaço para pelo menos duas. Abaixo de 95%, o trabalho em primeiro plano pode continuar assim que a operação é admitida. Ao atingir o limiar de bloqueio, ele espera por uma operação compatível ou recorre à compactação síncrona se não houver nenhuma em andamento cujo resultado possa aproveitar.
-
-### Um segundo de resumo sem outra tarefa para rodar em paralelo
-
-Partimos de 20 turnos e uma janela de contexto de 10.000 tokens. Um modelo controlado por script levava `G = 1,000 ms` para devolver um resumo. Dividimos o trabalho previsto em primeiro plano `W` entre uma ferramenta e uma etapa do modelo. No caso sem sobreposição, a primeira verificação já indicava 96%. Rodamos o loop real do Harness e o operador local em segundo plano com SQLite, com um turno de aquecimento e cinco medidos por modo e por ponto.
-
-A espera adicional é a duração do turno menos a mediana da mesma sequência em primeiro plano com a compactação desligada. `max(0, G − W)` estima quanto tempo de geração ainda resta para o primeiro plano esperar.
-
-| W (ms) | Geração sem sobreposição (ms) | P50 do turno de referência (ms) | P50 adicional no modo síncrono (ms) | P50 adicional em segundo plano (ms) |
-| -----: | ----------------------------: | ------------------------------: | ----------------------------------: | ----------------------------------: |
-|      0 |                         1,000 |                           31.65 |                            1,018.27 |                            1,033.67 |
-|    500 |                           500 |                          582.22 |                            1,038.11 |                              492.00 |
-|  1,000 |                             0 |                        1,069.51 |                            1,020.89 |                               28.30 |
-|  1,500 |                             0 |                        1,640.77 |                              997.94 |                               18.01 |
-
-Sem sobreposição, o caminho em segundo plano consultou o estado armazenado e acabou recorrendo à compactação síncrona. Custou 15,40 ms a mais. Com 1.500 ms de trabalho útil, a espera adicional caiu para 18,01 ms. Introduzir uma pausa de meio segundo só para chegar a esse valor seria uma troca ruim: o turno inteiro levou 1.658,78 ms, contra 1.097,81 ms com `W = 1,000`.
-
-![O trabalho da ferramenta em primeiro plano se sobrepõe à geração do resumo até o limiar de bloqueio](compaction-overlap.svg "Figura 6. O trabalho útil pode absorver o tempo de geração. Se o uso cruzar os dois limiares de uma vez, todo o resumo fica no caminho crítico.")
-
-Cronometramos as etapas de custo fixo à parte em 30 testes. Congelar o prefixo, adquirir o bloqueio do sistema operacional e registrar a admissão levou 11,68 ms na mediana. Depois da publicação dos objetos, preparar a conclusão da operação e selecionar o checkpoint levou 7,43 ms. As medianas somam 19,11 ms e dão uma ideia do custo de coordenação que sobra. Como os tempos dos turnos incluem variações de escalonamento e da própria referência, a diferença entre duas medianas pode ficar um pouco abaixo dos 500 ms de geração sem sobreposição previstos no cálculo.
-
-### O resumo pode ficar pronto depois que a execução que o pediu terminou
-
-A política básica do Harness e as revisões de agentes do Service deixam a compactação em segundo plano desativada por padrão. O Harness UI a ativa nas novas threads raiz nativas com compactação habilitada. Os dois ambientes permitem uma operação pendente de conclusão por thread. A identidade da operação inclui o comprimento do prefixo e um hash para que a próxima execução possa decidir se um resumo pronto ainda se aplica.
-
-Imagine uma nova execução que atualiza as instruções do sistema depois que a anterior pediu um resumo. O cálculo do hash exclui apenas as entradas do tipo `SystemPromptPart` e preserva as posições das mensagens e a ordem das demais partes. Se o usuário citar as instruções antigas, o texto dele continua contando. Editar um resultado de ferramenta anterior muda o hash. Acrescentar outro resultado de teste depois do corte mantém o prefixo intacto.
-
-Quando há correspondência, o resumo substitui o prefixo com alguma perda de informação e as mensagens mais recentes vêm em seguida. O significado delas se mantém, mas um `provider_response_id` antigo pode reconectar a próxima solicitação a uma conversa remota que ainda contém o prefixo descartado. O Harness limpa esses IDs, os IDs de conversa e os marcadores antigos de compactação do provedor, preservando o texto legível dos resumos anteriores.
-
-No ambiente local, o gerador mantém um [bloqueio de arquivo do sistema operacional por operação](https://github.com/converge-ai-labs/agent-foundation/pull/2408). Uma linha em estado `running` com o bloqueio livre indica que houve interrupção. Quando a thread já não tem consumidor nem gerador ativo, resultados ainda não retirados podem expirar sete dias após `created_at`. No Service, a linha de `compactions` tem uma concessão renovável própria, independente da execução que iniciou o trabalho. Em uma thread ociosa, um resultado não consumido pode expirar sete dias após `completed_at`. Se o responsável pela geração desaparecer, nenhum dos dois ambientes repete a solicitação dele.
-
-O resultado é consumido quando o checkpoint correspondente é selecionado. O Service faz isso no mesmo commit que verifica a concessão. No ambiente local, mudamos as instruções entre execuções, aplicamos o resultado disponível e forçamos um conflito de CAS na atualização do ponteiro atual. A transação foi revertida e o resultado continuou em `ready`. A segunda tentativa de seleção deu certo e só geramos o resumo uma vez. Um [teste separado do histórico](https://github.com/converge-ai-labs/agent-foundation/blob/74eebcdb9/packages/a13n-harness/tests/test_background_compaction.py) altera as instruções de sistema tipadas entre outras tarefas e verifica se as instruções atuais e cada entrada intermediária continuam presentes exatamente uma vez.
-
-## A resposta ao comando Parar fica atrás do log da compilação
-
-O sandbox recebe `process.kill` e pode até executar a operação enquanto quem clicou em Parar ainda espera. A solicitação vai em direção ao sandbox. A resposta precisa voltar pela conexão TCP no mesmo sentido que a saída. Uma fila de prioridade no daemon pode colocar a resposta à frente do próximo bloco, mas não à frente de dois megabytes que o kernel já aceitou.
-
-[Como um ambiente de execução roda um comando](/blog/pt-BR/how-an-execution-environment-runs-a-command/) acompanha o percurso do comando por essa conexão. Para ver onde se forma a fila, considere uma transferência com crédito para oito blocos de 64 KiB cada. A 4 MiB/s, esvaziar uma janela cheia leva 125 ms. Quatro fluxos podem colocar 2 MiB à frente da próxima resposta, cerca de meio segundo de transmissão.
-
-### Quatro confirmações com garantias diferentes
-
-O daemon em Rust soma os bytes de dados binários de todos os fluxos do WebSocket reverso, incluindo cabeçalhos de quadros e seletores. Na versão original, quando um quadro fazia o lote atingir ou ultrapassar 64 KiB, o gravador enviava um Ping e esperava o Pong correspondente antes de enviar mais dados. O leitor continua recebendo solicitações enquanto uma gravação está pendente e as respostas de controle podem passar enquanto os dados esperam. Assim que os dados podem ser enviados, `MAX_CONTROL_BURST = 8` dá a vez a eles após oito mensagens de controle consecutivas.
-
-| Sinal                             | O que o remetente pode concluir                                                                                                         |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| Pong do WebSocket                 | A camada de transporte da outra ponta chegou ao Ping depois dos bytes anteriores. A aplicação ainda pode estar processando esses bytes. |
-| `CREDIT` do EIP                   | O receptor consumiu um bloco desse fluxo e avançou a posição acumulada. Uma das oito vagas fica livre.                                  |
-| `END_ACK` no upload               | O receptor fechou a cópia temporária do upload. Quem lê o destino ainda vê o arquivo anterior.                                          |
-| `file.commit_writer` bem-sucedido | O daemon conferiu a quantidade de bytes, o hash e a política do destino e publicou a cópia completa de forma atômica.                   |
-
-A diferença importa quando a conexão cai. Se a limpeza da sessão ocorrer antes da aceitação do commit, ela pode remover a cópia temporária. Se o commit for aceito primeiro, a limpeza deve deixar essa cópia intacta. Se a resposta não chegar depois disso, é preciso conferir o resultado. Um Pong não informa qual arquivo está visível agora.
-
-### O custo de uma ida e volta em um enlace lento
-
-Instalamos na interface de loopback um proxy que limitava a vazão a 4,0 MiB/s e variamos o tempo de ida e volta (RTT). O cliente real em Python lia até o fim um ou quatro fluxos de `file.open_reader` e fazia sondagens `environment.readiness` em sequência, com uma pausa de 30 ms. As sondagens usam a classe `reconcile` e `process.kill` usa `control`. As respostas dos dois compartilham o socket de saída. Medimos a espera com quatro conexões por ponto, variando o instante da primeira sondagem e excluindo as que começaram nos últimos 100 ms da transferência quando já havia amostras anteriores.
-
-No daemon original, transmitir um lote de 64 KiB levava cerca de 16 ms. Com RTT de 50 ms, o gravador passava mais uns 50 ms esperando o Pong. Um fluxo atingiu 0,840 MiB/s. Quatro fluxos compartilhavam o mesmo ciclo de envio e espera e, juntos, atingiram 0,856 MiB/s.
-
-No [#2590](https://github.com/converge-ai-labs/agent-foundation/pull/2590), trocamos a vaga única para Ping por uma fila FIFO (`VecDeque`). O gravador começa com espaço para dois lotes e pode enviar o segundo antes de receber o primeiro Pong. A janela varia de 1 a 16 lotes de 64 KiB. O gravador acompanha tanto a quantidade de Pings quanto o número real de bytes à espera de confirmação. Com a janela no máximo, ele para de admitir dados ao atingir 1 MiB. No máximo um quadro já em trânsito pode ultrapassar esse limite.
-
-O gravador estima o atraso na fila como `sample_rtt − min_rtt`. Se a janela estiver cheia e o atraso for de até 20 ms, acrescenta uma vaga. Acima de 35 ms, retira uma. Um RTT menor reduz a referência imediatamente. Para acompanhar uma rota mais lenta, `MinRtt` pode elevar a referência com a menor amostra de uma janela de 10 segundos, considerando só os Pings enviados sem outro Ping pendente. Uma fila persistente de lotes em pipeline, por si só, não eleva a referência.
-
-A [RFC 6455 §5.5.3](https://www.rfc-editor.org/rfc/rfc6455.html#section-5.5.3) permite que a outra ponta envie um único Pong para o mais recente de vários Pings pendentes. Por isso, o Pong correspondente confirma aquele Ping e todos os anteriores. O prazo de 20 segundos é contado a partir do Ping pendente mais antigo.
-
-![Quatro etapas de confirmação do Pong do WebSocket até file.commit_writer, com latência da sondagem de prontidão e vazão de quatro fluxos a 2 ms e 50 ms de RTT](websocket-backpressure.svg "Figura 7. Quatro sinais distinguem o escoamento dos dados do socket da publicação atômica. Com RTT de 50 ms, enviar lotes de 64 KiB em pipeline multiplica a vazão de quatro fluxos por 2,69 e mantém o P50 da sondagem de prontidão em 77,17 ms.")
-
-Comparamos builds de produção do `a13n-envd` no mesmo enlace de 4,0 MiB/s. Dois servidores de teste rodaram sem um limite global por conexão: um manteve o crédito de oito blocos por fluxo e o outro enviou dados sem parar. Com RTT de 2 ms, enviamos 4 MiB por um fluxo ou 2 MiB por fluxo em quatro fluxos. Com 50 ms, reduzimos esses tamanhos pela metade. A vazão é a mediana da taxa agregada. As duas últimas colunas mostram a mesma sondagem de prontidão sob carga.
-
-|   RTT | Fluxos | Vazão antes → depois (MiB/s) | P50 da sondagem antes → depois (ms) | P50 da sondagem, só crédito / envio contínuo (ms) |
-| ----: | -----: | ---------------------------: | ----------------------------------: | ------------------------------------------------: |
-|  2 ms |      1 |                2.970 → 3.373 |                       11.34 → 33.06 |                                 129.47 / 1,053.45 |
-|  2 ms |      4 |                2.934 → 3.359 |                       11.51 → 45.71 |                                 552.66 / 2,117.26 |
-| 50 ms |      1 |                0.840 → 2.063 |                       53.25 → 73.49 |                                   131.88 / 565.62 |
-| 50 ms |      4 |                0.856 → 2.302 |                       53.33 → 77.17 |                                 548.00 / 1,136.69 |
-
-Com RTT de 50 ms, o pipeline multiplicou a vazão por 2,46 com um fluxo e por 2,69 com quatro. O custo fica mais evidente no enlace de menor latência. Com quatro fluxos, a mediana da sondagem subiu de 11,51 para 45,71 ms, ainda bem abaixo dos 552,66 ms com crédito apenas e dos 2.117,26 ms com envio contínuo. Como as sondagens eram sequenciais, uma resposta lenta atrasava a amostra seguinte. Essas duas últimas medianas abrangem 16 e cinco sondagens, respectivamente.
-
-A 20,0 MiB/s com RTT de 50 ms, o produto da largura de banda pelo atraso é de 1 MiB. Transmitir um lote leva 3,125 ms. Esperar mais 50 ms depois de cada lote impõe ao desenho original um teto teórico de `0.0625 MiB / 0.053125 s ≈ 1.176 MiB/s`. Medimos o gravador com pipeline nesse enlace:
-
-| Fluxos | Transferência por fluxo | Teto com um lote (MiB/s) | Vazão com pipeline (MiB/s) | P50 da sondagem (ms) |
-| -----: | ----------------------: | -----------------------: | -------------------------: | -------------------: |
-|      1 |                   8 MiB |                    1.176 |                      6.643 |                54.66 |
-|      4 |                   4 MiB |                    1.176 |                     10.017 |                76.48 |
-
-### Reservar espaço para a resposta em cada salto
-
-O Service retransmite quadros binários entre o Worker e o Control por um par de Redis Streams. Cada sentido tinha oito vagas, exatamente o número de blocos permitido pelo EIP. O mesmo canal também transporta quadros de vinculação e encerramento. Se chegasse um nono quadro antes que o leitor liberasse uma vaga, o produtor entrava em espera por 20 ms.
-
-O [#2590](https://github.com/converge-ai-labs/agent-foundation/pull/2590) ampliou a capacidade de `StreamPair` de 8 para 10 quadros por sentido (`EIP_TRANSFER_WINDOW_CHUNKS + 2`). Assim, cabem um `ATTACH` e oito `CHUNK`, ou oito `CHUNK` e um `END`, sem a espera extra. O limite da fila e as regras do protocolo têm funções distintas: o remetente ainda aguarda a devolução do crédito pendente antes de enviar `END`.
-
-Antes, um quadro na fila custava três idas e voltas ao Redis: verificar o responsável, ler e confirmar. Agora um único script Lua, `_TAKE`, verifica o proprietário e as chaves dos dois fluxos, renova a expiração, lê o próximo quadro após o cursor, confere o tamanho e o exclui, tudo de forma atômica. Quando o fluxo está vazio, ainda usamos um `XREAD` bloqueante seguido de uma confirmação separada. Medimos a retransmissão à parte com uma instância real do Redis 7 e quatro uploads por cenário.
-
-| Enlace com o Redis                       | Upload | Vazão antes → depois (MiB/s) | Fator |
-| ---------------------------------------- | -----: | ---------------------------: | ----: |
-| Loopback, RTT de cerca de 0.15 ms        |  8 MiB |                46.26 → 59.23 | 1.28× |
-| Enlace simulado entre zonas, RTT de 2 ms |  4 MiB |                  3.84 → 5.90 | 1.54× |
-
-Uma solicitação também precisa de uma vaga antes de chegar ao socket. O cliente, o roteador do Service e o daemon em Rust usam os mesmos quatro valores de `AdmissionClass`. A classe `ordinary` cobre tarefas como iniciar comandos. `keepalive` e `control` têm capacidade reservada para manter as sessões ativas e interromper o trabalho. `reconcile` pode usar a capacidade comum e recorrer a uma reserva para consultar o estado. O roteador do Service reserva duas, oito e quatro vagas, respectivamente, para essas três classes. A sessão Python tem vagas separadas para o ciclo de vida, quatro para controle e duas para reconciliação. Se uma fila comum cheia bloqueasse tudo em um único salto, as reservas nos demais seriam inúteis.
-
-O mesmo vale para o tamanho depois da codificação. No Service, o valor padrão de `client_environments.message_bytes` é `M = 4 MiB`. A solicitação muda de formato no roteamento porque o Control reescreve o ID JSON-RPC e pode acrescentar um prazo. A resposta muda de formato na volta.
-
-| Salto                                    | Limite em bytes                         | Motivo da diferença                                                                                                                        |
-| ---------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Solicitação do Worker                    | `min(M, native limit) − 64`             | Reserva 64 bytes para o encaminhamento. Em geral, o limite é `M − 64`.                                                                     |
-| Envelope do Redis                        | `M + 8,192`                             | Inclui metadados de roteamento em torno da mesma mensagem interna.                                                                         |
-| Resposta retransmitida                   | `max(4,096, B − 32)`                    | `B` é o menor entre o limite de resposta local e o solicitado. O roteador restaura o ID de quem fez a chamada e confere o tamanho de novo. |
-| Quadro binário do Service                | `min(1 MiB, native frame limit)`        | Conta o cabeçalho de 24 bytes, a sessão e o identificador do recurso, além dos dados.                                                      |
-| Gravação de texto na própria solicitação | `min(1 MiB, max_request_bytes) − 4,096` | Reserva espaço para o envelope de controle e verifica a codificação UTF-8 e os escapes do JSON.                                            |
-
-Quando `file.open_writer` está disponível, gravações de texto maiores passam a usar blocos binários de 64 KiB. `append` continua no método de texto porque ele valida o prefixo existente. Passar a acrescentar dados binários de forma implícita mudaria o critério de validade de um arquivo de texto.
-
-## O que precisa terminar antes da próxima etapa?
-
-| Operação                                    | Onde o trabalho se acumula                                                          | O que precisa ser coordenado                                                                               | Custo que aceitamos                                                                                            |
-| ------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Abrir e salvar o histórico                  | Índice de turnos e páginas de conteúdo                                              | Selecionar intervalos do diretório e páginas de conteúdo da mesma origem                                   | Salvar um turno ativo longo ainda exige percorrê-lo inteiro                                                    |
-| Reutilizar uma página                       | Percurso da raiz de exibição até os campos pelas páginas de diretório e de conteúdo | Serializar a atualização da data de arquivos antigos e a exclusão sob um mesmo bloqueio de escopo restrito | Duas observações adiam a liberação de espaço e as varreduras elevam os percentis altos de latência de gravação |
-| Registrar trabalho local                    | Gravador único do SQLite                                                            | Notificar o resultado após o commit da transação externa                                                   | Lotes mais demorados e leituras simultâneas mais lentas                                                        |
-| Supervisionar execuções                     | Espera por conexões e bloqueios de linha                                            | Reservar conexões e validar a concessão no commit                                                          | Conexões extras e processamento de linhas a cada lote                                                          |
-| Substituir o contexto                       | Geração do resumo                                                                   | Conferir o prefixo e concluir a operação com o checkpoint selecionado                                      | Perda de detalhes do histórico e pouco benefício quando o uso sobe de uma vez                                  |
-| Parar um processo durante uma transferência | Socket compartilhado e retransmissão binária                                        | Limitar o total de bytes sem confirmação nos fluxos e retirar os quadros da fila de forma atômica          | Uma janela maior aumenta a vazão ao custo de mais espera pelas respostas de controle                           |
-
-Quando uma leitura de 64 itens levar segundos, conte os bytes necessários para localizar os itens. Se um sinal de vida com seis instruções SQL estourar o prazo, verifique se chegou a obter uma conexão. Quando Parar demorar a responder, registre tanto a hora de chegada da solicitação quanto a de saída da resposta. Cada par de medições separa o trabalho solicitado daquele que estava à frente na fila.
