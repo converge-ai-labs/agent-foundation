@@ -67,6 +67,7 @@ def test_session_cutover_preserves_thread_and_converts_saved_policies(tmp_path):
                 "archived_at": None,
                 "archive_grace_until": None,
                 "restored_at": None,
+                "history_revision": 0,
             }
             after = dict(connection.execute(text("SELECT * FROM thread_configuration")).mappings().one())
             converted = json.loads(after.pop("environment_bindings_json"))
