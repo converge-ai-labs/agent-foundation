@@ -15,7 +15,7 @@ import anyio
 from a13n_logging import get_logger
 from pydantic import TypeAdapter
 from pydantic_ai import RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, ValidatedToolArgs, WrapperCapability
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, Hooks, ValidatedToolArgs, WrapperCapability
 from pydantic_ai.capabilities.abstract import WrapToolExecuteHandler, WrapToolValidateHandler
 from pydantic_ai.exceptions import ModelRetry, RunCancelled, ToolFailed, UsageLimitExceeded, UserError
 from pydantic_ai.messages import (
@@ -23,6 +23,7 @@ from pydantic_ai.messages import (
     EnqueuedMessagesEvent,
     FunctionToolResultEvent,
     ModelMessage,
+    ModelRequest,
     ModelResponse,
     ModelResponseState,
     PartDeltaEvent,
@@ -33,6 +34,7 @@ from pydantic_ai.messages import (
     RetryPromptPart,
     SpeechPart,
     SpeechPartDelta,
+    SystemPromptPart,
     TextContent,
     ToolCallPart,
     ToolReturn,
@@ -50,10 +52,11 @@ from pydantic_ai.realtime import (
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolDefinition, ToolDenied
 from pydantic_ai.usage import RequestUsage, RunUsage, UsageLimits
 
-from a13n_harness._run_stream import HarnessRunStream, _usage_limit_details
+from a13n_harness._run_stream import HarnessRunStream, _reconcile_system_prompt, _usage_limit_details
 from a13n_harness._usage_pricing import _cost_source, price_response
 from a13n_harness.capabilities.context import _confirm_compaction
 from a13n_harness.compaction import COMPACTION_CAPABILITY_ID, CompactionResult, _CompactionState
+from a13n_harness.content import replace_request_parts, request_parts
 from a13n_harness.context import AgentContext, RunBindings
 from a13n_harness.environment.sources import EnvironmentEntry
 from a13n_harness.errors import PluginError, RunError
@@ -725,6 +728,26 @@ class HarnessLiveStream(HarnessRunStream[None]):
             self._capture_usage(check_limits=False)
         return await super().export_state()
 
+    def _restore_seed_prompt(self, ctx: RunContext[AgentContext], messages: list[ModelMessage]) -> list[ModelMessage]:
+        prompt = self._executable._system_prompt
+        if not messages or not prompt:
+            return messages
+        history = self._initial_history
+        if history and isinstance(last := history[-1], ModelResponse) and last.state == "suspended":
+            return messages
+        opening = next((m for m in history if isinstance(m, ModelRequest)), None)
+        # Only the original definition parts can be replaced. A later system nudge can
+        # become the first part when a history processor drops the opening turn.
+        prefix = list(opening.parts[: len(prompt)]) if opening else [SystemPromptPart(text) for text in prompt]
+        for i, message in enumerate(messages):
+            if isinstance(message, ModelRequest):
+                if list(message.parts[: len(prefix)]) == prefix:
+                    return messages
+                rest = [item for item in request_parts(message) if item[0] not in prefix]
+                first = replace_request_parts(message, [*((part, None) for part in prefix), *rest])
+                return [*messages[:i], first, *messages[i + 1 :]]
+        return [ModelRequest(parts=prefix), *messages]
+
     async def _run_native(self, exchange: PluginRunExchange) -> HarnessRunResult[None]:
         if exchange.context is not self.context:
             raise PluginError("Plugin replaced the trusted Live context.", code="plugin_context_replaced")
@@ -733,7 +756,7 @@ class HarnessLiveStream(HarnessRunStream[None]):
             raise RunError("Live plugin input must be text.", code="live_input_unsupported")
         self.context.usage_attribution.model_usage_coverage = "responses_only"
         history, marker = await self._hydrate_history()
-        await self._publish_history(history, marker)
+        await self._publish_history(_reconcile_system_prompt(history, self._executable._system_prompt), marker)
         bridge = self._bridge = _LiveCapability(self)
         if self.desktop is not None:
             object.__setattr__(self.context, "_live_desktop", self.desktop._binding)
@@ -744,8 +767,13 @@ class HarnessLiveStream(HarnessRunStream[None]):
                     self._live_model,
                     deps=self.context,
                     model_settings=self._live_model_settings,
-                    instructions=self._executable._system_prompt,
-                    capabilities=(bridge, *self._bindings.capabilities),
+                    capabilities=(
+                        bridge,
+                        *self._bindings.capabilities,
+                        Hooks(
+                            process_history=self._restore_seed_prompt, ordering=CapabilityOrdering(position="innermost")
+                        ),
+                    ),
                     usage=self._usage,
                     usage_limits=self._usage_limits,
                     run_id=self.run_id,
