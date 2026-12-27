@@ -266,11 +266,37 @@ async def test_cold_start_filter_trims_only_consumed_tool_return_string_leaves()
     old_result = old_request.parts[0]
     assert isinstance(old_result, ToolReturnPart)
     assert old_result.content["hint"] == "preserved"
-    assert "chars removed after cold start" in old_result.content["content"]
+    assert old_result.content["content"] == f"{'a' * 40}\n[... 320 chars removed after cold start ...]\n{'a' * 40}"
     current_request = filtered.messages[-1]
     assert isinstance(current_request, ModelRequest)
     assert current_request.parts[0].content == current_text
     assert old.content["content"] == old_text
+
+
+@pytest.mark.parametrize(("keep_head", "keep_tail"), [(64, 63), (127, 0), (0, 127)])
+async def test_cold_start_trimming_stays_within_budget_on_repeated_requests(keep_head: int, keep_tail: int) -> None:
+    original = "h" * 64 + "x" + "t" * 64
+    capability = ColdStartFilterCapability(
+        ColdStartFilterConfiguration(max_string_chars=128, keep_head_chars=keep_head, keep_tail_chars=keep_tail)
+    )
+    request = _request_context(
+        [
+            ModelRequest(parts=[ToolReturnPart("read", original)]),
+            ModelResponse(parts=[TextPart("consumed")], timestamp=datetime.now(UTC) - timedelta(hours=2)),
+        ]
+    )
+    ctx = _run_context(request.messages)
+
+    filtered = await capability.before_model_request(ctx, request)
+
+    trimmed = filtered.messages[0].parts[0].content
+    assert len(trimmed) <= 128
+    head, marker, tail = trimmed.split("\n")
+    assert original.startswith(head) and original.endswith(tail)
+    assert len(head) <= keep_head and len(tail) <= keep_tail
+    assert bool(head) == bool(keep_head) and bool(tail) == bool(keep_tail)
+    assert marker == f"[... {len(original) - len(head) - len(tail)} chars removed after cold start ...]"
+    assert await capability.before_model_request(ctx, filtered) is filtered
 
 
 async def test_cold_start_only_honors_result_metadata_not_content() -> None:
