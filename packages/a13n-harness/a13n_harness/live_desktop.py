@@ -508,7 +508,13 @@ class LiveDesktopController:
 
     def offer_frame(self, jpeg: bytes, *, width: int, height: int) -> bool:
         """Offer a Host guide frame; replace an older pending frame if the provider is busy."""
-        if not self.media_policy.enabled or self.config.mount is not None or self._binding.paused or self._closed:
+        if (
+            not self.media_policy.enabled
+            or self.config.mount is not None
+            or self._binding.paused
+            or self._closed
+            or self.error is not None
+        ):
             return False
         if not jpeg or width < 1 or height < 1:
             raise ValueError("A desktop frame requires JPEG data and positive pixel dimensions")
