@@ -46,8 +46,9 @@ def test_codec_rejects_known_malformed_events(event):
 
 
 def test_context_utf8_chunks_and_channels():
-    text = "你好🙂" * 400
+    text = ("x" * 499 + "你🙂" + "δ" * 247) * 8
     messages = [json.loads(item) for item in context_messages(text, "speakable", "del_1")]
+    assert messages[0]["content"][0]["text"] == "x" * 499
     assert "".join(item["content"][0]["text"] for item in messages) == text
     assert all(len(item["content"][0]["text"].encode()) <= 500 for item in messages)
     assert all(item["delegation_item_id"] == "del_1" and item["channel"] == "speakable" for item in messages)
