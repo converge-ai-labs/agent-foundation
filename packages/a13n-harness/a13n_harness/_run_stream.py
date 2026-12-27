@@ -62,6 +62,7 @@ from pydantic_ai.tools import DeferredToolRequests
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from a13n_harness._capability_contract import _validate_capability_source
+from a13n_harness._context_history import _static_system_prefix
 from a13n_harness._context_recovery import CONTEXT_RECOVERY_STATE_ID, ContextRecoveryState, record_outcome
 from a13n_harness._output_contract import _business_output_contains_deferred_value
 from a13n_harness.capabilities.context import HANDOFF_CAPABILITY_ID
@@ -395,18 +396,7 @@ def _reconcile_system_prompt(
         if not isinstance(message, ModelRequest):
             continue
         parts = request_parts(message)
-        # Native construction places definition-owned static prompts at the front.
-        # Later prompts belong to conversation history, including capability nudges.
-        prefix_end = 0
-        for part, _ in parts:
-            if (
-                not isinstance(part, SystemPromptPart)
-                or part.dynamic_ref is not None
-                or part.scope != "conversation"
-                or part.metadata is not None
-            ):
-                break
-            prefix_end += 1
+        prefix_end = len(_static_system_prefix(message))
         parts = [*[(SystemPromptPart(content=block), None) for block in system_prompt], *parts[prefix_end:]]
         if tuple(part for part, _ in parts) != tuple(message.parts):
             reconciled[index] = replace_request_parts(message, parts)
