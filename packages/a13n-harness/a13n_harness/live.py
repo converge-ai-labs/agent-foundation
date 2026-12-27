@@ -739,14 +739,23 @@ class HarnessLiveStream(HarnessRunStream[None]):
         # Only the original definition parts can be replaced. A later system nudge can
         # become the first part when a history processor drops the opening turn.
         prefix = list(opening.parts[: len(prompt)]) if opening else [SystemPromptPart(text) for text in prompt]
-        for i, message in enumerate(messages):
+        restored: list[ModelMessage] = []
+        first_request = True
+        for message in messages:
             if isinstance(message, ModelRequest):
-                if list(message.parts[: len(prefix)]) == prefix:
-                    return messages
-                rest = [item for item in request_parts(message) if item[0] not in prefix]
-                first = replace_request_parts(message, [*((part, None) for part in prefix), *rest])
-                return [*messages[:i], first, *messages[i + 1 :]]
-        return [ModelRequest(parts=prefix), *messages]
+                expected = prefix if first_request else []
+                first_request = False
+                if list(message.parts[: len(expected)]) != expected or any(
+                    part in prefix for part in message.parts[len(expected) :]
+                ):
+                    rest = [item for item in request_parts(message) if item[0] not in prefix]
+                    if not expected and not rest:
+                        continue
+                    message = replace_request_parts(message, [*((part, None) for part in expected), *rest])
+            restored.append(message)
+        if first_request:
+            restored.insert(0, ModelRequest(parts=prefix))
+        return restored
 
     async def _run_native(self, exchange: PluginRunExchange) -> HarnessRunResult[None]:
         if exchange.context is not self.context:
