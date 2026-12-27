@@ -73,7 +73,9 @@ class DirectLocalExecution(DirectLocalReference, ExecutionBackend):
         files = LocalFileOperator(
             root=root,
             policy=_DirectLocalFilePolicy(
-                max_value_bytes=self._configuration.max_value_bytes, private_package=self._configuration.private_package
+                max_value_bytes=self._configuration.max_value_bytes,
+                private_package=self._configuration.private_package,
+                filesystem_scope=self._configuration.filesystem_scope,
             ),
             execution_id=execution_id,
             generation=generation,

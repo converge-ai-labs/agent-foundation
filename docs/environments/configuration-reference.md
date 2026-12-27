@@ -31,6 +31,7 @@ boxd and kosa8 use the same configuration model for execution and management and
 | Field                      | Required | Type / choices                   | Constraints and default                 |
 | -------------------------- | -------- | -------------------------------- | --------------------------------------- |
 | `root`                     | true     | DirectLocalRootConfiguration     | —                                       |
+| `filesystem_scope`         | false    | "directory", "host"              | default="directory"                     |
 | `private_package`          | false    | boolean                          | default=false                           |
 | `shell_profiles`           | false    | array of DirectLocalShellProfile | default=[]                              |
 | `allowed_executables`      | false    | array of string or null          | uniqueItems=true; default=[]            |

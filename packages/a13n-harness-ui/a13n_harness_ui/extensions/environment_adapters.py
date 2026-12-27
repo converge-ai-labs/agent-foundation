@@ -118,6 +118,9 @@ class NativeProjectAdapter(EnvironmentProjectAdapter):
     provider_key = NATIVE_PROVIDER_KEY
     preserves_host_paths = True
 
+    def __init__(self, *, host_paths: bool = False) -> None:
+        self._host_paths = host_paths
+
     def validate_profile(
         self,
         *,
@@ -143,6 +146,7 @@ class NativeProjectAdapter(EnvironmentProjectAdapter):
         shell = _host_shell()
         value: dict[str, JsonValue] = {
             "root": {"path": str(root)},
+            "filesystem_scope": "host" if self._host_paths else "directory",
             "shell_profiles": (
                 []
                 if shell is None

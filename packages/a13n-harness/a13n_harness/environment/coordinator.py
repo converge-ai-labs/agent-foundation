@@ -230,6 +230,8 @@ class CompositeBoundEnvironment(BoundEnvironment):
                 "availability": availability,
                 "ready": cast(JsonValue, ready),
             }
+            if mount.descriptor.preserve_parent_segments:
+                projected["native_parent_paths"] = True
             if reason is not None:
                 projected["reason"] = reason
             mounts.append(projected)
@@ -239,6 +241,11 @@ class CompositeBoundEnvironment(BoundEnvironment):
             "truncated": len(selected) < len(snapshot.mounts),
         }
         prefix = "Current Environment mounts (trusted dynamic context):\n"
+        if any(mount.get("native_parent_paths") for mount in mounts):
+            payload["path_guidance"] = (
+                "Start from the selected working directory and stay within the user's task scope. "
+                "Mounts marked native_parent_paths accept explicit absolute paths and .. under native permissions."
+            )
         content = prefix + _bounded_snapshot_json(
             payload,
             _MAX_MODEL_CONTEXT_BYTES - len(prefix.encode("utf-8")),
@@ -273,7 +280,12 @@ class CompositeBoundEnvironment(BoundEnvironment):
                 return None
             relative = selected.relative_path or "."
         elif cwd is not None:
-            suffix = parse_mount_path(selected.path).suffix_below(parse_mount_path(cwd))
+            try:
+                suffix = parse_mount_path(selected.path).suffix_below(parse_mount_path(cwd))
+            except ValueError:
+                # Native operation paths may require filesystem resolution. They
+                # are not canonical relative keys for bootstrap discovery.
+                return None
             if suffix is None:
                 return None
             relative = "/".join(suffix) or "."
@@ -313,6 +325,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
                             selection.require_resolved_path(),
                             backend,
                             lambda value: _validate_artifact_identity(execution.execution_id, generation, value),
+                            preserve_parent_segments=execution.descriptor.preserve_parent_segments,
                         )
 
                 return await read(ScopedFileOperator(select, prepare))
@@ -876,11 +889,19 @@ class CompositeBoundEnvironment(BoundEnvironment):
                     raise EnvironmentInvocationError(
                         "File operation facet is unavailable.", code="environment_unsupported"
                     )
+                if (
+                    selection.logical_path == "."
+                    and entered.public.descriptor.preserve_parent_segments
+                    and action in {EnvironmentAction.FILE_MOVE, EnvironmentAction.FILE_REMOVE}
+                ):
+                    # The bare dot is a working-directory selector, not a mutation entry.
+                    raise _invalid_operation_path("Select a named mutation target.")
                 selected = _file_selection(selection.logical_path, entered).require_resolved_path()
                 yield _PreparedFile(
                     selected=selected,
                     backend=entered.operations.files,
                     validate_result=lambda value: _validate_provider_artifacts(entered, value),
+                    preserve_parent_segments=entered.public.descriptor.preserve_parent_segments,
                 )
         except TimeoutError as exc:
             raise EnvironmentInvocationError(
@@ -1586,7 +1607,9 @@ def _validate_initial_mounts(
 
 def _operation_path(path: str, cwd: str | None, descriptor: EnvironmentDescriptor) -> str | None:
     try:
-        return operation_path(path, cwd, descriptor.path_style)
+        return operation_path(
+            path, cwd, descriptor.path_style, preserve_parent_segments=descriptor.preserve_parent_segments
+        )
     except ValueError as exc:
         raise _invalid_operation_path(str(exc)) from exc
 
@@ -1597,7 +1620,7 @@ def _file_selection(path: str, entered: _EnteredMount) -> FileScopeSelection:
     execution_id = entered.provider.execution_id
     selected: EnvironmentPath | DeferredFilePath
     try:
-        resolved = operation_path(path, info.default_working_directory, style) if style is not None else None
+        resolved = _operation_path(path, info.default_working_directory, info.descriptor) if style is not None else None
         if resolved is None:
             selected = DeferredFilePath(entered.mount_id, execution_id, deferred_relative_path(path, style))
         else:
@@ -1611,6 +1634,7 @@ def _file_selection(path: str, entered: _EnteredMount) -> FileScopeSelection:
         info.name,
         info.descriptor.backing_identity,
         info.descriptor.path_style,
+        preserve_parent_segments=info.descriptor.preserve_parent_segments,
     )
 
 

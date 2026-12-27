@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 import pytest
 from a13n_harness.environment.archives import FileArchive
-from a13n_harness.environment.files import FileDocumentRequest, FileDocumentText
+from a13n_harness.environment.files import FileDocumentRequest, FileDocumentText, FileQueryRequest
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.providers.environment.direct_local import files as local_files
 from a13n_harness.providers.environment.direct_local.configuration import (
@@ -753,3 +753,188 @@ async def test_windows_directory_replacement_does_not_remove_source_ancestor(tmp
         await files.move((tmp_path / "parent/source").as_posix(), (tmp_path / "parent").as_posix(), replace=True)
     assert failure.value.code == "environment_request_invalid"
     assert payload.read_bytes() == b"preserved"
+
+
+async def test_host_scope_follows_explicit_links_without_walking_them(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    nested = tmp_path / "external" / "nested"
+    nested.mkdir(parents=True)
+    skill = nested.parent / "SKILL.md"
+    skill.write_text("external instructions")
+    (nested.parent / "landmark.txt").write_text("external")
+    (root / "landmark.txt").write_text("inside")
+    try:
+        (root / "external-skill").symlink_to(nested.parent, target_is_directory=True)
+        (root / "nested").symlink_to(nested, target_is_directory=True)
+        (root / "SKILL.md").symlink_to(skill)
+    except OSError as exc:
+        pytest.skip(f"Symlinks unavailable: {exc}")
+    files = LocalFileOperator(
+        root=root,
+        policy=_DirectLocalFilePolicy(1024, filesystem_scope="host"),
+        execution_id="workspace",
+        generation="test",
+    )
+    assert (await files.read_text((root / "SKILL.md").as_posix())).text == "external instructions"
+    assert (await files.read_text((root / "external-skill/SKILL.md").as_posix())).text == "external instructions"
+    assert (await files.stat((root / "SKILL.md").as_posix())).kind == "symlink"
+    entries = await files.query(
+        FileQueryRequest(root=root.as_posix(), pattern="**/SKILL.md", recursive=True, kinds=("file",), max_results=20)
+    )
+    assert not entries.entries
+    for discovery_root in (root, root / "external-skill"):
+        request = FileDocumentRequest(root=discovery_root.as_posix(), basename="SKILL.md")
+        assert not [document async for document in files.discover_documents(request)]
+    with pytest.raises(EnvironmentError, match="symlink"):
+        await files.write_text((root / "SKILL.md").as_posix(), "changed", mode="replace")
+    assert skill.read_text() == "external instructions"
+
+    # Windows and POSIX can interpret symlink/.. differently. Compare to the local OS.
+    operand = root / "nested/../landmark.txt"
+    assert (await files.read_text(operand.as_posix())).text == operand.read_text()
+    cwd = root / "nested/.."
+    assert os.path.samefile(await files.resolve_native_directory(cwd.as_posix()), cwd)
+    through_file = root / "landmark.txt/../landmark.txt"
+    try:
+        native_text = through_file.read_text()
+    except OSError:
+        with pytest.raises(EnvironmentError):
+            await files.read_text(through_file.as_posix())
+    else:
+        assert (await files.read_text(through_file.as_posix())).text == native_text
+    directory_scope = _files(root)
+    for path in (root / "SKILL.md", skill):
+        with pytest.raises(EnvironmentError) as read_failure:
+            await directory_scope.read_text(path.as_posix())
+        assert read_failure.value.code == "environment_denied"
+    with pytest.raises(EnvironmentError) as cwd_failure:
+        await directory_scope.resolve_native_directory(nested.parent.as_posix())
+    assert cwd_failure.value.code == "environment_denied"
+    with pytest.raises(EnvironmentError) as traversal_failure:
+        await directory_scope.resolve_native_directory((root / "..").as_posix())
+    assert traversal_failure.value.code == "environment_request_invalid"
+
+
+async def test_host_scope_does_not_mutate_dot_entries_or_workspace_ancestors(tmp_path):
+    root = tmp_path / "project"
+    child = root / "child"
+    child.mkdir(parents=True)
+    sibling = tmp_path / "sibling"
+    sibling.mkdir()
+    (root / "kept").write_text("keep")
+    files = LocalFileOperator(
+        root=root,
+        policy=_DirectLocalFilePolicy(1024, filesystem_scope="host"),
+        execution_id="workspace",
+        generation="test",
+    )
+    for target in (f"{child.as_posix()}/.", (child / "..").as_posix(), root.as_posix(), tmp_path.as_posix()):
+        with pytest.raises(EnvironmentError):
+            await files.remove(target, recursive=True)
+        with pytest.raises(EnvironmentError):
+            await files.move(sibling.as_posix(), target, replace=True)
+    assert sibling.is_dir()
+    assert (root / "kept").read_text() == "keep"
+    # A new destination with an existing parent resolves natively without following
+    # a final link. The same operand can be used for other normal file operations.
+    destination = (child / "../../sibling/published.txt").as_posix()
+    await files.write_text(destination, "published", mode="create")
+    assert (sibling / "published.txt").read_text() == "published"
+
+
+async def test_host_scope_protects_directory_identity_on_case_insensitive_filesystems(tmp_path):
+    root = tmp_path / "Parent" / "Project"
+    root.mkdir(parents=True)
+    payload = root / "payload.txt"
+    payload.write_text("keep")
+    alternate_root = root.with_name("project")
+    if not alternate_root.exists() or not alternate_root.samefile(root):
+        pytest.skip("This filesystem is case sensitive")
+    alternate_parent = root.parent.with_name("parent")
+    sibling = tmp_path / "sibling"
+    sibling.mkdir()
+    files = LocalFileOperator(
+        root=root,
+        policy=_DirectLocalFilePolicy(1024, filesystem_scope="host"),
+        execution_id="workspace",
+        generation="test",
+    )
+    for alias in (alternate_root, alternate_parent):
+        with pytest.raises(EnvironmentError) as failure:
+            await files.remove(alias.as_posix(), recursive=True)
+        assert failure.value.code == "environment_denied"
+        with pytest.raises(EnvironmentError) as failure:
+            await files.move(alias.as_posix(), (tmp_path / "renamed").as_posix())
+        assert failure.value.code == "environment_denied"
+        with pytest.raises(EnvironmentError) as failure:
+            await files.move(sibling.as_posix(), alias.as_posix(), replace=True)
+        assert failure.value.code == "environment_denied"
+    assert payload.read_text() == "keep" and sibling.is_dir()
+
+
+@pytest.mark.parametrize("separator", tuple(dict.fromkeys(("/", os.sep))))
+async def test_host_scope_requires_directory_for_terminal_separator(tmp_path, separator):
+    files = LocalFileOperator(
+        root=tmp_path,
+        policy=_DirectLocalFilePolicy(1024, filesystem_scope="host"),
+        execution_id="workspace",
+        generation="test",
+    )
+    origin = tmp_path / "origin.txt"
+    existing = tmp_path / "existing.txt"
+    missing = tmp_path / "missing"
+    origin.write_text("original")
+    existing.write_text("existing")
+    directory = tmp_path / "directory"
+    directory.mkdir()
+    (directory / "child.txt").write_text("child")
+    origin_ref = origin.as_posix() + separator
+    existing_ref = existing.as_posix() + separator
+    missing_ref = missing.as_posix() + separator
+
+    for operation, args, kwargs in (
+        (files.write_text, (origin_ref, "overwrite"), {"mode": "replace"}),
+        (files.write_text, (missing_ref, "create"), {"mode": "create"}),
+        (files.remove, (origin_ref,), {"recursive": True}),
+        (files.move, (origin_ref, missing.as_posix()), {}),
+        (files.move, (origin.as_posix(), origin_ref), {"replace": True}),
+        (files.move, (origin.as_posix(), existing_ref), {"replace": True}),
+        (files.move, (origin.as_posix(), missing_ref), {}),
+        (files.move, (directory.as_posix(), existing_ref), {"replace": True}),
+    ):
+        with pytest.raises(EnvironmentError) as failure:
+            await operation(*args, **kwargs)
+        assert failure.value.code == "environment_request_invalid"
+        assert origin.read_text() == "original" and existing.read_text() == "existing"
+        assert not missing.exists()
+        assert (directory / "child.txt").read_text() == "child"
+
+    await files.move(directory.as_posix() + separator, missing_ref)
+    assert not directory.exists() and (missing / "child.txt").read_text() == "child"
+    await files.remove(missing_ref, recursive=True)
+    assert not missing.exists()
+
+
+async def test_host_scope_trailing_separator_does_not_follow_final_directory_link(tmp_path, symlink):
+    files = LocalFileOperator(
+        root=tmp_path,
+        policy=_DirectLocalFilePolicy(1024, filesystem_scope="host"),
+        execution_id="workspace",
+        generation="test",
+    )
+    target, moving, link = (tmp_path / name for name in ("real", "moving", "link"))
+    target.mkdir()
+    moving.mkdir()
+    payload = target / "keep.txt"
+    payload.write_text("keep")
+    symlink(link, target, target_is_directory=True)
+    link_ref = link.as_posix() + "/"
+
+    with pytest.raises(EnvironmentError):
+        await files.remove(link_ref, recursive=True)
+    with pytest.raises(EnvironmentError):
+        await files.move(link_ref, (tmp_path / "renamed").as_posix())
+    with pytest.raises(EnvironmentError):
+        await files.move(moving.as_posix(), link_ref, replace=True)
+    assert link.is_symlink() and payload.read_text() == "keep" and moving.is_dir()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from a13n_harness.environment.errors import (
     EnvironmentProviderError,
@@ -32,6 +33,7 @@ _PROVIDER_KEY = "direct_local"
 class _DirectLocalFilePolicy:
     max_value_bytes: int
     private_package: bool = False
+    filesystem_scope: Literal["directory", "host"] = "directory"
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +141,7 @@ def _descriptor(
         generation=generation,
         working_directory=root,
         path_style="windows" if os.name == "nt" and not configuration.private_package else "posix",
+        preserve_parent_segments=configuration.filesystem_scope == "host",
         backing_identity=backing_identity,
         environment_case_sensitive=os.name != "nt",
         operation_families=frozenset(families),

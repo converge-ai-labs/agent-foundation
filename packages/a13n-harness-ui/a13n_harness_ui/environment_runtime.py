@@ -70,6 +70,7 @@ from a13n_harness_ui.environment_paths import (
     PACKAGE_ROOTS,
     EnvironmentPathLayout,
 )
+from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID
 from a13n_harness_ui.errors import CompositionError, EnvironmentLifecycleError, HarnessUiError
 from a13n_harness_ui.extensions import (
     LOCAL_ENVD_PROVIDER_KEY,
@@ -212,14 +213,18 @@ class EnvironmentSnapshotReconstructor:
         state: EnvironmentState | None,
         local_runtime: LocalEnvdProviderRuntime | None = None,
         session_recovery: EnvdSessionBorrower | None = None,
+        host_paths: bool = False,
     ) -> EnvironmentConnector:
         collaborator = (
             local_runtime or await self.sandbox_runtime(profile=reconstructed.profile)
             if reconstructed.provider.type == LOCAL_ENVD_PROVIDER_KEY
             else await self._runtime_collaborator(reconstructed.provider)
         )
+        adapter = reconstructed.adapter
+        if host_paths and isinstance(adapter, NativeProjectAdapter):
+            adapter = NativeProjectAdapter(host_paths=True)
         try:
-            environment = await reconstructed.adapter.bind(
+            environment = await adapter.bind(
                 profile=reconstructed.profile,
                 root=root,
                 state=state,
@@ -572,6 +577,7 @@ class EnvironmentRunService:
             session_recovery=await self._session_context(composition, "local", local_runtime.configuration)
             if local_runtime is not None and not preview
             else None,
+            host_paths=not preview and _uses_full_control_host_paths(composition),
         )
         if live:
             thread_mount.permission_ceiling = EnvironmentPermissionSet(operations=FILE_ACTIONS)
@@ -730,6 +736,7 @@ class EnvironmentRunService:
                     )
                     if local_runtime is not None
                     else None,
+                    host_paths=_uses_full_control_host_paths(composition),
                 )
                 if composition.root.source_kind == "live":
                     mount.permission_ceiling = EnvironmentPermissionSet(operations=FILE_ACTIONS)
@@ -799,6 +806,7 @@ class EnvironmentRunService:
                 state=state,
                 local_runtime=local_runtime,
                 session_recovery=recovery,
+                host_paths=persistent and _uses_full_control_host_paths(composition),
             )
         except BaseException as error:
             if persistent:
@@ -881,6 +889,7 @@ class EnvironmentRunService:
         *,
         local_runtime: LocalEnvdProviderRuntime | None = None,
         session_recovery: EnvdSessionBorrower | None = None,
+        host_paths: bool = False,
     ) -> _PreparedMount:
         if isinstance(reconstructed.adapter, (NativeProjectAdapter, LocalEnvdProjectAdapter)):
             environment = await self._reconstructor.bind(
@@ -889,6 +898,7 @@ class EnvironmentRunService:
                 state=None,
                 local_runtime=local_runtime,
                 session_recovery=session_recovery,
+                host_paths=host_paths,
             )
             operations = _local_actions(reconstructed.profile)
         else:
@@ -1065,6 +1075,15 @@ class EnvironmentRunService:
                 details={"adapter_key": key.adapter_key, "provider_key": provider_key},
             )
         return value.state
+
+
+def _uses_full_control_host_paths(composition: ResolvedRunComposition) -> bool:
+    return composition.environment_profile.profile_id == FULL_CONTROL_PROFILE_ID and composition.root.source_kind in {
+        "agent",
+        "markdown",
+        "dynamic",
+        "app",
+    }
 
 
 def _session_prefix(composition: ResolvedRunComposition) -> str:

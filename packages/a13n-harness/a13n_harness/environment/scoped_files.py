@@ -41,6 +41,7 @@ class _PreparedFile:
     selected: EnvironmentPath
     backend: Any
     validate_result: Callable[[Any], None]
+    preserve_parent_segments: bool = False
 
 
 ResolvePath = Callable[[str], FileScopeSelection]
@@ -116,8 +117,10 @@ class ScopedFileOperator:
                 prepared.validate_result(result)
                 return result
 
-    async def read_text(self, path: str, **kwargs: Any) -> FileTextResult:
+    async def read_text(self, path: str, *, _confine_to_root: bool = False, **kwargs: Any) -> FileTextResult:
         async with self._prepare(self._resolve(path), EnvironmentAction.FILE_READ_TEXT) as prepared:
+            if _confine_to_root and prepared.preserve_parent_segments:
+                kwargs["_confine_to_root"] = True
             result = await prepared.backend.read_text(prepared.selected.path, **kwargs)
             prepared.validate_result(result)
             return result

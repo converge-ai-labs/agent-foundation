@@ -199,11 +199,13 @@ def _local_mount(
     environment_id: str = "dynamic-environment-test",
     operations: frozenset[EnvironmentAction] = frozenset(EnvironmentAction),
     process_output: bool = False,
+    host_paths: bool = False,
 ) -> EnvironmentMount:
     return EnvironmentMount(
         source=DirectLocalSource(
             DirectLocalEnvironmentConfiguration(
                 root=DirectLocalRootConfiguration(path=root),
+                filesystem_scope="host" if host_paths else "directory",
                 shell_profiles=(
                     (DirectLocalShellProfile(profile_id="default", executable=Path("/bin/sh")),)
                     if process_output and sys.platform != "win32"
@@ -1471,8 +1473,25 @@ async def test_cross_mount_copy_overwrite_truth_table_with_copy_only_permissions
     assert list(second.iterdir()) == [second / "destination"]
 
 
-async def test_view_attaches_common_environment_media_natively(tmp_path: Path, png_image_bytes: bytes) -> None:
-    (tmp_path / "image.png").write_bytes(png_image_bytes)
+@pytest.mark.parametrize("linked", [False, True])
+async def test_view_attaches_common_environment_media_natively(
+    tmp_path: Path, png_image_bytes: bytes, linked: bool
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    image = workspace / "image.png"
+    if linked:
+        external = tmp_path / "external.png"
+        external.write_bytes(png_image_bytes)
+        try:
+            image.symlink_to(external)
+        except OSError as exc:
+            pytest.skip(f"Symlinks unavailable: {exc}")
+    else:
+        image.write_bytes(png_image_bytes)
+    environment = create_environment_runtime(
+        mounts={"local": _local_mount(workspace, host_paths=linked)}, default_mount="local"
+    )
     seen: list[list[ModelMessage]] = []
 
     async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
@@ -1513,7 +1532,7 @@ async def test_view_attaches_common_environment_media_natively(tmp_path: Path, p
     )
     result = await executable.run(
         "view",
-        bindings=RunBindings.embedded(environment=_local_binding(tmp_path)),
+        bindings=RunBindings.embedded(environment=environment),
     )
 
     assert result.output_or_raise() == "done"
@@ -1529,7 +1548,7 @@ async def test_view_attaches_common_environment_media_natively(tmp_path: Path, p
     ]
     assert len(binaries) == 1
     assert binaries[0].data == png_image_bytes
-    assert (tmp_path / "image.png").read_bytes() == png_image_bytes
+    assert image.read_bytes() == png_image_bytes
     assert binaries[0].media_type == "image/png"
     assert binaries[0].vendor_metadata is None
 
@@ -2264,6 +2283,53 @@ async def test_file_creation_derives_parent_from_normalized_path(tmp_path: Path)
             observed = await getattr(toolset, tool)(ctx, **arguments)
         assert observed["ok"] is True
         assert (case_root / relative_path).read_text(encoding="utf-8") == "created"
+
+
+async def test_host_working_directory_supports_file_creation_without_mkdir_and_rejects_dot_mutation(
+    tmp_path: Path,
+) -> None:
+    working = tmp_path / "working"
+    working.mkdir()
+    mount = replace(
+        _local_mount(
+            tmp_path,
+            host_paths=True,
+            operations=frozenset(
+                {EnvironmentAction.FILE_WRITE_TEXT, EnvironmentAction.FILE_REMOVE, EnvironmentAction.FILE_MOVE}
+            ),
+        ),
+        working_directory=working.as_posix(),
+    )
+    runtime = create_environment_runtime(mounts={"local": mount}, default_mount="local")
+    bindings = RunBindings.embedded(environment=runtime)
+    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}) as env:
+        toolset = FileToolset(file_scopes=env)
+        ctx = cast(Any, SimpleNamespace(deps=SimpleNamespace(environment=env), capabilities={}))
+        result = await toolset.write(ctx, file_path="./value.txt", content="created")
+        assert result["ok"] is True
+        dot = env.select_files(".")
+        assert dot.require_resolved_path().path == working.as_posix()
+        async with env.open_files(dot) as files:
+            with pytest.raises(EnvironmentError) as remove_failure:
+                await files.remove(".", recursive=True)
+            with pytest.raises(EnvironmentError) as move_failure:
+                await files.move(".", "../renamed")
+        assert remove_failure.value.code == move_failure.value.code == "environment_request_invalid"
+    assert (working / "value.txt").read_text() == "created"
+
+
+@pytest.mark.parametrize("suffix", ["/", "/."])
+async def test_host_write_rejects_directory_operand_without_creating_parents(tmp_path: Path, suffix: str) -> None:
+    runtime = create_environment_runtime(
+        mounts={"local": _local_mount(tmp_path, host_paths=True)}, default_mount="local"
+    )
+    bindings = RunBindings.embedded(environment=runtime)
+    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}) as env:
+        toolset = FileToolset(file_scopes=env)
+        ctx = cast(Any, SimpleNamespace(deps=SimpleNamespace(environment=env), capabilities={}))
+        result = await toolset.write(ctx, file_path=f"missing/report.txt{suffix}", content="not written")
+    assert result["ok"] is False and result["error"]["code"] == "environment_request_invalid"
+    assert not (tmp_path / "missing").exists()
 
 
 @pytest.mark.parametrize("custom_directory", [False, True])

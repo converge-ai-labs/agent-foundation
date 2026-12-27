@@ -59,7 +59,7 @@ Read the program in three stages:
 2. `await connector.open()` opens the execution. Pass the absolute path of `hello.txt` inside the workspace to both file calls.
 3. Leaving the async context closes the execution. The following assertion proves the file still exists; the outer `TemporaryDirectory` block removes it afterward.
 
-Direct Local runs under the Host OS account and confines file operations to the workspace directory. For OS-level sandbox isolation, continue to [backend selection](index.md#choose-a-backend).
+Direct Local runs under the Host OS account and confines file operations to the workspace directory by default. For OS-level sandbox isolation, continue to [backend selection](index.md#choose-a-backend).
 
 ## Use the connector with Harness
 

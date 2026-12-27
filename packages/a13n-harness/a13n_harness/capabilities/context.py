@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from copy import copy, deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from itertools import islice
 from secrets import token_urlsafe
 from typing import Any, Literal, cast
@@ -444,10 +445,14 @@ async def _read_file_prefix(
     used = 0
     has_more = True
     truncated = False
+    # Automatic context retains the provider directory boundary for both live reads and bootstrap capture.
+    read_text = (
+        partial(files.read_text, _confine_to_root=True) if isinstance(files, ScopedFileOperator) else files.read_text
+    )
     while has_more and offset < configuration.max_lines_per_file and budget - used >= 5:
         remaining = budget - used
         line_length = min(configuration.max_line_length, max(1, (remaining - 1) // 4))
-        page = await files.read_text(
+        page = await read_text(
             path,
             line_offset=offset,
             line_limit=configuration.max_lines_per_file - offset,
@@ -619,7 +624,9 @@ class _FileContextRunCapability(FileContextCapability):
             try:
                 text, truncated = await _read_file_prefix(files, path, config, config.max_bytes if route else remaining)
             except EnvironmentError as exc:
-                if exc.code != "environment_not_found":
+                if exc.code != "environment_not_found" and (
+                    explicit or exc.details.get("reason") != "outside_provider_root"
+                ):
                     raise
                 return FileBootstrapObservation(path=key, limits=limits, status="absent")
             return FileBootstrapObservation(path=key, limits=limits, status="present", text=text, truncated=truncated)

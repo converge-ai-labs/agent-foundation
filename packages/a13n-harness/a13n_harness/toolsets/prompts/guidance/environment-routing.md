@@ -24,4 +24,6 @@ If there is no default, select explicitly.
 
 Absolute file paths and shell `cwd` stay on the selected mount. Relative paths use its `working_directory`. Follow `path_style`: for Windows use `C:/work` or `//server/share/work`. A missing working directory or path style can become known on first use. Shell commands run on one mount; use `copy` to transfer files between mounts.
 
+On mounts marked `native_parent_paths`, absolute paths and `..` use native filesystem permissions; explicit reads can follow symlinks. Start in the working directory and stay within the user's task scope.
+
 After a selection error, correct the selector using the error's `details.hint` and current context. </best-practices>

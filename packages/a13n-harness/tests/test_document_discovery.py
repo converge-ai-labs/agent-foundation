@@ -25,9 +25,14 @@ from .test_skills import _runtime_mount
 pytestmark = pytest.mark.anyio
 
 
-def _files(root):
+def _files(root, *, host_paths=False):
     return LocalFileOperator(
-        root=root, policy=DirectLocalFilePolicy(max_value_bytes=2 * 1024 * 1024), execution_id="test", generation="1"
+        root=root,
+        policy=DirectLocalFilePolicy(
+            max_value_bytes=2 * 1024 * 1024, filesystem_scope="host" if host_paths else "directory"
+        ),
+        execution_id="test",
+        generation="1",
     )
 
 
@@ -60,7 +65,8 @@ async def test_discovery_collects_short_pages_before_deciding_entry_overflow(tmp
     assert failure.value.details == {"reason": "entries_exceeded"}
 
 
-async def test_local_discovery_observes_links_errors_and_bounds(tmp_path, symlink):
+@pytest.mark.parametrize("host_paths", [False, True])
+async def test_local_discovery_observes_links_errors_and_bounds(tmp_path, symlink, host_paths):
     _skill(tmp_path, "skills", "root")
     _skill(tmp_path, "skills/z", "last")
     _skill(tmp_path, "skills/.hidden", "hidden")
@@ -70,7 +76,7 @@ async def test_local_discovery_observes_links_errors_and_bounds(tmp_path, symlin
     (tmp_path / "skills/b").mkdir()
     (tmp_path / "skills/b/SKILL.md").write_bytes(b"\xff")
     symlink(tmp_path / "skills/link", "z", target_is_directory=True)
-    files = _files(tmp_path)
+    files = _files(tmp_path, host_paths=host_paths)
     outcomes = [
         item
         async for item in files.discover_documents(

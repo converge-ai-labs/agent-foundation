@@ -347,6 +347,8 @@ class EnvironmentDescriptor(BaseModel):
     environment_case_sensitive: bool = Field(default=True, exclude_if=lambda value: value)
     execution_boundary: Mapping[str, JsonValue] = Field(default_factory=dict)
     path_style: Literal["posix", "windows"] | None = "posix"
+    # This provider resolves parent segments in its native filesystem.
+    preserve_parent_segments: bool = Field(default=False, exclude_if=lambda value: not value)
     working_directory: str | None = None
     operation_families: frozenset[EnvironmentOperationFamily]
     permissions: EnvironmentPermissionSet

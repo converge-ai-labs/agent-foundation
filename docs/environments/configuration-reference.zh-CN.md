@@ -31,6 +31,7 @@ boxd 和 kosa8 的执行与管理使用同一配置模型，没有独立的 Serv
 | 字段                       | 必填  | 类型 / 可选值                            | 约束与默认值                            |
 | -------------------------- | ----- | ---------------------------------------- | --------------------------------------- |
 | `root`                     | true  | DirectLocalRootConfiguration             | —                                       |
+| `filesystem_scope`         | false | "directory", "host"                      | default="directory"                     |
 | `private_package`          | false | boolean                                  | default=false                           |
 | `shell_profiles`           | false | 数组，元素类型为 DirectLocalShellProfile | default=[]                              |
 | `allowed_executables`      | false | string 数组                              | uniqueItems=true; default=[]            |

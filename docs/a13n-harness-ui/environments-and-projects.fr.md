@@ -29,7 +29,7 @@ a13n-harness-ui --environment-mode sandbox
 | `environment-desktop` | Contrôle total via Envd local avec Computer Use activé.                                                      |
 | `environment-sandbox` | Processus Envd avec isolation du système de fichiers et des processus par l’OS ; hérite du réseau de l’hôte. |
 
-- **Full Control** hérite du `PATH` et des variables exportées par le terminal, ainsi que des permissions de votre compte.
+- **Full Control** hérite du `PATH` et des variables exportées par le terminal, ainsi que des permissions de votre compte. Dans les Threads locaux ordinaires, les outils de fichiers et le répertoire de travail initial du shell acceptent les chemins absolus et `..` autorisés par le compte, même depuis le répertoire temporaire du Thread sans Project. Les lectures explicites suivent les liens symboliques. Commencez dans le répertoire de travail et respectez le périmètre de la tâche. Désactiver le shell ou soumettre ses commandes à approbation ne limite pas les chemins accessibles aux outils de fichiers. Choisissez Sandbox pour faire appliquer les limites du système de fichiers.
 - **Sandbox** limite les écritures aux racines du Project et au répertoire `tmp/` du Thread. Linux et macOS limitent aussi les lectures. Sous Windows, le mode MXC expérimental restreint les écritures tout en autorisant une lecture étendue du disque local. Un échec du sandbox est signalé et n’entraîne pas de bascule en contrôle total. Voir l’[isolation Envd](../a13n-envd/isolation.md) pour les limites propres à chaque OS.
 
 ### Gérer Envd en local

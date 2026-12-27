@@ -3,13 +3,13 @@
 from typing import Annotated, Literal
 
 from a13n_harness.providers.environment.boxd.shared import BoxdEnvironmentConfiguration
-from a13n_harness.providers.environment.direct_local.configuration import DirectLocalEnvironmentConfiguration
 from a13n_harness.providers.environment.kosa8.shared import Kosa8EnvironmentConfiguration
 from pydantic import BaseModel, ConfigDict, Field
 
 from .daytona import DaytonaRecipe
 from .docker import DockerRecipe
 from .e2b import CloudRecipe
+from .local import DirectLocalEnvironmentConfiguration
 from .modal import ModalRecipe
 from .sprites import SpritesRecipe
 from .vercel import VercelRecipe

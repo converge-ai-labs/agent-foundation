@@ -29,7 +29,7 @@ a13n-harness-ui --environment-mode sandbox
 | `environment-desktop` | 로컬 Envd를 통한 Full Control(Computer Use 켜짐)                      |
 | `environment-sandbox` | Envd OS 샌드박스의 파일 시스템 및 프로세스 워커(호스트 네트워크 상속) |
 
-- **Full Control**은 터미널의 `PATH`, 내보낸 환경 변수, 계정 권한을 상속합니다.
+- **Full Control**은 터미널의 `PATH`, 내보낸 환경 변수, 계정 권한을 상속합니다. 일반 로컬 스레드에서 파일 도구와 셸의 초기 작업 디렉터리는 절대 경로와 `..`를 지원합니다. 프로젝트가 없어도 스레드 임시 디렉터리에서 계정 권한이 허용하는 경로로 접근할 수 있습니다. 명시적으로 읽을 때는 심볼릭 링크를 따라갑니다. 작업 디렉터리에서 시작하고 요청받은 범위 내에서 작업하세요. 셸을 비활성화하거나 셸 명령에 승인을 요구해도 파일 도구가 접근할 수 있는 경로는 줄어들지 않습니다. 파일 시스템 접근을 제한하려면 Sandbox를 선택하세요.
 - **Sandbox**의 쓰기 범위는 프로젝트 루트와 스레드의 `tmp/`입니다. Linux와 macOS에서는 읽기도 제한합니다. Windows(실험적 MXC)는 쓰기를 제한하되 로컬 디스크의 읽기는 폭넓게 허용합니다. Sandbox가 실패하면 오류를 명시적으로 표시하며 Full Control로 자동 전환하지 않습니다. OS별 격리 범위는 [Envd 격리](../a13n-envd/isolation.md)를 확인합니다.
 
 ### 로컬 Envd 관리
