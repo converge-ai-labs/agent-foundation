@@ -1,83 +1,69 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="img" aria-label="Isolated runtime hot paths: paged display storage, split database pools and parallel compaction overlap, and a 64 KiB reverse WebSocket backpressure gate.">
-  <text class="pt ink" x="132" y="46" text-anchor="middle">paged history</text>
-  <text class="pt acc" x="360" y="46" text-anchor="middle">isolated lanes</text>
-  <text class="pt ink" x="588" y="46" text-anchor="middle">64 KiB fence</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="img" aria-label="Three isolated runtime paths: paged display lookup, dedicated database and compaction lanes, and a pipelined WebSocket window with interleaved control.">
+  <text class="pt ink" x="56" y="40">bulk work</text>
+  <text class="pt acc" x="664" y="40" text-anchor="end">fast path</text>
 
-  <path class="pf" d="M36 64H684M36 296H684"/>
+  <path class="pf" d="M52 58H668M52 302H668"/>
+  <path class="pf dash" d="M256 76V284M464 76V284"/>
 
-  <!-- Left: immutable display pages + active revisable tail + externalized ContentRef -->
-  <path class="pf" d="M62 152H50V86H194V98M74 164H62V98H206V110"/>
-  <rect class="pl" x="74" y="110" width="140" height="72" rx="4"/>
-  <path class="pf" d="M74 130H214M90 144H152M90 156H194M90 168H172"/>
-  <circle class="fi" cx="88" cy="120" r="2.2"/>
-  <circle class="ff" cx="98" cy="120" r="2.2"/>
-  <circle class="ff" cx="108" cy="120" r="2.2"/>
+  <!-- Left: paged display tree skips execution state and cold pages -->
+  <circle class="fa" cx="154" cy="92" r="5"/>
+  <path class="pf dash" d="M149 92H104V128"/>
+  <rect class="ff" x="74" y="128" width="60" height="38" rx="3"/>
+  <rect class="pf dash" x="74" y="128" width="60" height="38" rx="3"/>
 
-  <rect class="band" x="74" y="192" width="140" height="44" rx="4"/>
-  <rect class="pa" x="74" y="192" width="140" height="44" rx="4"/>
-  <path class="pa thin" d="M90 208H176M90 222H148"/>
-  <circle class="fa" cx="196" cy="214" r="4"/>
+  <path class="pa" d="M154 97V146M159 92H208V226"/>
+  <rect class="band" x="126" y="146" width="56" height="34" rx="3"/>
+  <rect class="pa thin" x="126" y="146" width="56" height="34" rx="3"/>
 
-  <path class="pf dash" d="M116 182V192M144 236V252"/>
-  <rect class="pl" x="96" y="252" width="96" height="26" rx="4"/>
-  <path class="pf" d="M110 265H162"/>
-  <circle class="fi" cx="176" cy="265" r="2.5"/>
+  <path class="pf" d="M82 252H74V218H126V226"/>
+  <rect class="ff" x="82" y="226" width="52" height="36" rx="3"/>
+  <rect class="pf" x="82" y="226" width="52" height="36" rx="3"/>
 
-  <!-- Bridge left -> center -->
-  <path class="pa" d="M214 214H242L258 148H274"/>
-  <path class="pl" d="M214 146H236L254 228H274"/>
-  <circle class="fa" cx="214" cy="214" r="3.5"/>
+  <path class="pa thin" d="M154 180V226"/>
+  <rect class="pl" x="142" y="226" width="44" height="36" rx="3"/>
+  <rect class="band" x="194" y="226" width="42" height="36" rx="3"/>
+  <rect class="pa" x="194" y="226" width="42" height="36" rx="3"/>
+  <circle class="fa" cx="215" cy="244" r="4"/>
 
-  <!-- Center top: busy bulk pool (32+0) vs dedicated supervisor fast lane (2+0) -->
-  <rect class="pl" x="274" y="86" width="172" height="90" rx="5"/>
-  <rect class="ff" x="288" y="98" width="32" height="22" rx="2"/>
-  <rect class="ff" x="326" y="98" width="32" height="22" rx="2"/>
-  <rect class="ff" x="364" y="98" width="32" height="22" rx="2"/>
-  <rect class="ff" x="402" y="98" width="30" height="22" rx="2"/>
-  <path class="pl" d="M288 98h32v22h-32zM326 98h32v22h-32zM364 98h32v22h-32z"/>
-  <path class="pf dash" d="M402 98h30v22h-30z"/>
+  <!-- Center: busy main pool vs reserved lease lane, and foreground/summary overlap -->
+  <rect class="ff" x="284" y="88" width="32" height="24" rx="2"/>
+  <rect class="ff" x="322" y="88" width="32" height="24" rx="2"/>
+  <rect class="ff" x="360" y="88" width="32" height="24" rx="2"/>
+  <rect class="ff" x="398" y="88" width="32" height="24" rx="2"/>
+  <path class="pl" d="M284 88h32v24h-32zM322 88h32v24h-32zM360 88h32v24h-32zM398 88h32v24h-32z"/>
 
-  <rect class="band" x="288" y="132" width="144" height="32" rx="4"/>
-  <rect class="pa" x="288" y="132" width="144" height="32" rx="4"/>
-  <path class="pa" d="M304 148H342L352 139L364 157L374 148H416"/>
-  <circle class="fa" cx="274" cy="148" r="3.5"/>
-  <circle class="fa" cx="446" cy="148" r="3.5"/>
+  <rect class="band" x="284" y="126" width="152" height="34" rx="4"/>
+  <rect class="pa" x="284" y="126" width="152" height="34" rx="4"/>
+  <path class="pa" d="M300 143H420M413 137L420 143L413 149"/>
+  <circle class="fa" cx="284" cy="143" r="4"/>
 
-  <!-- Center bottom: foreground timeline overlapping background compaction -->
-  <rect class="pl" x="274" y="192" width="172" height="86" rx="5"/>
-  <path class="pl" d="M290 214H428M421 209L428 214L421 219"/>
-  <circle class="fi" cx="312" cy="214" r="3"/>
-  <circle class="fi" cx="358" cy="214" r="3"/>
-  <path class="pf dash" d="M312 217V250"/>
-  <rect class="band" x="312" y="236" width="88" height="26" rx="4"/>
-  <rect class="pa thin" x="312" y="236" width="88" height="26" rx="4"/>
-  <path class="pa" d="M326 249H386M400 249H412L420 218"/>
-  <circle class="fa" cx="422" cy="214" r="4"/>
+  <path class="pf" d="M284 182H436"/>
 
-  <!-- Bridge center -> right -->
-  <path class="pa" d="M446 148H474L494 236H522"/>
-  <path class="pl" d="M446 228H470L492 136H522"/>
+  <path class="pl" d="M284 208H432M425 203L432 208L425 213"/>
+  <circle class="fi" cx="308" cy="208" r="3.5"/>
+  <circle class="fi" cx="362" cy="208" r="3.5"/>
+  <path class="pa thin dash" d="M308 212V248H320"/>
+  <rect class="band" x="320" y="232" width="76" height="30" rx="3"/>
+  <rect class="pa thin" x="320" y="232" width="76" height="30" rx="3"/>
+  <path class="pa" d="M396 247H414V214"/>
+  <circle class="fa" cx="414" cy="208" r="4.5"/>
 
-  <!-- Right: 4 bulk streams gated by 64 KiB Ping/Pong fence while control lane passes through -->
-  <path class="pl" d="M500 104H522M500 124H522M500 144H522M500 164H522"/>
-  <rect class="pl" x="522" y="86" width="144" height="192" rx="5"/>
-  <path class="pf" d="M522 204H666"/>
+  <!-- Right: pipelined batches with interleaved control and cumulative Pong -->
+  <path class="pl" d="M488 104H648M488 196H648"/>
+  <rect class="ff" x="496" y="118" width="48" height="62" rx="3"/>
+  <rect class="pl" x="496" y="118" width="48" height="62" rx="3"/>
 
-  <!-- Bulk chamber with 8-chunk ticks and 64 KiB fence bar -->
-  <rect class="ff" x="538" y="100" width="64" height="88" rx="3"/>
-  <path class="pl" d="M548 112V132M557 112V132M566 112V132M575 112V132M584 112V132M593 112V132"/>
-  <path class="pa thick" d="M616 100V188"/>
-  <path class="pa" d="M616 144H650M643 138L650 144L643 150"/>
-  <path class="pa thin dash" d="M648 172H624M630 167L624 172L630 177"/>
+  <rect class="band" x="552" y="118" width="32" height="62" rx="3"/>
+  <rect class="pa" x="552" y="118" width="32" height="62" rx="3"/>
+  <circle class="fa" cx="568" cy="149" r="4.5"/>
 
-  <!-- Priority control lane at bottom of shared carrier -->
-  <rect class="band" x="538" y="218" width="112" height="44" rx="4"/>
-  <rect class="pa" x="538" y="218" width="112" height="44" rx="4"/>
-  <path class="pa" d="M554 240H634M627 234L634 240L627 246"/>
-  <circle class="fa" cx="522" cy="236" r="3.5"/>
-  <circle class="fa" cx="666" cy="240" r="3.5"/>
+  <rect class="ff" x="592" y="118" width="48" height="62" rx="3"/>
+  <rect class="pl" x="592" y="118" width="48" height="62" rx="3"/>
 
-  <text class="pt" x="132" y="330" text-anchor="middle">pages + tail</text>
-  <text class="pt acc" x="360" y="330" text-anchor="middle">locks + overlap</text>
-  <text class="pt" x="588" y="330" text-anchor="middle">ping / pong</text>
+  <path class="pa thin dash" d="M520 196V224M616 196V224"/>
+  <path class="pa" d="M616 224V248H504M512 242L504 248L512 254"/>
+
+  <text class="pt" x="154" y="334" text-anchor="middle">pages</text>
+  <text class="pt acc" x="360" y="334" text-anchor="middle">lanes</text>
+  <text class="pt" x="568" y="334" text-anchor="middle">window</text>
 </svg>

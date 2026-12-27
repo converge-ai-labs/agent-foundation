@@ -1,90 +1,44 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 744 420" aria-hidden="true">
-  <!-- Top half: Single-worker pool split + Thread -> Run -> Attempt lock order -->
-  <rect class="pl" x="14" y="18" width="314" height="68" rx="4"/>
-  <text class="fi" x="26" y="43" style="font:500 14px var(--mono)">Main storage pool (32 + 0)</text>
-  <text class="fi" x="26" y="66" style="font:400 12.5px var(--text)">claim (128 sub: 9/11 SQL) · checkpoint</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 212" style="max-width:540px;margin:0 auto" aria-hidden="true">
+  <!-- Right database target -->
+  <rect class="pl" x="422" y="20" width="104" height="172" rx="5"/>
+  <path class="pf" d="M422 54H526M438 92H510M438 116H510M438 140H510"/>
+  <text class="pt ink" x="474" y="42" text-anchor="middle" style="font-size:13px">PostgreSQL</text>
 
-  <rect class="band" x="14" y="98" width="314" height="68" rx="4"/>
-  <rect class="pa thin" x="14" y="98" width="314" height="68" rx="4"/>
-  <text class="fa" x="26" y="123" style="font:500 14px var(--mono)">supervisor_storage (2 + 0)</text>
-  <text class="fi" x="26" y="146" style="font:400 12.5px var(--text)">Attempt observe / renew (4 / 6 SQL)</text>
+  <!-- Top channel: queued checkpoint burst behind saturated 32-connection main pool -->
+  <text class="pt ink" x="16" y="36" style="font-size:13px">Checkpoints</text>
+  <rect class="fi" fill-opacity="0.10" x="16" y="50" width="26" height="34" rx="3"/>
+  <rect class="pl" x="16" y="50" width="26" height="34" rx="3"/>
+  <rect class="fi" fill-opacity="0.10" x="48" y="50" width="26" height="34" rx="3"/>
+  <rect class="pl" x="48" y="50" width="26" height="34" rx="3"/>
+  <rect class="fi" fill-opacity="0.10" x="80" y="50" width="26" height="34" rx="3"/>
+  <rect class="pl" x="80" y="50" width="26" height="34" rx="3"/>
+  <path class="pl thick" d="M118 44V90"/>
+  <text class="pt" x="61" y="106" text-anchor="middle" style="font-size:12px">queued</text>
 
-  <path class="pf dash" d="M342 18V168"/>
+  <rect class="pl" x="136" y="20" width="252" height="98" rx="5"/>
+  <text class="pt ink" x="150" y="40" style="font-size:13px">Main pool</text>
+  <text class="pt" x="374" y="40" text-anchor="end" style="font-size:13px">32 / 32</text>
 
-  <text class="pt ink" x="358" y="29">Lock order: Thread -&gt; Run -&gt; Attempt</text>
-  <rect class="pl" x="358" y="40" width="106" height="64" rx="4"/>
-  <text class="fi" x="411" y="66" text-anchor="middle" style="font:500 13px var(--mono)">ThreadRow</text>
-  <text class="pt" x="411" y="86" text-anchor="middle">stop / commit</text>
-
-  <path class="pl" d="M464 72H488M482 67L488 72L482 77"/>
-
-  <rect class="pl" x="488" y="40" width="110" height="64" rx="4"/>
-  <text class="fi" x="543" y="66" text-anchor="middle" style="font:500 13px var(--mono)">RunRow</text>
-  <text class="pt" x="543" y="86" text-anchor="middle">claim suffix</text>
-
-  <path class="pl" d="M598 72H622M616 67L622 72L616 77"/>
-
-  <rect class="band" x="622" y="40" width="108" height="64" rx="4"/>
-  <rect class="pa thin" x="622" y="40" width="108" height="64" rx="4"/>
-  <text class="fa" x="676" y="66" text-anchor="middle" style="font:500 13px var(--mono)">AttemptRow</text>
-  <text class="pt acc" x="676" y="86" text-anchor="middle">lease fence</text>
-
-  <text class="pt ink" x="358" y="128">claim: SKIP LOCKED bypasses locked head (39.15 ms)</text>
-  <text class="pt acc" x="358" y="150">renew: lock-free Run read + SKIP LOCKED due leases</text>
-
-  <!-- Bottom half: PostgreSQL 17.12 overload comparison -->
-  <path class="pf" d="M12 182H732"/>
-  <text class="fi" x="14" y="206" style="font:500 13.5px var(--text)">PostgreSQL 17.12 · renew(128 leases) while 48 tasks contend for 32 main connections (200 ms holds)</text>
-
-  <g class="pt">
-    <text x="14" y="229">Pool used by renew(128)</text>
-    <text x="236" y="229">Latency (0–320 ms · dashed = 200 ms)</text>
-    <text x="490" y="229">&gt; 200 ms late</text>
-    <text x="598" y="229">Pinned (500 ms limit)</text>
+  <!-- 4 x 8 grid = 32 occupied slots -->
+  <g class="fi" fill-opacity="0.55">
+    <rect x="150" y="52" width="22" height="10" rx="2"/><rect x="179" y="52" width="22" height="10" rx="2"/><rect x="208" y="52" width="22" height="10" rx="2"/><rect x="237" y="52" width="22" height="10" rx="2"/><rect x="266" y="52" width="22" height="10" rx="2"/><rect x="295" y="52" width="22" height="10" rx="2"/><rect x="324" y="52" width="22" height="10" rx="2"/><rect x="353" y="52" width="22" height="10" rx="2"/>
+    <rect x="150" y="66" width="22" height="10" rx="2"/><rect x="179" y="66" width="22" height="10" rx="2"/><rect x="208" y="66" width="22" height="10" rx="2"/><rect x="237" y="66" width="22" height="10" rx="2"/><rect x="266" y="66" width="22" height="10" rx="2"/><rect x="295" y="66" width="22" height="10" rx="2"/><rect x="324" y="66" width="22" height="10" rx="2"/><rect x="353" y="66" width="22" height="10" rx="2"/>
+    <rect x="150" y="80" width="22" height="10" rx="2"/><rect x="179" y="80" width="22" height="10" rx="2"/><rect x="208" y="80" width="22" height="10" rx="2"/><rect x="237" y="80" width="22" height="10" rx="2"/><rect x="266" y="80" width="22" height="10" rx="2"/><rect x="295" y="80" width="22" height="10" rx="2"/><rect x="324" y="80" width="22" height="10" rx="2"/><rect x="353" y="80" width="22" height="10" rx="2"/>
+    <rect x="150" y="94" width="22" height="10" rx="2"/><rect x="179" y="94" width="22" height="10" rx="2"/><rect x="208" y="94" width="22" height="10" rx="2"/><rect x="237" y="94" width="22" height="10" rx="2"/><rect x="266" y="94" width="22" height="10" rx="2"/><rect x="295" y="94" width="22" height="10" rx="2"/><rect x="324" y="94" width="22" height="10" rx="2"/><rect x="353" y="94" width="22" height="10" rx="2"/>
   </g>
-  <path class="pf" d="M12 240H732"/>
+  <path class="pl" d="M388 64H422M388 78H422M388 92H422"/>
 
-  <!-- Row 1: Dedicated 2+0 supervisor_storage -->
-  <rect class="band" x="12" y="246" width="720" height="58" rx="4"/>
-  <g transform="translate(0 254)">
-    <text class="fa" x="20" y="16" style="font:500 13.5px var(--mono)">supervisor_storage (2+0)</text>
-    <text class="pt acc" x="20" y="36">dedicated heartbeat pool</text>
+  <!-- Bottom channel: dedicated 2-connection lease renewal pool -->
+  <text class="pt acc" x="16" y="168" style="font-size:13.5px">Heartbeat</text>
+  <path class="pa" d="M98 163H132M126 158L132 163L126 168"/>
 
-    <path class="ff" d="M236 7h140v7H236zM236 26h140v7H236z"/>
-    <rect class="fa" x="236" y="7" width="30.73" height="7"/>
-    <rect class="fa" x="236" y="26" width="43.96" height="7"/>
-    <text class="pt acc" x="386" y="15">P50  70.24 ms</text>
-    <text class="pt acc" x="386" y="34">P95 100.49 ms</text>
+  <rect class="fa" fill-opacity="0.08" x="136" y="132" width="252" height="60" rx="5"/>
+  <rect class="pa" x="136" y="132" width="252" height="60" rx="5"/>
+  <text class="pt acc" x="150" y="152" style="font-size:13px">Lease pool</text>
+  <text class="pt acc" x="374" y="152" text-anchor="end" style="font-size:13px">2</text>
 
-    <text class="fa" x="490" y="16" style="font:500 13.5px var(--mono)">0/25 (0.0%)</text>
-    <rect class="ff" x="490" y="26" width="90" height="7"/>
-
-    <text class="fa" x="598" y="16" style="font:500 13.5px var(--mono)">10/10 ok</text>
-    <text class="pt acc" x="598" y="34">70.44 ms P50</text>
-  </g>
-
-  <!-- Row 2: Shared 32+0 main storage -->
-  <g transform="translate(0 318)">
-    <text class="fi" x="20" y="16" style="font:500 13.5px var(--mono)">shared storage (32+0)</text>
-    <text class="pt" x="20" y="36">waits for 32 busy connections</text>
-
-    <path class="ff" d="M236 7h140v7H236zM236 26h140v7H236z"/>
-    <rect class="fi" x="236" y="7" width="81.57" height="7"/>
-    <rect class="fi" x="236" y="26" width="129.80" height="7"/>
-    <text class="pt ink" x="386" y="15">P50 186.44 ms</text>
-    <text class="pt ink" x="386" y="34">P95 296.69 ms</text>
-
-    <text class="fi" x="490" y="16" style="font:500 13.5px var(--mono)">8/25 (32.0%)</text>
-    <rect class="ff" x="490" y="26" width="90" height="7"/>
-    <rect class="fi" x="490" y="26" width="28.80" height="7"/>
-
-    <text class="fi" x="598" y="16" style="font:500 13.5px var(--mono)">0/5 ok</text>
-    <text class="pt" x="598" y="34">5/5 deadline timeout</text>
-  </g>
-
-  <!-- 200 ms budget marker across both latency rows -->
-  <path class="pa thin dash" d="M323.5 250V364"/>
-
-  <path class="pf" d="M12 374H732"/>
-  <text class="pt" x="14" y="398">Measured SQL: empty poll 2 (9.41 ms) · claim(128 subscribed) 9/11 (281/312 ms) · attempt renew 4/6.</text>
+  <path class="pa" d="M150 166H418M412 161L418 166L412 171"/>
+  <path class="pa" d="M150 179H418M412 174L418 179L412 184"/>
+  <circle class="fa" cx="212" cy="166" r="3"/>
+  <circle class="fa" cx="312" cy="179" r="3"/>
 </svg>

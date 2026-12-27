@@ -1,6 +1,6 @@
 ---
-title: Keeping long-running agents fast
-description: How we isolate interactive reads, lease heartbeats, context compaction, and control signals from bulk work across Agent Foundation.
+title: Performance in long-running agents
+description: How we store long conversations in Agent Foundation, share databases and remote connections across tasks, and compact context while tools run.
 date: '2026-12-26'
 authors:
   - name: Zhongsheng Ji
@@ -8,129 +8,157 @@ authors:
     avatar: https://avatars.githubusercontent.com/u/43375501?u=fc30be3ffc549b9c2ceb82590c9e2782eeaeaeef&v=4&s=80
 ---
 
-Long-running agents mix two workloads with incompatible latency budgets on the same runtime. In the background, sessions accumulate tens of thousands of turns, sweep expired checkpoint blobs, flush usage accounting, summarize old context, and stream megabytes of build output from sandboxes. In the foreground, a user opens a thread, a worker renews an execution lease, or an operator clicks Stop. Whenever those two paths share an unpartitioned index, connection pool, or socket buffer, a small operation inherits the queue of unrelated bulk work.
+An agent typically adds a few items to the end of a conversation at each step. The simplest way to save its progress is to write the whole conversation again. If each step adds roughly the same amount of data, doubling the number of steps means writing nearly four times as much data over the course of a task.
 
-Keeping [Agent Foundation](https://github.com/converge-ai-labs/agent-foundation) responsive over multi-week sessions came down to applying one queueing rule across six layers of the stack: bound the state an interactive read touches, reserve dedicated capacity for liveness and control signals, and hide unavoidable background work behind latency the agent is already paying.
+In Agent Foundation, we can summarize earlier messages to make room for the next model request. People still need to read the original tool output, though. And to resume execution, the runtime needs to know which calls have returned and which are still waiting for approval. The history we keep can grow well beyond the model's context window.
 
-When we benchmarked all six layers, two bottlenecks stood out immediately: a 25,000-turn flat display directory that turned a 64-item history read into a 3.8-second pause ([#2591](https://github.com/converge-ai-labs/agent-foundation/pull/2591)), and a stop-and-wait reverse WebSocket fence that capped 50 ms WAN transfers below 0.9 MiB/s ([#2590](https://github.com/converge-ai-labs/agent-foundation/pull/2590)). Both are fixed on `main`; the six sections below trace where hidden queues form, what we simplified, and which trade-offs stay.
+Much of our recent work has gone into limiting how much of that history we process at each step. Once several tasks run concurrently, we also have to account for the time they cost one another. Saving a checkpoint takes a database connection only briefly, but dozens of tasks saving at once can keep another task from renewing its lease. A few file transfers sharing a connection can delay even a very small control message.
 
-## Paging the turn directory alongside message pages
+## Storing and reading long conversations
 
-An agent can summarize yesterday's work and continue reasoning from the summary, while an engineer inspecting yesterday's failed assertion still needs the original tool output on screen. As covered in [Agent memory and durable execution](/blog/agent-memory-and-durable-execution/), a checkpoint manifest ties native execution state (`HarnessState`) and a separate UI display projection to the same recovery point so opening a thread skips model state completely.
+A [checkpoint](/blog/agent-memory-and-durable-execution/) records where an agent can pick up its work. In Harness UI, our local app, each checkpoint references two separate records: the state needed to resume execution and the history we display. Opening a conversation reads the latter and skips loading the model messages and tool state needed to resume.
 
-Earlier storage iterations ([#1019](https://github.com/converge-ai-labs/agent-foundation/pull/1019), [#2451](https://github.com/converge-ai-labs/agent-foundation/pull/2451), [#2453](https://github.com/converge-ai-labs/agent-foundation/pull/2453)) split display items into immutable `DisplayPage` objects capped at 128 items or 256 KiB—even across the revisable active tail—and externalized large fields into on-demand `ContentRef` blobs (over 16 KiB lossless in Harness UI; over 32 KiB in Service up to a 16 MiB UTF-8 prefix). Upward scrolling pairs `source_id` with the scanned `ordinal` boundary so hidden filtered items are not rescanned while live output appends below.
+The display history lends itself to paging. Completed turns rarely change, so we can store them in immutable pages. The current turn is still receiving tool results, and what looked like the final answer can change as execution continues. We keep this part of the history separate and rebuild its pages on each save. For large tool outputs, the page holds a preview and a reference. We read the full output when someone expands it.
 
-Paging the messages looked sufficient until we varied turn density. At 250 turns, growing a conversation from 5,000 to 50,000 items barely moved Display v2 window-open latency (15.31 ms to 16.85 ms). We then kept the exact same 50,000 items of text and changed only speaker roles so every other item started a new user turn—25,000 short turns with a two-item active tail. Fetching the last 64 items still touched only two body pages (64 KB), yet opening the window jumped to 3,811.83 ms and saving a four-character edit took 2,951.29 ms.
+Once we had paged the messages, we compared how long it took to read the last 64 items in two conversations. Both had 50,000 items, with identical text at each position and just two items in the final turn. All we changed was which items counted as user inputs. That gave us 250 turns in one conversation and 25,000 in the other.
 
-The hidden queue sat in the directory used to find those two pages. Display v2 stored every turn's span and preview inline on the root `ContinuationDisplayV2` object, forcing the reader to decompress 22.46 MB (22.40 MB of manifest and directory) to serve a 66 KB response. Profiling [`objects.py`](https://github.com/converge-ai-labs/agent-foundation/blob/74eebcdb9/packages/a13n-harness-ui/a13n_harness_ui/storage/objects.py#L787-L822) showed 92–97% of the time went into canonical JSON verification and SHA-256 hashing of that single 22.40 MB root.
+Both reads fetched two pages of messages, about 64 KB in total. One took 17 milliseconds. The other took 3.8 seconds.
 
-In [#2591](https://github.com/converge-ai-labs/agent-foundation/pull/2591), Display v3 pages the turn directory itself into immutable `DirectoryPage` objects (up to 128 turns or 256 KiB), shrinking the 25,000-turn root to 169 KB. Readers fetch only the directory ranges overlapping the window, and tail updates reuse sealed directory pages unchanged while keeping existing v2 body pages, `ContentRef` blobs, and the WebUI OpenAPI contract intact.
+The difference was in the directory. To let people jump to a turn, we record where it starts and ends, along with previews of the input and response. That lets us show an outline of the conversation without going through every message. With a few turns, it was convenient to keep the whole directory in one object. At 25,000 turns, the manifest and directory alone came to 22.4 MB after decompression.
 
-![The checkpoint separates native state from a v3 display root that points through directory pages to sealed body pages, the tail page, and large fields](display-layers.svg "Figure 1. Opening a window skips native execution state and reads overlapping directory ranges plus a sealed body page and the tail page; expanding a large tool output follows one ContentRef.")
+Every read loaded that directory in full, and every save wrote it out again along with the latest turn. In two traces of the read, decompression itself took 6 and 15 milliseconds. Most of the time went into two passes over the same JSON, encoding it in canonical form first to verify the stored representation and then to compute the content hash. Editing the last four characters of the final response meant processing the previews of more than 20,000 earlier turns all over again.
 
-| Fixture (items / turns)                     | Open P50, v2 → v3 (ms) | Save P50, v2 → v3 (ms) | Decompressed on open, v2 → v3 |
-| ------------------------------------------- | ---------------------: | ---------------------: | ----------------------------: |
-| 50,000 / 250 turns (2-item tail)            |          16.85 → 12.06 |           38.78 → 5.60 |                0.38 → 0.22 MB |
-| 5,000 / 2,500 turns (2-item tail)           |         679.13 → 11.75 |          192.73 → 8.33 |                2.34 → 0.19 MB |
-| 50,000 / 25,000 turns (2-item tail)         |       3,811.83 → 11.06 |       2,951.29 → 21.11 |               22.46 → 0.27 MB |
-| 5,001 / 1 unfinished turn (5,001-item tail) |            9.78 → 7.91 |        310.98 → 331.82 |                0.15 → 0.15 MB |
+![Two conversations with 50,000 items each require about 64 KB of message pages, but their directories differ in size](display-v2-results.svg "Figure 1. For the same 64-item read, increasing the turn count from 250 to 25,000 took the original manifest and directory from 0.31 MB to 22.40 MB. The message pages barely changed in size.")
 
-At 25,000 turns, opening the last 64 items now reads the root, one directory page, and two body pages (0.27 MB), cutting open latency 345× to 11.06 ms and save latency 140× to 21.11 ms. Expanding a folded 150 KiB tool result on a 2,500-turn thread drops from 320.57 ms to 8.77 ms.
+We applied the same idea a second time and paged the directory. The display root now tracks the range each directory page covers and the tail that's still changing. Each directory page holds up to 128 turns and at most 256 KiB of encoded data. A read looks up the relevant ranges before fetching the messages. A save can reuse the directory pages along with the turns we've already sealed.
 
-![Median open and save times for the same histories with the v2 inline directory and v3 directory pages](display-v2-results.svg "Figure 2. Paging the turn directory removes the multi-second stall at 25,000 turns, while a single unfinished 5,001-item turn still repaginates its active tail on save.")
+![A checkpoint references execution state and display history separately. The display root points to a directory for sealed pages and directly to the active tail.](display-layers.svg "Figure 2. In the 25,000-turn conversation, the last 64 items span one sealed page and the active tail page. Finding them takes one directory page.")
 
-Two boundaries remain deliberate. When all 5,001 items belong to one unfinished turn—for example, behind a pending tool approval—the entire turn stays revisable, so saves still repaginate the tail (331.82 ms) while reusing unchanged page files. During background v2-to-v3 conversion on the 25,000-turn fixture, all 392 existing body pages are reused unchanged beneath 196 new directory pages; operators sharing one data root across multiple Harness UI App instances must stop and upgrade every instance before any instance writes v3 checkpoints.
+For that same 25,000-turn conversation, the amount of data we decompressed fell from 22.46 MB to 0.27 MB. We added a third case with a single user input followed by 5,000 outputs. Here are the median times before and after paging the directory.
 
-## Reclaiming immutable objects without blocking writers
+| Conversation               |  Read last 64 items |     Save checkpoint |
+| -------------------------- | ------------------: | ------------------: |
+| 50,000 items, 250 turns    |    16.85 → 12.06 ms |     38.78 → 5.60 ms |
+| 50,000 items, 25,000 turns | 3,811.83 → 11.06 ms | 2,951.29 → 21.11 ms |
+| 5,001 items, one turn      |      9.78 → 7.91 ms |  310.98 → 331.82 ms |
 
-Content-addressed pages keep incremental saves and thread forks cheap: writers publish verified Zstandard-compressed blobs by SHA-256 digest first, then advance the thread head in a short SQLite compare-and-swap (CAS) transaction. In Service ([#1357](https://github.com/converge-ai-labs/agent-foundation/pull/1357)), each execution attempt also caches the encoded bytes of its last committed display tail so saves with an unchanged tail and no new pages or externalized fields require only one object-store `PUT` for execution state.
+With the directory paged, the smallest conversation took the longest to save. The whole turn was still open to revision, so each save had to walk all 5,001 items and work out the page boundaries again. Even when we could reuse most of the pages, figuring out which ones had stayed the same took time.
 
-Reclaiming unreferenced blobs introduces a content-addressed ABA race. Suppose page `P` became unreachable yesterday and a collector pass marked it for deletion. Today, a writer produces the exact same bytes, finds `P` on disk, and reuses it. If the collector rechecks SQLite before the writer's CAS commits, `P` still looks unreachable; unlinking it then leaves the next checkpoint pointing at a missing file.
+## Sharing and reclaiming checkpoint pages
 
-In [#2446](https://github.com/converge-ai-labs/agent-foundation/pull/2446), we first built a heavy coordination layer—a SQLite mutex between publication and sweeping, OS file-lock pins on active sources, and a SQLite table of reference edges—before deleting all three in the same PR. Only two operations ever race on `P`: reusing an aged file and unlinking it.
+Paging also changed how we save checkpoints. Most of the content stays the same from one save to the next. Two branches of a conversation also share a long stretch of history. Giving each checkpoint its own copy would duplicate a lot of data every time we added a few lines.
 
-Production GC uses two time windows and one narrow lock. Files must be at least 24 hours old and appear unreachable in two root walks at least one hour apart with an unchanged `mtime`, checking whether SQLite roots changed every 64 deletions. A writer reusing a file older than 12 hours refreshes its `mtime` under `objects.gc.lock`, and the collector acquires that same lock to recheck age and `mtime` right before `unlink`. Fresh writes and all reads stay out of the lock.
+We name page files by the hash of their contents. Two checkpoints can reference the same page on disk. Saving takes two steps: first we write the new objects, then we use a short SQLite transaction to move the conversation's recovery point from the old checkpoint to the new one. We check that the recovery point is still where we expect it to be, so we don't overwrite progress another process has just saved.
 
-![An old page has its mtime refreshed under a narrow lock before head selection while a second process sweeps deletion candidates](gc-aba-and-contention.svg "Figure 3. Touching an aged file under objects.gc.lock closes the ABA race without gating fresh writes; an in-memory edge cache cuts warm mark passes by 43%.")
+Between those steps, the files are on disk but the new references are invisible to the database. The tricky case for the garbage collector is **an old page that has just come back into use**.
 
-Across 384 threads, 768 roots, and 6,402 objects on the v2 baseline, caching verified parent edges in memory by file identity cut warm mark passes by 43% (530.41 ms to 300.80 ms). Across two cross-process sweeps (640 checkpoints total per mode; 320 per sweep, reusing an aged candidate every fourth save) that each deleted 4,016 orphans, all 80 reused pages survived per sweep with unchanged inodes and writer P99 rose by 3.90 ms (10.21 ms to 14.11 ms).
+Suppose the collector finds a page that no checkpoint references and puts it on the list of files to delete. Another process produces exactly the same content, sees that the file is already there, and skips writing it. Even if the collector checks the database again right before deleting the file, it will still see no references until the new checkpoint commits.
 
-## Grouping SQLite writes and bounding what readers pay
+We could serialize publication and collection with a single lock. The collector has to start from the recovery points of every conversation and follow the references down to the files still in use. Saving a handful of pages could end up waiting for a scan of the entire store.
 
-When dozens of local tool calls finish together, SQLite's single-writer lock becomes a scheduling hazard: letting 32 coroutines open write transactions directly ties up pool connections that interactive UI reads also need.
+We narrowed the scope of the lock to two operations. A writer reusing an old file refreshes its modification time under the lock. The collector takes the same lock to check that timestamp and delete the file. If the writer gets there first, the collector sees the change and skips the file. If the collector gets there first, the writer finds the file missing and writes a fresh copy.
 
-Harness UI splits the pools. Short reads use at most 14 slots of a `5 + 10` async WAL pool, while short synchronous writes queue behind one writer thread backed by a dedicated `1 + 0` sync connection pool. Callers like the usage ledger prepare records against an optimistic snapshot outside the lock, verify the version inside `BEGIN IMMEDIATE`, and opt into `group=True` so requests arriving while the writer is busy coalesce immediately into batches of up to 32 without a waiting timer.
+The scan can now run outside that lock. A file becomes eligible for deletion at least 24 hours after it was last written or reused. Two scans at least an hour apart must also agree that the file is unreachable, with no change in its modification time. Before each batch of deletions, the collector checks whether the recovery points have changed. We give up some disk space for a little longer so that reads and new writes can continue throughout the scan.
 
-Within a grouped batch ([`test_sqlite_writer.py`](https://github.com/converge-ai-labs/agent-foundation/blob/74eebcdb9/packages/a13n-harness-ui/tests/test_sqlite_writer.py)), each caller runs inside its own `SAVEPOINT` so an ordinary constraint error rolls back only that item while sibling writes commit together. Cancellation follows admission: a queued job can be withdrawn cleanly, whereas an admitted job waits for its transaction outcome (commit or rollback) so successors reconcile progress from SQLite.
+![After two scans, a writer reuses a page and refreshes its timestamp. The collector sees the change and skips deletion.](gc-aba-and-contention.svg "Figure 3. The scan produces a list of candidates. The collector processes up to 64 at a time, checking modification times under the lock before deletion.")
 
-![Split read and writer pools batch three savepoints into one commit, and compare commits, write P95 and read P95 across 1, 8 and 32 writers](sqlite-group-commit.svg "Figure 4. At 32 writers, group commit cuts WAL commits 20× and lowers write P95, while longer batched write holds double concurrent WAL read P95.")
+We tested this with two processes. One worked through 4,096 candidates while the other saved 320 checkpoints, reusing a page from the list on every fourth save. Each of the two sweeps took about three seconds. In both runs, all 320 saves finished during the sweep, all 80 reused pages survived, and the collector removed the other 4,016 files. Across the two runs, the 99th percentile for a save rose from 10.21 milliseconds with the collector idle to 14.11 milliseconds with it running.
 
-Batching helps writers while taxing concurrent readers. Across 3,072 updates at 32 concurrent writers, `group=True` cut WAL commits from 3,072 to 155, nearly doubled throughput (1,498 to 2,848 updates/s), and lowered write P95 from 29.47 ms to 18.19 ms—yet holding the writer across ~20-item batches pushed concurrent read P95 from 3.365 ms to 7.443 ms. Low-priority `advisory` maintenance avoids piling onto that lock by aborting when the queue is busy and lowering `busy_timeout` to 25 ms, yielding in 27.11 ms median against a 180 ms peer lock while reads stay at 0.914 ms P95.
+## Queuing SQLite writes
 
-## Reserving PostgreSQL connections for lease heartbeats
+Once the files are written outside the transaction, SQLite has relatively little to do. A commit might update a single checkpoint reference or a usage record. With several tasks running at once, these small transactions tend to arrive in bursts.
 
-In a [self-hosted Service](/blog/self-hosted-ai-agent-platform/) deployment, a worker can supervise 128 concurrent runs over a `32 + 0` PostgreSQL main pool. Runs hold no database session while waiting on models or sandboxes, until a burst of completions arrives at once: checkpoint and outbox commits saturate all 32 connections right when the supervisor must verify its authority and renew active leases.
+SQLite allows one writer at a time. If each coroutine checks out a connection before it asks SQLite for the write lock, every waiting writer ties up a connection. A read from the UI can then be stuck waiting for a connection even when SQLite would let it proceed.
 
-Caching permission checks for even a few seconds would weaken immediate revocation when an administrator revokes a grant or archives a workspace. In [#2033](https://github.com/converge-ai-labs/agent-foundation/pull/2033), we kept live authority checks on every heartbeat and isolated supervision onto a dedicated two-connection `supervisor_storage` pool (`2 + 0`).
+In Harness UI, a dedicated thread handles these short writes. Requests queue in the app and take the write connection only when it's their turn to start a transaction. Ordinary reads use a separate pool. While the writer is busy, a few more requests often accumulate, giving us an opportunity to commit them together.
 
-Writers follow a strict `thread → run → attempt` lock order. Claiming due work locks `run → attempt` with `FOR UPDATE OF runs SKIP LOCKED`, bypassing a locked head row at 39.15 ms P50 (+2.11 ms over the 37.04 ms unlocked baseline) and claiming 128 subscribed runs in 9 SQL statements (281.29 ms median, or 2.20 ms per run) on normal claims and 11 statements (312.18 ms) on recovery, with all runs in the batch waiting for that commit. Heartbeat supervision reads run authority lock-free in 4 SQL statements and extends due leases with `SKIP LOCKED` in 6 SQL statements across 1 to 128 attempts.
+There's no timer to wait for the next write. An idle writer takes a single request right away. When it finishes, if several eligible writes are already waiting together, it can run up to 32 of them in one transaction.
 
-![Run claims skip locked rows and lease checks use a pool separate from checkpoint commits](postgres-pools-and-locks.svg "Figure 5. While 48 tasks saturate the 32-connection main pool, a dedicated 2-connection supervisor pool keeps 128-lease renewals within 100.5 ms P95 and prevents timeouts.")
+The writes share a commit but each gets its own result. If the second of three inserts violates a uniqueness constraint, we can roll it back to its savepoint and commit the first and third together. Callers learn the outcome only once the outer transaction finishes. That gives cancellation a precise meaning, too. A caller can withdraw a queued write. Once the writer takes it, the caller waits for the transaction's outcome.
 
-When 48 tasks contended for the 32 main connections with 200 ms holds, renewing 128 leases on the shared pool degraded to 296.69 ms P95 (32% over 200 ms) and timed out 5 of 5 times when the main pool was pinned past a 500 ms deadline. On `supervisor_storage`, renewals held at 70.24 ms P50 / 100.49 ms P95 with 10 of 10 completions under a pinned main pool. Keeping transactions short completes the design: checkpoint blobs upload before row locks are taken, and slow browser streams close at 1,024 queued signals, 4 MiB, or a 15-second send deadline ([#2263](https://github.com/converge-ai-labs/agent-foundation/pull/2263)) to reconnect from committed state.
+![Three writes share a transaction. The second rolls back to its savepoint and the first and third commit together.](sqlite-group-commit.svg "Figure 4. Savepoints isolate a failed insert. The writer acknowledges successful writes only after the outer transaction commits.")
 
-## Overlapping context compaction with foreground work
+We ran 32 coroutines updating separate rows while another coroutine read continuously. Batching took just 155 commits for the same 3,072 updates. Writes got faster, but the concurrent reads got slower.
 
-When an agent hits 91% context occupancy on a test failure, it often still has a targeted rerun to execute before hitting the context wall. Starting history summarization immediately lets tool execution hide summary latency—the same overlap idea as [starting inference before the sandbox wakes](/blog/starting-inference-before-the-sandbox-wakes/), except the history being summarized keeps advancing while generation runs.
+| 32 writers                 | Individual commits | Group commits |
+| -------------------------- | -----------------: | ------------: |
+| Updates per second         |              1,498 |         2,848 |
+| Write acknowledgment (P95) |           29.47 ms |      18.19 ms |
+| Read (P95)                 |           3.365 ms |      7.443 ms |
 
-With background compaction enabled (default for new compacted root threads in Harness UI; opt-in in core Harness and Service), crossing 90% occupancy makes a clean prefix `[1..k]` eligible for background summarization while foreground work continues up to the 95% blocking threshold, where the run awaits a matching in-flight summary or falls back to synchronous compaction. For summary duration `G` and overlapping foreground work `W`, added user wait tracks `max(0, G − W)` plus coordination overhead.
+Breaking down the time for a batch, the median wait in the queue fell from about 20 milliseconds to 5. The time spent processing the batch after acquiring the write lock went from about 0.3 milliseconds to 5.8. We got a shorter queue and longer transactions. In an interactive app, we also look at read latency under that same load when choosing a batch size.
 
-![Foreground tool work overlaps summary generation until the blocking threshold](compaction-overlap.svg "Figure 6. Overlapping 1,000–1,500 ms of foreground work hides a 1,000 ms summary behind 18–28 ms of added wait; jumping straight past 95% falls back to synchronous wait.")
+## Claiming work and renewing leases in PostgreSQL
 
-With a `G = 1,000 ms` summarizer on a 20-turn, 10,000-token window, synchronous compaction added ~1 second of stall regardless of `W`. Background compaction cut added wait to 492.00 ms at `W = 500 ms`, 28.30 ms at `W = 1,000 ms`, and 18.01 ms at `W = 1,500 ms`—in line with separately measured prefix freeze plus admission (11.68 ms) and CAS settlement (7.43 ms). Jumping straight past 95% (`W = 0`) paid 15.40 ms extra to check state before falling back (1,033.67 ms vs. 1,018.27 ms).
+In [a13n Service](/blog/self-hosted-ai-agent-platform/), several workers can claim tasks from PostgreSQL at the same time. If we made them take work strictly in order, a lock on the first task would leave the other workers waiting even with plenty of work ready behind it.
 
-Three invariants keep cross-run settlement safe:
+We use `FOR UPDATE SKIP LOCKED` to pass over rows another transaction has locked. In the same transaction, the worker records who owns this attempt and when its lease expires. It commits and returns the connection to the pool. Waiting for a model, running a command, and uploading checkpoint objects can all happen outside the transaction.
 
-- **Prompt-resilient prefix digests.** One unsettled operation is allowed per thread under a local OS file lock ([#2408](https://github.com/converge-ai-labs/agent-foundation/pull/2408)) or an independent Service lease. The prefix digest omits typed `SystemPromptPart` entries while hashing message slots in order, so system-prompt updates between runs preserve ready summaries.
-- **Detaching remote conversation chains.** Applying a lossy summary strips `provider_response_id` and remote compaction markers so subsequent requests never reconnect to an upstream server thread still holding the discarded prefix.
-- **CAS-coupled consumption.** Summaries settle inside the checkpoint commit itself; on a head CAS conflict, the transaction rolls back and the summary remains `ready` for retry without a second model call.
+The row lock lasts only for the claim. Execution may take hours. The worker sends periodic heartbeats to check for cancellation, verify current permissions, and extend the lease when necessary. If the worker exits, another worker can take over once the lease expires. Even if the original worker eventually gets a tool result, it can no longer commit progress with an expired lease.
 
-## Pipelining backpressure on a shared reverse WebSocket
+There's a dependency here that's easy to miss. When many tasks finish work together, saving their results can use up all the database connections. The heartbeat can't even issue its first query. Tasks are still running, but the request responsible for confirming that they're alive is at the back of the queue.
 
-As shown in [How an execution environment runs a command](/blog/how-an-execution-environment-runs-a-command/), a remote sandbox dials back to its host over one reverse WebSocket (`eip.v1`). Clicking Stop sends `process.kill` inbound quickly, yet its small reply shares the outbound TCP stream with bulk output. Daemon priority queues cannot jump ahead of bytes already accepted into kernel TCP send buffers: even with an 8-chunk (`512 KiB`) EIP credit window per stream, four concurrent streams can queue `2 MiB`—half a second at 4 MiB/s—ahead of a control reply.
+A heartbeat can check many tasks at once. We tried batches of 1, 64, and 128 active attempts. Checking and renewing each batch took six SQL statements. Batching cuts round trips to the database, but it doesn't help with the wait for a connection. We set aside two PostgreSQL connections per worker for supervision, separate from the 32 that handle ordinary requests.
 
-Originally, `a13n-envd` fenced every `64 KiB` of binary frames with a WebSocket `Ping` and paused data until `Pong` returned, letting control and reconcile replies interleave (`MAX_CONTROL_BURST = 8`). Four-stream `environment.readiness` probes stayed responsive (11.51 ms P50 at 2 ms RTT; 53.33 ms at 50 ms RTT), at a severe WAN throughput penalty: waiting 50 ms after every 16 ms batch capped four-stream throughput at 0.856 MiB/s, with a 1.176 MiB/s theoretical ceiling even on a 20 MiB/s link.
+![While all 32 main connections are busy, heartbeats can still reach PostgreSQL through two dedicated connections.](postgres-pools-and-locks.svg "Figure 5. A short transaction protects the claim. A lease protects subsequent commits. The separate pool lets renewals start even when the main pool is busy.")
 
-In [#2590](https://github.com/converge-ai-labs/agent-foundation/pull/2590), we replaced single-batch stop-and-wait with a `1..=16` batch FIFO window (`64 KiB` batches, initial window 2, stopping new data admission at `1 MiB` unacknowledged bytes with at most one in-flight frame crossing the cap) governed by queueing delay (`sample_rtt − min_rtt`: grow by 1 when the window is full and delay is `<= 20 ms`, shrink by 1 above `35 ms`, tracking upward route shifts via 10-second solo-Ping `MinRtt` samples). Control frames continue interleaving between data frames alongside end-to-end `AdmissionClass` slot reserves, and cumulative `Pong` handling ([RFC 6455 §5.5.3](https://www.rfc-editor.org/rfc/rfc6455.html#section-5.5.3)) retires earlier outstanding batches when peers coalesce replies.
+We had 48 tasks compete for the main pool, holding each connection for 200 milliseconds at a time, while the worker renewed 128 leases. In the shared pool, 8 of 25 renewals took over 200 milliseconds. With a dedicated pool, the slowest took about 105 milliseconds. We then kept all 32 main connections occupied. With a deadline of 500 milliseconds, all 5 renewals on the shared pool timed out and all 10 on the dedicated pool completed.
 
-![Four completion boundaries from WebSocket Pong to file.commit_writer, and four-stream readiness probe latency and throughput at 2 ms and 50 ms RTT](websocket-backpressure.svg "Figure 7. Four signals separate socket drain from atomic file publication; pipelining 64 KiB batches raises 50 ms RTT throughput 2.69× while keeping readiness P50 at 77.17 ms.")
+## Compacting context while tools run
 
-Wire acknowledgments stay distinct from durability: `Pong` proves transport drain ahead of the `Ping`; EIP `CREDIT` frees one stream window slot; `END_ACK` seals and hashes staged upload bytes without touching the target path; and `file.commit_writer` verifies policy and digest before atomically publishing the file, so disconnects before commit takeover discard staging cleanly.
+A long task can spend a lot of time waiting for tools. Other tasks can use the database connection in the meantime, and the agent can get a head start on some of its own work. One example is summarizing earlier messages.
 
-| Link RTT & streams (4.0 MiB/s pipe) | Throughput, single → pipelined | Readiness P50, single → pipelined | Readiness P50, credit-only / continuous |
-| ----------------------------------- | -----------------------------: | --------------------------------: | --------------------------------------: |
-| 2 ms RTT, 1 stream                  |              2.97 → 3.37 MiB/s |                  11.34 → 33.06 ms |                    129.47 / 1,053.45 ms |
-| 2 ms RTT, 4 streams                 |              2.93 → 3.36 MiB/s |                  11.51 → 45.71 ms |                    552.66 / 2,117.26 ms |
-| 50 ms RTT, 1 stream                 |      0.84 → 2.06 MiB/s (2.46×) |                  53.25 → 73.49 ms |                      131.88 / 565.62 ms |
-| 50 ms RTT, 4 streams                |      0.86 → 2.30 MiB/s (2.69×) |                  53.33 → 77.17 ms |                    548.00 / 1,136.69 ms |
+The natural time to compact context is just before the next model request needs more room. We summarize the older messages first, then make the request. That puts the full cost of generating a summary on the current task every time we compact. By the time the context window is nearly full, though, the messages we want to summarize have often been stable for quite a while.
 
-Pipelining lifts 50 ms RTT four-stream throughput 2.69× on the 4.0 MiB/s pipe and reaches 10.02 MiB/s (76.48 ms readiness P50) on a 20.0 MiB/s, 50 ms WAN link. On the 2 ms link, deeper in-flight windows raise readiness P50 from 11.51 ms to 45.71 ms, still an order of magnitude below stream credit alone (552.66 ms) or continuous push (2,117.26 ms). In Service, widening the Redis `StreamPair` relay from 8 to 10 frames (fitting `ATTACH` plus eight `CHUNK`s without 20 ms full-queue sleeps) and replacing three-RTT reads with one atomic `_TAKE` Lua script lifted 2 ms cross-zone relay throughput 1.54× (3.84 to 5.90 MiB/s).
+With background compaction enabled, we separate the point at which we can start a summary from the point at which we need the space. With the default thresholds, the runtime can take a complete prefix of the history for summarization once context usage reaches 90%. Foreground work continues. At 95%, we wait for a matching summary in progress or compact synchronously if there isn't one.
 
-## Six boundaries, one queueing rule
+Once the two can run concurrently, it matters who gets to rewrite history. The foreground task can append new messages or even finish its run while the summary is being generated. Writing back the history the background task started with would overwrite those additions.
 
-| Runtime boundary    | Where bulk work piles up              | How the fast path stays isolated                                                         | Trade-off we accept                                                             |
-| ------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| History open & save | Turn index and body pages             | Paged `DirectoryPage` ranges (`#2591`), skip `HarnessState`, lazy `ContentRef`           | An unfinished giant turn still repaginates its active tail on save              |
-| Object reclamation  | Multi-thousand-file reachability walk | 24h age + two passes `>= 1h` apart; narrow `objects.gc.lock` on aged reuse/unlink        | Delayed disk reclamation and +3.9 ms write P99 during active sweeps             |
-| Local SQLite state  | Single writer lock                    | `1 + 0` writer pool with savepoint-isolated `group=True` batches; `25 ms` advisory yield | Longer batched write holds double concurrent WAL read P95 (`3.37 → 7.44 ms`)    |
-| Run supervision     | Saturated `32 + 0` main DB pool       | Dedicated `2 + 0` `supervisor_storage` pool (`#2033`) and `SKIP LOCKED` claims           | Two reserved connections per worker and batch-commit wait on initial claim      |
-| Context compaction  | Multi-second summary generation       | Freeze prefix at 90%, overlap work until 95%, settle via head CAS                        | Lossy prefix summary and +15 ms check overhead when one turn jumps >95%         |
-| Reverse WebSocket   | Shared outbound TCP send buffer       | Queue-delay `1..=16 × 64 KiB` Ping window (`#2590`) + 1-RTT Redis `_TAKE`                | Higher LAN probe P50 (`11.5 → 45.7 ms`) for 2.69× measured 50 ms WAN throughput |
+The background task saves the summary alongside a record of where the prefix ended and a fingerprint of its contents. Before a model request, or when resuming from a checkpoint, the runtime decides whether to use it. If the fingerprint matches, we replace just that prefix and keep everything added since. If a user input or tool result within the prefix has changed, we skip the summary. We leave system prompts out of the fingerprint so that a new run can update its instructions and still use the summary from the previous run.
 
-Multi-second stalls in agent runtimes rarely come from the small operation the caller asked for. When fetching 64 messages takes four seconds, count the directory bytes decoded to locate them. When a six-statement heartbeat times out, measure how long it waited for a pool connection before issuing its first query. When Stop feels slow, timestamp both when `process.kill` arrived in the sandbox and when its reply cleared the outbound socket. Separating the request from the queue ahead of it tells you directly which boundary needs its own budget.
+A file lock identifies the owner of the generation task locally. Service uses a separate lease. If the owner disappears, its successor won't automatically repeat the same model call. Once a summary is ready, we acknowledge its use in the transaction that selects the checkpoint. If another process has moved the recovery point and the transaction rolls back, the summary stays available. As long as the prefix still matches on retry, we can reuse the summary.
 
-<details><summary>Benchmark setup</summary>
+![Foreground work appends messages during summarization. Only the original prefix is replaced.](compaction-overlap.svg "Figure 6. We fix the range of the summary when generation starts. Tool results added later stay after the summary.")
 
-All benchmarks ran locally on Linux 6.14 (`12th Gen Intel Core i5-12450H`, Python 3.13.7, Rust 1.100.1 `--release`, SQLite 3.50.4 WAL `synchronous=NORMAL`, `postgres:17-alpine` 17.12 with `fsync=on` and `synchronous_commit=on`, `redis:7-alpine`, temporary stores on ZFS) against [Agent Foundation `74eebcdb9`](https://github.com/converge-ai-labs/agent-foundation/tree/74eebcdb9), repeating storage tests with [#2591](https://github.com/converge-ai-labs/agent-foundation/pull/2591) (`05f1d7a92`) and transport tests with [#2590](https://github.com/converge-ai-labs/agent-foundation/pull/2590) (`491cae7d1`). Display timings measure an owner's 64-item `raw` window (11 trials after 2 warmups, native state ~14 KiB); compaction uses deterministic scripted pacing (`G = 1,000 ms`) with zero external model calls; WebSocket tests run real `a13n-envd` and `a13n_envd_client` endpoints over a loopback `TCP_NODELAY` shaping proxy with sequential `environment.readiness` probes alongside credit-only and continuous-push synthetic responders.
+We fixed the time to generate a summary at one second and let foreground work run for half a second, one second, and a second and a half. After subtracting the time the foreground work took on its own, compaction added 492, 28, and 18 milliseconds respectively. A single large tool result can also take context usage from below 90% straight past 95%. With no time for overlap, both modes took about a second longer than the same task without compaction.
+
+## Control messages during file transfers
+
+A [remote execution environment](/blog/how-an-execution-environment-runs-a-command/) can connect back to the host over a single reverse WebSocket. Several file transfers can share that connection. Replies to requests to check the environment or stop a process travel in the same direction as the files we're reading.
+
+Giving control messages priority moves them ahead of file chunks we've yet to send. Once we've handed bytes to TCP, a new reply has to go behind them. For priority to be useful, the sender needs to hold back enough data that it still has a choice about what goes out next.
+
+The file transfer protocol already limits each stream to eight outstanding chunks of 64 KiB each. That bounds the space one stream can occupy. Four streams together can still queue 2 MiB of data. On a 4 MiB/s link, that's half a second of transmission time.
+
+We added a limit for the connection as a whole. The daemon would send a `Ping` after about 64 KiB of binary data and wait for a `Pong` before sending the next batch. The reply tells us the WebSocket peer has read that far. Control messages can still go out during the wait.
+
+This worked well on links with short round trips. At a round-trip time of 50 milliseconds, we spent about 16 milliseconds sending each batch and then waited another 50 before we could send the next one. Opening more streams didn't help. They were all waiting for the same `Pong`.
+
+We kept the acknowledgments but allowed several batches in flight. We start by sending up to two batches in a row. A single reply to the second `Ping` can acknowledge both. We estimate queuing delay from the extra time a round trip takes above the baseline for the connection. If the window is full and the estimated delay is at most 20 milliseconds, we grow it by one batch. Above 35 milliseconds we shrink it by one. The gap keeps the window from changing size with every small fluctuation. All streams share this window of 1 to 16 batches, and control messages can still go out between data frames.
+
+![Stop-and-wait and pipelined transfers, with the second Pong acknowledging both batches](websocket-backpressure.svg "Figure 7. With pipelining, the sender can start the second batch before the first Pong comes back. It can still send a control message between batches.")
+
+We limited the link to 4 MiB/s and read files over four streams while repeatedly checking whether the environment was ready. The table shows combined throughput and median readiness latency, from stop-and-wait to pipelining.
+
+| Round trip |   File throughput | Readiness latency |
+| ---------- | ----------------: | ----------------: |
+| 2 ms       | 2.93 → 3.36 MiB/s |  11.51 → 45.71 ms |
+| 50 ms      | 0.86 → 2.30 MiB/s |  53.33 → 77.17 ms |
+
+The larger gain came on the link with the longer round trip. Time we used to spend waiting for acknowledgments could go toward sending more data. With a 2-millisecond round trip, throughput increased less and a query took about 34 milliseconds longer. A file copy benchmark on its own would miss that cost.
+
+## How we test long tasks now
+
+When we first paged the display history, we focused on how many pages it took to open a conversation. The two cases that led us to redesign the directory both read exactly two pages. Extending a conversation from 5,000 items to 50,000 tests something different from dividing the same 50,000 items into more turns.
+
+That observation has changed how we choose workloads. When we measure saves, we have a second process collect old pages. While measuring local write throughput, we keep one coroutine reading. To test lease renewal, we fill the main connection pool with ordinary requests first. For compaction, we try giving the summarizer plenty of time and then letting a single tool call use up the remaining space.
+
+A task can run for hours. Throughout that time, people still open conversations, workers still need to renew leases, and a command may need to stop at any moment. We now measure those short operations alongside the long task they share the system with.
+
+<details><summary>Test setup and storage upgrades</summary>
+
+We ran the tests separately on the same Linux host. Conversation data was synthetic. Read times include storage access, validation, and JSON encoding of the response. For conversation reads and saves we took the median of 11 runs after two warmups. Save times cover object publication through committing the recovery point. The collection test used the v2 display format and included 640 saves each with the collector idle and active. SQLite ran in WAL mode. The lease tests used PostgreSQL 17. A scripted model generated summaries in a fixed amount of time. For file transfers we used the actual daemon and client, with a proxy controlling bandwidth and delay between them. The readiness query was `environment.readiness`.
+
+Upgrading the local display history from v2 to v3 reuses existing message pages. If several Harness UI instances share a data directory, stop and upgrade all of them before allowing any of them to write a v3 checkpoint.
 
 </details>
