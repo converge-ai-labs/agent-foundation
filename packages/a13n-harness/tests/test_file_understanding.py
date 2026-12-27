@@ -109,7 +109,8 @@ async def test_attempt_dag_reads_only_for_incompatible_serving_model(streaming):
         capabilities=(CompactionCapability(), ModelFallback(fallback)),
     )
     image = _image()
-    prompt = ["inspect", image, PDF, AUDIO, VIDEO, PDF]
+    pdf_variant = BinaryContent(PDF.data, media_type="Application/PDF; version=1.7")
+    prompt = ["inspect", image, pdf_variant, AUDIO, VIDEO, PDF]
     original = deepcopy(prompt)
     admission = _Admission()
     bindings = RunBindings.embedded(model_call_check=admission, file_media_understanding=provider)
@@ -148,9 +149,9 @@ async def test_attempt_dag_reads_only_for_incompatible_serving_model(streaming):
             records = stream.context.usage_attribution.records
             history = result.all_messages()
     media_types = ["image/png", "application/pdf", "audio/wav", "video/mp4"]
-    assert reader_inputs == media_types
     assert len([item for item in primary_inputs[0] if isinstance(item, BinaryContent)]) == 5
-    assert not any(isinstance(item, BinaryContent) for item in secondary_inputs[0])
+    assert [item for item in secondary_inputs[0] if isinstance(item, BinaryContent)] == []
+    assert reader_inputs == media_types
     assert sum("description for application/pdf" in str(item) for item in secondary_inputs[0]) == 2
     assert prompt == original
     assert [item for item in _user_items(history) if isinstance(item, BinaryContent)] == original[1:]
