@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 212" style="max-width:540px;margin:0 auto" aria-hidden="true">
+  <!-- Lane headers -->
+  <text class="pt ink" x="16" y="55" style="font-size:13.5px">GC</text>
+  <text class="pt acc" x="16" y="113" style="font-size:13.5px">Page P</text>
+  <text class="pt ink" x="16" y="171" style="font-size:13.5px">Writer</text>
+
+  <!-- Lifelines (broken around Page P state pills) -->
+  <path class="pl" d="M84 50H520"/>
+  <path class="pf dash" d="M84 108H92M132 108H188M228 108H256M352 108H368M464 108H484"/>
+  <path class="pl" d="M84 166H304"/>
+  <path class="pa" d="M304 166H502"/>
+
+  <!-- 1. Scan 1 observes unreferenced P at mtime t0 -->
+  <text class="pt ink" x="112" y="32" text-anchor="middle" style="font-size:12.5px">Scan 1</text>
+  <circle class="fi" cx="112" cy="50" r="3.8"/>
+  <path class="pf dash" d="M112 54V94"/>
+  <rect class="pl" x="92" y="95" width="40" height="26" rx="4"/>
+  <text class="pt" x="112" y="113" text-anchor="middle" style="font-size:12.5px">t0</text>
+
+  <text class="pt" x="160" y="72" text-anchor="middle" style="font-size:12px">≥ 1 h</text>
+
+  <!-- 2. Scan 2 still sees no DB ref before Writer commits -->
+  <text class="pt ink" x="208" y="32" text-anchor="middle" style="font-size:12.5px">Scan 2</text>
+  <circle class="fi" cx="208" cy="50" r="3.8"/>
+  <path class="pf dash" d="M208 54V94"/>
+  <rect class="pl" x="188" y="95" width="40" height="26" rx="4"/>
+  <text class="pt" x="208" y="113" text-anchor="middle" style="font-size:12.5px">t0</text>
+
+  <!-- 3. Writer reuses aged P and refreshes mtime under lock -->
+  <text class="pt acc" x="304" y="84" text-anchor="middle" style="font-size:12px">lock</text>
+  <rect class="fa" fill-opacity="0.09" x="256" y="95" width="96" height="26" rx="4"/>
+  <rect class="pa" x="256" y="95" width="96" height="26" rx="4"/>
+  <text class="pt acc" x="304" y="113" text-anchor="middle" style="font-size:12.5px">t0 → t1</text>
+  <path class="pa" d="M304 162V124M299 130L304 124L309 130"/>
+  <circle class="fa" cx="304" cy="166" r="4.2"/>
+  <text class="pt acc" x="304" y="194" text-anchor="middle" style="font-size:12.5px">reuse P</text>
+
+  <!-- 4. GC rechecks mtime under lock and skips unlink -->
+  <text class="pt acc" x="416" y="32" text-anchor="middle" style="font-size:12.5px">skip</text>
+  <circle class="fa" cx="416" cy="50" r="3.8"/>
+  <path class="pa thin" d="M416 54V92M411 86L416 92L421 86"/>
+  <rect class="fa" fill-opacity="0.06" x="368" y="95" width="96" height="26" rx="4"/>
+  <rect class="pa thin dash" x="368" y="95" width="96" height="26" rx="4"/>
+  <text class="pt acc" x="416" y="113" text-anchor="middle" style="font-size:12.5px">t1 != t0</text>
+  <text class="pt acc" x="416" y="140" text-anchor="middle" style="font-size:12px">lock</text>
+
+  <!-- 5. Writer commits checkpoint CAS with P intact -->
+  <rect class="pl" x="484" y="95" width="36" height="26" rx="4"/>
+  <text class="pt ink" x="502" y="113" text-anchor="middle" style="font-size:12.5px">P</text>
+  <path class="pa thin dash" d="M502 157V124"/>
+  <circle class="fa" cx="502" cy="166" r="4.2"/>
+  <circle class="pa thin" cx="502" cy="166" r="8"/>
+  <text class="pt ink" x="502" y="194" text-anchor="middle" style="font-size:12.5px">CAS</text>
+</svg>

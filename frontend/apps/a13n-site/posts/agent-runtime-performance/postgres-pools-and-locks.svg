@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 212" style="max-width:540px;margin:0 auto" aria-hidden="true">
+  <!-- Right database target -->
+  <rect class="pl" x="422" y="20" width="104" height="172" rx="5"/>
+  <path class="pf" d="M422 54H526M438 92H510M438 116H510M438 140H510"/>
+  <text class="pt ink" x="474" y="42" text-anchor="middle" style="font-size:13px">PostgreSQL</text>
+
+  <!-- Top channel: queued checkpoint burst behind saturated 32-connection main pool -->
+  <text class="pt ink" x="16" y="36" style="font-size:13px">Checkpoints</text>
+  <rect class="fi" fill-opacity="0.10" x="16" y="50" width="26" height="34" rx="3"/>
+  <rect class="pl" x="16" y="50" width="26" height="34" rx="3"/>
+  <rect class="fi" fill-opacity="0.10" x="48" y="50" width="26" height="34" rx="3"/>
+  <rect class="pl" x="48" y="50" width="26" height="34" rx="3"/>
+  <rect class="fi" fill-opacity="0.10" x="80" y="50" width="26" height="34" rx="3"/>
+  <rect class="pl" x="80" y="50" width="26" height="34" rx="3"/>
+  <path class="pl thick" d="M118 44V90"/>
+  <text class="pt" x="61" y="106" text-anchor="middle" style="font-size:12px">queued</text>
+
+  <rect class="pl" x="136" y="20" width="252" height="98" rx="5"/>
+  <text class="pt ink" x="150" y="40" style="font-size:13px">Main pool</text>
+  <text class="pt" x="374" y="40" text-anchor="end" style="font-size:13px">32 / 32</text>
+
+  <!-- 4 x 8 grid = 32 occupied slots -->
+  <g class="fi" fill-opacity="0.55">
+    <rect x="150" y="52" width="22" height="10" rx="2"/><rect x="179" y="52" width="22" height="10" rx="2"/><rect x="208" y="52" width="22" height="10" rx="2"/><rect x="237" y="52" width="22" height="10" rx="2"/><rect x="266" y="52" width="22" height="10" rx="2"/><rect x="295" y="52" width="22" height="10" rx="2"/><rect x="324" y="52" width="22" height="10" rx="2"/><rect x="353" y="52" width="22" height="10" rx="2"/>
+    <rect x="150" y="66" width="22" height="10" rx="2"/><rect x="179" y="66" width="22" height="10" rx="2"/><rect x="208" y="66" width="22" height="10" rx="2"/><rect x="237" y="66" width="22" height="10" rx="2"/><rect x="266" y="66" width="22" height="10" rx="2"/><rect x="295" y="66" width="22" height="10" rx="2"/><rect x="324" y="66" width="22" height="10" rx="2"/><rect x="353" y="66" width="22" height="10" rx="2"/>
+    <rect x="150" y="80" width="22" height="10" rx="2"/><rect x="179" y="80" width="22" height="10" rx="2"/><rect x="208" y="80" width="22" height="10" rx="2"/><rect x="237" y="80" width="22" height="10" rx="2"/><rect x="266" y="80" width="22" height="10" rx="2"/><rect x="295" y="80" width="22" height="10" rx="2"/><rect x="324" y="80" width="22" height="10" rx="2"/><rect x="353" y="80" width="22" height="10" rx="2"/>
+    <rect x="150" y="94" width="22" height="10" rx="2"/><rect x="179" y="94" width="22" height="10" rx="2"/><rect x="208" y="94" width="22" height="10" rx="2"/><rect x="237" y="94" width="22" height="10" rx="2"/><rect x="266" y="94" width="22" height="10" rx="2"/><rect x="295" y="94" width="22" height="10" rx="2"/><rect x="324" y="94" width="22" height="10" rx="2"/><rect x="353" y="94" width="22" height="10" rx="2"/>
+  </g>
+  <path class="pl" d="M388 64H422M388 78H422M388 92H422"/>
+
+  <!-- Bottom channel: dedicated 2-connection lease renewal pool -->
+  <text class="pt acc" x="16" y="168" style="font-size:13.5px">Heartbeat</text>
+  <path class="pa" d="M98 163H132M126 158L132 163L126 168"/>
+
+  <rect class="fa" fill-opacity="0.08" x="136" y="132" width="252" height="60" rx="5"/>
+  <rect class="pa" x="136" y="132" width="252" height="60" rx="5"/>
+  <text class="pt acc" x="150" y="152" style="font-size:13px">Lease pool</text>
+  <text class="pt acc" x="374" y="152" text-anchor="end" style="font-size:13px">2</text>
+
+  <path class="pa" d="M150 166H418M412 161L418 166L412 171"/>
+  <path class="pa" d="M150 179H418M412 174L418 179L412 184"/>
+  <circle class="fa" cx="212" cy="166" r="3"/>
+  <circle class="fa" cx="312" cy="179" r="3"/>
+</svg>

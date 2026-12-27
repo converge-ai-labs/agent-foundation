@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 248" style="max-width:540px;margin:0 auto" aria-hidden="true">
+  <!-- Checkpoint -> skipped execution state (down) vs Display root (right) -->
+  <rect class="pl" x="14" y="16" width="122" height="38" rx="4"/>
+  <text class="pt ink" x="75" y="40" text-anchor="middle" style="font-size:13.5px">Checkpoint</text>
+
+  <path class="pf dash" d="M75 54V76"/>
+  <path class="pf" d="M69 65H81"/>
+  <rect class="fi" fill-opacity="0.04" x="14" y="76" width="122" height="38" rx="4"/>
+  <rect class="pf dash" x="14" y="76" width="122" height="38" rx="4"/>
+  <text class="pt" x="75" y="100" text-anchor="middle" style="font-size:13px">HarnessState</text>
+
+  <path class="pa" d="M136 35H262M255 30L262 35L255 40"/>
+  <rect class="fa" fill-opacity="0.08" x="266" y="16" width="136" height="38" rx="4"/>
+  <rect class="pa" x="266" y="16" width="136" height="38" rx="4"/>
+  <text class="pt acc" x="334" y="40" text-anchor="middle" style="font-size:13.5px">Display root</text>
+
+  <!-- Directory tier: cold Dir 1..m-1 untouched; 1 DirectoryPage read -->
+  <path class="pf" d="M156 108H150V70H242V76"/>
+  <rect class="fi" fill-opacity="0.04" x="156" y="76" width="96" height="38" rx="4"/>
+  <rect class="pf" x="156" y="76" width="96" height="38" rx="4"/>
+  <text class="pt" x="204" y="100" text-anchor="middle" style="font-size:12.5px">Dir 1..m-1</text>
+
+  <path class="pa" d="M334 54V73M329 67L334 73L339 67"/>
+  <rect class="fa" fill-opacity="0.08" x="266" y="76" width="136" height="38" rx="4"/>
+  <rect class="pa" x="266" y="76" width="136" height="38" rx="4"/>
+  <text class="pt acc" x="334" y="100" text-anchor="middle" style="font-size:13.5px">DirectoryPage</text>
+
+  <!-- Body tier: cold Page 1..k-2 untouched; 1 sealed DisplayPage + direct Tail page -->
+  <path class="pf" d="M156 168H150V130H242V136"/>
+  <rect class="fi" fill-opacity="0.04" x="156" y="136" width="96" height="38" rx="4"/>
+  <rect class="pf" x="156" y="136" width="96" height="38" rx="4"/>
+  <text class="pt" x="204" y="160" text-anchor="middle" style="font-size:12.5px">Page 1..k-2</text>
+
+  <path class="pa" d="M334 114V133M329 127L334 133L339 127"/>
+  <rect class="fa" fill-opacity="0.08" x="266" y="136" width="136" height="38" rx="4"/>
+  <rect class="pa" x="266" y="136" width="136" height="38" rx="4"/>
+  <text class="pt acc" x="334" y="160" text-anchor="middle" style="font-size:13.5px">DisplayPage</text>
+
+  <path class="pa" d="M402 35H471V133M466 127L471 133L476 127"/>
+  <rect class="fa" fill-opacity="0.08" x="416" y="136" width="110" height="38" rx="4"/>
+  <rect class="pa" x="416" y="136" width="110" height="38" rx="4"/>
+  <circle class="fa" cx="430" cy="155" r="3.2"/>
+  <text class="pt acc" x="477" y="160" text-anchor="middle" style="font-size:13.5px">Tail page</text>
+
+  <!-- On-demand large field blob -->
+  <path class="pa thin dash" d="M334 174V193"/>
+  <path class="pa thin" d="M329 188L334 194L339 188"/>
+  <rect class="pl dash" x="266" y="196" width="136" height="36" rx="4"/>
+  <text class="pt ink" x="334" y="219" text-anchor="middle" style="font-size:13.5px">ContentRef</text>
+</svg>

@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="img" aria-label="Three isolated runtime paths: paged display lookup, dedicated database and compaction lanes, and a pipelined WebSocket window with interleaved control.">
+  <text class="pt ink" x="56" y="40">bulk work</text>
+  <text class="pt acc" x="664" y="40" text-anchor="end">fast path</text>
+
+  <path class="pf" d="M52 58H668M52 302H668"/>
+  <path class="pf dash" d="M256 76V284M464 76V284"/>
+
+  <!-- Left: paged display tree skips execution state and cold pages -->
+  <circle class="fa" cx="154" cy="92" r="5"/>
+  <path class="pf dash" d="M149 92H104V128"/>
+  <rect class="ff" x="74" y="128" width="60" height="38" rx="3"/>
+  <rect class="pf dash" x="74" y="128" width="60" height="38" rx="3"/>
+
+  <path class="pa" d="M154 97V146M159 92H208V226"/>
+  <rect class="band" x="126" y="146" width="56" height="34" rx="3"/>
+  <rect class="pa thin" x="126" y="146" width="56" height="34" rx="3"/>
+
+  <path class="pf" d="M82 252H74V218H126V226"/>
+  <rect class="ff" x="82" y="226" width="52" height="36" rx="3"/>
+  <rect class="pf" x="82" y="226" width="52" height="36" rx="3"/>
+
+  <path class="pa thin" d="M154 180V226"/>
+  <rect class="pl" x="142" y="226" width="44" height="36" rx="3"/>
+  <rect class="band" x="194" y="226" width="42" height="36" rx="3"/>
+  <rect class="pa" x="194" y="226" width="42" height="36" rx="3"/>
+  <circle class="fa" cx="215" cy="244" r="4"/>
+
+  <!-- Center: busy main pool vs reserved lease lane, and foreground/summary overlap -->
+  <rect class="ff" x="284" y="88" width="32" height="24" rx="2"/>
+  <rect class="ff" x="322" y="88" width="32" height="24" rx="2"/>
+  <rect class="ff" x="360" y="88" width="32" height="24" rx="2"/>
+  <rect class="ff" x="398" y="88" width="32" height="24" rx="2"/>
+  <path class="pl" d="M284 88h32v24h-32zM322 88h32v24h-32zM360 88h32v24h-32zM398 88h32v24h-32z"/>
+
+  <rect class="band" x="284" y="126" width="152" height="34" rx="4"/>
+  <rect class="pa" x="284" y="126" width="152" height="34" rx="4"/>
+  <path class="pa" d="M300 143H420M413 137L420 143L413 149"/>
+  <circle class="fa" cx="284" cy="143" r="4"/>
+
+  <path class="pf" d="M284 182H436"/>
+
+  <path class="pl" d="M284 208H432M425 203L432 208L425 213"/>
+  <circle class="fi" cx="308" cy="208" r="3.5"/>
+  <circle class="fi" cx="362" cy="208" r="3.5"/>
+  <path class="pa thin dash" d="M308 212V248H320"/>
+  <rect class="band" x="320" y="232" width="76" height="30" rx="3"/>
+  <rect class="pa thin" x="320" y="232" width="76" height="30" rx="3"/>
+  <path class="pa" d="M396 247H414V214"/>
+  <circle class="fa" cx="414" cy="208" r="4.5"/>
+
+  <!-- Right: pipelined batches with interleaved control and cumulative Pong -->
+  <path class="pl" d="M488 104H648M488 196H648"/>
+  <rect class="ff" x="496" y="118" width="48" height="62" rx="3"/>
+  <rect class="pl" x="496" y="118" width="48" height="62" rx="3"/>
+
+  <rect class="band" x="552" y="118" width="32" height="62" rx="3"/>
+  <rect class="pa" x="552" y="118" width="32" height="62" rx="3"/>
+  <circle class="fa" cx="568" cy="149" r="4.5"/>
+
+  <rect class="ff" x="592" y="118" width="48" height="62" rx="3"/>
+  <rect class="pl" x="592" y="118" width="48" height="62" rx="3"/>
+
+  <path class="pa thin dash" d="M520 196V224M616 196V224"/>
+  <path class="pa" d="M616 224V248H504M512 242L504 248L512 254"/>
+
+  <text class="pt" x="154" y="334" text-anchor="middle">pages</text>
+  <text class="pt acc" x="360" y="334" text-anchor="middle">lanes</text>
+  <text class="pt" x="568" y="334" text-anchor="middle">window</text>
+</svg>

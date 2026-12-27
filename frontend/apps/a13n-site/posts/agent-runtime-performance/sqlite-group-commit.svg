@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 244" style="max-width:540px;margin:0 auto" aria-hidden="true">
+  <!-- Top lane: separate reader pool -->
+  <text class="pt ink" x="16" y="40" style="font-size:13.5px">Reader</text>
+  <path class="pl" d="M82 35H108M102 30L108 35L102 40"/>
+  <rect class="pl" x="110" y="16" width="330" height="38" rx="4"/>
+  <text class="pt ink" x="275" y="40" text-anchor="middle" style="font-size:13.5px">Read pool · WAL</text>
+  <path class="pl" d="M440 35H520M514 30L520 35L514 40"/>
+
+  <path class="pf dash" d="M16 70H524"/>
+
+  <!-- Bottom lane: writer queue batches 3 callers into 1 outer transaction -->
+  <text class="pt ink" x="16" y="148" style="font-size:13px">Write 1</text>
+  <text class="pt" x="16" y="182" style="font-size:13px">Write 2</text>
+  <text class="pt ink" x="16" y="216" style="font-size:13px">Write 3</text>
+
+  <path class="pl" d="M82 143H122M82 177H216M82 211H336"/>
+
+  <!-- Outer BEGIN IMMEDIATE transaction box -->
+  <rect class="fa" fill-opacity="0.06" x="110" y="98" width="330" height="134" rx="5"/>
+  <rect class="pa thin" x="110" y="98" width="330" height="134" rx="5"/>
+  <text class="pt acc" x="124" y="118" style="font-size:12px">BEGIN IMMEDIATE</text>
+
+  <!-- Savepoint 1: succeeds, waits for outer COMMIT -->
+  <rect class="pl" x="124" y="130" width="90" height="26" rx="3"/>
+  <text class="pt ink" x="169" y="148" text-anchor="middle" style="font-size:12.5px">SP1 ok</text>
+  <path class="pa thin dash" d="M214 143H436"/>
+
+  <!-- Savepoint 2: constraint error -> local ROLLBACK TO -->
+  <rect class="pl dash" x="218" y="164" width="114" height="26" rx="3"/>
+  <text class="pt" x="275" y="182" text-anchor="middle" style="font-size:12.5px">SP2 rollback</text>
+  <path class="pf dash" d="M332 177H466"/>
+  <text class="pt" x="474" y="182" style="font-size:12.5px">err 2</text>
+
+  <!-- Savepoint 3: succeeds, reaches outer COMMIT -->
+  <rect class="pl" x="338" y="198" width="90" height="26" rx="3"/>
+  <text class="pt ink" x="383" y="216" text-anchor="middle" style="font-size:12.5px">SP3 ok</text>
+  <path class="pa thin dash" d="M428 211H436"/>
+
+  <!-- Outer COMMIT barrier: 1 and 3 confirm only after outer COMMIT -->
+  <text class="pt acc" x="440" y="90" text-anchor="middle" style="font-size:12px">COMMIT</text>
+  <path class="pa thick" d="M440 98V232"/>
+
+  <path class="pa" d="M440 143H468M462 138L468 143L462 148"/>
+  <text class="pt acc" x="474" y="148" style="font-size:13px">ack 1</text>
+
+  <path class="pa" d="M440 211H468M462 206L468 211L462 216"/>
+  <text class="pt acc" x="474" y="216" style="font-size:13px">ack 3</text>
+</svg>

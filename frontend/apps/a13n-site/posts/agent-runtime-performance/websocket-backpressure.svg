@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 188" style="max-width:540px;margin:0 auto" aria-hidden="true">
+  <!-- Row 1: Single-batch stop-and-wait -->
+  <text class="pt ink" x="16" y="45" style="font-size:13px">1 batch</text>
+
+  <rect class="fi" fill-opacity="0.08" x="98" y="24" width="66" height="32" rx="3"/>
+  <rect class="pl" x="98" y="24" width="66" height="32" rx="3"/>
+  <text class="pt ink" x="131" y="45" text-anchor="middle" style="font-size:12.5px">64 KiB</text>
+
+  <rect class="pl" x="167" y="24" width="26" height="32" rx="3"/>
+  <text class="pt" x="180" y="45" text-anchor="middle" style="font-size:12px">P1</text>
+
+  <path class="pf dash" d="M198 40H344"/>
+  <text class="pt" x="271" y="33" text-anchor="middle" style="font-size:12px">wait</text>
+  <path class="pl thin dash" d="M180 56V72H238M304 72H348V58"/>
+  <path class="pl thin" d="M344 64L348 58L352 64"/>
+  <text class="pt" x="271" y="76" text-anchor="middle" style="font-size:12px">Pong 1</text>
+
+  <rect class="fi" fill-opacity="0.08" x="352" y="24" width="66" height="32" rx="3"/>
+  <rect class="pl" x="352" y="24" width="66" height="32" rx="3"/>
+  <text class="pt ink" x="385" y="45" text-anchor="middle" style="font-size:12.5px">64 KiB</text>
+
+  <!-- Row 2: Pipelined batches with interleaved control and cumulative Pong 2 -->
+  <text class="pt acc" x="16" y="123" style="font-size:13px">Pipelined</text>
+
+  <rect class="fi" fill-opacity="0.08" x="98" y="102" width="66" height="32" rx="3"/>
+  <rect class="pl" x="98" y="102" width="66" height="32" rx="3"/>
+  <text class="pt ink" x="131" y="123" text-anchor="middle" style="font-size:12.5px">64 KiB</text>
+
+  <rect class="pl" x="167" y="102" width="26" height="32" rx="3"/>
+  <text class="pt" x="180" y="123" text-anchor="middle" style="font-size:12px">P1</text>
+
+  <rect class="fa" fill-opacity="0.12" x="199" y="102" width="50" height="32" rx="3"/>
+  <rect class="pa" x="199" y="102" width="50" height="32" rx="3"/>
+  <text class="pt acc" x="224" y="123" text-anchor="middle" style="font-size:12.5px">Ctrl</text>
+
+  <rect class="fi" fill-opacity="0.08" x="255" y="102" width="66" height="32" rx="3"/>
+  <rect class="pl" x="255" y="102" width="66" height="32" rx="3"/>
+  <text class="pt ink" x="288" y="123" text-anchor="middle" style="font-size:12.5px">64 KiB</text>
+
+  <rect class="fa" fill-opacity="0.08" x="324" y="102" width="26" height="32" rx="3"/>
+  <rect class="pa" x="324" y="102" width="26" height="32" rx="3"/>
+  <text class="pt acc" x="337" y="123" text-anchor="middle" style="font-size:12px">P2</text>
+
+  <!-- Cumulative Pong 2 retires both P1 and P2 -->
+  <path class="pa thin dash" d="M180 134V152M337 134V152"/>
+  <path class="pa" d="M180 152H380V138M375 144L380 138L385 144"/>
+  <text class="pt acc" x="280" y="170" text-anchor="middle" style="font-size:12.5px">Pong 2 (ack 1..2)</text>
+
+  <rect class="fi" fill-opacity="0.08" x="386" y="102" width="66" height="32" rx="3"/>
+  <rect class="pl" x="386" y="102" width="66" height="32" rx="3"/>
+  <text class="pt ink" x="419" y="123" text-anchor="middle" style="font-size:12.5px">64 KiB</text>
+
+  <rect class="pl" x="455" y="102" width="26" height="32" rx="3"/>
+  <text class="pt" x="468" y="123" text-anchor="middle" style="font-size:12px">P3</text>
+
+  <path class="pf dash" d="M487 118H522"/>
+</svg>

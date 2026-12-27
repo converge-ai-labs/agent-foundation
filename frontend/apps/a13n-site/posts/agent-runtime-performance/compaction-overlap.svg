@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 212" style="max-width:540px;margin:0 auto" aria-hidden="true">
+  <!-- Context occupancy thresholds -->
+  <text class="pt acc" x="142" y="22" text-anchor="middle" style="font-size:13px">90%</text>
+  <path class="pa thin dash" d="M142 30V192"/>
+
+  <text class="pt ink" x="366" y="22" text-anchor="middle" style="font-size:13px">95%</text>
+  <path class="pf dash" d="M366 30V192"/>
+
+  <!-- Stage 1: Frozen prefix [1..k] at 90% -->
+  <rect class="fa" fill-opacity="0.08" x="14" y="56" width="114" height="38" rx="4"/>
+  <rect class="pa thin" x="14" y="56" width="114" height="38" rx="4"/>
+  <path class="pa thin" d="M43 56V62M71 56V62M99 56V62M43 88V94M71 88V94M99 88V94"/>
+  <text class="pt acc" x="71" y="80" text-anchor="middle" style="font-size:13.5px">[1..k]</text>
+
+  <!-- Stage 2 top: Foreground continues and appends [k+1..n] -->
+  <text class="pt ink" x="200" y="44" text-anchor="middle" style="font-size:12.5px">Foreground</text>
+  <rect class="pf dash" x="156" y="56" width="84" height="38" rx="4"/>
+  <text class="pt" x="198" y="80" text-anchor="middle" style="font-size:13px">[1..k]</text>
+
+  <rect class="fi" fill-opacity="0.08" x="246" y="56" width="106" height="38" rx="4"/>
+  <rect class="pl" x="246" y="56" width="106" height="38" rx="4"/>
+  <text class="pt ink" x="299" y="80" text-anchor="middle" style="font-size:13px">+ [k+1..n]</text>
+
+  <!-- Stage 2 bottom: Background summarizes frozen [1..k] concurrently -->
+  <path class="pa" d="M128 75H142V148H156M150 143L156 148L150 153"/>
+  <rect class="fa" fill-opacity="0.10" x="160" y="129" width="184" height="38" rx="4"/>
+  <rect class="pa" x="160" y="129" width="184" height="38" rx="4"/>
+  <text class="pt acc" x="252" y="153" text-anchor="middle" style="font-size:13.5px">Summary(1..k)</text>
+  <text class="pt acc" x="252" y="188" text-anchor="middle" style="font-size:12.5px">Background</text>
+
+  <!-- Stage 3: Summary replaces only [1..k]; newly appended [k+1..n] is preserved -->
+  <path class="pa" d="M344 148H366V75H378M372 70L378 75L372 80"/>
+  <rect class="fa" fill-opacity="0.12" x="382" y="56" width="68" height="38" rx="4"/>
+  <rect class="pa" x="382" y="56" width="68" height="38" rx="4"/>
+  <text class="pt acc" x="416" y="80" text-anchor="middle" style="font-size:12.5px">Summary</text>
+
+  <path class="pl" d="M299 56V38H491V53M486 47L491 53L496 47"/>
+  <rect class="fi" fill-opacity="0.08" x="454" y="56" width="74" height="38" rx="4"/>
+  <rect class="pl" x="454" y="56" width="74" height="38" rx="4"/>
+  <text class="pt ink" x="491" y="80" text-anchor="middle" style="font-size:12.5px">[k+1..n]</text>
+</svg>
