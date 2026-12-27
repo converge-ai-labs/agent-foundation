@@ -293,7 +293,7 @@ async def preserve_history(
             "at 1000 characters; continuation lines start with '| '. Media URLs may expire.\n"
         )
         lines = []
-        for line in serialized.decode("utf-8").splitlines():
+        for line in serialized.decode("utf-8").split("\n"):
             lines.append(line[:1000])
             lines.extend("| " + line[offset : offset + 1000] for offset in range(1000, len(line), 1000))
         data = (header + "\n".join(lines) + "\n").encode("utf-8")
