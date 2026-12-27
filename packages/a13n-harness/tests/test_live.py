@@ -71,7 +71,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.realtime import RealtimeError, RealtimeModel, RealtimeModelSettings
-from pydantic_ai.realtime._utils import session_instructions
+from pydantic_ai.realtime._utils import session_instructions, wrap_seeded_system_prompts
 from pydantic_ai.realtime.codec import (
     AudioDelta,
     CancelResponse,
@@ -1398,6 +1398,54 @@ async def test_live_processed_seed_sends_definition_prompt_once(keep):
         assert users == {"latest-turn": ["second"], "empty": []}.get(keep, ["first", "second"])
         if keep == "latest-turn":
             assert "Later nudge" in instructions
+        await live.close()
+        await _collect(live)
+
+
+@pytest.mark.parametrize(
+    ("retained", "copied"),
+    [(slice(None), 0), (slice(1, None), 0), (slice(0, 2), 0), (slice(None), 2)],
+    ids=["full", "partial", "prefix-only", "copied-prefix"],
+)
+async def test_live_prepended_request_moves_retained_definition_out_of_replay(retained, copied):
+    from a13n_harness.content import ContentItem, ContentMetadata, annotate_prompt, replace_request_parts, request_parts
+
+    class PrependRequest(AbstractCapability):
+        async def process_history(self, ctx, messages):
+            first, *rest = messages
+            return [
+                ModelRequest(parts=[*first.parts[:copied], UserPromptPart("prepended")]),
+                replace_request_parts(first, request_parts(first)[retained]),
+                *rest,
+            ]
+
+    task = ContentItem("task", ContentMetadata(source_id="original"))
+    opening = annotate_prompt(ModelRequest(parts=[UserPromptPart("task")]), 0, [task])
+    state = HarnessState.new(
+        message_history=[
+            opening,
+            ModelResponse(parts=[TextPart("answer")]),
+            ModelRequest(parts=[SystemPromptPart("Second block"), UserPromptPart("next")]),
+            ModelResponse(parts=[TextPart("done")]),
+        ]
+    )
+    blocks = ["First block", "Second block"]
+    executable = HarnessBuilder().build(
+        AgentSpec(system_prompt=blocks), output_type=str, capabilities=(PrependRequest(),)
+    )
+    model = _Model()
+    async with executable.live(model=model, previous_state=state) as live:
+        assert model.parameters is not None
+        instructions = session_instructions(model.messages, model.parameters)
+        assert [block for block in instructions.split("\n\n") if block in blocks] == blocks
+        replay = wrap_seeded_system_prompts(model.messages)
+        users = [p.content for m in replay for p in m.parts if isinstance(p, UserPromptPart)]
+        kept_task = retained.stop is None
+        assert users == ["prepended", *(["task"] if kept_task else []), "<system>Second block</system>", "next"]
+        if kept_task:
+            assert request_parts(model.messages[1])[0][1] == [task]
+        else:
+            assert isinstance(model.messages[1], ModelResponse)
         await live.close()
         await _collect(live)
 
