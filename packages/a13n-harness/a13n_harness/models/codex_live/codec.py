@@ -35,11 +35,13 @@ def context_messages(
 ) -> Iterator[str]:
     # The Codex endpoint limits each append to 500 UTF-8 bytes, not tokens.
     encoded = text.encode("utf-8")
-    while encoded:
-        end = min(500, len(encoded))
+    start = 0
+    while start < len(encoded):
+        end = min(start + 500, len(encoded))
         while end < len(encoded) and encoded[end] & 0xC0 == 0x80:
             end -= 1
-        chunk, encoded = encoded[:end].decode("utf-8"), encoded[end:]
+        chunk = encoded[start:end].decode("utf-8")
+        start = end
         message: dict[str, Any] = {
             "type": "delegation.context.append" if delegation_id else "session.context.append",
             "channel": channel,
