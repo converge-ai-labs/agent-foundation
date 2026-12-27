@@ -321,3 +321,79 @@ async def test_first_model_preparation_freezes_real_catalog_without_preview(tmp_
                     }
                 )
             )
+
+
+async def test_full_control_can_view_links_without_loading_external_guidance(tmp_path, monkeypatch):
+    import json
+
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from a13n_harness_ui.surfaces import RootOperationStatus
+    from pydantic_ai.messages import ToolReturnPart
+    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+    config = _configuration(tmp_path)
+    agent = config.parent / "agents/assistant.yaml"
+    agent.write_text(agent.read_text() + "  - capability: dynamic_environment\n")
+    workspace = tmp_path / "workspace"
+    external_name = "linked-skill-content"
+    outside = _skill(tmp_path / "external", external_name, "Explicitly read through a link.")
+    in_project = _skill(workspace, "ordinary-skill")
+    path_root = in_project.parent.parent
+    linked_file = path_root / "linked-file" / "SKILL.md"
+    linked_file.parent.mkdir()
+    linked_dir = path_root / "linked-directory"
+    try:
+        linked_file.symlink_to(outside)
+        linked_dir.symlink_to(outside.parent, target_is_directory=True)
+        (workspace / "AGENTS.md").symlink_to(outside)
+    except OSError as exc:
+        pytest.skip(f"Symlinks unavailable: {exc}")
+    targets = (
+        ("./.agents//skills/ordinary-skill/SKILL.md", "Preview instructions."),
+        (linked_file.relative_to(workspace).as_posix(), "Explicitly read through a link."),
+        ((linked_dir / "SKILL.md").relative_to(workspace).as_posix(), "Explicitly read through a link."),
+        ("AGENTS.md", "Explicitly read through a link."),
+    )
+    read_count = 0
+
+    async def model(messages, info):
+        nonlocal read_count
+        assert any(tool.name == "view" for tool in info.function_tools)
+        assert 'path="AGENTS.md">' not in str(messages)
+        if not read_count:
+            assert "Explicitly read through a link." not in str(messages)
+        if read_count:
+            returns = [
+                part
+                for message in messages
+                if message.kind == "request"
+                for part in message.parts
+                if isinstance(part, ToolReturnPart)
+            ]
+            assert targets[read_count - 1][1] in str(returns[-1].content)
+            assert ((returns[-1].metadata or {}).get("a13n.cold-start") == "preserve") is (read_count == 1)
+        if read_count == len(targets):
+            yield "Read the selected files."
+        else:
+            target = targets[read_count][0]
+            read_count += 1
+            yield {
+                0: DeltaToolCall(
+                    name="view", json_args=json.dumps({"file_path": target}), tool_call_id=f"read-{read_count}"
+                )
+            }
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=config) as app:
+        thread = await app.create_thread()
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Explicitly view the selected files")
+        result = await app.wait_root_operation(receipt.receipt_id)
+        assert result.status is RootOperationStatus.completed, result.failure
+        assert read_count == len(targets)
+        catalog = app._root_runs.skill_catalog(receipt.receipt_id)
+        assert catalog is not None
+        names = {item.name for item in catalog.items}
+        assert "ordinary-skill" in names and external_name not in names

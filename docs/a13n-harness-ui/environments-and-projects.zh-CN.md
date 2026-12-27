@@ -31,7 +31,7 @@ a13n-harness-ui --environment-mode sandbox
 | `environment-desktop` | 通过本地 Envd 以 Full Control 运行并启用计算机使用   |
 | `environment-sandbox` | Envd 操作系统沙箱隔离文件与进程（继承宿主机网络）    |
 
-- 「完全控制」继承当前终端的 `PATH`、已导出环境变量与账号权限。
+- 「完全控制」继承当前终端的 `PATH`、已导出环境变量与账号权限。在普通的本地完全控制 Thread 中，文件工具和 Shell 的初始工作目录可以使用绝对路径和 `..`，访问该账号有权访问的路径；没有 Project 时，也可以从 Thread 临时目录出发。显式读取会跟随符号链接。请优先从工作目录入手，并遵守用户指定的任务范围。禁用 Agent 的 Shell 或要求审核 Shell 命令，并不会限制文件工具可到达的路径。需要强制限制文件系统访问时，请选择 Sandbox。
 - 「沙箱」将写入限制在项目根目录与线程 `tmp/` 内；Linux 与 macOS 同时限制读取，Windows（实验性 MXC）限制写入但允许较宽的本地读取。沙箱启动失败时，先按错误提示修复环境再重试。各平台边界详见 [Envd 隔离](../a13n-envd/isolation.md)。
 
 ### 管理本地 envd

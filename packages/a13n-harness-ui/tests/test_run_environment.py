@@ -713,3 +713,76 @@ async def test_run_completes_without_waiting_for_browser(tmp_path, monkeypatch, 
             release.set()
             if lock is not None:
                 lock.release()
+
+
+@pytest.mark.parametrize("projectless", [False, True])
+async def test_full_control_file_tools_and_shell_use_host_paths(tmp_path, monkeypatch, projectless):
+    import json
+
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from pydantic_ai.messages import ToolReturnPart
+    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+    config = _write_configuration(tmp_path)
+    agent = config.parent / "agents/assistant.yaml"
+    agent.write_text(
+        agent.read_text()
+        + "capabilities:\n  - capability: dynamic_environment\n"
+        + f"    configuration: {{shell_enabled: {str(not projectless).lower()}}}\n"
+    )
+    outside = tmp_path / "outside.txt"
+    outside.write_text("Host sibling content")
+    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=config) as app:
+        thread = await app.create_thread(defaults=NewThreadDefaults(project_id=None) if projectless else None)
+        scratch = (await app._thread_files.touch(thread.thread_id)) / "tmp"
+        (scratch.parent / "scratch-parent.txt").write_text("Thread parent content")
+        default_relative = "../scratch-parent.txt" if projectless else "../outside.txt"
+        calls = [
+            (
+                "view",
+                {"file_path": default_relative},
+                "Thread parent content" if projectless else "Host sibling content",
+            ),
+            ("view", {"file_path": outside.as_posix()}, "Host sibling content"),
+            ("view", {"alias": "configuration", "file_path": outside.as_posix()}, "environment_denied"),
+            (
+                "write",
+                {"file_path": outside.with_name("published.txt").as_posix(), "content": "published"},
+                "published.txt",
+            ),
+        ]
+        if not projectless:
+            command = "Get-Content -LiteralPath 'outside.txt'" if os.name == "nt" else "cat outside.txt"
+            calls.append(("shell_exec", {"command": command, "cwd": ".."}, "Host sibling content"))
+        seen = 0
+
+        async def model(messages, info):
+            nonlocal seen
+            names = {tool.name for tool in info.function_tools}
+            assert {"view", "write"} <= names
+            assert ("shell_exec" in names) is not projectless
+            if seen:
+                returns = [
+                    part
+                    for message in messages
+                    if message.kind == "request"
+                    for part in message.parts
+                    if isinstance(part, ToolReturnPart)
+                ]
+                assert calls[seen - 1][2] in str(returns[-1].content)
+            if seen == len(calls):
+                yield "Verified Full Control host paths."
+            else:
+                name, arguments, _ = calls[seen]
+                seen += 1
+                yield {0: DeltaToolCall(name=name, json_args=json.dumps(arguments), tool_call_id=f"call-{seen}")}
+
+        async def resolve(self, context, model_id):
+            return FunctionModel(stream_function=model)
+
+        monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Read the Host fixtures")
+        result = await app.wait_root_operation(receipt.receipt_id)
+        assert result.status is RootOperationStatus.completed, result
+        assert seen == len(calls)
+        assert (tmp_path / "published.txt").read_text() == "published"

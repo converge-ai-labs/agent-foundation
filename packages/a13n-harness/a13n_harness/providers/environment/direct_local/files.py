@@ -1,4 +1,4 @@
-"""Direct Local root-confined filesystem implementation."""
+"""Direct Local filesystem implementation."""
 
 from __future__ import annotations
 
@@ -215,17 +215,28 @@ class _LocalWriter:
 
 
 class LocalFileOperator:
-    """Root-confined Direct Local file operations with staged publication."""
+    """Direct Local file operations with staged publication."""
 
-    def discover_documents(self, request: FileDocumentRequest) -> AsyncIterator[FileDocument]:
+    async def discover_documents(self, request: FileDocumentRequest) -> AsyncIterator[FileDocument]:
+        if self._host_paths:
+            # Explicit reads may leave the project; automatic discovery must not.
+            try:
+                await asyncio.to_thread(self._resolve, request.root, confine_to_root=True)
+            except EnvironmentError as error:
+                if error.details.get("reason") == "outside_provider_root":
+                    return
+                raise
+
         async def read(path: str) -> FileDocument | None:
             return await to_thread.run_sync(self._read_document, path, request)
 
-        return discover_documents(self, request, read_document=read)
+        async with closing_stream(discover_documents(self, request, read_document=read)) as stream:
+            async for document in stream:
+                yield document
 
     def _read_document(self, path: str, request: FileDocumentRequest) -> FileDocument | None:
         try:
-            native = self._resolve(path)
+            native = self._resolve(path, confine_to_root=True)
             before = native.lstat()
             if not stat_module.S_ISREG(before.st_mode):
                 return None
@@ -235,7 +246,9 @@ class LocalFileOperator:
                 return None
             return document_failure(path, "probe", error)
         except EnvironmentError as error:
-            if error.code in {"environment_not_found", "environment_unsupported"}:
+            if error.code in {"environment_not_found", "environment_unsupported"} or (
+                self._host_paths and error.details.get("reason") == "outside_provider_root"
+            ):
                 return None
             return document_failure(path, "probe", error)
         try:
@@ -258,7 +271,7 @@ class LocalFileOperator:
                     path=path,
                     kind="file",
                     size=metadata.st_size,
-                    writable=not self._policy.private_package and native != self._root,
+                    writable=self._is_writable_target(native),
                     revision=revision
                     if stat_module.S_ISREG(after.st_mode) and revision == _regular_file_revision(after)
                     else None,
@@ -323,23 +336,48 @@ class LocalFileOperator:
             return "/" + "/".join(native.relative_to(self._root).parts)
         return native.as_posix()
 
-    def _lexical(self, path: str) -> Path:
+    @property
+    def _host_paths(self) -> bool:
+        return self._policy.filesystem_scope == "host"
+
+    def _lexical(self, path: str, *, host_paths: bool = False) -> Path:
         pure = PurePosixPath(path) if self._policy.private_package else Path(path)
-        if not pure.is_absolute() or "\x00" in path or ".." in pure.parts:
+        if not pure.is_absolute() or "\x00" in path or (not host_paths and ".." in pure.parts):
             raise EnvironmentError(
                 "Expected an absolute file path without traversal.", code="environment_request_invalid"
             )
         if os.name == "nt" and any("\\" in part or ":" in part or ntpath.isreserved(part) for part in pure.parts[1:]):
             raise EnvironmentError("Invalid Windows file path.", code="environment_request_invalid")
         candidate = self._root.joinpath(*pure.parts[1:]) if self._policy.private_package else Path(path)
-        if not candidate.is_relative_to(self._root):
-            raise EnvironmentError("File path escapes the configured root.", code="environment_denied")
+        if not host_paths and not candidate.is_relative_to(self._root):
+            raise self._outside_root()
         return candidate
 
-    def _resolve(self, path: str, *, follow_final: bool = True, require_exists: bool = True) -> Path:
+    @staticmethod
+    def _outside_root() -> EnvironmentError:
+        return EnvironmentError(
+            "File path escapes the configured root.",
+            code="environment_denied",
+            details={"reason": "outside_provider_root"},
+        )
+
+    def _resolve(
+        self, path: str, *, follow_final: bool = True, require_exists: bool = True, confine_to_root: bool = False
+    ) -> Path:
         self._require_open()
-        candidate = self._lexical(path)
+        host_paths = self._host_paths and not confine_to_root
+        candidate = self._lexical(path, host_paths=host_paths)
         try:
+            if host_paths:
+                if follow_final or self._directory_reference(path):
+                    # Pathlib drops trailing separators and dots, and older Python
+                    # versions can resolve file/.. differently from native stat.
+                    if ".." in candidate.parts or path.endswith(("/", "/.")):
+                        os.stat(path)
+                    return candidate.resolve(strict=True)
+                if ".." in candidate.parent.parts:
+                    candidate.parent.stat()
+                return candidate.parent.resolve(strict=True) / candidate.name
             if follow_final:
                 if require_exists:
                     resolved = candidate.resolve(strict=True)
@@ -361,10 +399,22 @@ class LocalFileOperator:
                 if not ancestor.samefile(self._root):
                     raise ValueError
         except ValueError:
-            raise EnvironmentError("File path escapes the configured root.", code="environment_denied") from None
+            raise self._outside_root() from None
         except OSError as exc:
             raise _environment_error_from_os(exc, action="verify a file path is confined") from exc
         return resolved
+
+    @staticmethod
+    def _directory_reference(path: str) -> bool:
+        # Dot components refer to directories; they are not final directory entries.
+        if os.name == "nt":
+            path = path.replace("\\", "/")
+        return path.rstrip("/").rsplit("/", 1)[-1] in {"", ".", ".."}
+
+    def _resolve_mutation(self, path: str, *, require_exists: bool = False) -> Path:
+        if self._host_paths and self._directory_reference(path):
+            raise EnvironmentError("Select a named mutation target.", code="environment_request_invalid")
+        return self._resolve(path, follow_final=False, require_exists=require_exists)
 
     async def resolve_native_directory(self, path: str | None) -> Path:
         """Resolve a provider-local cwd without exposing native-path fallback publicly."""
@@ -386,8 +436,8 @@ class LocalFileOperator:
             )
         return native
 
-    def _resolve_file(self, path: str, subject: str) -> Path:
-        native = self._resolve(path)
+    def _resolve_file(self, path: str, subject: str, *, confine_to_root: bool = False) -> Path:
+        native = self._resolve(path, confine_to_root=confine_to_root)
         try:
             is_file = stat_module.S_ISREG(native.stat().st_mode)
         except OSError as exc:
@@ -410,6 +460,22 @@ class LocalFileOperator:
             raise EnvironmentError("Private packages are read-only.", code="environment_denied")
         if path == self._root:
             raise EnvironmentError("The provider root cannot be mutated.", code="environment_denied")
+        if not self._is_writable_target(path):
+            raise EnvironmentError(
+                "A filesystem root or provider root ancestor cannot be mutated.", code="environment_denied"
+            )
+
+    def _require_mutable_directory(self, metadata: os.stat_result) -> None:
+        # Alternate case or names can identify the same directory on the native filesystem.
+        if self._host_paths and any(
+            os.path.samestat(metadata, ancestor.stat()) for ancestor in (self._root, *self._root.parents)
+        ):
+            raise EnvironmentError("A provider root or its ancestor cannot be mutated.", code="environment_denied")
+
+    def _is_writable_target(self, path: Path) -> bool:
+        if self._policy.private_package or path == self._root:
+            return False
+        return not self._host_paths or (path != path.parent and not self._root.is_relative_to(path))
 
     @staticmethod
     def _validate_writer_destination(path: Path) -> None:
@@ -442,12 +508,8 @@ class LocalFileOperator:
             parent = destination.parent.resolve(strict=True)
         except OSError as exc:
             raise _environment_error_from_os(exc, action="resolve a destination parent") from exc
-        try:
-            parent.relative_to(self._root)
-        except ValueError:
-            raise EnvironmentError(
-                "Destination parent escaped the configured root.", code="environment_denied"
-            ) from None
+        if not self._host_paths and not parent.is_relative_to(self._root):
+            raise EnvironmentError("Destination parent escaped the configured root.", code="environment_denied")
         try:
             if mode == "create":
                 os.link(staged, destination)
@@ -475,6 +537,7 @@ class LocalFileOperator:
         line_limit: int = 200,
         max_line_length: int = 2_000,
         max_bytes: int | None = None,
+        _confine_to_root: bool = False,
     ) -> FileTextResult:
         if line_offset < 0:
             raise EnvironmentError("line_offset must not be negative.", code="environment_request_invalid")
@@ -485,7 +548,7 @@ class LocalFileOperator:
         if max_bytes is not None and max_bytes < 1:
             raise EnvironmentError("max_bytes must be positive.", code="environment_request_invalid")
         byte_limit = min(self._policy.max_value_bytes, max_bytes or self._policy.max_value_bytes)
-        native = await asyncio.to_thread(self._resolve_file, path, "Path")
+        native = await asyncio.to_thread(self._resolve_file, path, "Path", confine_to_root=_confine_to_root)
         try:
             text, lines_read, has_more, truncated_lines = await asyncio.to_thread(
                 _read_text_page,
@@ -671,7 +734,7 @@ class LocalFileOperator:
             path=logical_path,
             kind=kind,
             size=metadata.st_size if kind == "file" else None,
-            writable=not self._policy.private_package and native != self._root,
+            writable=self._is_writable_target(native),
             revision=_regular_file_revision(metadata) if kind == "file" else None,
         )
 
@@ -843,16 +906,29 @@ class LocalFileOperator:
         return FileTextSearchResult(matches=tuple(matches), offset=request.offset, has_more=False)
 
     async def mkdir(self, path: str, *, parents: bool = False, exist_ok: bool = False) -> FileMutationResult:
-        native = await asyncio.to_thread(self._resolve, path, follow_final=False, require_exists=False)
-        # Ensuring the existing writable root is a no-op, not root creation.
-        if native == self._root and exist_ok and await asyncio.to_thread(native.is_dir):
-            return FileMutationResult(path=path, receipt=self._receipt())
-        self._require_writable(native)
         try:
-            await asyncio.to_thread(native.mkdir, parents=parents, exist_ok=exist_ok)
+            await asyncio.to_thread(self._mkdir_native, path, parents=parents, exist_ok=exist_ok)
         except OSError as exc:
             raise _environment_error_from_os(exc, action="create a directory") from exc
         return FileMutationResult(path=path, receipt=self._receipt())
+
+    def _mkdir_native(self, path: str, *, parents: bool, exist_ok: bool) -> None:
+        if self._host_paths:
+            self._require_open()
+            native = self._lexical(path, host_paths=True)
+            if exist_ok and os.path.isdir(path):
+                return
+            if self._directory_reference(path):
+                raise EnvironmentError("Select a named directory to create.", code="environment_request_invalid")
+            # Path.mkdir owns creation of missing parents. Resolving them up front
+            # could collapse a missing component followed by .. to a different path.
+        else:
+            native = self._resolve(path, follow_final=False, require_exists=False)
+            # Ensuring the existing root is a no-op, not root creation.
+            if native == self._root and exist_ok and native.is_dir():
+                return
+        self._require_writable(native)
+        native.mkdir(parents=parents, exist_ok=exist_ok)
 
     async def move(
         self,
@@ -868,15 +944,14 @@ class LocalFileOperator:
         return FileMutationResult(path=destination, receipt=self._receipt())
 
     def _move_native(self, source: str, destination: str, replace: bool) -> None:
-        source_native = self._resolve(source, follow_final=False)
-        destination_native = self._resolve(
-            destination,
-            follow_final=False,
-            require_exists=False,
-        )
+        source_native = self._resolve_mutation(source, require_exists=True)
+        destination_native = self._resolve_mutation(destination)
         self._require_writable(source_native)
         self._require_writable(destination_native)
         source_metadata = source_native.lstat()
+        source_is_directory = stat_module.S_ISDIR(source_metadata.st_mode) and not _is_link(source_native)
+        if source_is_directory:
+            self._require_mutable_directory(source_metadata)
         if str(source_native) == str(destination_native):
             return
         if os.name == "nt" and source_native == destination_native:
@@ -899,11 +974,12 @@ class LocalFileOperator:
             destination_metadata = destination_native.lstat()
         except FileNotFoundError:
             destination_metadata = None
-        source_is_directory = stat_module.S_ISDIR(source_metadata.st_mode) and not _is_link(source_native)
-        if destination_metadata is not None and source_is_directory != stat_module.S_ISDIR(
-            destination_metadata.st_mode
-        ):
-            raise EnvironmentError("Move source and destination kinds differ.", code="environment_request_invalid")
+        if destination_metadata is not None:
+            destination_is_directory = stat_module.S_ISDIR(destination_metadata.st_mode)
+            if source_is_directory != destination_is_directory:
+                raise EnvironmentError("Move source and destination kinds differ.", code="environment_request_invalid")
+            if destination_is_directory:
+                self._require_mutable_directory(destination_metadata)
         try:
             os.replace(source_native, destination_native)
         except OSError as exc:
@@ -915,7 +991,7 @@ class LocalFileOperator:
                 # Compare directory identities because alternate Windows names can
                 # refer to an ancestor without sharing the same path spelling.
                 for ancestor in (source_native, *source_native.parents):
-                    if ancestor == self._root:
+                    if not self._host_paths and ancestor == self._root:
                         break
                     if os.path.samestat(ancestor.stat(), destination_metadata):
                         raise EnvironmentError(
@@ -949,7 +1025,7 @@ class LocalFileOperator:
         return FileMutationResult(path=path, receipt=self._receipt())
 
     def _remove_native(self, path: str, recursive: bool) -> None:
-        native = self._resolve(path, follow_final=False)
+        native = self._resolve_mutation(path, require_exists=True)
         self._require_writable(native)
         metadata = native.lstat()
         if _is_link(native):
@@ -960,6 +1036,7 @@ class LocalFileOperator:
         elif stat_module.S_ISREG(metadata.st_mode):
             native.unlink()
         elif stat_module.S_ISDIR(metadata.st_mode):
+            self._require_mutable_directory(metadata)
             _remove_directory(native, recursive=recursive)
         else:
             raise EnvironmentError("Unsupported file kind.", code="environment_unsupported")
@@ -972,7 +1049,7 @@ class LocalFileOperator:
         mode: FileWriteMode,
         validate_text_append: bool,
     ) -> AsyncGenerator[_LocalWriter]:
-        native = await asyncio.to_thread(self._resolve, path, follow_final=False, require_exists=False)
+        native = await asyncio.to_thread(self._resolve_mutation, path)
         self._require_writable(native)
         await asyncio.to_thread(self._validate_writer_destination, native)
         writer = _LocalWriter(

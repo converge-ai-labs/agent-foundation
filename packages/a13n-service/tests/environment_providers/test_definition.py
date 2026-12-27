@@ -8,9 +8,11 @@ from a13n_harness.environment.models import EnvironmentState
 from a13n_harness.providers.environment.configuration import EnvironmentProviderConfiguration
 from a13n_harness.providers.environment.docker.shared import _fingerprint
 from a13n_harness.providers.environment.e2b.configuration import E2BCredential
+from a13n_service.providers.environment.recipes import LocalRecipeInput
 from a13n_service.providers.environments.docker.definition import DOCKER
 from a13n_service.providers.environments.e2b.definition import E2B
-from pydantic import BaseModel
+from a13n_service.providers.environments.local import LOCAL
+from pydantic import BaseModel, ValidationError
 
 
 @pytest.mark.parametrize(
@@ -33,6 +35,18 @@ def test_management_requires_shared_execution_input_model_and_factory():
         replace(DOCKER, provider_factory=None)
     with pytest.raises(TypeError, match="booleans"):
         replace(DOCKER, supports_destroy="true")
+
+
+def test_service_local_recipes_remain_directory_scoped(tmp_path):
+    inputs = {"root": {"path": str(tmp_path)}}
+    recipe = LOCAL.environment_model.model_validate(inputs)
+    assert recipe.filesystem_scope == "directory"
+    assert LocalRecipeInput(type="local", configuration=recipe).configuration == recipe
+    extended = {**inputs, "filesystem_scope": "host"}
+    with pytest.raises(ValidationError, match="filesystem_scope"):
+        LOCAL.environment_model.model_validate(extended)
+    with pytest.raises(ValidationError, match="filesystem_scope"):
+        LocalRecipeInput.model_validate({"type": "local", "configuration": extended})
 
 
 # Fingerprints captured from revision 76bfea20; persisted recipes/state must survive the ownership change.

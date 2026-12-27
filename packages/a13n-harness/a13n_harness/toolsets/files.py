@@ -428,12 +428,16 @@ class FileToolset:
                 async with self._file_access.scope(selection) as files:
                     self._guard_execution()
                     metadata = await files.stat(file_path)
-                    if metadata.kind != "file":
+                    resolved = files.select_files(file_path) if isinstance(files, ScopedFileOperator) else selection
+                    host_symlink = (
+                        metadata.kind == "symlink" and resolved is not None and resolved.preserve_parent_segments
+                    )
+                    if metadata.kind != "file" and not host_symlink:
                         raise EnvironmentError(
                             "Media view source is not a file.",
                             code="environment_request_invalid",
                         )
-                    if metadata.size is not None and metadata.size > maximum:
+                    if not host_symlink and metadata.size is not None and metadata.size > maximum:
                         raise EnvironmentError(
                             "Media file exceeds the model view limit.",
                             code="environment_too_large",
@@ -445,13 +449,7 @@ class FileToolset:
                             "Media file exceeds the model view limit.",
                             code="environment_too_large",
                         )
-                    source = (
-                        files.select_files(file_path).require_resolved_path()
-                        if isinstance(files, ScopedFileOperator)
-                        else selection.require_resolved_path()
-                        if selection is not None
-                        else None
-                    )
+                    source = resolved.require_resolved_path() if resolved is not None else None
             except EnvironmentError as exc:
                 if kind == "audio" and exc.code == "environment_too_large":
                     return tool_failure(

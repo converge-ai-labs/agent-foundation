@@ -11,10 +11,7 @@ from a13n_harness.environment.models import EnvironmentState
 from a13n_harness.environment.session_recovery import EnvdSessionBorrower
 from a13n_harness.providers.environment.configuration import EnvironmentProviderConfiguration
 from a13n_harness.providers.environment.definition import EnvironmentProviderDefinition
-from a13n_harness.providers.environment.direct_local.configuration import (
-    DirectLocalEnvironmentConfiguration,
-    DirectLocalRootConfiguration,
-)
+from a13n_harness.providers.environment.direct_local.configuration import DirectLocalRootConfiguration
 from a13n_harness.providers.environment.direct_local.provider import DIRECT_LOCAL
 from anyio import to_thread
 from pydantic import BaseModel
@@ -23,6 +20,7 @@ from a13n_service.infra.ids import OBJECT_ID_PATTERN
 from a13n_service.providers.environment.definition import management_definition
 from a13n_service.providers.environment.management import EnvironmentProvider, EnvironmentStatus
 from a13n_service.providers.environment.metrics import MetricsLaunch
+from a13n_service.providers.environment.recipes.local import DirectLocalEnvironmentConfiguration
 
 LOCAL_TYPE = "local"
 _ENVIRONMENT_ID = re.compile(OBJECT_ID_PATTERN)

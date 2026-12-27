@@ -100,6 +100,7 @@ class FileScopeSelection:
     alias: str
     backing_identity: str | None = None
     path_style: Literal["posix", "windows"] | None = None
+    preserve_parent_segments: bool = False
 
     def require_resolved_path(self) -> EnvironmentPath:
         if isinstance(self.resolved_path, DeferredFilePath):

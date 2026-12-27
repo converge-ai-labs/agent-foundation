@@ -74,6 +74,9 @@ class DirectLocalEnvironmentConfiguration(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", json_schema_extra={"x-primary-fields": ["root"]})
 
     root: DirectLocalRootConfiguration
+    filesystem_scope: Literal["directory", "host"] = Field(
+        default="directory", exclude_if=lambda value: value == "directory"
+    )
     private_package: bool = Field(default=False, exclude_if=lambda value: not value)
     shell_profiles: tuple[DirectLocalShellProfile, ...] = ()
     allowed_executables: frozenset[Path] | None = frozenset()
@@ -121,7 +124,10 @@ class DirectLocalEnvironmentConfiguration(BaseModel):
     @model_validator(mode="after")
     def _consistent_configuration(self) -> Self:
         if self.private_package and (
-            self.allowed_executables != frozenset() or self.shell_profiles or self.allowed_ports
+            self.filesystem_scope != "directory"
+            or self.allowed_executables != frozenset()
+            or self.shell_profiles
+            or self.allowed_ports
         ):
             raise ValueError("Private packages only support read-only files")
         if self.allowed_environment_keys is not None:

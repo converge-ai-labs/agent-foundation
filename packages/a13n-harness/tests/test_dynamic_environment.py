@@ -199,11 +199,13 @@ def _local_mount(
     environment_id: str = "dynamic-environment-test",
     operations: frozenset[EnvironmentAction] = frozenset(EnvironmentAction),
     process_output: bool = False,
+    host_paths: bool = False,
 ) -> EnvironmentMount:
     return EnvironmentMount(
         source=DirectLocalSource(
             DirectLocalEnvironmentConfiguration(
                 root=DirectLocalRootConfiguration(path=root),
+                filesystem_scope="host" if host_paths else "directory",
                 shell_profiles=(
                     (DirectLocalShellProfile(profile_id="default", executable=Path("/bin/sh")),)
                     if process_output and sys.platform != "win32"
@@ -1471,8 +1473,25 @@ async def test_cross_mount_copy_overwrite_truth_table_with_copy_only_permissions
     assert list(second.iterdir()) == [second / "destination"]
 
 
-async def test_view_attaches_common_environment_media_natively(tmp_path: Path, png_image_bytes: bytes) -> None:
-    (tmp_path / "image.png").write_bytes(png_image_bytes)
+@pytest.mark.parametrize("linked", [False, True])
+async def test_view_attaches_common_environment_media_natively(
+    tmp_path: Path, png_image_bytes: bytes, linked: bool
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    image = workspace / "image.png"
+    if linked:
+        external = tmp_path / "external.png"
+        external.write_bytes(png_image_bytes)
+        try:
+            image.symlink_to(external)
+        except OSError as exc:
+            pytest.skip(f"Symlinks unavailable: {exc}")
+    else:
+        image.write_bytes(png_image_bytes)
+    environment = create_environment_runtime(
+        mounts={"local": _local_mount(workspace, host_paths=linked)}, default_mount="local"
+    )
     seen: list[list[ModelMessage]] = []
 
     async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
@@ -1513,7 +1532,7 @@ async def test_view_attaches_common_environment_media_natively(tmp_path: Path, p
     )
     result = await executable.run(
         "view",
-        bindings=RunBindings.embedded(environment=_local_binding(tmp_path)),
+        bindings=RunBindings.embedded(environment=environment),
     )
 
     assert result.output_or_raise() == "done"
@@ -1529,7 +1548,7 @@ async def test_view_attaches_common_environment_media_natively(tmp_path: Path, p
     ]
     assert len(binaries) == 1
     assert binaries[0].data == png_image_bytes
-    assert (tmp_path / "image.png").read_bytes() == png_image_bytes
+    assert image.read_bytes() == png_image_bytes
     assert binaries[0].media_type == "image/png"
     assert binaries[0].vendor_metadata is None
 

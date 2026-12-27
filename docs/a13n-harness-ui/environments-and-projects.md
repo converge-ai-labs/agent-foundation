@@ -31,7 +31,7 @@ When several directories or Devices contain the same file, name the target in yo
 | `environment-desktop` | Full Control through local Envd with Computer Use enabled              |
 | `environment-sandbox` | Envd OS-sandboxed filesystem/process worker (inherits Host networking) |
 
-- **Full Control** inherits your terminal's `PATH`, exported variables, and account permissions.
+- **Full Control** inherits your terminal’s `PATH`, exported variables, and account permissions. On ordinary local Full Control Threads, file tools and the initial Shell working directory accept absolute paths and `..` wherever the account has access, including from Thread scratch without a Project. Explicit reads follow symlinks to their targets. Start in the working directory and stay within the task scope. Removing Shell from an Agent or requiring Shell review does not limit the paths its file tools can reach. Choose Sandbox to enforce filesystem limits.
 - **Sandbox** confines writes to Project roots and Thread `tmp/`. Linux and macOS also restrict reads; Windows (experimental MXC) restricts writes while permitting broad local disk reads. Sandbox failures are explicit and never silently fall back to Full Control. See [Envd isolation](../a13n-envd/isolation.md) for OS-specific boundaries.
 
 ### Manage local envd

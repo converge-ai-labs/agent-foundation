@@ -59,7 +59,7 @@ asyncio.run(main())
 2. `await connector.open()` 打开执行环境。读写文件时，传入工作目录下 `hello.txt` 的绝对路径。
 3. 离开异步上下文后，execution 关闭。随后的断言证明文件仍存在；外层 `TemporaryDirectory` 块退出后才删除目录。
 
-Direct Local 使用 Host 操作系统账号运行，文件操作限定在工作区目录内。需要操作系统级沙箱隔离时，请继续阅读[后端选择](index.md#choose-a-backend)。
+Direct Local 使用 Host 操作系统账号运行，默认将文件操作限定在工作区目录内。需要操作系统级沙箱隔离时，请继续阅读[后端选择](index.md#choose-a-backend)。
 
 ## 与 Harness 一起使用
 

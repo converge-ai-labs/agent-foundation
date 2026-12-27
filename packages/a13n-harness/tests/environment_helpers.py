@@ -50,9 +50,11 @@ class DirectLocalSource(Source):
 class DeferredDirectLocalSource(DirectLocalSource):
     """Use a real file operator while keeping its configured directory unresolved."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, host_paths: bool = False):
         super().__init__(
-            DirectLocalEnvironmentConfiguration(root=DirectLocalRootConfiguration(path=root)),
+            DirectLocalEnvironmentConfiguration(
+                root=DirectLocalRootConfiguration(path=root), filesystem_scope="host" if host_paths else "directory"
+            ),
             environment_id="lazy-local",
         )
 

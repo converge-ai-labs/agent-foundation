@@ -5,6 +5,7 @@ from __future__ import annotations
 import posixpath
 import re
 from dataclasses import dataclass
+from pathlib import PureWindowsPath
 from typing import Literal
 
 _DRIVE_PATH = re.compile(r"^(?P<drive>[A-Za-z]):/(?P<tail>.*)$")
@@ -98,8 +99,8 @@ def validate_working_directory(value: str | None) -> None:
         parse_mount_path(value)
 
 
-def normalize_operation_path(value: str, *, windows: bool = False) -> str:
-    """Reject traversal before normalizing harmless spelling on the selected target."""
+def normalize_operation_path(value: str, *, windows: bool = False, preserve_parent_segments: bool = False) -> str:
+    """Validate operation spelling before the selected provider sees it."""
     if not isinstance(value, str) or not value or "\x00" in value:
         raise ValueError("Use a non-empty path without NUL characters.")
     if windows:
@@ -108,6 +109,12 @@ def normalize_operation_path(value: str, *, windows: bool = False) -> str:
             raise ValueError("Use a Windows drive or UNC path.")
     elif value.startswith("//"):
         value = "/" + value.lstrip("/")
+    if preserve_parent_segments:
+        if windows and value.startswith("/") and not PureWindowsPath(value).is_absolute():
+            raise ValueError("A Windows absolute path needs a drive or UNC share.")
+        # Preserve parent traversal and terminal directory references for native resolution.
+        if ".." in value.split("/") or value.endswith(("/", "/.")):
+            return value
     if ".." in value.split("/"):
         raise ValueError("Parent traversal (..) is not supported; supply an absolute path.")
     normalized = posixpath.normpath(value)
@@ -131,14 +138,16 @@ def deferred_relative_path(value: str, style: Literal["posix", "windows"] | None
     return "" if path == "." else path
 
 
-def operation_path(path: str, cwd: str | None, style: Literal["posix", "windows"] | None) -> str | None:
+def operation_path(
+    path: str, cwd: str | None, style: Literal["posix", "windows"] | None, *, preserve_parent_segments: bool = False
+) -> str | None:
     if style is None:
         deferred_relative_path(path, style)
         return None
-    path = normalize_operation_path(path, windows=style == "windows")
+    path = normalize_operation_path(path, windows=style == "windows", preserve_parent_segments=preserve_parent_segments)
     if path.startswith("/") or (style == "windows" and _DRIVE_PATH.fullmatch(path)):
         return path
-    if cwd is None or path == ".":
+    if cwd is None or (path == "." and not preserve_parent_segments):
         return cwd
     return posixpath.join(cwd, path)
 

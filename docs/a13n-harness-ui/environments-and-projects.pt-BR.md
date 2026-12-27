@@ -29,7 +29,7 @@ a13n-harness-ui --environment-mode sandbox
 | `environment-desktop` | Controle total via Envd local, com Computer Use ativado                                            |
 | `environment-sandbox` | Worker do Envd com isolamento de arquivos e processos pelo sistema operacional; usa a rede do host |
 
-- **Controle total** herda o `PATH`, as variáveis exportadas e as permissões da conta do terminal.
+- **Controle total** herda o `PATH`, as variáveis exportadas e as permissões da conta do terminal. Nas conversas locais comuns, as ferramentas de arquivos e a pasta inicial do shell aceitam caminhos absolutos e `..` permitidos pela conta, inclusive a partir da pasta temporária da conversa sem um Project. Leituras explícitas seguem links simbólicos. Comece na pasta de trabalho e respeite o escopo da tarefa. Desativar o shell ou exigir aprovação de comandos não reduz os caminhos acessíveis às ferramentas de arquivos. Escolha Sandbox para impor limites ao sistema de arquivos.
 - **Sandbox** limita as gravações aos diretórios raiz do projeto e a `tmp/` da thread. Linux e macOS também restringem a leitura. No Windows (MXC experimental), há restrições de gravação, mas a leitura do disco local é ampla. Falhas no Sandbox aparecem como erros, sem troca automática para Controle total. Consulte o [Isolamento do Envd](../a13n-envd/isolation.md) para ver os limites por sistema operacional.
 
 ### Gerencie o Envd local
