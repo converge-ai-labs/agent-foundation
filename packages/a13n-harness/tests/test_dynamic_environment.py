@@ -2285,6 +2285,39 @@ async def test_file_creation_derives_parent_from_normalized_path(tmp_path: Path)
         assert (case_root / relative_path).read_text(encoding="utf-8") == "created"
 
 
+async def test_host_working_directory_supports_file_creation_without_mkdir_and_rejects_dot_mutation(
+    tmp_path: Path,
+) -> None:
+    working = tmp_path / "working"
+    working.mkdir()
+    mount = replace(
+        _local_mount(
+            tmp_path,
+            host_paths=True,
+            operations=frozenset(
+                {EnvironmentAction.FILE_WRITE_TEXT, EnvironmentAction.FILE_REMOVE, EnvironmentAction.FILE_MOVE}
+            ),
+        ),
+        working_directory=working.as_posix(),
+    )
+    runtime = create_environment_runtime(mounts={"local": mount}, default_mount="local")
+    bindings = RunBindings.embedded(environment=runtime)
+    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}) as env:
+        toolset = FileToolset(file_scopes=env)
+        ctx = cast(Any, SimpleNamespace(deps=SimpleNamespace(environment=env), capabilities={}))
+        result = await toolset.write(ctx, file_path="./value.txt", content="created")
+        assert result["ok"] is True
+        dot = env.select_files(".")
+        assert dot.require_resolved_path().path == working.as_posix()
+        async with env.open_files(dot) as files:
+            with pytest.raises(EnvironmentError) as remove_failure:
+                await files.remove(".", recursive=True)
+            with pytest.raises(EnvironmentError) as move_failure:
+                await files.move(".", "../renamed")
+        assert remove_failure.value.code == move_failure.value.code == "environment_request_invalid"
+    assert (working / "value.txt").read_text() == "created"
+
+
 @pytest.mark.parametrize("custom_directory", [False, True])
 async def test_managed_large_json_result_spills_for_the_run_and_is_cleaned(
     tmp_path: Path, custom_directory: bool

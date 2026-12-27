@@ -281,7 +281,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
             relative = selected.relative_path or "."
         elif cwd is not None:
             try:
-                suffix = parse_mount_path(cwd if path == "." else selected.path).suffix_below(parse_mount_path(cwd))
+                suffix = parse_mount_path(selected.path).suffix_below(parse_mount_path(cwd))
             except ValueError:
                 # Native operation paths may require filesystem resolution. They
                 # are not canonical relative keys for bootstrap discovery.
@@ -889,6 +889,13 @@ class CompositeBoundEnvironment(BoundEnvironment):
                     raise EnvironmentInvocationError(
                         "File operation facet is unavailable.", code="environment_unsupported"
                     )
+                if (
+                    selection.logical_path == "."
+                    and entered.public.descriptor.preserve_parent_segments
+                    and action in {EnvironmentAction.FILE_MOVE, EnvironmentAction.FILE_REMOVE}
+                ):
+                    # The bare dot is a working-directory selector, not a mutation entry.
+                    raise _invalid_operation_path("Select a named mutation target.")
                 selected = _file_selection(selection.logical_path, entered).require_resolved_path()
                 yield _PreparedFile(
                     selected=selected,

@@ -674,7 +674,7 @@ class _FileContextRunCapability(FileContextCapability):
 
                 async def capture(files: FileOperator) -> ProjectGuidanceObservation:
                     root = (
-                        files.select_files(".").require_resolved_path().path.removesuffix("/.")
+                        files.select_files(".").require_resolved_path().path
                         if isinstance(files, ScopedFileOperator)
                         else route.working_directory
                     )

@@ -147,7 +147,7 @@ def operation_path(
     path = normalize_operation_path(path, windows=style == "windows", preserve_parent_segments=preserve_parent_segments)
     if path.startswith("/") or (style == "windows" and _DRIVE_PATH.fullmatch(path)):
         return path
-    if cwd is None or (path == "." and not preserve_parent_segments):
+    if cwd is None or path == ".":
         return cwd
     return posixpath.join(cwd, path)
 
