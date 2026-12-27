@@ -124,10 +124,19 @@ def _previous_assistant_reference(messages: list[ModelMessage]) -> str | None:
     for message in reversed(messages[:latest_user_index]):
         if not isinstance(message, ModelResponse):
             continue
-        chunks = [part.content for part in message.parts if isinstance(part, TextPart) and part.content.strip()]
-        if chunks:
-            return _truncate_previous_assistant_reference("\n\n".join(chunks))
+        if text := _assistant_reference_text(message):
+            return _truncate_previous_assistant_reference(text)
     return None
+
+
+def _is_compact_summary(message: ModelMessage) -> bool:
+    return isinstance(message, ModelResponse) and (message.metadata or {}).get("keep") == "compact"
+
+
+def _assistant_reference_text(message: ModelResponse) -> str:
+    if _is_compact_summary(message):
+        return ""
+    return "\n\n".join(part.content for part in message.parts if isinstance(part, TextPart) and part.content.strip())
 
 
 def _truncate_previous_assistant_reference(text: str) -> str:
