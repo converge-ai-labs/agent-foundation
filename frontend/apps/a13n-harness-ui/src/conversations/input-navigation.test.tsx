@@ -1,471 +1,322 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createRef } from "react";
+import { createRef, type ComponentProps } from "react";
 import { TransportContext } from "../transport/context";
-import type { Transport } from "../transport/client";
+import type { Schema, Transport } from "../transport/client";
 import { InputNavigation } from "./input-navigation";
-import { previewInput, type LocalInput } from "./local-input";
+import { previewInput } from "./local-input";
 
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
+afterEach(cleanup);
+
+const makeItem = (i: number): Schema<"InputHistoryEntry"> => ({
+  turn_id: `turn-${i}`,
+  preview: `Prompt ${i}`,
+  output_preview: `Answer ${i}`,
+});
+const page = (
+  source: string,
+  top: number,
+  bottom: number,
+  next_cursor?: string,
+  history_revision = 0,
+) => ({
+  data: {
+    continuation_id: source,
+    history_revision,
+    turns: Array.from({ length: top - bottom + 1 }, (_, index) =>
+      makeItem(top - index),
+    ),
+    next_cursor,
+  } satisfies Schema<"InputHistoryPage">,
 });
 
-it("auto-loads directory pages for partial windows, merges newer tail turns without dropping them, and hides load more once complete", async () => {
-  const GET = vi
-    .fn()
-    .mockResolvedValueOnce({
-      data: {
-        continuation_id: "C1",
-        turns: [
-          {
-            turn_id: "first",
-            preview: "First input",
-            output_preview: "First saved answer",
-          },
-        ],
-        next_cursor: "next",
-      },
-    })
-    .mockResolvedValueOnce({
-      data: {
-        continuation_id: "C1",
-        turns: [{ turn_id: "second", preview: "Second input" }],
-        next_cursor: null,
-      },
-    });
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+function fixture(
+  GET: ReturnType<typeof vi.fn>,
+  props: Partial<ComponentProps<typeof InputNavigation>> = {},
+) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  const select = vi.fn();
-  const view = render(
-    <QueryClientProvider client={client}>
-      <TransportContext value={{ client: { GET } } as unknown as Transport}>
-        <InputNavigation
-          threadId="one"
-          continuation="C1"
-          turns={[
-            {
-              turn_id: "latest",
-              thread_message: false,
-              input_position: 20,
-              end_position: 22,
-              preview: "Latest input",
-              output_preview: "Latest saved answer",
-            },
-          ]}
-          hasEarlier
-          reader={createRef()}
-          entries={[]}
-          onSelect={select}
-          localInputs={[
-            ...(
-              [
-                "preparing",
-                "pending",
-                "unknown",
-                "rejected",
-              ] as LocalInput["state"][]
-            ).map((state) => ({
-              id: state,
-              action: "send" as const,
-              state,
-              parts: previewInput(state, ["Unconfirmed input"]),
-            })),
-            {
-              id: "latest",
-              action: "send",
-              state: "accepted",
-              parts: previewInput("latest", ["Latest input"]),
-            },
-            {
-              id: "converted",
-              action: "send",
-              state: "accepted",
-              parts: [
-                {
-                  kind: "user",
-                  text: "Read the retained input file.",
-                  metadata: {
-                    preview: "Locally accepted text…",
-                    harness_ui: {
-                      long_text: true,
-                      attachment: {
-                        attachment_id: "att-long",
-                        name: "input-text-1.txt",
-                        media_type: "text/plain",
-                        size: 9000,
-                      },
-                    },
-                  },
-                },
-              ],
-            },
-            {
-              id: "steer",
-              action: "steer",
-              state: "accepted",
-              parts: previewInput("steer", ["Not in directory"]),
-            },
-          ]}
-        />
-      </TransportContext>
-    </QueryClientProvider>,
-  );
-  // Partial window auto-fetches page 1 without waiting for a click on "...".
-  await waitFor(() => expect(GET).toHaveBeenCalledTimes(1));
-  await screen.findByRole("button", { name: "Input 1: First input" });
-  // Newer loaded tail turns stay visible without misleading 1-based numbers
-  // while additional directory pages remain.
-  expect(screen.getByRole("button", { name: "Latest input" })).toBeTruthy();
-  expect(
-    screen.getByRole("button", { name: "Locally accepted text…" }),
-  ).toBeTruthy();
-  expect(screen.queryByText("Not in directory")).toBeNull();
-  expect(
-    screen.queryByRole("button", { name: /Unconfirmed input/ }),
-  ).toBeNull();
-
-  // Clicking "..." loads the remaining page and merges into exact 1..4 ticks.
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Load more inputs" }),
-  );
-  await waitFor(() => expect(GET).toHaveBeenCalledTimes(2));
-  const second = await screen.findByRole("button", {
-    name: "Input 2: Second input",
-  });
-  expect(
-    screen.getByRole("button", { name: "Input 3: Latest input" }),
-  ).toBeTruthy();
-  expect(
-    screen.getByRole("button", { name: "Input 4: Locally accepted text…" }),
-  ).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Load more inputs" })).toBeNull();
-
-  fireEvent.focus(screen.getByRole("button", { name: "Input 1: First input" }));
-  expect(await screen.findByText("First saved answer")).toBeTruthy();
-  fireEvent.click(second);
-  expect(select).toHaveBeenCalledWith("second");
-  fireEvent.click(screen.getByRole("button", { name: "Input history" }));
-  expect(await screen.findByText("Output: First saved answer")).toBeTruthy();
-  fireEvent.click(screen.getByText("Output: First saved answer"));
-  expect(select).toHaveBeenLastCalledWith("first");
-  expect(
-    GET.mock.calls.every(([path]) => path.endsWith("/display/inputs")),
-  ).toBe(true);
-  expect(GET.mock.calls[1][1].params.query.cursor).toBe("next");
-  view.unmount();
-  client.clear();
-});
-
-it("does not fetch directory entries or show load more when the whole chat is already loaded", () => {
-  const GET = vi.fn();
-  const client = new QueryClient();
-  const view = render(
-    <QueryClientProvider client={client}>
-      <TransportContext value={{ client: { GET } } as unknown as Transport}>
-        <InputNavigation
-          threadId="one"
-          continuation="C1"
-          turns={[
-            {
-              turn_id: "first",
-              thread_message: false,
-              input_position: 0,
-              end_position: 2,
-              preview: "First input",
-            },
-            {
-              turn_id: "second",
-              thread_message: false,
-              input_position: 2,
-              end_position: 4,
-              preview: "Second input",
-            },
-          ]}
-          hasEarlier={false}
-          hasLater={false}
-          reader={createRef()}
-          entries={[]}
-          onSelect={() => {}}
-          localInputs={[]}
-        />
-      </TransportContext>
-    </QueryClientProvider>,
-  );
-  expect(GET).not.toHaveBeenCalled();
-  expect(
-    screen.getByRole("button", { name: "Input 1: First input" }),
-  ).toBeTruthy();
-  expect(
-    screen.getByRole("button", { name: "Input 2: Second input" }),
-  ).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Load more inputs" })).toBeNull();
-  view.unmount();
-  client.clear();
-});
-
-it("keeps the current direct input across reports without selecting an offscreen future input", () => {
-  const client = new QueryClient();
+  const onSelect = vi.fn();
   const reader = createRef<HTMLDivElement>();
-  const nav = (id: string, position: number) => ({
-    turn_id: id,
-    input_position: position,
-    end_position: position + 1,
-    preview: id,
-    thread_message: false,
-  });
-  render(
-    <QueryClientProvider client={client}>
+  const draw = (next = props, shareId?: string) => (
+    <QueryClientProvider client={queryClient}>
       <TransportContext
-        value={{ client: { GET: vi.fn() } } as unknown as Transport}
+        value={{ client: { GET }, shareId } as unknown as Transport}
       >
         <InputNavigation
-          threadId="one"
-          turns={[
-            { ...nav("First", 0), thread_message: undefined },
-            { ...nav("Report", 1), thread_message: true },
-            {
-              ...nav("Daily", 2),
-              schedule_origin: {
-                schedule_id: "s",
-                occurrence_id: "o",
-                name_snapshot: "Daily",
-              },
-            },
-            { ...nav("Legacy", 3), end_position: 5, thread_message: undefined },
-            nav("Next", 5),
-          ]}
-          entries={[
-            {
-              // The hidden context at ordinal 3 was dropped by projection.
-              position: 4,
-              message_kind: "request",
-              parts: [
-                {
-                  kind: "user",
-                  metadata: {
-                    harness_ui: {
-                      thread_message: { source_thread_id: "other" },
-                    },
-                  },
-                },
-              ],
-            },
-          ]}
-          localInputs={[]}
-          hasEarlier={false}
-          reader={reader}
-          onSelect={() => {}}
-        />
-        <div ref={reader}>
-          <section data-turn-id="First" />
-          <section data-turn-id="Report" />
-          <section data-turn-id="Next" />
-        </div>
-      </TransportContext>
-    </QueryClientProvider>,
-  );
-  const first = screen.getByRole("button", { name: "Input 1: First" });
-  const next = screen.getByRole("button", { name: "Input 2: Next" });
-  expect(screen.getAllByRole("button")).toHaveLength(3);
-  const element = reader.current!;
-  Object.defineProperty(element, "clientHeight", { value: 400 });
-  const sections = element.querySelectorAll("section");
-  sections.forEach((section, index) => {
-    section.getBoundingClientRect = () =>
-      new DOMRect(
-        0,
-        [0, 150, 900][index] - element.scrollTop,
-        500,
-        [150, 750, 300][index],
-      );
-  });
-  // The first observed viewport contains reports only; there is no prior marker.
-  element.scrollTop = 300;
-  fireEvent.scroll(element);
-  fireEvent.click(next); // A selection without a landing must not become current.
-  expect(first.getAttribute("aria-current")).toBe("location");
-  element.scrollTop = 600; // The next prompt is visible but below the reading line.
-  fireEvent.scroll(element);
-  expect(first.getAttribute("aria-current")).toBe("location");
-  element.scrollTop = 840;
-  fireEvent.scroll(element);
-  expect(next.getAttribute("aria-current")).toBe("location");
-  element.scrollTop = 300; // Scroll back into reports, with Next now off screen.
-  fireEvent.scroll(element);
-  expect(first.getAttribute("aria-current")).toBe("location");
-  client.clear();
-});
-
-it("tracks the unmounted input before reports only once the directory gap closes", async () => {
-  const GET = vi
-    .fn()
-    .mockResolvedValueOnce({
-      data: { turns: [{ turn_id: "A", preview: "A" }], next_cursor: "next" },
-    })
-    .mockResolvedValueOnce({
-      data: { turns: [{ turn_id: "B", preview: "B" }], next_cursor: null },
-    });
-  const client = new QueryClient();
-  const reader = createRef<HTMLDivElement>();
-  const view = render(
-    <QueryClientProvider client={client}>
-      <TransportContext value={{ client: { GET } } as unknown as Transport}>
-        <InputNavigation
-          threadId="one"
+          threadId="thread-1"
           continuation="C1"
-          turns={[
-            {
-              turn_id: "report",
-              preview: "Report",
-              input_position: 4,
-              end_position: 8,
-              thread_message: true,
-            },
-            {
-              turn_id: "B",
-              preview: "B",
-              input_position: 8,
-              end_position: 10,
-              thread_message: false,
-            },
-          ]}
-          entries={[]}
+          historyRevision={0}
           localInputs={[]}
-          hasEarlier
-          reader={reader}
-          onSelect={() => {}}
-        />
-        <div ref={reader}>
-          <section data-turn-id="report" />
-          <section data-turn-id="B" />
-        </div>
-      </TransportContext>
-    </QueryClientProvider>,
-  );
-  const more = await screen.findByRole("button", { name: "Load more inputs" });
-  const element = reader.current!;
-  Object.defineProperty(element, "clientHeight", { value: 400 });
-  const section = element.querySelector<HTMLElement>('[data-turn-id="B"]')!;
-  section.getBoundingClientRect = () =>
-    new DOMRect(0, 600 - element.scrollTop, 500, 300);
-  const scrollTo = (offset: number) => {
-    element.scrollTop = offset;
-    fireEvent.scroll(element);
-    return screen
-      .queryByRole("button", { current: "location" })
-      ?.getAttribute("aria-label");
-  };
-
-  // The next directory page might contain another input between A and B.
-  expect(scrollTo(300)).toBeUndefined();
-  expect(scrollTo(540)).toBe("B");
-  expect(scrollTo(300)).toBeUndefined();
-  fireEvent.click(more);
-  await screen.findByRole("button", { name: "Input 2: B" });
-  expect(scrollTo(300)).toBe("Input 1: A");
-  expect(scrollTo(540)).toBe("Input 2: B");
-  expect(scrollTo(300)).toBe("Input 1: A");
-  expect(scrollTo(100)).toBe("Input 1: A");
-  view.unmount();
-  client.clear();
-});
-
-it("uses scoped guest navigation, keeps a short accessible preview and hides unknown partial inputs", async () => {
-  const GET = vi.fn().mockResolvedValue({
-    data: {
-      turns: [
-        { turn_id: "old", preview: "Long ".repeat(100) },
-        { turn_id: "second", preview: "" },
-        { turn_id: "worker", thread_message: true, preview: "Report" },
-      ],
-    },
-  });
-  const client = new QueryClient();
-  render(
-    <QueryClientProvider client={client}>
-      <TransportContext
-        value={{ client: { GET }, shareId: "link" } as unknown as Transport}
-      >
-        <InputNavigation
-          threadId="one"
-          continuation="C1"
-          turns={[
-            {
-              turn_id: "partial",
-              preview: "Unconfirmed",
-              input_position: 10,
-              end_position: 20,
-            },
-          ]}
-          entries={[]}
-          localInputs={[]}
-          hasEarlier
-          reader={createRef()}
-          onSelect={() => {}}
-        />
-      </TransportContext>
-    </QueryClientProvider>,
-  );
-  expect(
-    (
-      await screen.findByRole("button", { name: /^Input 1: Long/ })
-    ).getAttribute("aria-label")!.length,
-  ).toBeLessThan(110);
-  expect(screen.getByRole("button", { name: "Input 2" })).toBeTruthy();
-  expect(
-    screen.queryByRole("button", { name: /Unconfirmed|Report/ }),
-  ).toBeNull();
-  expect(GET.mock.calls[0][0]).toBe("/api/threads/{thread_id}/inputs");
-  expect(GET.mock.calls[0][1].params.query.navigation_only).toBe(true);
-  client.clear();
-});
-
-it("keeps one reader observer while streaming revisions update the active input", () => {
-  const observe = vi.fn();
-  const disconnect = vi.fn();
-  const resize = vi.fn(function () {
-    return { observe, disconnect };
-  });
-  vi.stubGlobal("ResizeObserver", resize);
-  const client = new QueryClient();
-  const reader = createRef<HTMLDivElement>();
-  const view = (revision: number) => (
-    <QueryClientProvider client={client}>
-      <TransportContext
-        value={{ client: { GET: vi.fn() } } as unknown as Transport}
-      >
-        <InputNavigation
-          threadId="one"
           turns={[]}
-          hasEarlier={false}
           reader={reader}
-          entries={[]}
-          onSelect={() => {}}
-          localInputs={[]}
+          onSelect={onSelect}
+          {...next}
         />
         <div ref={reader}>
-          <section data-turn-id="first">{revision}</section>
+          <div data-turn-id="turn-30" />
+          <div data-turn-id="report" />
+          <div data-turn-id="turn-31" />
         </div>
       </TransportContext>
     </QueryClientProvider>
   );
-  const rendered = render(view(0));
-  for (let index = 1; index <= 30; index++) rendered.rerender(view(index));
-  expect(resize).toHaveBeenCalledTimes(1);
-  expect(observe).toHaveBeenCalledTimes(1);
-  expect(disconnect).not.toHaveBeenCalled();
-  rendered.unmount();
-  expect(disconnect).toHaveBeenCalledTimes(1);
-  client.clear();
+  const result = render(draw());
+  return {
+    onSelect,
+    reader,
+    update: (next: typeof props, share?: string) =>
+      result.rerender(draw(next, share)),
+  };
+}
+const rail = () =>
+  within(screen.getByRole("navigation", { name: "Input timeline" }));
+const history = () =>
+  within(screen.getByRole("navigation", { name: "Input history" }));
+
+it("shows up to twelve recent direct inputs without reading transcript turns, and pages only the history list", async () => {
+  const GET = vi
+    .fn()
+    .mockResolvedValueOnce(page("C1", 30, 19, "before-19"))
+    .mockResolvedValueOnce(page("C1", 18, 12));
+  const { onSelect } = fixture(GET, {
+    localInputs: [
+      {
+        id: "turn-30",
+        action: "send",
+        state: "accepted",
+        parts: previewInput("turn-30", ["Already saved"]),
+      },
+      {
+        id: "turn-31",
+        action: "send",
+        state: "accepted",
+        parts: previewInput("turn-31", ["Just sent"]),
+      },
+      {
+        id: "steer",
+        action: "steer",
+        state: "accepted",
+        parts: previewInput("steer", ["Steer"]),
+      },
+      {
+        id: "pending",
+        action: "send",
+        state: "pending",
+        parts: previewInput("pending", ["Pending"]),
+      },
+    ],
+  });
+  const saved = await screen.findByRole("button", { name: "Prompt 30" });
+  expect(GET.mock.calls[0]).toMatchObject([
+    "/api/threads/{thread_id}/input-history",
+    { params: { query: { expected_continuation_id: "C1", limit: 12 } } },
+  ]);
+  expect(rail().getAllByRole("button")).toHaveLength(12);
+  expect(rail().getAllByRole("button").at(0)?.getAttribute("aria-label")).toBe(
+    "Prompt 20",
+  );
+  expect(rail().getAllByRole("button").at(-1)?.getAttribute("aria-label")).toBe(
+    "Just sent",
+  );
+  for (const name of ["Prompt 19", "Already saved", "Steer", "Pending"])
+    expect(rail().queryByRole("button", { name })).toBeNull();
+  fireEvent.focus(saved);
+  expect(await screen.findByText("Answer 30")).toBeTruthy();
+  fireEvent.click(saved);
+  expect(onSelect).toHaveBeenLastCalledWith("turn-30");
+
+  fireEvent.click(screen.getByRole("button", { name: "Input history" }));
+  expect(
+    history().getAllByRole("button").at(0)?.getAttribute("aria-label"),
+  ).toBe("Just sent");
+  fireEvent.click(history().getByRole("button", { name: "Load older inputs" }));
+  const historical = await history().findByRole("button", {
+    name: "Prompt 18",
+  });
+  expect(GET.mock.calls[1][1].params.query.cursor).toBe("before-19");
+  expect(rail().queryByRole("button", { name: "Prompt 18" })).toBeNull();
+  expect(rail().getAllByRole("button")).toHaveLength(12);
+  fireEvent.click(historical);
+  expect(onSelect).toHaveBeenLastCalledWith("turn-18");
+});
+
+const composerId = `input_${"a".repeat(32)}`;
+const acceptedSend = {
+  id: composerId,
+  action: "send" as const,
+  state: "accepted" as const,
+  parts: previewInput(composerId, ["Prompt 31"]),
+};
+function withConfirmedSend(firstInput = false) {
+  const response = page("C2", 31, firstInput ? 31 : 30);
+  response.data.turns[0].composer_source_id = composerId;
+  return response;
+}
+
+it.each([false, true])(
+  "keeps an accepted Send visible when the transcript confirms before the directory (first input: %s)",
+  async (firstInput) => {
+    let finish!: (output: ReturnType<typeof page>) => void;
+    const updatePage = new Promise<ReturnType<typeof page>>((resolve) => {
+      finish = resolve;
+    });
+    const GET = vi.fn();
+    if (!firstInput) GET.mockResolvedValueOnce(page("C1", 30, 30));
+    GET.mockReturnValueOnce(updatePage);
+    const { update, onSelect } = fixture(GET, {
+      continuation: firstInput ? undefined : "C1",
+      localInputs: [acceptedSend],
+    });
+    if (!firstInput) await screen.findByRole("button", { name: "Prompt 30" });
+    const tick = rail().getByRole("button", { name: "Prompt 31" });
+    update({
+      continuation: "C2",
+      turns: [
+        {
+          ...makeItem(31),
+          input_position: 8,
+          end_position: 9,
+          thread_message: false,
+        },
+      ],
+    });
+    expect(rail().getAllByRole("button", { name: "Prompt 31" })).toEqual([
+      tick,
+    ]);
+    await act(async () => finish(withConfirmedSend(firstInput)));
+    fireEvent.focus(tick);
+    expect(await screen.findByText("Answer 31")).toBeTruthy();
+    expect(rail().getAllByRole("button", { name: "Prompt 31" })).toEqual([
+      tick,
+    ]);
+    fireEvent.click(tick);
+    expect(onSelect).toHaveBeenLastCalledWith("turn-31");
+  },
+);
+
+it("deduplicates a Send when the directory confirms first and retargets its already open history row", async () => {
+  const GET = vi
+    .fn()
+    .mockResolvedValueOnce(page("C1", 30, 30))
+    .mockResolvedValueOnce(withConfirmedSend());
+  const { update, onSelect } = fixture(GET, { localInputs: [acceptedSend] });
+  await screen.findByRole("button", { name: "Prompt 30" });
+  const tick = rail().getByRole("button", { name: "Prompt 31" });
+  fireEvent.click(screen.getByRole("button", { name: "Input history" }));
+  const row = history().getByRole("button", { name: "Prompt 31" });
+  row.focus();
+  update({ continuation: "C2", localInputs: [acceptedSend] });
+  await history().findByText("Answer 31");
+  expect(rail().getAllByRole("button", { name: "Prompt 31" })).toEqual([tick]);
+  expect(history().getAllByRole("button", { name: "Prompt 31" })).toEqual([
+    row,
+  ]);
+  expect(document.activeElement).toBe(row);
+  update({ continuation: "C2" });
+  expect(rail().getAllByRole("button", { name: "Prompt 31" })).toEqual([tick]);
+  fireEvent.click(row);
+  expect(onSelect).toHaveBeenLastCalledWith("turn-31");
+});
+
+it("keeps the rail and open paginated history across a slow checkpoint, but closes them on rewrite", async () => {
+  let finish!: (output: ReturnType<typeof page>) => void;
+  const updatePage = new Promise<ReturnType<typeof page>>((resolve) => {
+    finish = resolve;
+  });
+  const GET = vi
+    .fn()
+    .mockResolvedValueOnce(page("C1", 30, 29, "first"))
+    .mockResolvedValueOnce(page("C1", 28, 27, "second"))
+    .mockReturnValueOnce(updatePage)
+    .mockResolvedValueOnce(page("C2", 26, 25))
+    .mockResolvedValueOnce(page("C3", 4, 4, undefined, 1));
+  const { update } = fixture(GET);
+  const tick = await screen.findByRole("button", { name: "Prompt 30" });
+  fireEvent.click(screen.getByRole("button", { name: "Input history" }));
+  fireEvent.click(history().getByRole("button", { name: "Load older inputs" }));
+  const older = await history().findByRole("button", { name: "Prompt 28" });
+  older.focus();
+  update({ continuation: "C2" });
+  expect(rail().getByRole("button", { name: "Prompt 30" })).toBe(tick);
+  expect(document.activeElement).toBe(older);
+  fireEvent.click(history().getByRole("button", { name: "Load older inputs" }));
+  await history().findByRole("button", { name: "Prompt 25" });
+  expect(GET.mock.calls[3][1].params.query).toMatchObject({
+    expected_continuation_id: undefined,
+    cursor: "second",
+  });
+  await act(async () => finish(page("C2", 31, 29, "third")));
+  await rail().findByRole("button", { name: "Prompt 31" });
+  expect(history().getByRole("button", { name: "Prompt 28" })).toBe(older);
+  expect(history().queryByRole("button", { name: "Prompt 31" })).toBeNull();
+  update({ continuation: "C3", historyRevision: 1 });
+  expect(
+    screen.queryByRole("navigation", { name: "Input history" }),
+  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "Prompt 30" })).toBeNull();
+  await screen.findByRole("button", { name: "Prompt 4" });
+});
+
+it("does not retain the owner's recent inputs through a shared grant or Thread change", async () => {
+  const GET = vi
+    .fn()
+    .mockResolvedValueOnce(page("C1", 30, 29))
+    .mockResolvedValueOnce(page("C1", 6, 6))
+    .mockResolvedValueOnce(page("C1", 1, 1));
+  const { update } = fixture(GET);
+  await screen.findByRole("button", { name: "Prompt 30" });
+  update({}, "grant-a");
+  expect(screen.queryByRole("button", { name: "Prompt 30" })).toBeNull();
+  await screen.findByRole("button", { name: "Prompt 6" });
+  update({ threadId: "thread-2" }, "grant-a");
+  expect(screen.queryByRole("button", { name: "Prompt 6" })).toBeNull();
+  await screen.findByRole("button", { name: "Prompt 1" });
+  expect(GET.mock.calls.at(-1)?.[1].params.path.thread_id).toBe("thread-2");
+});
+
+it("finds an unmounted direct predecessor through reports only when the directory confirms it", async () => {
+  const GET = vi
+    .fn()
+    .mockResolvedValueOnce(page("C1", 31, 30))
+    .mockResolvedValueOnce(page("C2", 31, 31, "more"));
+  const { reader, update } = fixture(GET);
+  const first = await screen.findByRole("button", { name: "Prompt 30" });
+  const second = screen.getByRole("button", { name: "Prompt 31" });
+  const rect = (top: number) => ({ top, height: 80 }) as DOMRect;
+  const [earlier, report, later] = reader.current!.children;
+  vi.spyOn(reader.current!, "getBoundingClientRect").mockReturnValue(rect(0));
+  vi.spyOn(earlier, "getBoundingClientRect").mockReturnValue(new DOMRect());
+  vi.spyOn(report, "getBoundingClientRect").mockReturnValue(rect(10));
+  const laterRect = vi
+    .spyOn(later, "getBoundingClientRect")
+    .mockReturnValue(rect(640));
+  fireEvent.scroll(reader.current!);
+  expect(first.getAttribute("aria-current")).toBe("location");
+  expect(second.getAttribute("aria-current")).toBeNull();
+  laterRect.mockReturnValue(rect(40));
+  fireEvent.scroll(reader.current!);
+  expect(second.getAttribute("aria-current")).toBe("location");
+  laterRect.mockReturnValue(rect(640));
+  fireEvent.scroll(reader.current!);
+  expect(first.getAttribute("aria-current")).toBe("location");
+  update({ continuation: "C2" });
+  await within(
+    screen.getByRole("navigation", { name: "Input timeline" }),
+  ).findByRole("button", { name: "Prompt 31" });
+  await waitFor(() =>
+    expect(rail().queryByRole("button", { name: "Prompt 30" })).toBeNull(),
+  );
+  expect(second.getAttribute("aria-current")).toBeNull();
 });

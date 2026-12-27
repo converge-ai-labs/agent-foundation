@@ -3068,7 +3068,7 @@
   "lost": "已失联",
   "Loading more inputs": "正在加载更多输入",
   "Retry input navigation": "重试输入导航",
-  "Load more inputs": "加载更多输入",
+  "Load older inputs": "加载更早的输入",
   "No saved output": "没有保存的输出",
   "Input history": "输入历史",
   "Output: {{output}}": "输出：{{output}}",

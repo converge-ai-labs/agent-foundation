@@ -80,9 +80,16 @@ it("reconciles control truth without refetching immutable pages, including an in
   client.setQueryData(["thread", "one", "detail"], {});
   client.setQueryData(["thread", "one", "history", "C0"], {});
   client.setQueryData(["thread", "one", "turn-history", "C0", "turn-one"], []);
+  const scope = ["one", "shared-grant", 3];
+  const recent = ["thread", "one", "inputs", "C0", scope, "recent"];
+  const paginated = ["thread", "one", "inputs", "C0", scope, "list"];
+  client.setQueryData(paginated, {
+    pages: [{}, {}],
+    pageParams: [undefined, "older"],
+  });
   let resolve!: (value: object) => void;
   const pending = client.fetchQuery({
-    queryKey: ["thread", "one", "inputs", "C0"],
+    queryKey: recent,
     queryFn: () =>
       new Promise<object>((done) => {
         resolve = done;
@@ -98,9 +105,8 @@ it("reconciles control truth without refetching immutable pages, including an in
   expect(
     client.getQueryState(["thread", "one", "history", "C0"])?.isInvalidated,
   ).toBe(false);
-  expect(
-    client.getQueryState(["thread", "one", "inputs", "C0"])?.isInvalidated,
-  ).toBe(false);
+  expect(client.getQueryState(recent)?.isInvalidated).toBe(false);
+  expect(client.getQueryState(paginated)?.isInvalidated).toBe(false);
   expect(
     client.getQueryState(["thread", "one", "turn-history", "C0", "turn-one"])
       ?.isInvalidated,

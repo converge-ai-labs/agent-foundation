@@ -108,6 +108,7 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
             connection.execute(text("ALTER TABLE thread ADD COLUMN git_branch_snapshot TEXT"))
             connection.execute(text("ALTER TABLE thread ADD COLUMN schedule_id VARCHAR(80)"))
             connection.execute(text("ALTER TABLE thread ADD COLUMN schedule_occurrence_id VARCHAR(80)"))
+            connection.execute(text("ALTER TABLE thread ADD COLUMN history_revision INTEGER NOT NULL DEFAULT 0"))
             connection.execute(text("CREATE INDEX ix_thread_touched_at ON thread (touched_at)"))
             connection.execute(text("DROP TABLE thread_usage"))
             # Keep unrelated query/push tables on both sides of this comment-only fixture.
@@ -294,6 +295,7 @@ def test_comment_retirement_preserves_threads_and_requires_backup_for_rollback(t
                 "archived_at": None,
                 "archive_grace_until": None,
                 "restored_at": None,
+                "history_revision": 0,
             }
             assert "output_comment" not in inspect(connection).get_table_names()
             assert "output_comment_tombstone" not in inspect(connection).get_table_names()
@@ -357,6 +359,7 @@ async def test_memory_migration_preserves_existing_threads_and_enforces_scope_id
                 "archived_at": None,
                 "archive_grace_until": None,
                 "restored_at": None,
+                "history_revision": 0,
             }
             assert dict(connection.execute(text("SELECT * FROM thread_configuration")).mappings().one()) == {
                 **before_config,

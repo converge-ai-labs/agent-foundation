@@ -3102,7 +3102,7 @@
   "lost": "nicht mehr auffindbar",
   "Loading more inputs": "Weitere Eingaben werden geladen",
   "Retry input navigation": "Navigation durch Eingaben erneut versuchen",
-  "Load more inputs": "Weitere Eingaben laden",
+  "Load older inputs": "Ältere Eingaben laden",
   "No saved output": "Keine gespeicherte Ausgabe",
   "Input history": "Eingabeverlauf",
   "Output: {{output}}": "Ausgabe: {{output}}",

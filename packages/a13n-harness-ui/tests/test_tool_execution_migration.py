@@ -58,6 +58,7 @@ def test_tool_execution_migration_preserves_threads_and_roundtrips_empty_schema(
                 "archived_at": None,
                 "archive_grace_until": None,
                 "restored_at": None,
+                "history_revision": 0,
             }
     finally:
         engine.dispose()

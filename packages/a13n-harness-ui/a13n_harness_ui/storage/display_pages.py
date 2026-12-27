@@ -824,6 +824,13 @@ async def restore_item(objects: ImmutableObjectStore, page: DisplayPage, item: I
     )
 
 
+async def restore_turn_overlays(objects: ImmutableObjectStore, span: DisplaySpan) -> tuple[DisplayTurn, ...]:
+    """Rebuild a legacy cut's missing overlays in its saved display coordinates."""
+    history = await read_span(objects, span)
+    _, turns, _, _ = await to_thread.run_sync(_project_span, history, span.chunks[0].first_ordinal, 0)
+    return turns
+
+
 async def read_span(objects: ImmutableObjectStore, span: DisplaySpan) -> DisplayHistory:
     items, completed = [], []
     for pointer in span.chunks:

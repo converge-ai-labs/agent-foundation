@@ -59,16 +59,16 @@ Wechsle im Seitenleistenmenü zwischen **Projects** (nach Verzeichnis gruppiert)
 
 Klicke mit der rechten Maustaste auf ein Gespräch in der Seitenleiste oder öffne sein Drei-Punkte-Menü. Beide Wege zeigen dieselben Aktionen. In der Archivliste stehen bei geeigneten Chats die Optionen zum Wiederherstellen und Löschen bereit.
 
-| Aktion                                      | Vorgehen                                                                                                                |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| Senden oder Zeilenumbruch                   | `Enter` sendet standardmäßig; `Shift+Enter` fügt eine neue Zeile ein.                                                   |
-| Dateien anhängen                            | Hänge Dateien an, füge sie ein oder ziehe sie ins Eingabefeld.                                                          |
-| Chats durchsuchen                           | Klicke auf **Search** oder drücke `Cmd/Ctrl+F`.                                                                         |
-| Umbenennen, markieren, archivieren, löschen | Öffne **…** am Gespräch. **Delete chat** löscht dauerhaft; stoppe vorher laufende Arbeit.                               |
-| Fork oder Abzweigung erstellen              | Wähle **… → Fork conversation** oder zeige auf eine Antwort und wähle **Branch in new chat**.                           |
-| Gesendete Nachricht bearbeiten              | Zeige auf die Eingabe und wähle **Edit message**. Sende sie mit dem Häkchen erneut in diesem Chat.                      |
-| Verlauf durchgehen                          | Springe über die linke Eingabeleiste zu früheren Gesprächsschritten. Klappe **Execution details** für Tool-Aufrufe auf. |
-| Nutzung und Kosten prüfen                   | Öffne die Nutzungsansicht des Gesprächs für Token-Summen und geschätzte USD-Kosten pro Modell.                          |
+| Aktion                                      | Vorgehen                                                                                                                                                                                                                                                    |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Senden oder Zeilenumbruch                   | `Enter` sendet standardmäßig; `Shift+Enter` fügt eine neue Zeile ein.                                                                                                                                                                                       |
+| Dateien anhängen                            | Hänge Dateien an, füge sie ein oder ziehe sie ins Eingabefeld.                                                                                                                                                                                              |
+| Chats durchsuchen                           | Klicke auf **Search** oder drücke `Cmd/Ctrl+F`.                                                                                                                                                                                                             |
+| Umbenennen, markieren, archivieren, löschen | Öffne **…** am Gespräch. **Delete chat** löscht dauerhaft; stoppe vorher laufende Arbeit.                                                                                                                                                                   |
+| Fork oder Abzweigung erstellen              | Wähle **… → Fork conversation** oder zeige auf eine Antwort und wähle **Branch in new chat**.                                                                                                                                                               |
+| Gesendete Nachricht bearbeiten              | Zeige auf die Eingabe und wähle **Edit message**. Sende sie mit dem Häkchen erneut in diesem Chat.                                                                                                                                                          |
+| Verlauf durchgehen                          | Springe über die linke Leiste zu einer der letzten zwölf Eingaben. Der **Eingabeverlauf** zeigt die neueste zuerst. Wähle **Ältere Eingaben laden**, um weiter zurückzugehen. Auf schmalen Bildschirmen erscheint der Eingabeverlauf beim Scrollen im Chat. |
+| Nutzung und Kosten prüfen                   | Öffne die Nutzungsansicht des Gesprächs für Token-Summen und geschätzte USD-Kosten pro Modell.                                                                                                                                                              |
 
 Beim Bearbeiten wird die gewählte Nachricht mitsamt allen nachfolgenden Einträgen ersetzt. Du kannst ihre Anhänge behalten oder entfernen. Bei einem aktiven Run beendet **Stop & send** ihn vor dem Senden der neuen Nachricht. `Escape` verwirft die Bearbeitung und lässt den Run weiterlaufen.
 

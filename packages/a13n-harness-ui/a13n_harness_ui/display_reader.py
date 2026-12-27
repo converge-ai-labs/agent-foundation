@@ -686,6 +686,7 @@ class DisplayReader:
         count = display.next_ordinal - 1
         target = item[1] if item is not None else None
         directory = display.view(self._store.objects) if isinstance(display, PagedDisplay) else None
+        target_turn = None
         if turn_id is not None:
             if isinstance(display, LegacyWindow):
                 turn = await display.find_turn(self._store.objects, turn_id)
@@ -695,6 +696,7 @@ class DisplayReader:
                 turn = found[1] if found else None
             if turn is None:
                 raise _missing()
+            target_turn = turn
             target = turn.input_ordinal
         if target is not None and not 1 <= target <= count:
             raise _missing()
@@ -743,10 +745,15 @@ class DisplayReader:
                     pointer = await anext(directory.pages(ordinal, ordinal))
                     page_first = pointer.first_ordinal
                     page_starts.update(dict.fromkeys(range(page_first, pointer.last_ordinal + 1), page_first))
-                    pages[page_first] = (
-                        await read_page(objects, pointer),
-                        await directory.overlays(page_first, pointer.last_ordinal),
-                    )
+                    overlays = await directory.overlays(page_first, pointer.last_ordinal)
+                    if (
+                        target_turn is not None
+                        and page_first < target_turn.end_ordinal
+                        and target_turn.input_ordinal <= pointer.last_ordinal
+                        and all(turn.turn_id != target_turn.turn_id for turn in overlays)
+                    ):
+                        overlays = tuple(sorted((*overlays, target_turn), key=lambda turn: turn.input_ordinal))
+                    pages[page_first] = (await read_page(objects, pointer), overlays)
                 page_first = page_starts[ordinal]
             page, page_turns = pages[page_first]
             raw = page.items[ordinal - page_first]

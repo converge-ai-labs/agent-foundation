@@ -470,6 +470,7 @@ from a13n_harness_ui.surfaces import (
     EnvironmentProfileSummary,
     ExternalToolResult,
     HostActivitySnapshot,
+    InputHistoryPage,
     InputPreviewPage,
     LaunchProjectResolution,
     McpInputDeadlineView,
@@ -2277,14 +2278,13 @@ class HarnessUiApp:
             async def prepare() -> MessageRewind:
                 return await self._threads.prepare_message_rewind(target, stopped_at)
 
-            continuation_id = None
+            edited_thread: Thread | None = None
 
             async def select(rewind: MessageRewind, composition: ObjectRef) -> Thread:
-                nonlocal continuation_id
+                nonlocal edited_thread
                 await self._acp_sessions.retire(thread_id)
                 selected = await self._threads.select_message_rewind(rewind, composition)
-                assert selected.continuation is not None
-                continuation_id = selected.continuation.logical_digest
+                edited_thread = selected
                 try:
                     await self._reset_context_runtime(thread_id)
                 except Exception:
@@ -2298,11 +2298,15 @@ class HarnessUiApp:
                 human_input=True,
                 edit=MessageEditAdmission(reservation, prepare, select),
             )
-            assert continuation_id is not None
+            assert edited_thread is not None and edited_thread.continuation is not None
             self._tool_executions.retry(thread_id, refresh=True)
             await self._summary_hub.publish(kind="thread", thread_id=thread_id)
             await self._summary_hub.publish(kind="thread_work", thread_id=thread_id, work_sections=("tasks", "notes"))
-            return MessageEditReceipt(receipt=receipt, continuation_id=continuation_id)
+            return MessageEditReceipt(
+                receipt=receipt,
+                continuation_id=edited_thread.continuation.logical_digest,
+                history_revision=edited_thread.history_revision,
+            )
 
     async def promote_coordinator(self, thread_id: str) -> ThreadSummary:
         """Convert an idle independent root without replacing its conversation."""
@@ -2986,6 +2990,19 @@ class HarnessUiApp:
                 expected_continuation_id=expected_continuation_id,
                 cursor=cursor,
                 limit=limit,
+            )
+
+    async def get_thread_input_history(
+        self,
+        *,
+        thread_id: str,
+        expected_continuation_id: str | None = None,
+        cursor: str | None = None,
+        limit: int = 12,
+    ) -> InputHistoryPage:
+        async with self._operation():
+            return await self._projections.input_history(
+                thread_id=thread_id, expected_continuation_id=expected_continuation_id, cursor=cursor, limit=limit
             )
 
     async def get_thread_inputs(

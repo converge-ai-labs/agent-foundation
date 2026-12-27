@@ -50,6 +50,7 @@ def test_model_controls_forward_upgrade_preserves_saved_configuration_and_captur
                 "archived_at": None,
                 "archive_grace_until": None,
                 "restored_at": None,
+                "history_revision": 0,
             }
             assert connection.execute(text("SELECT * FROM thread_run")).mappings().one() == {
                 **before_run,

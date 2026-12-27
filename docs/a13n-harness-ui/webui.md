@@ -59,16 +59,16 @@ Use the sidebar menu to switch between **Projects** (grouped by directory) and *
 
 Right-click a sidebar conversation or open its three-dot menu to access the same actions. The archived chats list offers Restore and Delete beside each eligible chat.
 
-| Action                        | How to do it                                                                                  |
-| ----------------------------- | --------------------------------------------------------------------------------------------- |
-| Send / line break             | `Enter` sends by default; `Shift+Enter` inserts a new line                                    |
-| Attach files                  | Attach, paste, or drop files into the composer                                                |
-| Search chats                  | Click **Search** or press `Cmd/Ctrl+F`                                                        |
-| Rename, star, archive, delete | Open a conversation's **…** menu (**Delete chat** is permanent; stop active work first)       |
-| Fork or branch                | Choose **… → Fork chat**, or hover a reply and select **Branch in new chat**                  |
-| Edit a sent message           | Hover the input and choose **Edit message**. Select the checkmark to send again in this chat. |
-| Navigate history              | Use the left input rail to jump to earlier turns; expand the work summary for tool calls      |
-| Inspect usage & cost          | Open conversation usage to see token totals and estimated USD cost by model                   |
+| Action                        | How to do it                                                                                                                                                                                                                          |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Send / line break             | `Enter` sends by default; `Shift+Enter` inserts a new line                                                                                                                                                                            |
+| Attach files                  | Attach, paste, or drop files into the composer                                                                                                                                                                                        |
+| Search chats                  | Click **Search** or press `Cmd/Ctrl+F`                                                                                                                                                                                                |
+| Rename, star, archive, delete | Open a conversation's **…** menu (**Delete chat** is permanent; stop active work first)                                                                                                                                               |
+| Fork or branch                | Choose **… → Fork chat**, or hover a reply and select **Branch in new chat**                                                                                                                                                          |
+| Edit a sent message           | Hover the input and choose **Edit message**. Select the checkmark to send again in this chat.                                                                                                                                         |
+| Navigate history              | Use the left rail to jump to one of the last 12 inputs. Open **Input history** for a newest-first list, then select **Load older inputs** to go further back. On narrow screens, scroll the conversation to reveal **Input history**. |
+| Inspect usage & cost          | Open conversation usage to see token totals and estimated USD cost by model                                                                                                                                                           |
 
 Editing replaces the selected message and everything after it. Keep or remove its existing attachments as you edit. If a Run is active, **Stop & send** stops it before sending the replacement. Press `Escape` to cancel the edit and leave the Run alone.
 

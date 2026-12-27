@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass
@@ -55,12 +56,15 @@ from a13n_harness_ui.storage.display_pages import (
     read_span,
     read_value,
     resolve_input_turn,
+    restore_turn_overlays,
 )
 from a13n_harness_ui.storage.objects import ImmutableObjectStore
 from a13n_harness_ui.surfaces import (
     AgentSourceView,
     ContextUsageView,
     DeferredRequestView,
+    InputHistoryEntry,
+    InputHistoryPage,
     InputPreview,
     InputPreviewPage,
     NotePage,
@@ -179,6 +183,13 @@ class _InputCursor(SurfaceModel):
     mode: _InputMode = "all"
     thread_id: str
     continuation_id: str
+    position: int = Field(ge=0)
+
+
+class _InputHistoryCursor(SurfaceModel):
+    kind: Literal["input_history"] = "input_history"
+    thread_id: str
+    history_revision: int = Field(ge=0)
     position: int = Field(ge=0)
 
 
@@ -477,6 +488,7 @@ class ThreadProjectionService:
             else None,
             peer_tier=acp_live_peer[2] if is_acp else None,
             continuation_id=continuation_id,
+            history_revision=thread.history_revision,
             detail_expired=detail_expired,
             deferred_requests=requests,
             available_actions=() if thread.memory_scope is not None else tuple(actions),
@@ -726,6 +738,50 @@ class ThreadProjectionService:
             ),
             next_cursor=next_cursor,
         )
+
+    async def input_history(
+        self,
+        *,
+        thread_id: str,
+        expected_continuation_id: str | None = None,
+        cursor: str | None = None,
+        limit: int = 12,
+    ) -> InputHistoryPage:
+        if not 1 <= limit <= 100:
+            raise ThreadError("Input page is outside supported bounds.", code="thread_history_page_invalid")
+        decoded = _decode_cursor(cursor, _InputHistoryCursor, code="thread_history_cursor_invalid") if cursor else None
+        async with self._history(thread_id, expected_continuation_id, expand_tail=False) as history:
+            if decoded and (decoded.thread_id != thread_id or decoded.history_revision != history.history_revision):
+                raise ThreadError("Cursor belongs to another input history.", code="thread_history_cursor_mismatch")
+            position = decoded.position if decoded else history.turn_count - 1
+            if decoded and position >= history.turn_count:
+                raise ThreadError("Input cursor is outside history.", code="thread_history_cursor_invalid")
+            turns = []
+            next_cursor = None
+            async for raw_position, turn, composer_source_id in history._input_turns(position, reverse=True):
+                if turn.schedule_origin is not None or turn.thread_message:
+                    continue
+                if len(turns) == limit:
+                    next_cursor = _encode_cursor(
+                        _InputHistoryCursor(
+                            thread_id=thread_id, history_revision=history.history_revision, position=raw_position
+                        )
+                    )
+                    break
+                turns.append(
+                    InputHistoryEntry(
+                        turn_id=turn.turn_id,
+                        preview=turn.preview,
+                        output_preview=turn.output_preview,
+                        composer_source_id=composer_source_id,
+                    )
+                )
+            return InputHistoryPage(
+                continuation_id=history.source_id,
+                history_revision=history.history_revision,
+                turns=tuple(turns),
+                next_cursor=next_cursor,
+            )
 
     async def transcript_inputs(
         self,
@@ -1048,7 +1104,12 @@ class ThreadProjectionService:
 
     @asynccontextmanager
     async def _history(
-        self, thread_id: str, expected_source: str | None = None, cursor_source: str | None = None
+        self,
+        thread_id: str,
+        expected_source: str | None = None,
+        cursor_source: str | None = None,
+        *,
+        expand_tail: bool = True,
     ) -> AsyncIterator[_TranscriptView]:
         reader = self._store.display_reader
         thread = await self._required_thread(thread_id)
@@ -1058,7 +1119,10 @@ class ThreadProjectionService:
         if cursor_source is not None and cursor_source != source:
             raise ThreadError("Cursor belongs to another history.", code="thread_history_cursor_mismatch")
         async with reader.selected(thread_id, source) as (completion_version, display):
-            history = await self._transcript_view(source, completion_version, display, root=child is None)
+            history = await self._transcript_view(
+                source, completion_version, display, root=child is None, expand_tail=expand_tail
+            )
+            history.history_revision = thread.history_revision
             if child is not None and not child.detail_expired:
                 history.native_child = await reader.child_transcript(child)
                 entries, turns = await to_thread.run_sync(_transcript_rows, history.native_child, 0)
@@ -1067,9 +1131,9 @@ class ThreadProjectionService:
             yield history
 
     async def _transcript_view(
-        self, source: str, version: int, display: PagedDisplay, *, root: bool = True
+        self, source: str, version: int, display: PagedDisplay, *, root: bool = True, expand_tail: bool = True
     ) -> _TranscriptView:
-        if root and not display.tail.entry_count and isinstance(display, ContinuationDisplayV3):
+        if root and expand_tail and not display.tail.entry_count and isinstance(display, ContinuationDisplayV3):
             display = await display.expanded_tail(self._store.objects)
         tail = display.tail
         old_tail = None
@@ -1093,6 +1157,7 @@ class _TranscriptView:
         self.objects = objects
         self.source_id = source_id
         self.completion_version = completion_version
+        self.history_revision = 0
         self.directory = display.view(objects)
         self.message_count = display.entry_offset + display.tail.entry_count
         self.turn_count = display.turn_offset + display.tail.turn_count
@@ -1131,33 +1196,54 @@ class _TranscriptView:
             start += 1
 
     async def preview_turns(self, start: int) -> AsyncIterator[tuple[int, DisplayTurn | TranscriptTurn]]:
+        async for position, turn, _ in self._input_turns(start, reverse=False):
+            yield position, turn
+
+    async def _input_turns(
+        self, start: int, *, reverse: bool
+    ) -> AsyncIterator[tuple[int, DisplayTurn | TranscriptTurn, str | None]]:
+        if start < 0:
+            return
         if self.native_child is not None:
-            async for pair in self.indexed_turns(start):
-                yield pair
+            if reverse:
+                assert self._current is not None
+                for i in range(start, -1, -1):
+                    yield i, self._current[2][i], None
+            else:
+                async for position, turn in self.indexed_turns(start):
+                    yield position, turn, None
             return
         page: DisplayPage | None = None
 
         async def page_at(ordinal: int) -> DisplayPage:
             nonlocal page
-            if page is None or ordinal > page.items[-1].ordinal:
+            if page is None or not page.items[0].ordinal <= ordinal <= page.items[-1].ordinal:
                 pointer = await anext(self.directory.pages(ordinal, ordinal))
                 page = await read_page(self.objects, pointer)
             return page
 
-        async for position, part in self.directory.preview_parts(start):
+        async for position, part in self.directory.preview_parts(start, reverse=reverse):
+            overlays = part.turns
             if part.missing_overlays:
                 span = await anext(self.directory.cuts(cut=part.cut))
-                _, turns = await self._span(span, part.row_offset)
-                for i, turn in enumerate(turns, position):
-                    if i >= start:
-                        yield i, turn
-                continue
-            for i, overlay in enumerate(part.turns, position):
-                if i < start:
-                    continue
+                overlays = await restore_turn_overlays(self.objects, span)
+            # These composer identifiers already appear on the visible input's
+            # transcript parts, including in shared views. Other aliases stay private.
+            sources: dict[int, str | None] = {}
+            if reverse and part.input_ordinals:
+                for key, ordinal in zip(part.input_keys, part.input_ordinals, strict=True):
+                    if re.fullmatch(r"input[-_][0-9a-f]{32}", key):
+                        sources[ordinal] = None if ordinal in sources else key
+            indices = (
+                range(min(len(overlays) - 1, start - position), -1, -1)
+                if reverse
+                else range(max(0, start - position), len(overlays))
+            )
+            for index in indices:
+                overlay = overlays[index]
                 if overlay.thread_message is None and overlay.schedule_origin is None:
                     overlay = await resolve_input_turn(overlay, page_at, objects=self.objects)
-                yield i, overlay
+                yield position + index, overlay, sources.get(overlay.input_ordinal)
 
     async def turns(
         self,

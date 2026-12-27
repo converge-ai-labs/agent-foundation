@@ -1494,10 +1494,11 @@ function mockConversationWindows() {
       tool_count: 0,
       steering_count: 0,
     });
-    if (url.pathname === `/api/threads/${id}/display/inputs`)
+    if (url.pathname === `/api/threads/${id}/input-history`)
       return json({
         continuation_id: "initial:one",
-        turns: [turn(true), turn(false)],
+        history_revision: 0,
+        turns: [turn(false), turn(true)],
       });
     if (!/\/(display|transcript)$/.test(url.pathname)) return original(request);
     const old = url.searchParams.get("turn_id") === "old";
@@ -1539,6 +1540,15 @@ it.each([true, false])(
     const original = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (request) => {
       const url = new URL((request as Request).url);
+      if (url.pathname === `/api/threads/${id}/input-history`)
+        return json({
+          continuation_id: "initial:one",
+          history_revision: 0,
+          turns: [
+            { turn_id: "next", preview: "Next task" },
+            { turn_id: input, preview: "Review this image" },
+          ],
+        });
       if (!url.pathname.endsWith("/display")) return original(request);
       requests.push(url.searchParams.get("turn_id"));
       return json({
@@ -1585,7 +1595,7 @@ it.each([true, false])(
     });
     const { reader } = mountCheckpointReader();
     const tick = await screen.findByRole("button", {
-      name: "Input 1: Review this image",
+      name: "Review this image",
     });
     const section = reader.querySelector<HTMLElement>(
       `[data-turn-id="${input}"]`,
@@ -1641,9 +1651,7 @@ it("opens the input window when the visible section has only the end of that tur
       .closest("[data-turn-id]")
       ?.getAttribute("data-turn-id"),
   ).toBe("old");
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Input 1: Earlier task" }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: "Earlier task" }));
   await screen.findByText("Earlier answer");
   expect(
     reader.querySelector('[data-turn-id="old"] [data-turn-input]')?.textContent,
@@ -1662,9 +1670,7 @@ it("returns from a historical input without treating changes to that window as n
     scrollHeight: { value: 650 },
   });
   await screen.findByText("Latest answer");
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Input 1: Earlier task" }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: "Earlier task" }));
   await screen.findByText("Earlier answer");
   expect(screen.queryByText("Latest answer")).toBeNull();
   // Jumping to an older window shows one Back to latest pill (not duplicate
@@ -1777,7 +1783,7 @@ it("keeps Back to latest when a ResizeObserver pass runs before a deferred histo
     mountCheckpointReader();
     await screen.findByText("Latest answer");
     fireEvent.click(
-      await screen.findByRole("button", { name: "Input 1: Earlier task" }),
+      await screen.findByRole("button", { name: "Earlier task" }),
     );
     // Simulate an intervening ResizeObserver layout pass while the old window is still loading.
     await act(async () => {

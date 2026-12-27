@@ -436,6 +436,7 @@ class ThreadRecord(Base):
     unread: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("0"))
     read_state_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     completion_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    history_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     completion_run_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
     completion_digest: Mapped[str | None] = mapped_column(String(_DIGEST), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)

@@ -3847,6 +3847,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/threads/{thread_id}/input-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Input History */
+        get: operations["input_history_api_threads__thread_id__input_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/threads/{thread_id}/inputs": {
         parameters: {
             query?: never;
@@ -4180,6 +4197,23 @@ export interface paths {
         };
         /** Transcript Inputs */
         get: operations["transcript_inputs_api_shared__share_id__threads__thread_id__inputs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shared/{share_id}/threads/{thread_id}/input-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Input History */
+        get: operations["input_history_api_shared__share_id__threads__thread_id__input_history_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -8520,6 +8554,28 @@ export interface components {
             /** Updates */
             updates: number;
         };
+        /** InputHistoryEntry */
+        InputHistoryEntry: {
+            /** Turn Id */
+            turn_id: string;
+            /** Preview */
+            preview: string;
+            /** Output Preview */
+            output_preview?: string | null;
+            /** Composer Source Id */
+            composer_source_id?: string | null;
+        };
+        /** InputHistoryPage */
+        InputHistoryPage: {
+            /** Continuation Id */
+            continuation_id: string;
+            /** History Revision */
+            history_revision: number;
+            /** Turns */
+            turns: components["schemas"]["InputHistoryEntry"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
         /** InputPreview */
         InputPreview: {
             /** Turn Id */
@@ -9194,6 +9250,11 @@ export interface components {
             receipt: components["schemas"]["RootRunReceipt"];
             /** Continuation Id */
             continuation_id: string;
+            /**
+             * History Revision
+             * @default 0
+             */
+            history_revision?: number;
         };
         /** MetricsSample */
         MetricsSample: {
@@ -12105,6 +12166,11 @@ export interface components {
              * @default null
              */
             continuation_id?: string | null;
+            /**
+             * History Revision
+             * @default 0
+             */
+            history_revision?: number;
             /**
              * Detail Expired
              * @default false
@@ -23247,6 +23313,41 @@ export interface operations {
             };
         };
     };
+    input_history_api_threads__thread_id__input_history_get: {
+        parameters: {
+            query?: {
+                expected_continuation_id?: string | null;
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                thread_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InputHistoryPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     transcript_inputs_api_threads__thread_id__inputs_get: {
         parameters: {
             query?: {
@@ -23968,6 +24069,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TranscriptInputPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    input_history_api_shared__share_id__threads__thread_id__input_history_get: {
+        parameters: {
+            query?: {
+                expected_continuation_id?: string | null;
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                thread_id: string;
+                share_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InputHistoryPage"];
                 };
             };
             /** @description Validation Error */
