@@ -26,7 +26,7 @@ import { translateOpenAPI } from "./translate-openapi";
 import { remarkTranslationHeadings } from "./remark-translation-headings";
 import { remarkAlerts } from "./remark-alerts";
 import { remarkExplicitAnchors } from "./remark-explicit-anchors";
-import { absoluteLinks, referenceFiles } from "./site";
+import { absoluteDocLink, referenceFiles, rewriteMarkdownLinks } from "./site";
 
 const docs = defineDocs({
   dir: "../../../docs",
@@ -292,11 +292,39 @@ export function publishedUrl(url: string, locale: Locale) {
     : localeUrl(url, defaultLocale);
 }
 
+// A bare Markdown link such as `replay.md#errors` also works on GitHub.
+const BARE_FILE_LINK = /^[^./#][^:]*\.mdx?$/;
+
+/** Resolve source file paths in the current edition, then in the English original. */
+export function resolveRelativeDocLink(href: string, page: DocsPage) {
+  const path = href.split(/[?#]/, 1)[0];
+  const relative = BARE_FILE_LINK.test(path) ? `./${path}` : path;
+  if (!relative.startsWith("./") && !relative.startsWith("../")) return href;
+  let resolved = source.resolveHref(relative, page);
+  if (resolved === relative && page.locale !== defaultLocale) {
+    const canonical = source.getPage(page.slugs, defaultLocale);
+    if (canonical) resolved = source.resolveHref(relative, canonical);
+  }
+  return resolved === relative ? href : `${resolved}${href.slice(path.length)}`;
+}
+
+function absoluteLink(href: string) {
+  return absoluteDocLink(href, (path) => !!source.getPageByUrl(path));
+}
+
 export const docsLlms = llms(source, {
   async renderPage(page) {
     if (page.type !== "docs") return "";
-    return absoluteLinks(
-      `# ${page.data.title}\n\n${await page.data.getText("processed")}`,
+    const markdown = `# ${page.data.title}\n\n${await page.data.getText("processed")}`;
+    return rewriteMarkdownLinks(markdown, (href) =>
+      absoluteLink(resolveRelativeDocLink(href, page)),
     );
   },
 });
+
+export async function docsLlmsIndex() {
+  return rewriteMarkdownLinks(
+    await docsLlms.index(defaultLocale),
+    absoluteLink,
+  );
+}

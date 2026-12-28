@@ -287,6 +287,49 @@ test("machine-readable resources keep canonical English paths and untouched sche
   );
 });
 
+test("machine-readable links point at canonical published documentation", async () => {
+  const built = new Set(await files(output));
+  const envd = await readFile(new URL("md/a13n-envd.md", output), "utf8");
+  assert.ok(envd.includes(`${site}a13n-envd/isolation/#isolation-behavior`));
+  assert.ok(
+    envd.includes(
+      `${site}environments/remote-envd/#session-egress-and-credential-references`,
+    ),
+  );
+  const markdown = [
+    "llms.txt",
+    "llms-full.txt",
+    ...[...built].filter(
+      (path) => path.startsWith("md/") && path.endsWith(".md"),
+    ),
+  ];
+  for (const path of markdown) {
+    const text = await readFile(new URL(path, output), "utf8");
+    visit(fromMarkdown(text), ["link", "definition"], ({ url }) => {
+      const context = `${path} -> ${url}`;
+      assert.doesNotMatch(
+        url,
+        /^(?![a-z][a-z0-9+.-]*:|\/\/|#)[^?#]+\.mdx?(?:[?#]|$)/i,
+        context,
+      );
+      const target = URL.parse(url);
+      if (target?.hostname !== "a13n.dev") return;
+      assert.doesNotMatch(
+        target.pathname,
+        /\/\/|^\/docs\/docs(?:\/|$)/,
+        context,
+      );
+      if (!target.pathname.startsWith("/docs/")) return;
+      assert.equal(target.protocol, "https:", context);
+      const name = decodeURIComponent(target.pathname.slice("/docs/".length));
+      assert.ok(
+        built.has(target.pathname.endsWith("/") ? `${name}index.html` : name),
+        `Missing canonical export: ${context}`,
+      );
+    });
+  }
+});
+
 test("static search fetches only the selected published locale", async () => {
   const searchPath = new URL("api/search/", output);
   assert.deepEqual(

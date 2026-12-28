@@ -8,6 +8,7 @@
   },
   "scripts": {
     "build": "vite build && node --test tests/built-styles.mjs",
+    "build:llms": "node scripts/llms.mjs",
     "build:sitemap": "node scripts/sitemap.mjs",
     "check": "pnpm run typecheck",
     "check:links": "node scripts/check-links.mjs",

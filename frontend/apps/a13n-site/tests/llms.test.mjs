@@ -1,0 +1,31 @@
+import { expect, test } from "vitest";
+import { ORIGIN } from "../blog/identity.ts";
+import { renderSiteLlms } from "../scripts/llms.mjs";
+
+test("the root LLM index groups canonical site links and appends the documentation index", () => {
+  const cases = ["/use-cases/", "/use-cases/managed-agents/"];
+  const integrations = ["/integrations/", "/integrations/github/"];
+  const docs = `# Doc site\n\n- [Documentation page](${ORIGIN}/docs/demo/)\n`;
+  const markdown = renderSiteLlms(
+    docs,
+    [...integrations, ...cases].map((path) => ({ path, title: "Site page" })),
+    [{ slug: "one", locale: "en", title: "Blog post" }],
+  );
+  expect(markdown).toMatch(/^# a13n\n/);
+  const sections = markdown
+    .split(/^## /m)
+    .map((section) => [
+      section.split("\n", 1)[0],
+      [...section.matchAll(/\]\(https:\/\/a13n\.dev(\/[^)]*)\)/g)].map(
+        ([, path]) => path,
+      ),
+    ]);
+  expect(sections).toEqual([
+    ["# a13n", ["/", "/docs/llms.txt", "/docs/llms-full.txt"]],
+    ["Use Cases", cases],
+    ["MCP Integrations", integrations],
+    ["Blog", ["/blog/", "/blog/one/"]],
+    ["Documentation", ["/docs/demo/"]],
+  ]);
+  expect(markdown).toContain(docs.slice(docs.indexOf("\n")));
+});

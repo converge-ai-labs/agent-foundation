@@ -15,7 +15,7 @@
     "description": "Create and optimize content for AI search.",
     "url": "https://app.airops.com/mcp",
     "auth": "oauth",
-    "documentation_url": "https://docs.airops.com/mcp",
+    "documentation_url": "https://docs.airops.com/mcp-server",
     "logo_url": "https://integrations.sh/logo/airops.com",
     "requirements": "Sign in with an account that can access the requested data. Provider plan and administrator policies may apply."
   },
@@ -754,7 +754,7 @@
     "description": "Access the HF Hub and thousands of Gradio Apps",
     "url": "https://huggingface.co/mcp",
     "auth": "oauth",
-    "documentation_url": "https://huggingface.co/docs/hub/en/mcp",
+    "documentation_url": "https://huggingface.co/docs/hub/en/hf-mcp-server",
     "logo_url": "https://svgl.app/library/hugging_face.svg",
     "requirements": "Sign in to Hugging Face to use your configured tools and private resources. Public Hub tools are also available without sign-in."
   },
