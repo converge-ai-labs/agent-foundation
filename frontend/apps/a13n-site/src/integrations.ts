@@ -10,6 +10,7 @@ const sources = $$("button[data-source]");
 const modes = $$("button[data-auth]");
 const servers = $$<HTMLDetailsElement>(".server").map((row) => ({
   row,
+  authModes: row.dataset.auth!.split(" "),
   text: [
     row.id,
     $("strong", row).textContent,
@@ -29,9 +30,9 @@ function update(preserveAnchor = false) {
   const query = search.value.trim().toLowerCase();
   let shown = 0;
   const counts = new Map<string, number>();
-  for (const { row, text } of servers) {
+  for (const { row, text, authModes } of servers) {
     const match =
-      text.includes(query) && (auth === "all" || row.dataset.auth === auth);
+      text.includes(query) && (auth === "all" || authModes.includes(auth));
     const kind = row.dataset.source!;
     if (match) {
       for (const key of ["all", kind])

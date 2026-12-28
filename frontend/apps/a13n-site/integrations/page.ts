@@ -45,38 +45,41 @@ function filters(group: "source" | "auth", labels: Record<string, string>) {
     .join("")}</div>`;
 }
 
-async function row(item: Integration, hasGuide: boolean) {
+async function row(item: Integration, guide?: PublishedGuide) {
   const {
     key,
     name,
     description,
     url,
     source,
-    requirements,
     documentation_url,
     a13n_guide_url,
   } = item;
+  const requirements = guide?.setup?.requirements ?? item.requirements;
+  const authModes = [item.auth];
+  const harnessAuth = guide?.setup?.harnessAuth;
+  if (harnessAuth && harnessAuth !== item.auth) authModes.push(harnessAuth);
   const community = source === "community";
   const link = (href: string | undefined, label: string) =>
     href
       ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer${community ? " ugc" : ""}">${label} <span aria-hidden="true">↗</span></a>`
       : "";
-  return `<details class="server" id="${key}" data-source="${source}" data-auth="${item.auth}" data-host="${esc(new URL(url).hostname)}">
+  return `<details class="server" id="${key}" data-source="${source}" data-auth="${authModes.join(" ")}" data-host="${esc(new URL(url).hostname)}">
     <summary>
       <span class="tile" aria-hidden="true">${identity(item)}</span>
       <span class="about"><strong>${esc(name)}</strong><span>${esc(description)}</span></span>
-      <span class="badges"><span class="origin">${sources[source]}</span><span class="auth">${auth[item.auth]}</span></span>
+      <span class="badges"><span class="origin">${sources[source]}</span><span class="auth">${authModes.map((mode) => auth[mode]).join(" · ")}</span></span>
       <span class="toggle" aria-hidden="true"></span>
     </summary>
     <div class="setup">
       <div class="info">
-        ${endpointSnippet(url)}
+        ${endpointSnippet(guide?.setup?.url ?? url)}
         ${requirements ? `<p>${esc(requirements)}</p>` : ""}
         ${community ? `<p class="disclaimer">Community-submitted. Not verified or endorsed by a13n.</p>` : ""}
         ${documentation_url || a13n_guide_url ? `<div class="vendor">${link(documentation_url, "Vendor docs")}${link(a13n_guide_url, "Vendor guide for a13n")}</div>` : ""}
-        ${hasGuide ? `<div class="vendor"><a href="${integrationGuidePath(key)}">${esc(name)} setup guide <span aria-hidden="true">→</span></a></div>` : ""}
+        ${guide ? `<div class="vendor"><a href="${integrationGuidePath(key)}">${esc(name)} setup guide <span aria-hidden="true">→</span></a></div>` : ""}
       </div>
-      ${await configTabs(item)}
+      ${await configTabs(item, guide?.setup)}
     </div>
   </details>`;
 }
@@ -93,7 +96,7 @@ export async function integrationsPage(
   entries: Integration[],
   guides: readonly PublishedGuide[] = joinGuides(entries),
 ) {
-  const keys = new Set(guides.map(({ key }) => key));
+  const guidesByKey = new Map(guides.map((guide) => [guide.key, guide]));
   return guidePage(
     integrationsMeta,
     `<main class="directory wrap">
@@ -106,7 +109,7 @@ export async function integrationsPage(
       guides.length
         ? `<section class="setup-guides" aria-labelledby="setup-guides-title">
       <h2 id="setup-guides-title">Setup guides</h2>
-      <ul>${guides.map(({ key, integration, summary }) => `<li><a href="${integrationGuidePath(key)}"><strong>${esc(integration.name)} MCP setup <span aria-hidden="true">→</span></strong><span>${esc(summary)}</span></a></li>`).join("")}</ul>
+      <ul role="list">${guides.map(({ key, integration }) => `<li><a href="${integrationGuidePath(key)}">${esc(integration.name)} <span aria-hidden="true">→</span></a></li>`).join("")}</ul>
     </section>`
         : ""
     }
@@ -116,7 +119,7 @@ export async function integrationsPage(
     </div>
     <div class="listing">
       <div class="columns"><span role="status">${entries.length} servers</span><span>Source</span><span>Auth</span></div>
-      ${(await Promise.all(entries.map((item) => row(item, item.source === "built-in" && keys.has(item.key))))).join("\n")}
+      ${(await Promise.all(entries.map((item) => row(item, item.source === "built-in" ? guidesByKey.get(item.key) : undefined)))).join("\n")}
       <div class="empty community" hidden><h2>No community servers yet</h2><p>Publish setup instructions for your remote MCP server here.</p>${submit}</div>
       <div class="empty no-results" hidden><h2>No matching servers</h2><button type="button">Clear search and filters</button></div>
     </div>

@@ -9,18 +9,23 @@ import {
 import { useCases } from "../use-cases/content.ts";
 import { configTabs, endpointSnippet } from "./config-blocks.ts";
 import { integrationGuidePath, type PublishedGuide } from "./guides.ts";
+import { authLabels } from "./snippets.ts";
 
 export function integrationGuideMeta(guide: PublishedGuide): GuidePageMeta {
   return {
     section: "integrations",
     path: integrationGuidePath(guide.key),
-    title: `${guide.integration.name} MCP setup`,
+    title: guide.title ?? `${guide.integration.name} MCP setup`,
     description: guide.summary,
   };
 }
 
 export async function integrationGuidePage(guide: PublishedGuide) {
   const item = guide.integration;
+  const url = guide.setup?.url ?? item.url;
+  const authentication = guide.setup?.harnessAuth
+    ? "OAuth (Service) · Bearer (Harness UI)"
+    : authLabels[item.auth];
   const meta = integrationGuideMeta(guide);
   return guidePage(
     meta,
@@ -30,8 +35,8 @@ export async function integrationGuidePage(guide: PublishedGuide) {
       <aside class="guide-aside" aria-label="Connection details">
         <dl class="guide-facts">
           <div><dt>Transport</dt><dd>Streamable HTTP</dd></div>
-          <div><dt>Authentication</dt><dd>${esc(item.auth)}</dd></div>
-          <div><dt>MCP destination</dt><dd><code>${esc(new URL(item.url).hostname)}</code></dd></div>
+          <div><dt>Authentication</dt><dd>${esc(authentication)}</dd></div>
+          <div><dt>MCP destination</dt><dd><code>${esc(new URL(url).hostname)}</code></dd></div>
         </dl>
         <p>This is the MCP endpoint’s destination host. Configure OAuth discovery and token hosts (if used) and sandbox shell egress separately.</p>
         ${linkList([[`${INTEGRATIONS_PATH}#${item.key}`, "Open directory entry"]])}
@@ -39,8 +44,8 @@ export async function integrationGuidePage(guide: PublishedGuide) {
       <div class="guide-body">
         <section><h2>Authentication and scopes</h2><ul>${listItems(guide.authAndScopes)}</ul></section>
         <section><h2>Configure the connection</h2>
-          ${endpointSnippet(item.url)}
-          ${await configTabs(item)}
+          ${endpointSnippet(url)}
+          ${await configTabs(item, guide.setup)}
         </section>
         <section><h2>Verify with a read-only request</h2><ol>${listItems(guide.verification)}</ol></section>
         <section><h2>Troubleshooting</h2><ul>${listItems(guide.troubleshooting)}</ul></section>

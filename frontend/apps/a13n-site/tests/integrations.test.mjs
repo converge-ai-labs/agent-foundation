@@ -10,6 +10,7 @@ import {
   communityEntry,
   loadIntegrations,
 } from "../integrations/catalog.ts";
+import { guidesByKey, joinGuides } from "../integrations/guides.ts";
 import { integrationsPage } from "../integrations/page.ts";
 import { snippets } from "../integrations/snippets.ts";
 
@@ -199,12 +200,16 @@ test("publishes every packaged server without third-party directories or remote 
 });
 
 test("renders the English collection, stable anchors and vendor links with source-specific attribution", async () => {
-  const entries = await loadIntegrations();
-  const html = await integrationsPage([
+  const catalog = await loadIntegrations();
+  const entries = [
     entry(),
     { ...entry(), key: "google", name: "Community Search" },
-    entries.find((item) => item.key === "github"),
-  ]);
+    catalog.find((item) => item.key === "github"),
+  ];
+  const html = await integrationsPage(
+    entries,
+    joinGuides(entries, { github: guidesByKey.github }),
+  );
   const doc = new JSDOM(html).window.document;
   expect(doc.querySelector('link[rel="canonical"]').href).toBe(
     "https://a13n.dev/integrations/",
@@ -246,15 +251,8 @@ test("renders the English collection, stable anchors and vendor links with sourc
   doc.defaultView.close();
 });
 
-test("copies each format from a deep link, syncs filters and offers submissions for an empty directory", async ({
-  onTestFinished,
-}) => {
-  const entries = (await loadIntegrations()).filter((item) =>
-    ["github", "cloudflare"].includes(item.key),
-  );
-  const { window } = new JSDOM(await integrationsPage(entries), {
-    url: "https://a13n.dev/integrations/?q=other#github",
-  });
+async function mountDirectory(html, url, onTestFinished) {
+  const { window } = new JSDOM(html, { url });
   onTestFinished(() => {
     window.close();
     vi.unstubAllGlobals();
@@ -274,7 +272,26 @@ test("copies each format from a deep link, syncs filters and offers submissions 
     throw new Error("offline");
   });
   window.HTMLElement.prototype.scrollIntoView = vi.fn();
+  vi.resetModules();
   await import("../src/integrations.ts");
+  return window;
+}
+
+test("copies each format from a deep link, syncs filters and offers submissions for an empty directory", async ({
+  onTestFinished,
+}) => {
+  const entries = (await loadIntegrations()).filter((item) =>
+    ["github", "cloudflare"].includes(item.key),
+  );
+  const guides = joinGuides(entries, {
+    github: guidesByKey.github,
+    cloudflare: guidesByKey.cloudflare,
+  });
+  const window = await mountDirectory(
+    await integrationsPage(entries, guides),
+    "https://a13n.dev/integrations/?q=other#github",
+    onTestFinished,
+  );
   const $ = (selector) => window.document.querySelector(selector);
   expect($("#github").open).toBe(true);
   expect(window.location.search).toBe("");
@@ -311,4 +328,38 @@ test("copies each format from a deep link, syncs filters and offers submissions 
   expect($('button[data-source="all"] span').textContent).toBe("1");
   $('button[data-source="community"]').click();
   expect($(".empty.community").hidden).toBe(false);
+});
+
+test("matches servers with a Bearer setup under both supported authentication filters", async ({
+  onTestFinished,
+}) => {
+  const dual = ["atlassian", "stripe", "cloudflare"];
+  const bearerOnly = ["github", "context7"];
+  const oauthOnly = ["gitlab"];
+  const keys = [...dual, ...bearerOnly, ...oauthOnly];
+  const entries = (await loadIntegrations()).filter(({ key }) =>
+    keys.includes(key),
+  );
+  const guides = joinGuides(
+    entries,
+    Object.fromEntries(keys.map((key) => [key, guidesByKey[key]])),
+  );
+  const { document: doc } = await mountDirectory(
+    await integrationsPage(entries, guides),
+    "https://a13n.dev/integrations/",
+    onTestFinished,
+  );
+  const visible = () =>
+    Array.from(
+      doc.querySelectorAll(".server:not([hidden])"),
+      ({ id }) => id,
+    ).sort();
+  doc.querySelector('button[data-auth="bearer"]').click();
+  expect(visible()).toEqual([...dual, ...bearerOnly].sort());
+  doc.querySelector('button[data-auth="oauth"]').click();
+  expect(visible()).toEqual([...dual, ...oauthOnly].sort());
+  for (const key of dual)
+    expect(doc.querySelector(`#${key} .auth`).textContent).toBe(
+      "OAuth · Bearer",
+    );
 });
