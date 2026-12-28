@@ -2,6 +2,7 @@ import { localeInfo, type Locale } from "../src/locales.ts";
 export { locales, type Locale } from "../src/locales.ts";
 
 export const ORIGIN = "https://a13n.dev";
+export const USE_CASES_PATH = "/use-cases/";
 export const INTEGRATIONS_PATH = "/integrations/";
 export const BLOG_PATH = "/blog/";
 export const OG_WIDTH = 1200;
@@ -27,6 +28,7 @@ export const messages = {
     primary: "Primary",
     footer: "Footer",
     integrations: "Integrations",
+    useCases: "Use cases",
     docs: "Docs",
     back: "Blog",
     contents: "On this page",
@@ -52,6 +54,7 @@ export const messages = {
     primary: "主导航",
     footer: "页脚导航",
     integrations: "集成",
+    useCases: "使用场景",
     docs: "文档",
     back: "返回博客",
     contents: "本页内容",
@@ -77,6 +80,7 @@ export const messages = {
     primary: "メインナビゲーション",
     footer: "フッター",
     integrations: "連携",
+    useCases: "ユースケース",
     docs: "ドキュメント",
     back: "ブログに戻る",
     contents: "目次",
@@ -102,6 +106,7 @@ export const messages = {
     primary: "주 메뉴",
     footer: "하단 메뉴",
     integrations: "연동",
+    useCases: "활용 사례",
     docs: "문서",
     back: "블로그로 돌아가기",
     contents: "목차",
@@ -127,6 +132,7 @@ export const messages = {
     primary: "Navegación principal",
     footer: "Pie de página",
     integrations: "Integraciones",
+    useCases: "Casos de uso",
     docs: "Documentación",
     back: "Volver al blog",
     contents: "En esta página",
@@ -152,6 +158,7 @@ export const messages = {
     primary: "Navegação principal",
     footer: "Rodapé",
     integrations: "Integrações",
+    useCases: "Casos de uso",
     docs: "Documentação",
     back: "Voltar ao blog",
     contents: "Nesta página",
@@ -177,6 +184,7 @@ export const messages = {
     primary: "Hauptnavigation",
     footer: "Fußzeile",
     integrations: "Integrationen",
+    useCases: "Anwendungsfälle",
     docs: "Doku",
     back: "Zum Blog",
     contents: "Auf dieser Seite",
@@ -202,6 +210,7 @@ export const messages = {
     primary: "Navigation principale",
     footer: "Pied de page",
     integrations: "Intégrations",
+    useCases: "Cas d’usage",
     docs: "Docs",
     back: "Retour au blog",
     contents: "Sur cette page",
@@ -266,6 +275,15 @@ export function ogAlternates(locale: Locale, available: readonly Locale[]) {
     .join("\n    ");
 }
 
+export function navDocsLink(locale: Locale, path: string) {
+  const label = messages[locale].docs;
+  const content =
+    locale === "es" || locale === "pt-BR"
+      ? `<span class="nav-docs-full">${label}</span><span class="nav-docs-short" aria-hidden="true">Docs</span>`
+      : label;
+  return `<a href="${path}" aria-label="${label}">${content}</a>`;
+}
+
 export function languageSwitch(
   locale: Locale,
   available: readonly Locale[],
@@ -280,5 +298,5 @@ export function languageSwitch(
       ? `<li><span lang="${choice}" aria-current="page">${name}</span></li>`
       : `<li><a href="${path(choice)}" lang="${choice}" hreflang="${hreflang}"${blog ? ` data-blog-locale="${choice}"` : ""}>${name}</a></li>`;
   });
-  return `<details class="locale-switch"><summary><span class="vh">${current.label}: </span><span lang="${locale}">${current.short}</span></summary><ul>${choices.join("")}</ul></details>`;
+  return `<details class="locale-switch"><summary><span class="vh">${current.label}: </span><span lang="${locale}">${current.short}</span><svg class="locale-globe" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><ellipse cx="8" cy="8" rx="3" ry="6.5"/><path d="M1.5 8h13"/></svg></summary><ul>${choices.join("")}</ul></details>`;
 }

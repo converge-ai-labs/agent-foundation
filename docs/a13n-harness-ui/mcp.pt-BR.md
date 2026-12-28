@@ -9,6 +9,8 @@ Conecte servidores do Model Context Protocol (MCP) em três etapas: registre o s
 
 Salve em `mcp/` a configuração de transporte remoto via **Streamable HTTP** ou de transporte local por **comando stdio**:
 
+Encontre exemplos de YAML prontos para copiar no [diretório de integrações](https://a13n.dev/integrations/). O [guia do GitHub MCP](https://a13n.dev/integrations/github/) inclui um exemplo de token Bearer e uma verificação somente leitura (ambos em inglês).
+
 ```yaml title="mcp/docs.yaml — Streamable HTTP server"
 schema_version: "2"
 kind: mcp_server

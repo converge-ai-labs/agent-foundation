@@ -5,6 +5,8 @@ description: Compare Service, Harness, and Harness UI by execution model, persis
 
 Agent Foundation provides one core execution engine—**Harness**—and three ways to use it: as an embeddable Python SDK, as an interactive developer workbench (**Harness UI**), or as a self-hosted team platform (**Service**).
 
+For concrete workflows and the results to check, see [a13n use cases](https://a13n.dev/use-cases/).
+
 Pick the entry point that matches what you want to build or run first:
 
 | Your goal                                                    | What you need                                              | Start here                                                          |

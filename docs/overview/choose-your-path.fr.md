@@ -5,6 +5,8 @@ description: Comparez Service, Harness et Harness UI selon leur modèle d’exé
 
 Agent Foundation s’appuie sur un même moteur d’exécution, **Harness**, que vous pouvez utiliser de trois manières : comme SDK Python intégré à votre application, comme atelier interactif de développement (**Harness UI**) ou comme plateforme d’équipe auto-hébergée (**Service**).
 
+Consultez les [cas d’usage d’a13n](https://a13n.dev/use-cases/) (en anglais) pour voir des workflows concrets et les résultats à vérifier.
+
 Choisissez par où commencer en fonction de ce que vous souhaitez construire ou exécuter :
 
 | Votre objectif                                                         | Prérequis                                                                                | Point de départ                                                           |

@@ -10,6 +10,7 @@
     "build": "vite build && node --test tests/built-styles.mjs",
     "build:sitemap": "node scripts/sitemap.mjs",
     "check": "pnpm run typecheck",
+    "check:links": "node scripts/check-links.mjs",
     "check:sitemap": "node scripts/sitemap.mjs --check",
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "dev": "vite",

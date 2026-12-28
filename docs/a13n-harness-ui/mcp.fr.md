@@ -9,6 +9,8 @@ Connectez un serveur Model Context Protocol (MCP) en trois étapes : enregistrez
 
 Dans `mcp/`, enregistrez soit un transport distant **Streamable HTTP**, soit une **commande stdio** locale :
 
+Le [répertoire des intégrations](https://a13n.dev/integrations/) fournit des exemples YAML prêts à copier. Le [guide GitHub MCP](https://a13n.dev/integrations/github/) inclut un exemple de jeton Bearer et une vérification en lecture seule (ressources en anglais).
+
 ```yaml title="mcp/docs.yaml — Streamable HTTP server"
 schema_version: "2"
 kind: mcp_server

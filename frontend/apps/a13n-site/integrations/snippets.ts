@@ -74,7 +74,10 @@ export function snippets(item: Integration) {
       label: "service.toml",
       lang: "toml",
       code: toml({ providers: { mcp_servers: [preset] } }).trimEnd(),
-      note: "This adds a preset for new connections on your deployment.",
+      note:
+        item.source === "built-in"
+          ? "A built-in key overrides the packaged preset. This configures the preset only; create and authorize the connection separately."
+          : "This adds a deployment preset. Create and authorize the connection separately.",
     },
     {
       label: "Harness UI YAML",

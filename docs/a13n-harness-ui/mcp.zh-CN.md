@@ -9,6 +9,8 @@ description: 在 Harness UI 中接入 stdio 与 Streamable HTTP MCP 服务器，
 
 也可以在 `a13n-harness-ui.yaml` 同级的 `mcp/` 目录下保存 **Streamable HTTP** 或 **stdio** 配置文件，再运行 `a13n-harness-ui config validate` 校验。
 
+[集成目录](https://a13n.dev/integrations/)提供可直接复制的 YAML 示例。[GitHub MCP 指南](https://a13n.dev/integrations/github/)提供 Bearer 令牌配置示例和只读验证步骤（均为英文）。
+
 ```yaml title="mcp/docs.yaml — Streamable HTTP 远程服务"
 schema_version: "2"
 kind: mcp_server

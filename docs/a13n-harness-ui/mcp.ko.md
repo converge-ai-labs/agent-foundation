@@ -9,6 +9,8 @@ Model Context Protocol(MCP) 서버는 세 단계로 연결합니다. 먼저 `mcp
 
 원격 서버에는 **Streamable HTTP**를, 로컬 서버에는 **stdio 명령**을 사용합니다. 다음 예시 중 하나를 골라 `mcp/`에 저장합니다.
 
+[연동 디렉터리](https://a13n.dev/integrations/)에서 복사해 쓸 수 있는 YAML을 확인하세요. Bearer 토큰 예시와 읽기 전용 확인 절차는 [GitHub MCP 가이드](https://a13n.dev/integrations/github/)를 참고하세요(모두 영어).
+
 ```yaml title="mcp/docs.yaml — Streamable HTTP server"
 schema_version: "2"
 kind: mcp_server

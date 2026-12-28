@@ -9,6 +9,8 @@ Binde Server für das Model Context Protocol (MCP) in drei Schritten ein: Regist
 
 Lege unter `mcp/` entweder eine Konfiguration für einen entfernten Server mit **Streamable HTTP** oder für einen lokalen **stdio-Befehl** ab:
 
+Das [Integrationsverzeichnis](https://a13n.dev/integrations/) bietet YAML-Beispiele zum Kopieren. Ein Beispiel mit Bearer-Token und einem Lesezugriffstest findest du in der [GitHub-MCP-Anleitung](https://a13n.dev/integrations/github/) (beides auf Englisch).
+
 ```yaml title="mcp/docs.yaml — Streamable HTTP server"
 schema_version: "2"
 kind: mcp_server

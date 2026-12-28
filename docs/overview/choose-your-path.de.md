@@ -5,6 +5,8 @@ description: Vergleiche Service, Harness und Harness UI nach Ausführungsmodell,
 
 **Harness** ist die Ausführungsengine von Agent Foundation. Du kannst sie als Python-SDK einbetten, über die interaktive Arbeitsoberfläche **Harness UI** nutzen oder mit **Service** eine selbst gehostete Teamplattform betreiben.
 
+Konkrete Abläufe und die jeweils prüfbaren Ergebnisse findest du in den [a13n-Anwendungsfällen](https://a13n.dev/use-cases/) (Englisch).
+
 Wähle den Einstieg nach dem, was du zuerst entwickeln oder ausführen möchtest:
 
 | Dein Ziel                                                                            | Was du brauchst                                                            | Hier geht’s los                                                     |

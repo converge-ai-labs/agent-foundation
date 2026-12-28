@@ -3,7 +3,8 @@ import { crc32, inflateSync } from "node:zlib";
 import { JSDOM } from "jsdom";
 import { beforeAll, expect, test } from "vitest";
 import { blogPath, ORIGIN, rssPath } from "../blog/identity.ts";
-import { blogOg, homeOg, integrationsOg, postOg, wrapCjk } from "../blog/og.ts";
+import { loadSitePages } from "../page-manifest.ts";
+import { blogOg, homeOg, postOg, wrapCjk } from "../blog/og.ts";
 import { indexPage, postPage } from "../blog/pages.ts";
 import { blogIndexLocales, loadPosts } from "../blog/posts.ts";
 import { landingPage } from "../landing/page.ts";
@@ -353,9 +354,9 @@ test("blog index, regular and benchmark cover cards, and a long no-cover title r
   ).toBe(true);
 }, 30_000);
 
-test("the integrations social card renders a 1200×630 PNG", async () => {
-  expectPng(await integrationsOg());
-});
+test("manifest social cards render 1200×630 PNGs", async () => {
+  for (const page of await loadSitePages()) expectPng(await page.og());
+}, 30_000);
 
 test("the checked-in project card is the current renderer output", async () => {
   const image = await homeOg();

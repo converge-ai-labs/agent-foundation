@@ -5,6 +5,8 @@ description: 按执行模型、状态持久化方式与目标受众对比 Servic
 
 Agent Foundation 提供统一的核心执行引擎 **Harness**，以及三种使用形态：可嵌入的 Python SDK（**Harness**）、交互式开发者工作台（**Harness UI**）和自托管的团队级平台（**Service**）。
 
+具体的操作流程与核验要点见 [a13n 使用场景](https://a13n.dev/use-cases/)（英文）。
+
 根据你当前的首要任务选择入口：
 
 | 你的目标                                | 准备工作                                        | 从这里开始                                                |

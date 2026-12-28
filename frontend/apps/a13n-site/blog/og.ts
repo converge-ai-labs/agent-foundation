@@ -2,7 +2,6 @@ import { landingCopy } from "../landing/copy.ts";
 import { readFile } from "node:fs/promises";
 import { initWasm, Resvg, type ResvgRenderOptions } from "@resvg/resvg-wasm";
 import {
-  INTEGRATIONS_PATH,
   blogPath,
   day,
   esc,
@@ -382,7 +381,8 @@ function coverPlate(cover: string) {
 }
 
 interface Card {
-  section: "BLOG" | "PROJECT" | "INTEGRATIONS";
+  section: "BLOG" | "PROJECT" | "INTEGRATIONS" | "USE CASES";
+  path?: string;
   locale?: Locale;
   title: string;
   footer: string;
@@ -391,6 +391,7 @@ interface Card {
 
 async function renderCard({
   section,
+  path,
   title,
   footer,
   cover,
@@ -456,22 +457,27 @@ async function renderCard({
   const lineHeight = size * (EAST_ASIAN.test(title) ? 1.17 : 1.07);
   const firstBaseline =
     317 + size * 0.32 - (lineHeight * (lines.length - 1)) / 2;
+  const siteLabel = home
+    ? "a13n.dev"
+    : `a13n.dev${(path ?? blogPath(locale)).slice(0, -1)}`;
+  const siteSize = path && siteLabel.length > 35 ? 17 : 22;
+  const siteX = home
+    ? 1030
+    : path
+      ? 1140 - measure(font, monospace)(siteLabel, siteSize)
+      : 1140 - siteLabel.length * 13.25;
   const {
     lines: [footerLine],
     size: footerSize,
   } = fit(
     footer,
-    locale === "en" ? 805 : 795,
+    path ? siteX - 100 : locale === "en" ? 805 : 795,
     22,
     16,
     1,
     measure(font, footerStyle),
     cjkLocale,
   );
-  const siteLabel = home
-    ? "a13n.dev"
-    : `a13n.dev${(section === "INTEGRATIONS" ? INTEGRATIONS_PATH : blogPath(locale)).slice(0, -1)}`;
-  const siteX = home ? 1030 : 1140 - siteLabel.length * 13.25;
 
   const source = svg(`
     <rect width="1200" height="630" fill="${PAPER}" />
@@ -490,7 +496,7 @@ async function renderCard({
     ${lines.map((line, index) => text(line, 61, firstBaseline + lineHeight * index, size, titleStyle)).join("")}
     ${cover ? coverPlate(cover) : home ? placeSvg(mark, 839, 187, 256, 256) : ""}
     ${text(footerLine, 64, 567, footerSize, footerStyle, MUTED)}
-    ${text(siteLabel, siteX, 567, 22, monospace, ACCENT)}
+    ${text(siteLabel, siteX, 567, siteSize, monospace, ACCENT)}
   `);
   const renderer = new Resvg(source, { font });
   try {
@@ -518,11 +524,15 @@ export function postOg(post: Post) {
   });
 }
 
-export function integrationsOg() {
+export function guideOg(
+  page: import("./pages.ts").GuidePageMeta,
+  footer: string,
+) {
   return renderCard({
-    section: "INTEGRATIONS",
-    title: "Remote MCP servers for a13n",
-    footer: "Console · Service · Harness UI",
+    section: page.section === "integrations" ? "INTEGRATIONS" : "USE CASES",
+    path: page.path,
+    title: page.title,
+    footer,
   });
 }
 

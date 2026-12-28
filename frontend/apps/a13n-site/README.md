@@ -1,6 +1,6 @@
 # a13n site
 
-The landing page, blog, and [MCP integrations directory](integrations/README.md) at `https://a13n.dev/`. They are Vite and TypeScript pages without a UI framework. The documentation from `apps/a13n-docs` is published under the `/docs/` path.
+The landing page, blog, use cases, and [MCP integrations directory](integrations/README.md) at `https://a13n.dev/`. They are Vite and TypeScript pages without a UI framework. The documentation from `apps/a13n-docs` is published under the `/docs/` path.
 
 Blog text uses Helvetica Neue, Helvetica, or Arial from the reader's device, with a generic sans-serif fallback. Article titles and display type use self-hosted Space Grotesk; code and metadata use JetBrains Mono.
 
@@ -13,7 +13,7 @@ make site-serve
 make site-build
 ```
 
-`make site-serve` serves the landing page, blog, and integrations directory. `make site-build` builds the documentation and the landing page, and assembles the public site in `frontend/apps/a13n-site/dist`; `pnpm --dir frontend --filter a13n-site preview` serves it.
+`make site-serve` serves the landing page, blog, use cases, and integrations directory. `make site-build` builds the documentation and the landing page, and assembles the public site in `frontend/apps/a13n-site/dist`; `pnpm --dir frontend --filter a13n-site preview` serves it.
 
 ## Structure
 
@@ -24,7 +24,8 @@ make site-build
 - `src/scene/` holds the Service scene in three acts: `build.ts`, `call.ts`, and `run.ts`. `stage.ts` maps the scroll position to the acts and their transitions.
 - `src/main.ts` shows the hero once the display face loads, then loads `src/page.ts`, which mounts everything below the hero. One frame loop drives both.
 - `posts/` holds the blog posts, one folder per post, written as [Blog Posts](../../../CONTRIBUTING.md#blog-posts) describes.
-- `blog/` renders the posts. `posts.ts` reads and checks each post, `markdown.ts` renders its body with the documentation site's code palette from `a13n-ui/code-theme` and extracts section headings, `pages.ts` writes the index and post pages with section navigation, and `plugin.ts` adds blog and landing pages as build entries and renders them on request in development. `src/blog.ts` runs on those pages: copy buttons, heading links, active-section tracking, plate labels, the cover crop, and the reading progress line.
+- `blog/` renders the posts. `posts.ts` reads and checks each post, `markdown.ts` renders its body with the documentation site's code palette from `a13n-ui/code-theme` and extracts section headings, `pages.ts` writes the index and post pages with section navigation, and `plugin.ts` adds blog, landing, and manifest pages as build entries and renders them on request in development. `src/blog.ts` runs on those pages: copy buttons, heading links, active-section tracking, plate labels, the cover crop, and the reading progress line.
+- `page-manifest.ts` registers the English use-case and integration pages for build, dev, social cards, and redirects. `use-cases/content.ts` owns use-case copy; `integrations/guides.ts` joins verified setup guides to the built-in MCP catalog. `scripts/check-links.mjs` checks the assembled site and docs links and confirms every manifest page is in the sitemap.
 
 `index.html` preloads the two faces above the fold, and `public/_headers` lets browsers cache hashed assets for a year. Reduced-motion preferences stop the loops and make transitions instant. The `Site` workflow checks, tests, builds, and deploys the site to the `a13n-site` Cloudflare Pages project.
 
