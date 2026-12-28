@@ -330,6 +330,7 @@ site-build: docs-build ## Build the public site: the landing page, with the docu
 	@cp -R frontend/apps/a13n-docs/out frontend/apps/a13n-site/dist/docs
 	@cp frontend/apps/a13n-site/dist/docs/llms.txt frontend/apps/a13n-site/dist/llms.txt
 	@pnpm --dir frontend --filter a13n-site run build:sitemap
+	@pnpm --dir frontend --filter a13n-site run check:redirects
 	@pnpm --dir frontend --filter a13n-site run check:links
 
 .PHONY: verify

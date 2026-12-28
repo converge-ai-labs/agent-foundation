@@ -108,14 +108,13 @@ export function site(): Plugin {
     async writeBundle(output) {
       const path = resolve(output.dir!, "_redirects");
       const redirects = await readFile(join(root, "public/_redirects"), "utf8");
+      const { exact, dynamic } = localeRedirects(blogIndexLocales(posts));
       await writeFile(
         path,
         redirects
           .replace("# @site-page-redirects", sitePageRedirects(sitePages))
-          .replace(
-            "# @locale-redirects",
-            localeRedirects(blogIndexLocales(posts)),
-          ),
+          .replace("# @locale-static-redirects", exact.join("\n"))
+          .replace("# @locale-dynamic-redirects", dynamic.join("\n")),
       );
     },
     configureServer(server) {
