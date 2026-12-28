@@ -458,19 +458,25 @@ class ComputerToolset:
         return "Computer coordinate_space is pixels. Supply positions in the returned screenshot's width and height."
 
     def _point(self, point: ComputerPoint, observation: ComputerObservation) -> ComputerPoint:
-        if self._coordinate_space == "pixels":
-            return point
-        if point.x > 1000 or point.y > 1000:
+        pixels = self._coordinate_space == "pixels"
+        max_x, max_y = (observation.width - 1, observation.height - 1) if pixels else (1000, 1000)
+        if point.x > max_x or point.y > max_y:
             raise EnvironmentError(
-                "Relative pointer coordinates must be between 0 and 1000.",
+                "Pointer coordinates are outside the observation.",
                 code="environment_request_invalid",
                 details={
                     "field": "point",
                     "reason": "out_of_bounds",
-                    "hint": "Use normalized_1000 coordinates from 0 to 1000 on each axis.",
+                    "hint": (
+                        f"Use screenshot pixels from 0 to {max_x} for x and 0 to {max_y} for y."
+                        if pixels
+                        else "Use normalized_1000 coordinates from 0 to 1000 on each axis."
+                    ),
                     "dispatch_stage": "pre_dispatch",
                 },
             )
+        if pixels:
+            return point
         # Use this observation's image geometry; providers own the image-to-display mapping.
         return ComputerPoint(
             x=min(observation.width - 1, point.x * observation.width // 1000),
