@@ -53,6 +53,28 @@ def _user_text(messages: list[ModelMessage]) -> list[str]:
     ]
 
 
+def test_repeated_compaction_does_not_present_a_summary_as_the_last_assistant_reply() -> None:
+    retained = (ModelRequest(parts=[UserPromptPart("Choose the second option")]),)
+    messages = [
+        ModelRequest(parts=[UserPromptPart("List the options")]),
+        ModelResponse(parts=[TextPart("1. Blue 2. Green")]),
+        *retained,
+    ]
+    first = _build_compacted_history(messages, "First internal summary", retained_requests=retained)
+    assert any("1. Blue 2. Green" in text for text in _user_text(first))
+
+    second = _build_compacted_history(first, "Updated summary", retained_requests=retained)
+    assert not any("First internal summary" in text for text in _user_text(second))
+
+    follow_up = ModelRequest(parts=[UserPromptPart("Which one?")])
+    third = _build_compacted_history(
+        [*second, ModelResponse(parts=[TextPart("Green")]), follow_up],
+        "Updated again",
+        retained_requests=(follow_up,),
+    )
+    assert any("Green" in text for text in _user_text(third))
+
+
 # Both builders drop the legacy key uninspected, so each ownership form needs only one builder.
 @pytest.mark.parametrize(
     ("kind", "ownership"),
