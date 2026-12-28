@@ -15,7 +15,8 @@ import anyio
 from a13n_logging import get_logger
 from pydantic import TypeAdapter
 from pydantic_ai import RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, ValidatedToolArgs, WrapperCapability
+from pydantic_ai._capability_loads import deferred_capability_ids, keep_revocations_after_processing
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, Hooks, ValidatedToolArgs, WrapperCapability
 from pydantic_ai.capabilities.abstract import WrapToolExecuteHandler, WrapToolValidateHandler
 from pydantic_ai.exceptions import ModelRetry, RunCancelled, ToolFailed, UsageLimitExceeded, UserError
 from pydantic_ai.messages import (
@@ -23,6 +24,7 @@ from pydantic_ai.messages import (
     EnqueuedMessagesEvent,
     FunctionToolResultEvent,
     ModelMessage,
+    ModelRequest,
     ModelResponse,
     ModelResponseState,
     PartDeltaEvent,
@@ -33,6 +35,7 @@ from pydantic_ai.messages import (
     RetryPromptPart,
     SpeechPart,
     SpeechPartDelta,
+    SystemPromptPart,
     TextContent,
     ToolCallPart,
     ToolReturn,
@@ -50,10 +53,12 @@ from pydantic_ai.realtime import (
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolDefinition, ToolDenied
 from pydantic_ai.usage import RequestUsage, RunUsage, UsageLimits
 
-from a13n_harness._run_stream import HarnessRunStream, _usage_limit_details
+from a13n_harness._context_history import _static_system_prefix
+from a13n_harness._run_stream import HarnessRunStream, _reconcile_system_prompt, _usage_limit_details
 from a13n_harness._usage_pricing import _cost_source, price_response
 from a13n_harness.capabilities.context import _confirm_compaction
 from a13n_harness.compaction import COMPACTION_CAPABILITY_ID, CompactionResult, _CompactionState
+from a13n_harness.content import replace_request_parts, request_parts
 from a13n_harness.context import AgentContext, RunBindings
 from a13n_harness.environment.sources import EnvironmentEntry
 from a13n_harness.errors import PluginError, RunError
@@ -725,6 +730,46 @@ class HarnessLiveStream(HarnessRunStream[None]):
             self._capture_usage(check_limits=False)
         return await super().export_state()
 
+    def _restore_seed_prompt(self, ctx: RunContext[AgentContext], messages: list[ModelMessage]) -> list[ModelMessage]:
+        # Reconciliation already chose the definition. An assistant-only seed has no
+        # opening to read it from, and a suspended response cannot adopt a new one.
+        history = self._initial_history
+        opening = next((m for m in history if isinstance(m, ModelRequest)), None)
+        if opening is not None:
+            prefix = _static_system_prefix(opening)
+        elif history and isinstance(last := history[-1], ModelResponse) and last.state == "suspended":
+            prefix = []
+        else:
+            prefix = [SystemPromptPart(text) for text in self._executable._system_prompt]
+        if not prefix:
+            # A suspended request may have had no prompt. An empty seed would inject the revised one.
+            if not messages and self._executable._system_prompt:
+                return [ModelRequest(parts=[])]
+            return messages
+        # Native realtime restores dropped revocations after history hooks. Run the same
+        # idempotent step first so a restored request cannot displace the standing prompt.
+        messages = keep_revocations_after_processing(ctx.messages, messages, deferred_ids=deferred_capability_ids(ctx))
+        # Match the original parts, not just their text: a later nudge can have the same wording.
+        restored: list[ModelMessage] = []
+        first_request = True
+        for message in messages:
+            if isinstance(message, ModelRequest):
+                expected = prefix if first_request else []
+                first_request = False
+                if list(message.parts[: len(expected)]) != expected or any(
+                    part in prefix for part in message.parts[len(expected) :]
+                ):
+                    rest = [item for item in request_parts(message) if item[0] not in prefix]
+                    if not expected and not rest:
+                        continue
+                    message = replace_request_parts(message, [*((part, None) for part in expected), *rest])
+            restored.append(message)
+        if first_request:
+            # Even a fully trimmed seed is a resume. An empty seed makes native realtime
+            # record a fresh opening in new_messages(), duplicating the canonical prefix.
+            restored.insert(0, ModelRequest(parts=prefix))
+        return restored
+
     async def _run_native(self, exchange: PluginRunExchange) -> HarnessRunResult[None]:
         if exchange.context is not self.context:
             raise PluginError("Plugin replaced the trusted Live context.", code="plugin_context_replaced")
@@ -733,7 +778,7 @@ class HarnessLiveStream(HarnessRunStream[None]):
             raise RunError("Live plugin input must be text.", code="live_input_unsupported")
         self.context.usage_attribution.model_usage_coverage = "responses_only"
         history, marker = await self._hydrate_history()
-        await self._publish_history(history, marker)
+        await self._publish_history(_reconcile_system_prompt(history, self._executable._system_prompt), marker)
         bridge = self._bridge = _LiveCapability(self)
         if self.desktop is not None:
             object.__setattr__(self.context, "_live_desktop", self.desktop._binding)
@@ -744,8 +789,13 @@ class HarnessLiveStream(HarnessRunStream[None]):
                     self._live_model,
                     deps=self.context,
                     model_settings=self._live_model_settings,
-                    instructions=self._executable._system_prompt,
-                    capabilities=(bridge, *self._bindings.capabilities),
+                    capabilities=(
+                        bridge,
+                        *self._bindings.capabilities,
+                        Hooks(
+                            process_history=self._restore_seed_prompt, ordering=CapabilityOrdering(position="innermost")
+                        ),
+                    ),
                     usage=self._usage,
                     usage_limits=self._usage_limits,
                     run_id=self.run_id,
