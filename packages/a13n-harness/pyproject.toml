@@ -1,11 +1,20 @@
 [project]
 name = "a13n-harness"
 version = "0.0.0"
-description = "Process-local agent harness built on Pydantic AI"
+description = "Embeddable Python agent harness for Agent Foundation"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.13"
+keywords = ["ai-agents", "agent-harness", "agent-sdk", "mcp", "acp", "sandbox"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
 dependencies = [
     "agent-client-protocol==1.1.0",
     "aiohttp>=3.9,<3.15",
@@ -63,6 +72,8 @@ kubernetes = [
 Homepage = "https://a13n.dev/"
 Documentation = "https://a13n.dev/docs/a13n-harness/"
 Repository = "https://github.com/converge-ai-labs/agent-foundation"
+Issues = "https://github.com/converge-ai-labs/agent-foundation/issues"
+Changelog = "https://github.com/converge-ai-labs/agent-foundation/releases"
 
 [dependency-groups]
 test = [

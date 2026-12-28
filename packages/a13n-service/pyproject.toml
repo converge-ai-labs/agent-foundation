@@ -6,6 +6,15 @@ requires-python = ">=3.13"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
+keywords = ["ai-agents", "managed-agents", "durable-execution", "self-hosted", "mcp", "sandbox"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: System :: Distributed Computing",
+]
 dependencies = [
     "docker>=7.2,<7.3",
     "e2b>=2.46.4,<2.67",
@@ -64,6 +73,8 @@ dependencies = [
 Homepage = "https://a13n.dev/"
 Documentation = "https://a13n.dev/docs/a13n-service/"
 Repository = "https://github.com/converge-ai-labs/agent-foundation"
+Issues = "https://github.com/converge-ai-labs/agent-foundation/issues"
+Changelog = "https://github.com/converge-ai-labs/agent-foundation/releases"
 
 [project.scripts]
 a13n-service = "a13n_service.cli:main"

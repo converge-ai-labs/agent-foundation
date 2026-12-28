@@ -296,6 +296,11 @@ jobs:
           mkdir -p "$tmp/pull" "$tmp/local" "$tmp/remote"
           export DOCKER_CONFIG="$tmp"
 
+          # Artifact Hub does not infer prerelease status from the chart version.
+          if [[ "$VERSION" == *-rc.* ]]; then
+            sed -i 's|^  artifacthub\.io/prerelease: "false"$|  artifacthub.io/prerelease: "true"|' "$chart/Chart.yaml"
+          fi
+
           helm lint "$chart" --strict
           helm package "$chart" --version "$VERSION" --app-version "$VERSION" --destination "$tmp"
 

@@ -5,3 +5,26 @@ type: application
 version: 0.0.0
 # The Service release a published chart deploys; a source checkout's chart deploys the development image.
 appVersion: dev
+home: https://a13n.dev
+sources:
+  - https://github.com/converge-ai-labs/agent-foundation
+keywords:
+  - ai-agents
+  - managed-agents
+  - self-hosted
+  - mcp
+  - sandbox
+  - agent-foundation
+  - a13n
+maintainers:
+  - name: Agent Foundation maintainers
+    url: https://github.com/converge-ai-labs/agent-foundation
+annotations:
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/category: ai-machine-learning
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://a13n.dev/docs/a13n-service/
+    - name: Source
+      url: https://github.com/converge-ai-labs/agent-foundation
+  artifacthub.io/prerelease: "false"

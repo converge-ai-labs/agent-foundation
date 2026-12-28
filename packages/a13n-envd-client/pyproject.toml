@@ -6,6 +6,14 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.13"
+keywords = ["envd", "environment-interaction-protocol", "remote-execution", "sandbox", "websocket"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
 dependencies = [
     "httpx2>=2.5,<3",
     "pydantic>=2.12,<3",
@@ -16,6 +24,8 @@ dependencies = [
 Homepage = "https://a13n.dev/"
 Documentation = "https://a13n.dev/docs/a13n-envd/python-client/"
 Repository = "https://github.com/converge-ai-labs/agent-foundation"
+Issues = "https://github.com/converge-ai-labs/agent-foundation/issues"
+Changelog = "https://github.com/converge-ai-labs/agent-foundation/releases"
 
 [dependency-groups]
 test = [
