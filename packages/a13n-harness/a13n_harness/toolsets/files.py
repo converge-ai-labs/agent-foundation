@@ -1370,16 +1370,17 @@ async def _disclose_line_preserving_file_page(
     assert isinstance(result, dict)
     content, protected_offsets = redact_bearer_lines(content)
     result["content"] = content
-    continuation_hint = "Call view again with next_line_offset as line_offset to continue reading this file."
+    next_page_hint = "Call view again with next_line_offset as line_offset to continue reading this file."
+    source_hint = (
+        "Source lines listed in truncated_lines (one-based) were shortened; has_more only describes later lines. "
+        "To inspect an omitted suffix, reread that line with line_offset set to its number minus one, "
+        "line_limit=1, and a larger max_line_length within the tool limits. Provider byte limits still apply."
+    )
     shortened = bool(result.get("truncated_lines"))
+    continuation_hint = next_page_hint
     if shortened:
-        hint = (
-            "Source lines listed in truncated_lines (one-based) were shortened; has_more only describes later lines. "
-            "To inspect an omitted suffix, reread that line with line_offset set to its number minus one, "
-            "line_limit=1, and a larger max_line_length within the tool limits. Provider byte limits still apply."
-        )
-        result["disclosure"] = cast(JsonValue, continuation_disclosure(result, hint=hint))
-        continuation_hint += " " + hint
+        result["disclosure"] = cast(JsonValue, continuation_disclosure(result, hint=source_hint))
+        continuation_hint += " " + source_hint
     result_fits = tool_output_size(result) <= limit
     if result_fits and not bool(result.get("has_more")):
         return acknowledge_tool_output(result)
@@ -1445,8 +1446,9 @@ async def _disclose_line_preserving_file_page(
         )
         disclosure["hint"] += (
             " Only prefixes of source lines in truncated_lines are shown because of the model output limit."
-            " has_more describes later lines; use next_line_offset to continue those lines."
         )
+        if any(number <= line_offset + group_size for number in provider_shortened):
+            disclosure["hint"] += " " + source_hint
         preview.update(
             content=group,
             lines_read=group_size,
@@ -1456,6 +1458,7 @@ async def _disclose_line_preserving_file_page(
         )
         if preview["has_more"]:
             preview["next_line_offset"] = line_offset + group_size
+            disclosure["hint"] += " " + next_page_hint
         else:
             preview.pop("next_line_offset", None)
         # Reserve room for source line breaks omitted by the prefix fit.
