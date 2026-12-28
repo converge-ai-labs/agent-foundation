@@ -9,7 +9,7 @@ Use this workflow when a requirement is ambiguous or an architecture has materia
 
 ## Set Up the Design Pair
 
-Choose one continuing worker that can inspect the relevant codebase, contracts, and runtime. When another allowed `agent_id` or `model` is available and fits the task, consider pairing with a different model or agent for independent perspective.
+Choose one continuing partner using the available Agents’ and Models’ task guidance, capabilities, access, and relevant context. Whenever possible, prefer a suitable partner on a different underlying model from yours. Check the model behind the Agent: a different `agent_id` can still use the same model. Pair with the best available fit when a suitable different model is unavailable.
 
 Start with a concise problem brief that leaves room for independent thinking:
 
@@ -46,4 +46,4 @@ Summarize the converged design:
 - Scope, invariants, compatibility boundaries, and verification plan.
 - Remaining risks or deferred decisions, who owns them, and what would trigger a revisit.
 
-Record the outcome where it stays usable—in saved chat, Project memory, or an authorized spec, proposal, or doc. When handing off to another Thread, pass the decision and base revision inline or via a shared path (`thread-files/tmp` is private to the originating Thread). If authorization covers implementation, continue directly with the same partner (preserving full design context) or hand off to an execution workflow such as worktree-based delivery.
+Record the outcome in saved chat, Project memory, or an authorized spec, proposal, or doc. If implementation is authorized, select its owner separately for engineering fit. Pass the decisions, rationale (including material rejected alternatives), constraints, acceptance criteria, and base revision inline or via a shared path. For repository delivery, consider `coordinate-worktree-pr`. Keep the design partner available for follow-up discussion and review where design context helps; seek a fresh perspective when the design itself needs scrutiny.

@@ -509,7 +509,9 @@ async def test_async_child_selects_and_reads_its_own_guidance_bundle(tmp_path, m
     assert calls["child"] == (2 if child_references else 1)
 
 
-COORDINATOR_SKILL_NAMES = frozenset({"coordinate-pair-design", "coordinate-worktree-pr", "coordinate-parallel"})
+COORDINATOR_SKILL_NAMES = frozenset(
+    {"coordinate-pair-design", "coordinate-pair-review", "coordinate-worktree-pr", "coordinate-parallel"}
+)
 
 
 async def test_coordinator_builtin_skills_are_isolated_to_coordinator_roots(tmp_path: Path) -> None:
@@ -542,9 +544,9 @@ async def test_coordinator_builtin_skills_are_isolated_to_coordinator_roots(tmp_
             defaults=NewThreadDefaults(project_id="project-main"), coordinator=True
         )
         assert COORDINATOR_SKILL_NAMES <= {item.name for item in coordinator_draft.items}
-        draft_item = next(item for item in coordinator_draft.items if item.name == "coordinate-worktree-pr")
+        draft_item = next(item for item in coordinator_draft.items if item.name == "coordinate-pair-review")
         assert draft_item.source_id == BUILTIN_COORDINATOR_SKILLS_SOURCE_ID
-        assert draft_item.logical_path == "/coordinate-worktree-pr"
+        assert draft_item.logical_path == "/coordinate-pair-review"
 
         # An ordinary Thread sees them only in coordinator=True preview, never on submission.
         ordinary = await app.create_thread(defaults=NewThreadDefaults(project_id="project-main"))
