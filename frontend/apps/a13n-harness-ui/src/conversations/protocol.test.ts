@@ -570,6 +570,7 @@ it("exposes built-in coordinator skills only in coordinator previews and coordin
   expect(coordinatorIdle.items.map((item) => item.name)).toEqual(
     expect.arrayContaining([
       "coordinate-pair-design",
+      "coordinate-pair-review",
       "coordinate-worktree-pr",
       "coordinate-parallel",
     ]),

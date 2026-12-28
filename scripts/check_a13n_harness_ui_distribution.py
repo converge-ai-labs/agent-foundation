@@ -29,6 +29,7 @@ PACKAGE_PREFIX = PurePosixPath("a13n_harness_ui/static")
 SKILL_PREFIX = PurePosixPath("a13n_harness_ui/assets/builtin_skills/harness-ui-configuration")
 COORDINATOR_SKILLS = (
     "coordinate-pair-design",
+    "coordinate-pair-review",
     "coordinate-worktree-pr",
     "coordinate-parallel",
 )

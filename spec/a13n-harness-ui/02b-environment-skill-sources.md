@@ -110,7 +110,7 @@ Operation references use alias `builtin-skills` and path `/harness-ui-operations
 
 ### Coordinator Built-in Skills
 
-The same wheel and sdist include read-only Coordinator workflow Skills (`coordinate-pair-design`, `coordinate-worktree-pr`, and `coordinate-parallel`) authored as package assets under `a13n_harness_ui/assets/coordinator_skills/`. When the Run's root Agent selects `skills` and the Thread role is `coordinator`, Harness UI exposes this directory through a separate read-only non-default `builtin-coordinator-skills` mount with package root `/`, with source ID `a13n-harness-ui:builtin-coordinator-skills`.
+The same wheel and sdist include read-only Coordinator workflow Skills (`coordinate-pair-design`, `coordinate-pair-review`, `coordinate-worktree-pr`, and `coordinate-parallel`) authored as package assets under `a13n_harness_ui/assets/coordinator_skills/`. A Coordinator can select a Skill on its own or combine Skills as the task warrants. When the Run's root Agent selects `skills` and the Thread role is `coordinator`, Harness UI exposes this directory through a separate read-only non-default `builtin-coordinator-skills` mount with package root `/`, with source ID `a13n-harness-ui:builtin-coordinator-skills`.
 
 Ordinary Threads, managed worker Threads, and delegated child Runs never mount or scan `builtin-coordinator-skills`. Because this source sits below `~/.agents/skills`, Content Plugins, Project `.agents/skills`, and explicit roots, higher-precedence sources can override these Skills by name.
 

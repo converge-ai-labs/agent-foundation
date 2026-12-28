@@ -9,11 +9,11 @@ Own user communication, the review decision, and the handoff. Keep implementatio
 
 ## Align Scope and Delivery
 
-Before dispatching, clarify material ambiguities in the outcome, non-goals, acceptance criteria, compatibility boundaries, or authorization. Use `coordinate-pair-design` for unresolved architecture or product decisions. Reuse the design worker when its Environment and tools fit.
+Before dispatching, clarify material ambiguities in the outcome, non-goals, acceptance criteria, compatibility boundaries, or authorization. Consider [pair design](../coordinate-pair-design/SKILL.md) when unresolved architecture or product decisions benefit from collaboration. Choose the implementation worker separately for engineering fit: use available Agent and Model task guidance, repository access, tools, and relevant context.
 
 Read the repository's contributor and agent guides, PR template, and worktree and PR skills. Give the worker a short brief covering:
 
-- Outcome, non-goals, compatibility boundaries, acceptance checks, and required evidence such as rendered UI screenshots or migration checks.
+- Outcome, non-goals, constraints such as compatibility boundaries, and acceptance checks, including required evidence such as rendered UI screenshots or migration checks. Carry forward relevant design decisions and their rationale, including material rejected alternatives.
 - Repository standards and where to find them, including commit and PR conventions, labels, and required validation.
 - Target repository and forge, base remote and branch, and push destination, including a fork if applicable. For follow-ups, give the existing worktree, head branch, and PR.
 - Authorized stages and PR readiness or local stop point.
@@ -32,14 +32,14 @@ Register the active worktree path and PR URL via `link_thread_resource` (`worktr
 
 ## Review the Candidate and PR Together
 
-Have the worker follow the repository's delivery skill, validate the candidate, and inspect its own diff. Leave independent review to the Coordinator. If a hook, rebase, or other step changes the validated content, have the worker inspect the new diff and rerun affected checks before pushing. Ask for the worktree, candidate commit or local diff, PR URL when published, validation commands and results, and any skipped or failed checks.
+Have the worker follow the repository's delivery skill, validate the candidate, and inspect its own diff. Conduct your own review as Coordinator. If a hook, rebase, or other step changes the validated content, have the worker inspect the new diff and rerun affected checks before pushing. Ask for the worktree, candidate commit or local diff, PR URL when published, validation commands and results, and any skipped or failed checks.
 
 By default, review the reported candidate and PR presentation together while ready-PR CI runs:
 
 - Inspect the committed diff (`git diff origin/main...HEAD` for an `origin/main` base), or the actual local diff if the candidate is uncommitted. Use a shareable diff and check output if you cannot read the checkout directly. Check the root cause, scope, affected contracts, tests, docs, and required rendered UI or other evidence. Check for stray changes and sensitive content.
 - For a published candidate, confirm the repository, base, and head, and match the remote head SHA to the reviewed commit. Check the title, template, truthful checklist marks, validation evidence, labels, draft or ready state, and current CI for that head.
 
-For high-risk, cross-cutting, security, persistence, or concurrency changes, run an independent review in parallel with your audit. Keep the review decision with the Coordinator.
+For high-risk, cross-cutting, security, persistence, or concurrency changes, get an independent review and run it alongside your own when possible. The [pair review](../coordinate-pair-review/SKILL.md) Skill can guide that collaboration. The Coordinator owns the review decision.
 
 Send material code, test, and PR metadata fixes to the same worker and worktree in one consolidated follow-up. Recheck affected validation, the updated remote head, and its checks. Mark an approved draft ready when ready delivery was authorized, then inspect checks for that head. Check actual remote state before retrying an uncertain push or PR operation.
 
