@@ -6,6 +6,15 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.13"
+keywords = ["ai-agents", "ag-ui", "acp", "event-streaming", "run-observation"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
 dependencies = [
     "ag-ui-protocol>=1.0.0,<1.1",
     "agent-client-protocol==1.1.0",
@@ -18,6 +27,8 @@ dependencies = [
 Homepage = "https://a13n.dev/"
 Documentation = "https://a13n.dev/docs/a13n-stream-protocol/"
 Repository = "https://github.com/converge-ai-labs/agent-foundation"
+Issues = "https://github.com/converge-ai-labs/agent-foundation/issues"
+Changelog = "https://github.com/converge-ai-labs/agent-foundation/releases"
 
 [dependency-groups]
 test = [

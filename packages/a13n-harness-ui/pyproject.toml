@@ -6,6 +6,15 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.13"
+keywords = ["ai-agents", "coding-agent", "cli", "webui", "mcp", "acp"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "aiosqlite>=0.21,<0.23",
     "alembic>=1.17.1,<1.21",
@@ -65,6 +74,8 @@ dependencies = [
 Homepage = "https://a13n.dev/"
 Documentation = "https://a13n.dev/docs/a13n-harness-ui/"
 Repository = "https://github.com/converge-ai-labs/agent-foundation"
+Issues = "https://github.com/converge-ai-labs/agent-foundation/issues"
+Changelog = "https://github.com/converge-ai-labs/agent-foundation/releases"
 
 [project.scripts]
 a13n-harness-ui = "a13n_harness_ui.cli:main"
