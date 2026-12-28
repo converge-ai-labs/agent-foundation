@@ -1353,13 +1353,21 @@ async def test_live_resume_reconciles_definition_prompt_in_session_and_checkpoin
         await _collect(live)
 
 
-@pytest.mark.parametrize("history", [[], [ModelResponse(parts=[TextPart("Welcome")])]], ids=["fresh", "assistant-only"])
-async def test_live_without_historical_request_sends_definition_prompt_once(history):
+@pytest.mark.parametrize(
+    ("history", "expected"),
+    [
+        ([], 1),
+        ([ModelResponse(parts=[TextPart("Welcome")])], 1),
+        ([ModelResponse(parts=[TextPart("partial")], state="suspended")], 0),
+    ],
+    ids=["fresh", "assistant-only", "suspended"],
+)
+async def test_live_definition_prompt_without_a_historical_request(history, expected):
     model = _Model()
     executable = HarnessBuilder().build(AgentSpec(system_prompt="Current definition"), output_type=str)
     async with executable.live(model=model, previous_state=HarnessState.new(message_history=history)) as live:
         assert model.parameters is not None
-        assert session_instructions(model.messages, model.parameters).count("Current definition") == 1
+        assert session_instructions(model.messages, model.parameters).count("Current definition") == expected
         await live.close()
         await _collect(live)
 

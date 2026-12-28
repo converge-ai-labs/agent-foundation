@@ -731,14 +731,16 @@ class HarnessLiveStream(HarnessRunStream[None]):
         return await super().export_state()
 
     def _restore_seed_prompt(self, ctx: RunContext[AgentContext], messages: list[ModelMessage]) -> list[ModelMessage]:
-        # Reconciliation already chose the definition, including the original one for a
-        # suspended response. Only an assistant-only seed has no opening to read it from.
-        opening = next((m for m in self._initial_history if isinstance(m, ModelRequest)), None)
-        prefix = (
-            _static_system_prefix(opening)
-            if opening is not None
-            else [SystemPromptPart(text) for text in self._executable._system_prompt]
-        )
+        # Reconciliation already chose the definition. An assistant-only seed has no
+        # opening to read it from, and a suspended response cannot adopt a new one.
+        history = self._initial_history
+        opening = next((m for m in history if isinstance(m, ModelRequest)), None)
+        if opening is not None:
+            prefix = _static_system_prefix(opening)
+        elif history and isinstance(last := history[-1], ModelResponse) and last.state == "suspended":
+            prefix = []
+        else:
+            prefix = [SystemPromptPart(text) for text in self._executable._system_prompt]
         if not prefix:
             # A suspended request may have had no prompt. An empty seed would inject the revised one.
             if not messages and self._executable._system_prompt:
