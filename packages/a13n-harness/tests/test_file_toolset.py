@@ -531,16 +531,24 @@ async def test_oversized_cross_line_redaction_spills_without_exposing_a_resume_g
     assert last["content"] == "tail"
 
 
-async def test_large_environment_result_is_bounded_without_retry_shaped_failure(tmp_path: Path, file_tools) -> None:
+@pytest.mark.parametrize("width", [2_000, 16_000])
+async def test_large_environment_result_is_bounded_without_retry_shaped_failure(
+    tmp_path: Path, file_tools, width: int
+) -> None:
     (tmp_path / "large.txt").write_text("\\" * (256 * 1024))
     toolset, ctx = file_tools
-    observed = await toolset.view(ctx, (tmp_path / "large.txt").as_posix(), line_limit=1)
+    ctx.deps._spill_tool_result = AsyncMock(return_value=None)
+    observed = await toolset.view(ctx, (tmp_path / "large.txt").as_posix(), line_limit=1, max_line_length=width)
     assert observed["ok"] is True
     assert observed["has_more"] is False
     assert observed["truncated_lines"] == [1]
     assert observed["disclosure"]["content_complete"] is False
     assert "one-based" in observed["disclosure"]["hint"]
     assert "max_line_length" in observed["disclosure"]["hint"]
+    assert "next_line_offset" not in observed["disclosure"]["hint"]
     assert "next_line_offset" not in observed
     assert isinstance(observed["content"], str)
-    assert len(observed["content"]) == 2_000
+    if width == 2_000:
+        assert len(observed["content"]) == width
+    else:
+        assert 0 < len(observed["content"]) < width

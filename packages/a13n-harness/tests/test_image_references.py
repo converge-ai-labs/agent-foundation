@@ -15,7 +15,9 @@ from pydantic_ai import BinaryImage, ImageUrl, RunContext
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelRequest, TextContent, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.test import TestModel
+from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.usage import RunUsage
 
 from .test_image_filter import _animated, _images, _png
@@ -42,7 +44,7 @@ def _content(history):
 
 
 def _duplicate(anchor):
-    return f"<system-reminder>Duplicate image omitted: identical to [image:{anchor}] earlier in the conversation.</system-reminder>"
+    return f"<system-reminder>Duplicate image omitted: identical to [image:{anchor}].</system-reminder>"
 
 
 def test_default_and_explicit_off_have_identical_config_and_model_message_bytes():
@@ -95,6 +97,27 @@ def test_user_anchor_annotations_and_scalar_and_list_tool_duplicates():
         ["other tool data", _duplicate("img-2")],
     ]
     assert ModelMessagesTypeAdapter.dump_json([user, tools]) == before
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("batched", [True, False])
+async def test_chat_tool_image_reference_identifies_the_retained_file(batched):
+    captures = [
+        ToolReturnPart("capture", _image(identifier=call_id), tool_call_id=call_id)
+        for call_id in ("first-capture", "second-capture")
+    ]
+    requests = [ModelRequest(parts=captures)] if batched else [ModelRequest(parts=[part]) for part in captures]
+    model = OpenAIChatModel("gpt-4.1", provider=OpenAIProvider(api_key="test-only"))
+    wire = [item for request in _reference(requests) async for item in model._map_user_message(request)]
+
+    first, duplicate = [item for item in wire if item["role"] == "tool"]
+    assert "[image:img-1]" in first["content"] and "first-capture" in first["content"]
+    assert "[image:img-1]" in duplicate["content"]
+    (files,) = [item for item in wire if item["role"] == "user"]
+    assert sum(part["type"] == "image_url" for part in files["content"]) == 1
+    assert any('file_id="first-capture"' in part.get("text", "") for part in files["content"])
+    if wire.index(duplicate) < wire.index(files):
+        assert "earlier" not in duplicate["content"]
 
 
 def test_prepared_bytes_and_canonical_metadata_define_identity():

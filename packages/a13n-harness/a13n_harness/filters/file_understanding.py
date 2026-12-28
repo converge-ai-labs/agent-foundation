@@ -110,6 +110,9 @@ class FileUnderstandingCapability(AbstractCapability[AgentContext]):
                     replacement = item
                     if isinstance(item, BinaryContent):
                         media_type = item.media_type
+                        is_pdf = media_type.partition(";")[0].strip().casefold() == "application/pdf"
+                        if is_pdf and explicitly_unsupported(profile, "document", media_type):
+                            media_type = "application/pdf"
                         if is_text_media_type(media_type):
                             if explicitly_unsupported(profile, "document", media_type):
                                 replacement = _inline_text(item.data)

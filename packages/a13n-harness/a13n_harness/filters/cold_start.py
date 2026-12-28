@@ -117,12 +117,16 @@ def _trim_value(value: Any, configuration: ColdStartFilterConfiguration) -> tupl
     if isinstance(value, str):
         if len(value) <= configuration.max_string_chars:
             return value, False
-        omitted = len(value) - configuration.keep_head_chars - configuration.keep_tail_chars
-        tail = value[-configuration.keep_tail_chars :] if configuration.keep_tail_chars else ""
-        return (
-            f"{value[: configuration.keep_head_chars]}\n[... {omitted} chars removed after cold start ...]\n{tail}",
-            True,
-        )
+        head, tail = configuration.keep_head_chars, configuration.keep_tail_chars
+        while True:
+            omitted = len(value) - head - tail
+            marker = f"\n[... {omitted} chars removed after cold start ...]\n"
+            available = configuration.max_string_chars - len(marker)
+            if head + tail <= available:
+                return f"{value[:head]}{marker}{value[len(value) - tail :]}", True
+            # Reducing retention can add a digit to the omission marker.
+            head = round(available * head / (head + tail))
+            tail = available - head
     if isinstance(value, (list, tuple)):
         replacement: list[Any] | None = None
         for index, item in enumerate(value):

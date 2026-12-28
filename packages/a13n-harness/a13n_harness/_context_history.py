@@ -124,10 +124,19 @@ def _previous_assistant_reference(messages: list[ModelMessage]) -> str | None:
     for message in reversed(messages[:latest_user_index]):
         if not isinstance(message, ModelResponse):
             continue
-        chunks = [part.content for part in message.parts if isinstance(part, TextPart) and part.content.strip()]
-        if chunks:
-            return _truncate_previous_assistant_reference("\n\n".join(chunks))
+        if text := _assistant_reference_text(message):
+            return _truncate_previous_assistant_reference(text)
     return None
+
+
+def _is_compact_summary(message: ModelMessage) -> bool:
+    return isinstance(message, ModelResponse) and (message.metadata or {}).get("keep") == "compact"
+
+
+def _assistant_reference_text(message: ModelResponse) -> str:
+    if _is_compact_summary(message):
+        return ""
+    return "\n\n".join(part.content for part in message.parts if isinstance(part, TextPart) and part.content.strip())
 
 
 def _truncate_previous_assistant_reference(text: str) -> str:
@@ -145,10 +154,23 @@ def _context_protocol_part(content: str) -> UserPromptPart:
     return UserPromptPart([TextContent(content, metadata={"display": False, "source_id": "a13n.context.protocol"})])
 
 
+def _static_system_prefix(request: ModelRequest) -> list[SystemPromptPart]:
+    """Only the initial definition-owned blocks are standing instructions."""
+    parts: list[SystemPromptPart] = []
+    for part in request.parts:
+        if (
+            not isinstance(part, SystemPromptPart)
+            or part.dynamic_ref is not None
+            or part.scope != "conversation"
+            or part.metadata is not None
+        ):
+            break
+        parts.append(part)
+    return parts
+
+
 def _first_system_parts(messages: list[ModelMessage]) -> list[SystemPromptPart]:
     for message in messages:
         if isinstance(message, ModelRequest):
-            parts = [deepcopy(part) for part in message.parts if isinstance(part, SystemPromptPart)]
-            if parts:
-                return parts
+            return deepcopy(_static_system_prefix(message))
     return []

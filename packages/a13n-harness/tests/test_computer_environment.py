@@ -578,6 +578,30 @@ async def test_relative_coordinates_use_observation_geometry_for_all_pointer_act
             assert computer.inputs[-1].delta_y == 7 and computer.inputs[-1].unit == "steps"
 
 
+async def test_pixel_coordinates_must_be_inside_the_observation_before_dispatch():
+    runtime, computer = mount(COMPUTER_ACTIONS)
+    async with runtime.bind(thread_id="t", run_id="r", instance=_instance(), host_refs={}) as environment:
+        tools = ComputerToolset(environment)
+        reference = (await tools.computer_observe()).return_value["observation_id"]
+        last = ComputerPoint(x=639, y=479)
+        right = ComputerPoint(x=640, y=479)
+        bottom = ComputerPoint(x=639, y=480)
+        for result in (
+            await tools.computer_click(reference, right),
+            await tools.computer_move(reference, bottom),
+            await tools.computer_drag(reference, right, last),
+            await tools.computer_drag(reference, last, bottom),
+            await tools.computer_scroll(reference, ComputerPoint(x=2**32, y=0)),
+        ):
+            assert not result["ok"]
+            assert result["error"]["details"]["dispatch_stage"] == "pre_dispatch"
+            assert result["error"]["details"]["reason"] == "out_of_bounds"
+        assert not computer.inputs
+
+        assert (await tools.computer_click(reference, last))["ok"]
+        assert computer.inputs[-1].point == last
+
+
 async def test_relative_coordinate_rejection_and_reference_recovery_never_dispatch():
     runtime, computer = mount(COMPUTER_ACTIONS)
     async with runtime.bind(

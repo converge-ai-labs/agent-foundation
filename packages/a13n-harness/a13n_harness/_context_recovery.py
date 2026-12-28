@@ -27,7 +27,12 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import ModelRequestContext
 
-from a13n_harness._context_history import _context_protocol_part, _first_system_parts
+from a13n_harness._context_history import (
+    _assistant_reference_text,
+    _context_protocol_part,
+    _first_system_parts,
+    _is_compact_summary,
+)
 from a13n_harness.content import ContentItem, project_input_content, request_parts
 from a13n_harness.environment.mounts import EnvironmentFileRef
 
@@ -116,7 +121,7 @@ def _fragments(messages: Sequence[ModelMessage]) -> list[_Fragment]:
     previous = ""
     for message in messages:
         if isinstance(message, ModelResponse):
-            previous = "\n\n".join(part.content for part in message.parts if isinstance(part, TextPart))
+            previous = _assistant_reference_text(message)
         projected_parts = request_parts(message) if isinstance(message, ModelRequest) else ()
         for part_index, part in enumerate(message.parts):
             if isinstance(part, UserPromptPart) and isinstance(message, ModelRequest):
@@ -166,7 +171,8 @@ def _fragments(messages: Sequence[ModelMessage]) -> list[_Fragment]:
                     )
                 )
             elif isinstance(part, TextPart):
-                fragments.append(_Fragment(len(fragments), "trace", f"assistant: {part.content}"))
+                source = "compaction summary" if _is_compact_summary(message) else "assistant"
+                fragments.append(_Fragment(len(fragments), "trace", f"{source}: {part.content}"))
         if isinstance(message, ModelRequest) and (message.metadata or {}).get("a13n.notification-references"):
             fragments.append(
                 _Fragment(
@@ -293,7 +299,7 @@ async def preserve_history(
             "at 1000 characters; continuation lines start with '| '. Media URLs may expire.\n"
         )
         lines = []
-        for line in serialized.decode("utf-8").splitlines():
+        for line in serialized.decode("utf-8").split("\n"):
             lines.append(line[:1000])
             lines.extend("| " + line[offset : offset + 1000] for offset in range(1000, len(line), 1000))
         data = (header + "\n".join(lines) + "\n").encode("utf-8")
