@@ -1,6 +1,6 @@
 ---
 title: Agent Skills 与按需技能注入
-description: a13n 按需加载 Agent Skills，在工具执行前提供与调用匹配的操作手册。在包含 1,000 个 Skill 的工作流测试中，内联交付使总 token 用量下降了 88–90%。
+description: a13n 通过 SKILL.md 的触发规则暂停工具调用，以便先核对规程。在包含 1,000 个 Skill 的工作流测试中，内联投递使总 token 数减少了 88–90%。
 date: '2026-12-11'
 authors:
   - name: Zhongsheng Ji
@@ -32,6 +32,22 @@ Harness 完成原生参数校验后、进入策略审查、人工审批或工具
 当多一次模型推理的成本远小于误操作时，这个检查点尤其有用。媒体生成请求即使格式合法，也可能用错预设或尺寸，启动一个计费渲染。发布 CLI 可能接受错误的部署配置；专业或商业工具也可能要求遵守团队约定。文件触发器则可以在 agent 编辑文件前，把适用的设计或产品规则交给它。
 
 ![绑定的 Skill 分别用于指令展示与触发匹配；未读命中项会在参数校验之后、策略检查、审批和执行之前暂停调用。](preflight-gate.svg "图 1. 两种交付模式都会暂停调用。模型下一步可从读取的文件或内联检查点获取操作手册。")
+
+这段 `SKILL.md` 的头部配置会匹配 `make site-build`，同时让该 Skill 不出现在初始指令中。
+
+```yaml title=".agents/skills/site-build/SKILL.md"
+---
+name: site-build
+description: Validate the public site build.
+expose-in-instructions: false
+triggers:
+  - shell: [make, site-build]
+---
+```
+
+显式拒绝优先。调用可继续审查但匹配了未读的 Skill 时，`reject` 返回待读取的位置；`reject_and_inline` 可以在同一次暂停中附上规程。模型读完并重新发起调用后，仍由常规工具策略和审批检查决定能否执行。
+
+[MCP、Agent Skills 与 ACP](/blog/zh-CN/mcp-vs-skills-vs-acp/)展示了这项检查在只读 PR 审查流程中的位置。
 
 ## 检查模型当前还能看到什么
 

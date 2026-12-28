@@ -1,6 +1,6 @@
 ---
 title: Como operar uma plataforma auto-hospedada de agentes de IA
-description: Implante o a13n Service com Docker Compose, separe os processos de controle dos workers e teste a recuperação com PostgreSQL, o acesso ao workspace, os orçamentos e a rede do sandbox.
+description: Suba o a13n Service com Docker Compose, separe o plano de controle dos workers e acompanhe a recuperação de uma execução a partir do checkpoint após a falha de um worker.
 date: '2026-12-18'
 authors: [a13n team]
 ---
@@ -59,6 +59,12 @@ Em homologação, encerre à força um worker descartável depois do envio, mas 
 
 Isso protege o histórico da conversa. Mas uma API de chamados pode já ter aceitado uma requisição quando o worker saiu do ar. Use uma chave de negócio estável e exclusiva para a criação do chamado e consulte o sistema de chamados antes de repetir uma gravação de resultado incerto. Mantenha a mesma chave entre tentativas.
 
+| Interrupção                                                      | Registro de referência                                           | Ação de recuperação                                                                                     |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Checkpoint enviado, atualização do ponteiro ainda não confirmada | Ponteiro confirmado no PostgreSQL                                | Quando a concessão expira, uma nova tentativa elegível retoma a execução do checkpoint confirmado.      |
+| Resultado incerto de uma escrita externa                         | Registro do sistema externo associado à chave de negócio estável | Consulte o resultado antes de tentar novamente e mantenha a mesma chave entre tentativas.               |
+| O cliente perde o fluxo de progresso                             | Novo snapshot da sessão e itens persistidos da execução          | Reconecte, reconstrua a exibição ao vivo e leia os itens das execuções encerradas durante a desconexão. |
+
 ## Separe login, acesso da aplicação e credenciais das ferramentas
 
 Para autenticar pessoas e controlar o acesso, use [OIDC e controle de acesso baseado em funções](/docs/a13n-service/identity/). Cadastre a URL de callback da implantação no provedor de identidade, mapeie os atributos (claims) para funções e teste com um usuário comum. As permissões da organização valem para todos os workspaces e se somam às permissões de cada um. Uma função mais restrita no workspace não revoga permissões concedidas pela organização.
@@ -92,3 +98,5 @@ Use **Conectar ao aplicativo** para obter a URL do Service e o ID do agente. Os 
 Antes de atualizar, restaure o PostgreSQL, o armazenamento de objetos e as chaves de criptografia em conjunto em uma implantação isolada. Leia uma conversa antiga, abra um artefato referenciado nela e verifique a conexão com um provedor de teste. Cada verificação exercita uma parte diferente do backup.
 
 Por padrão, `control` e `all` executam migrações sob um bloqueio consultivo do PostgreSQL. Os workers nunca executam migrações. Se uma tarefa dedicada cuidar das migrações, desative `database.auto_migrate` nas réplicas que atendem requisições e execute essa tarefa primeiro. O [guia de operações](/docs/a13n-service/operations/) aborda prontidão, prazos para encerramento normal e ordem de implantação. Inclua no ensaio o teste de interrupção de uma execução: ele verifica o mecanismo de recuperação do qual os usuários dependem quando uma implantação interrompe um trabalho real.
+
+O [caso de uso de agentes gerenciados em infraestrutura própria (em inglês)](/use-cases/self-hosted-managed-agents/) acompanha uma execução do envio à leitura dos resultados salvos. [Claude Managed Agents e a13n Service (em inglês)](/blog/claude-managed-agents-vs-a13n-service/) compara onde cada implantação guarda o histórico e executa os workers.

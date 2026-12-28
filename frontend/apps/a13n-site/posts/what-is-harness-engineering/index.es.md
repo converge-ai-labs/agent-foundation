@@ -43,6 +43,12 @@ assert first.run_id != second.run_id
 
 La [guía de inicio rápido sin conexión](/docs/a13n-harness/getting-started/) ejecuta el ciclo de dos turnos con un modelo determinista. Para las interfaces en tiempo real, [a13n-stream-protocol](/docs/a13n-stream-protocol/) convierte observaciones como los fragmentos de texto incrementales y las llamadas a herramientas en eventos AG-UI. El navegador puede mostrar que se inició una carga mientras la aplicación anfitriona aún espera pruebas del resultado.
 
+| Fallo observado                                                        | Capa del harness                 | Cómo verificarlo                                                                                 |
+| ---------------------------------------------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------ |
+| La publicación apunta al registro equivocado.                          | Instrucciones y contexto         | Comprueba las reglas de publicación y el registro resuelto en la solicitud enviada al modelo.    |
+| Una ejecución limitada a la compilación propone publicar.              | Autorización de herramientas     | Comprueba la denegación y confirma que el registro no recibió la solicitud de publicación.       |
+| El worker se detiene después de que el registro acepta la publicación. | Puntos de control y recuperación | Consulta la versión y el resumen criptográfico del artefacto en el registro antes de reintentar. |
+
 ## Distribuye la atención en el momento de decidir
 
 La ingeniería de contexto determina qué información llega al modelo. Aquí importan dos costos: cuánto espacio ocupa la entrada en la ventana de contexto y cuánto material irrelevante debe filtrar el modelo para tomar esta decisión. Un catálogo en caché sigue ocupando contexto. Un resumen conciso de una compilación fallida puede omitir justo la línea que revela que se eligió una arquitectura de destino incorrecta.
@@ -91,3 +97,5 @@ Dos evaluaciones publicadas ilustran por qué conviene indicar junto a la puntua
 - En [FrontierHarness Eval](/blog/es/frontierharness-eval-kimi-k3/), Kimi K3 superó 21 de las 30 tareas seleccionadas. Tres pruebas locales de DeepSWE superaron los 3600 segundos, un límite que se observa en los datos de referencia. Las fases que se incluyen al medir el tiempo afectan a la comparación.
 
 Para el agente de publicación, la prueba de regresión más útil puede ser una sola carga interrumpida. Obliga a precisar en el diseño de dónde proceden los permisos, qué se conserva tras un fallo y qué observación basta para dar la operación por exitosa.
+
+El [entorno de trabajo para agentes de programación (en inglés)](/use-cases/coding-agent-workbench/) aplica las mismas comprobaciones al trabajo con un repositorio.

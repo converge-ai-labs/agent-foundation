@@ -61,6 +61,10 @@ export const useCases: readonly UseCase[] = [
         "/blog/self-hosted-ai-agent-platform/",
         "How the self-hosted platform fits together",
       ],
+      [
+        "/blog/claude-managed-agents-vs-a13n-service/",
+        "Compare managed agent deployment boundaries",
+      ],
     ],
   },
   {
@@ -140,6 +144,10 @@ export const useCases: readonly UseCase[] = [
       [
         "/blog/just-in-time-skill-injection/",
         "How skills load at the point of use",
+      ],
+      [
+        "/blog/mcp-vs-skills-vs-acp/",
+        "Choose between MCP, Agent Skills, and ACP",
       ],
       ["/blog/terminal-bench-4-benchmark/", "Terminal-Bench 4 benchmark"],
     ],

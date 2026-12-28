@@ -1,6 +1,6 @@
 ---
 title: How to run a self-hosted AI agent platform
-description: Deploy a13n Service with Docker Compose, split control and worker processes, and test PostgreSQL recovery, workspace access, budgets and sandbox networking.
+description: Start a13n Service with Docker Compose, separate control and worker processes, and follow a Run through checkpoint recovery after a worker crash.
 date: '2026-12-18'
 authors: [a13n team]
 ---
@@ -59,6 +59,12 @@ Kill a disposable staging worker after the upload but before the pointer update.
 
 This protects the conversation history. A ticketing API may already have accepted a request when the worker disappeared. Give ticket creation its own stable business key and query the ticketing system before retrying an uncertain write. Keep that key stable across Attempts.
 
+| Interruption                                    | Authoritative record                                 | Recovery action                                                                                      |
+| ----------------------------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Checkpoint uploaded, pointer update uncommitted | Checkpoint pointer committed in PostgreSQL           | After lease expiry, an eligible replacement Attempt resumes from the committed checkpoint.           |
+| External write has an uncertain outcome         | External system’s record for the stable business key | Look up the effect before retrying; keep the same key across Attempts.                               |
+| Client loses the progress stream                | New session snapshot and persisted Run items         | Reconnect, rebuild the live display, and read saved items for Runs that finished while disconnected. |
+
 ## Separate login, application access and tool credentials
 
 Use [OIDC and role-based access control](/docs/a13n-service/identity/) for people. Register the deployment’s callback with the identity provider, map claims to roles and test with an ordinary user. Organization grants apply across workspaces and add to workspace grants. A narrow workspace role cannot subtract an organization-wide grant.
@@ -92,3 +98,5 @@ Use **Connect to app** for the Service URL and Agent ID. The [SDKs](/docs/a13n-s
 Before upgrading, restore PostgreSQL, object storage and the encryption keys together in an isolated deployment. Read an old conversation, open a referenced artifact and verify a test provider connection. Those three checks exercise different parts of the backup.
 
 By default, `control` and `all` migrate under a PostgreSQL advisory lock. Workers never migrate. If a dedicated job owns migrations, disable `database.auto_migrate` on serving replicas and run the job first. The [operations guide](/docs/a13n-service/operations/) covers readiness, shutdown grace periods and rollout order. Make the interrupted-Run test part of that rehearsal: it verifies the path users depend on when a rollout interrupts real work.
+
+The [self-hosted managed agents use case](/use-cases/self-hosted-managed-agents/) follows a Run from submission to saved results. [Claude Managed Agents and a13n Service](/blog/claude-managed-agents-vs-a13n-service/) compares where each deployment keeps that history and runs its workers.

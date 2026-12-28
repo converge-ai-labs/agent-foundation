@@ -101,3 +101,5 @@ Il faut aussi tenir compte d’un second chemin d’exécution. Un exécutable A
 ## Tester la séparation en changeant un seul côté
 
 Gardez le même serveur de builds et changez d’agent de développement. Demandez aux deux agents de diagnostiquer `c18`. Comparez le commit transmis en argument, l’identité de l’appelant et l’identifiant du build renvoyé ; les agents peuvent choisir des séquences de tests différentes. Gardez ensuite le même agent et révoquez son accès au build. Vérifiez que la recherche suivante échoue sous cette identité et que l’agent signale les éléments qui lui manquent. Ces deux tests vous montrent quelles parties de l’enquête vous pouvez modifier indépendamment.
+
+[Choisir entre MCP, Agent Skills et ACP (en anglais)](/blog/mcp-vs-skills-vs-acp/) compare la frontière de ces deux protocoles avec la procédure décrite dans `SKILL.md`.

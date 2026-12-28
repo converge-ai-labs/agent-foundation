@@ -1,6 +1,6 @@
 ---
 title: Terminal-Bench 4.0 上的 a13n Harness 基准评测
-description: a13n Harness 搭载 GPT-6.1 Sol 运行了 62 项 Terminal-Bench 4.0 任务。本文比较实测通过率，以及在相同缓存假设下估算的推理成本。
+description: a13n 通过了 Terminal-Bench 4.0 的 62 项任务中的 36 项；推理成本按 Codex 逐任务的缓存命中率，在 61 项任务上估算。
 date: '2026-11-03'
 authors: [a13n team]
 report:
@@ -62,3 +62,5 @@ Harbor 0.23.0 为每项任务准备对应的 Docker 容器。评测使用实际�
 可以用 [Harness UI](/docs/zh-CN/a13n-harness-ui/) 交互式完成任务，也可以按 [Harness 文档](/docs/zh-CN/a13n-harness/)把 agent 嵌入 Python 应用。
 
 [完整评测报告](https://github.com/converge-ai-labs/agent-foundation/discussions/1015)包含结果、排除项与费用明细。使用不同模型和任务集的另一组评测见 [a13n Harness 搭配 Kimi K3 的 FrontierHarness Eval 评测](/blog/zh-CN/frontierharness-eval-kimi-k3/)。
+
+[编程 Agent 工作台（英文）](/use-cases/coding-agent-workbench/)展示了交互式工作流程。[什么是 Harness Engineering](/blog/zh-CN/what-is-harness-engineering/)解释了 Harness 如何运行模型循环、检查工具调用并恢复执行。

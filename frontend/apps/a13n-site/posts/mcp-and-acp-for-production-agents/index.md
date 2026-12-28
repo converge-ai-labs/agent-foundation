@@ -101,3 +101,5 @@ There is a second path to account for. A locally launched ACP executable runs on
 ## Test the boundary by changing one side
 
 Keep the build server fixed and switch coding agents. Ask both to diagnose `c18`. Compare the commit argument, caller identity and returned build ID; the agents may choose different test sequences. Then keep the agent fixed and withdraw access to the build. Verify that the next lookup fails under that identity and that the agent reports the missing evidence. Those two tests tell you which parts of the investigation you can change independently.
+
+[Choosing between MCP, Agent Skills, and ACP](/blog/mcp-vs-skills-vs-acp/) puts those two protocol boundaries alongside the runbook in `SKILL.md`.

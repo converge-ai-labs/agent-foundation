@@ -101,3 +101,5 @@ Beachte auch den zweiten Zugriffsweg. Ein lokal gestartetes ACP-Programm läuft 
 ## Teste die Schnittstelle, indem du jeweils nur eine Seite änderst
 
 Lass den Build-Server unverändert und wechsle den Coding-Agenten. Bitte beide Agenten, den Fehler bei `c18` zu diagnostizieren. Vergleiche das Commit-Argument, die Identität des Aufrufers und die zurückgegebene Build-ID. Die Agenten können dabei unterschiedliche Testabfolgen wählen. Behalte anschließend denselben Agenten bei und entziehe ihm den Zugriff auf den Build. Prüfe, ob die nächste Abfrage unter dieser Identität fehlschlägt und der Agent darauf hinweist, dass ihm die nötigen Informationen fehlen. Diese beiden Tests zeigen dir, welche Teile der Fehlersuche du unabhängig voneinander ändern kannst.
+
+[Zwischen MCP, Agent Skills und ACP wählen (Englisch)](/blog/mcp-vs-skills-vs-acp/) stellt die Grenzen der beiden Protokolle dem Ablauf in einer `SKILL.md` gegenüber.

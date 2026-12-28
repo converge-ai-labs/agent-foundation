@@ -1,6 +1,6 @@
 ---
 title: Agent Skills et injection de compétences à la demande
-description: a13n charge les Agent Skills à la demande et fournit la procédure correspondante avant l’exécution d’un appel d’outil. Avec 1 000 compétences, l’injection directe a réduit de 88 à 90 % le nombre total de tokens dans nos tests de workflows.
+description: a13n utilise les déclencheurs de SKILL.md pour suspendre un appel avant examen. Dans des tests avec 1 000 compétences au catalogue, la livraison en ligne a réduit de 88 à 90 % le nombre total de jetons.
 date: '2026-12-11'
 authors:
   - name: Zhongsheng Ji
@@ -32,6 +32,22 @@ Après la validation native des arguments, Harness vérifie les compétences app
 Cette pause est utile lorsque le coût d’un tour de modèle supplémentaire est faible par rapport à celui d’un appel erroné. Une demande de génération de média valide peut quand même lancer un rendu facturable avec le mauvais préréglage ou les mauvaises dimensions. Une CLI de mise en production peut accepter le mauvais profil de déploiement, et les outils spécialisés ou commerciaux peuvent imposer des conventions propres à l’équipe. Les déclencheurs sur les fichiers permettent de rappeler à l’agent les règles de design ou de produit avant qu’il ne modifie les fichiers concernés.
 
 ![Les compétences associées alimentent séparément les instructions et la recherche de correspondances. Les appels liés à une compétence non lue sont mis en pause après la validation des arguments, avant l’examen de la politique, l’approbation et l’exécution.](preflight-gate.svg "Figure 1. Les deux modes mettent l’appel en pause. Pour sa décision suivante, le modèle peut s’appuyer sur la procédure lue dans un fichier ou incluse dans le point de contrôle.")
+
+Cet en-tête de `SKILL.md` fait correspondre le déclencheur à `make site-build` et garde la compétence hors des instructions initiales.
+
+```yaml title=".agents/skills/site-build/SKILL.md"
+---
+name: site-build
+description: Validate the public site build.
+expose-in-instructions: false
+triggers:
+  - shell: [make, site-build]
+---
+```
+
+Un refus explicite est prioritaire. Si un appel qui peut poursuivre correspond à une compétence encore non lue, `reject` indique le fichier à lire et `reject_and_inline` peut inclure la procédure dans la même réponse de suspension. Une fois la lecture faite, le nouvel appel reste soumis aux règles et aux approbations habituelles.
+
+[MCP, Agent Skills et ACP (en anglais)](/blog/mcp-vs-skills-vs-acp/) situe cette étape dans une revue de pull request en lecture seule.
 
 ## Vérifier ce que le modèle voit encore
 

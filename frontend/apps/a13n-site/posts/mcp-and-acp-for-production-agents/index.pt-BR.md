@@ -101,3 +101,5 @@ Há um segundo caminho a considerar. Um executável ACP iniciado localmente roda
 ## Teste os limites da integração mudando um lado de cada vez
 
 Mantenha o servidor de builds e troque de agente de programação. Peça aos dois que diagnostiquem a falha de `c18`. Compare o commit passado como argumento, a identidade de quem fez a chamada e o ID do build retornado. Os agentes podem escolher sequências de testes diferentes. Em seguida, mantenha o mesmo agente e revogue o acesso ao build. Verifique se a próxima consulta com essa identidade falha e se o agente informa quais evidências faltam. Esses dois testes mostram quais partes da investigação você pode mudar de forma independente.
+
+[Como escolher entre MCP, Agent Skills e ACP (em inglês)](/blog/mcp-vs-skills-vs-acp/) compara as fronteiras dos dois protocolos com o procedimento definido em `SKILL.md`.

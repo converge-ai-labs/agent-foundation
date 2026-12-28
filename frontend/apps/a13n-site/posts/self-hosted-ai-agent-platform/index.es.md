@@ -1,6 +1,6 @@
 ---
 title: Cómo operar una plataforma autohospedada de agentes de IA
-description: Despliega a13n Service con Docker Compose, separa los procesos de control y ejecución y prueba la recuperación con PostgreSQL, el acceso al espacio de trabajo, los presupuestos y la red del sandbox.
+description: Inicia a13n Service con Docker Compose, separa el plano de control de los workers y sigue la recuperación de una ejecución tras el fallo de un worker.
 date: '2026-12-18'
 authors: [a13n team]
 ---
@@ -59,6 +59,12 @@ En un entorno de preproducción, detén abruptamente un worker desechable despu�
 
 Esto protege el historial de la conversación. Sin embargo, es posible que una API de gestión de incidencias ya haya aceptado una solicitud cuando el worker deje de funcionar. Asigna una clave de negocio estable a la creación de cada incidencia y consulta el sistema antes de reintentar una escritura cuyo resultado desconoces. Conserva la misma clave en todos los intentos.
 
+| Interrupción                                                      | Registro de referencia                                              | Acción de recuperación                                                                                                              |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Punto de control cargado, actualización del puntero sin confirmar | Puntero confirmado en PostgreSQL                                    | Tras vencer el arrendamiento, un nuevo intento que cumpla los requisitos reanuda desde el punto de control confirmado.              |
+| Resultado incierto de una escritura externa                       | Registro del sistema externo asociado a la clave de negocio estable | Consulta el efecto antes de reintentar y conserva la misma clave entre intentos.                                                    |
+| El cliente pierde el flujo de progreso                            | Nueva instantánea de sesión y elementos de la ejecución guardados   | Reconecta, reconstruye la vista en directo y lee los elementos guardados de las ejecuciones que finalizaron durante la desconexión. |
+
 ## Separa el inicio de sesión, el acceso de las aplicaciones y las credenciales de las herramientas
 
 Para los usuarios, usa [OIDC y el control de acceso basado en roles](/docs/a13n-service/identity/). Registra la URL de retorno del despliegue en el proveedor de identidad, asigna roles según los atributos de identidad y prueba el acceso con un usuario sin privilegios. Los permisos de la organización se aplican a todos los espacios de trabajo y se suman a los de cada espacio. Un rol más limitado en un espacio de trabajo no puede revocar un permiso de toda la organización.
@@ -92,3 +98,5 @@ Usa **Conectar a la aplicación** para obtener la URL de Service y el ID del age
 Antes de actualizar, restaura PostgreSQL, el almacenamiento de objetos y las claves de cifrado en un mismo despliegue aislado. Lee una conversación antigua, abre un artefacto al que haga referencia y verifica la conexión con un proveedor de prueba. Cada comprobación pone a prueba una parte distinta de la copia de seguridad.
 
 De forma predeterminada, `control` y `all` ejecutan las migraciones con un bloqueo consultivo de PostgreSQL. Los workers nunca ejecutan migraciones. Si las gestiona una tarea dedicada, desactiva `database.auto_migrate` en las réplicas que atienden solicitudes y ejecuta primero esa tarea. La [guía de operaciones](/docs/a13n-service/operations/) explica cómo comprobar si el servicio está listo, los períodos de gracia para el apagado y el orden de despliegue. Incluye en el ensayo la prueba de interrupción de una ejecución: así verificarás el mecanismo del que dependen los usuarios si un despliegue interrumpe una tarea real.
+
+El [caso de uso de agentes gestionados en infraestructura propia (en inglés)](/use-cases/self-hosted-managed-agents/) sigue una ejecución desde el envío hasta la lectura de resultados guardados. [Claude Managed Agents y a13n Service (en inglés)](/blog/claude-managed-agents-vs-a13n-service/) compara dónde guarda ese historial cada despliegue y dónde ejecuta sus workers.

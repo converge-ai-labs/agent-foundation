@@ -1,6 +1,6 @@
 ---
 title: Terminal-Bench 4.0 で a13n Harness を評価
-description: a13n Harness で GPT-6.1 Sol を使い、Terminal-Bench 4.0 の 62 タスクを実行しました。実測の合格率と、同じキャッシュ条件で推計した推論コストを比較します。
+description: a13n は Terminal-Bench 4.0 の 62 タスク中 36 件に合格。推論コストは Codex のタスク別キャッシュヒット率を仮定し、61 タスクで推計しました。
 date: '2026-11-03'
 authors: [a13n team]
 report:
@@ -62,3 +62,5 @@ Harbor 0.23.0 でタスクごとに Docker コンテナを準備しました。�
 [Harness UI](https://a13n.dev/docs/a13n-harness-ui/) を使うと、タスクを対話しながら進められます。Python アプリケーションにエージェントを組み込むには、[Harness のドキュメント](https://a13n.dev/docs/a13n-harness/) を参照してください。
 
 結果、除外条件、費用の内訳は[評価レポート全文](https://github.com/converge-ai-labs/agent-foundation/discussions/1015)に記載しています。別のモデルとタスク集合での評価は、[Kimi K3 を使った FrontierHarness Eval での a13n Harness の評価](/blog/ja/frontierharness-eval-kimi-k3/) を参照してください。
+
+[コーディングエージェントのワークベンチ（英語）](/use-cases/coding-agent-workbench/)では、対話的に作業する流れを紹介しています。[ハーネスエンジニアリングとは](/blog/ja/what-is-harness-engineering/)では、モデルの実行ループ、ツール呼び出しの確認、処理の再開をハーネスが担う仕組みを解説しています。

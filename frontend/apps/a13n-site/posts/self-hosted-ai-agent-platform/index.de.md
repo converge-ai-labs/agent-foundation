@@ -1,6 +1,6 @@
 ---
 title: So betreibst du eine selbst gehostete Plattform für KI-Agenten
-description: Stelle a13n Service mit Docker Compose bereit, trenne Control- und Worker-Prozesse und teste die Wiederherstellung mit PostgreSQL, den Workspace-Zugriff, Budgets und das Sandbox-Netzwerk.
+description: Starte a13n Service mit Docker Compose, trenne Steuerung und Worker und verfolge, wie ein Run nach einem Worker-Absturz vom Checkpoint fortgesetzt wird.
 date: '2026-12-18'
 authors: [a13n team]
 ---
@@ -59,6 +59,12 @@ Beende in der Staging-Umgebung einen eigens für den Test gestarteten Worker abr
 
 Damit ist der Gesprächsverlauf geschützt. Eine Ticketing-API könnte beim Ausfall des Workers aber bereits eine Anfrage angenommen haben. Vergib für die Ticketerstellung einen eigenen stabilen fachlichen Schlüssel. Ist der Ausgang eines Schreibvorgangs unklar, frag vor einem erneuten Versuch das Ticketsystem ab. Verwende über alle Attempts hinweg denselben Schlüssel.
 
+| Unterbrechung                                                     | Maßgeblicher Datensatz                                         | Wiederherstellung                                                                                                       |
+| ----------------------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Checkpoint hochgeladen, Zeigeränderung noch nicht festgeschrieben | In PostgreSQL festgeschriebener Checkpoint-Zeiger              | Nach Ablauf der Lease setzt ein zulässiger neuer Attempt beim festgeschriebenen Checkpoint an.                          |
+| Ausgang eines externen Schreibvorgangs unklar                     | Datensatz im externen System zum stabilen fachlichen Schlüssel | Prüfe das Ergebnis vor dem erneuten Versuch und verwende über alle Attempts denselben Schlüssel.                        |
+| Client verliert den Fortschrittsstream                            | Neuer Session-Snapshot und gespeicherte Run-Einträge           | Verbinde dich neu, baue die Live-Ansicht neu auf und lies die Einträge der Runs, die während der Unterbrechung endeten. |
+
 ## Anmeldung, Anwendungszugriff und Tool-Zugangsdaten trennen
 
 Nutze für Personen [OIDC und rollenbasierte Zugriffskontrolle](/docs/a13n-service/identity/). Registriere die Callback-URL deiner Instanz beim Identitätsanbieter, ordne Claims den Rollen zu und teste den Zugriff mit einem normalen Benutzerkonto. Organisationsweite Berechtigungen gelten für alle Workspaces und ergänzen die dort vergebenen Rechte. Eine enger gefasste Workspace-Rolle kann ein organisationsweites Recht nicht entziehen.
@@ -92,3 +98,5 @@ Die Service-URL und die Agenten-ID findest du unter **Connect to app**. Die [SDK
 Stelle vor einem Upgrade PostgreSQL, den Objektspeicher und die Verschlüsselungsschlüssel gemeinsam in einer isolierten Instanz wieder her. Lies ein früheres Gespräch, öffne ein darin referenziertes Artefakt und prüfe die Verbindung zu einem Testanbieter. Mit diesen drei Schritten prüfst du unterschiedliche Teile der Sicherung.
 
 Standardmäßig führen `control` und `all` Migrationen unter einem PostgreSQL Advisory Lock aus. Worker führen nie Migrationen aus. Übernimmt ein eigener Job die Migrationen, deaktiviere `database.auto_migrate` auf den Replikaten, die Anfragen bedienen, und führe den Job zuerst aus. Der [Betriebsleitfaden](/docs/a13n-service/operations/) beschreibt die Prüfung der Betriebsbereitschaft, die Fristen für ein geordnetes Herunterfahren und die Reihenfolge beim Rollout. Teste bei dieser Probe auch einen unterbrochenen Run. Damit prüfst du genau den Ablauf, auf den sich die Nutzer verlassen, wenn ein Rollout laufende Arbeit unterbricht.
+
+Der [Anwendungsfall für selbst gehostete verwaltete Agenten (Englisch)](/use-cases/self-hosted-managed-agents/) verfolgt einen Run von der Einreichung bis zum Abruf gespeicherter Ergebnisse. [Claude Managed Agents und a13n Service (Englisch)](/blog/claude-managed-agents-vs-a13n-service/) vergleicht, wo die Bereitstellungsvarianten den Verlauf speichern und die Worker ausführen.

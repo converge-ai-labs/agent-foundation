@@ -43,6 +43,12 @@ assert first.run_id != second.run_id
 
 O [início rápido offline](/docs/a13n-harness/getting-started/) executa esse ciclo de dois turnos com um modelo determinístico. Para interfaces em tempo real, o [a13n-stream-protocol](/docs/a13n-stream-protocol/) converte observações como trechos incrementais de texto e chamadas de ferramentas em eventos AG-UI. O navegador pode mostrar que um upload começou enquanto o host ainda aguarda a confirmação do resultado.
 
+| Falha observada                                          | Camada do harness          | Como verificar                                                                         |
+| -------------------------------------------------------- | -------------------------- | -------------------------------------------------------------------------------------- |
+| A publicação aponta para o registro errado.              | Prompt e contexto          | Confira as regras de publicação e o destino resolvido na requisição enviada ao modelo. |
+| Uma execução restrita ao build propõe publicar.          | Autorização de ferramentas | Confira a negativa e confirme que o registro não recebeu o pedido de publicação.       |
+| O worker para depois que o registro aceita a publicação. | Checkpoint e recuperação   | Consulte a versão e o hash do artefato no registro antes de tentar de novo.            |
+
 ## Direcione a atenção do modelo no momento da decisão
 
 A engenharia de contexto determina o que chega ao modelo. Dois custos importam: quanto da janela a entrada ocupa e quanto material irrelevante o modelo precisa filtrar para tomar a decisão. Mesmo em cache, um catálogo ocupa espaço no contexto. E até um resumo conciso de um build com falha pode deixar de fora a única linha que aponta para a arquitetura de destino errada.
@@ -91,3 +97,5 @@ Duas avaliações publicadas mostram por que o escopo da medição deve aparecer
 - O [FrontierHarness Eval](/blog/pt-BR/frontierharness-eval-kimi-k3/) registrou 21 sucessos em 30 tarefas selecionadas com o Kimi K3. Três execuções locais do DeepSWE passaram de 3.600 segundos, um limite visível nos dados de referência. A escolha das fases incluídas na medição do tempo afeta a comparação.
 
 Para o agente de publicação, o teste de regressão mais útil talvez seja um único upload interrompido. Ele obriga a explicitar de onde vêm as permissões, o que sobrevive a uma falha e qual observação basta para declarar sucesso.
+
+O [ambiente de trabalho para agentes de programação (em inglês)](/use-cases/coding-agent-workbench/) aplica as mesmas verificações a um fluxo de trabalho em um repositório.

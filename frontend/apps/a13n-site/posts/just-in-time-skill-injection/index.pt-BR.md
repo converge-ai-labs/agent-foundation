@@ -1,6 +1,6 @@
 ---
 title: Agent Skills e injeção de skills sob demanda
-description: O a13n carrega Agent Skills sob demanda e entrega o procedimento correspondente antes de executar a ferramenta. Com 1.000 skills, a entrega direta reduziu o total de tokens em 88–90% nos nossos testes de fluxo de trabalho.
+description: O a13n usa gatilhos em SKILL.md para pausar uma chamada e revisar o procedimento. A entrega inline reduziu o total de tokens em 88–90% em testes com um catálogo de 1.000 skills.
 date: '2026-12-11'
 authors:
   - name: Zhongsheng Ji
@@ -32,6 +32,22 @@ Após a validação nativa dos argumentos, o Harness verifica as skills aplicáv
 Isso é útil quando uma rodada extra do modelo custa pouco em comparação com uma chamada errada. Uma solicitação válida de geração de mídia pode iniciar uma renderização cobrada com dimensões ou predefinições incorretas. CLIs de publicação podem aceitar o perfil de implantação errado, e ferramentas especializadas ou comerciais podem exigir convenções específicas da equipe. Gatilhos de arquivo podem apresentar regras de design ou produto antes que o agente edite os arquivos sujeitos a elas.
 
 ![As skills vinculadas alimentam separadamente a composição das instruções e a verificação dos gatilhos. Skills ainda não lidas pausam a chamada após a validação dos argumentos e antes da avaliação de políticas, da aprovação e da execução.](preflight-gate.svg "Figura 1. Os dois modos de entrega pausam a chamada. Na decisão seguinte, o modelo pode consultar o procedimento lido em arquivo ou recebido diretamente no checkpoint.")
+
+Este cabeçalho de `SKILL.md` reconhece `make site-build` e mantém a skill fora das instruções iniciais.
+
+```yaml title=".agents/skills/site-build/SKILL.md"
+---
+name: site-build
+description: Validate the public site build.
+expose-in-instructions: false
+triggers:
+  - shell: [make, site-build]
+---
+```
+
+Uma negativa explícita tem precedência. Se uma chamada apta a prosseguir coincide com uma skill ainda não lida, `reject` indica o caminho de leitura e `reject_and_inline` pode incluir o procedimento na mesma pausa. Depois da leitura, a nova chamada ainda passa pela política da ferramenta e pelas verificações de aprovação.
+
+[MCP, Agent Skills e ACP (em inglês)](/blog/mcp-vs-skills-vs-acp/) mostra onde essa etapa entra em uma revisão de pull request com acesso somente de leitura.
 
 ## Verifique o que o modelo ainda consegue ver
 

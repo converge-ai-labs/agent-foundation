@@ -58,6 +58,14 @@ Test both sides of that rule with a disposable credential. Fetch an allowed depe
 
 Desktop automation changes the boundary. [Envd computer use](/docs/a13n-envd/computer-use/) requires a supported interactive desktop, disabled Envd OS Sandbox and inherited egress. For an untrusted GUI task, put the desktop in a dedicated outer environment and enforce networking there. A browser signed in to an administrator account brings that authority into reach of the agent’s mouse and keyboard.
 
+| Workload                        | Reachable data                                 | Isolation boundary                                                           | Verification                                                                                                        |
+| ------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Read-only patch inspection      | Selected checkout and diff                     | Read-only mount; no credentials or network needed                            | Read the diff and confirm a test write inside the checkout is denied.                                               |
+| Build with private dependencies | Writable build directory and approved registry | Isolated worker with brokered egress and a read-only registry credential     | Fetch one allowed dependency; confirm an unrelated destination is denied and the process sees only the placeholder. |
+| Signed-in desktop               | Everything the desktop account can reach       | Dedicated desktop in an outer sandbox with scoped account and network policy | Confirm the account can open the reviewed artifact, and unrelated privileged pages are inaccessible.                |
+
+[Computer use for sandboxed agents](/use-cases/computer-use-sandbox-agents/) shows how to move a reviewed artifact between the build and desktop. [Live computer use](/blog/live-computer-use/) describes Guide and Control modes and shows how a user interruption cancels queued desktop actions in Control mode.
+
 ## Measure cold starts at the first useful command
 
 Measure from task admission to the first successful read of a known file in the intended checkout. Record allocation, image preparation, workspace restore and execution readiness separately. A fast create response can precede a long dependency download. Run cold, warm and resumed cases with the same image, repository and region, and report their latency distributions separately.

@@ -1,6 +1,6 @@
 ---
 title: 如何自托管 AI agent 平台
-description: 从 Docker Compose 部署 a13n Service 开始，拆分控制面与工作进程，验证 PostgreSQL 故障恢复、工作空间权限、周期预算和沙箱网络策略。
+description: 用 Docker Compose 启动 a13n Service，分开部署控制面和 Worker，跟踪 Worker 故障后的 Run 检查点恢复。
 date: '2026-12-18'
 authors: [a13n team]
 ---
@@ -59,6 +59,12 @@ a13n-service --config service.toml run --role worker
 
 这套机制保护的是对话历史。进程退出时，外部工单系统可能已经收到了创建请求。给创建工单的操作单独分配一个稳定的业务键，遇到结果不明的写入，重试前先去工单系统查询。即使换了 Attempt，这个业务键也要保持不变。
 
+| 中断情况                     | 以什么记录为准                    | 恢复动作                                                |
+| ---------------------------- | --------------------------------- | ------------------------------------------------------- |
+| 检查点已上传，指针更新未提交 | PostgreSQL 中已提交的检查点指针   | 租约到期后，由符合条件的新 Attempt 从已提交检查点继续。 |
+| 外部写入结果不明             | 外部系统按稳定业务键记录的结果    | 重试前先查询实际结果，各次 Attempt 使用同一个键。       |
+| 客户端进度流断开             | 新的会话快照和已持久化的 Run 条目 | 重连后重建实时画面，读取断开期间已结束 Run 的存档条目。 |
+
 ## 分开管理人员登录、应用访问和工具凭据
 
 人员登录和授权使用 [OIDC 与基于角色的访问控制](/docs/zh-CN/a13n-service/identity/)。在身份提供方登记部署的回调地址，把身份声明映射到角色，再用普通用户账号测试。组织授权覆盖组织下的所有工作空间，与工作空间授权叠加。即使在某个工作空间分配了权限较少的角色，用户从组织获得的权限也仍然有效。
@@ -92,3 +98,5 @@ Service 默认要求供应商、MCP 和 Webhook 地址使用 HTTPS。可信的�
 升级之前，在隔离环境中一起恢复 PostgreSQL、对象存储和加密密钥。读一段旧对话，打开里面引用的附件，再验证一条测试用的供应商连接。三项检查分别覆盖备份的不同部分。
 
 默认情况下，`control` 和 `all` 在 PostgreSQL 咨询锁的保护下执行数据库迁移，`worker` 不负责迁移。如果改用独立迁移任务，就在提供服务的副本上关闭 `database.auto_migrate`，先执行迁移任务。[运维指南](/docs/zh-CN/a13n-service/operations/)列出了就绪检查、优雅停机的等待时间和发布顺序。把中断 Run 的测试也纳入演练，就能验证上线过程中任务被打断后，用户能否接着做完手头的工作。
+
+[自托管 Agent 服务用例（英文）](/use-cases/self-hosted-managed-agents/)展示了 Run 从提交到读取存档结果的流程。[Claude Managed Agents 与 a13n Service](/blog/zh-CN/claude-managed-agents-vs-a13n-service/)对比了各部署方式的历史记录与 Worker 分别放在哪里。

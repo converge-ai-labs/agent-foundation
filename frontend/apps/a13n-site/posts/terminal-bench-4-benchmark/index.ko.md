@@ -1,6 +1,6 @@
 ---
 title: Terminal-Bench 4.0으로 평가한 a13n Harness
-description: GPT-6.1 Sol을 사용하는 a13n Harness로 Terminal-Bench 4.0 과제 62개를 실행했습니다. 실제로 관측한 통과율과 같은 캐시 조건을 가정해 추정한 추론 비용을 비교합니다.
+description: a13n은 Terminal-Bench 4.0 과제 62개 중 36개를 통과했습니다. 추론 비용은 61개 과제에 Codex의 과제별 캐시 적중률을 적용해 추정했습니다.
 date: '2026-11-03'
 authors: [a13n team]
 report:
@@ -62,3 +62,5 @@ Harbor 0.23.0으로 과제별 Docker 컨테이너를 준비했습니다. 실제 
 [Harness UI](https://a13n.dev/docs/a13n-harness-ui/)에서 에이전트와 상호작용하며 과제를 수행할 수 있습니다. [Harness 문서](https://a13n.dev/docs/a13n-harness/)에서는 Python 애플리케이션에 에이전트를 내장하는 방법을 안내합니다.
 
 [전체 평가 보고서](https://github.com/converge-ai-labs/agent-foundation/discussions/1015)에서 평가 결과, 제외 내역, 비용 산정 내역을 확인할 수 있습니다. 다른 모델과 과제 집합으로 진행한 평가 결과는 [Kimi K3와 FrontierHarness Eval로 평가한 a13n Harness](/blog/ko/frontierharness-eval-kimi-k3/)에서 확인할 수 있습니다.
+
+[코딩 에이전트 워크벤치(영어)](/use-cases/coding-agent-workbench/)에서 대화형 작업 흐름을 볼 수 있습니다. [하네스 엔지니어링이란](/blog/ko/what-is-harness-engineering/)은 하네스가 모델 루프를 실행하고 도구 호출을 검토하며 중단된 작업을 재개하는 방식을 설명합니다.

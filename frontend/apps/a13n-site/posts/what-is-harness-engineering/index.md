@@ -43,6 +43,12 @@ assert first.run_id != second.run_id
 
 The [offline quickstart](/docs/a13n-harness/getting-started/) runs the two-turn loop with a deterministic model. For a live interface, [a13n-stream-protocol](/docs/a13n-stream-protocol/) translates observations such as text deltas and tool calls into AG-UI events. A browser can show that an upload started while the host is still waiting for evidence of its outcome.
 
+| Failure observed                                       | Harness layer           | Observable check                                                              |
+| ------------------------------------------------------ | ----------------------- | ----------------------------------------------------------------------------- |
+| The release targets the wrong registry.                | Prompt and context      | Inspect the prepared request for the release rules and the resolved registry. |
+| A build-only Run proposes a publish.                   | Tool authorization      | Check the denial and confirm the registry received no publish request.        |
+| The worker stops after the registry accepts a publish. | Checkpoint and recovery | Look up the version and artifact digest in the registry before retrying.      |
+
 ## Budget attention at the decision point
 
 Context engineering determines what reaches the model. Two costs matter here: how much of the window the input occupies, and how much unrelated material the model must sort through to make this decision. A cached catalog still takes up context. A concise summary of a failed build can still omit the one line that identifies the wrong target architecture.
@@ -91,3 +97,5 @@ Two published evaluations illustrate why the measurement boundary belongs beside
 - [FrontierHarness Eval](/blog/frontierharness-eval-kimi-k3/) recorded 21 passes on 30 selected tasks with Kimi K3. Three local DeepSWE trials ran longer than 3,600 seconds, a cutoff visible in the baseline data. Which phases count toward the clock affects the comparison.
 
 For the release agent, the most useful regression test may be a single interrupted upload. It forces the design to say exactly where authority comes from, what survives a crash and which observation is sufficient to declare success.
+
+The [coding agent workbench](/use-cases/coding-agent-workbench/) applies the same checks to a repository workflow.
