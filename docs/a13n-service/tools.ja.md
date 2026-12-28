@@ -77,6 +77,8 @@ Service のエージェントは、**組み込みツールセット**、**プラ
 
 ### MCP サーバーの候補
 
+設定例は[連携ディレクトリ](https://a13n.dev/integrations/)を参照してください。[GitHub MCP の設定ガイド](https://a13n.dev/integrations/github/)では、Bearer トークンを設定し、プルリクエストの読み取りを確認できます（どちらも英語）。
+
 運用担当者は `service.toml` で、Console に推奨 MCP エンドポイントをあらかじめ表示できます。
 
 ```toml title="service.toml"

@@ -18,6 +18,7 @@ interface LandingCopy {
   stack: [string, string];
   close: string;
   resourceGroups: [string, string, string];
+  useCases: [string, string, string, string];
   resources: [string, string, string, string, string];
   articles: [string, string, string];
 }
@@ -67,6 +68,12 @@ export const landingCopy = {
       "Pick the model, sandbox, web data, and connections for each agent, with your own keys.",
     ],
     close: "Start with the docs, or read the source.",
+    useCases: [
+      "Use cases",
+      "Track a managed agent task",
+      "Verify a sandboxed build on a desktop",
+      "Review a coding agent’s changes",
+    ],
     resourceGroups: [
       "Explore a13n",
       "Documentation",
@@ -116,6 +123,12 @@ export const landingCopy = {
       "用自己的密钥，为每个 AI agent 选择模型、沙箱、网页数据源和连接。",
     ],
     close: "从文档入手，或直接查看源码。",
+    useCases: [
+      "使用场景",
+      "跟踪托管智能体任务",
+      "在桌面验证沙箱产物",
+      "审查编程智能体的变更",
+    ],
     resourceGroups: ["探索 a13n", "文档", "工程博客精选"],
     resources: [
       "a13n Harness",
@@ -173,6 +186,12 @@ export const landingCopy = {
       "エージェントごとにモデル、サンドボックス、Web データ、接続先を選び、自分のキーで利用できます。",
     ],
     close: "ドキュメントやソースコードから始められます。",
+    useCases: [
+      "ユースケース",
+      "マネージドエージェントのタスクを追跡する",
+      "サンドボックスの成果物をデスクトップで検証する",
+      "コーディングエージェントの変更をレビューする",
+    ],
     resourceGroups: ["a13n を知る", "ドキュメント", "技術ブログの注目記事"],
     resources: [
       "a13n Harness",
@@ -223,6 +242,12 @@ export const landingCopy = {
       "에이전트마다 모델, 샌드박스, 웹 데이터, 연결을 선택하고 자체 키를 사용합니다.",
     ],
     close: "문서나 소스 코드부터 살펴볼 수 있습니다.",
+    useCases: [
+      "활용 사례",
+      "관리형 에이전트의 작업 추적",
+      "데스크톱에서 샌드박스 빌드 검증",
+      "코딩 에이전트의 변경 사항 검토",
+    ],
     resourceGroups: ["a13n 둘러보기", "문서", "블로그 추천 글"],
     resources: [
       "a13n Harness",
@@ -285,6 +310,12 @@ export const landingCopy = {
       "Elige el modelo, el sandbox, los datos web y las conexiones de cada agente, con tus propias claves.",
     ],
     close: "Empieza con la documentación o consulta el código fuente.",
+    useCases: [
+      "Casos de uso",
+      "Seguir una tarea de un agente gestionado",
+      "Verificar una compilación aislada en un escritorio",
+      "Revisar los cambios de un agente de programación",
+    ],
     resourceGroups: ["Explora a13n", "Documentación", "Del blog de ingeniería"],
     resources: [
       "a13n Harness",
@@ -340,6 +371,12 @@ export const landingCopy = {
       "Escolha o modelo, o sandbox, os dados da web e as conexões de cada agente usando suas próprias chaves.",
     ],
     close: "Comece pela documentação ou explore o código-fonte.",
+    useCases: [
+      "Casos de uso",
+      "Acompanhar uma tarefa de agente gerenciado",
+      "Verificar um build isolado no desktop",
+      "Revisar alterações de um agente de programação",
+    ],
     resourceGroups: [
       "Explore o a13n",
       "Documentação",
@@ -406,6 +443,12 @@ export const landingCopy = {
       "Wähle Modell, Sandbox, Webdaten und Verbindungen für jeden Agenten und verwende deine eigenen Schlüssel.",
     ],
     close: "Starte mit der Dokumentation oder schau in den Quellcode.",
+    useCases: [
+      "Anwendungsfälle",
+      "Aufgabe eines verwalteten Agenten verfolgen",
+      "Einen isolierten Build am Desktop prüfen",
+      "Änderungen eines Coding-Agenten prüfen",
+    ],
     resourceGroups: [
       "a13n entdecken",
       "Dokumentation",
@@ -472,6 +515,12 @@ export const landingCopy = {
       "Choisissez le modèle, le sandbox, les données web et les connexions de chaque agent avec vos propres clés.",
     ],
     close: "Commencez par la documentation ou explorez le code source.",
+    useCases: [
+      "Cas d’usage",
+      "Suivre une tâche d’agent géré",
+      "Vérifier un build isolé sur un bureau",
+      "Examiner les modifications d’un agent de développement",
+    ],
     resourceGroups: [
       "Découvrir a13n",
       "Documentation",

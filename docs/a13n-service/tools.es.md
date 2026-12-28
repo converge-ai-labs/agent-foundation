@@ -77,6 +77,8 @@ Agrega un proveedor de conectores `composio` en la configuración del espacio de
 
 ### Sugerencias de servidores MCP
 
+Consulta los ejemplos en el [directorio de integraciones](https://a13n.dev/integrations/) o sigue la [guía de GitHub MCP](https://a13n.dev/integrations/github/) para configurar un token bearer y verificar el acceso de lectura a una solicitud de cambios (ambos en inglés).
+
 Los operadores pueden precargar recomendaciones de endpoints MCP en Console mediante `service.toml`:
 
 ```toml title="service.toml"

@@ -77,6 +77,8 @@ Dans les paramètres de l’espace de travail, ajoutez un fournisseur de connect
 
 ### Suggestions de serveurs MCP
 
+Le [répertoire des intégrations](https://a13n.dev/integrations/) propose des exemples de configuration. Le [guide GitHub MCP](https://a13n.dev/integrations/github/) montre comment configurer un jeton Bearer et vérifier l’accès en lecture à une pull request (ressources en anglais).
+
 Les opérateurs peuvent proposer des endpoints MCP dans Console via `service.toml` :
 
 ```toml title="service.toml"

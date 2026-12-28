@@ -9,6 +9,8 @@ Open **Settings → Connections → MCP servers** to add or edit a Model Context
 
 To configure a server from a file, save a **Streamable HTTP** or **stdio** definition under `mcp/` beside `a13n-harness-ui.yaml`. Run `a13n-harness-ui config validate` to check the configuration.
 
+Find ready-to-copy YAML in the [integrations directory](https://a13n.dev/integrations/). For a bearer-token example and a read-only check, see the [GitHub MCP guide](https://a13n.dev/integrations/github/).
+
 ```yaml title="mcp/docs.yaml — Streamable HTTP server"
 schema_version: "2"
 kind: mcp_server

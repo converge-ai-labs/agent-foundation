@@ -9,6 +9,8 @@ Model Context Protocol（MCP）サーバーは、三つの手順で接続でき�
 
 リモートの **Streamable HTTP** またはローカルの **stdio コマンド**のどちらかのトランスポート設定を、`mcp/` に保存します。
 
+そのまま使える YAML は[連携ディレクトリ](https://a13n.dev/integrations/)にあります。Bearer トークンの設定例と読み取り専用の確認手順は、[GitHub MCP の設定ガイド](https://a13n.dev/integrations/github/)を参照してください（どちらも英語）。
+
 ```yaml title="mcp/docs.yaml — Streamable HTTP サーバー"
 schema_version: "2"
 kind: mcp_server

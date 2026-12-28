@@ -5,6 +5,8 @@ description: Service、Harness、Harness UI の実行モデル、状態の保存
 
 Agent Foundation の実行エンジンは **Harness** です。このエンジンには、組み込み用の Python SDK、対話型の開発ワークベンチ（**Harness UI**）、チーム向けのセルフホスト基盤（**Service**）という 3 つの使い方があります。
 
+具体的な作業手順と確認すべき結果は、[a13n のユースケース](https://a13n.dev/use-cases/)（英語）を参照してください。
+
 まず作りたいもの、動かしたいものに合わせて選んでください。
 
 | 目的                                                                   | 必要なもの                                                        | 最初に読むガイド                                                            |

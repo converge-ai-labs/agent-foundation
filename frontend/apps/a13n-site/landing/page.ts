@@ -4,6 +4,7 @@ import {
   esc,
   INTEGRATIONS_PATH,
   languageSwitch,
+  navDocsLink,
   messages,
   OG_HEIGHT,
   OG_WIDTH,
@@ -12,6 +13,7 @@ import {
   postPath,
   rssPath,
   SOCIAL_IMAGE,
+  USE_CASES_PATH,
 } from "../blog/identity.ts";
 import type { Posts } from "../blog/posts.ts";
 import {
@@ -21,6 +23,7 @@ import {
   locales,
   type Locale,
 } from "../src/locales.ts";
+import { codingPath, managedPath, sandboxPath } from "../use-cases/content.ts";
 import { landingCopy } from "./copy.ts";
 
 const GITHUB = "https://github.com/converge-ai-labs/agent-foundation";
@@ -108,10 +111,20 @@ export function landingPage(template: string, locale: Locale, posts: Posts) {
         ]
       : [];
   });
+  const [useCasesTitle, ...outcomes] = copy.useCases;
+  const english =
+    locale === "en"
+      ? ""
+      : ' <span class="resource-language" lang="en" aria-label="English">EN</span>';
+  const useCaseLinks = [managedPath, sandboxPath, codingPath].map(
+    (path, index) =>
+      `<li><a href="${path}">${esc(outcomes[index])}${english}</a></li>`,
+  );
   const resources = `<section class="wrap resources" aria-labelledby="resources-title">
     <h2 id="resources-title">${esc(resourceTitle)}</h2>
     <div class="resource-grid">
       <div><h3>${esc(docsTitle)}</h3><ul>${docSections.map((path, i) => `<li><a href="${docs}${path}">${esc(copy.resources[i])}</a></li>`).join("")}</ul></div>
+      <div><h3><a class="resource-hub" href="${USE_CASES_PATH}">${esc(useCasesTitle)} <span aria-hidden="true">→</span>${english}</a></h3><ul>${useCaseLinks.join("")}</ul></div>
       <div><h3>${esc(blogTitle)}</h3><ul>${links.join("")}
         ${posts.en.length ? `<li><a href="/blog/" hreflang="en">${esc(m.title)} <span aria-hidden="true">→</span></a></li>` : ""}
       </ul></div>
@@ -133,6 +146,8 @@ export function landingPage(template: string, locale: Locale, posts: Posts) {
     brand: m.brand,
     primary: m.primary,
     footer: m.footer,
+    useCases: useCasesTitle,
+    useCasesPath: USE_CASES_PATH,
     integrations: m.integrations,
     integrationsPath: INTEGRATIONS_PATH,
     docs: m.docs,
@@ -176,6 +191,7 @@ export function landingPage(template: string, locale: Locale, posts: Posts) {
   const html = {
     head,
     resources,
+    navDocs: navDocsLink(locale, docs),
     languageSwitch: languageSwitch(locale, locales, homePath),
   };
   return template.replace(/\{\{(\w+)\}\}/g, (_match, key: string) => {

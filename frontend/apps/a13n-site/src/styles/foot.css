@@ -18,7 +18,8 @@
   row-gap: 16px;
   align-items: center;
   column-gap: clamp(16px, 4vw, 28px);
-  font: 400 14px/1 var(--text);
+  font: 400 14px/1.35 var(--text);
+  white-space: nowrap;
   color: var(--muted);
 }
 .foot nav a:hover {
@@ -40,9 +41,8 @@
 
 .resources {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
   align-items: start;
-  gap: clamp(28px, 6vw, 88px);
+  gap: clamp(22px, 3.5vw, 42px);
   padding-block: clamp(44px, 7vw, 88px);
 }
 .resources h2 {
@@ -52,7 +52,7 @@
 }
 .resource-grid {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: clamp(18px, 4vw, 54px);
 }
 .resources h3 {
@@ -76,6 +76,16 @@
   line-height: 1.45;
   text-wrap: pretty;
 }
+.resources .resource-hub {
+  display: inline;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+}
+.resources .resource-hub span:first-of-type {
+  margin-inline-start: 2px;
+  color: var(--indigo);
+}
 .resources a:hover {
   text-decoration: underline;
 }
@@ -84,12 +94,7 @@
   color: var(--muted);
   font: 400 11px var(--mono);
 }
-@media (max-width: 730px) {
-  .resources {
-    grid-template-columns: 1fr;
-  }
-}
-@media (max-width: 390px) {
+@media (max-width: 650px) {
   .resource-grid {
     grid-template-columns: 1fr;
   }

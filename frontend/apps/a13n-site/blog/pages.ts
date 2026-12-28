@@ -6,7 +6,9 @@ import {
   alternates,
   blogPath,
   INTEGRATIONS_PATH,
+  USE_CASES_PATH,
   languageSwitch,
+  navDocsLink,
   ogAlternates,
   messages,
   type Locale,
@@ -31,16 +33,30 @@ const image = (path: string) => ({
   height: OG_HEIGHT,
 });
 
-function breadcrumbs(locale: Locale, directory: boolean, post?: Post) {
+export type SiteSection = "blog" | "integrations" | "use-cases";
+
+function sectionIndex(section: SiteSection, locale: Locale) {
   const m = messages[locale];
+  if (section === "integrations")
+    return { name: m.integrations, path: INTEGRATIONS_PATH };
+  if (section === "use-cases")
+    return { name: m.useCases, path: USE_CASES_PATH };
+  return { name: m.title, path: blogPath(locale) };
+}
+
+function breadcrumbs(
+  locale: Locale,
+  section: SiteSection,
+  path: string,
+  title: string,
+) {
+  const index = sectionIndex(section, locale);
   const crumbs = [
-    { name: m.home, item: `${ORIGIN}${homePath(locale)}` },
-    directory
-      ? { name: m.integrations, item: `${ORIGIN}${INTEGRATIONS_PATH}` }
-      : { name: m.title, item: `${ORIGIN}${blogPath(locale)}` },
+    { name: messages[locale].home, item: `${ORIGIN}${homePath(locale)}` },
+    { name: index.name, item: `${ORIGIN}${index.path}` },
   ];
-  if (post)
-    crumbs.push({ name: post.title, item: `${ORIGIN}${postPath(post)}` });
+  if (path !== index.path)
+    crumbs.push({ name: title, item: `${ORIGIN}${path}` });
   return {
     "@type": "BreadcrumbList",
     inLanguage: locale,
@@ -53,7 +69,9 @@ function breadcrumbs(locale: Locale, directory: boolean, post?: Post) {
 }
 
 interface Head {
-  section?: "blog" | "integrations";
+  section: SiteSection;
+  path: string;
+  client: `/src/${string}.ts`;
   locale: Locale;
   title: string;
   description: string;
@@ -64,7 +82,9 @@ interface Head {
 
 export function htmlPage(
   {
-    section = "blog",
+    section,
+    path,
+    client,
     locale,
     title,
     description,
@@ -75,21 +95,24 @@ export function htmlPage(
   body: string,
 ) {
   const m = messages[locale];
-  const directory = section === "integrations";
   const blog = blogPath(locale);
   const docs = docsPath(locale);
   const localizedPath = (edition: Locale) =>
-    directory
-      ? INTEGRATIONS_PATH
+    section !== "blog"
+      ? path
       : post
         ? postPath({ slug: post.slug, locale: edition })
         : blogPath(edition);
-  const path = localizedPath(locale);
+  const current = (item: SiteSection, href: string) =>
+    section === item
+      ? ` aria-current="${path === href ? "page" : "true"}"`
+      : "";
   const url = `${ORIGIN}${path}`;
   const social = image(path);
-  const alt = directory
-    ? title
-    : `${m.name}${locale === "zh-CN" || locale === "ja" ? "：" : ": "}${post?.title ?? m.tagline}`;
+  const alt =
+    section !== "blog"
+      ? title
+      : `${m.name}${locale === "zh-CN" || locale === "ja" ? "：" : ": "}${post?.title ?? m.tagline}`;
   const articleMeta = post
     ? [
         `    <meta property="article:published_time" content="${esc(post.date)}" />`,
@@ -102,26 +125,26 @@ export function htmlPage(
   // "<" is escaped so a title can never close the script element.
   const structured = JSON.stringify({
     "@context": "https://schema.org",
-    "@graph": [data, breadcrumbs(locale, directory, post)],
+    "@graph": [data, breadcrumbs(locale, section, path, title)],
   }).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html lang="${locale}">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>${esc(title)}</title>
+    <title>${esc(title)} — a13n</title>
     <meta name="description" content="${esc(description)}" />
     <meta name="theme-color" content="#fbfbfd" />
     <link rel="canonical" href="${url}" />
     ${alternates(availableLocales, localizedPath)}
-    <link rel="alternate" type="application/rss+xml" title="${m.name}" href="${ORIGIN}${rssPath(locale)}" />
+    ${section === "blog" ? `<link rel="alternate" type="application/rss+xml" title="${m.name}" href="${ORIGIN}${rssPath(locale)}" />` : ""}
     <script type="application/ld+json">${structured}</script>
     <meta property="og:site_name" content="a13n" />
     <meta property="og:locale" content="${localeInfo[locale].og}" />
     ${ogAlternates(locale, availableLocales)}
     <meta property="og:type" content="${post ? "article" : "website"}" />
     <meta property="og:url" content="${url}" />
-    <meta property="og:title" content="${esc(title)}" />
+    <meta property="og:title" content="${esc(title)} — a13n" />
     <meta property="og:description" content="${esc(description)}" />
     <meta property="og:image" content="${social.url}" />
     <meta property="og:image:type" content="image/png" />
@@ -129,13 +152,13 @@ export function htmlPage(
     <meta property="og:image:height" content="${social.height}" />
     <meta property="og:image:alt" content="${esc(alt)}" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="${esc(title)}" />
+    <meta name="twitter:title" content="${esc(title)} — a13n" />
     <meta name="twitter:description" content="${esc(description)}" />
     <meta name="twitter:image" content="${social.url}" />
     <meta name="twitter:image:alt" content="${esc(alt)}" />
 ${articleMeta}    <link rel="icon" type="image/svg+xml" href="/node_modules/a13n-ui/src/brand/a13n-logo.svg" />
     <link rel="preload" as="font" type="font/woff2" crossorigin href="/node_modules/@fontsource-variable/space-grotesk/files/space-grotesk-latin-wght-normal.woff2" />
-    <script type="module" src="/src/${section}.ts"></script>
+    <script type="module" src="${client}"></script>
   </head>
   <body>
     <header class="nav solid blog-nav">
@@ -144,9 +167,10 @@ ${articleMeta}    <link rel="icon" type="image/svg+xml" href="/node_modules/a13n
         <span class="brand-word">a13n</span>
       </a>
       <nav class="nav-links" aria-label="${m.primary}">
-        <a href="${docs}">${m.docs}</a>
-        <a href="${INTEGRATIONS_PATH}"${directory ? ' aria-current="page"' : ""}>${m.integrations}</a>
-        <a href="${blog}"${directory ? "" : ` aria-current="${post ? "true" : "page"}"`}>${m.title}</a>
+        ${navDocsLink(locale, docs)}
+        <a href="${USE_CASES_PATH}"${current("use-cases", USE_CASES_PATH)}>${m.useCases}</a>
+        <a href="${INTEGRATIONS_PATH}"${current("integrations", INTEGRATIONS_PATH)}>${m.integrations}</a>
+        <a href="${blog}"${current("blog", blog)}>${m.title}</a>
         <a href="${GITHUB}" data-stars>GitHub</a>
         ${languageSwitch(locale, availableLocales, localizedPath, true)}
       </nav>
@@ -157,6 +181,7 @@ ${body}
         <img src="/src/assets/converge-ai-lockup.svg" alt="Converge AI" />
         <nav aria-label="${m.footer}">
           <a href="${docs}">${m.docs}</a>
+          <a href="${USE_CASES_PATH}">${m.useCases}</a>
           <a href="${INTEGRATIONS_PATH}">${m.integrations}</a>
           <a href="${blog}">${m.title}</a>
           <a href="${GITHUB}">GitHub</a>
@@ -231,9 +256,12 @@ export function indexPage(
     </main>`;
   return htmlPage(
     {
+      section: "blog",
+      path,
+      client: "/src/blog.ts",
       locale,
       availableLocales,
-      title: `${m.title} — a13n`,
+      title: m.title,
       description: m.description,
       data: {
         "@type": "Blog",
@@ -326,8 +354,11 @@ ${post.html}
   const url = `${ORIGIN}${path}`;
   return htmlPage(
     {
+      section: "blog",
+      path,
+      client: "/src/blog.ts",
       locale,
-      title: `${post.title} — a13n`,
+      title: post.title,
       description: post.description,
       post,
       availableLocales: post.availableLocales,
@@ -380,6 +411,39 @@ ${post.html}
           url: `${ORIGIN}${blogPath(locale)}`,
           inLanguage: locale,
         },
+      },
+    },
+    body,
+  );
+}
+
+export interface GuidePageMeta {
+  section: Exclude<SiteSection, "blog">;
+  path: string;
+  title: string;
+  description: string;
+}
+
+export function guidePage(
+  meta: GuidePageMeta,
+  body: string,
+  client: Head["client"] = "/src/guide.ts",
+) {
+  return htmlPage(
+    {
+      ...meta,
+      client,
+      locale: "en",
+      availableLocales: ["en"],
+      data: {
+        "@type":
+          meta.path === sectionIndex(meta.section, "en").path
+            ? "CollectionPage"
+            : "WebPage",
+        name: meta.title,
+        description: meta.description,
+        inLanguage: "en",
+        url: `${ORIGIN}${meta.path}`,
       },
     },
     body,

@@ -77,6 +77,8 @@ Service의 에이전트는 **내장 도구 모음**, **플랫폼 도구**, **연
 
 ### 추천 MCP 서버
 
+[연동 디렉터리](https://a13n.dev/integrations/)에서 설정 예시를 확인하거나, [GitHub MCP 가이드](https://a13n.dev/integrations/github/)에 따라 Bearer 토큰을 설정하고 풀 리퀘스트 읽기 권한을 확인하세요(모두 영어).
+
 운영자는 `service.toml`을 통해 Console에 추천 MCP 엔드포인트를 미리 등록할 수 있습니다.
 
 ```toml title="service.toml"

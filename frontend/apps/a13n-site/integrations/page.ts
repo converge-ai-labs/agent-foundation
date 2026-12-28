@@ -1,11 +1,14 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { toHtml } from "hast-util-to-html";
-import { highlightedPre } from "../blog/markdown.ts";
-import { esc, INTEGRATIONS_PATH, ORIGIN } from "../blog/identity.ts";
-import { htmlPage } from "../blog/pages.ts";
+import { esc, INTEGRATIONS_PATH } from "../blog/identity.ts";
+import { guidePage, type GuidePageMeta } from "../blog/pages.ts";
 import type { Integration } from "./catalog.ts";
-import { snippets } from "./snippets.ts";
+import { configTabs, endpointSnippet } from "./config-blocks.ts";
+import {
+  integrationGuidePath,
+  joinGuides,
+  type PublishedGuide,
+} from "./guides.ts";
 
 const contribution =
   "https://github.com/converge-ai-labs/agent-foundation/blob/main/CONTRIBUTING.md#mcp-integrations";
@@ -42,8 +45,7 @@ function filters(group: "source" | "auth", labels: Record<string, string>) {
     .join("")}</div>`;
 }
 
-const copy = `<button class="copy" type="button" aria-live="polite">Copy</button>`;
-async function row(item: Integration) {
+async function row(item: Integration, hasGuide: boolean) {
   const {
     key,
     name,
@@ -59,15 +61,6 @@ async function row(item: Integration) {
     href
       ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer${community ? " ugc" : ""}">${label} <span aria-hidden="true">↗</span></a>`
       : "";
-  const configs = snippets(item);
-  const panels = await Promise.all(
-    configs.map(async ({ label, code, lang, note }, i) => {
-      const sample = lang
-        ? toHtml(await highlightedPre(code, lang))
-        : `<pre><code>${esc(code)}</code></pre>`;
-      return `<section data-format="${i}" aria-label="${label}">${sample}${note ? `<p>${esc(note)}</p>` : ""}</section>`;
-    }),
-  );
   return `<details class="server" id="${key}" data-source="${source}" data-auth="${item.auth}" data-host="${esc(new URL(url).hostname)}">
     <summary>
       <span class="tile" aria-hidden="true">${identity(item)}</span>
@@ -77,62 +70,57 @@ async function row(item: Integration) {
     </summary>
     <div class="setup">
       <div class="info">
-        <div class="snippet endpoint">
-          <div class="bar"><span>Endpoint</span>${copy}</div>
-          <code>${esc(url).replaceAll("/", "/<wbr>")}</code>
-        </div>
+        ${endpointSnippet(url)}
         ${requirements ? `<p>${esc(requirements)}</p>` : ""}
         ${community ? `<p class="disclaimer">Community-submitted. Not verified or endorsed by a13n.</p>` : ""}
         ${documentation_url || a13n_guide_url ? `<div class="vendor">${link(documentation_url, "Vendor docs")}${link(a13n_guide_url, "Vendor guide for a13n")}</div>` : ""}
+        ${hasGuide ? `<div class="vendor"><a href="${integrationGuidePath(key)}">${esc(name)} setup guide <span aria-hidden="true">→</span></a></div>` : ""}
       </div>
-      <div class="snippet configs">
-        <div class="bar">
-          <div class="formats" role="radiogroup" aria-label="Configuration for ${esc(name)}">
-            ${configs.map(({ label }, i) => `<label><input type="radio" class="vh" name="format-${key}" value="${i}"${i === 0 ? " checked" : ""} />${label}</label>`).join("")}
-          </div>
-          ${copy}
-        </div>
-        ${panels.join("")}
-      </div>
+      ${await configTabs(item)}
     </div>
   </details>`;
 }
 
-export async function integrationsPage(entries: Integration[]) {
-  const title = "MCP integrations";
-  const description =
-    "Browse remote MCP servers and copy setup instructions for a13n Console, Service, and Harness UI.";
-  return htmlPage(
-    {
-      section: "integrations",
-      locale: "en",
-      availableLocales: ["en"],
-      title: `${title} — a13n`,
-      description,
-      data: {
-        "@type": "CollectionPage",
-        name: title,
-        description,
-        inLanguage: "en",
-        url: `${ORIGIN}${INTEGRATIONS_PATH}`,
-      },
-    },
+export const integrationsMeta = {
+  section: "integrations",
+  path: INTEGRATIONS_PATH,
+  title: "MCP integrations",
+  description:
+    "Browse remote MCP servers and copy setup instructions for a13n Console, Service, and Harness UI.",
+} satisfies GuidePageMeta;
+
+export async function integrationsPage(
+  entries: Integration[],
+  guides: readonly PublishedGuide[] = joinGuides(entries),
+) {
+  const keys = new Set(guides.map(({ key }) => key));
+  return guidePage(
+    integrationsMeta,
     `<main class="directory wrap">
     <header class="intro">
-      <h1>${title}</h1>
+      <h1>${integrationsMeta.title}</h1>
       <p>Find a remote server. <span>Copy its setup for Console, Service, or Harness UI.</span></p>
       <div class="strip"><span><span>Transport</span> Streamable HTTP</span>${submit}</div>
     </header>
+    ${
+      guides.length
+        ? `<section class="setup-guides" aria-labelledby="setup-guides-title">
+      <h2 id="setup-guides-title">Setup guides</h2>
+      <ul>${guides.map(({ key, integration, summary }) => `<li><a href="${integrationGuidePath(key)}"><strong>${esc(integration.name)} MCP setup <span aria-hidden="true">→</span></strong><span>${esc(summary)}</span></a></li>`).join("")}</ul>
+    </section>`
+        : ""
+    }
     <div class="controls" hidden>
       <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg><input type="search" aria-label="Search servers" placeholder="Name, description, or host" /></label>
       <div class="facets">${filters("source", sources)}${filters("auth", auth)}</div>
     </div>
     <div class="listing">
       <div class="columns"><span role="status">${entries.length} servers</span><span>Source</span><span>Auth</span></div>
-      ${(await Promise.all(entries.map(row))).join("\n")}
+      ${(await Promise.all(entries.map((item) => row(item, item.source === "built-in" && keys.has(item.key))))).join("\n")}
       <div class="empty community" hidden><h2>No community servers yet</h2><p>Publish setup instructions for your remote MCP server here.</p>${submit}</div>
       <div class="empty no-results" hidden><h2>No matching servers</h2><button type="button">Clear search and filters</button></div>
     </div>
   </main>`,
+    "/src/integrations.ts",
   );
 }

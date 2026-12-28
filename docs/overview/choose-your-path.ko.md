@@ -5,6 +5,8 @@ description: Service, Harness, Harness UI의 실행 방식, 상태 저장, 주�
 
 Agent Foundation의 핵심 실행 엔진은 **Harness**입니다. Python SDK를 애플리케이션에 내장하거나, 대화형 작업 환경인 **Harness UI**를 쓰거나, 팀 플랫폼인 **Service**를 셀프 호스팅하는 세 가지 방법이 있습니다.
 
+구체적인 작업 흐름과 확인할 결과는 [a13n 활용 사례](https://a13n.dev/use-cases/)(영어)에서 확인하세요.
+
 먼저 만들거나 실행하려는 작업에 맞춰 시작점을 고르세요.
 
 | 목표                                                     | 준비물                                            | 시작 문서                                                    |

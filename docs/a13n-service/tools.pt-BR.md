@@ -77,6 +77,8 @@ Adicione um provedor de conector `composio` nas configurações do workspace, cr
 
 ### Sugestões de servidores MCP
 
+Veja exemplos no [diretório de integrações](https://a13n.dev/integrations/) ou siga o [guia do GitHub MCP](https://a13n.dev/integrations/github/) para configurar um token Bearer e verificar o acesso de leitura a um pull request (ambos em inglês).
+
 Operadores podem pré-popular endpoints MCP recomendados no Console via `service.toml`:
 
 ```toml title="service.toml"

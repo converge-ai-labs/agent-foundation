@@ -1,0 +1,210 @@
+@import "@fontsource-variable/space-grotesk";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+@import "./base.css";
+@import "./nav.css";
+@import "./foot.css";
+@import "./snippets.css";
+
+.guide {
+  --max: 1080px;
+  padding-block: clamp(102px, 9vw, 148px) clamp(56px, 8vw, 106px);
+  color: var(--ink-2);
+}
+.guide-intro {
+  padding-bottom: clamp(26px, 5vw, 54px);
+}
+.guide-intro h1 {
+  max-width: 17ch;
+  margin: 0;
+  color: var(--ink);
+  font: 500 clamp(35px, 6.4vw, 76px)/1.04 var(--display);
+  letter-spacing: -0.045em;
+  text-wrap: balance;
+}
+.guide-intro > p {
+  max-width: 61ch;
+  margin: 16px 0 0;
+  color: var(--muted);
+  font-size: clamp(16px, 2vw, 20px);
+}
+.guide-trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 20px;
+  font: 500 12px/1.5 var(--mono);
+}
+.guide-trail > span {
+  border-left: 1px solid var(--rule-2);
+  padding-inline-start: 14px;
+  color: var(--muted);
+}
+.guide
+  :is(.guide-trail, .guide-facts, .guide-links, .comparison, .source-list)
+  a:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.guide-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2.45fr);
+  gap: clamp(24px, 5vw, 60px);
+  border-top: 1px solid var(--ink);
+  padding-top: clamp(22px, 3vw, 36px);
+}
+.guide-aside {
+  align-self: start;
+  font-size: 14px;
+}
+.guide-aside p {
+  color: var(--muted);
+}
+.guide-facts {
+  margin: 0;
+}
+.guide-facts > div {
+  border-bottom: 1px solid var(--rule);
+  padding-bottom: 13px;
+}
+.guide-facts > div + div {
+  padding-top: 13px;
+}
+.guide-facts dt,
+.comparison td small,
+.comparison thead {
+  color: var(--muted);
+  font: 500 12px/1.45 var(--mono);
+}
+.guide-facts dd {
+  margin: 4px 0 0;
+}
+.guide-facts code,
+.guide-body :is(li, p) code {
+  font: 0.88em var(--mono);
+  overflow-wrap: anywhere;
+  background: var(--tint);
+  padding: 1px 3px;
+}
+.guide h2 {
+  margin: 0 0 12px;
+  color: var(--ink);
+  font: 600 clamp(22px, 3vw, 30px)/1.2 var(--display);
+  letter-spacing: -0.035em;
+}
+.guide-body p {
+  margin: 0;
+}
+.guide-body section + section:not([data-format]) {
+  margin-top: clamp(28px, 5vw, 48px);
+}
+.guide-body :is(ol, ul):not(.guide-links, .source-list) {
+  padding-inline-start: 23px;
+  margin: 0;
+}
+.guide-body :is(ol, ul):not(.guide-links, .source-list) li {
+  padding-inline-start: 4px;
+}
+.guide-body :is(ol, ul) li + li {
+  margin-top: 8px;
+}
+.guide .snippet + .snippet,
+.guide p + .snippet {
+  margin-top: 12px;
+}
+.guide .configs p {
+  color: var(--muted);
+}
+.guide .endpoint code {
+  overflow-wrap: anywhere;
+}
+.guide-next {
+  margin-top: 32px;
+}
+.guide-links,
+.source-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.guide-links a,
+.source-list a,
+.comparison a {
+  color: var(--indigo);
+  font-weight: 550;
+}
+.guide-links span,
+.source-list a span {
+  white-space: nowrap;
+}
+.guide-aside .guide-links {
+  margin-top: 14px;
+}
+.source-list small,
+.comparison th small {
+  display: block;
+  color: var(--muted);
+  font-weight: 400;
+}
+.comparison table {
+  width: 100%;
+  border-collapse: collapse;
+  border-top: 1px solid var(--ink);
+  text-align: left;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.comparison :is(th, td) {
+  padding: 14px 14px 14px 0;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: top;
+}
+.comparison tbody th {
+  width: 24%;
+  font-size: 16px;
+}
+.comparison th small {
+  margin-top: 4px;
+}
+.comparison td small {
+  display: none;
+}
+
+@media (max-width: 700px) {
+  .guide-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .guide-intro h1 {
+    text-wrap: pretty;
+  }
+  .comparison :is(table, thead, tbody, tr, th, td) {
+    display: block;
+  }
+  .comparison .comparison-head {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .comparison tbody tr {
+    padding-block: 16px;
+    border-bottom: 1px solid var(--rule-2);
+  }
+  .comparison :is(th, td) {
+    padding: 0;
+    border: 0;
+  }
+  .comparison td {
+    margin-top: 11px;
+  }
+  .comparison td small {
+    display: block;
+    margin-bottom: 2px;
+  }
+  .comparison tbody th {
+    width: auto;
+    font-size: 18px;
+  }
+}
