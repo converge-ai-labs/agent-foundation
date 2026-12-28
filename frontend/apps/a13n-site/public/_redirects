@@ -1,9 +1,5 @@
 # Restore known documentation entry URLs without redirecting unknown paths.
 # Both spellings go directly to the canonical trailing-slash page.
-/a13n-service/api-reference/desktop-assistance/view-desktop /docs/a13n-service/api-reference/desktop-assistance/view-desktop/ 301
-/a13n-service/api-reference/desktop-assistance/view-desktop/ /docs/a13n-service/api-reference/desktop-assistance/view-desktop/ 301
-/a13n-service/api-reference/desktop-assistance/complete-assistance /docs/a13n-service/api-reference/desktop-assistance/complete-assistance/ 301
-/a13n-service/api-reference/desktop-assistance/complete-assistance/ /docs/a13n-service/api-reference/desktop-assistance/complete-assistance/ 301
 /a13n-service/api-reference/runs/list-runs /docs/a13n-service/api-reference/runs/list-runs/ 301
 /a13n-service/api-reference/runs/list-runs/ /docs/a13n-service/api-reference/runs/list-runs/ 301
 /a13n-harness/getting-started /docs/a13n-harness/getting-started/ 301
@@ -38,9 +34,10 @@
 
 # @site-page-redirects
 
-# @locale-redirects
+# Canonical locale paths and localized documentation section roots.
+# @locale-static-redirects
 
-# Service API operations renamed since publication keep their old reference URLs.
+# Service API operations renamed or regrouped since publication keep their old URLs.
 # Each pair is the same HTTP method and path in the OpenAPI document.
 /docs/a13n-service/api-reference/agents/compare-revisions /docs/a13n-service/api-reference/agents/compare-agent-revisions/ 301
 /docs/a13n-service/api-reference/agents/compare-revisions/ /docs/a13n-service/api-reference/agents/compare-agent-revisions/ 301
@@ -78,18 +75,74 @@
 /docs/a13n-service/api-reference/agents/validate-revision/ /docs/a13n-service/api-reference/agents/validate-agent/ 301
 /docs/zh-CN/a13n-service/api-reference/agents/validate-revision /docs/zh-CN/a13n-service/api-reference/agents/validate-agent/ 301
 /docs/zh-CN/a13n-service/api-reference/agents/validate-revision/ /docs/zh-CN/a13n-service/api-reference/agents/validate-agent/ 301
-/docs/a13n-service/api-reference/auth/delete-avatar /docs/a13n-service/api-reference/auth/delete-user-avatar/ 301
-/docs/a13n-service/api-reference/auth/delete-avatar/ /docs/a13n-service/api-reference/auth/delete-user-avatar/ 301
-/docs/zh-CN/a13n-service/api-reference/auth/delete-avatar /docs/zh-CN/a13n-service/api-reference/auth/delete-user-avatar/ 301
-/docs/zh-CN/a13n-service/api-reference/auth/delete-avatar/ /docs/zh-CN/a13n-service/api-reference/auth/delete-user-avatar/ 301
-/docs/a13n-service/api-reference/auth/get-avatar /docs/a13n-service/api-reference/auth/get-user-avatar/ 301
-/docs/a13n-service/api-reference/auth/get-avatar/ /docs/a13n-service/api-reference/auth/get-user-avatar/ 301
-/docs/zh-CN/a13n-service/api-reference/auth/get-avatar /docs/zh-CN/a13n-service/api-reference/auth/get-user-avatar/ 301
-/docs/zh-CN/a13n-service/api-reference/auth/get-avatar/ /docs/zh-CN/a13n-service/api-reference/auth/get-user-avatar/ 301
-/docs/a13n-service/api-reference/auth/put-avatar /docs/a13n-service/api-reference/auth/put-user-avatar/ 301
-/docs/a13n-service/api-reference/auth/put-avatar/ /docs/a13n-service/api-reference/auth/put-user-avatar/ 301
-/docs/zh-CN/a13n-service/api-reference/auth/put-avatar /docs/zh-CN/a13n-service/api-reference/auth/put-user-avatar/ 301
-/docs/zh-CN/a13n-service/api-reference/auth/put-avatar/ /docs/zh-CN/a13n-service/api-reference/auth/put-user-avatar/ 301
+/docs/a13n-service/api-reference/auth/change-password /docs/a13n-service/api-reference/tenancy/change-password/ 301
+/docs/a13n-service/api-reference/auth/change-password/ /docs/a13n-service/api-reference/tenancy/change-password/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/change-password /docs/zh-CN/a13n-service/api-reference/tenancy/change-password/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/change-password/ /docs/zh-CN/a13n-service/api-reference/tenancy/change-password/ 301
+/docs/a13n-service/api-reference/auth/create-user-key /docs/a13n-service/api-reference/tenancy/create-user-key/ 301
+/docs/a13n-service/api-reference/auth/create-user-key/ /docs/a13n-service/api-reference/tenancy/create-user-key/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/create-user-key /docs/zh-CN/a13n-service/api-reference/tenancy/create-user-key/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/create-user-key/ /docs/zh-CN/a13n-service/api-reference/tenancy/create-user-key/ 301
+/docs/a13n-service/api-reference/auth/delete-avatar /docs/a13n-service/api-reference/tenancy/delete-user-avatar/ 301
+/docs/a13n-service/api-reference/auth/delete-avatar/ /docs/a13n-service/api-reference/tenancy/delete-user-avatar/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/delete-avatar /docs/zh-CN/a13n-service/api-reference/tenancy/delete-user-avatar/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/delete-avatar/ /docs/zh-CN/a13n-service/api-reference/tenancy/delete-user-avatar/ 301
+/docs/a13n-service/api-reference/auth/delete-user-avatar /docs/a13n-service/api-reference/tenancy/delete-user-avatar/ 301
+/docs/a13n-service/api-reference/auth/delete-user-avatar/ /docs/a13n-service/api-reference/tenancy/delete-user-avatar/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/delete-user-avatar /docs/zh-CN/a13n-service/api-reference/tenancy/delete-user-avatar/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/delete-user-avatar/ /docs/zh-CN/a13n-service/api-reference/tenancy/delete-user-avatar/ 301
+/docs/a13n-service/api-reference/auth/disable-account /docs/a13n-service/api-reference/tenancy/disable-account/ 301
+/docs/a13n-service/api-reference/auth/disable-account/ /docs/a13n-service/api-reference/tenancy/disable-account/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/disable-account /docs/zh-CN/a13n-service/api-reference/tenancy/disable-account/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/disable-account/ /docs/zh-CN/a13n-service/api-reference/tenancy/disable-account/ 301
+/docs/a13n-service/api-reference/auth/get-avatar /docs/a13n-service/api-reference/tenancy/get-user-avatar/ 301
+/docs/a13n-service/api-reference/auth/get-avatar/ /docs/a13n-service/api-reference/tenancy/get-user-avatar/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/get-avatar /docs/zh-CN/a13n-service/api-reference/tenancy/get-user-avatar/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/get-avatar/ /docs/zh-CN/a13n-service/api-reference/tenancy/get-user-avatar/ 301
+/docs/a13n-service/api-reference/auth/get-profile /docs/a13n-service/api-reference/tenancy/get-profile/ 301
+/docs/a13n-service/api-reference/auth/get-profile/ /docs/a13n-service/api-reference/tenancy/get-profile/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/get-profile /docs/zh-CN/a13n-service/api-reference/tenancy/get-profile/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/get-profile/ /docs/zh-CN/a13n-service/api-reference/tenancy/get-profile/ 301
+/docs/a13n-service/api-reference/auth/get-user-avatar /docs/a13n-service/api-reference/tenancy/get-user-avatar/ 301
+/docs/a13n-service/api-reference/auth/get-user-avatar/ /docs/a13n-service/api-reference/tenancy/get-user-avatar/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/get-user-avatar /docs/zh-CN/a13n-service/api-reference/tenancy/get-user-avatar/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/get-user-avatar/ /docs/zh-CN/a13n-service/api-reference/tenancy/get-user-avatar/ 301
+/docs/a13n-service/api-reference/auth/list-account-audit-events /docs/a13n-service/api-reference/tenancy/list-account-audit-events/ 301
+/docs/a13n-service/api-reference/auth/list-account-audit-events/ /docs/a13n-service/api-reference/tenancy/list-account-audit-events/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/list-account-audit-events /docs/zh-CN/a13n-service/api-reference/tenancy/list-account-audit-events/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/list-account-audit-events/ /docs/zh-CN/a13n-service/api-reference/tenancy/list-account-audit-events/ 301
+/docs/a13n-service/api-reference/auth/list-login-sessions /docs/a13n-service/api-reference/tenancy/list-login-sessions/ 301
+/docs/a13n-service/api-reference/auth/list-login-sessions/ /docs/a13n-service/api-reference/tenancy/list-login-sessions/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/list-login-sessions /docs/zh-CN/a13n-service/api-reference/tenancy/list-login-sessions/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/list-login-sessions/ /docs/zh-CN/a13n-service/api-reference/tenancy/list-login-sessions/ 301
+/docs/a13n-service/api-reference/auth/list-user-keys /docs/a13n-service/api-reference/tenancy/list-user-keys/ 301
+/docs/a13n-service/api-reference/auth/list-user-keys/ /docs/a13n-service/api-reference/tenancy/list-user-keys/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/list-user-keys /docs/zh-CN/a13n-service/api-reference/tenancy/list-user-keys/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/list-user-keys/ /docs/zh-CN/a13n-service/api-reference/tenancy/list-user-keys/ 301
+/docs/a13n-service/api-reference/auth/put-avatar /docs/a13n-service/api-reference/tenancy/put-user-avatar/ 301
+/docs/a13n-service/api-reference/auth/put-avatar/ /docs/a13n-service/api-reference/tenancy/put-user-avatar/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/put-avatar /docs/zh-CN/a13n-service/api-reference/tenancy/put-user-avatar/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/put-avatar/ /docs/zh-CN/a13n-service/api-reference/tenancy/put-user-avatar/ 301
+/docs/a13n-service/api-reference/auth/put-user-avatar /docs/a13n-service/api-reference/tenancy/put-user-avatar/ 301
+/docs/a13n-service/api-reference/auth/put-user-avatar/ /docs/a13n-service/api-reference/tenancy/put-user-avatar/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/put-user-avatar /docs/zh-CN/a13n-service/api-reference/tenancy/put-user-avatar/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/put-user-avatar/ /docs/zh-CN/a13n-service/api-reference/tenancy/put-user-avatar/ 301
+/docs/a13n-service/api-reference/auth/redeem-invite-link /docs/a13n-service/api-reference/tenancy/redeem-invite-link/ 301
+/docs/a13n-service/api-reference/auth/redeem-invite-link/ /docs/a13n-service/api-reference/tenancy/redeem-invite-link/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/redeem-invite-link /docs/zh-CN/a13n-service/api-reference/tenancy/redeem-invite-link/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/redeem-invite-link/ /docs/zh-CN/a13n-service/api-reference/tenancy/redeem-invite-link/ 301
+/docs/a13n-service/api-reference/auth/revoke-login-session /docs/a13n-service/api-reference/tenancy/revoke-login-session/ 301
+/docs/a13n-service/api-reference/auth/revoke-login-session/ /docs/a13n-service/api-reference/tenancy/revoke-login-session/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/revoke-login-session /docs/zh-CN/a13n-service/api-reference/tenancy/revoke-login-session/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/revoke-login-session/ /docs/zh-CN/a13n-service/api-reference/tenancy/revoke-login-session/ 301
+/docs/a13n-service/api-reference/auth/revoke-user-key /docs/a13n-service/api-reference/tenancy/revoke-user-key/ 301
+/docs/a13n-service/api-reference/auth/revoke-user-key/ /docs/a13n-service/api-reference/tenancy/revoke-user-key/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/revoke-user-key /docs/zh-CN/a13n-service/api-reference/tenancy/revoke-user-key/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/revoke-user-key/ /docs/zh-CN/a13n-service/api-reference/tenancy/revoke-user-key/ 301
+/docs/a13n-service/api-reference/auth/update-profile /docs/a13n-service/api-reference/tenancy/update-profile/ 301
+/docs/a13n-service/api-reference/auth/update-profile/ /docs/a13n-service/api-reference/tenancy/update-profile/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/update-profile /docs/zh-CN/a13n-service/api-reference/tenancy/update-profile/ 301
+/docs/zh-CN/a13n-service/api-reference/auth/update-profile/ /docs/zh-CN/a13n-service/api-reference/tenancy/update-profile/ 301
 /docs/a13n-service/api-reference/connections/get-app /docs/a13n-service/api-reference/connections/get-connector-app/ 301
 /docs/a13n-service/api-reference/connections/get-app/ /docs/a13n-service/api-reference/connections/get-connector-app/ 301
 /docs/zh-CN/a13n-service/api-reference/connections/get-app /docs/zh-CN/a13n-service/api-reference/connections/get-connector-app/ 301
@@ -142,6 +195,22 @@
 /docs/a13n-service/api-reference/findings/list-analyses/ /docs/a13n-service/api-reference/findings/list-finding-analyses/ 301
 /docs/zh-CN/a13n-service/api-reference/findings/list-analyses /docs/zh-CN/a13n-service/api-reference/findings/list-finding-analyses/ 301
 /docs/zh-CN/a13n-service/api-reference/findings/list-analyses/ /docs/zh-CN/a13n-service/api-reference/findings/list-finding-analyses/ 301
+/docs/a13n-service/api-reference/health/check-realtime-availability-alpha /docs/a13n-service/api-reference/realtime/check-realtime-availability-alpha/ 301
+/docs/a13n-service/api-reference/health/check-realtime-availability-alpha/ /docs/a13n-service/api-reference/realtime/check-realtime-availability-alpha/ 301
+/docs/zh-CN/a13n-service/api-reference/health/check-realtime-availability-alpha /docs/zh-CN/a13n-service/api-reference/realtime/check-realtime-availability-alpha/ 301
+/docs/zh-CN/a13n-service/api-reference/health/check-realtime-availability-alpha/ /docs/zh-CN/a13n-service/api-reference/realtime/check-realtime-availability-alpha/ 301
+/docs/a13n-service/api-reference/health/create-a-realtime-session-ticket-alpha /docs/a13n-service/api-reference/realtime/create-a-realtime-session-ticket-alpha/ 301
+/docs/a13n-service/api-reference/health/create-a-realtime-session-ticket-alpha/ /docs/a13n-service/api-reference/realtime/create-a-realtime-session-ticket-alpha/ 301
+/docs/zh-CN/a13n-service/api-reference/health/create-a-realtime-session-ticket-alpha /docs/zh-CN/a13n-service/api-reference/realtime/create-a-realtime-session-ticket-alpha/ 301
+/docs/zh-CN/a13n-service/api-reference/health/create-a-realtime-session-ticket-alpha/ /docs/zh-CN/a13n-service/api-reference/realtime/create-a-realtime-session-ticket-alpha/ 301
+/docs/a13n-service/api-reference/health/create-realtime-session /docs/a13n-service/api-reference/realtime/create-a-realtime-session-ticket-alpha/ 301
+/docs/a13n-service/api-reference/health/create-realtime-session/ /docs/a13n-service/api-reference/realtime/create-a-realtime-session-ticket-alpha/ 301
+/docs/zh-CN/a13n-service/api-reference/health/create-realtime-session /docs/zh-CN/a13n-service/api-reference/realtime/create-a-realtime-session-ticket-alpha/ 301
+/docs/zh-CN/a13n-service/api-reference/health/create-realtime-session/ /docs/zh-CN/a13n-service/api-reference/realtime/create-a-realtime-session-ticket-alpha/ 301
+/docs/a13n-service/api-reference/health/realtime-availability /docs/a13n-service/api-reference/realtime/check-realtime-availability-alpha/ 301
+/docs/a13n-service/api-reference/health/realtime-availability/ /docs/a13n-service/api-reference/realtime/check-realtime-availability-alpha/ 301
+/docs/zh-CN/a13n-service/api-reference/health/realtime-availability /docs/zh-CN/a13n-service/api-reference/realtime/check-realtime-availability-alpha/ 301
+/docs/zh-CN/a13n-service/api-reference/health/realtime-availability/ /docs/zh-CN/a13n-service/api-reference/realtime/check-realtime-availability-alpha/ 301
 /docs/a13n-service/api-reference/memories/add-mount /docs/a13n-service/api-reference/memories/add-memory-mount/ 301
 /docs/a13n-service/api-reference/memories/add-mount/ /docs/a13n-service/api-reference/memories/add-memory-mount/ 301
 /docs/zh-CN/a13n-service/api-reference/memories/add-mount /docs/zh-CN/a13n-service/api-reference/memories/add-memory-mount/ 301
@@ -240,6 +309,8 @@
 /a13n-service /docs/a13n-service/ 301
 /a13n-stream-protocol /docs/a13n-stream-protocol/ 301
 /environments /docs/environments/ 301
+# Dynamic rules must be last: Cloudflare counts every rule after the first
+# wildcard or placeholder against the dynamic rule limit.
 /a13n-envd/* /docs/a13n-envd/:splat 301
 /a13n-harness/* /docs/a13n-harness/:splat 301
 /a13n-harness-ui/* /docs/a13n-harness-ui/:splat 301
@@ -248,5 +319,5 @@
 /a13n-stream-protocol/* /docs/a13n-stream-protocol/:splat 301
 /environments/* /docs/environments/:splat 301
 /overview/* /docs/overview/:splat 301
-/zh-CN/:section /docs/zh-CN/:section 301
-/zh-CN/:section/* /docs/zh-CN/:section/:splat 301
+# Localized documentation subpaths and case aliases for published editions.
+# @locale-dynamic-redirects
