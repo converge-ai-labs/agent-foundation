@@ -2,19 +2,19 @@ import { toHtml } from "hast-util-to-html";
 import { esc } from "../blog/identity.ts";
 import { highlightedPre } from "../blog/markdown.ts";
 import type { Integration } from "./catalog.ts";
-import { snippets } from "./snippets.ts";
+import { snippets, type SetupOptions } from "./snippets.ts";
 
 const copy = `<button class="copy" type="button" aria-live="polite">Copy</button>`;
 
 export function endpointSnippet(url: string) {
   return `<div class="snippet endpoint">
     <div class="bar"><span>Endpoint</span>${copy}</div>
-    <code>${esc(url).replaceAll("/", "/<wbr>")}</code>
+    <code>${esc(url).replaceAll("/", "/<wbr>").replaceAll("&amp;", "&amp;<wbr>")}</code>
   </div>`;
 }
 
-export async function configTabs(item: Integration) {
-  const configs = snippets(item);
+export async function configTabs(item: Integration, setup?: SetupOptions) {
+  const configs = snippets(item, setup);
   const panels = await Promise.all(
     configs.map(async ({ label, code, lang, note }, i) => {
       const sample = lang

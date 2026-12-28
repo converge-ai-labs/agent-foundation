@@ -9,7 +9,7 @@
 .directory {
   --max: 1080px;
   --tile: 40px;
-  --columns: var(--tile) minmax(0, 1fr) 112px 82px 20px;
+  --columns: var(--tile) minmax(0, 1fr) 112px 118px 20px;
   --gap: 20px;
   --badge-inset: 8px;
   padding-block: clamp(106px, 9vw, 144px) 80px;
@@ -290,7 +290,7 @@
 
 @media (max-width: 900px) {
   .directory {
-    --columns: var(--tile) minmax(0, 1fr) 90px 74px 20px;
+    --columns: var(--tile) minmax(0, 1fr) 90px 118px 20px;
     --gap: 14px;
   }
   .setup {
@@ -405,43 +405,43 @@
 }
 
 .setup-guides {
-  display: grid;
-  grid-template-columns: minmax(130px, 1fr) 4fr;
-  gap: 8px 24px;
-  padding-block: 18px;
+  padding-block: 18px 12px;
   border-bottom: 1px solid var(--rule);
 }
 .setup-guides h2 {
-  align-self: start;
   color: var(--muted);
   font: 550 12px/1.6 var(--mono);
 }
 .setup-guides ul {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 clamp(16px, 3vw, 42px);
   list-style: none;
-  margin: 0;
+  margin: 8px 0 0;
   padding: 0;
 }
 .setup-guides a {
-  display: block;
-  font-size: 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  border-bottom: 1px solid var(--rule);
+  font: 550 14px/1.4 var(--text);
 }
-.setup-guides li + li {
-  margin-top: 12px;
-}
-.setup-guides a strong span {
-  margin-inline-start: 4px;
+.setup-guides a span {
   color: var(--indigo);
 }
-.setup-guides a > span {
-  display: block;
-  color: var(--muted);
+.setup-guides a:hover {
+  color: var(--indigo);
 }
-.setup-guides a:hover strong {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+@media (max-width: 900px) {
+  .setup-guides ul {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 @media (max-width: 560px) {
-  .setup-guides {
-    grid-template-columns: 1fr;
+  .setup-guides ul {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
