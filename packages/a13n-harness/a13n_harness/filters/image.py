@@ -353,8 +353,7 @@ class _ImageSlot:
             if anchor.anchor_id is not None:
                 return [
                     DuplicateImageReminder(
-                        f"<system-reminder>Duplicate image omitted: identical to [image:{anchor.anchor_id}] "
-                        "earlier in the conversation.</system-reminder>"
+                        f"<system-reminder>Duplicate image omitted: identical to [image:{anchor.anchor_id}].</system-reminder>"
                     )
                 ]
             assert configuration is not None
