@@ -1511,20 +1511,30 @@ async def test_live_prepended_request_moves_retained_definition_out_of_replay(re
         await _collect(live)
 
 
-async def test_live_suspended_seed_retains_its_original_definition_prompt():
+@pytest.mark.parametrize("keep", [None, slice(-1, None), slice(0)], ids=["intact", "response-only", "empty"])
+@pytest.mark.parametrize("original", [("Original definition", "Second block"), ()], ids=["prompt", "no-prompt"])
+async def test_live_suspended_seed_retains_its_original_definition_prompt(
+    keep: slice | None, original: tuple[str, ...]
+) -> None:
+    prefix = [SystemPromptPart(text) for text in original]
     state = HarnessState.new(
         message_history=[
-            ModelRequest(parts=[SystemPromptPart("Original definition"), UserPromptPart("start")]),
+            ModelRequest(parts=[*prefix, UserPromptPart("start")]),
             ModelResponse(parts=[TextPart("partial")], state="suspended"),
         ]
     )
-    executable = HarnessBuilder().build(AgentSpec(system_prompt="Revised definition"), output_type=str)
+    executable = HarnessBuilder().build(
+        AgentSpec(system_prompt="Revised definition"),
+        output_type=str,
+        capabilities=() if keep is None else (ProcessHistory(lambda messages: messages[keep]),),
+    )
     model = _Model()
     async with executable.live(model=model, previous_state=state) as live:
         assert model.parameters is not None
         instructions = session_instructions(model.messages, model.parameters)
-        assert instructions.count("Original definition") == 1
+        assert [block for block in instructions.split("\n\n") if block in original] == list(original)
         assert "Revised definition" not in instructions
+        assert (await live.export_state()).message_history == state.message_history
         await live.close()
         await _collect(live)
 

@@ -53,6 +53,7 @@ from pydantic_ai.realtime import (
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolDefinition, ToolDenied
 from pydantic_ai.usage import RequestUsage, RunUsage, UsageLimits
 
+from a13n_harness._context_history import _static_system_prefix
 from a13n_harness._run_stream import HarnessRunStream, _reconcile_system_prompt, _usage_limit_details
 from a13n_harness._usage_pricing import _cost_source, price_response
 from a13n_harness.capabilities.context import _confirm_compaction
@@ -730,19 +731,23 @@ class HarnessLiveStream(HarnessRunStream[None]):
         return await super().export_state()
 
     def _restore_seed_prompt(self, ctx: RunContext[AgentContext], messages: list[ModelMessage]) -> list[ModelMessage]:
-        prompt = self._executable._system_prompt
-        if not prompt:
-            return messages
-        history = self._initial_history
-        if history and isinstance(last := history[-1], ModelResponse) and last.state == "suspended":
+        # Reconciliation already chose the definition, including the original one for a
+        # suspended response. Only an assistant-only seed has no opening to read it from.
+        opening = next((m for m in self._initial_history if isinstance(m, ModelRequest)), None)
+        prefix = (
+            _static_system_prefix(opening)
+            if opening is not None
+            else [SystemPromptPart(text) for text in self._executable._system_prompt]
+        )
+        if not prefix:
+            # A suspended request may have had no prompt. An empty seed would inject the revised one.
+            if not messages and self._executable._system_prompt:
+                return [ModelRequest(parts=[])]
             return messages
         # Native realtime restores dropped revocations after history hooks. Run the same
         # idempotent step first so a restored request cannot displace the standing prompt.
         messages = keep_revocations_after_processing(ctx.messages, messages, deferred_ids=deferred_capability_ids(ctx))
-        opening = next((m for m in history if isinstance(m, ModelRequest)), None)
-        # Only the original definition parts can be replaced. A later system nudge can
-        # become the first part when a history processor drops the opening turn.
-        prefix = list(opening.parts[: len(prompt)]) if opening else [SystemPromptPart(text) for text in prompt]
+        # Match the original parts, not just their text: a later nudge can have the same wording.
         restored: list[ModelMessage] = []
         first_request = True
         for message in messages:
