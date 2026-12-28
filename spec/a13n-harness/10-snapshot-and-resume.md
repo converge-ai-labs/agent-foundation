@@ -243,6 +243,8 @@ Before an ordinary Run, Live session, or explicit compaction passes non-empty im
 
 Reconciliation works on a detached history projection and leaves the imported checkpoint intact. The normalized messages become the Pydantic history for the Run, so a successful ordinary Run exports the current definition's static prompt.
 
+A resumed Live session sends the definition once as standing instructions, even when history processing drops every turn or Pydantic AI restores a capability revocation ahead of the retained turns. The provider seed is a projection: restoring its prefix adds no new message to the checkpoint.
+
 Empty history uses Pydantic AI's native `Agent.from_spec(system_prompt=...)` construction path. System-prompt reconciliation does not reinterpret or merge `ModelRequest.instructions`: static and dynamic instructions retain their native per-request lifecycle.
 
 A provider-suspended response is continuation of an already issued model request rather than a new request. The Host must resume that response with its compatible definition and provider integration; a changed system prompt takes effect only on a later new model request. The Harness does not rewrite a provider-suspended request in place.

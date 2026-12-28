@@ -40,13 +40,14 @@ from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
 from a13n_harness.toolsets import CodeActPolicyToolset, CodeActToolPolicy
 from a13n_harness.usage import ModelUsageRecord, UsageSnapshot
 from pydantic_ai import CallDeferred, RunContext, Tool, ToolReturn
-from pydantic_ai.capabilities import MCP, AbstractCapability, Capability, HandleDeferredToolCalls
+from pydantic_ai.capabilities import MCP, AbstractCapability, Capability, HandleDeferredToolCalls, ProcessHistory
 from pydantic_ai.exceptions import ModelRetry, UserError
 from pydantic_ai.messages import (
     BinaryAudio,
     BinaryContent,
     BinaryImage,
     CachePoint,
+    CapabilityLoadDeltaPart,
     FilePart,
     FunctionToolResultEvent,
     ModelMessage,
@@ -1398,6 +1399,66 @@ async def test_live_processed_seed_sends_definition_prompt_once(keep):
         assert users == {"latest-turn": ["second"], "empty": []}.get(keep, ["first", "second"])
         if keep == "latest-turn":
             assert "Later nudge" in instructions
+        await live.close()
+        await _collect(live)
+
+
+async def test_live_emptied_seed_does_not_checkpoint_a_second_opening() -> None:
+    state = HarnessState.new(
+        message_history=[ModelRequest(parts=[UserPromptPart("first")]), ModelResponse(parts=[TextPart("one")])]
+    )
+    executable = HarnessBuilder().build(
+        AgentSpec(system_prompt="Current definition"), output_type=str, capabilities=(ProcessHistory(lambda _: []),)
+    )
+    async with executable.live(model=_Model(), previous_state=state) as live:
+        await live.send("second", respond=False)
+        checkpoint = await live.export_state()
+        await live.close()
+        await _collect(live)
+
+    model = _Model()
+    revised = HarnessBuilder().build(AgentSpec(system_prompt="Next definition"), output_type=str)
+    async with revised.live(model=model, previous_state=checkpoint) as live:
+        assert model.parameters is not None
+        instructions = session_instructions(model.messages, model.parameters)
+        assert instructions.count("Next definition") == 1
+        assert "Current definition" not in instructions
+        replay = wrap_seeded_system_prompts(model.messages)
+        assert [p.content for m in replay for p in m.parts if isinstance(p, UserPromptPart)] == ["first", "second"]
+        await live.close()
+        await _collect(live)
+    assert [p.content for m in checkpoint.message_history for p in m.parts if isinstance(p, SystemPromptPart)] == [
+        "Current definition"
+    ]
+
+
+@pytest.mark.parametrize("empty", [False, True], ids=["latest-turn", "empty"])
+async def test_live_restored_revocation_keeps_the_standing_prompt(empty: bool) -> None:
+    revocation = CapabilityLoadDeltaPart(unloaded=["lookup"], reloadable=False)
+    state = HarnessState.new(
+        message_history=[
+            ModelRequest(parts=[UserPromptPart("first"), revocation]),
+            ModelResponse(parts=[TextPart("one")]),
+            ModelRequest(parts=[UserPromptPart("second")]),
+            ModelResponse(parts=[TextPart("two")]),
+        ]
+    )
+    executable = HarnessBuilder().build(
+        AgentSpec(system_prompt="Current definition"),
+        output_type=str,
+        capabilities=(
+            Capability(id="lookup", defer_loading=True, instructions="Lookup guidance"),
+            ProcessHistory(lambda messages: [] if empty else messages[-2:]),
+        ),
+    )
+    model = _Model(supports_tool_updates=True)
+    async with executable.live(model=model, previous_state=state) as live:
+        assert model.parameters is not None
+        assert session_instructions(model.messages, model.parameters).count("Current definition") == 1
+        assert [p for m in model.messages for p in m.parts if isinstance(p, CapabilityLoadDeltaPart)] == [revocation]
+        replay = wrap_seeded_system_prompts(model.messages)
+        users = [p.content for m in replay for p in m.parts if isinstance(p, UserPromptPart)]
+        assert users == ([] if empty else ["second"])
         await live.close()
         await _collect(live)
 

@@ -15,6 +15,7 @@ import anyio
 from a13n_logging import get_logger
 from pydantic import TypeAdapter
 from pydantic_ai import RunContext
+from pydantic_ai._capability_loads import deferred_capability_ids, keep_revocations_after_processing
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, Hooks, ValidatedToolArgs, WrapperCapability
 from pydantic_ai.capabilities.abstract import WrapToolExecuteHandler, WrapToolValidateHandler
 from pydantic_ai.exceptions import ModelRetry, RunCancelled, ToolFailed, UsageLimitExceeded, UserError
@@ -730,11 +731,14 @@ class HarnessLiveStream(HarnessRunStream[None]):
 
     def _restore_seed_prompt(self, ctx: RunContext[AgentContext], messages: list[ModelMessage]) -> list[ModelMessage]:
         prompt = self._executable._system_prompt
-        if not messages or not prompt:
+        if not prompt:
             return messages
         history = self._initial_history
         if history and isinstance(last := history[-1], ModelResponse) and last.state == "suspended":
             return messages
+        # Native realtime restores dropped revocations after history hooks. Run the same
+        # idempotent step first so a restored request cannot displace the standing prompt.
+        messages = keep_revocations_after_processing(ctx.messages, messages, deferred_ids=deferred_capability_ids(ctx))
         opening = next((m for m in history if isinstance(m, ModelRequest)), None)
         # Only the original definition parts can be replaced. A later system nudge can
         # become the first part when a history processor drops the opening turn.
@@ -754,6 +758,8 @@ class HarnessLiveStream(HarnessRunStream[None]):
                     message = replace_request_parts(message, [*((part, None) for part in expected), *rest])
             restored.append(message)
         if first_request:
+            # Even a fully trimmed seed is a resume. An empty seed makes native realtime
+            # record a fresh opening in new_messages(), duplicating the canonical prefix.
             restored.insert(0, ModelRequest(parts=prefix))
         return restored
 
