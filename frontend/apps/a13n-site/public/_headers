@@ -10,3 +10,21 @@
 
 /blog/zh-CN/rss.xml
   Content-Type: application/rss+xml; charset=utf-8
+
+/blog/ja/rss.xml
+  Content-Type: application/rss+xml; charset=utf-8
+
+/blog/ko/rss.xml
+  Content-Type: application/rss+xml; charset=utf-8
+
+/blog/es/rss.xml
+  Content-Type: application/rss+xml; charset=utf-8
+
+/blog/pt-BR/rss.xml
+  Content-Type: application/rss+xml; charset=utf-8
+
+/blog/de/rss.xml
+  Content-Type: application/rss+xml; charset=utf-8
+
+/blog/fr/rss.xml
+  Content-Type: application/rss+xml; charset=utf-8

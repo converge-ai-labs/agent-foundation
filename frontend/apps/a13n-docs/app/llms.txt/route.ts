@@ -1,10 +1,9 @@
-import { absoluteLinks } from "@/lib/site";
-import { docsLlms } from "@/lib/source";
+import { docsLlmsIndex } from "@/lib/source";
 
 export const revalidate = false;
 
 export async function GET() {
-  return new Response(absoluteLinks(await docsLlms.index("en")), {
+  return new Response(await docsLlmsIndex(), {
     headers: { "Content-Type": "text/markdown; charset=utf-8" },
   });
 }

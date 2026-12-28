@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -484,6 +484,19 @@ test("a first translation activates its edition without advertising empty blog r
     expect(feed).toContain(`href="https://a13n.dev${rssPath(locale)}"`);
     expect(feed).toContain(
       `<link>https://a13n.dev${postPath(localized)}</link>`,
+    );
+  }
+});
+
+test("every published blog edition declares the RSS content type", async () => {
+  const [posts, headers] = await Promise.all([
+    loadPosts(),
+    readFile(new URL("../public/_headers", import.meta.url), "utf8"),
+  ]);
+  const rules = headers.trim().split(/\n\n+/);
+  for (const locale of blogIndexLocales(posts)) {
+    expect(rules).toContain(
+      `${rssPath(locale)}\n  Content-Type: application/rss+xml; charset=utf-8`,
     );
   }
 });
