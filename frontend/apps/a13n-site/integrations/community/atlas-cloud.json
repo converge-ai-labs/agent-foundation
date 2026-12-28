@@ -1,0 +1,9 @@
+{
+  "key": "atlas-cloud",
+  "name": "Atlas Cloud",
+  "description": "Generate images, videos and 3D models, run speech tasks and chat with 300+ models through one Atlas Cloud account.",
+  "url": "https://mcp.atlascloud.ai/mcp",
+  "auth": "oauth",
+  "documentation_url": "https://github.com/AtlasCloudAI/mcp-server",
+  "requirements": "Requires an Atlas Cloud account; sign in with OAuth in the browser. Generation is billed to that account."
+}
