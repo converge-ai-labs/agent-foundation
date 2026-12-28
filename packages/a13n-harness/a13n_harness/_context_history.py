@@ -145,10 +145,23 @@ def _context_protocol_part(content: str) -> UserPromptPart:
     return UserPromptPart([TextContent(content, metadata={"display": False, "source_id": "a13n.context.protocol"})])
 
 
+def _static_system_prefix(request: ModelRequest) -> list[SystemPromptPart]:
+    """Only the initial definition-owned blocks are standing instructions."""
+    parts: list[SystemPromptPart] = []
+    for part in request.parts:
+        if (
+            not isinstance(part, SystemPromptPart)
+            or part.dynamic_ref is not None
+            or part.scope != "conversation"
+            or part.metadata is not None
+        ):
+            break
+        parts.append(part)
+    return parts
+
+
 def _first_system_parts(messages: list[ModelMessage]) -> list[SystemPromptPart]:
     for message in messages:
         if isinstance(message, ModelRequest):
-            parts = [deepcopy(part) for part in message.parts if isinstance(part, SystemPromptPart)]
-            if parts:
-                return parts
+            return deepcopy(_static_system_prefix(message))
     return []
