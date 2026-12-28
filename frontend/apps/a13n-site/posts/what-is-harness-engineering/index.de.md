@@ -43,6 +43,12 @@ assert first.run_id != second.run_id
 
 Im [Offline-Schnellstart](/docs/a13n-harness/getting-started/) durchläuft ein deterministisches Modell diese beiden Runden. Für eine Live-Oberfläche übersetzt [a13n-stream-protocol](/docs/a13n-stream-protocol/) Beobachtungen wie Textdeltas und Tool-Aufrufe in AG-UI-Ereignisse. So kann der Browser schon den Start eines Uploads anzeigen, während der Host noch auf eine Bestätigung des Ergebnisses wartet.
 
+| Beobachteter Fehler                                                          | Schicht im Harness               | Prüfung                                                                                            |
+| ---------------------------------------------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Das Release geht an die falsche Registry.                                    | Prompt und Kontext               | Prüfe in der Modellanfrage die Releaseregeln und die ermittelte Ziel-Registry.                     |
+| Ein Run, der nur bauen darf, schlägt eine Veröffentlichung vor.              | Tool-Autorisierung               | Prüfe die Ablehnung und stelle fest, dass keine Veröffentlichungsanfrage bei der Registry einging. |
+| Der Worker stoppt, nachdem die Registry die Veröffentlichung angenommen hat. | Checkpoint und Wiederherstellung | Prüfe vor dem erneuten Versuch die Version und den Digest des Artefakts in der Registry.           |
+
 ## Die Aufmerksamkeit des Modells bei jeder Entscheidung gezielt einsetzen
 
 Context Engineering bestimmt, was beim Modell ankommt. Dabei zählen zwei Kostenfaktoren: Wie viel Platz belegt die Eingabe im Kontextfenster? Und wie viel irrelevantes Material muss das Modell für die anstehende Entscheidung durchforsten? Auch ein Katalog aus dem Cache belegt Platz im Kontextfenster. In einer knappen Zusammenfassung eines fehlgeschlagenen Builds kann ausgerechnet die Zeile fehlen, die auf die falsche Zielarchitektur hinweist.
@@ -91,3 +97,5 @@ Zwei veröffentlichte Evaluationen zeigen, warum neben dem Ergebnis auch stehen 
 - Bei [FrontierHarness Eval](/blog/de/frontierharness-eval-kimi-k3/) löste Kimi K3 21 von 30 ausgewählten Aufgaben. Drei lokale DeepSWE-Durchläufe dauerten länger als 3.600 Sekunden. In den Vergleichsdaten ist diese Zeitgrenze erkennbar. Welche Phasen in die Zeitmessung einfließen, beeinflusst den Vergleich.
 
 Für den Release-Agenten ist ein einziger unterbrochener Upload womöglich der aussagekräftigste Regressionstest. Er zwingt dich, schon beim Entwurf genau festzulegen, woher die Berechtigungen kommen, was nach einem Absturz erhalten bleibt und welche Beobachtung als Erfolgsnachweis genügt.
+
+Die [Workbench für Coding-Agenten (Englisch)](/use-cases/coding-agent-workbench/) zeigt diese Prüfungen im Arbeitsablauf eines Repositorys.

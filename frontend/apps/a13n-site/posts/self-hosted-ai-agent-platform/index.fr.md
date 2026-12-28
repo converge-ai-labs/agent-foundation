@@ -1,6 +1,6 @@
 ---
 title: Comment exploiter une plateforme d’agents IA auto-hébergée
-description: Déployez a13n Service avec Docker Compose, séparez les processus de contrôle des workers et testez la reprise avec PostgreSQL, les accès aux espaces de travail, les budgets et les accès réseau du sandbox.
+description: Démarrez a13n Service avec Docker Compose, séparez le plan de contrôle des workers et suivez la reprise d’une exécution depuis son point de contrôle après une panne de worker.
 date: '2026-12-18'
 authors: [a13n team]
 ---
@@ -59,6 +59,12 @@ En préproduction, forcez l’arrêt d’un worker jetable après l’envoi de l
 
 Ce mécanisme protège l’historique de la conversation. Mais au moment de la panne, une API de gestion de tickets peut déjà avoir accepté une requête. Attribuez une clé métier stable à la création de chaque ticket. Si vous ignorez si l’écriture a abouti, interrogez le système de gestion de tickets avant de réessayer. Conservez la même clé d’une tentative à l’autre.
 
+| Interruption                                                     | Source de référence                                               | Action de reprise                                                                                                                    |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Point de contrôle téléversé, mise à jour du pointeur non validée | Pointeur validé dans PostgreSQL                                   | Après expiration du bail, une nouvelle tentative éligible reprend au point de contrôle validé.                                       |
+| Résultat incertain d’une écriture externe                        | Enregistrement du système externe associé à une clé métier stable | Consultez le résultat avant de réessayer et conservez la même clé d’une tentative à l’autre.                                         |
+| Le client perd le flux de progression                            | Nouvel instantané de session et éléments d’exécution persistés    | Reconnectez-vous, reconstruisez l’affichage en direct et lisez les éléments enregistrés des exécutions terminées pendant la coupure. |
+
 ## Distinguer la connexion des utilisateurs, l’accès des applications et les identifiants des outils
 
 Pour les utilisateurs, utilisez [OIDC et le contrôle d’accès par rôle](/docs/a13n-service/identity/). Enregistrez l’URL de rappel du déploiement auprès du fournisseur d’identité, associez les attributs d’identité aux rôles et faites un test avec un compte utilisateur ordinaire. Les droits accordés à l’échelle de l’organisation s’appliquent à tous les espaces de travail et s’ajoutent aux droits propres à chacun. Un rôle plus restrictif dans un espace de travail ne peut pas retirer un droit accordé par l’organisation.
@@ -92,3 +98,5 @@ Cliquez sur **Connecter à une application** pour obtenir l’URL de Service et 
 Avant une mise à niveau, restaurez ensemble PostgreSQL, le stockage objet et les clés de chiffrement dans un déploiement isolé. Consultez une ancienne conversation, ouvrez un artefact qu’elle référence et vérifiez la connexion à un fournisseur de test. Ces trois contrôles portent sur des éléments différents de la sauvegarde.
 
 Par défaut, les rôles `control` et `all` effectuent les migrations sous un verrou consultatif PostgreSQL. Les workers n’effectuent jamais de migration. Si vous confiez les migrations à une tâche dédiée, désactivez `database.auto_migrate` sur les réplicas qui traitent les requêtes et lancez cette tâche en premier. Le [guide d’exploitation](/docs/a13n-service/operations/) détaille les contrôles de disponibilité, les délais de grâce à l’arrêt et l’ordre de déploiement. Intégrez le test d’interruption d’une exécution à cette répétition : il permet de vérifier le mécanisme de reprise dont dépendent les utilisateurs quand un déploiement interrompt une tâche en production.
+
+Le [cas d’usage des agents gérés auto-hébergés (en anglais)](/use-cases/self-hosted-managed-agents/) suit une exécution de sa soumission à la lecture des résultats enregistrés. [Claude Managed Agents et a13n Service (en anglais)](/blog/claude-managed-agents-vs-a13n-service/) compare l’emplacement de l’historique et des workers selon le déploiement.

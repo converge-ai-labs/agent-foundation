@@ -1,6 +1,6 @@
 ---
 title: Agent Skills bei Bedarf laden
-description: a13n lädt Agent Skills bei Bedarf und liefert das passende Runbook, bevor ein Tool-Aufruf ausgeführt wird. Bei 1.000 Skills sank der gesamte Tokenverbrauch in unseren Workflow-Tests durch die Inline-Übermittlung um 88–90 %.
+description: a13n hält mit Triggern in SKILL.md einen Tool-Aufruf zur Prüfung an. In Workflowtests mit einem Katalog von 1.000 Skills sank die Gesamtzahl der Token durch Inline-Bereitstellung um 88–90 %.
 date: '2026-12-11'
 authors:
   - name: Zhongsheng Ji
@@ -32,6 +32,22 @@ Nach der nativen Argumentvalidierung prüft Harness die passenden Skills. Erst d
 Das lohnt sich, wenn eine zusätzliche Modellrunde wenig kostet im Vergleich zu einem falschen Aufruf. Auch eine gültige Anfrage zur Mediengenerierung kann einen kostenpflichtigen Renderauftrag mit dem falschen Preset oder den falschen Abmessungen auslösen. Release-CLIs akzeptieren womöglich das falsche Rollout-Profil. Spezialisierte oder kommerzielle Tools setzen mitunter teamspezifische Konventionen voraus. Datei-Trigger können dem Agenten Design- oder Produktregeln zeigen, bevor er die betroffenen Dateien bearbeitet.
 
 ![Eingebundene Skills dienen getrennt zur Auswahl der Anweisungen und zum Abgleich der Trigger. Bei ungelesenen Treffern pausiert der Aufruf nach der Argumentvalidierung, aber vor Richtlinienprüfung, Freigabe und Ausführung.](preflight-gate.svg "Abbildung 1. Beide Modi halten den Aufruf an. Für die nächste Entscheidung kann das Modell das Runbook aus einer Datei lesen oder direkt aus dem Inline-Checkpoint übernehmen.")
+
+Dieser Frontmatter-Eintrag in `SKILL.md` erfasst `make site-build` und hält den Skill aus den anfänglichen Anweisungen heraus.
+
+```yaml title=".agents/skills/site-build/SKILL.md"
+---
+name: site-build
+description: Validate the public site build.
+expose-in-instructions: false
+triggers:
+  - shell: [make, site-build]
+---
+```
+
+Eine ausdrückliche Ablehnung hat Vorrang. Passt ein ansonsten zulässiger Aufruf zu einem ungelesenen Skill, gibt `reject` den Lesepfad zurück; `reject_and_inline` kann die Anleitung direkt in derselben Antwort liefern. Bei einem erneuten Aufruf nach dem Lesen entscheiden weiterhin die üblichen Richtlinien und Freigaben über die Ausführung.
+
+[MCP, Agent Skills und ACP (Englisch)](/blog/mcp-vs-skills-vs-acp/) zeigt, an welcher Stelle diese Prüfung in einem Pull-Request-Review mit reinem Lesezugriff greift.
 
 ## Prüfen, was das Modell noch sieht
 

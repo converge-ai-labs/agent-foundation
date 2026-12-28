@@ -1,6 +1,6 @@
 ---
 title: 'Terminal-Bench 4.0: benchmarking a13n Harness'
-description: a13n Harness ran 62 Terminal-Bench 4.0 tasks with GPT-6.1 Sol. Compare observed pass rates and inference costs estimated under a common cache assumption.
+description: a13n passed 36 of 62 Terminal-Bench 4.0 tasks; inference cost is estimated on 61 tasks using Codex’s per-task cache-hit assumptions.
 date: '2026-11-03'
 authors: [a13n team]
 report:
@@ -62,3 +62,5 @@ The dataset was Terminal-Bench 4.0.0. Its resource, environment, instruction, an
 Use [Harness UI](https://a13n.dev/docs/a13n-harness-ui/) to work through a task interactively, or follow the [Harness documentation](https://a13n.dev/docs/a13n-harness/) to embed an agent in your Python application.
 
 The [full evaluation report](https://github.com/converge-ai-labs/agent-foundation/discussions/1015) contains the results, exclusions, and accounting. For a different model and task set, see [a13n Harness on FrontierHarness Eval with Kimi K3](/blog/frontierharness-eval-kimi-k3/).
+
+The [coding agent workbench](/use-cases/coding-agent-workbench/) shows the interactive workflow. [What is harness engineering?](/blog/what-is-harness-engineering/) explains how a harness runs the model loop, reviews tool calls, and resumes work.

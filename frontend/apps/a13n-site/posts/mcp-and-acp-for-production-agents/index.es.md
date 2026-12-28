@@ -101,3 +101,5 @@ Hay una segunda vía que debes tener en cuenta. Un ejecutable ACP iniciado local
 ## Comprueba los límites de la integración cambiando un lado a la vez
 
 Mantén el mismo servidor de compilaciones y cambia de agente de programación. Pídeles a ambos que diagnostiquen el fallo de `c18`. Compara el commit que pasan como argumento, la identidad de quien realiza la llamada y el ID de compilación devuelto. Los agentes pueden elegir secuencias de pruebas distintas. Después, mantén el mismo agente y retira el acceso a la compilación. Comprueba que la siguiente consulta con esa identidad falle y que el agente indique qué información le falta. Esas dos pruebas te permiten saber qué partes de la investigación puedes cambiar de forma independiente.
+
+[Cómo elegir entre MCP, Agent Skills y ACP (en inglés)](/blog/mcp-vs-skills-vs-acp/) compara los límites de ambos protocolos con el procedimiento que se documenta en `SKILL.md`.

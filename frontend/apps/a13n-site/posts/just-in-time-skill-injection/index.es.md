@@ -1,6 +1,6 @@
 ---
 title: Agent Skills e inyección de habilidades bajo demanda
-description: a13n carga las Agent Skills bajo demanda y entrega el procedimiento correspondiente antes de ejecutar una llamada a una herramienta. Con 1.000 habilidades, incluir el procedimiento en la propia respuesta redujo el consumo total de tokens entre un 88 y un 90 % en nuestras pruebas de flujos de trabajo.
+description: a13n usa los disparadores de SKILL.md para pausar una llamada y revisarla. La entrega en línea redujo el total de tokens un 88–90 % en pruebas con un catálogo de 1000 habilidades.
 date: '2026-12-11'
 authors:
   - name: Zhongsheng Ji
@@ -32,6 +32,22 @@ Tras la validación nativa de los argumentos, Harness comprueba qué habilidades
 Esto resulta útil cuando un turno adicional del modelo cuesta poco en comparación con una llamada equivocada. Una solicitud válida de generación multimedia puede iniciar un renderizado de pago con un ajuste predefinido o unas dimensiones incorrectas. Las CLI de publicación pueden aceptar un perfil de despliegue equivocado, y las herramientas especializadas o comerciales pueden exigir que se sigan convenciones propias del equipo. Los activadores de archivos pueden mostrar las reglas de diseño o de producto antes de que el agente edite los archivos a los que se aplican.
 
 ![Las habilidades vinculadas alimentan por separado la generación de instrucciones y la búsqueda de coincidencias con los activadores. Si coincide una habilidad sin leer, la llamada se pausa después de validar los argumentos y antes de evaluar las políticas, solicitar aprobación y ejecutar la herramienta.](preflight-gate.svg "Figura 1. Ambos modos de entrega pausan la llamada. Para tomar la siguiente decisión, el modelo puede consultar el procedimiento leído de un archivo o incluido en el resultado que solicita la revisión.")
+
+Estos metadatos de `SKILL.md` hacen que el disparador coincida con `make site-build` y mantienen la habilidad fuera de las instrucciones iniciales.
+
+```yaml title=".agents/skills/site-build/SKILL.md"
+---
+name: site-build
+description: Validate the public site build.
+expose-in-instructions: false
+triggers:
+  - shell: [make, site-build]
+---
+```
+
+Una denegación explícita tiene prioridad. Si una llamada autorizable coincide con una habilidad aún sin leer, `reject` devuelve la ruta de lectura y `reject_and_inline` puede incluir el procedimiento en la misma pausa. Cuando el modelo vuelve a emitir la llamada después de leerlo, se aplican las comprobaciones habituales de política y aprobación.
+
+[MCP, Agent Skills y ACP (en inglés)](/blog/mcp-vs-skills-vs-acp/) muestra dónde encaja este paso en una revisión de pull requests de solo lectura.
 
 ## Comprueba qué sigue viendo el modelo
 

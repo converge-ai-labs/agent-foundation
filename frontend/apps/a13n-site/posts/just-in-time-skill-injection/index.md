@@ -1,6 +1,6 @@
 ---
 title: Agent Skills and just-in-time skill injection
-description: a13n loads Agent Skills on demand and delivers the matching runbook before a tool call executes. At 1,000 skills, inline delivery cut total tokens by 88–90% in our workflow tests.
+description: a13n uses SKILL.md triggers to pause a call for review. Inline delivery cut total tokens by 88–90% in workflow tests with a catalog of 1,000 skills.
 date: '2026-12-11'
 authors:
   - name: Zhongsheng Ji
@@ -32,6 +32,22 @@ After native argument validation, Harness checks applicable skills before policy
 This is useful when the cost of an extra model turn is small compared with the cost of a wrong call. A valid media-generation request can still start a billable render with the wrong preset or dimensions. Release CLIs can accept the wrong rollout profile, and specialized or commercial tools can require team-specific conventions. File triggers can bring design or product rules into view before an agent edits the files they govern.
 
 ![Bound skills feed instruction projection and trigger matching separately. Unread matches pause after argument validation, before policy, approval, and execution.](preflight-gate.svg "Figure 1. Both delivery modes pause the call. The next model decision can use the runbook from a file read or from the inline checkpoint.")
+
+This `SKILL.md` front matter matches `make site-build` without adding the skill to the initial instructions.
+
+```yaml title=".agents/skills/site-build/SKILL.md"
+---
+name: site-build
+description: Validate the public site build.
+expose-in-instructions: false
+triggers:
+  - shell: [make, site-build]
+---
+```
+
+An explicit deny takes precedence. For an eligible call with an unread match, `reject` returns the read target; `reject_and_inline` can include the procedure in the same pause. When the model reissues the call after reading, the usual policy and approval checks still control execution.
+
+[MCP, Agent Skills, and ACP](/blog/mcp-vs-skills-vs-acp/) shows where that review step sits in a read-only pull request workflow.
 
 ## Check what the model can still see
 

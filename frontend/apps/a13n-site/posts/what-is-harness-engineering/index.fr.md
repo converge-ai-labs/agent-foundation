@@ -43,6 +43,12 @@ assert first.run_id != second.run_id
 
 Le [démarrage rapide hors ligne](/docs/a13n-harness/getting-started/) exécute cette boucle en deux tours avec un modèle déterministe. Pour une interface en temps réel, [a13n-stream-protocol](/docs/a13n-stream-protocol/) convertit des observations comme les fragments de texte et les appels d’outils en événements AG-UI. Le navigateur peut donc afficher le début d’un transfert alors que l’hôte attend encore une preuve de son résultat.
 
+| Défaillance observée                                                      | Couche du harness            | Vérification                                                                                |
+| ------------------------------------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------- |
+| La publication vise le mauvais registre.                                  | Instructions et contexte     | Vérifiez les règles de publication et le registre retenu dans la requête envoyée au modèle. |
+| Une exécution limitée à la compilation propose de publier.                | Autorisation des outils      | Vérifiez le refus et confirmez que le registre n’a reçu aucune demande de publication.      |
+| Le worker s’arrête après l’acceptation de la publication par le registre. | Point de contrôle et reprise | Consultez la version et l’empreinte de l’artefact dans le registre avant de réessayer.      |
+
 ## Ménager l’attention au moment de la décision
 
 L’ingénierie de contexte détermine ce qui parvient au modèle. Deux coûts entrent en jeu : la place qu’occupe l’entrée dans la fenêtre de contexte et la quantité de contenu sans rapport que le modèle doit trier pour prendre sa décision. Même en cache, un catalogue occupe de la place. Même concis, le résumé d’un build en échec peut passer sous silence la ligne qui révèle que l’architecture cible n’est pas la bonne.
@@ -91,3 +97,5 @@ Deux évaluations publiées montrent pourquoi il faut préciser le périmètre d
 - [FrontierHarness Eval](/blog/fr/frontierharness-eval-kimi-k3/) a enregistré 21 réussites sur 30 tâches sélectionnées avec Kimi K3. Trois essais locaux de DeepSWE ont dépassé 3 600 secondes, un seuil visible dans les données de référence. Le choix des phases incluses dans le chronométrage influe sur la comparaison.
 
 Pour l’agent de publication, le test de régression le plus utile tient peut-être à un seul envoi interrompu. Il oblige à préciser d’où viennent les autorisations, ce qui survit à une panne et quelle observation suffit à déclarer la réussite.
+
+[L’espace de travail pour agents de développement (en anglais)](/use-cases/coding-agent-workbench/) applique les mêmes vérifications au travail sur un dépôt.
