@@ -9,7 +9,7 @@ Own user communication, the review decision, and the handoff. Keep implementatio
 
 ## Align Scope and Delivery
 
-Before dispatching, clarify material ambiguities in the outcome, non-goals, acceptance criteria, compatibility boundaries, or authorization. Consider [pair design](../coordinate-pair-design/SKILL.md) when unresolved architecture or product decisions benefit from collaboration. Choose the implementation worker separately for engineering fit: use available Agent and Model task guidance, repository access, tools, and relevant context.
+Before dispatching, clarify material ambiguities in the outcome, non-goals, acceptance criteria, compatibility boundaries, or authorization. Consider `coordinate-pair-design` when unresolved architecture or product decisions benefit from collaboration. Choose the implementation worker separately for engineering fit: use available Agent and Model task guidance, repository access, tools, and relevant context.
 
 Read the repository's contributor and agent guides, PR template, and worktree and PR skills. Give the worker a short brief covering:
 
@@ -39,7 +39,7 @@ By default, review the reported candidate and PR presentation together while rea
 - Inspect the committed diff (`git diff origin/main...HEAD` for an `origin/main` base), or the actual local diff if the candidate is uncommitted. Use a shareable diff and check output if you cannot read the checkout directly. Check the root cause, scope, affected contracts, tests, docs, and required rendered UI or other evidence. Check for stray changes and sensitive content.
 - For a published candidate, confirm the repository, base, and head, and match the remote head SHA to the reviewed commit. Check the title, template, truthful checklist marks, validation evidence, labels, draft or ready state, and current CI for that head.
 
-For high-risk, cross-cutting, security, persistence, or concurrency changes, get an independent review and run it alongside your own when possible. The [pair review](../coordinate-pair-review/SKILL.md) Skill can guide that collaboration. The Coordinator owns the review decision.
+For high-risk, cross-cutting, security, persistence, or concurrency changes, get an independent review and run it alongside your own when possible. `coordinate-pair-review` can guide that collaboration. The Coordinator owns the review decision.
 
 Send material code, test, and PR metadata fixes to the same worker and worktree in one consolidated follow-up. Recheck affected validation, the updated remote head, and its checks. Mark an approved draft ready when ready delivery was authorized, then inspect checks for that head. Check actual remote state before retrying an uncertain push or PR operation.
 
