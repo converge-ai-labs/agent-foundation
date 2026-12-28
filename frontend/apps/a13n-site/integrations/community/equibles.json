@@ -2,7 +2,7 @@
   "key": "equibles",
   "name": "Equibles",
   "description": "Research stocks: financial statements, SEC filings with cited passages, earnings call transcripts, 13F holders, insider trades, estimates, options and prices.",
-  "url": "https://mcp.equibles.com/mcp",
+  "url": "https://mcp.equibles.com/mcp?auth=oauth",
   "auth": "oauth",
   "documentation_url": "https://equibles.com/docs/mcp",
   "requirements": "Requires an Equibles account; sign in with OAuth in the browser. The free plan allows 100 requests a day and some data needs a paid plan. Some tools change your portfolios and watchlists, so review permissions for write tools."
