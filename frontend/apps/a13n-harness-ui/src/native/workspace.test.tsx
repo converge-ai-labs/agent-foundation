@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { ToolCall } from "../conversations/tool-call";
 import { MessageText } from "../conversations/message-text";
+import { Composer, ComposerDrafts } from "../conversations/composer";
+import { ThreadDraft } from "../conversations/draft";
 import {
   cleanup,
   act,
@@ -292,6 +294,7 @@ function setup(
   },
   threadRole?: Schema<"ThreadSummary">["role"],
   narrow = false,
+  threadFields?: Partial<Schema<"ThreadSummary">>,
 ) {
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: narrow && /max-width/.test(query),
@@ -406,6 +409,7 @@ function setup(
                                           : currentProject,
                                       ...chatConfiguration,
                                     },
+                                    ...threadFields,
                                   },
                                 }
                               : url === "/api/schedules/summary"
@@ -716,15 +720,34 @@ it("adds files through the new-tab picker in one strip and closes views without 
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: "first.txt - Unsaved" }));
   const editor = await screen.findByText("Editor /native/first.txt");
-  fireEvent.click(
-    screen.getByRole("button", { name: "Close tab: second.txt" }),
+  const secondTab = within(strip).getByRole("tab", { name: "second.txt" });
+  const mouseDown = new MouseEvent("mousedown", {
+    button: 1,
+    bubbles: true,
+    cancelable: true,
+  });
+  fireEvent(secondTab, mouseDown);
+  expect(mouseDown.defaultPrevented).toBe(true);
+  fireEvent(
+    secondTab,
+    new MouseEvent("auxclick", { button: 2, bubbles: true }),
   );
+  expect(secondTab.isConnected).toBe(true);
+  fireEvent(
+    secondTab,
+    new MouseEvent("auxclick", { button: 1, bubbles: true }),
+  );
+  expect(secondTab.isConnected).toBe(false);
   expect(screen.getByText("Editor /native/first.txt")).toBe(editor);
   expect(
     screen.getByRole("button", { name: "Close supporting panel" }),
   ).toBeTruthy();
-  fireEvent.click(
-    screen.getByRole("button", { name: "Close tab: first.txt - Unsaved" }),
+  const unsavedTab = within(strip).getByRole("tab", {
+    name: "first.txt - Unsaved",
+  });
+  fireEvent(
+    unsavedTab,
+    new MouseEvent("auxclick", { button: 1, bubbles: true }),
   );
   expect(screen.queryByRole("tablist", { name: "Workspace views" })).toBeNull();
   fireEvent.click(
@@ -2471,6 +2494,102 @@ it("reports only the visible active workspace tab to Apps", async () => {
   });
   fireEvent.click(screen.getByRole("button", { name: "New tab" }));
   expect(activeTab).toHaveBeenLastCalledWith(undefined);
+});
+
+it.each(["coordinator", "worker"] as const)(
+  "opens a side question from the %s header and /btw composer",
+  async (role) => {
+    const draft = new ThreadDraft();
+    const { post } = setup(
+      "/threads/current",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      <ComposerDrafts value={new Map([["current", draft]])}>
+        <Composer
+          threadId="current"
+          local
+          activity={{ state: "inactive", available_actions: [] }}
+          profile={{ display_name: "Alice", color: "#2563eb" }}
+          unauthorized={() => {}}
+          reconcile={() => {}}
+        />
+      </ComposerDrafts>,
+      undefined,
+      undefined,
+      undefined,
+      role,
+      true,
+    );
+    post.mockResolvedValue({
+      data: {
+        kind: "side",
+        epoch: "process",
+        revision: 1,
+        side: { side_id: "side-one", turn_id: null, messages: [] },
+      },
+    });
+    try {
+      const header = await screen.findByRole("button", {
+        name: "Ask a side question",
+      });
+      fireEvent.click(header);
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Back to main" }),
+      );
+      expect(post.mock.calls[0]?.[1].body).toEqual({
+        question: null,
+        fresh: false,
+      });
+
+      act(() =>
+        draft.doc.getText("text").insert(0, "/btw what did we decide?"),
+      );
+      const send = screen
+        .getAllByRole("button", { name: "Ask a side question" })
+        .find((button) => !button.hasAttribute("data-side-trigger"))!;
+      fireEvent.click(send);
+      await screen.findByRole("textbox", { name: "Side question" });
+      expect(post.mock.calls[1]).toEqual([
+        "/api/threads/{thread_id}/side",
+        expect.objectContaining({
+          body: { question: "what did we decide?", fresh: true },
+        }),
+      ]);
+    } finally {
+      draft.doc.destroy();
+    }
+  },
+);
+
+it.each([
+  { archived: true },
+  { app_id: "app-one" },
+  { memory_scope: "global" },
+  { parent_thread_id: "parent" },
+  { schedule_id: "schedule-one" },
+])("hides the side header control for %o", async (fields) => {
+  setup(
+    "/threads/current",
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    "ordinary",
+    false,
+    fields,
+  );
+  await screen.findByRole("heading", { name: "Current chat" });
+  expect(
+    screen.queryByRole("button", { name: "Ask a side question" }),
+  ).toBeNull();
 });
 
 it("reports an active side in the header even after Back to main", async () => {

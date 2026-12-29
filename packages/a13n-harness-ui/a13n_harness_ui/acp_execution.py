@@ -421,6 +421,10 @@ def _message_key(message: ModelMessage) -> str:
     return sha256(ModelMessagesTypeAdapter.dump_json([message])).hexdigest()
 
 
+def acp_session_covers_history(session: AcpSessionState, history: Sequence[ModelMessage]) -> bool:
+    return bool(session.prompted and history and session.synced_message_key == _message_key(history[-1]))
+
+
 def _prior_conversation(history: Sequence[ModelMessage], session: AcpSessionState) -> tuple[str, ...]:
     synced = min(session.synced_messages, len(history))
     if synced and _message_key(history[synced - 1]) != session.synced_message_key:
@@ -433,10 +437,14 @@ def _prior_conversation(history: Sequence[ModelMessage], session: AcpSessionStat
             ),
             0,
         )
+    return visible_conversation_context(history[synced:])
+
+
+def visible_conversation_context(history: Sequence[ModelMessage]) -> tuple[str, ...]:
     lines: list[str] = []
     remaining = 8000
-    summary = restored_history_summary(history[synced:])
-    for message in reversed(history[synced:][-64:]):
+    summary = restored_history_summary(history)
+    for message in reversed(history[-64:]):
         if isinstance(message, ModelRequest):
             if (message.metadata or {}).get("a13n.context") in {"handoff", "compaction"}:
                 continue

@@ -517,7 +517,7 @@ async def test_active_side_turn_blocks_archive_until_it_settles(tmp_path, monkey
         await _age(app, identity, now)
         entered, release = Event(), Event()
 
-        def side_factory(_thread, _idle_acp_source):
+        async def side_factory(_thread, _idle_acp_source):
             async def prepare(_side):
                 async def send(_question, _emit):
                     entered.set()

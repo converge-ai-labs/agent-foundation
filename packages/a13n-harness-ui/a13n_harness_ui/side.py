@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
@@ -34,6 +34,7 @@ SIDE_BOUNDARY = (
     "Do not continue its task, edit files, or call tools. Answer the side question concisely from context."
 )
 _IDLE_SECONDS = 1800
+_CANCEL_GRACE_SECONDS = 3
 
 
 class SideQuestion(BaseModel):
@@ -146,6 +147,13 @@ class SideRunner:
     send: Callable[[str, Callable[[str], None]], Awaitable[None]]
     close: Callable[[], Awaitable[None]] | None = None
     cancel: Callable[[], Awaitable[bool]] | None = None
+    available: Callable[[], bool] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SideBoundary:
+    continuation_id: str | None
+    prepare: Callable[[SideSession], Awaitable[SideRunner]]
 
 
 @dataclass(slots=True)
@@ -213,9 +221,8 @@ class SideSessionManager:
         parent_id: str,
         question: str | None,
         *,
-        prepare: Callable[[SideSession], Awaitable[SideRunner]],
+        pin: Callable[[], Awaitable[SideBoundary]],
         fresh: bool = False,
-        forked_continuation_id: str | None = None,
     ) -> SideFrame:
         while True:
             parent = self._parents.setdefault(parent_id, _Parent(revision=self._revision))
@@ -229,6 +236,13 @@ class SideSessionManager:
                         return self._frame(parent).model_copy(update={"accepted": False})
                     if previous.task is not None:
                         raise HarnessUiError("This side question is still running.", code="side_turn_conflict")
+                try:
+                    boundary = await pin()
+                except BaseException:
+                    if previous is None and not parent.listeners:
+                        del self._parents[parent_id]
+                    raise
+                if previous is not None:
                     previous.closing = True
                     if previous.expire is not None:
                         previous.expire.cancel()
@@ -239,7 +253,9 @@ class SideSessionManager:
                         parent.side = None
                         self._publish(parent)
                         raise
-                side = parent.side = SideSession(prepare=prepare, forked_continuation_id=forked_continuation_id)
+                side = parent.side = SideSession(
+                    prepare=boundary.prepare, forked_continuation_id=boundary.continuation_id
+                )
                 if question and question.strip():
                     self._send(parent_id, parent, side, question.strip(), accepted=True if fresh else None)
                 else:
@@ -276,6 +292,7 @@ class SideSessionManager:
 
         async def run() -> None:
             try:
+                await self._retire_disconnected_runner(side)
                 if side.runner is None:
                     assert side.prepare is not None
                     side.runner = await side.prepare(side)
@@ -286,6 +303,8 @@ class SideSessionManager:
                 side.error = str(exc)
             except Exception:
                 side.error = "The model could not answer this side question. Try again."
+            finally:
+                await self._retire_disconnected_runner(side)
 
         task = side.task = asyncio.create_task(run(), name=f"side-turn:{side.turn_id}")
 
@@ -320,6 +339,14 @@ class SideSessionManager:
             return self._frame(parent)
 
     @staticmethod
+    async def _retire_disconnected_runner(side: SideSession) -> None:
+        runner = side.runner
+        if runner is not None and runner.available is not None and not runner.available():
+            side.runner = None
+            if runner.close is not None:
+                await runner.close()
+
+    @staticmethod
     async def _cancel_turn(side: SideSession) -> None:
         task = side.task
         assert task is not None
@@ -328,7 +355,7 @@ class SideSessionManager:
             from acp import RequestError
 
             try:
-                async with asyncio.timeout(3):
+                async with asyncio.timeout(_CANCEL_GRACE_SECONDS):
                     if await side.runner.cancel():
                         await asyncio.shield(task)
                         return
@@ -430,32 +457,29 @@ def native_runner(side: SideSession, prefix: PrefixSnapshot, *, prepared_turn: b
 
 
 async def acp_side_runner(
-    connect: Callable[[], AbstractAsyncContextManager[AcpSessionRuntime]],
-    fork: Callable[[AcpSessionRuntime], Awaitable[None]],
+    connect: AbstractAsyncContextManager[tuple[AcpSessionRuntime, tuple[str, ...]]],
 ) -> SideRunner:
     from a13n_harness.acp import AcpError, AcpRunBinding
-    from acp import RequestError, schema
+    from acp import schema
 
-    ready: asyncio.Future[AcpSessionRuntime] = asyncio.get_running_loop().create_future()
+    ready: asyncio.Future[tuple[AcpSessionRuntime, tuple[str, ...]]] = asyncio.get_running_loop().create_future()
     closed = asyncio.Event()
 
     async def own_connection() -> None:
         try:
-            async with connect() as runtime:
-                await fork(runtime)
-                ready.set_result(runtime)
+            async with connect as (runtime, prior_context):
+                ready.set_result((runtime, prior_context))
                 await closed.wait()
-                with suppress(AcpError, RequestError, ConnectionError, TimeoutError):
-                    async with asyncio.timeout(3):
-                        await runtime.close_session()
         except Exception as exc:
             if not ready.done():
                 ready.set_exception(exc)
+        finally:
+            if not ready.done():
+                ready.cancel()
 
     owner = asyncio.create_task(own_connection(), name="acp-side-connection")
     try:
-        async with asyncio.timeout(20):
-            runtime = await asyncio.shield(ready)
+        runtime, prior_context = await asyncio.shield(ready)
     except BaseException:
         owner.cancel()
         await asyncio.gather(owner, return_exceptions=True)
@@ -470,15 +494,18 @@ async def acp_side_runner(
             if isinstance(value, schema.AgentMessageChunk) and isinstance(value.content, schema.TextContentBlock):
                 emit(value.content.text)
 
-        await runtime.prompt(
-            [schema.TextContentBlock(text=question)],
-            binding=AcpRunBinding(on_update=update, files_enabled=False, terminals_enabled=False),
-            context=(SIDE_BOUNDARY,) if first else (),
-        )
+        try:
+            await runtime.prompt(
+                [schema.TextContentBlock(text=question)],
+                binding=AcpRunBinding(on_update=update, files_enabled=False, terminals_enabled=False),
+                context=(SIDE_BOUNDARY, *prior_context) if first else (),
+            )
+        except AcpError as exc:
+            raise HarnessUiError(str(exc), code=exc.code) from exc
         first = False
 
     async def close() -> None:
         closed.set()
         await owner
 
-    return SideRunner(send, close, runtime.cancel)
+    return SideRunner(send, close, runtime.cancel, available=lambda: runtime.connected)

@@ -252,12 +252,15 @@ export function NativeWorkspace({
   const sideParent = thread.data?.thread;
   const sideAllowed =
     !!conversationId &&
+    conversationId !== BOT_THREAD_ID &&
     !!sideParent &&
     !sideParent.app_id &&
     !sideParent.archived &&
     !sideParent.memory_scope &&
     !sideParent.parent_thread_id &&
-    (sideParent.role ?? "ordinary") === "ordinary";
+    !sideParent.schedule_id &&
+    (sideParent.configuration.agent_source.kind === "agent" ||
+      sideParent.configuration.agent_source.kind === "acp_agent");
   const sideVisible = !!sideChat.side;
   const sideInputs = useMcpInputRequests(conversationId ?? "", sideVisible);
   const composers = useContext(ComposerDrafts);
@@ -2114,6 +2117,18 @@ export function NativeWorkspace({
                         className={styles.workspaceTab}
                         key={key}
                         data-active={activeView === key || undefined}
+                        onMouseDown={(event) => {
+                          if (event.button === 1) event.preventDefault();
+                        }}
+                        onAuxClick={(event) => {
+                          if (
+                            event.button === 1 &&
+                            tab &&
+                            !projectLoading &&
+                            event.currentTarget.contains(event.target as Node)
+                          )
+                            closeTab(tab.id);
+                        }}
                       >
                         {tab && tabPath ? (
                           <ContextMenu>

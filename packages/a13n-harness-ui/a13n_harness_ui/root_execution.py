@@ -6,7 +6,7 @@ import asyncio
 import errno
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, datetime
 from functools import cached_property, partial
@@ -72,8 +72,11 @@ from a13n_harness_ui.acp_sessions import (
     acp_model_needs_discovery,
     acp_option_labels,
     acp_options_scope,
+    acp_session_deadline,
     acp_session_digest,
-    local_transport,
+    open_local_acp,
+    resolve_local_transport,
+    restore_side_acp_options,
 )
 from a13n_harness_ui.app_plugin_types import AppIngress
 from a13n_harness_ui.bot_environments import BotEnvironmentsCapability
@@ -153,7 +156,12 @@ from a13n_harness_ui.storage.tool_executions import completion_ids, execution_co
 from a13n_harness_ui.subagent_operator import HarnessUiSubagentOperator
 from a13n_harness_ui.surfaces import ApprovalDecision, ExternalToolResult, RunModelOverrides, ThreadDeferredResponse
 from a13n_harness_ui.thread_files import ThreadFiles
-from a13n_harness_ui.thread_service import MessageRewind, ThreadService, resolve_working_directories
+from a13n_harness_ui.thread_service import (
+    MessageRewind,
+    ThreadService,
+    resolve_working_directories,
+    side_parent_supported,
+)
 from a13n_harness_ui.thread_work import ThreadWorkService
 from a13n_harness_ui.tool_evidence import ToolEvidenceCollector
 from a13n_harness_ui.tool_executions import ToolExecutions
@@ -652,6 +660,7 @@ class RootRunExecutor:
         browser_catalog: BrowserRunCatalog,
         *,
         local: bool = True,
+        restartable: bool = True,
     ) -> tuple[AbstractCapability[AgentContext], ...]:
         thread_id = composition.thread_id
         if (
@@ -667,6 +676,7 @@ class RootRunExecutor:
             capabilities.append(BrowserUseCapability())
         if (
             local
+            and restartable
             and self._restart is not None
             and self._restart.enabled
             and thread_id != BOT_THREAD_ID
@@ -711,32 +721,35 @@ class RootRunExecutor:
         self._side_prefixes[thread_id] = warm, size, monotonic() + _SIDE_PREFIX_TTL
         self._side_prefix_bytes += size
 
-    def side_runner_factory(
-        self, thread: Thread, idle_acp_source: Callable[[], AbstractAsyncContextManager[None]]
+    async def side_runner_factory(
+        self, thread: Thread, idle_acp_source: Callable[[], AbstractAsyncContextManager[bool]]
     ) -> Callable[[SideSession], Awaitable[SideRunner]]:
-        warm = self._side_prefix(thread.thread_id)
-        if warm is not None and warm.continuation_id != _continuation_id(thread):
-            warm = None
+        if thread.configuration.agent_source.kind == "acp_agent":
+            state, _, _, _, _, _, _ = await self._load_run_state(thread, include_display=False)
+            history = state.message_history
 
-        async def prepare(side: SideSession) -> SideRunner:
-            if thread.configuration.agent_source.kind == "acp_agent":
+            async def prepare_acp(_: SideSession) -> SideRunner:
                 from acp import RequestError
 
                 try:
-                    return await self._prepare_acp_side(thread, idle_acp_source)
+                    return await self._prepare_acp_side(thread, history, idle_acp_source)
                 except AcpError as exc:
                     raise ThreadError(str(exc), code=exc.code) from exc
-                except (RequestError, ConnectionError, TimeoutError) as exc:
-                    raise ThreadError("Could not fork this ACP session.", code="acp_fork_failed") from exc
-            if warm is None:
-                try:
-                    prefix = await self._prepare_cold_side(thread)
-                except (HarnessUiError, HarnessError) as exc:
-                    raise ThreadError(
-                        f"Could not prepare the saved conversation for a side question: {exc}",
-                        code="side_prefix_unavailable",
-                    ) from exc
-            else:
+                except RequestError as exc:
+                    if exc.code == RequestError.auth_required().code:
+                        raise ThreadError("Sign in to the external ACP Agent.", code="acp_auth_required") from exc
+                    raise ThreadError(f"Could not open an ACP side session: {exc}", code="acp_side_failed") from exc
+                except TimeoutError as exc:
+                    raise ThreadError("Opening the ACP side session timed out.", code="acp_side_failed") from exc
+                except OSError as exc:
+                    raise ThreadError(f"Could not open an ACP side session: {exc}", code="acp_side_failed") from exc
+
+            return prepare_acp
+
+        warm = self._side_prefix(thread.thread_id)
+        if warm is not None and warm.continuation_id == _continuation_id(thread):
+
+            async def prepare_warm(side: SideSession) -> SideRunner:
                 prefix = warm.snapshot
                 if warm.resolver is not None and prefix.model_id is not None:
                     account = warm.account
@@ -758,9 +771,29 @@ class RootRunExecutor:
                             prefix.model_id, thread_id=thread.thread_id, notify_selection=False
                         )
                     prefix = replace(prefix, model=model)
-            return native_runner(side, prefix, prepared_turn=warm is None)
+                return native_runner(side, prefix)
 
-        return prepare
+            return prepare_warm
+
+        # Load while this head is still selected; a later turn may replace and prune it.
+        state, deferred, reference, _, positions, _, _ = await self._load_run_state(thread, include_display=False)
+        composition = await self._store.objects.read_model(reference, ResolvedRunComposition) if reference else None
+
+        async def prepare_cold(side: SideSession) -> SideRunner:
+            if deferred is not None:
+                raise ThreadError(
+                    "The saved request needs a tool result before it can be replayed.", code="side_prefix_pending"
+                )
+            try:
+                prefix = await self._prepare_cold_side(thread, state, composition, positions)
+            except (HarnessUiError, HarnessError) as exc:
+                raise ThreadError(
+                    f"Could not prepare the saved conversation for a side question: {exc}",
+                    code="side_prefix_unavailable",
+                ) from exc
+            return native_runner(side, prefix, prepared_turn=True)
+
+        return prepare_cold
 
     async def _selection(
         self, thread: Thread, source: LoadedHarnessUiConfiguration, *, owner_id: str | None = None
@@ -781,24 +814,46 @@ class RootRunExecutor:
             coordinator_configuration_version=owner.configuration.version if owner is not None else None,
         )
 
-    async def _prepare_cold_side(self, thread: Thread) -> PrefixSnapshot:
-        state, deferred, reference, _, positions, _, _ = await self._load_run_state(thread)
-        if deferred is not None:
-            raise ThreadError(
-                "The saved request needs a tool result before it can be replayed.", code="side_prefix_pending"
-            )
-        source = await self._required_configuration()
-        composition = (
-            await self._compositions.resolve(source, await self._selection(thread, source))
-            if reference is None
-            else await self._store.objects.read_model(reference, ResolvedRunComposition)
+    async def _interactive_selection(
+        self, thread: Thread, source: LoadedHarnessUiConfiguration
+    ) -> ThreadCompositionSelection:
+        owner = (await self._store.threads.worker_owners((thread.thread_id,))).get(thread.thread_id)
+        return replace(
+            await self._selection(thread, source, owner_id=owner),
+            role="worker"
+            if owner is not None
+            else "coordinator"
+            if await self._store.threads.is_coordinator(thread.thread_id)
+            else "ordinary",
+            coordinator_thread_id=owner,
         )
+
+    async def _prepare_cold_side(
+        self,
+        thread: Thread,
+        state: HarnessState,
+        composition: ResolvedRunComposition | None,
+        positions: dict[str, str | None],
+    ) -> PrefixSnapshot:
+        source = await self._required_configuration()
+        selection = await self._interactive_selection(thread, source)
+        if (
+            composition is None
+            or not isinstance(composition.root, ResolvedAgentNode)
+            or composition.root.source_kind != "agent"
+            or composition.root.source_id != thread.configuration.agent_source.id
+            or composition.thread_configuration_version != thread.configuration.version
+            or composition.coordinator_configuration_version != selection.coordinator_configuration_version
+            or composition.role != selection.role
+        ):
+            composition = await self._compositions.resolve(source, selection)
         reconstructed = self._agents.reconstruct(
             composition,
             subagent_operator=self._subagent_operator,
             root_capabilities=self._conversation_capabilities(
                 composition,
                 BrowserRunCatalog(context=BrowserContextCapability(unavailable="Unavailable in side preparation.")),
+                restartable=False,
             ),
             subscription_sources=self._subscription_sources,
             memory_positions=positions,
@@ -858,39 +913,84 @@ class RootRunExecutor:
         return captured
 
     async def _prepare_acp_side(
-        self, thread: Thread, idle_acp_source: Callable[[], AbstractAsyncContextManager[None]]
+        self,
+        thread: Thread,
+        history: Sequence[ModelMessage],
+        idle_acp_source: Callable[[], AbstractAsyncContextManager[bool]],
     ) -> SideRunner:
-        from a13n_harness.acp import AcpSessionRuntime
+        from acp import RequestError, schema
+
+        from a13n_harness_ui.acp_execution import acp_session_covers_history, visible_conversation_context
 
         source = await self._required_configuration()
-        _, _, ref, _, _, _, _ = await self._load_run_state(thread)
-        composition = (
-            await self._compositions.resolve(source, await self._selection(thread, source))
-            if ref is None
-            else await self._store.objects.read_model(ref, ResolvedRunComposition)
-        )
-        if not isinstance(composition.root, ResolvedAcpNode):
-            raise ThreadError("The selected continuation has no ACP agent.", code="acp_fork_unavailable")
+        composition = await self._compositions.resolve(source, await self._interactive_selection(thread, source))
         turn = self._acp_turn(composition, source, None)
+        scope = acp_options_scope(turn.resource, turn.workspace)
 
-        if turn.scratch and self._thread_files is not None:
-            await self._thread_files.touch(thread.thread_id)
+        @asynccontextmanager
+        async def connect():
+            async with AsyncExitStack() as resources:
+                setup = turn.setup
+                if turn.scratch and not Path(setup.cwd).is_dir():
+                    setup = replace(setup, cwd=resources.enter_context(TemporaryDirectory(prefix="a13n-acp-side-")))
+                transport, availability = resolve_local_transport(turn.resource, setup.cwd)
+                runtime = await open_local_acp(
+                    resources, transport, availability, capabilities=schema.ClientCapabilities()
+                )
+                capabilities = runtime.capabilities.session_capabilities
+                forked = False
+                if setup == turn.setup and capabilities is not None and capabilities.fork is not None:
+                    async with idle_acp_source() as idle:
+                        current = await self._threads.side_source(thread.thread_id)
+                        saved = await self._read_acp_state(thread.thread_id)
+                        if (
+                            idle
+                            and _continuation_id(current) == _continuation_id(thread)
+                            and current.configuration.version == thread.configuration.version
+                            and saved is not None
+                            and saved.digest == turn.digest
+                            and saved.session_id
+                            and acp_session_covers_history(saved, history)
+                        ):
+                            try:
+                                async with acp_session_deadline():
+                                    await runtime.fork_session(saved.session_id, setup)
+                                forked = True
+                            except RequestError as exc:
+                                if exc.code not in {
+                                    RequestError.method_not_found("session/fork").code,
+                                    RequestError.resource_not_found().code,
+                                }:
+                                    raise
+                else:
+                    saved = await self._read_acp_state(thread.thread_id)
 
-        async def fork(runtime: AcpSessionRuntime) -> None:
-            async with idle_acp_source():
-                current = await self._threads.side_source(thread.thread_id)
-                if _continuation_id(current) != _continuation_id(thread):
-                    raise AcpError(
-                        "acp_fork_unavailable", "The main ACP chat has advanced. Start a fresh side conversation."
-                    )
-                saved = await self._read_acp_state(thread.thread_id)
-                if saved is None or saved.session_id is None:
-                    raise AcpError("acp_fork_unavailable", "Start the main ACP session before asking a side question.")
-                await runtime.fork_session(saved.session_id, turn.setup)
+                owns_session = forked
+                prior_context = ()
+                try:
+                    if not forked:
+                        prior_context = visible_conversation_context(history)
+                        options = dict(turn.resource.default_options)
+                        if saved is not None and (saved.digest in {scope, turn.digest} or saved.options_scope == scope):
+                            options.update(saved.options)
+                        async with acp_session_deadline():
+                            session_id = await runtime.open_session(setup)
+                            if saved is not None and session_id == saved.session_id:
+                                raise AcpError(
+                                    "acp_side_invalid", "The ACP agent did not return a distinct side session."
+                                )
+                            owns_session = True
+                            await restore_side_acp_options(runtime, options)
+                    if not runtime.connected:
+                        raise ConnectionError("The ACP side connection closed during setup.")
+                    yield runtime, prior_context
+                finally:
+                    if owns_session:
+                        with suppress(AcpError, RequestError, OSError, TimeoutError):
+                            async with asyncio.timeout(3):
+                                await runtime.close_session()
 
-        return await acp_side_runner(
-            lambda: AcpSessionRuntime.open(local_transport(turn.resource, turn.setup.cwd)), fork
-        )
+        return await acp_side_runner(connect())
 
     async def acp_configuration_scope(self, thread_id: str) -> str | None:
         thread = await self._threads.require_interactive(thread_id)
@@ -948,16 +1048,7 @@ class RootRunExecutor:
         if thread.configuration.agent_source.kind != "acp_agent":
             return None
         source = await self._required_configuration()
-        owner = (await self._store.threads.worker_owners((thread_id,))).get(thread_id)
-        selection = replace(
-            await self._selection(thread, source),
-            role="worker"
-            if owner is not None
-            else "coordinator"
-            if await self._store.threads.is_coordinator(thread_id)
-            else "ordinary",
-            coordinator_thread_id=owner,
-        )
+        selection = await self._interactive_selection(thread, source)
         if inbound is not None:
             selection = selection.with_environment(inbound.environment)
         composition = await self._compositions.resolve(source, selection)
@@ -1665,9 +1756,9 @@ class RootRunExecutor:
             side_eligible = (
                 acp_turn is None
                 and admission.organization is None
-                and published.value.role == "ordinary"
+                and side_parent_supported(thread)
+                and not thread.archived
                 and thread.configuration.agent_source.kind == "agent"
-                and thread.parent_thread_id is None
             )
             side_account: MainAccountSelection | None = None
             side_run_id: str | None = None
@@ -2376,7 +2467,7 @@ class RootRunExecutor:
         return source
 
     async def _load_run_state(
-        self, thread: Thread
+        self, thread: Thread, *, include_display: bool = True
     ) -> tuple[
         HarnessState,
         DeferredToolRequests | None,
@@ -2397,7 +2488,7 @@ class RootRunExecutor:
             composition = None
         else:
             stored_continuation = await self._store.read_continuation(
-                thread.thread_id, thread.continuation, include_display=True, for_publication=True
+                thread.thread_id, thread.continuation, include_display=include_display, for_publication=include_display
             )
             state = stored_continuation.harness_state
             archive = stored_continuation.display
