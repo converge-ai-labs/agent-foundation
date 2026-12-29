@@ -11,8 +11,8 @@ from a13n_harness_ui.webui import create_webui
 from anyio import Event, fail_after
 from pydantic_ai.models.function import FunctionModel
 
+from .acp_execution_support import _PEER, _resource
 from .app_test_support import asgi_app
-from .test_acp_execution import _PEER, _resource
 from .test_coordinators import coordinator_configuration
 from .test_goal import _text
 

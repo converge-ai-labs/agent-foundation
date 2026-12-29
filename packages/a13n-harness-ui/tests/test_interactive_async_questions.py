@@ -22,6 +22,7 @@ from prompt_toolkit.application.current import set_app
 from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
 
+from .terminal_test_support import start_terminal, stop_terminal
 from .test_question_card import Output, keys, until
 
 pytestmark = pytest.mark.anyio
@@ -90,9 +91,8 @@ async def terminal(tmp_path, records, *, busy=False):
             shell.backend.receipt_id = "receipt-current"
             shell.job = asyncio.create_task(asyncio.Event().wait())
         shell.app.ttimeoutlen = shell.app.timeoutlen = 0.05
-        task = asyncio.create_task(shell.app.run_async())
+        task = await start_terminal(shell.app)
         try:
-            await until(lambda: shell.app.is_running)
             with set_app(shell.app):
                 await shell._refresh_async_questions()
                 yield shell, pipe, app, output
@@ -101,9 +101,7 @@ async def terminal(tmp_path, records, *, busy=False):
                 shell.job.cancel()
                 with suppress(asyncio.CancelledError):
                     await shell.job
-            if shell.app.is_running:
-                shell.app.exit()
-            await task
+            await stop_terminal(shell.app, task)
 
 
 def notices(shell):

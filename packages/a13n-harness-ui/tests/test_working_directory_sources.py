@@ -15,7 +15,7 @@ from anyio import Event, fail_after
 from pydantic_ai.models.function import FunctionModel
 from sqlalchemy import create_engine, text
 
-from .test_acp_execution import _resource
+from .acp_execution_support import _resource
 from .test_app import _settings, _write_configuration
 from .test_device_configuration import binding, device
 from .test_host_git import commit, git, repository

@@ -33,8 +33,10 @@ async def stream(model, messages, info, *, workspace):
         yield f"{model} {info.model_request_parameters.thinking}"
         return
     if any("shell check" in p for p in prompts):
-        (workspace / "shell-tool-surface").write_text(json.dumps(sorted(t.name for t in info.function_tools)))
-        (workspace / "shell-instructions").write_text(info.instructions or "")
+        (workspace / "shell-tool-surface").write_text(
+            json.dumps(sorted(t.name for t in info.function_tools)), encoding="utf-8"
+        )
+        (workspace / "shell-instructions").write_text(info.instructions or "", encoding="utf-8")
         returns = [
             p for m in messages for p in m.parts if isinstance(p, ToolReturnPart) and p.tool_name == "shell_exec"
         ]
@@ -271,6 +273,7 @@ async def _in_process_agent(
 async def _agent(
     path: Path,
     tmp_path: Path,
+    migrated_database_template: bytes,
     *,
     unattended: bool = False,
     hooks: str = "",
@@ -284,6 +287,11 @@ async def _agent(
     environment = os.environ.copy()
     if barrier_fd is not None:
         environment["ACP_TEST_BARRIER_FD"] = str(barrier_fd)
+    # The worker's migration fixtures do not reach the subprocess. Start it
+    # with the same pre-migrated DB; these tests exercise transport, not DDL.
+    data_root = tmp_path / "data"
+    data_root.mkdir(exist_ok=True)
+    (data_root / "metadata.sqlite3").write_bytes(migrated_database_template)
     code = _FAKE.removesuffix("main()\n") + hooks + "\nmain()\n"
     cli_args = [
         "--config",

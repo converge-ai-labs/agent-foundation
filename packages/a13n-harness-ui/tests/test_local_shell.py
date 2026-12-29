@@ -17,6 +17,8 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
+from .terminal_test_support import start_terminal, stop_terminal
+
 pytestmark = [pytest.mark.anyio, pytest.mark.skipif(os.name != "posix", reason="POSIX command syntax")]
 
 
@@ -135,20 +137,17 @@ async def test_bang_while_model_busy_is_not_steering_and_preserves_draft() -> No
         shell.ready = True
         shell.job_kind = "run"
         shell.job = asyncio.create_task(asyncio.Event().wait())
-        terminal = asyncio.create_task(shell.app.run_async())
+        terminal = await start_terminal(shell.app)
         try:
-            async with asyncio.timeout(3):
-                while not shell.app.is_running:
-                    await asyncio.sleep(0.01)
             pipe.send_text("!echo must-not-run\r")
             async with asyncio.timeout(3):
                 while not shell.renderer.transcript.blocks:
                     await asyncio.sleep(0.01)
             assert shell.composer.text == "!echo must-not-run"
             assert shell._input_task is None
+            assert shell.app.is_running and not shell.app.is_done
         finally:
-            shell.app.exit()
-            await terminal
+            await stop_terminal(shell.app, terminal)
             shell.job.cancel()
             await asyncio.gather(shell.job, return_exceptions=True)
             shell.renderer.transcript.close()

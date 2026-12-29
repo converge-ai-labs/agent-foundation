@@ -25,6 +25,8 @@ from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
+from .terminal_test_support import start_terminal, stop_terminal
+
 
 def _thread(number: int, *, project: str | None = "project-local") -> ThreadSummary:
     return ThreadSummary.model_validate(
@@ -116,9 +118,8 @@ async def test_keyboard_search_preview_history_rename_and_cancel_preserve_draft(
         shell.insert_attachments((AttachmentUpload("picture.png", b"fixture", "image/png"),))
         draft = shell.composer.buffer.document
         shell.emit("Original live conversation")
-        terminal = asyncio.create_task(shell.app.run_async())
+        terminal = await start_terminal(shell.app)
         try:
-            await _until(lambda: shell.app.is_running)
             await shell.command(shell.registry.parse("/resume"))
             await _until(lambda: shell.resume_browser is not None and shell.resume_browser.selected is not None)
             browser = shell.resume_browser
@@ -163,11 +164,11 @@ async def test_keyboard_search_preview_history_rename_and_cancel_preserve_draft(
             assert shell.images[0].name == "picture.png"
             assert "Original live conversation" in _source(shell)
             assert "Retained answer" not in _source(shell)
+            assert shell.app.is_running and not shell.app.is_done
         finally:
             shell.close_history()
             shell.close_resume()
-            shell.app.exit()
-            await terminal
+            await stop_terminal(shell.app, terminal)
             shell.renderer.transcript.close()
 
 
@@ -179,9 +180,8 @@ async def test_pages_scope_inspection_and_successful_switch(monkeypatch, project
         shell.backend = backend = _backend()
         monkeypatch.setattr(shell, "_load_notes", AsyncMock())
         shell.insert_attachments((AttachmentUpload("picture.png", b"fixture", "image/png"),))
-        terminal = asyncio.create_task(shell.app.run_async())
+        terminal = await start_terminal(shell.app)
         try:
-            await _until(lambda: shell.app.is_running)
             shell.open_resume()
             await _until(lambda: shell.resume_browser is not None and shell.resume_browser.selected is not None)
             browser = shell.resume_browser
@@ -222,11 +222,11 @@ async def test_pages_scope_inspection_and_successful_switch(monkeypatch, project
             backend.resume.assert_awaited_once_with("thread-4")
             assert not shell.images
             assert "Retained answer" in _source(shell)
+            assert shell.app.is_running and not shell.app.is_done
         finally:
             shell.close_history()
             shell.close_resume()
-            shell.app.exit()
-            await terminal
+            await stop_terminal(shell.app, terminal)
             shell.renderer.transcript.close()
 
 

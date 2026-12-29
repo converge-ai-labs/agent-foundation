@@ -60,7 +60,7 @@ def configure(tmp_path, monkeypatch, transport="resume", behavior="interrupt"):
     )
     folder = tmp_path / "acp_agents"
     folder.mkdir()
-    (folder / "restart.yaml").write_text(resource.model_dump_json(exclude_none=True))
+    (folder / "restart.yaml").write_text(resource.model_dump_json(exclude_none=True), encoding="utf-8")
     # Exercise the handoff with the App's normal grace budget; ACP protocol events control ordering.
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
     return settings, config, journal

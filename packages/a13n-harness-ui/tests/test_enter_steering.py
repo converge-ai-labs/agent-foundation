@@ -13,6 +13,8 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
+from .terminal_test_support import start_terminal, stop_terminal
+
 
 async def _until(predicate) -> None:
     async with asyncio.timeout(3):
@@ -69,9 +71,8 @@ async def test_enter_targets_exact_run_and_preserves_rejected_guidance(
             shell.composer.buffer.insert_text("/steer ")
             shell.composer.buffer.cursor_position = len(shell.composer.text)
         draft_text = ("/steer " if explicit else "") + guidance
-        terminal = asyncio.create_task(shell.app.run_async())
+        terminal = await start_terminal(shell.app)
         try:
-            await _until(lambda: shell.app.is_running)
             pipe.send_text(guidance + "\r")
             await asyncio.wait_for(entered.wait(), 3)
             backend.receipt_id = "receipt-replacement"
@@ -109,9 +110,7 @@ async def test_enter_targets_exact_run_and_preserves_rejected_guidance(
             assert shell.job_kind == "run" and not shell.job.done()
         finally:
             release.set()
-            if shell.app.is_running:
-                shell.app.exit()
-            await terminal
+            await stop_terminal(shell.app, terminal)
             shell.job.cancel()
             await asyncio.gather(shell.job, return_exceptions=True)
 
@@ -137,18 +136,15 @@ async def test_enter_preserves_draft_when_operation_cannot_accept_it(blocked: st
         Image.new("RGB", (1, 1)).save(data, format="PNG")
         shell.insert_attachments((image_bytes("draft.png", data.getvalue()),))
         images = shell.images
-        terminal = asyncio.create_task(shell.app.run_async())
+        terminal = await start_terminal(shell.app)
         try:
-            await _until(lambda: shell.app.is_running)
             pipe.send_text("keep this\r")
             await _until(lambda: bool(shell.renderer.transcript.blocks))
             assert shell.inline.compile(shell.composer.text).text == "keep this"
             assert shell.images == images
             assert shell._input_task is None
         finally:
-            if shell.app.is_running:
-                shell.app.exit()
-            await terminal
+            await stop_terminal(shell.app, terminal)
             shell.job.cancel()
             await asyncio.gather(shell.job, return_exceptions=True)
 

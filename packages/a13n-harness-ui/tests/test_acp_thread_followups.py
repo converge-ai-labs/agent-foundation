@@ -26,9 +26,9 @@ from a13n_harness_ui.web_push import WebPush
 from anyio import Event, create_task_group, fail_after
 from pydantic_ai.models.function import FunctionModel
 
+from .acp_execution_support import _PEER, _ui_peer_config
 from .acp_test_support import FramePeer, script_local_peer
 from .fixtures.acp_model_script import model_peer
-from .test_acp_execution import _PEER, _ui_peer_config
 from .test_app import _settings
 from .test_coordinators import coordinator_configuration
 from .test_thread_collaboration import controller
@@ -42,7 +42,7 @@ async def _wait_for_prompt(live) -> None:
 
 
 def _wire_frames(journal: Path):
-    return [json.loads(line) for line in journal.read_text().splitlines()]
+    return [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
 
 
 async def _queued(tools: ThreadToolController, target, message: str, receipt, *, source=None) -> None:

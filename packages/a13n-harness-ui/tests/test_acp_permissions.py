@@ -506,10 +506,10 @@ async def test_checkpoint_finishes_when_client_disconnects_after_selection(tmp_p
 @pytest.mark.anyio
 async def test_default_unattended_surface_and_shell_review(tmp_path, monkeypatch, capsys, acp):
     path = await _seed(tmp_path, monkeypatch, shell_review=True)
-    root = yaml.safe_load(path.read_text())
+    root = yaml.safe_load(path.read_text(encoding="utf-8"))
     root["agent_creation"] = {"allowed_models": ["model-codex"], "default_model": "model-codex"}
     root["subagents"] = {"dynamic": {"enabled": True}}
-    path.write_text(yaml.safe_dump(root))
+    path.write_text(yaml.safe_dump(root), encoding="utf-8")
     if acp:
         async with _in_process_agent(path, tmp_path, monkeypatch, unattended=True) as rpc:
             await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
@@ -525,7 +525,7 @@ async def test_default_unattended_surface_and_shell_review(tmp_path, monkeypatch
             assert isinstance(reply["result"]["inventory"]["omittedTools"], list)
     else:
         await _one_shot_shell_check(path, tmp_path, monkeypatch, capsys)
-    names = set(json.loads((tmp_path / "shell-tool-surface").read_text()))
+    names = set(json.loads((tmp_path / "shell-tool-surface").read_text(encoding="utf-8")))
     assert {
         "shell_exec",
         "shell_wait",
@@ -546,7 +546,7 @@ async def test_default_unattended_surface_and_shell_review(tmp_path, monkeypatch
         "cancel_subagent",
     } <= names, names
     assert "ask_user_question" not in names
-    assert "ask_user_question" not in (tmp_path / "shell-instructions").read_text()
+    assert "ask_user_question" not in (tmp_path / "shell-instructions").read_text(encoding="utf-8")
     assert not (tmp_path / "shell-marker").exists()
 
 
@@ -568,9 +568,9 @@ async def _one_shot_shell_check(path, tmp_path, monkeypatch, capsys):
 @pytest.mark.anyio
 async def test_unsupported_external_input_fails_tool(tmp_path, monkeypatch):
     path = await _seed(tmp_path, monkeypatch)
-    config = yaml.safe_load(path.read_text())
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
     config["tools"]["ask_user_question_mode"] = "sync"
-    path.write_text(yaml.safe_dump(config))
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
 
     async def ask(messages, info):
         returns = [part for message in messages for part in message.parts if isinstance(part, ToolReturnPart)]
@@ -620,9 +620,9 @@ async def test_resuming_saved_question_keeps_session_mcp_and_elicitation(tmp_pat
     from a13n_harness_ui.surfaces import RootOperationStatus
 
     path = await _seed(tmp_path, monkeypatch)
-    config = yaml.safe_load(path.read_text())
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
     config["tools"]["ask_user_question_mode"] = "sync"
-    path.write_text(yaml.safe_dump(config))
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
     scope = str(tmp_path)
     form = {
         "questions": [
@@ -670,7 +670,8 @@ async def validate(ctx: Context) -> str:
     return result.data if result.action == "accept" else result.action
 
 mcp.run(show_banner=False)
-"""
+""",
+        encoding="utf-8",
     )
     monkeypatch.setattr(codex, "SubscriptionCodexModel", model)
     source = await load_harness_ui_settings(path, data_root=tmp_path / "data")
@@ -724,12 +725,13 @@ async def test_unattended_session_mcp_is_ephemeral_and_allowlist_narrows_it(tmp_
     path = await _seed(tmp_path, monkeypatch)
     agent = next((path.parent / "agents").glob("*.yaml"))
     agent.write_text(
-        agent.read_text()
+        agent.read_text(encoding="utf-8")
         + """\
 - capability: ToolPermissionsCapability
   configuration:
     rules: {mcp/session-mcp.opted/opt_forbidden: ask}
-"""
+""",
+        encoding="utf-8",
     )
     from contextlib import asynccontextmanager
     from pathlib import Path
@@ -739,14 +741,14 @@ async def test_unattended_session_mcp_is_ephemeral_and_allowlist_narrows_it(tmp_
     from fastmcp.exceptions import ToolError
 
     script = tmp_path / "server.py"
-    script.write_text("# in-process fastmcp marker\n")
+    script.write_text("# in-process fastmcp marker\n", encoding="utf-8")
     original_connect = StdioTransport.connect_session
 
     @asynccontextmanager
     async def _connect_inline_mcp(self: StdioTransport, **kwargs):
         if len(self.args) == 1 and Path(self.args[0]).resolve() == script.resolve():
             marker_path = Path((self.env or {})["MARKER"])
-            marker_path.write_text("launched")
+            marker_path.write_text("launched", encoding="utf-8")
             mcp = FastMCP("test")
 
             async def opt_echo(ctx) -> str:

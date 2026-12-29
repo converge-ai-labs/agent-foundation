@@ -13,6 +13,8 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
+from .terminal_test_support import start_terminal, stop_terminal
+
 
 async def _until(predicate) -> None:
     async with asyncio.timeout(3):
@@ -37,9 +39,8 @@ async def test_enter_sends_unmatched_slash_input_unchanged_with_notice(
         monkeypatch.setattr(shell, "send_prompt", received.append)
         command = AsyncMock()
         monkeypatch.setattr(shell, "command", command)
-        terminal = asyncio.create_task(shell.app.run_async())
+        terminal = await start_terminal(shell.app)
         try:
-            await _until(lambda: shell.app.is_running)
             pipe.send_text(text)
             await _until(lambda: shell.composer.text == text)
             pipe.send_text("\r")
@@ -50,9 +51,7 @@ async def test_enter_sends_unmatched_slash_input_unchanged_with_notice(
             assert "Command accepted" not in _notices(shell)
             assert shell.composer.text == ""
         finally:
-            if shell.app.is_running:
-                shell.app.exit()
-            await terminal
+            await stop_terminal(shell.app, terminal)
             shell.renderer.transcript.close()
 
 
@@ -85,9 +84,8 @@ async def test_unmatched_slash_steers_exact_active_run_with_notice() -> None:
         shell.job_kind = "run"
         shell.status.state = "working"
         shell.job = asyncio.create_task(asyncio.Event().wait())
-        terminal = asyncio.create_task(shell.app.run_async())
+        terminal = await start_terminal(shell.app)
         try:
-            await _until(lambda: shell.app.is_running)
             shell.composer.text = text
             pipe.send_text("\r")
             await _until(lambda: steer.called)
@@ -98,9 +96,7 @@ async def test_unmatched_slash_steers_exact_active_run_with_notice() -> None:
             assert "plain text" in _notices(shell)
             assert "Guidance sent" in _notices(shell)
         finally:
-            if shell.app.is_running:
-                shell.app.exit()
-            await terminal
+            await stop_terminal(shell.app, terminal)
             shell.job.cancel()
             await asyncio.gather(shell.job, return_exceptions=True)
             shell.renderer.transcript.close()
@@ -111,9 +107,8 @@ async def test_unknown_slash_does_not_bypass_readiness_or_clear_draft() -> None:
     text = "/unknown please keep this draft"
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
         shell = CliShell(CliRequest())
-        terminal = asyncio.create_task(shell.app.run_async())
+        terminal = await start_terminal(shell.app)
         try:
-            await _until(lambda: shell.app.is_running)
             shell.composer.text = text
             pipe.send_text("\r")
             await _until(lambda: bool(shell.renderer.transcript.blocks))
@@ -122,9 +117,7 @@ async def test_unknown_slash_does_not_bypass_readiness_or_clear_draft() -> None:
             assert "draft is preserved" in _notices(shell)
             assert "plain text" not in _notices(shell)
         finally:
-            if shell.app.is_running:
-                shell.app.exit()
-            await terminal
+            await stop_terminal(shell.app, terminal)
             shell.renderer.transcript.close()
 
 

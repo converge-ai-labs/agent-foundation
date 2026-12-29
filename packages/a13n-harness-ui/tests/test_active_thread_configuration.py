@@ -15,7 +15,7 @@ from a13n_harness_ui.surfaces import (
 from anyio import Event, fail_after
 from pydantic_ai.models.function import FunctionModel
 
-from .test_acp_execution import _ui_peer_config
+from .acp_execution_support import _ui_peer_config
 from .test_acp_thread_followups import _wait_for_prompt, _wire_frames
 from .test_app import _settings
 from .test_coordinators import coordinator_configuration

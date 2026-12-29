@@ -699,7 +699,7 @@ async def test_app_event_sdk_observes_outbound_acp_without_native_attachment(tmp
     from a13n_harness_ui.live import LiveEvent
     from a13n_harness_ui.surfaces import RootOperationStatus
 
-    from .test_acp_execution import _ui_peer_config
+    from .acp_execution_support import _ui_peer_config
 
     config = _ui_peer_config(tmp_path)
     _manifest(tmp_path, "native", native=f"{__name__}:runtime")

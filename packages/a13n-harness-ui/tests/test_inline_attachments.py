@@ -26,6 +26,8 @@ from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.selection import SelectionState
 from pydantic_ai.messages import BinaryContent, TextContent
 
+from .terminal_test_support import start_terminal, stop_terminal
+
 
 def _image() -> AttachmentUpload:
     stream = BytesIO()
@@ -71,9 +73,8 @@ async def test_real_keys_delete_undo_yank_and_literal_paste() -> None:
         shell.composer.buffer.document = Document("before  after", 7)
         shell.insert_attachments((_image(),))
         token = shell.inline.tokens(shell.composer.text)[0]
-        terminal = asyncio.create_task(shell.app.run_async())
+        terminal = await start_terminal(shell.app)
         try:
-            await _until(lambda: shell.app.is_running)
             pipe.send_text("\x7f")
             await _until(lambda: token not in shell.composer.text)
             pipe.send_text("\x1f")  # Ctrl+_: native undo.
@@ -92,9 +93,9 @@ async def test_real_keys_delete_undo_yank_and_literal_paste() -> None:
             await _until(lambda: "[image#1]" in shell.composer.text)
             assert not shell.images
             assert token not in shell.composer.text
+            assert shell.app.is_running and not shell.app.is_done
         finally:
-            shell.app.exit()
-            await terminal
+            await stop_terminal(shell.app, terminal)
             shell.renderer.transcript.close()
 
 
@@ -228,9 +229,8 @@ async def test_pending_selected_content_survives_interaction_submission(monkeypa
         async def handle(text):
             answers.append(text)
 
-        terminal = asyncio.create_task(shell.app.run_async())
+        terminal = await start_terminal(shell.app)
         try:
-            await _until(lambda: shell.app.is_running)
             pipe.send_text("\x16")
             assert await asyncio.to_thread(entered.wait, 3)
             shell.open_menu("Pending interaction", (Choice("answer", "Answer"),), handle, announce=False)
@@ -252,10 +252,10 @@ async def test_pending_selected_content_survives_interaction_submission(monkeypa
             else:
                 assert shell.pastes.expand(buffer.text) == "folded text " * 100
             assert not _source(shell.renderer)
+            assert shell.app.is_running and not shell.app.is_done
         finally:
             release.set()
             if shell._clipboard_task is not None:
                 await shell._clipboard_task
-            shell.app.exit()
-            await terminal
+            await stop_terminal(shell.app, terminal)
             shell.renderer.transcript.close()

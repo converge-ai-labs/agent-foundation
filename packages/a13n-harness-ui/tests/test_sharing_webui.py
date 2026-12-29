@@ -629,7 +629,7 @@ async def test_acp_fallback_cancels_pending_permission_only_for_owner(tmp_path, 
     from a13n_harness_ui.surfaces import RootOperationStatus
     from anyio import fail_after, sleep
 
-    from .test_acp_execution import _ui_peer_config
+    from .acp_execution_support import _ui_peer_config
 
     journal = tmp_path / "wire.jsonl"
     configuration = _ui_peer_config(tmp_path, "no-steering", f"steer-journal={journal}")

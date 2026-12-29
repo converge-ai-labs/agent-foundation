@@ -221,6 +221,10 @@ import importlib.metadata
 import os
 import sys
 from pathlib import Path
+# A log file keeps the server and its PTY independent of when the parent drains output.
+with open(Path(sys.argv[1]) / 'server.log', 'wb') as log:
+    os.dup2(log.fileno(), 1)
+    os.dup2(log.fileno(), 2)
 os.fsync = lambda fd: None
 _EPS = importlib.metadata.entry_points()
 def _cached_ep(**params):
@@ -412,13 +416,15 @@ def test_signals_close_live_browser_streams_and_owned_run_and_pty(
             process.send_signal(signal.SIGTERM)
             assert reader.recv(1) == b"D", "App did not enter lifespan shutdown"
             process.send_signal(signal.SIGINT)
-            output, _ = process.communicate(timeout=8)
+            # Confirm the live clients see the server's close before waiting for
+            # interpreter exit. Drain any updates queued before the close frame.
+            deadline = time.monotonic() + 5
             for stream in (realtime, ws):
-                # Reading the unread backlog lets the client see the server's close instead
-                # of waiting out its own close timeout when the stack exits.
                 with pytest.raises(ConnectionClosed):
                     while True:
-                        stream.recv(timeout=5)
+                        stream.recv(timeout=max(0, deadline - time.monotonic()))
+            process.wait(timeout=8)
+        output = (tmp_path / "server.log").read_text(encoding="utf-8")
         # Bound the server's own stop; interpreter teardown is slowed by load and coverage saves.
         logged = {
             record["message"]: datetime.fromisoformat(record["timestamp"])
@@ -446,7 +452,9 @@ def test_signals_close_live_browser_streams_and_owned_run_and_pty(
     finally:
         if process.poll() is None:
             process.kill()
-            process.communicate(timeout=5)
+            process.wait(timeout=5)
+        if sys.exc_info()[0] is not None and (tmp_path / "server.log").exists():
+            print((tmp_path / "server.log").read_text(encoding="utf-8"))
         if terminal_pid and psutil.pid_exists(terminal_pid):
             os.killpg(terminal_pid, signal.SIGKILL)
 

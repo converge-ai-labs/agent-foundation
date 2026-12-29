@@ -76,7 +76,7 @@ async def running(coroutine):
     finally:
         task.cancel()
         with suppress(asyncio.CancelledError):
-            await task
+            await asyncio.wait_for(task, 15)
 
 
 def _request(tmp_path: Path, **kwargs) -> CliRequest:
@@ -278,7 +278,7 @@ async def test_external_editor_suspends_ui_and_returns_without_submitting(
 
         shell.composer.buffer.on_text_changed += changed
         try:
-            async with running(shell.app.run_async(set_exception_handler=False)) as task:
+            async with running(shell.app.run_async(set_exception_handler=False, handle_sigint=False)) as task:
                 await output.until("draft:")
                 keys.send_text("\x07")
                 async with asyncio.timeout(15):

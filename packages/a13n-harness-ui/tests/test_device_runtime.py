@@ -897,7 +897,7 @@ async def test_acp_device_tools_and_local_callbacks(tmp_path, monkeypatch, mixed
     from a13n_harness_ui.model_runtime import HarnessUiModelResolver
     from pydantic_ai.models.test import TestModel
 
-    from .test_acp_execution import _latest_reply_text, _selection, _ui_peer_config
+    from .acp_execution_support import _latest_reply_text, _selection, _ui_peer_config
 
     approvals = []
     local_reviews = []

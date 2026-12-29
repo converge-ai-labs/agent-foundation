@@ -254,7 +254,7 @@ atexit.register(announce, 'app-exited')
 
 
 @asynccontextmanager
-async def _pipe_eof_agent(path, tmp_path):
+async def _pipe_eof_agent(path, tmp_path, migrated_database_template):
     peer, child = socket.socketpair()
     with peer, child:
         peer.setblocking(False)
@@ -268,6 +268,7 @@ async def _pipe_eof_agent(path, tmp_path):
             async with _agent(
                 path,
                 tmp_path,
+                migrated_database_template,
                 hooks=_PIPE_EOF_HOOKS,
                 barrier_fd=child.fileno(),
                 discard_stdout=True,
@@ -310,12 +311,12 @@ async def _assert_backpressured_eof(rpc, cwd, expect):
     ],
 )
 @pytest.mark.anyio
-async def test_eof_aborts_backpressured_stdout(tmp_path, monkeypatch, use_socket):
+async def test_eof_aborts_backpressured_stdout(tmp_path, monkeypatch, use_socket, migrated_database_template):
     path = await _seed(tmp_path, monkeypatch)
     if not use_socket:
         # Keep one real interpreter exit with unread stdout (including SDK and
         # event loop teardown after the App context itself has finished).
-        async with _pipe_eof_agent(path, tmp_path) as (rpc, expect):
+        async with _pipe_eof_agent(path, tmp_path, migrated_database_template) as (rpc, expect):
             await _assert_backpressured_eof(rpc, tmp_path, expect)
         return
 
@@ -338,7 +339,7 @@ async def test_eof_aborts_backpressured_stdout(tmp_path, monkeypatch, use_socket
 
 @pytest.mark.xdist_group("harness-ui-acp-summary-backpressure")
 @pytest.mark.anyio
-async def test_run_progress_with_summary_backpressure(tmp_path, monkeypatch):
+async def test_run_progress_with_summary_backpressure(tmp_path, monkeypatch, migrated_database_template):
     path = await _seed(tmp_path, monkeypatch)
     if os.name != "nt":
         from a13n_harness_ui import acp_server
@@ -419,7 +420,9 @@ codex.SubscriptionCodexModel = lambda *a, **kw: WrapperModel(WrapperModel(Functi
         listener.listen(1)
         listener.setblocking(False)
         bootstrap = f"import socket\nbarrier = socket.create_connection({listener.getsockname()!r})\n"
-        async with _agent(path, tmp_path, hooks=bootstrap + hooks, discard_stdout=True) as rpc:
+        async with _agent(
+            path, tmp_path, migrated_database_template, hooks=bootstrap + hooks, discard_stdout=True
+        ) as rpc:
             await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
             reply, _ = await rpc.response(2)
             await rpc.send(

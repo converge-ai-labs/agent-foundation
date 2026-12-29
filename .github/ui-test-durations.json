@@ -1,6 +1,10 @@
 {
   "packages/a13n-harness-ui/tests/test_acp.py": 13.301,
-  "packages/a13n-harness-ui/tests/test_acp_execution.py": 33.576,
+  "packages/a13n-harness-ui/tests/test_acp_execution.py": 6.178,
+  "packages/a13n-harness-ui/tests/test_acp_execution_context.py": 3.44,
+  "packages/a13n-harness-ui/tests/test_acp_execution_inputs.py": 2.837,
+  "packages/a13n-harness-ui/tests/test_acp_execution_options.py": 10.874,
+  "packages/a13n-harness-ui/tests/test_acp_execution_tools.py": 10.247,
   "packages/a13n-harness-ui/tests/test_acp_permissions.py": 4.788,
   "packages/a13n-harness-ui/tests/test_acp_restart.py": 9.493,
   "packages/a13n-harness-ui/tests/test_acp_thread_followups.py": 7.147,

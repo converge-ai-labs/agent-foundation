@@ -20,6 +20,8 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.selection import SelectionState
 
+from .terminal_test_support import start_terminal, stop_terminal
+
 
 def _png() -> bytes:
     stream = BytesIO()
@@ -186,8 +188,8 @@ async def test_menu_escape_and_multiline_paste_preserve_draft_and_images(termina
         await backend.initialize()
         task = asyncio.create_task(shell.run(backend))
         try:
-            await initialized.wait()
             async with asyncio.timeout(3):
+                await initialized.wait()
                 while not shell.app.is_running:
                     await asyncio.sleep(0.01)
             shell.composer.buffer.document = Document("unsent", 2)
@@ -281,7 +283,7 @@ async def test_first_page_key_scrolls_visible_viewport_and_freezes_new_output() 
         shell = CliShell(CliRequest())
         for index in range(80):
             shell.emit(f"line {index}")
-        task = asyncio.create_task(shell.app.run_async())
+        task = await start_terminal(shell.app)
         try:
             async with asyncio.timeout(3):
                 while shell.output_window.render_info is None:
@@ -309,12 +311,9 @@ async def test_first_page_key_scrolls_visible_viewport_and_freezes_new_output() 
             async with asyncio.timeout(3):
                 while not shell.view.follow or shell.output_window.vertical_scroll == frozen:
                     await asyncio.sleep(0.01)
-            shell.app.exit()
-            await task
+            assert shell.app.is_running and not shell.app.is_done
         finally:
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+            await stop_terminal(shell.app, task)
 
 
 @pytest.mark.anyio
@@ -355,8 +354,8 @@ async def test_cancel_key_stops_pending_menu_query_without_consuming_next_draft(
         await backend.initialize()
         task = asyncio.create_task(shell.run(backend))
         try:
-            await initialized.wait()
             async with asyncio.timeout(3):
+                await initialized.wait()
                 while not shell.app.is_running:
                     await asyncio.sleep(0.01)
             pipe.send_text("/model\r")

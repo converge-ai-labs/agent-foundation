@@ -23,6 +23,8 @@ from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
+from .terminal_test_support import start_terminal, stop_terminal
+
 # Signal readiness only after closing the record, without racing a Windows rename handle.
 _PUBLISH_MARKER = """
 def publish_marker(destination, text):
@@ -174,11 +176,9 @@ path.write_text(text + '\\n修改完成', encoding='utf-8')
         shell.composer.buffer.document = Document(shell.pastes.insert(pasted), 0)
         shell.insert_attachments((AttachmentUpload("notes.txt", b"content", "text/plain"),))
         before = shell.composer.text
-        terminal = asyncio.create_task(shell.app.run_async())
+        terminal = await start_terminal(shell.app)
         try:
             async with asyncio.timeout(5):
-                while not shell.app.is_running:
-                    await asyncio.sleep(0.01)
                 pipe.send_text("\x07")
                 while not shell.composer.text.endswith("修改完成"):
                     await asyncio.sleep(0.01)
@@ -190,11 +190,11 @@ path.write_text(text + '\\n修改完成', encoding='utf-8')
             shell.composer.buffer.undo()
             assert shell.composer.text == before
             assert len(shell.images) == 1
+            assert shell.app.is_running and not shell.app.is_done
         finally:
             shell.job.cancel()
             await asyncio.gather(shell.job, return_exceptions=True)
-            shell.app.exit()
-            await terminal
+            await stop_terminal(shell.app, terminal)
             shell.renderer.transcript.close()
 
 
@@ -449,7 +449,7 @@ async def test_shell_repeated_cancellation_waits_for_editor_cleanup(
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
         shell = CliShell(CliRequest(), directory=tmp_path)
         shell.composer.text = "keep this draft"
-        terminal = asyncio.create_task(shell.app.run_async(set_exception_handler=False)) if handed_off else None
+        terminal = await start_terminal(shell.app) if handed_off else None
         session = asyncio.create_task(shell.run(backend, terminal_task=terminal))
         pid = None
         try:
@@ -509,12 +509,9 @@ time.sleep(60)
         shell = CliShell(CliRequest())
         shell.ready = True
         shell.composer.text = "keep this draft"
-        application = asyncio.create_task(shell.app.run_async())
+        application = await start_terminal(shell.app)
         pid = None
         try:
-            async with asyncio.timeout(5):
-                while not shell.app.is_running:
-                    await asyncio.sleep(0.01)
             pipe.send_text("\x07")
             value = (await _until_editor_marker(ready)).splitlines()
             pid, prompt = int(value[0]), Path(value[1])
@@ -538,5 +535,5 @@ time.sleep(60)
                 psutil.Process(pid).kill()
             if not application.done():
                 application.cancel()
-            await asyncio.gather(application, return_exceptions=True)
+            await asyncio.wait_for(asyncio.gather(application, return_exceptions=True), 5)
             shell.renderer.transcript.close()
