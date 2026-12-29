@@ -12,7 +12,7 @@ from typing import cast
 import pytest
 import yaml
 from a13n_harness.context import AgentContext
-from a13n_harness_ui.acp_server import AcpAgent, _Approval, _Turn
+from a13n_harness_ui.acp_server import AcpAgent, _Approval, _Session, _Turn
 from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
 from a13n_harness_ui.live import HarnessUiSummaryHub, LiveSubscription
 from a13n_harness_ui.restart import GracefulRestart
@@ -35,17 +35,22 @@ pytestmark = pytest.mark.usefixtures("migrated_databases")
 
 
 def _approval_turn(**app_methods):
+    async def inspect_operation_configuration(_receipt_id):
+        return None
+
+    app_methods.setdefault("inspect_operation_configuration", inspect_operation_configuration)
     agent = AcpAgent(cast(HarnessUiApp, SimpleNamespace(**app_methods)))
     turn = _Turn(
         "turn", receipt=RootRunReceipt(receipt_id="receipt", thread_id="session", submitted_at=datetime.now(UTC))
     )
+    agent.sessions["session"] = _Session((), (), None, None)
     agent.turns["session"] = turn
     return agent, turn
 
 
 async def _request_approval(agent: AcpAgent, turn: _Turn):
     call = ToolCallPart("example_tool", {}, "call")
-    return await agent._permission_handler(turn)(
+    return await agent._permission_handler("session", turn)(
         cast(RunContext[AgentContext], None), DeferredToolRequests(approvals=[call])
     )
 
@@ -176,7 +181,7 @@ async def test_turn_stop_denies_entire_approval_batch(disconnect: bool):
         FunctionModel(model),
         deps_type=AgentContext,
         tools=[Tool(action, requires_approval=True)],
-        capabilities=[HandleDeferredToolCalls(agent._permission_handler(turn))],
+        capabilities=[HandleDeferredToolCalls(agent._permission_handler("session", turn))],
     )
     run = asyncio.create_task(runner.run("Try two actions"))
     try:
@@ -237,7 +242,12 @@ async def test_permission_choices_and_cancel_pending_interactive_request(tmp_pat
             assert isinstance(params["toolCall"]["rawInput"]["command"], str)
             assert params["sessionId"] == session_id
             assert params["toolCall"]["toolCallId"]
-            assert {option["kind"] for option in params["options"]} == {"allow_once", "reject_once"}
+            assert {option["kind"] for option in params["options"]} == {
+                "allow_once",
+                "reject_once",
+                "allow_always",
+                "reject_always",
+            }
             permission_id = frame["id"]
             if choice is None:
                 await rpc.send("session/cancel", sessionId=session_id)

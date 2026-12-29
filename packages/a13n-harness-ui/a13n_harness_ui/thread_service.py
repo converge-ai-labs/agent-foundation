@@ -161,7 +161,6 @@ class RootThreadDefaults:
     harness_plugin_ids: tuple[str, ...] | None = None
     environment_run_extension_ids: tuple[str, ...] | None = None
     mcp_server_ids: tuple[str, ...] | None = None
-    native_agent_only: bool = False
 
     @classmethod
     def from_surface(cls, defaults: NewThreadDefaults) -> Self:
@@ -1502,8 +1501,6 @@ def resolve_thread_configuration_details(
     if agent_id is None:
         raise ThreadError("A root Thread requires an available Agent.", code="thread_agent_missing")
     agent_source = configured_agent_source(agent_id)
-    if requested.native_agent_only and isinstance(agent_source, AcpAgentSource):
-        raise ThreadError("Select a native Harness UI Agent to serve an ACP session.", code="acp_native_agent_required")
     agent = (source.acp_agents if isinstance(agent_source, AcpAgentSource) else source.agents).get(agent_id)
     if agent is None:
         raise ThreadError("A root Thread requires an available Agent.", code="thread_agent_missing")

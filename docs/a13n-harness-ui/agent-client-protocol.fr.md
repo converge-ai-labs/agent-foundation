@@ -44,7 +44,7 @@ Pour choisir une autre arborescence de configuration, placez les options globale
 "args": ["--config", "/absolute/path/to/a13n-harness-ui.yaml", "acp"]
 ```
 
-`acp` et `acp --setup` acceptent les options globales `--config`, `--data-root` et `--no-update-check`. Utilisez les mêmes chemins de configuration et de données dans l’éditeur et dans l’assistant. `--resume`, `--agent`, `--environment-mode` et `--environment-profile` sont refusées au démarrage : ACP choisit les Threads via le protocole et utilise les valeurs par défaut configurées pour l’Agent et l’environnement.
+`acp` et `acp --setup` acceptent les options globales `--config`, `--data-root` et `--no-update-check`. Utilisez les mêmes chemins de configuration et de données dans l’éditeur et dans l’assistant. Placez `--agent`, `--environment-mode` ou `--environment-profile` avant `acp` pour définir les valeurs par défaut des nouvelles sessions. À la réouverture, la session conserve son Agent enregistré. Sélectionnez le Thread via ACP ; `--thread` et `--resume` ne sont pas acceptées.
 
 ## Exécuter Harness UI depuis un autre programme
 
@@ -54,11 +54,13 @@ Lancez `a13n-harness-ui acp --unattended` avec des tubes pour `stdin` et `stdout
 2. Appelez `session/new` avec le chemin absolu `cwd` de l’espace de travail, ou `session/resume` avec l’identifiant d’une session existante et sa première racine locale enregistrée. Si la reprise échoue, l’appel renvoie une erreur sans créer de session.
 3. Envoyez `session/prompt`, suivez les notifications `session/update` en attendant la réponse et utilisez `session/cancel` pour arrêter un tour actif. Attendez le résultat de fin de tour avant de considérer le texte diffusé comme définitif.
 
-Vérifiez les identifiants locaux avec `auth/status` et les options du modèle avec `session/options`. Pour `session/new`, `session/load`, `session/resume` et `session/fork`, envoyez la liste complète `additionalDirectories` avec `cwd`. Sans cette liste, seul `cwd` est utilisé. Dans `configOptions`, sélectionnez le modèle en premier. Pour ajouter des instructions textuelles, utilisez `systemPrompt` avec `mode: "append"`. Renvoyez ces paramètres à la réouverture. Les messages acceptent les images, le son et les ressources intégrées. Harness UI ne consulte pas les liens vers les ressources.
+Vérifiez les identifiants locaux avec `auth/status`. `session/options` affiche les choix d’Agent, d’environnement et de Model sans démarrer d’Agent externe. Dans `configOptions`, sélectionnez `agent` et, si nécessaire, `environment` avant les options de Model. Les Agents ACP externes nécessitent Full Control et leur propre authentification. `session/set_config_option` enregistre les changements lorsque la session est inactive.
+
+Pour `session/new`, `session/load`, `session/resume` et `session/fork`, envoyez la liste complète `additionalDirectories` avec `cwd`. Sans cette liste, seul `cwd` est utilisé. Ajoutez des instructions avec `systemPrompt` et `mode: "append"`. À la réouverture, renvoyez les répertoires, les instructions et les serveurs MCP propres à la connexion. Les requêtes acceptent images, audio, ressources intégrées et liens vers des ressources. Harness UI ne récupère pas ces liens.
 
 `session/status` renvoie `open` ou `saved`. `session/load` rejoue le texte et les appels aux outils, tandis que `session/resume` reprend directement. `session/fork` ouvre une copie indépendante dans le même `cwd`. Modifiez le titre avec `session/set_title`. `session/close` arrête le tour en cours et conserve le Thread. `session/archive` le masque aussi dans la liste par défaut. Utilisez `session/list` avec `archived: "only"`, puis `session/unarchive` pour le restaurer. `session/delete` supprime définitivement le Thread.
 
-Le mode sans supervision masque les outils qui requièrent une intervention externe ou dont la permission effective est `ask` ou `deny`. Les outils MCP configurés et les autres outils non interactifs conservent leurs permissions habituelles. Le shell reste accessible lorsqu’il est autorisé, mais l’appel échoue si la commande exige une approbation humaine. Une décision en attente enregistrée dans un Thread bloque son admission tant que vous ne l’avez pas traitée dans le TUI ou la WebUI. Pour une seule requête sans interface, utilisez [`a13n-harness-ui run`](command-reference.md#run), qui s’exécute toujours sans supervision.
+Le mode sans surveillance masque les outils qui demandent une intervention ou dont l’autorisation effective est `ask` ou `deny`. Il refuse aussi les demandes d’autorisation et de saisie des Agents ACP externes. Les outils MCP non interactifs et le shell conservent leurs autorisations habituelles ; un appel au shell qui demande une approbation échoue. Traitez les décisions enregistrées dans une session ACP interactive, dans la TUI ou dans la WebUI. Pour une seule requête sans surveillance, utilisez [`a13n-harness-ui run`](command-reference.md#run).
 
 ## Utiliser le profil a13n
 

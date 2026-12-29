@@ -165,6 +165,7 @@ if TYPE_CHECKING:
     from a13n_harness_ui.acp_execution import AcpTurn
     from a13n_harness_ui.composition.reconstruction import AgentReconstructor
     from a13n_harness_ui.mcp_apps.snapshots import AppSnapshots
+    from a13n_harness_ui.session_mcp import InboundAcpScope
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,15 +233,18 @@ class RootRunAdmission:
     acp_state: AcpSessionState | None = field(default=None, repr=False)
     strict_inputs: StrictRootInputs | None = field(default=None, repr=False)
     run_capabilities: tuple[AbstractCapability[AgentContext], ...] = field(default=(), repr=False)
+    inbound_acp: InboundAcpScope | None = field(default=None, repr=False)
     schedule_origin: ScheduleOrigin | None = None
     schedule_receipt_id: str | None = None
     interactive_schedules: bool = False
+    compact_instruction: str | None = None
     pending_prompt: PendingPrompt | None = field(default=None, repr=False)
 
     @property
     def restart_eligible(self) -> bool:
         return (
             self.organization is None
+            and self.compact_instruction is None
             and self.thread.thread_id != BOT_THREAD_ID
             and self.published.value.root.source_kind not in {"bot", "live"}
         )
@@ -473,6 +477,7 @@ class RootRunExecutor:
         saved: AcpSessionState | None,
         *,
         goal: GoalCapability | None = None,
+        inbound: InboundAcpScope | None = None,
         scheduled: bool = False,
         restart: GracefulRestart | None = None,
         resume_from_restart: bool = False,
@@ -520,15 +525,19 @@ class RootRunExecutor:
             view = context.environment.select_mounts(local, default_mount=primary)
             return AcpRunBinding(environment=view, resolve_local_path=AcpLocalPaths(view.snapshot))
 
+        digest = acp_session_digest(node, cwd, workspaces[1:], thread_files, composition.role, composition)
+        if inbound is not None and (policy := inbound.policy_digest) is not None:
+            digest = canonical_digest({"session": digest, "inbound": policy})
         return AcpTurn(
             scratch=not workspaces,
+            inbound=inbound is not None,
             primary_alias=primary,
             device_aliases=devices,
             role=composition.role or "ordinary",
             scheduled=scheduled,
             sessions=self.acp_sessions,
             resource=node.resource,
-            digest=acp_session_digest(node, cwd, workspaces[1:], thread_files, composition.role, composition),
+            digest=digest,
             policy_digest=canonical_digest(
                 {
                     "generation_digest": composition.generation_digest,
@@ -538,7 +547,11 @@ class RootRunExecutor:
             ),
             setup=AcpSessionSetup(
                 cwd=cwd,
-                instructions=(*node.global_guidance, node.resource.instructions),
+                instructions=(
+                    *node.global_guidance,
+                    node.resource.instructions,
+                    *((inbound.system,) if inbound is not None and inbound.system else ()),
+                ),
                 additional_directories=workspaces[1:],
             ),
             thread_files=thread_files,
@@ -915,14 +928,25 @@ class RootRunExecutor:
             return saved.commands
         return ()
 
-    async def prepare_acp_options(self, thread_id: str, change: AcpOptionChange | None) -> tuple[AcpOption, ...]:
+    async def cached_inbound_acp_commands(self, thread_id: str, scope: InboundAcpScope) -> tuple[AcpCommand, ...]:
+        prepared = await self._acp_option_turn(thread_id, scope)
+        if prepared is None:
+            return ()
+        _, _, _, saved, turn = prepared
+        if saved is None or saved.digest != turn.digest:
+            return ()
+        if self.acp_sessions.matches(thread_id, turn.digest, saved.session_id):
+            commands = self.acp_sessions.commands(thread_id, scope=acp_options_scope(turn.resource, turn.workspace))
+            if commands is not None:
+                return commands
+        return saved.commands
+
+    async def _acp_option_turn(self, thread_id: str, inbound: InboundAcpScope | None):
         thread = await self._threads.require_interactive(thread_id)
         if thread.archived or thread.parent_thread_id is not None:
-            return ()
+            return None
         if thread.configuration.agent_source.kind != "acp_agent":
-            return ()
-        from acp import RequestError
-
+            return None
         source = await self._required_configuration()
         owner = (await self._store.threads.worker_owners((thread_id,))).get(thread_id)
         selection = replace(
@@ -934,11 +958,33 @@ class RootRunExecutor:
             else "ordinary",
             coordinator_thread_id=owner,
         )
+        if inbound is not None:
+            selection = selection.with_environment(inbound.environment)
         composition = await self._compositions.resolve(source, selection)
         if not isinstance(composition.root, ResolvedAcpNode):
-            return ()
+            return None
         saved = await self._read_acp_state(thread_id)
-        turn = self._acp_turn(composition, source, saved)
+        turn = self._acp_turn(composition, source, saved, inbound=inbound)
+        return thread, source, composition, saved, turn
+
+    async def prepare_acp_options(
+        self,
+        thread_id: str,
+        change: AcpOptionChange | None,
+        *,
+        inbound: InboundAcpScope | None = None,
+        cached: bool = False,
+    ) -> tuple[AcpOption, ...]:
+        from acp import RequestError
+
+        prepared = await self._acp_option_turn(thread_id, inbound)
+        if prepared is None:
+            return ()
+        thread, source, composition, saved, turn = prepared
+        if cached:
+            if saved is not None and self.acp_sessions.matches(thread_id, turn.digest, saved.session_id):
+                return self.acp_sessions.options(thread_id)
+            return ()
 
         def healthy_options(state: AcpSessionState | None) -> tuple[AcpOption, ...] | None:
             if state is not None and self.acp_sessions.matches(thread_id, turn.digest, state.session_id):
@@ -947,7 +993,7 @@ class RootRunExecutor:
                     return options
             return None
 
-        if change is None:
+        if change is None and inbound is None:
             # A catalog read does not hold the Thread fence or prepare its execution session.
             scope = acp_options_scope(turn.resource, turn.workspace)
             while True:
@@ -1003,6 +1049,7 @@ class RootRunExecutor:
                     acp_turn=turn,
                     root_capabilities=(
                         *self._conversation_capabilities(composition, browser_catalog),
+                        *(inbound.capabilities() if inbound is not None else ()),
                         # Discovery only. The prompt's own admission supplies execution authority.
                         *(self.acp_schedule_catalog(composition) if self.acp_schedule_catalog is not None else ()),
                     ),
@@ -1034,6 +1081,8 @@ class RootRunExecutor:
                     raise ThreadError(
                         "Could not open the external ACP session.", code="acp_session_unavailable"
                     ) from exc
+        if change is None:
+            return self.acp_sessions.options(thread_id)
         previous_option = next((item for item in self.acp_sessions.options(thread_id) if item.id == change.id), None)
         options, unrestored = await self.acp_sessions.set_option(thread_id, change)
         current = await self._read_acp_state(thread_id)
@@ -1079,11 +1128,12 @@ class RootRunExecutor:
         organization: MemoryOrganizationRun | None = None,
         ingress: AppIngress | None = None,
         rewind: MessageRewind | None = None,
+        compact_instruction: str | None = None,
     ) -> RootRunAdmission:
         """Resolve admission using detached store reads; never connect to a Device."""
-        if sum(value is not None for value in (prompt, response, restart)) != 1:
+        if sum(value is not None for value in (prompt, response, restart, compact_instruction)) != 1:
             raise RunCoordinationError(
-                "A root operation requires one prompt, deferred response, or planned continuation.",
+                "A root operation requires one prompt, deferred response, planned continuation, or compaction.",
                 code="run_input_invalid",
             )
         prompt = None if prompt is None else detach_input(prompt)
@@ -1134,7 +1184,9 @@ class RootRunExecutor:
             deferred, accepted, positions, archive, interactive_schedules = None, None, {}, rewind.display, False
         if restart is not None and previous_composition != restart.composition:
             raise RunCoordinationError("The saved restart composition changed.", code="restart_conflict")
-        if self._unattended and (deferred is not None or accepted is not None):
+        if compact_instruction is not None and thread.continuation is None:
+            raise ThreadError("There is no saved history to compact.", code="compaction_history_missing")
+        if (self._unattended or compact_instruction is not None) and (deferred is not None or accepted is not None):
             raise RunCoordinationError(
                 "The Thread has an unfinished deferred decision; resolve it in an interactive surface.",
                 code="thread_deferred_pending",
@@ -1238,6 +1290,8 @@ class RootRunExecutor:
             # conversation's cursor or observed versions to authorize the other's writes.
             positions = {}
             previous_state = clear_file_memory_observations(previous_state)
+        if compact_instruction is not None and isinstance(published.value.root, ResolvedAcpNode):
+            raise ThreadError("This context is owned by the external ACP Agent.", code="compaction_peer_owned")
         browser_catalog = await self._capture_browsers(published.value, source)
         return RootRunAdmission(
             thread,
@@ -1251,6 +1305,7 @@ class RootRunExecutor:
             resume_usage=restart is not None and UsageSnapshot.from_state(previous_state) is not None,
             resume_from_restart=restart is not None,
             interactive_schedules=interactive_schedules,
+            compact_instruction=compact_instruction,
             display=archive,
             browser_catalog=browser_catalog,
             external_context=await self._store.threads.external_context(thread_id),
@@ -1290,8 +1345,20 @@ class RootRunExecutor:
         on_skill_catalog: Callable[[BoundSkillCatalog], None] | None = None,
         on_checkpoint: Callable[[RootContinuationSelection], None] | None = None,
     ) -> RootRunOutcome:
-        async with self._compaction.use(admission.thread.thread_id) if self._compaction is not None else nullcontext():
-            return await self._execute(
+        thread_id = admission.thread.thread_id
+        completions = (
+            self._tool_executions.prompt_inputs(thread_id)
+            if self._tool_executions is not None and admission.inbound_acp is not None and admission.prompt is not None
+            else nullcontext(((), None))
+        )
+        async with (
+            self._compaction.use(thread_id) if self._compaction is not None else nullcontext(),
+            completions as (items, acknowledge_child),
+        ):
+            if items and admission.prompt is not None:
+                user_parts = (admission.prompt,) if isinstance(admission.prompt, str) else admission.prompt
+                admission = replace(admission, prompt=(*user_parts, *items))
+            outcome = await self._execute(
                 admission,
                 on_stream=on_stream,
                 goal=goal,
@@ -1301,6 +1368,13 @@ class RootRunExecutor:
                 on_skill_catalog=on_skill_catalog,
                 on_checkpoint=on_checkpoint,
             )
+            if (
+                acknowledge_child is not None
+                and outcome.continuation.status == "selected"
+                and outcome.result.state is not None
+            ):
+                acknowledge_child(outcome.result.state)
+            return outcome
 
     async def _execute(
         self,
@@ -1323,7 +1397,9 @@ class RootRunExecutor:
         prompt_selected = False
 
         def can_save_excerpt(selection: _PromptSelection) -> bool:
-            return pending is None or prompt_selected or selection.get("input_committed", False)
+            return admission.compact_instruction is None and (
+                pending is None or prompt_selected or selection.get("input_committed", False)
+            )
 
         source, published = admission.source, admission.published
         previous_state, deferred_resume = admission.previous_state, admission.deferred_resume
@@ -1498,6 +1574,7 @@ class RootRunExecutor:
                     source,
                     admission.acp_state,
                     goal=goal_capability,
+                    inbound=admission.inbound_acp,
                     scheduled=admission.schedule_origin is not None,
                     restart=self._restart
                     if admission.restart_eligible and self._restart is not None and self._restart.enabled
@@ -1814,7 +1891,7 @@ class RootRunExecutor:
                 environment_prepared=True,
             )
         result: HarnessRunResult[str | None] | None = None
-        stream: HarnessRunStream[str | None] | None = None
+        stream: HarnessRunStream[str | None] | HarnessRunStream[str] | None = None
         stream_entry_attempted = False
         run_error: BaseException | None = None
         excerpts: ExcerptCollector | None = None
@@ -1822,20 +1899,32 @@ class RootRunExecutor:
         visible_reply: str | None = None
         try:
             report_dispatch(thread_id, "native")
-            stream = reconstructed.executable.stream(
-                prompt,
-                input_factory=input_factory,
-                bindings=bindings,
-                previous_state=previous_state,
-                compaction_result=compaction_result,
-                resume_usage=admission.resume_usage,
-                deferred_resume=deferred_resume,
-            )
+            if admission.compact_instruction is None:
+                stream = reconstructed.executable.stream(
+                    prompt,
+                    input_factory=input_factory,
+                    bindings=bindings,
+                    previous_state=previous_state,
+                    compaction_result=compaction_result,
+                    resume_usage=admission.resume_usage,
+                    deferred_resume=deferred_resume,
+                )
+            else:
+                stream = reconstructed.executable.stream_compact(
+                    previous_state=previous_state,
+                    instruction=admission.compact_instruction or None,
+                    bindings=bindings,
+                )
             excerpts = ExcerptCollector(thread.excerpt, run_id=stream.run_id)
             tool_evidence = ToolEvidenceCollector(
                 run_id=stream.run_id, host_roots=environment.host_roots if environment is not None else None
             )
-            tool_images = ToolImageCollector(run_id=stream.run_id, thread_id=thread.thread_id, files=self._thread_files)
+            tool_images = ToolImageCollector(
+                run_id=stream.run_id,
+                thread_id=thread.thread_id,
+                files=self._thread_files,
+                include_tool_media=admission.inbound_acp is not None,
+            )
             async with self._bind_subagent_parent(
                 thread_id=thread.thread_id,
                 run_id=stream.run_id,
@@ -2024,6 +2113,11 @@ class RootRunExecutor:
                                 checkpoint=continuation.reference,
                             )
                         )
+                elif admission.compact_instruction is not None and (
+                    run_error is not None or result is None or result.status != "completed"
+                ):
+                    # Compaction replaces the selected checkpoint only on success.
+                    continuation = RootContinuationSelection(status="not_available")
                 elif result is not None:
                     if result.state is not None:
                         goal_status = (

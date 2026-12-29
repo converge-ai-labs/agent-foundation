@@ -7,17 +7,44 @@ import os
 import select
 import sys
 from collections.abc import AsyncIterator, Callable, Coroutine, Iterable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager, suppress
+from hashlib import sha256
+from pathlib import Path
 from queue import SimpleQueue
 from threading import Thread
-from typing import IO, SupportsIndex, cast
+from typing import IO, Any, SupportsIndex, cast
 
+import click
 from acp import Agent
 from acp.agent import AgentSideConnection
-from acp.connection import StreamDirection, StreamEvent
+from acp.connection import Connection, StreamDirection, StreamEvent
+from pydantic import BaseModel, Field, StrictBool
 
 from a13n_harness_ui.acp_server import AcpAgent
 from a13n_harness_ui.app import HarnessUiApp
+from a13n_harness_ui.thread_service import RootThreadDefaults
+
+_INSTANCE_CHAIN_ENV = "A13N_HARNESS_UI_ACP_INSTANCE_CHAIN"
+_MAX_INSTANCE_CHAIN = 8
+
+
+@contextmanager
+def acp_instance(data_root: Path):
+    """Fence recursive Host instances without disclosing configuration paths."""
+    identity = sha256(os.fsencode(os.path.normcase(data_root.resolve()))).hexdigest()[:24]
+    inherited = os.environ.get(_INSTANCE_CHAIN_ENV)
+    # Only accept the bounded format produced by an ancestor Host.
+    chain = tuple(inherited.split(":")) if inherited and len(inherited) <= 25 * _MAX_INSTANCE_CHAIN else ()
+    if identity in chain or len(chain) >= _MAX_INSTANCE_CHAIN:
+        raise click.ClickException("Recursive Harness UI ACP instance or ACP nesting limit reached.")
+    os.environ[_INSTANCE_CHAIN_ENV] = ":".join((*chain, identity))
+    try:
+        yield
+    finally:
+        if inherited is None:
+            os.environ.pop(_INSTANCE_CHAIN_ENV, None)
+        else:
+            os.environ[_INSTANCE_CHAIN_ENV] = inherited
 
 
 class _StdinReader(asyncio.StreamReader):
@@ -203,8 +230,9 @@ async def _stdio_with_disconnect(
             finally:
                 os.dup2(stdin.fileno(), stdin_fd)
     else:
+        stdin_fd = sys.stdin.fileno()
         async with _stdio(protocol) as (reader, writer):
-            yield reader, writer, lambda: reader.wait_disconnected(sys.stdin.fileno())
+            yield reader, writer, lambda: reader.wait_disconnected(stdin_fd)
 
 
 class _SessionSetupObserver:
@@ -240,20 +268,40 @@ class _SessionSetupObserver:
         return None
 
 
+class _BooleanConfigWrite(BaseModel):
+    session_id: str = Field(alias="sessionId")
+    config_id: str = Field(alias="configId")
+    value: StrictBool
+
+
 def agent_connection(
     agent: AcpAgent, writer: asyncio.StreamWriter, reader: asyncio.StreamReader
 ) -> AgentSideConnection:
-    return AgentSideConnection(
-        cast(Agent, agent),
-        writer,
-        reader,
-        listening=False,
-        use_unstable_protocol=True,
-        observers=[_SessionSetupObserver(agent)],
-    )
+    async def handle(method: str, params: Any, notification: bool) -> Any:
+        # ACP 1.1 models boolean option readback, but its write request is
+        # string-only. Preserve the JSON boolean while leaving all other SDK
+        # routes, validation, serialization and lifecycle unchanged.
+        if (
+            method == "session/set_config_option"
+            and not notification
+            and isinstance(params, dict)
+            and type(params.get("value")) is bool
+        ):
+            request = _BooleanConfigWrite.model_validate(params)
+            return await agent.set_config_option(request.session_id, request.config_id, request.value)
+        return await route(method, params, notification)
+
+    connection = Connection(handle, writer, reader, listening=False, observers=[_SessionSetupObserver(agent)])
+    attached, route = AgentSideConnection.attach(cast(Agent, agent), connection, use_unstable_protocol=True)
+    return attached
 
 
-async def serve(app_factory: AbstractAsyncContextManager[HarnessUiApp], *, unattended: bool = False) -> None:
+async def serve(
+    app_factory: AbstractAsyncContextManager[HarnessUiApp],
+    *,
+    unattended: bool = False,
+    defaults: RootThreadDefaults | None = None,
+) -> None:
     """Keep even subprocess and extension diagnostics away from the protocol descriptor."""
     sys.stdout.flush()
     with os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8") as original_stdout:
@@ -264,7 +312,12 @@ async def serve(app_factory: AbstractAsyncContextManager[HarnessUiApp], *, unatt
                     closing = None
                     try:
                         async with app_factory as app:
-                            agent = AcpAgent(app, unattended=unattended)
+                            if count := app.app_plugins.attention_count:
+                                click.echo(
+                                    f"App Plugin startup: {count} App(s) need attention. Run 'extensions' for details.",
+                                    err=True,
+                                )
+                            agent = AcpAgent(app, unattended=unattended, defaults=defaults)
                             connection = agent_connection(agent, writer, reader)
                             session_info = asyncio.create_task(agent.watch_session_info())
                             try:

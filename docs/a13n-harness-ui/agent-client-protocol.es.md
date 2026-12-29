@@ -44,7 +44,7 @@ Para usar otro árbol de configuración, coloca las opciones globales antes de `
 "args": ["--config", "/absolute/path/to/a13n-harness-ui.yaml", "acp"]
 ```
 
-`acp` y `acp --setup` aceptan las opciones globales `--config`, `--data-root` y `--no-update-check`. Usa las mismas rutas de configuración y datos en el editor y en la configuración inicial. ACP elige los Hilos mediante el protocolo y usa los valores predeterminados de Agente y Entorno, por lo que al iniciar rechaza `--resume`, `--agent`, `--environment-mode` y `--environment-profile`.
+`acp` y `acp --setup` aceptan las opciones globales `--config`, `--data-root` y `--no-update-check`. Usa las mismas rutas de configuración y datos en el editor y en la configuración inicial. Añade `--agent`, `--environment-mode` o `--environment-profile` antes de `acp` para fijar valores predeterminados para las sesiones nuevas. Al reabrir una sesión se conserva el Agente guardado. Selecciona el Hilo mediante ACP; el comando no admite `--thread` ni `--resume`.
 
 ## Ejecutar desde otro programa
 
@@ -54,11 +54,13 @@ Inicia `a13n-harness-ui acp --unattended` con tuberías para `stdin` y `stdout`,
 2. Llama a `session/new` con la ruta absoluta `cwd` del espacio de trabajo, o a `session/resume` con el ID de la sesión existente y su primera raíz local guardada. Si la reanudación falla, obtienes un error y no se crea otra sesión.
 3. Envía `session/prompt` y sigue las notificaciones `session/update` en vivo mientras esperas la respuesta. Usa `session/cancel` para detener un turno en curso. El resultado final de la solicitud confirma la respuesta definitiva.
 
-Consulta las credenciales locales con `auth/status` y los controles del modelo con `session/options`. En `session/new`, `session/load`, `session/resume` y `session/fork`, envía la lista completa `additionalDirectories` junto con `cwd`. Si la omites, solo se usa `cwd`. Selecciona primero el modelo en `configOptions`. Para añadir instrucciones de texto, usa `systemPrompt` con `mode: "append"`. Reenvía estos ajustes al volver a abrir la sesión. Los mensajes admiten imágenes, audio y recursos incrustados. Harness UI no descarga los enlaces a recursos.
+Consulta las credenciales locales con `auth/status`. `session/options` muestra las opciones de Agente, Entorno y Modelo sin iniciar un Agente externo. En `configOptions`, elige primero `agent` y, si hace falta, `environment`; después, configura el Modelo. Los Agentes ACP externos requieren Full Control y su propio inicio de sesión. `session/set_config_option` guarda los cambios cuando la sesión está inactiva.
+
+En `session/new`, `session/load`, `session/resume` y `session/fork`, envía la lista completa `additionalDirectories` junto con `cwd`. Si la omites, solo se usa `cwd`. Para añadir instrucciones de texto, usa `systemPrompt` con `mode: "append"`. Al reabrir, vuelve a enviar los directorios, las instrucciones y los servidores MCP que quieras usar en esa conexión. Los mensajes admiten imágenes, audio, recursos incrustados y enlaces a recursos. Harness UI no accede a esos enlaces.
 
 `session/status` indica `open` o `saved`. `session/load` reproduce el texto y las llamadas a herramientas; `session/resume` omite la reproducción. `session/fork` abre una copia independiente en el mismo `cwd`. Usa `session/set_title` para cambiar el título. `session/close` detiene el turno actual y conserva el Thread. `session/archive` también lo oculta de la lista predeterminada. Usa `session/list` con `archived: "only"` y luego `session/unarchive` para restaurarlo. `session/delete` elimina el Thread de forma permanente.
 
-El modo desatendido oculta las herramientas que requieren intervención externa o cuyo permiso efectivo es `ask` o `deny`. Las herramientas MCP configuradas y las demás herramientas no interactivas conservan sus permisos. El shell sigue disponible donde está permitido, y falla cualquier llamada cuyo comando requiera aprobación humana tras la revisión. Para volver a usar un Hilo con una decisión pendiente guardada, resuelve primero la decisión desde la TUI o la WebUI. Si solo necesitas enviar un mensaje sin interfaz, usa [`a13n-harness-ui run`](command-reference.md#run), que siempre funciona en modo desatendido.
+El modo desatendido oculta las herramientas que necesitan intervención externa o tienen el permiso efectivo `ask` o `deny`, y rechaza las solicitudes de permiso e información de Agentes ACP externos. Las herramientas MCP no interactivas y Shell conservan sus permisos habituales; las llamadas a Shell que requieran aprobación fallan. Resuelve las decisiones guardadas en una sesión ACP interactiva, en la TUI o en la WebUI. Para enviar una sola solicitud desatendida, usa [`a13n-harness-ui run`](command-reference.md#run).
 
 ## Usar el perfil de a13n
 

@@ -12,14 +12,17 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from a13n_harness_ui.app import HarnessUiApp
 from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
-from a13n_harness_ui.interactive.usage import UsageScope, thread_usage_text
+from a13n_harness_ui.interactive.usage import UsageScope, subscription_text, thread_usage_text
+from a13n_harness_ui.model_accounts.subscriptions import SubscriptionCatalog
 from a13n_harness_ui.model_thinking import describe_thinking
 from a13n_harness_ui.saved_output_models import SavedOutputTarget, SavedToolOutputTarget
 from a13n_harness_ui.session_mcp import SessionMcpServer
 from a13n_harness_ui.storage.usage import ThreadUsageView, UsageTotals
 from a13n_harness_ui.surfaces import ChildExecutionView, ContextUsageView, TranscriptEntry, TranscriptPage
 
-type Section = Literal["status", "context", "usage", "work", "config", "inventory", "subagents", "executions"]
+type Section = Literal[
+    "status", "context", "usage", "work", "config", "inventory", "subagents", "executions", "subscription"
+]
 
 
 class _Read(BaseModel):
@@ -55,12 +58,21 @@ class _InspectRequest(_Read):
 _COMMANDS: dict[str, tuple[Section, str, str | None]] = {
     "status": ("status", "Show the Thread and active Run status", None),
     "context": ("context", "Show current context window usage", None),
-    "usage": ("usage", "Show observed Thread usage and cost", "[all|root|subagents|details]"),
+    "usage": ("usage", "Show observed Thread usage and cost", "[all|root|subagents|details|subscription]"),
     "tools": ("inventory", "Show available models, Skills and tool configuration", None),
     "work": ("work", "Show tasks, notes and child work", None),
     "subagents": ("subagents", "List or inspect child executions", "[execution-id]"),
-    "executions": ("executions", "List tool executions", "[offset]"),
+    "executions": (
+        "executions",
+        "List, cancel, or answer pending tool executions",
+        "[offset|cancel id|answer id JSON]",
+    ),
     "config": ("config", "Show effective and captured configuration", None),
+    "ps": ("executions", "Show retained process and tool executions", None),
+    "clear": ("status", "Clear model context without deleting history", None),
+    "goal": ("status", "Start, inspect or cancel a Goal", "[start objective|status|cancel]"),
+    "btw": ("status", "Ask a read-only side question", "question"),
+    "compact": ("context", "Compact the current native conversation context", "[instruction]"),
 }
 
 
@@ -185,7 +197,7 @@ def _transcript_data(page: TranscriptPage) -> dict[str, Any]:
 def _entry_data(entry: TranscriptEntry) -> dict[str, Any]:
     parts = []
     for part in entry.parts:
-        if part.kind in {"system", "thinking"}:
+        if part.kind in {"system", "thinking"} or (part.metadata.model_extra or {}).get("a13n.acp.scope") is not None:
             continue
         if len(parts) == 24:
             break
@@ -265,11 +277,7 @@ class AcpInspection:
                         ],
                     }
                 )
-        skills = (
-            await app.skill_catalog(thread_id=session_id, environment=self.environment)
-            if inspection.next_model_id is not None
-            else None
-        )
+        skills = await app.skill_catalog(thread_id=session_id, environment=self.environment)
         captured = inspection.captured
         return {
             "defaultModel": inspection.next_model_id,
@@ -333,6 +341,9 @@ class AcpInspection:
             raise RequestError.invalid_params({"message": f"Usage: /{name}" + (f" {hint}" if hint else "")})
         arg = args[0] if args else None
         if name == "usage":
+            if arg == "subscription":
+                catalog = await self.app.subscriptions()
+                return self._subscriptions(catalog), subscription_text(catalog)
             scope: UsageScope = "all"
             if arg in {"root", "subagents"}:
                 scope = "root" if arg == "root" else "subagents"
@@ -352,9 +363,26 @@ class AcpInspection:
         data = await self._section(section, execution_id=arg if name == "subagents" else None, offset=offset)
         return data, _command_text(name, description, data)
 
+    @staticmethod
+    def _subscriptions(catalog: SubscriptionCatalog) -> dict[str, Any]:
+        return {
+            "accounts": [
+                {
+                    "name": view.account.name,
+                    "provider": view.account.provider,
+                    "enabled": view.account.enabled,
+                    "availability": view.authentication.availability,
+                    "quota": view.usage.usage.model_dump(mode="json") if view.usage.usage is not None else None,
+                }
+                for view in catalog.accounts
+            ]
+        }
+
     async def _section(self, section: Section, *, execution_id: str | None = None, offset: int = 0) -> dict[str, Any]:
         app, session_id = self.app, self.session_id
         match section:
+            case "subscription":
+                return self._subscriptions(await app.subscriptions())
             case "status":
                 detail = await app.get_thread(session_id)
                 active = await app.active_root_operation(session_id)
@@ -394,10 +422,7 @@ class AcpInspection:
             case "executions":
                 executions = await app.tool_executions(session_id, offset=offset, limit=20)
                 return {
-                    "executions": [
-                        execution.model_dump(mode="json", exclude={"external", "available_actions"})
-                        for execution in executions
-                    ],
+                    "executions": [execution.model_dump(mode="json") for execution in executions],
                     "offset": offset,
                     "nextOffset": offset + 20 if len(executions) == 20 else None,
                 }

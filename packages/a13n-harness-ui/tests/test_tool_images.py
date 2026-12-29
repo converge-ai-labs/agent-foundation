@@ -99,3 +99,26 @@ async def test_lowered_native_screenshot_is_retained_and_projects_original_value
     projected = _request_parts(restored)[0]
     assert projected.value == original.event.part.content
     assert projected.tool_images == (image,)
+
+
+async def test_acp_retains_public_audio_but_not_lowered_model_only_media(tmp_path: Path):
+    import wave
+
+    from a13n_harness.tools._output import _render_tool_return
+    from pydantic_ai import ToolReturn
+
+    buffer = BytesIO()
+    with wave.open(buffer, "wb") as audio:
+        audio.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        audio.writeframes(b"\0\0" * 160)
+    exposed = BinaryContent(data=buffer.getvalue(), media_type="audio/wav")
+    hidden = screenshot_event().event.content[0]
+    rendered = _render_tool_return(ToolReturn(return_value=["result", exposed], content=[hidden]))
+    part = ToolReturnPart("audio_tool", rendered.return_value, "call-audio", metadata=rendered.metadata)
+    item = HarnessEvent("thread-one", "run-one", 1, datetime.now(UTC), FunctionToolResultEvent(part))
+    files = ThreadFiles(tmp_path)
+    collector = ToolImageCollector(run_id="run-one", thread_id="thread-one", files=files, include_tool_media=True)
+    assert await collector.observe(item)
+    (media,) = tool_images(part)
+    assert media.attachment.media_type == "audio/wav"
+    assert (await files.read("thread-one", media.attachment.attachment_id))[1] == exposed.data

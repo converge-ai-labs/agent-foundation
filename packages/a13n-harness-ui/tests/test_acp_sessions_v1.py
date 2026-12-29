@@ -76,7 +76,7 @@ async def test_capabilities_options_and_auth_are_read_only(tmp_path, monkeypatch
         projection.side_effect = OSError("unavailable private details")
         assert await _call(rpc, "auth/status") == {"state": "unknown"}
         result = await _call(rpc, "session/options", cwd=str(other))
-        assert _options(result)["model"] == "model-codex"
+        assert _options(result)["model"] == "default"
         categories = {option["id"]: option.get("category") for option in result["configOptions"]}
         assert categories["fast"] == "speed"
         for extra in ([str(other)], ["relative"], [str(tmp_path / "missing")]):
@@ -105,12 +105,12 @@ async def test_saved_lifecycle_roots_fork_and_ordered_options(tmp_path, monkeypa
         new = await _call(
             rpc, "session/new", **setup, additionalDirectories=[str(other)], configOptions=[option, model_option]
         )
-        assert _options(new)["thought_level"] == "high"
+        assert _options(new)["thought_level"] == "default"
         assert _options(new)["model"] == "model-other"
         sid = new["sessionId"]
         target = {"sessionId": sid}
         assert (await _call(rpc, "session/status", **target))["status"] == "open"
-        assert _options(await _call(rpc, "session/options", cwd=cwd, **target))["model"] == "model-codex"
+        assert _options(await _call(rpc, "session/options", cwd=cwd, **target))["model"] == "default"
         await _call(rpc, "session/set_config_option", **target, configId="fast", value="nonsense", error=-32602)
         await _call(rpc, "session/set_title", **target, title="  ", error=-32602)
         assert await _call(rpc, "session/set_title", **target, title="  saved title  ") == {"title": "saved title"}
@@ -495,7 +495,7 @@ def test_model_options_include_sticky_controls_and_model_specific_categories():
     assert rendered["reasoning_mode"].category == "model_config"
     assert rendered["reasoning_mode"].current_value == "pro"
     alternate = {item.id: item for item in options.render(RunModelOverrides(model_id="other"))}
-    assert "reasoning_mode" not in alternate and alternate["thought_level"].current_value == "high"
+    assert "reasoning_mode" not in alternate and alternate["thought_level"].current_value == "default"
 
 
 @pytest.mark.anyio
@@ -570,7 +570,7 @@ async def test_failed_load_keeps_previous_session_and_late_refresh_cannot_reopen
         monkeypatch.setattr(agent, "_replay_history", AsyncMock(side_effect=ConnectionError("replay failed")))
         with pytest.raises(ConnectionError):
             await agent.load_session(sid, str(tmp_path))
-        assert agent.sessions[sid].override.thinking == "low"
+        assert {opt.id: opt.current_value for opt in agent.sessions[sid].options}["thought_level"] == "low"
         assert (await agent.list_sessions()).sessions[0].additional_directories == [str(other)]
         entered, release = asyncio.Event(), asyncio.Event()
         original = agent._session_snapshot

@@ -56,6 +56,7 @@ def test_acp_projection_owns_tool_cards_and_ignores_hidden_echoes():
     stream = AcpRunStream("thread-test", "run-test", events.append)
     stream.update(schema.UserMessageChunk(content=schema.TextContentBlock(text="hidden")))
     stream.update(schema.AgentThoughtChunk(content=schema.TextContentBlock(text="reasoning")))
+    assert events[-1]["acpReasoningSummary"] is True
     stream.update(schema.ToolCallStart(tool_call_id="call-1", title="Patch", name="edit", raw_input={"file": "a"}))
     stream.update(
         schema.ToolCallProgress(

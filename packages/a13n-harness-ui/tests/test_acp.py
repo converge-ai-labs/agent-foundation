@@ -38,18 +38,14 @@ def test_acp_setup_uses_the_setup_entrypoint(tmp_path, monkeypatch) -> None:
     start.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "options",
-    [["--resume", "thread-test"], ["--environment-profile", "environment-native"]],
-)
 @pytest.mark.parametrize("acp_options", [[], ["--setup"]])
-def test_acp_rejects_thread_selection(options, acp_options, monkeypatch) -> None:
+def test_acp_rejects_thread_selection(acp_options, monkeypatch) -> None:
     from a13n_harness_ui import cli
     from click.testing import CliRunner
 
     execute = Mock()
     monkeypatch.setattr(cli, "_execute", execute)
-    result = CliRunner().invoke(cli.cli, [*options, "acp", *acp_options])
+    result = CliRunner().invoke(cli.cli, ["--resume", "thread-test", "acp", *acp_options])
     assert result.exit_code == 2
     assert "ACP selects Threads over the protocol" in result.stderr
     execute.assert_not_called()
@@ -119,7 +115,9 @@ async def test_terminal_auth_reloads_setup_before_creating_a_thread(tmp_path, mo
         session = await agent.new_session(str(tmp_path))
         reload.assert_awaited_once()
         assert (await app.list_threads()).total == 1
-        assert any(option.current_value == "model-codex" for option in session.config_options or [])
+        assert any(
+            option.id == "model" and option.current_value == "default" for option in session.config_options or []
+        )
 
         agent_path.write_text(unconfigured)
         await app.reload_configuration()
@@ -141,30 +139,40 @@ async def test_terminal_auth_reloads_setup_before_creating_a_thread(tmp_path, mo
 
 
 @pytest.mark.anyio
-async def test_inbound_acp_rejects_an_outbound_default_agent_before_creating_thread(tmp_path):
+async def test_inbound_acp_external_session_options_is_non_spawning(tmp_path):
     from a13n_harness_ui.acp_server import AcpAgent
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.settings_loader import load_harness_ui_settings
-    from acp import RequestError
 
     path = tmp_path / "a13n-harness-ui.yaml"
     path.write_text('schema_version: "1"\ndefaults:\n  agent: acp-test\n')
     resources = tmp_path / "acp_agents"
     resources.mkdir()
+    marker = tmp_path / "spawned"
     (resources / "test.yaml").write_text(
         json.dumps(
-            {"schema_version": "1", "kind": "acp_agent", "id": "acp-test", "name": "Test", "command": sys.executable}
+            {
+                "schema_version": "1",
+                "kind": "acp_agent",
+                "id": "acp-test",
+                "name": "Test",
+                "command": sys.executable,
+                "args": ["-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"],
+            }
         )
     )
     source = await load_harness_ui_settings(path, data_root=tmp_path / "data")
     async with open_harness_ui_app(source.settings, configuration_path=source.path) as app:
-        for capabilities in ({}, {"auth": {"terminal": True}}):
-            agent = AcpAgent(app)
-            await agent.initialize(1, capabilities)
-            with pytest.raises(RequestError) as error:
-                await agent.new_session(str(tmp_path))
-            assert error.value.data["code"] == "acp_native_agent_required"
-            assert (await app.list_threads()).total == 0
+        agent = AcpAgent(app)
+        await agent.initialize(1)
+        options = await agent.session_options(str(tmp_path))
+        assert options.field_meta[PROFILE]["peerOptionsKnown"] is False
+        assert {opt.id: opt.current_value for opt in options.config_options} == {
+            "agent": "acp-test",
+            "environment": "environment-native",
+        }
+        assert not marker.exists()
+        assert (await app.list_threads()).total == 0
 
 
 @pytest.mark.xdist_group("harness-ui-posix-zygote")
@@ -397,12 +405,12 @@ async def test_new_prompt_acceptance_stream_and_resume(tmp_path, monkeypatch):
             for option in reply["result"]["configOptions"]
             if option["id"] in {"model", "thought_level"}
         } == {
-            "model": "model-codex",
-            "thought_level": "high",
+            "model": "model-second",
+            "thought_level": "low",
         }
         await rpc.send("session/prompt", id=4, sessionId=session_id, prompt=[{"type": "text", "text": "model check"}])
         reply, _ = await rpc.response(4)
-        assert reply["result"]["_meta"][PROFILE]["finalOutput"] == "gpt-5.6-sol high"
+        assert reply["result"]["_meta"][PROFILE]["finalOutput"] == "gpt-5.6-luna low"
         assert reply["result"]["_meta"][PROFILE]["finalMessage"]["position"] > final["finalMessage"]["position"]
     assert model_source == model_path.read_text()
 

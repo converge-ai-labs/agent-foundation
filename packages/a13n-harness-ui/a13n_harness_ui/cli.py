@@ -401,20 +401,48 @@ def run_command(
 @cli.command("acp")
 @click.option("--unattended", is_flag=True, help="Run without interactive permission requests.")
 @click.option("--setup", is_flag=True, help="Run interactive Harness UI setup instead of serving ACP.")
+@click.option("--agent", "agent_id", help="Default Agent for new ACP sessions.")
+@click.option("--environment-mode", type=_ENVIRONMENT_MODE_CHOICE, help="Default execution mode.")
+@click.option("--environment-profile", "environment_profile_id", help="Default Environment profile.")
 @click.pass_context
-def acp_command(ctx: click.Context, unattended: bool, setup: bool) -> None:
+def acp_command(
+    ctx: click.Context,
+    unattended: bool,
+    setup: bool,
+    agent_id: str | None,
+    environment_mode: str | None,
+    environment_profile_id: str | None,
+) -> None:
     """Serve Agent Client Protocol v1 over standard input and output."""
     if setup and unattended:
         raise click.UsageError("--setup cannot be combined with --unattended.")
     root = _root_context(ctx)
-    if any((root.thread_id, root.agent_id, root.environment_mode, root.environment_profile_id)):
-        raise click.UsageError(
-            "ACP selects Threads over the protocol and uses Environment and Agent configuration defaults."
+    if root.thread_id is not None:
+        raise click.UsageError("ACP selects Threads over the protocol; omit --thread.")
+    if setup and any(
+        (
+            root.agent_id,
+            root.environment_mode,
+            root.environment_profile_id,
+            agent_id,
+            environment_mode,
+            environment_profile_id,
         )
+    ):
+        raise click.UsageError("--setup does not accept ACP session defaults.")
     if setup:
         _execute(_request(ctx, command="setup"))
         return
-    _execute(_request(ctx, command="acp", unattended=unattended))
+    _execute(
+        _request(
+            ctx,
+            command="acp",
+            unattended=unattended,
+            agent_id=agent_id,
+            environment_mode=environment_mode,
+            environment_profile_id=environment_profile_id,
+        )
+    )
 
 
 @cli.group("config")

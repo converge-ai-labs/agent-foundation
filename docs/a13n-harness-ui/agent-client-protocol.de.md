@@ -44,7 +44,7 @@ Um eine andere Konfiguration zu laden, setze globale Optionen vor `acp`:
 "args": ["--config", "/absolute/path/to/a13n-harness-ui.yaml", "acp"]
 ```
 
-Sowohl `acp` als auch `acp --setup` akzeptieren die globalen Optionen `--config`, `--data-root` und `--no-update-check`. Verwende für Editor und Einrichtung dieselben Konfigurations- und Datenpfade. Die Optionen `--resume`, `--agent`, `--environment-mode` und `--environment-profile` werden beim Start abgewiesen. ACP wählt Threads über das Protokoll und nutzt die konfigurierten Vorgaben für Agent und Ausführungsumgebung.
+`acp` und `acp --setup` akzeptieren die globalen Optionen `--config`, `--data-root` und `--no-update-check`. Verwende im Editor und bei der Einrichtung dieselben Konfigurations- und Datenpfade. Setze `--agent`, `--environment-mode` und `--environment-profile` vor `acp`, um Vorgaben für neue Sitzungen festzulegen. Beim erneuten Öffnen gilt der gespeicherte Agent. Wähle den Thread über ACP; `--thread` und `--resume` sind nicht zulässig.
 
 ## Aus einem anderen Programm starten
 
@@ -54,11 +54,13 @@ Starte `a13n-harness-ui acp --unattended` mit Pipes für `stdin` und `stdout`, s
 2. Rufe `session/new` mit einem absoluten Workspace-Pfad als `cwd` auf oder verwende `session/resume` mit einer vorhandenen Sitzungs-ID und dem ersten gespeicherten lokalen Wurzelverzeichnis dieser Sitzung. Schlägt die Wiederaufnahme fehl, gibt der Aufruf einen Fehler zurück und legt keine neue Sitzung an.
 3. Sende `session/prompt`. Verfolge bis zur Antwort die laufenden `session/update`-Meldungen und nutze `session/cancel`, um einen aktiven Gesprächsschritt abzubrechen. Warte auf das abschließende Prompt-Ergebnis, bevor du gestreamten Text als endgültige Antwort behandelst.
 
-Prüfe lokale Anmeldedaten mit `auth/status` und die Modelloptionen mit `session/options`. Sende bei `session/new`, `session/load`, `session/resume` und `session/fork` neben `cwd` die vollständige Liste `additionalDirectories`. Ohne Liste gilt nur `cwd`. Wähle in `configOptions` zuerst das Modell. Ergänze Textanweisungen über `systemPrompt` mit `mode: "append"`. Sende diese Einstellungen beim erneuten Öffnen wieder mit. Prompts können Bilder, Audio und eingebettete Ressourcen enthalten. Harness UI ruft keine Ressourcenlinks ab.
+Prüfe lokale Anmeldedaten mit `auth/status`. `session/options` zeigt Optionen für Agent, Umgebung und Modell an, ohne einen externen Agent zu starten. Wähle in `configOptions` zuerst `agent` und bei Bedarf `environment`, dann die Modelloptionen. Externe ACP-Agents benötigen Full Control und eine eigene Anmeldung. `session/set_config_option` speichert Änderungen, wenn die Sitzung inaktiv ist.
+
+Sende bei `session/new`, `session/load`, `session/resume` und `session/fork` die vollständige Liste `additionalDirectories` neben `cwd`. Ohne Liste gilt nur `cwd`. Ergänze Textanweisungen über `systemPrompt` mit `mode: "append"`. Sende die verbindungsspezifischen Verzeichnisse, Anweisungen und MCP-Server beim erneuten Öffnen wieder mit. Prompts unterstützen Bilder, Audio, eingebettete Ressourcen und Ressourcenlinks. Harness UI ruft Ressourcenlinks nicht ab.
 
 `session/status` meldet `open` oder `saved`. `session/load` spielt Text und Werkzeugaufrufe erneut ab, `session/resume` überspringt die Wiedergabe. `session/fork` öffnet eine unabhängige Kopie unter demselben `cwd`. Ändere den Titel mit `session/set_title`. `session/close` stoppt den laufenden Turn und behält den Thread. `session/archive` blendet ihn zusätzlich aus der Standardliste aus. Nutze `session/list` mit `archived: "only"` und dann `session/unarchive` zur Wiederherstellung. `session/delete` löscht den Thread endgültig.
 
-Der unbeaufsichtigte Modus blendet Tools aus, die externe Eingaben benötigen oder für die effektiv `ask` oder `deny` gilt. Konfigurierte MCP-Tools und andere nicht interaktive Tools bleiben mit ihren üblichen Berechtigungen verfügbar. Shell-Aufrufe sind im erlaubten Umfang möglich. Ergibt die Prüfung eines Shell-Befehls, dass ein Mensch ihn freigeben muss, schlägt der Tool-Aufruf fehl. Ein Thread mit offener gespeicherter Entscheidung lässt sich erst starten, nachdem du die Entscheidung in TUI oder WebUI getroffen hast. Für einen einzelnen Prompt ohne Oberfläche verwende [`a13n-harness-ui run`](command-reference.md#run). Der Befehl läuft immer unbeaufsichtigt.
+Der unbeaufsichtigte Modus blendet Tools mit Eingabeanforderungen oder mit der wirksamen Berechtigung `ask` oder `deny` aus. Er lehnt auch Freigabe- und Eingabeanfragen externer ACP-Agents ab. Nicht interaktive MCP-Tools und die Shell folgen den üblichen Berechtigungen; ein Shell-Aufruf, der eine Freigabe erfordert, schlägt fehl. Kläre gespeicherte Entscheidungen in einer interaktiven ACP-Sitzung, im TUI oder im WebUI. Für einen einzelnen unbeaufsichtigten Prompt verwende [`a13n-harness-ui run`](command-reference.md#run).
 
 ## Das a13n-Profil nutzen
 

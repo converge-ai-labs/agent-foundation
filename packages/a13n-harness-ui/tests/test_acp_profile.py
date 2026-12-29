@@ -52,9 +52,9 @@ async def _check_setup(rpc, session_id, *, commands):
     if commands:
         update = await rpc.receive()
         assert update["params"]["sessionId"] == session_id
-        assert [cmd["name"] for cmd in _updates([update], "available_commands_update")[0]["availableCommands"]] == list(
-            COMMANDS
-        )
+        names = [cmd["name"] for cmd in _updates([update], "available_commands_update")[0]["availableCommands"]]
+        assert names[: len(COMMANDS) + 5] == [*COMMANDS, "ps", "clear", "goal", "btw", "compact"]
+        assert "harness-ui-configuration" in names
     update = await rpc.receive()
     assert update["params"]["sessionId"] == session_id
     info = _updates([update], "session_info_update")[0]
@@ -142,6 +142,8 @@ async def test_load_replays_visible_history_and_plan_keeps_saved_tasks(tmp_path,
             "invalid": "failed",
         }
         await _check_setup(rpc, session_id, commands=True)
+        (restored,) = _updates([await rpc.receive()], "plan")
+        assert {item["content"]: item["status"] for item in restored["entries"]} == {"A": "pending", "B": "pending"}
         await rpc.send("session/prompt", id=3, sessionId=session_id, prompt=_text("finish task A"))
         reply, frames = await rpc.response(3)
         assert reply["result"]["stopReason"] == "end_turn"
@@ -399,7 +401,7 @@ async def test_sdk_async_child_stays_separate_after_parent_prompt(tmp_path, monk
     document = yaml.safe_load(path.read_text())
     document["subagents"] = {"include": ["explorer"]}
     path.write_text(yaml.safe_dump(document))
-    (tmp_path / "child.txt").write_text("read by child")
+    (tmp_path / "child.txt").write_text(("read by child " + "x" * 85 + "\n") * 100 + "tail only in retained output\n")
     released = asyncio.Event()
 
     async def stream(messages, info):
@@ -408,7 +410,7 @@ async def test_sdk_async_child_stays_separate_after_parent_prompt(tmp_path, monk
         if "delegate" not in names:
             await released.wait()
             if not any(part.tool_call_id == "child-read" for part in parts):
-                yield {0: DeltaToolCall(name="read", json_args='{"file_path":"child.txt"}', tool_call_id="child-read")}
+                yield {0: DeltaToolCall(name="view", json_args='{"file_path":"child.txt"}', tool_call_id="child-read")}
                 return
             yield "separate child answer"
             return
@@ -462,7 +464,7 @@ async def test_sdk_async_child_stays_separate_after_parent_prompt(tmp_path, monk
                         assert terminal[0]["sessionId"] == child_id
                         assert terminal[0]["state"]["stopReason"] == "end_turn"
                         break
-            assert _updates(child_frames, "tool_call")[0]["name"] == "read"
+            assert _updates(child_frames, "tool_call")[0]["name"] == "view"
             assert any(
                 u.get("rawInput", {}).get("file_path") == "child.txt"
                 for u in _updates(child_frames, "tool_call_update")
@@ -470,6 +472,23 @@ async def test_sdk_async_child_stays_separate_after_parent_prompt(tmp_path, monk
             assert [u["content"]["text"] for u in _updates(child_frames, "agent_message_chunk")] == [
                 "separate child answer"
             ]
+            target = next(
+                u["_meta"][PROFILE]["savedOutputTarget"]
+                for u in _updates(child_frames, "tool_call_update")
+                if "savedOutputTarget" in u.get("_meta", {}).get(PROFILE, {})
+            )
+            assert target["location"] == {
+                "kind": "child_tool_result",
+                "execution_id": execution_id,
+                "tool_call_id": "child-read",
+            }
+            await rpc.send("_a13n/inspect", id=100, sessionId=session_id, savedOutput={"target": target})
+            saved = (await rpc.response(100))[0]["result"]["savedOutput"]
+            assert "tail only in retained output" in saved["text"]
+            await rpc.send("session/new", id=101, cwd=str(tmp_path), mcpServers=[])
+            unrelated = (await rpc.response(101))[0]["result"]["sessionId"]
+            await rpc.send("_a13n/inspect", id=102, sessionId=unrelated, savedOutput={"target": target})
+            assert (await rpc.response(102))[0]["error"]["data"]["code"] == "saved_output_target_invalid"
         else:
             assert not updates and not any(u["type"] == "session" for u in link.get("content", []))
         await rpc.send("_a13n/inspect", id=4, sessionId=child_id, sections=["status"])
@@ -612,3 +631,43 @@ async def test_outbound_app_consumes_own_v2_usage_over_the_acp_loopback(tmp_path
         assert usage.peer_usage_coverage.context_breakdown is not None
         totals = (await host.thread_usage(thread_id=thread.thread_id)).combined
         assert totals.model_requests == 1 and totals.model_cost_usd == 0
+
+
+@pytest.mark.anyio
+async def test_audited_thought_stream_and_saved_summary_exclude_private_provider_fields():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from a13n_harness_ui.acp_server import _TurnCapability
+    from a13n_harness_ui.display_history import AcpThoughtSummary
+    from pydantic_ai.messages import PartDeltaEvent, PartEndEvent, PartStartEvent, ThinkingPart, ThinkingPartDelta
+    from pydantic_ai.models.google import GoogleModel
+
+    queue = asyncio.Queue()
+    audit = _TurnCapability(queue, snapshot=lambda _: None)
+    emit = AsyncMock()
+    context = SimpleNamespace(
+        model=object.__new__(GoogleModel),
+        run_id="wire-run",
+        run_step=1,
+        deps=SimpleNamespace(events=SimpleNamespace(emit=emit)),
+    )
+    for event in (
+        PartStartEvent(index=0, part=ThinkingPart(content="Safe ", id="native-id")),
+        PartDeltaEvent(index=0, delta=ThinkingPartDelta(content_delta="summary")),
+        PartEndEvent(
+            index=0,
+            part=ThinkingPart(
+                content="Safe summary",
+                id="native-id",
+                signature="encrypted",
+                provider_details={"raw_content": "private"},
+            ),
+        ),
+    ):
+        await audit.on_event(context, event=event)
+    chunks = [queue.get_nowait(), queue.get_nowait()]
+    assert [chunk.content.text for chunk in chunks] == ["Safe ", "summary"]
+    assert chunks[0].message_id == chunks[1].message_id and "native-id" in chunks[0].message_id
+    assert queue.empty()
+    emit.assert_awaited_once_with(AcpThoughtSummary(message_id=chunks[0].message_id, text="Safe summary"))

@@ -44,7 +44,7 @@ JetBrains AI Assistant에서 `~/.jetbrains/acp.json`으로 클라이언트를 �
 "args": ["--config", "/absolute/path/to/a13n-harness-ui.yaml", "acp"]
 ```
 
-`acp`와 `acp --setup` 모두 전역 `--config`, `--data-root`, `--no-update-check` 플래그를 받습니다. 편집기와 초기 설정에는 동일한 설정 및 데이터 경로를 사용합니다. ACP는 프로토콜을 통해 스레드를 선택하고 설정된 에이전트와 실행 환경의 기본값을 사용하므로 `--resume`, `--agent`, `--environment-mode`, `--environment-profile`을 지정하면 시작 시 거부합니다.
+`acp`와 `acp --setup`은 모두 전역 플래그 `--config`, `--data-root`, `--no-update-check`를 받습니다. 편집기와 초기 설정에 같은 설정 경로와 데이터 경로를 사용하세요. `acp` 앞에 `--agent`, `--environment-mode`, `--environment-profile`을 지정하면 새 세션의 기본값을 설정할 수 있습니다. 세션을 다시 열면 저장된 에이전트를 사용합니다. 스레드는 ACP로 선택하며 `--thread`와 `--resume`은 지원하지 않습니다.
 
 ## 다른 프로그램에서 실행
 
@@ -54,11 +54,13 @@ JetBrains AI Assistant에서 `~/.jetbrains/acp.json`으로 클라이언트를 �
 2. `session/new`에 워크스페이스의 절대 `cwd`를 전달하거나, `session/resume`에 기존 세션 ID와 저장된 첫 번째 로컬 루트를 전달합니다. 재개에 실패하면 새 세션을 만들지 않고 오류를 반환합니다.
 3. `session/prompt`를 보내고 응답을 기다리는 동안 실시간 `session/update` 알림을 처리합니다. 활성 턴을 중지하려면 `session/cancel`을 사용합니다. 스트리밍 텍스트를 최종 답변으로 사용하기 전에는 프롬프트의 종료 결과를 기다립니다.
 
-`auth/status`로 로컬 인증 정보를 확인하고 `session/options`로 모델 설정을 미리 봅니다. `session/new`, `session/load`, `session/resume`, `session/fork`를 호출할 때 `cwd`와 함께 `additionalDirectories`에 추가 디렉터리 전체 목록을 보냅니다. 목록을 생략하면 `cwd`만 사용합니다. `configOptions`에서는 모델을 먼저 선택하세요. 텍스트 지침을 추가하려면 `systemPrompt`에 `mode: "append"`를 지정합니다. 세션을 다시 열 때 이 설정을 다시 보내세요. 프롬프트에 이미지, 오디오, 내장 리소스를 포함할 수 있습니다. Harness UI는 리소스 링크를 직접 열지 않습니다.
+`auth/status`로 로컬 인증 정보를 확인합니다. `session/options`는 외부 에이전트를 시작하지 않고 에이전트, 실행 환경, 모델 선택지를 보여 줍니다. `configOptions`에서는 `agent`와 필요한 경우 `environment`를 먼저 선택한 다음 모델을 설정하세요. 외부 ACP 에이전트에는 Full Control과 별도 로그인이 필요합니다. 세션이 유휴 상태일 때 `session/set_config_option`으로 변경 내용을 저장할 수 있습니다.
+
+`session/new`, `session/load`, `session/resume`, `session/fork`를 호출할 때 `cwd`와 함께 `additionalDirectories`로 추가 디렉터리 전체 목록을 보냅니다. 생략하면 `cwd`만 사용합니다. 텍스트 지침은 `systemPrompt`에 `mode: "append"`를 지정하여 추가합니다. 다시 연결할 때 연결별 디렉터리, 지침, MCP 서버를 다시 보내세요. 프롬프트는 이미지, 오디오, 포함된 리소스, 리소스 링크를 지원합니다. Harness UI는 링크의 내용을 가져오지 않습니다.
 
 `session/status`는 `open` 또는 `saved`를 반환합니다. `session/load`는 텍스트와 도구 호출을 재생하며 `session/resume`은 재생을 건너뜁니다. `session/fork`는 같은 `cwd`에 독립 사본을 엽니다. `session/set_title`로 제목을 변경합니다. `session/close`는 진행 중인 턴을 중지하고 Thread를 유지합니다. `session/archive`는 기본 목록에서도 숨깁니다. `session/list`에 `archived: "only"`를 지정해 찾은 다음 `session/unarchive`로 복원합니다. `session/delete`는 Thread를 영구 삭제합니다.
 
-무인 모드에서는 외부 입력이 필요하거나 유효 권한이 `ask` 또는 `deny`인 도구를 숨깁니다. 설정한 MCP 도구와 그 밖의 비대화형 도구에는 일반 권한이 적용됩니다. 허용된 경우 셸을 사용할 수 있지만 검토 과정에서 사람의 승인이 필요한 명령은 해당 도구 호출에서 실패합니다. 스레드에 보류 중인 결정이 저장되어 있으면 대화형 인터페이스(TUI 또는 WebUI)에서 해결하기 전에는 실행을 수락하지 않습니다. 화면 없이 프롬프트를 한 번 실행하려면 항상 무인 모드로 동작하는 [`a13n-harness-ui run`](command-reference.md#run)을 사용합니다.
+무인 모드에서는 입력이 필요하거나 유효 권한이 `ask` 또는 `deny`인 도구를 숨기며, 외부 ACP 에이전트의 권한 및 입력 요청도 거부합니다. 비대화형 MCP 도구와 셸에는 기존 권한이 적용되며, 사람의 승인이 필요한 셸 호출은 실패합니다. 저장된 미결 결정은 대화형 ACP 세션, TUI 또는 WebUI에서 처리할 수 있습니다. 무인 프롬프트를 한 번만 실행하려면 [`a13n-harness-ui run`](command-reference.md#run)을 사용하세요.
 
 ## a13n 프로필 사용
 

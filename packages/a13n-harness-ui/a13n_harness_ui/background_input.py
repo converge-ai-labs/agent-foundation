@@ -11,6 +11,8 @@ if TYPE_CHECKING:
     from a13n_harness.content import ContentItem
 
 TOOL_COMPLETION_SOURCE = "tool_execution.completion"
+SUBAGENT_COMPLETION_SOURCE = "a13n.async_subagent"
+PROMPT_COMPLETION_SOURCES = frozenset({TOOL_COMPLETION_SOURCE, SUBAGENT_COMPLETION_SOURCE})
 ACTIVITY_SOURCES = frozenset({"async_subagent", "background_process", "envd_session", "parent_agent", "tool_execution"})
 # Parent-authored tasks start child conversation turns; the remaining activity
 # sources deliver background notices inside the surrounding turn.
@@ -26,10 +28,10 @@ def thread_message_metadata(metadata: object) -> bool:
     )
 
 
-def completion_input_ids(items: Iterable["ContentItem"]) -> tuple[str, ...]:
+def completion_input_ids(items: Iterable["ContentItem"], *, source_id: str = TOOL_COMPLETION_SOURCE) -> tuple[str, ...]:
     ids: dict[str, None] = {}
     for item in items:
-        if item.metadata.source_id == TOOL_COMPLETION_SOURCE:
+        if item.metadata.source_id == source_id:
             values = (item.metadata.model_extra or {}).get("execution_ids")
             if isinstance(values, list):
                 ids.update((value, None) for value in values if isinstance(value, str))
@@ -47,7 +49,7 @@ def background_input(
     from a13n_harness.content import ContentItem, ContentMetadata
 
     payload: dict[str, object] = {
-        "source_id": TOOL_COMPLETION_SOURCE if source == "tool_execution" else "a13n.async_subagent",
+        "source_id": TOOL_COMPLETION_SOURCE if source == "tool_execution" else SUBAGENT_COMPLETION_SOURCE,
         "execution_ids": list(execution_ids),
         "display": not private,
         "a13n.steering-source": source,

@@ -108,6 +108,10 @@ class AcpTool:
     duration_ms: int | None = None
     outcome: str | None = None
     output: Any = None
+    title: str | None = None
+    kind: ToolKind | None = None
+    terminal_preview: dict[str, Any] | None = None
+    media: list[ContentToolCallContent] = field(default_factory=list)
     diff: FileEditToolCallContent | None = None
     child_session_id: str | None = None
     subagent_execution_id: str | None = None
@@ -132,6 +136,9 @@ class AcpTool:
     def argument(self, value: Any) -> None:
         self.raw_input, clipped = json_preview(value, decode_json_text=True)
         self.truncated |= clipped
+        if self.title is None and isinstance(self.raw_input, dict):
+            if isinstance(path := self.raw_input.get("file_path"), str) and self.roots:
+                self.title = f"{self.name.replace('_', ' ').capitalize()} {Path(path).name}"[:128]
 
     def add_location(self, alias: Any, path_value: Any, *, line: Any = None) -> None:
         if len(self.locations) >= 8 or (path := local_path(self.roots, alias, path_value)) is None:
@@ -159,6 +166,15 @@ class AcpTool:
         self.status = "completed" if outcome == "success" else "failed"
         if ended_at is not None and self.started_at is not None:
             self.duration_ms = max(0, int((ended_at - self.started_at).total_seconds() * 1000))
+        if isinstance(value, dict) and tool_kind(self.name, self.tool_id) == "execute":
+            preview = {}
+            for lane in ("stdout", "stderr"):
+                if isinstance(output := value.get(lane), dict) and isinstance(text := output.get("text"), str):
+                    preview[lane], _ = json_preview(text, limit=4096)
+            if isinstance(status := value.get("status"), dict):
+                preview["status"], _ = json_preview(status, limit=2048)
+            if preview:
+                self.terminal_preview = preview
         self.output, self.output_truncated = json_preview(value, limit=_INLINE_BYTES // 4, decode_json_text=True)
         self.truncated |= self.output_truncated
         if self.tool_id and self.tool_id.startswith("filesystem.") and isinstance(self.output, dict):
@@ -175,6 +191,7 @@ class AcpTool:
             "savedOutputTarget": self.saved_output_target,
             "subagentExecutionId": self.subagent_execution_id,
             "childSessionId": self.child_session_id,
+            "terminalPreview": self.terminal_preview,
             **(metadata or {}),
         }
         meta = {key: value for key, value in extra.items() if value is not None}
@@ -185,25 +202,26 @@ class AcpTool:
         }
         if only_status:
             return fields
-        content: list[FileEditToolCallContent | ContentToolCallContent | ToolCallContentSession] = []
+        content: list[FileEditToolCallContent | ContentToolCallContent | ToolCallContentSession] = [*self.media]
         if self.link_child and self.child_session_id:
             content.append(ToolCallContentSession(session_id=self.child_session_id))
         if self.diff is not None:
             content.append(self.diff)
-        elif isinstance(self.output, str) and self.output:
-            content.append(ContentToolCallContent(content=TextContentBlock(type="text", text=self.output)))
+        if self.output is not None and self.output != "":
+            text = self.output if isinstance(self.output, str) else json.dumps(self.output, ensure_ascii=False)
+            content.append(ContentToolCallContent(content=TextContentBlock(type="text", text=text)))
         return fields | {
             "name": self.name,
-            "title": self.name.replace("_", " ")[:128],
-            "kind": tool_kind(self.name, self.tool_id),
+            "title": self.title or self.name.replace("_", " ").capitalize()[:128],
+            "kind": self.kind or tool_kind(self.name, self.tool_id),
             "raw_input": self.raw_input,
             "raw_output": self.output,
             "locations": self.locations or None,
             "content": content or None,
         }
 
-    def start(self) -> ToolCallStart:
-        return ToolCallStart(**self.fields())
+    def start(self, *, metadata: dict[str, Any] | None = None) -> ToolCallStart:
+        return ToolCallStart(**self.fields(metadata=metadata))
 
     def approval(self, metadata: dict[str, Any]) -> ToolCallUpdate:
         return ToolCallUpdate(**self.fields(metadata=metadata))

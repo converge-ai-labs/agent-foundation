@@ -491,6 +491,7 @@ class CompactChildActivity(StoredContract):
     kind: Literal["text", "thinking", "tool", "failure", "completion"]
     text: str | None = Field(default=None, max_length=32 * 1024)
     tool_name: str | None = Field(default=None, min_length=1, max_length=128)
+    tool_call_id: str | None = Field(default=None, min_length=1, max_length=512, exclude_if=lambda value: value is None)
     arguments: JsonValue | None = None
     result: JsonValue | None = None
 
@@ -499,7 +500,13 @@ class CompactChildActivity(StoredContract):
         if self.kind == "tool":
             if self.tool_name is None:
                 raise ValueError("tool activities require tool_name")
-        elif self.tool_name is not None or self.arguments is not None or self.result is not None or self.content_parts:
+        elif (
+            self.tool_name is not None
+            or self.tool_call_id is not None
+            or self.arguments is not None
+            or self.result is not None
+            or self.content_parts
+        ):
             raise ValueError("only tool activities may contain tool fields")
         if self.kind in {"text", "thinking", "failure"} and self.text is None:
             raise ValueError(f"{self.kind} activities require text")
