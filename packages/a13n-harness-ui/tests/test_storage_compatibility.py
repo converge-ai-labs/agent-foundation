@@ -141,6 +141,7 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
                 "web_push_key",
                 "web_push_subscription",
                 "thread_link",
+                "thread_pending_prompt",
                 "thread_run",
                 "thread_work",
                 "schedule",

@@ -396,6 +396,7 @@ from a13n_harness_ui.page_presence import (
     TerminalPage,
     WorkbenchPage,
 )
+from a13n_harness_ui.pending_prompt import SubmittedPrompt
 from a13n_harness_ui.push_models import PushConfiguration, PushSubscriptionInput, PushSubscriptionView, PushTestResult
 from a13n_harness_ui.restart import GracefulRestart
 from a13n_harness_ui.restart_recovery import recover_restart
@@ -2268,7 +2269,10 @@ class HarnessUiApp:
                 settled_at=self._root_runs.settled_message_checkpoint(thread_id, selection.expected_source),
                 active=active,
             )
-            prepared = await self._prepare_user_input(thread_id, prompt, skill_references=skill_references)
+            submitted = SubmittedPrompt.capture(
+                prompt, mode="normal", skill_references=skill_references, author_scope="owner", had_app_context=False
+            )
+            prepared = await self._prepare_user_input(thread_id, submitted.input(), skill_references=skill_references)
             stopped_at = (
                 await self._root_runs.stop_for_message_edit(target.receipt_id)
                 if target.receipt_id is not None
@@ -2280,10 +2284,12 @@ class HarnessUiApp:
 
             edited_thread: Thread | None = None
 
-            async def select(rewind: MessageRewind, composition: ObjectRef) -> Thread:
+            async def select(
+                rewind: MessageRewind, composition: ObjectRef, durable: tuple[ThreadExecution, SubmittedPrompt] | None
+            ) -> Thread:
                 nonlocal edited_thread
                 await self._acp_sessions.retire(thread_id)
-                selected = await self._threads.select_message_rewind(rewind, composition)
+                selected = await self._threads.select_message_rewind(rewind, composition, edit_prompt=durable)
                 edited_thread = selected
                 try:
                     await self._reset_context_runtime(thread_id)
@@ -2297,6 +2303,7 @@ class HarnessUiApp:
                 touch=True,
                 human_input=True,
                 edit=MessageEditAdmission(reservation, prepare, select),
+                submitted_prompt=submitted,
             )
             assert edited_thread is not None and edited_thread.continuation is not None
             self._tool_executions.retry(thread_id, refresh=True)
@@ -2809,10 +2816,14 @@ class HarnessUiApp:
             while True:
                 yield await queue.get()
 
-    async def get_thread(self, thread_id: str) -> ThreadDetail:
+    async def get_thread(
+        self, thread_id: str, *, pending_prompt_scope: Literal["owner", "guest"] | None = None
+    ) -> ThreadDetail:
         async with self._operation():
             return await self._projections.detail(
-                thread_id, acp_live_peer=self._acp_sessions.live_peer_usage(thread_id)
+                thread_id,
+                acp_live_peer=self._acp_sessions.live_peer_usage(thread_id),
+                pending_prompt_scope=pending_prompt_scope,
             )
 
     async def list_threads(
@@ -4645,6 +4656,29 @@ class HarnessUiApp:
             draft=draft,
         )
 
+    async def retry_pending_prompt(self, thread_id: str, *, retry_of: str, source_id: str | None) -> RootRunReceipt:
+        async with self._operation():
+            thread = await self._threads.require_interactive(thread_id)
+            pending = await self._store.threads.get_pending_prompt(thread_id)
+            context_id = thread.continuation.logical_digest if thread.continuation is not None else None
+            if (
+                pending is None
+                or pending.execution_id != retry_of
+                or not pending.can_retry(thread.last_execution, context_id)
+            ):
+                raise StoreConflictError("This prompt is no longer eligible for Retry.", code="pending_prompt_stale")
+            if source_id == pending.payload.source_id:
+                raise ValueError("A retry requires a new source ID.")
+            return await self._submit_thread(
+                thread_id=thread_id,
+                prompt=pending.payload.input(source_id=source_id or f"input_{uuid4().hex}"),
+                mode=pending.payload.mode,
+                skill_references=pending.payload.skill_references,
+                input_surface="webui",
+                ingress="owner_browser",
+                retry_of=retry_of,
+            )
+
     async def _submit_thread(
         self,
         *,
@@ -4665,6 +4699,7 @@ class HarnessUiApp:
         run_capabilities: tuple[AbstractCapability[AgentContext], ...] = (),
         on_admitted: Callable[[RootRunReceipt], None] | None = None,
         before_admit: Callable[[], None] | None = None,
+        retry_of: str | None = None,
     ) -> RootRunReceipt:
         """Share user-turn admission with ACP, which supplies its per-turn controls here."""
         prompt = deepcopy(prompt)
@@ -4673,6 +4708,22 @@ class HarnessUiApp:
             raise ValueError("Unknown submission mode")
         if thread_id == BOT_THREAD_ID:
             raise ThreadError("Send Bot messages through Bot chat.", code="bot_chat_required")
+        submitted = None
+        if (
+            input_surface == "webui"
+            and ingress in {"owner_browser", "guest_prompt"}
+            and isinstance(prompt, ComposerInput)
+            and mcp_app_view is None
+            and before_admit is None
+        ):
+            submitted = SubmittedPrompt.capture(
+                prompt,
+                mode=mode,
+                skill_references=skill_references,
+                author_scope="guest" if ingress == "guest_prompt" else "owner",
+                had_app_context=bool(app_context),
+            )
+            prompt = submitted.input()
         async with self._operation():
             await self._threads.require_interactive(thread_id)
 
@@ -4725,7 +4776,8 @@ class HarnessUiApp:
                 nonlocal draft_clear
                 if mode == "worktree":
                     await require_worktree_mode()
-                draft_clear = await self._prepare_draft_clear(thread_id, draft, reset_mode=True)
+                if draft is not None:
+                    draft_clear = await self._prepare_draft_clear(thread_id, draft, reset_mode=True)
                 selected_context = await self._apps().capture_context(thread_id, app_context) if app_context else ()
                 prepared = await self._prepare_user_input(
                     thread_id,
@@ -4783,10 +4835,13 @@ class HarnessUiApp:
                 strict_inputs=strict_inputs,
                 run_capabilities=run_capabilities,
                 on_admitted=on_admitted,
+                submitted_prompt=submitted,
+                retry_of=retry_of,
             )
             self._tool_executions.retry(thread_id, refresh=True)
-            with submit_phase("draft_clear"):
-                await self._clear_submitted_draft(thread_id, draft_clear)
+            if draft_clear is not None:
+                with submit_phase("draft_clear"):
+                    await self._clear_submitted_draft(thread_id, draft_clear)
             return receipt
 
     async def respond_thread(
@@ -6044,6 +6099,7 @@ class HarnessUiApp:
         *,
         root_thread_id: str,
         guest: bool = False,
+        include_pending_prompt: bool = False,
     ) -> AsyncGenerator[ThreadWatch]:
         self._require_ready()
         async with self._operation():
@@ -6051,13 +6107,25 @@ class HarnessUiApp:
             base_continuation_id = selected.continuation.logical_digest if selected.continuation is not None else None
         async with self._live_hub.subscribe(root_thread_id=root_thread_id, guest=guest) as subscription:
             # The bootstrap belongs to the consumer, not this long-lived generator.
-            yield await self._capture_thread_watch(root_thread_id, base_continuation_id, subscription)
+            yield await self._capture_thread_watch(
+                root_thread_id,
+                base_continuation_id,
+                subscription,
+                include_pending_prompt=include_pending_prompt and not guest,
+            )
 
     async def _capture_thread_watch(
-        self, root_thread_id: str, base_continuation_id: str | None, subscription: LiveSubscription
+        self,
+        root_thread_id: str,
+        base_continuation_id: str | None,
+        subscription: LiveSubscription,
+        *,
+        include_pending_prompt: bool = False,
     ) -> ThreadWatch:
         async with self._operation():
-            thread = await self._projections.detail(root_thread_id)
+            thread = await self._projections.detail(
+                root_thread_id, pending_prompt_scope="owner" if include_pending_prompt else None
+            )
             if thread.thread.parent_thread_id is not None:
                 raise AppStateError("A focused watch requires a root Thread.", code="child_thread_scoped")
             if thread.continuation_id != base_continuation_id:

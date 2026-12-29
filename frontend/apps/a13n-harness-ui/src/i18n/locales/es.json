@@ -5003,5 +5003,12 @@
   "Adding this account updates the group for future runs.": "La cuenta estará disponible en el grupo para las próximas ejecuciones.",
   "The group changed. Retry to add this account to the latest version.": "El grupo cambió. Vuelve a intentarlo para añadir la cuenta a la última versión.",
   "Edit YAML": "Editar YAML",
-  "Delete group?": "¿Eliminar el grupo?"
+  "Delete group?": "¿Eliminar el grupo?",
+  "Append to composer": "Añadir al borrador",
+  "Restore to composer": "Restaurar en el borrador",
+  "Stopped before the message was added to the conversation.": "Se detuvo antes de añadir el mensaje a la conversación.",
+  "This message was not added to the conversation.": "Este mensaje no se añadió a la conversación.",
+  "Couldn’t confirm Retry. Check the chat before trying again.": "No se pudo confirmar el reintento. Revisa el chat antes de volver a intentarlo.",
+  "Couldn't copy text.": "No se pudo copiar el texto.",
+  "The draft changed before the message could be restored.": "El borrador cambió antes de que se pudiera restaurar el mensaje."
 }

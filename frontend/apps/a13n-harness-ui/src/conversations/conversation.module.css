@@ -3154,3 +3154,21 @@ div:has(+ .execution) > .assistantMessage {
   color: var(--a13n-secondary);
   white-space: pre-wrap;
 }
+
+.pendingPromptNotice {
+  margin-block: 12px;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-body);
+}
+.pendingPromptNotice p {
+  margin: 0;
+}
+.recoveryActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.recoveryActions:not(:empty) {
+  margin-top: 8px;
+}

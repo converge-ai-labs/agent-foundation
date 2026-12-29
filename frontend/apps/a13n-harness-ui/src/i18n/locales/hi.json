@@ -4950,5 +4950,12 @@
   "Adding this account updates the group for future runs.": "यह खाता जोड़ने पर आगे के रन के लिए समूह अपडेट हो जाएगा।",
   "The group changed. Retry to add this account to the latest version.": "समूह बदल गया है। नवीनतम संस्करण में खाता जोड़ने के लिए फिर से कोशिश करें।",
   "Edit YAML": "YAML संपादित करें",
-  "Delete group?": "समूह हटाएँ?"
+  "Delete group?": "समूह हटाएँ?",
+  "Append to composer": "ड्राफ़्ट के अंत में जोड़ें",
+  "Restore to composer": "ड्राफ़्ट में वापस लाएँ",
+  "Stopped before the message was added to the conversation.": "संदेश बातचीत में जुड़ने से पहले रोक दिया गया।",
+  "This message was not added to the conversation.": "यह संदेश बातचीत में नहीं जोड़ा गया।",
+  "Couldn’t confirm Retry. Check the chat before trying again.": "दोबारा कोशिश की पुष्टि नहीं हो सकी। फिर से कोशिश करने से पहले चैट देखें।",
+  "Couldn't copy text.": "टेक्स्ट कॉपी नहीं हो सका।",
+  "The draft changed before the message could be restored.": "संदेश वापस लाने से पहले ड्राफ़्ट बदल गया।"
 }

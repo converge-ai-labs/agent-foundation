@@ -8,6 +8,7 @@ import type { Schema } from "../transport/client";
 export const composerMessages = new Set([
   "This chat already exists. Open it and check its settings before sending your saved input.",
   "Chat not found. Your input is saved here. Send again to retry creating the same chat.",
+  "Couldn’t confirm Retry. Check the chat before trying again.",
   "Couldn't confirm the chat was created. Send again to check.",
 
   "Synchronize your edits before sending.",

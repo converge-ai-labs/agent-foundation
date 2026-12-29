@@ -178,6 +178,8 @@ class RootThreadDefaults:
 
 
 if TYPE_CHECKING:
+    from a13n_harness_ui.pending_prompt import SubmittedPrompt
+    from a13n_harness_ui.storage.contracts import ThreadExecution
     from a13n_harness_ui.storage.retention import RetentionPlan, RetentionSweep
 
 
@@ -695,7 +697,13 @@ class ThreadService:
             acp_state,
         )
 
-    async def select_message_rewind(self, rewind: MessageRewind, composition: ObjectRef) -> Thread:
+    async def select_message_rewind(
+        self,
+        rewind: MessageRewind,
+        composition: ObjectRef,
+        *,
+        edit_prompt: tuple[ThreadExecution, SubmittedPrompt] | None = None,
+    ) -> Thread:
         replacement = Continuation(
             harness_release=harness_version,
             run_composition=composition,
@@ -717,6 +725,7 @@ class ThreadService:
                 clear_compaction=True,
                 clear_external=True,
                 edit_source=rewind.thread,
+                edit_prompt=edit_prompt,
                 clear_acp_state=True,
                 acp_state_json=rewind.acp_state.model_dump_json() if rewind.acp_state is not None else None,
             )

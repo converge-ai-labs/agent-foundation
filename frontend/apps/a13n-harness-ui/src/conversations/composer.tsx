@@ -16,10 +16,12 @@ import { composerMessage, stopMessage } from "./composer-messages";
 import {
   useContext,
   useEffect,
+  useImperativeHandle,
   useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
+  type Ref,
 } from "react";
 import { modelControlRequest } from "./model-controls";
 import { useAppContextSelection } from "../mcp-apps/context-selection";
@@ -53,6 +55,7 @@ import {
   attachmentSelections,
   attachmentToken,
   isReadyAttachment,
+  type OrderedInputPart,
 } from "./inline-attachments";
 import { AttachmentImagePreview, RetainedImagePreview } from "./image-preview";
 import {
@@ -208,11 +211,7 @@ export function submitContinuation(
   {
     prepare,
     captureAppContext,
-    retryParts,
-  }: Pick<
-    SubmitDraftOptions,
-    "prepare" | "captureAppContext" | "retryParts"
-  > = {},
+  }: Pick<SubmitDraftOptions, "prepare" | "captureAppContext"> = {},
 ) {
   return submitDraft(draft, transport, threadId, "send", {
     loadSkills: () => loadThreadSkills(transport, threadId),
@@ -223,7 +222,6 @@ export function submitContinuation(
         await waitForSynchronization(draft, attempt.signal);
     },
     captureAppContext,
-    retryParts,
   });
 }
 
@@ -368,6 +366,13 @@ export type ComposerBlock = {
   coveredByFeedback?: boolean;
 };
 
+type PromptRecovery = {
+  parts: OrderedInputPart[];
+  append: boolean;
+  stillCurrent: () => boolean;
+};
+export type RestorePendingPrompt = (recovery: PromptRecovery) => Promise<void>;
+
 export function Composer({
   referenceAdded = 0,
   autoFocus = false,
@@ -402,6 +407,7 @@ export function Composer({
   activity,
   runBlock,
   editingMessage = false,
+  restorePendingRef,
   dictation,
   canClearContext = false,
   continuationId,
@@ -417,6 +423,7 @@ export function Composer({
   activity: Schema<"RootActivityView">;
   runBlock?: ComposerBlock | null;
   editingMessage?: boolean;
+  restorePendingRef?: Ref<RestorePendingPrompt | undefined>;
   dictation?: DictationTarget;
   canClearContext?: boolean;
   continuationId?: string | null;
@@ -1139,12 +1146,7 @@ export function Composer({
             threadId,
             "detail",
           ])?.thread.configuration?.project_id ?? skillDefaults?.project_id,
-        retainSubmittedParts: !!externalAgent && action === "send",
-        preview: externalAgent
-          ? action === "steer"
-            ? "accepted"
-            : "none"
-          : "immediate",
+        preview: externalAgent ? "accepted" : "immediate",
         onStart: (current) => {
           attempt = current;
           preparation.current = current;
@@ -1303,7 +1305,7 @@ export function Composer({
     !!draft.replacement;
 
   async function insertComposerParts(
-    input: InsertPart[] | ComposerClipboard,
+    input: InsertPart[] | ComposerClipboard | { recovery: PromptRecovery },
     from: number,
     to: number,
   ) {
@@ -1320,13 +1322,15 @@ export function Composer({
     const view = editor.current;
     const text = doc.getText("text");
     const registry = doc.getMap<string>("attachments");
-    const clipboard = !Array.isArray(input);
+    const recovery = "recovery" in input ? input.recovery : undefined;
+    const clipboard = !Array.isArray(input) && !("recovery" in input);
     const active = () =>
       !signal.aborted &&
       editor.current === view &&
       draft.doc === doc &&
       !editorLocked() &&
-      (incarnation === undefined || draft.draftId === incarnation);
+      draft.draftId === incarnation &&
+      (!recovery || recovery.stillCurrent());
     const expand = (start: number, end: number) => {
       for (const item of attachmentSelections(draft.doc)) {
         if (item.from < start && start < item.to)
@@ -1348,6 +1352,11 @@ export function Composer({
     };
     const position = () => {
       if (!active()) return;
+      if (recovery) {
+        if (!recovery.append && (text.length || draft.annotations.length))
+          return;
+        return { from: text.length, to: text.length };
+      }
       const start = Y.createAbsolutePositionFromRelativePosition(
         anchors.start,
         doc,
@@ -1404,25 +1413,41 @@ export function Composer({
     };
     const moved = () =>
       new Error(
-        t(
-          "The selection changed before the attachments were ready. Paste again where you want them.",
-        ),
+        recovery
+          ? t("The draft changed before the message could be restored.")
+          : t(
+              "The selection changed before the attachments were ready. Paste again where you want them.",
+            ),
       );
     try {
-      const replacing = expand(from, to);
+      const replacing = position();
+      if (!replacing) throw moved();
       const remaining = () =>
         attachmentSelections(draft.doc).filter(
           (item) => item.to <= replacing.from || item.from >= replacing.to,
         );
       const count = Array.isArray(input)
-        ? input.length
-        : input.parts.filter((part) => part.kind === "attachment").length;
+        ? input.filter((part) => typeof part !== "string").length
+        : "recovery" in input
+          ? input.recovery.parts.filter((part) => typeof part !== "string")
+              .length
+          : input.parts.filter((part) => part.kind === "attachment").length;
       if (remaining().length + count > maxComposerAttachments)
         throw new Error(t("Select up to eight attachments."));
 
       let parts: InsertPart[];
       if (Array.isArray(input)) parts = input;
-      else {
+      else if ("recovery" in input) {
+        parts = await Promise.all(
+          input.recovery.parts.map(async (part): Promise<InsertPart> => {
+            if (typeof part === "string") return part.replaceAll("\ufffc", "");
+            const id = part.attachment_id;
+            const item =
+              cachedMetadata(id) ?? (await readMetadata(threadId, id));
+            return { id, size: item.size };
+          }),
+        );
+      } else {
         const sameThread = input.thread === threadId;
         const sameDraft =
           sameThread &&
@@ -1536,7 +1561,12 @@ export function Composer({
 
       const pending: { key: string; file: File }[] = [];
       const entries: [string, string][] = [];
-      let insert = "";
+      let insert =
+        recovery?.append && current.from > 0
+          ? text.toString().endsWith("\n")
+            ? "\n"
+            : "\n\n"
+          : "";
       for (const part of ready) {
         if (typeof part === "string") insert += part;
         else if ("key" in part) {
@@ -1571,12 +1601,7 @@ export function Composer({
       if (!stageLocally)
         void Promise.all(pending.map(({ key, file }) => uploadOne(key, file)));
     } catch (failure) {
-      if (
-        !signal.aborted &&
-        editor.current === view &&
-        draft.doc === doc &&
-        !editorLocked()
-      )
+      if (active())
         setError(
           failure instanceof Error ? failure.message : unavailable().message,
           undefined,
@@ -1587,6 +1612,11 @@ export function Composer({
       if (importing.current === controller) importing.current = null;
     }
   }
+  useImperativeHandle(restorePendingRef, () => async (recovery) => {
+    if (!editor.current || textOnly || !recovery.stillCurrent()) return;
+    const end = draft.doc.getText("text").length;
+    await insertComposerParts({ recovery }, end, end);
+  });
   function showAttachment(id: string, attachment?: Schema<"ThreadAttachment">) {
     setError("");
     if (attachment && isInlineImageAttachment(attachment.media_type)) {

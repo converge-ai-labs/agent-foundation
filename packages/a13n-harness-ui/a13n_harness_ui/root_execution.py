@@ -14,7 +14,7 @@ from pathlib import Path
 from sys import getsizeof
 from tempfile import TemporaryDirectory
 from time import monotonic
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 from uuid import uuid4
 
 from a13n_harness import (
@@ -31,11 +31,13 @@ from a13n_harness import (
     RunModelResolver,
 )
 from a13n_harness import __version__ as harness_version
+from a13n_harness._context_recovery import INPUT_PROVENANCE
 from a13n_harness.acp import AcpError
 from a13n_harness.capabilities import AskUserQuestionRequest, UserQuestionAnswers
 from a13n_harness.capabilities.browser import BrowserBinding, BrowserUseCapability
 from a13n_harness.capabilities.memory import clear_file_memory_observations
 from a13n_harness.capabilities.skills import BoundSkillCatalog, SkillCatalogResolvedEvent, SkillsCapability
+from a13n_harness.content import request_input_content
 from a13n_harness.context import AgentContext
 from a13n_harness.environment.dynamic import DynamicEnvironmentCapability
 from a13n_harness.errors import HarnessError, ModelResolutionError
@@ -124,6 +126,7 @@ from a13n_harness_ui.observation import (
     record_phase_result,
     record_skill_event,
 )
+from a13n_harness_ui.pending_prompt import PendingPrompt, SubmittedPrompt
 from a13n_harness_ui.restart import GracefulRestart, RestartPauseCapability
 from a13n_harness_ui.restart_models import RestartItem
 from a13n_harness_ui.root_checkpoint import RootCheckpointCapability
@@ -142,7 +145,7 @@ from a13n_harness_ui.storage import (
 )
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
 from a13n_harness_ui.storage.continuations import publish_continuation, remove_continuation
-from a13n_harness_ui.storage.contracts import DIRECTORY_FIELDS, StoredDeferredInput, ThreadReadModel
+from a13n_harness_ui.storage.contracts import DIRECTORY_FIELDS, StoredDeferredInput, ThreadExecution, ThreadReadModel
 from a13n_harness_ui.storage.display import DisplayArchive, prepare_display
 from a13n_harness_ui.storage.display_index import DisplayHeader
 from a13n_harness_ui.storage.read_models import project_continuation
@@ -232,6 +235,7 @@ class RootRunAdmission:
     schedule_origin: ScheduleOrigin | None = None
     schedule_receipt_id: str | None = None
     interactive_schedules: bool = False
+    pending_prompt: PendingPrompt | None = field(default=None, repr=False)
 
     @property
     def restart_eligible(self) -> bool:
@@ -284,6 +288,64 @@ def _prefix_size(snapshot: PrefixSnapshot) -> int:
 
 def _continuation_id(thread: Thread) -> str | None:
     return thread.continuation.logical_digest if thread.continuation else None
+
+
+_InputCommitment = Literal["absent", "partial", "complete"]
+
+
+def _native_input_commitment(history: Sequence[ModelMessage], prompt: SubmittedPrompt, run_id: str) -> _InputCommitment:
+    """Check the actual model state when the first request checkpoint could not be selected."""
+    expected = set(prompt.expected_indices)
+    found = False
+    for request in reversed(history):
+        if not isinstance(request, ModelRequest):
+            continue
+        indices = set()
+        for item in request_input_content(request):
+            metadata = item.metadata
+            if not metadata.display or metadata.source_id != prompt.source_id:
+                continue
+            annotations = metadata.model_extra or {}
+            # A client may reuse a display source ID. Part provenance survives request merging.
+            provenance = annotations.get(INPUT_PROVENANCE)
+            if not isinstance(provenance, dict) or provenance.get("run_id") != run_id:
+                continue
+            found = True
+            ui = annotations.get("harness_ui")
+            composer = ui.get("composer") if isinstance(ui, dict) else None
+            index = composer.get("index") if isinstance(composer, dict) else None
+            if type(index) is int:
+                indices.add(index)
+        if indices and indices == expected:
+            return "complete"
+    return "partial" if found else "absent"
+
+
+class _PromptSelection(TypedDict, total=False):
+    execution_id: str
+    input_committed: bool
+    input_may_have_dispatched: bool
+
+
+def _prompt_selection(
+    pending: PendingPrompt | None,
+    collector: DisplayHistoryCollector,
+    frozen: DisplayHistory | None,
+    *,
+    may_have_dispatched: bool = False,
+) -> _PromptSelection:
+    if pending is None:
+        return {}
+    commitment = (
+        collector.input_commitment(frozen, pending.payload.source_id, pending.payload.expected_indices)
+        if frozen is not None
+        else "absent"
+    )
+    return {
+        "execution_id": pending.execution_id,
+        "input_committed": commitment == "complete",
+        "input_may_have_dispatched": may_have_dispatched or commitment == "partial",
+    }
 
 
 class RootRunExecutor:
@@ -1208,6 +1270,13 @@ class RootRunExecutor:
             and thread.read_model.goal.status == "waiting"
         )
 
+    async def admit_pending_prompt(
+        self, thread: Thread, execution: ThreadExecution, prompt: SubmittedPrompt, *, retry_of: str | None
+    ) -> None:
+        await self._store.threads.admit_pending_prompt(
+            thread.thread_id, execution, prompt, context_id=_continuation_id(thread), retry_of=retry_of
+        )
+
     async def execute(
         self,
         admission: RootRunAdmission,
@@ -1250,6 +1319,12 @@ class RootRunExecutor:
         thread_id = thread.thread_id
         run_checkpoint: ObjectRef | None = None
         checkpoint_error: Exception | None = None
+        pending = admission.pending_prompt
+        prompt_selected = False
+
+        def can_save_excerpt(selection: _PromptSelection) -> bool:
+            return pending is None or prompt_selected or selection.get("input_committed", False)
+
         source, published = admission.source, admission.published
         previous_state, deferred_resume = admission.previous_state, admission.deferred_resume
         prompt = admission.prompt
@@ -1299,7 +1374,7 @@ class RootRunExecutor:
             async def save_checkpoint(
                 state: HarnessState, live_messages: Sequence[ModelMessage] | None = None
             ) -> tuple[str, str]:
-                nonlocal thread, run_checkpoint, checkpoint_error
+                nonlocal thread, run_checkpoint, checkpoint_error, prompt_selected
                 assert stream is not None
                 steers: tuple[str, ...] = ()
                 exported_state = state
@@ -1326,7 +1401,12 @@ class RootRunExecutor:
 
                 history, completions = await to_thread.run_sync(resolve_checkpoint_history)
                 frozen = display.capture(history)
-                excerpt = await to_thread.run_sync(checkpoint_excerpt, thread.excerpt, history)
+                selection = _prompt_selection(pending, display, frozen, may_have_dispatched=True)
+                excerpt = (
+                    await to_thread.run_sync(checkpoint_excerpt, thread.excerpt, history)
+                    if can_save_excerpt(selection)
+                    else thread.excerpt
+                )
                 # RootCheckpointCapability joins this operation and its marker
                 # before propagating either native or AnyIO cancellation.
                 previous_checkpoint = run_checkpoint
@@ -1346,6 +1426,7 @@ class RootRunExecutor:
                     tool_completions=completions,
                     messages=None,
                     terminal=False,
+                    **selection,
                 )
                 if on_checkpoint is not None:
                     on_checkpoint(selected)
@@ -1353,6 +1434,7 @@ class RootRunExecutor:
                     assert selected.error is not None
                     checkpoint_error = selected.error
                     raise selected.error
+                prompt_selected |= selection.get("input_committed", False)
                 run_checkpoint = selected.reference
                 thread = thread.model_copy(update={"continuation": selected.reference, "excerpt": excerpt})
                 if strict_inputs is not None:
@@ -1425,6 +1507,59 @@ class RootRunExecutor:
                 if isinstance(node, ResolvedAcpNode)
                 else None
             )
+            if acp_turn is not None and admission.pending_prompt is not None:
+                acp_turn.pending_prompt_dispatch = partial(
+                    self._store.threads.set_pending_prompt_dispatch, thread_id, admission.pending_prompt.execution_id
+                )
+
+            def terminal_input(
+                frozen: DisplayHistory | None, model_input: _InputCommitment
+            ) -> tuple[DisplayHistory | None, _PromptSelection]:
+                # Live input may precede the Native request or an ACP peer's confirmation.
+                if pending is not None and frozen is not None and model_input != "complete":
+                    frozen = display.without_uncommitted_input(frozen, pending.payload.source_id)
+                return frozen, _prompt_selection(pending, display, frozen, may_have_dispatched=model_input != "absent")
+
+            def native_terminal_input(history: Sequence[ModelMessage]) -> _InputCommitment:
+                if run_checkpoint is not None:
+                    return "complete"
+                if pending is None or stream is None:
+                    return "absent"
+                return _native_input_commitment(history, pending.payload, stream.run_id)
+
+            async def terminal_metadata(
+                state: HarnessState, *, acp_retained: bool
+            ) -> tuple[Sequence[ModelMessage], tuple[str, ...], _InputCommitment]:
+                raw = state.message_history_json
+                needs_history = not (isinstance(raw, bytes) and b'"suspended"' not in raw)
+                needs_completions = not (isinstance(raw, bytes) and b"tool_execution.completion" not in raw)
+                inspect_native_input = (
+                    acp_turn is None
+                    and run_checkpoint is None
+                    and pending is not None
+                    and stream is not None
+                    and (not isinstance(raw, bytes) or pending.payload.source_id.encode() in raw)
+                )
+
+                def decode() -> tuple[Sequence[ModelMessage], tuple[str, ...], _InputCommitment]:
+                    history = (
+                        state.message_history if needs_history or needs_completions or inspect_native_input else ()
+                    )
+                    retained = (
+                        ("complete" if acp_retained else "absent")
+                        if acp_turn is not None
+                        else native_terminal_input(history)
+                    )
+                    return (
+                        history if needs_history else (),
+                        completion_ids(history) if needs_completions else (),
+                        retained,
+                    )
+
+                if needs_history or needs_completions or inspect_native_input:
+                    return await to_thread.run_sync(decode)
+                return decode()
+
             prediction = None
             if (
                 self._input_prediction is not None
@@ -1828,10 +1963,24 @@ class RootRunExecutor:
                 )
                 if paused_state is not None:
                     paused_state = terminal_state(paused_state)
-                    paused_history = await to_thread.run_sync(lambda: paused_state.message_history)
-                    paused_display = display.capture(paused_history) if display is not None else None
+
+                    def pause_metadata() -> tuple[Sequence[ModelMessage], _InputCommitment]:
+                        history = paused_state.message_history
+                        retained = (
+                            ("complete" if acp_turn.pending_prompt_incorporated else "absent")
+                            if acp_turn is not None
+                            else native_terminal_input(history)
+                        )
+                        return history, retained
+
+                    paused_history, model_input = await to_thread.run_sync(pause_metadata)
+                    paused_display, selection = terminal_input(display.capture(paused_history), model_input)
+                    save_excerpt = can_save_excerpt(selection)
                     paused_excerpt, paused_completions = await to_thread.run_sync(
-                        lambda h=paused_history: (checkpoint_excerpt(thread.excerpt, h), completion_ids(h))
+                        lambda h=paused_history: (
+                            checkpoint_excerpt(thread.excerpt, h) if save_excerpt else thread.excerpt,
+                            completion_ids(h),
+                        )
                     )
                     del paused_history
                     continuation = await self._select_state(
@@ -1845,8 +1994,9 @@ class RootRunExecutor:
                         display=paused_display,
                         display_base=archive,
                         excerpt=paused_excerpt,
-                        activity_changed=True,
+                        activity_changed=save_excerpt,
                         tool_completions=paused_completions,
+                        **selection,
                     )
                 elif interrupted is not None:
                     # The old model request joined without a response. Reuse its
@@ -1912,34 +2062,21 @@ class RootRunExecutor:
                         completed_run_id = None
                     result_display: DisplayHistory | None = None
                     result_completions: tuple[str, ...] | None = None
+                    selection: _PromptSelection = {}
                     if result.state is not None:
-                        final_result_state = result.state
-                        raw_final = final_result_state.message_history_json
-                        needs_history = display is not None and not (
-                            isinstance(raw_final, bytes) and b'"suspended"' not in raw_final
+                        result_history, result_completions, model_input = await terminal_metadata(
+                            result.state, acp_retained=acp_turn is not None and acp_turn.pending_prompt_incorporated
                         )
-                        needs_completions = not (
-                            isinstance(raw_final, bytes) and b"tool_execution.completion" not in raw_final
-                        )
-                        if needs_history or needs_completions:
-
-                            def decode_result_metadata() -> tuple[Sequence[ModelMessage], tuple[str, ...]]:
-                                history = final_result_state.message_history
-                                return (
-                                    history if needs_history else (),
-                                    completion_ids(history) if needs_completions else (),
-                                )
-
-                            result_history, result_completions = await to_thread.run_sync(decode_result_metadata)
-                        else:
-                            result_history, result_completions = (), ()
-                        if display is not None:
-                            result_display = display.capture(
+                        result_display, selection = terminal_input(
+                            display.capture(
                                 result_history,
                                 completed=run_completed,
                                 schedule_quiet=admission.schedule_origin is not None and quiet_completion,
-                            )
+                            ),
+                            model_input,
+                        )
                         del result_history
+                    save_excerpt = excerpts is not None and can_save_excerpt(selection)
                     continuation = await self._select_state(
                         thread=thread,
                         superseded=run_checkpoint,
@@ -1953,9 +2090,10 @@ class RootRunExecutor:
                         deferred=result.deferred,
                         schedule_receipt_id=admission.schedule_receipt_id if result.deferred is not None else None,
                         completed_run_id=completed_run_id,
-                        excerpt=thread.excerpt if excerpts is None else excerpts.finish(result),
-                        activity_changed=excerpts is not None and excerpts.changed,
+                        excerpt=excerpts.finish(result) if save_excerpt else thread.excerpt,
+                        activity_changed=save_excerpt and excerpts.changed,
                         tool_completions=result_completions,
+                        **selection,
                     )
                 elif stream is not None and stream_entry_attempted:
                     try:
@@ -1970,27 +2108,15 @@ class RootRunExecutor:
                             status="cancelled" if isinstance(run_error, get_cancelled_exc_class()) else "failed",
                         )
 
-                        raw_exported = state.message_history_json
-                        needs_history = display is not None and not (
-                            isinstance(raw_exported, bytes) and b'"suspended"' not in raw_exported
+                        exported_history, exported_completions, model_input = await terminal_metadata(
+                            state,
+                            acp_retained=acp_turn is not None
+                            and acp_turn.failed_state is not None
+                            and acp_turn.pending_prompt_incorporated,
                         )
-                        needs_completions = not (
-                            isinstance(raw_exported, bytes) and b"tool_execution.completion" not in raw_exported
-                        )
-                        if needs_history or needs_completions:
-
-                            def decode_exported_metadata() -> tuple[Sequence[ModelMessage], tuple[str, ...]]:
-                                history = state.message_history
-                                return (
-                                    history if needs_history else (),
-                                    completion_ids(history) if needs_completions else (),
-                                )
-
-                            exported_history, exported_completions = await to_thread.run_sync(decode_exported_metadata)
-                        else:
-                            exported_history, exported_completions = (), ()
-                        exported_display = display.capture(exported_history) if display is not None else None
+                        exported_display, selection = terminal_input(display.capture(exported_history), model_input)
                         del exported_history
+                        save_excerpt = excerpts is not None and can_save_excerpt(selection)
                         continuation = await self._select_state(
                             thread=thread,
                             superseded=run_checkpoint,
@@ -2001,9 +2127,10 @@ class RootRunExecutor:
                             state=state,
                             display=exported_display,
                             display_base=archive,
-                            excerpt=thread.excerpt if excerpts is None else excerpts.finish(None),
-                            activity_changed=excerpts is not None and excerpts.changed,
+                            excerpt=excerpts.finish(None) if save_excerpt else thread.excerpt,
+                            activity_changed=save_excerpt and excerpts.changed,
                             tool_completions=exported_completions,
+                            **selection,
                         )
                 else:
                     continuation = RootContinuationSelection(status="not_available")
@@ -2212,6 +2339,9 @@ class RootRunExecutor:
         terminal: bool = True,
         interactive_schedules: bool = False,
         schedule_receipt_id: str | None = None,
+        execution_id: str | None = None,
+        input_committed: bool = False,
+        input_may_have_dispatched: bool = False,
     ) -> RootContinuationSelection:
         """Select native state with a display already frozen on the producer's event loop."""
         if state is None:
@@ -2262,6 +2392,9 @@ class RootRunExecutor:
                     activity_changed=activity_changed,
                     compaction_settlement=settlement,
                     tool_completions=completions,
+                    execution_id=execution_id,
+                    input_committed=input_committed,
+                    input_may_have_dispatched=input_may_have_dispatched,
                 )
                 # The CAS is already committed; this only updates the revision cache.
                 if terminal and self._tool_executions is not None:

@@ -4950,5 +4950,12 @@
   "Adding this account updates the group for future runs.": "Adding this account updates the group for future runs.",
   "The group changed. Retry to add this account to the latest version.": "The group changed. Retry to add this account to the latest version.",
   "Edit YAML": "Edit YAML",
-  "Delete group?": "Delete group?"
+  "Delete group?": "Delete group?",
+  "Append to composer": "Append to composer",
+  "Restore to composer": "Restore to composer",
+  "Stopped before the message was added to the conversation.": "Stopped before the message was added to the conversation.",
+  "This message was not added to the conversation.": "This message was not added to the conversation.",
+  "Couldn’t confirm Retry. Check the chat before trying again.": "Couldn’t confirm Retry. Check the chat before trying again.",
+  "Couldn't copy text.": "Couldn't copy text.",
+  "The draft changed before the message could be restored.": "The draft changed before the message could be restored."
 }

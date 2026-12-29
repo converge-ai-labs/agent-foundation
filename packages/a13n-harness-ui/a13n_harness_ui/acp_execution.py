@@ -810,6 +810,8 @@ class AcpTurn(AbstractHarnessPlugin):
     persist: Callable[[AcpSessionState], Awaitable[None]] | None = None
     update_title: Callable[[str], Awaitable[None]] | None = None
     update_commands: Callable[[], None] | None = None
+    pending_prompt_dispatch: Callable[[bool], Awaitable[None]] | None = None
+    pending_prompt_incorporated: bool = field(init=False, default=False)
     mark_completion_uncertain: Callable[[tuple[str, ...]], Awaitable[None]] | None = None
     restore_completion_unoffered: Callable[[tuple[str, ...]], Awaitable[None]] | None = None
     prewarm: bool = False
@@ -1873,10 +1875,24 @@ class AcpTurn(AbstractHarnessPlugin):
                 def pause_before_prompt(prompt: Sequence[PromptBlock] | None) -> bool:
                     if self._stop_requested or restart is None or not restart.requested:
                         return False
+                    if self.pending_prompt_dispatch is not None and not self.pending_prompt_incorporated:
+                        # A browser Send without peer confirmation belongs to the pending prompt, not a restart handoff.
+                        return False
                     if not restart.can_pause(context.thread_id):
                         return False
                     turn.pause_before_dispatch(prompt)
                     return True
+
+                marked_pending_dispatch = False
+
+                def discard_unconfirmed_input() -> None:
+                    if self.pending_prompt_dispatch is not None and not self.pending_prompt_incorporated:
+                        if (
+                            user_message is not None
+                            and len(messages) > len(history)
+                            and messages[len(history)] is user_message
+                        ):
+                            del messages[len(history)]
 
                 async def dispatch(
                     group: TaskGroup,
@@ -1887,7 +1903,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     epilogue: tuple[str, ...],
                     continuing: bool,
                 ) -> schema.PromptResponse:
-                    nonlocal goal_candidate_valid
+                    nonlocal goal_candidate_valid, marked_pending_dispatch
                     steers = self._pending_steers if continuing else []
                     # Undispatched completion offers remain in the durable tool store for recovery.
                     automatic_input = completion_input and not continuing
@@ -1946,6 +1962,12 @@ class AcpTurn(AbstractHarnessPlugin):
                                 await self.mark_completion_uncertain(ids)
                             if self._stop_requested or pause_before_prompt(None):
                                 return schema.PromptResponse(stop_reason="cancelled")
+                        if self.pending_prompt_dispatch is not None and not marked_pending_dispatch:
+                            with CancelScope(shield=True):
+                                await self.pending_prompt_dispatch(True)
+                            marked_pending_dispatch = True
+                            if self._stop_requested:
+                                return schema.PromptResponse(stop_reason="cancelled")
                         if tail_display:
                             display.deferred.extend(tail_display)
                         if leading_steers:
@@ -1967,6 +1989,13 @@ class AcpTurn(AbstractHarnessPlugin):
                         )
                         incorporated = offered and runtime.prompt_showed_progress
                         attempt.may_have_run = offered
+                        if self.pending_prompt_dispatch is not None and not continuing:
+                            self.pending_prompt_incorporated |= offered and runtime.prompt_context_observed
+                            if marked_pending_dispatch and not offered:
+                                # The offer never left or the peer explicitly rejected it before any progress.
+                                with CancelScope(shield=True):
+                                    await self.pending_prompt_dispatch(False)
+                                marked_pending_dispatch = False
                         # Insert at the original input positions, before any native steer received in flight.
                         for index, items in reversed(completion_requests):
                             retained = (
@@ -2101,7 +2130,9 @@ class AcpTurn(AbstractHarnessPlugin):
                         if not attempt.dispatched:
                             self._accepting_steer = False
                             return response
-                        turn.restart_paused = settlement.suspended_for_restart
+                        turn.restart_paused = settlement.suspended_for_restart and (
+                            self.pending_prompt_dispatch is None or self.pending_prompt_incorporated
+                        )
                         turn.prompt_settled = True
                         turn.pending_user_input = False
                         if runtime.prompt_context_observed:
@@ -2180,6 +2211,7 @@ class AcpTurn(AbstractHarnessPlugin):
                             # Preserve dispatched input and settled replies even when the
                             # next prompt fails and the session lease is retired.
                             record_reply()
+                            discard_unconfirmed_input()
                             try:
                                 self.failed_state = await context.export_state(messages)
                             except Exception as export_error:
@@ -2207,6 +2239,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     if self.silent_exit:
                         self.visible_reply = assistant_excerpt_text(transcript.final_text)
                     record_reply()
+                    discard_unconfirmed_input()
                     if turn.prompt_settled and messages:
                         turn.session = turn.session.model_copy(
                             update={

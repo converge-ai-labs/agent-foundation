@@ -16,6 +16,9 @@ export type LocalInput = {
     | "unconfirmed";
   // An ACP steer can be admitted before the peer receives it.
   steerReceipt?: string;
+  sendReceipt?: Schema<"RootRunReceipt">;
+  acknowledgedAt?: number;
+  deferredPreview?: boolean;
 };
 
 // Only WebUI submissions carry a per-input source ID. Other producers use

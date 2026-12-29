@@ -4897,5 +4897,12 @@
   "Adding this account updates the group for future runs.": "추가한 계정은 이후 실행부터 그룹에서 사용할 수 있습니다.",
   "The group changed. Retry to add this account to the latest version.": "그룹이 변경되었습니다. 최신 버전에 계정을 추가하려면 다시 시도하세요.",
   "Edit YAML": "YAML 편집",
-  "Delete group?": "그룹을 삭제할까요?"
+  "Delete group?": "그룹을 삭제할까요?",
+  "Append to composer": "작성란 끝에 추가",
+  "Restore to composer": "작성란에 복원",
+  "Stopped before the message was added to the conversation.": "메시지가 대화에 추가되기 전에 중지되었습니다.",
+  "This message was not added to the conversation.": "이 메시지는 대화에 추가되지 않았습니다.",
+  "Couldn’t confirm Retry. Check the chat before trying again.": "재시도를 확인하지 못했습니다. 다시 시도하기 전에 채팅을 확인하세요.",
+  "Couldn't copy text.": "텍스트를 복사하지 못했습니다.",
+  "The draft changed before the message could be restored.": "메시지를 복원하기 전에 초안이 변경되었습니다."
 }

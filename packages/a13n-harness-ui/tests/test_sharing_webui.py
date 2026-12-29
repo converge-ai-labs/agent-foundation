@@ -886,3 +886,138 @@ async def test_project_guest_cannot_discover_or_focus_hidden_or_visible_app_thre
                     assert frame["snapshot"]["thread"]["thread"]["thread_id"] == channel
                 else:
                     assert frame["reason"] == "share_unavailable"
+
+
+async def test_webui_send_commits_before_acknowledgement_and_keeps_draft_on_db_failure(tmp_path, monkeypatch):
+    import base64
+
+    from a13n_harness_ui.shared_drafts import DraftCommand, composer_document
+    from a13n_harness_ui.storage.database import write_transaction
+    from anyio import Event, fail_after, sleep_forever
+    from pycrdt import Text
+    from sqlalchemy import text
+
+    started = Event()
+
+    async def block_execution(*args, **kwargs):
+        started.set()
+        await sleep_forever()
+
+    async with shared_server(tmp_path) as (server, app, _):
+        monkeypatch.setattr(app._root_runs._executor, "execute", block_execution)
+        thread = await app.create_thread()
+        thread_id = thread.thread_id
+        draft = await app.shared_draft(thread_id)
+        participant = draft.attach()
+        authored = composer_document()
+        authored.get("text", type=Text).insert(0, "A draft to preserve")
+        update = base64.b64encode(authored.get_update()).decode()
+        await app.edit_shared_draft(
+            thread_id, participant, DraftCommand(kind="sync", draft_id=draft.draft_id, update_base64=update)
+        )
+        body = {"parts": ["A draft to preserve"], "draft": {"draft_id": draft.draft_id, "update_base64": update}}
+        sessions = app._store.database.sessions
+        await write_transaction(
+            sessions,
+            lambda session: session.execute(
+                text("""
+                CREATE TRIGGER reject_pending_prompt BEFORE INSERT ON thread_pending_prompt
+                BEGIN SELECT RAISE(ABORT, 'reject pending prompt for test'); END
+            """)
+            ),
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=server, raise_app_exceptions=False),
+            base_url="http://localhost",
+            headers={"Authorization": f"Bearer {'owner-test-key'}"},
+        ) as client:
+            path = f"/api/threads/{thread_id}/submit"
+            rejected = await client.post(path, json=body)
+            assert rejected.status_code == 500, rejected.text
+            assert str(draft.document["text"]) == "A draft to preserve"
+            assert (await app._threads.get(thread_id)).last_execution is None
+            assert await app._store.threads.get_pending_prompt(thread_id) is None
+            assert not started.is_set()
+
+            await write_transaction(
+                sessions, lambda session: session.execute(text("DROP TRIGGER reject_pending_prompt"))
+            )
+            accepted = await client.post(path, json=body)
+            assert accepted.status_code == 200, accepted.text
+            receipt = accepted.json()["receipt_id"]
+            head = await app._threads.get(thread_id)
+            pending = await app._store.threads.get_pending_prompt(thread_id)
+            assert head.last_execution.execution_id == receipt and head.last_execution.status == "preparing"
+            assert (
+                pending is not None
+                and pending.execution_id == receipt
+                and pending.payload.parts == ("A draft to preserve",)
+            )
+            assert not str(draft.document["text"])
+            with fail_after(5):
+                await started.wait()
+            await app.cancel_root_operation(receipt)
+            await app.wait_root_operation(receipt)
+
+
+async def test_pending_prompt_respects_guest_permissions_in_detail_and_focus(tmp_path):
+    import json
+    from datetime import UTC
+
+    from a13n_harness_ui.pending_prompt import SubmittedPrompt
+    from a13n_harness_ui.share_models import ShareCreate
+    from a13n_harness_ui.storage.contracts import ThreadExecution
+    from a13n_harness_ui.surfaces import SkillReference
+    from a13n_harness_ui.thread_files import ComposerInput
+    from websockets.asyncio.client import connect
+
+    from .protocol_test_support import frame_until, listener_with_app
+
+    async with listener_with_app(tmp_path, configuration_path=_write_configuration(tmp_path)) as (http, ws, app):
+        thread_id = (await app.create_thread()).thread_id
+        payload = SubmittedPrompt.capture(
+            ComposerInput(("Accepted original text",)),
+            mode="goal",
+            skill_references=(SkillReference(catalog_id="a" * 64, item_id="b" * 64, name="private-skill"),),
+            author_scope="owner",
+            had_app_context=False,
+        )
+        receipt = "receipt-pending"
+        await app._store.threads.admit_pending_prompt(
+            thread_id,
+            ThreadExecution(execution_id=receipt, status="failed", submitted_at=datetime.now(UTC)),
+            payload,
+            context_id=None,
+        )
+        safe = {
+            "execution_id": receipt,
+            "source_id": payload.source_id,
+            "parts": ["Accepted original text"],
+            "can_retry": False,
+        }
+        for permission in ("view", "prompt"):
+            share = await app.sharing.create(ShareCreate(scope="thread", target_id=thread_id, permission=permission))
+            prefix = f"/api/shared/{share.grant.share_id}"
+            async with httpx.AsyncClient(base_url=http, trust_env=False) as client:
+                response = await client.get(
+                    f"{prefix}/threads/{thread_id}", headers={"Authorization": f"Bearer {share.key}"}
+                )
+                assert response.status_code == 200, response.text
+                detail = response.json()
+                if permission == "view":
+                    assert "pending_prompt" not in detail
+                else:
+                    assert detail["pending_prompt"] == safe
+            async with connect(f"{ws}{prefix}/realtime/connect", proxy=None, origin=http) as socket:
+                await socket.send(json.dumps({"api_key": share.key}))
+                await socket.send(
+                    json.dumps(
+                        {"kind": "subscribe", "channel": "focus", "stream": "focus", "root_thread_id": thread_id}
+                    )
+                )
+                frame = (await frame_until(socket, lambda message: message.get("channel") == "focus"))["frame"]
+                projected = frame["snapshot"]["thread"]
+                if permission == "view":
+                    assert "pending_prompt" not in projected
+                else:
+                    assert projected["pending_prompt"] == safe

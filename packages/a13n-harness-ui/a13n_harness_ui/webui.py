@@ -43,7 +43,7 @@ from fastapi import APIRouter, Depends, FastAPI, Query, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.routing import APIRoute
-from pydantic import Field, JsonValue, ValidationError, model_validator
+from pydantic import Field, JsonValue, RootModel, ValidationError, model_validator
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocketDisconnect
@@ -222,6 +222,7 @@ from a13n_harness_ui.page_presence import (
     PresencePing,
     PresenceReport,
 )
+from a13n_harness_ui.pending_prompt import MAX_PROMPT_PARTS, MAX_PROMPT_SKILLS, MAX_PROMPT_TEXT, SOURCE_ID_PATTERN
 from a13n_harness_ui.push_models import PushConfiguration, PushSubscriptionInput, PushSubscriptionView, PushTestResult
 from a13n_harness_ui.saved_output_models import SavedChildOutputPage, SavedOutputTarget, SavedOutputView
 from a13n_harness_ui.schedules.webui_routes import register_schedule_routes
@@ -363,14 +364,14 @@ class CreateThreadRequest(SurfaceModel):
 
 
 class PromptRequest(SurfaceModel):
-    parts: tuple[str | InputAttachmentReference, ...] = Field(max_length=1024)
-    skill_references: tuple[SkillReference, ...] = Field(default=(), max_length=512)
+    parts: tuple[str | InputAttachmentReference, ...] = Field(max_length=MAX_PROMPT_PARTS)
+    skill_references: tuple[SkillReference, ...] = Field(default=(), max_length=MAX_PROMPT_SKILLS)
     # Presentation correlation only; never an admission idempotency key.
-    source_id: str | None = Field(default=None, pattern=r"^input[-_][0-9a-f]{32}$")
+    source_id: str | None = Field(default=None, pattern=SOURCE_ID_PATTERN)
 
     @model_validator(mode="after")
     def validate_ordered_input(self) -> PromptRequest:
-        if sum(len(part) for part in self.parts if isinstance(part, str)) > 256 * 1024:
+        if sum(len(part) for part in self.parts if isinstance(part, str)) > MAX_PROMPT_TEXT:
             raise ValueError("Authored input exceeds 256 Ki characters.")
         return self
 
@@ -398,6 +399,15 @@ class SubmitRequest(PromptRequest, ModelControlSelection):
     mode: Literal["normal", "goal", "worktree"] = "normal"
     environment: EnvironmentSelectionPatch | None = None
     model_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class RetryPromptRequest(SurfaceModel):
+    retry_of: str = Field(min_length=1, max_length=80)
+    source_id: str | None = Field(default=None, pattern=SOURCE_ID_PATTERN)
+
+
+class SubmitCommand(RootModel[SubmitRequest | RetryPromptRequest]):
+    pass
 
 
 class RootSteerRequest(PromptRequest):
@@ -3010,7 +3020,7 @@ def create_webui(
 
     @server.get("/api/threads/{thread_id}", response_model=ThreadDetail)
     async def thread(thread_id: str) -> ThreadDetail:
-        return await app().get_thread(thread_id)
+        return await app().get_thread(thread_id, pending_prompt_scope="owner")
 
     async def admitted_display(_thread_id: str) -> None:
         # HostAccess admits owners; require_guest authenticates the grant and checks its Thread scope.
@@ -3178,31 +3188,38 @@ def create_webui(
     @server.post(
         "/api/threads/{thread_id}/submit",
         response_model=RootRunReceipt,
-        openapi_extra=_body(SubmitRequest),
+        openapi_extra=_body(SubmitCommand),
         dependencies=[Depends(browser_submission)],
     )
     async def submit(thread_id: str, request: Request) -> RootRunReceipt:
         with submit_timing(thread_id):
             with submit_phase("prepare"):
                 # Ordered input and its base64 CRDT capture can each contain the prompt.
-                document = await _document(request, SubmitRequest, max_bytes=2 * _MAX_BODY)
-                controls = document.controls().model_dump(exclude_none=True)
-                overrides = (
-                    RunModelOverrides(model_id=document.model_id, **controls) if document.model_id or controls else None
-                )
+                document = (await _document(request, SubmitCommand, max_bytes=2 * _MAX_BODY)).root
             try:
-                receipt = await app().submit_thread(
-                    thread_id=thread_id,
-                    prompt=document.input(),
-                    app_context=document.app_context,
-                    mode=document.mode,
-                    environment=document.environment,
-                    model_overrides=overrides,
-                    skill_references=document.skill_references,
-                    input_surface="webui",
-                    ingress="owner_browser",
-                    draft=document.draft,
-                )
+                if isinstance(document, RetryPromptRequest):
+                    receipt = await app().retry_pending_prompt(
+                        thread_id, retry_of=document.retry_of, source_id=document.source_id
+                    )
+                else:
+                    controls = document.controls().model_dump(exclude_none=True)
+                    overrides = (
+                        RunModelOverrides(model_id=document.model_id, **controls)
+                        if document.model_id or controls
+                        else None
+                    )
+                    receipt = await app().submit_thread(
+                        thread_id=thread_id,
+                        prompt=document.input(),
+                        app_context=document.app_context,
+                        mode=document.mode,
+                        environment=document.environment,
+                        model_overrides=overrides,
+                        skill_references=document.skill_references,
+                        input_surface="webui",
+                        ingress="owner_browser",
+                        draft=document.draft,
+                    )
             except ValueError as exc:
                 raise HarnessUiError(str(exc), code="input_invalid") from exc
 
@@ -3259,7 +3276,9 @@ def create_webui(
                             event=event, resume_cursor=_cursor("focus", thread_id, event.epoch, event.sequence)
                         )
             else:
-                async with app().watch_thread(root_thread_id=thread_id, guest=guest) as watch:
+                async with app().watch_thread(
+                    root_thread_id=thread_id, guest=guest, include_pending_prompt=not guest
+                ) as watch:
                     yield FocusSnapshotFrame(
                         snapshot=watch.snapshot,
                         resume_cursor=(

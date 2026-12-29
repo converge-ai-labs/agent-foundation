@@ -4897,5 +4897,12 @@
   "Adding this account updates the group for future runs.": "加入后，后续运行即可使用此账号。",
   "The group changed. Retry to add this account to the latest version.": "账号组已更改。请重试，将此账号加入最新版本的账号组。",
   "Edit YAML": "编辑 YAML",
-  "Delete group?": "删除账号组？"
+  "Delete group?": "删除账号组？",
+  "Append to composer": "追加到输入框",
+  "Restore to composer": "恢复到输入框",
+  "Stopped before the message was added to the conversation.": "已停止，消息尚未加入对话。",
+  "This message was not added to the conversation.": "这条消息未加入对话。",
+  "Couldn’t confirm Retry. Check the chat before trying again.": "无法确认是否已重试。请先查看对话，再决定是否重试。",
+  "Couldn't copy text.": "无法复制文本。",
+  "The draft changed before the message could be restored.": "恢复消息前，草稿已更改。"
 }

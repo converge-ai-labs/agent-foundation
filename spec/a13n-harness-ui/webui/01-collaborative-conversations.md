@@ -139,6 +139,8 @@ On [verified listener recovery](04-workbench-interaction.md#listener-connectivit
 
 Uncertainty is not proof of rollback. A provider or tool operation might have taken effect even when no terminal result was saved.
 
+An accepted Send that is not yet part of the selected history appears as the original prompt in the conversation, including after a reload. It is separate from the shared draft and remains available until its input commits, it is replaced by another human Send, or the context is cleared or rewound. Copy and Restore work on the original authored text and retained attachments. Restore fills an empty composer; Append adds to the current content without replacing concurrent edits or sending a turn. When available, Retry admits the original prompt without reading or clearing the draft.
+
 ## Invariants
 
 01. Collaborators edit one draft per root Thread, not independent per-browser prompts.

@@ -8554,6 +8554,14 @@ export interface components {
             /** Updates */
             updates: number;
         };
+        /**
+         * InputAttachmentReference
+         * @description An ordered input reference to a file staged in the same Thread.
+         */
+        InputAttachmentReference: {
+            /** Attachment Id */
+            attachment_id: string;
+        };
         /** InputHistoryEntry */
         InputHistoryEntry: {
             /** Turn Id */
@@ -10073,6 +10081,20 @@ export interface components {
             kind: "question" | "approval" | "external" | "mixed";
             /** Count */
             count: number;
+        };
+        /**
+         * PendingPromptView
+         * @description Browser display and recovery for an admitted prompt outside saved history.
+         */
+        PendingPromptView: {
+            /** Execution Id */
+            execution_id: string;
+            /** Source Id */
+            source_id: string;
+            /** Parts */
+            parts: (string | components["schemas"]["InputAttachmentReference"])[];
+            /** Can Retry */
+            can_retry: boolean;
         };
         /** PermissionOptionView */
         PermissionOptionView: {
@@ -12166,6 +12188,8 @@ export interface components {
              * @default null
              */
             continuation_id?: string | null;
+            /** @default null */
+            pending_prompt?: components["schemas"]["PendingPromptView"] | null;
             /**
              * History Revision
              * @default 0
@@ -14311,14 +14335,6 @@ export interface components {
             /** Options Update Base64 */
             options_update_base64?: string | null;
         };
-        /**
-         * InputAttachmentReference
-         * @description An ordered input reference to a file staged in the same Thread.
-         */
-        InputAttachmentReference: {
-            /** Attachment Id */
-            attachment_id: string;
-        };
         /** BotSubmitRequest */
         BotSubmitRequest: {
             /** Input Id */
@@ -15364,6 +15380,13 @@ export interface components {
             expected_version: number;
             patch: components["schemas"]["ThreadMetadataPatch"];
         };
+        /** RetryPromptRequest */
+        RetryPromptRequest: {
+            /** Retry Of */
+            retry_of: string;
+            /** Source Id */
+            source_id?: string | null;
+        };
         /** SubmitRequest */
         SubmitRequest: {
             thinking?: components["schemas"]["ThinkingSelection"] | null;
@@ -15394,6 +15417,8 @@ export interface components {
             /** Model Id */
             model_id?: string | null;
         };
+        /** SubmitCommand */
+        SubmitCommand: components["schemas"]["SubmitRequest"] | components["schemas"]["RetryPromptRequest"];
         /** RootSteerRequest */
         RootSteerRequest: {
             /** Parts */
@@ -23533,7 +23558,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SubmitRequest"];
+                "application/json": components["schemas"]["SubmitCommand"];
             };
         };
         responses: {

@@ -297,7 +297,7 @@ function Media({ part }: { part: InputPart }) {
     </div>
   );
 }
-function composerIdentity(part: InputPart) {
+export function composerIdentity(part: InputPart) {
   const ui = part.metadata?.harness_ui;
   const composer = object(ui) ? ui.composer : undefined;
   return typeof part.metadata?.source_id === "string" &&
@@ -394,7 +394,9 @@ export function InputContent({
   inputPosition,
   timestamp,
   status,
+  actionsInRecovery = false,
 }: {
+  actionsInRecovery?: boolean;
   status?: string;
   timestamp?: string | number;
   branchKey?: string;
@@ -738,69 +740,76 @@ export function InputContent({
           {!hasLongText && sourceDisclosure}
         </div>
       )}
-      {(!source || expanded || hasLongText) && showActions && (
-        <CopyMessage
-          text={copyText}
-          loadText={loadCopyText}
-          unavailableMessage={
-            oversized
-              ? t(
-                  "Message is too large to copy. Download it to get the full text.",
-                )
-              : t(
-                  "Could not load the full message to copy. Try again or download it.",
-                )
-          }
-          timestamp={timestamp}
-          truncated={parts.some(
-            (part) => part.text_truncated && !part.textTarget,
-          )}
-          action={
-            actions &&
-            branchKey !== undefined &&
-            !source && (
-              <MessageActionButton
-                kind="edit"
-                disabled={!editable || editLoad === "loading"}
-                onClick={async () => {
-                  if (!editable || !identity || !actions.editSource || !editor)
-                    return;
-                  const selection = {
-                    turn_key: branchKey,
-                    expected_source: actions.editSource,
-                  };
-                  if (!hasTextRefs) {
-                    editor.setDraft({
-                      ...editable,
-                      identity,
-                      inputPosition,
-                      selection,
+      {!actionsInRecovery &&
+        (!source || expanded || hasLongText) &&
+        showActions && (
+          <CopyMessage
+            text={copyText}
+            loadText={loadCopyText}
+            unavailableMessage={
+              oversized
+                ? t(
+                    "Message is too large to copy. Download it to get the full text.",
+                  )
+                : t(
+                    "Could not load the full message to copy. Try again or download it.",
+                  )
+            }
+            timestamp={timestamp}
+            truncated={parts.some(
+              (part) => part.text_truncated && !part.textTarget,
+            )}
+            action={
+              actions &&
+              branchKey !== undefined &&
+              !source && (
+                <MessageActionButton
+                  kind="edit"
+                  disabled={!editable || editLoad === "loading"}
+                  onClick={async () => {
+                    if (
+                      !editable ||
+                      !identity ||
+                      !actions.editSource ||
+                      !editor
+                    )
+                      return;
+                    const selection = {
+                      turn_key: branchKey,
+                      expected_source: actions.editSource,
+                    };
+                    if (!hasTextRefs) {
+                      editor.setDraft({
+                        ...editable,
+                        identity,
+                        inputPosition,
+                        selection,
+                      });
+                      return;
+                    }
+                    await editor.loadDraft(contentId, async () => {
+                      const hydrated = await Promise.all(
+                        parts.map(async (part) =>
+                          part.textTarget && part.metadata?.display !== false
+                            ? {
+                                ...part,
+                                text: await loadSavedText(part.textTarget),
+                                text_truncated: false,
+                              }
+                            : part,
+                        ),
+                      );
+                      const full = editContent(hydrated);
+                      return full
+                        ? { ...full, identity, inputPosition, selection }
+                        : null;
                     });
-                    return;
-                  }
-                  await editor.loadDraft(contentId, async () => {
-                    const hydrated = await Promise.all(
-                      parts.map(async (part) =>
-                        part.textTarget && part.metadata?.display !== false
-                          ? {
-                              ...part,
-                              text: await loadSavedText(part.textTarget),
-                              text_truncated: false,
-                            }
-                          : part,
-                      ),
-                    );
-                    const full = editContent(hydrated);
-                    return full
-                      ? { ...full, identity, inputPosition, selection }
-                      : null;
-                  });
-                }}
-              />
-            )
-          }
-        />
-      )}
+                  }}
+                />
+              )
+            }
+          />
+        )}
       {editLoad === "loading" && (
         <span role="status">{t("Loading message…")}</span>
       )}
