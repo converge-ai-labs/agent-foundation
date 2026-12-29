@@ -501,6 +501,7 @@ async def test_resume_browser_end_to_end_with_saved_execution(tmp_path: Path, mo
                     block.source for block in shell.renderer.transcript.blocks.values()
                 )
                 assert len(calls) == 1
+                assert shell.app.is_running and not shell.app.is_done
             finally:
                 shell.close_history()
                 shell.close_resume()

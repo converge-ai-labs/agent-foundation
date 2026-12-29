@@ -166,6 +166,7 @@ async def test_ctrl_t_viewer_preserves_draft_and_live_output() -> None:
             assert shell.composer.text == "unfinished draft"
             assert "incoming live output" in _source(shell.renderer)
             assert "saved answer" not in _source(shell.renderer)
+            assert shell.app.is_running and not shell.app.is_done
         finally:
             shell.close_history()
             await stop_terminal(shell.app, terminal)

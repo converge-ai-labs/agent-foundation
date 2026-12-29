@@ -145,6 +145,7 @@ async def test_bang_while_model_busy_is_not_steering_and_preserves_draft() -> No
                     await asyncio.sleep(0.01)
             assert shell.composer.text == "!echo must-not-run"
             assert shell._input_task is None
+            assert shell.app.is_running and not shell.app.is_done
         finally:
             await stop_terminal(shell.app, terminal)
             shell.job.cancel()

@@ -164,6 +164,7 @@ async def test_keyboard_search_preview_history_rename_and_cancel_preserve_draft(
             assert shell.images[0].name == "picture.png"
             assert "Original live conversation" in _source(shell)
             assert "Retained answer" not in _source(shell)
+            assert shell.app.is_running and not shell.app.is_done
         finally:
             shell.close_history()
             shell.close_resume()
@@ -221,6 +222,7 @@ async def test_pages_scope_inspection_and_successful_switch(monkeypatch, project
             backend.resume.assert_awaited_once_with("thread-4")
             assert not shell.images
             assert "Retained answer" in _source(shell)
+            assert shell.app.is_running and not shell.app.is_done
         finally:
             shell.close_history()
             shell.close_resume()

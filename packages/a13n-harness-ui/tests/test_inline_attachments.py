@@ -93,6 +93,7 @@ async def test_real_keys_delete_undo_yank_and_literal_paste() -> None:
             await _until(lambda: "[image#1]" in shell.composer.text)
             assert not shell.images
             assert token not in shell.composer.text
+            assert shell.app.is_running and not shell.app.is_done
         finally:
             await stop_terminal(shell.app, terminal)
             shell.renderer.transcript.close()
@@ -251,6 +252,7 @@ async def test_pending_selected_content_survives_interaction_submission(monkeypa
             else:
                 assert shell.pastes.expand(buffer.text) == "folded text " * 100
             assert not _source(shell.renderer)
+            assert shell.app.is_running and not shell.app.is_done
         finally:
             release.set()
             if shell._clipboard_task is not None:

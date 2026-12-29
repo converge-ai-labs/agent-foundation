@@ -33,8 +33,10 @@ async def stream(model, messages, info, *, workspace):
         yield f"{model} {info.model_request_parameters.thinking}"
         return
     if any("shell check" in p for p in prompts):
-        (workspace / "shell-tool-surface").write_text(json.dumps(sorted(t.name for t in info.function_tools)))
-        (workspace / "shell-instructions").write_text(info.instructions or "")
+        (workspace / "shell-tool-surface").write_text(
+            json.dumps(sorted(t.name for t in info.function_tools)), encoding="utf-8"
+        )
+        (workspace / "shell-instructions").write_text(info.instructions or "", encoding="utf-8")
         returns = [
             p for m in messages for p in m.parts if isinstance(p, ToolReturnPart) and p.tool_name == "shell_exec"
         ]

@@ -190,6 +190,7 @@ path.write_text(text + '\\n修改完成', encoding='utf-8')
             shell.composer.buffer.undo()
             assert shell.composer.text == before
             assert len(shell.images) == 1
+            assert shell.app.is_running and not shell.app.is_done
         finally:
             shell.job.cancel()
             await asyncio.gather(shell.job, return_exceptions=True)

@@ -311,6 +311,7 @@ async def test_first_page_key_scrolls_visible_viewport_and_freezes_new_output() 
             async with asyncio.timeout(3):
                 while not shell.view.follow or shell.output_window.vertical_scroll == frozen:
                     await asyncio.sleep(0.01)
+            assert shell.app.is_running and not shell.app.is_done
         finally:
             await stop_terminal(shell.app, task)
 

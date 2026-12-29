@@ -101,6 +101,7 @@ async def test_history_ctrl_c_does_not_answer_or_cancel_a_pending_approval() -> 
             assert shell.selection is selected and shell._saved_draft is saved
             assert saved is not None and saved.text == "preserve draft"
             shell.backend.cancel.assert_not_awaited()
+            assert shell.app.is_running and not shell.app.is_done
         finally:
             shell.close_history()
             await stop_terminal(shell.app, task)
