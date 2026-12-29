@@ -89,8 +89,11 @@ async def test_bot_return_address_is_hidden_and_shared_by_all_thread_input_paths
             assert "thread_bot" in hidden.content
             assert "kind='report'" in hidden.content
             assert "saved final response" in hidden.content
-            assert "Bot Note" not in hidden.content
-            assert "write_bot_note" not in hidden.content
+            assert "first maintain this Thread's Bot Note if note tools are available" in hidden.content
+            assert "writing it does not wake Bot" in hidden.content
+            assert "substantive result, decision, or blocker" in hidden.content
+            assert "if messaging is available, whether or not there is a note" in hidden.content
+            assert "Skip acknowledgements" in hidden.content
             assert visible.content == "Do the bounded task"
             assert visible.metadata["harness_ui"]["thread_message"]["source_thread_id"] == BOT_THREAD_ID
 
@@ -148,6 +151,9 @@ async def test_native_note_tools_and_context_follow_bot_policy(tmp_path: Path, m
         await prompt("Maintain handoff")
         status_id, note_id = "a13n-harness-ui.bot-collaboration", "a13n-harness-ui.bot-note"
         assert 'enabled="true"' in seen[0][status_id] and "No Bot Note." in seen[0][note_id]
+        assert "A one-off answer needs no note." in seen[0][status_id]
+        assert "update any ongoing note first" in seen[0][status_id]
+        assert "Skip acknowledgements and routine note changes." in seen[0][status_id]
         assert status_id not in seen[1]
         assert ">\nA\n<" in seen[1][note_id]
         assert note_id not in seen[2] and status_id not in seen[2]

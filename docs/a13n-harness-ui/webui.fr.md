@@ -173,12 +173,14 @@ Pour présélectionner **Coordinate agents** dans les nouvelles conversations d�
 
 Selon leur rôle, les Agents peuvent consulter des conversations associées, lancer de nouvelles tâches et écrire dans des conversations existantes :
 
-| Outil                 | Création ou destination                                         | Qui peut l’appeler                                                  |
-| --------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `create_thread`       | Nouvelle conversation racine indépendante                       | Conversations racines ordinaires et Bot                             |
-| `create_worker`       | Conversation de worker gérée dans le Project du coordinateur    | Coordinateurs uniquement                                            |
-| `spawn_subagent`      | Exécution enfant dans la conversation courante                  | Conversations racines autorisées à créer des sous-agents dynamiques |
-| `send_thread_message` | Message de suivi ou de pilotage vers une conversation existante | Racines autorisées dans le périmètre de collaboration               |
+| Outil                 | Création ou destination                                         | Qui peut l’appeler                                                                 |
+| --------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `create_thread`       | Nouvelle conversation racine indépendante                       | Conversations racines ordinaires, Bot et coordinateurs (Project actuel uniquement) |
+| `create_worker`       | Conversation de worker gérée dans le Project du coordinateur    | Coordinateurs uniquement                                                           |
+| `spawn_subagent`      | Exécution enfant dans la conversation courante                  | Conversations racines autorisées à créer des sous-agents dynamiques                |
+| `send_thread_message` | Message de suivi ou de pilotage vers une conversation existante | Racines autorisées dans le périmètre de collaboration                              |
+
+Demandez au coordinateur d’ouvrir une conversation séparée dans le Project actuel. Elle apparaît au même niveau que le coordinateur, qui vous fournit son lien. La fin de cette conversation ne réveille pas le coordinateur. Pour déléguer une tâche et recevoir un compte rendu, demandez un worker. Si la création par les agents est désactivée, ouvrez la conversation avec le bouton **+** à côté du Project.
 
 Ouvrez **Settings → Agents** pour régler la politique de création :
 

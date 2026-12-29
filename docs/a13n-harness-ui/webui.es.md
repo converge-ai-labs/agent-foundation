@@ -173,12 +173,14 @@ Para preseleccionar **Coordinate agents** en chats nuevos de un Proyecto, activa
 
 Los Agentes pueden inspeccionar chats relacionados, abrir nuevos trabajos y enviar mensajes a conversaciones existentes según su rol:
 
-| Herramienta           | Qué crea o a qué se dirige                                    | Quién puede llamarla                                     |
-| --------------------- | ------------------------------------------------------------- | -------------------------------------------------------- |
-| `create_thread`       | Nuevo chat raíz independiente                                 | Hilos raíz ordinarios y Bot                              |
-| `create_worker`       | Chat de Agente supervisado en el Proyecto del Coordinador     | Solo Coordinadores                                       |
-| `spawn_subagent`      | Ejecución secundaria en la conversación actual                | Chats raíz con subagentes dinámicos habilitados          |
-| `send_thread_message` | Envía un seguimiento o indicación en vivo a un chat existente | Hilos raíz autorizados dentro del ámbito de colaboración |
+| Herramienta           | Qué crea o a qué se dirige                                    | Quién puede llamarla                                                    |
+| --------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `create_thread`       | Nuevo chat raíz independiente                                 | Hilos raíz ordinarios, Bot y Coordinadores (solo en el Proyecto actual) |
+| `create_worker`       | Chat de Agente supervisado en el Proyecto del Coordinador     | Solo Coordinadores                                                      |
+| `spawn_subagent`      | Ejecución secundaria en la conversación actual                | Chats raíz con subagentes dinámicos habilitados                         |
+| `send_thread_message` | Envía un seguimiento o indicación en vivo a un chat existente | Hilos raíz autorizados dentro del ámbito de colaboración                |
+
+Pide al Coordinador que abra un chat separado en el Proyecto actual. El nuevo chat aparece al mismo nivel que el Coordinador, que te devuelve el enlace. Al terminar, el chat no despierta al Coordinador. Para delegar una tarea y recibir un informe, pide un worker. Si la creación por agentes está desactivada, usa el botón **+** junto al Proyecto para abrir el chat manualmente.
 
 Abre **Settings → Agents** para ajustar la política de creación:
 

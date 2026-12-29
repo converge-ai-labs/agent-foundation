@@ -225,7 +225,7 @@ async def test_real_model_tools_discover_delegate_cross_project_and_report_to_id
         async def model(messages, info):
             text = info.instructions or ""
             instructions.append(text)
-            assert text.index("Cross-Thread work creates independent roots.") < text.index(
+            assert text.index("Creation, Run, and message receipts confirm admission only.") < text.index(
                 f"Your current Thread: {thread_id}"
             )
             expected_project = "project-main" if thread_id == origin_id else "project-other"
@@ -245,7 +245,11 @@ async def test_real_model_tools_discover_delegate_cross_project_and_report_to_id
                     ("get_project", {"project_id": "project-other"}),
                     (
                         "create_thread",
-                        {"project_id": "project-other", "agent_id": "agent-worker", "prompt": "Investigate"},
+                        {
+                            "project_id": "project-other",
+                            "agent_id": "agent-worker",
+                            "prompt": f"Investigate and send findings to {origin_id}.",
+                        },
                     ),
                 ]
                 if step < len(plan):
@@ -258,11 +262,10 @@ async def test_real_model_tools_discover_delegate_cross_project_and_report_to_id
                     reported.set()
                     yield "Integrated worker findings"
             elif step == 0:
-                assert origin_id in str(messages)
-                assert "Requesting Project: project-main" in str(messages)
-                assert f"send_thread_message(thread_id={origin_id!r}" in str(messages)
-                assert "For clarification, decisions or blockers" in str(messages)
-                assert "When finished" in str(messages)
+                assert f"Message from Thread {origin_id}. Requesting Project: project-main." in str(messages)
+                assert f"Investigate and send findings to {origin_id}." in str(messages)
+                assert f"send_thread_message(thread_id={origin_id!r}" not in str(messages)
+                assert "report back" not in text
                 await origin_idle.wait()
                 yield {
                     0: DeltaToolCall(
@@ -315,28 +318,30 @@ async def test_real_model_tools_discover_delegate_cross_project_and_report_to_id
         transcript = await app.get_thread_transcript(thread_id=origin_id)
         assert "Message from Thread" in transcript.model_dump_json()
         assert "Integrated worker findings" in transcript.model_dump_json()
-        for target, sender, text, template in (
-            (worker.thread_id, origin_id, "Investigate", "Task from Thread"),
-            (origin_id, worker.thread_id, "worker findings", "Message from Thread"),
+        initial_prompt = f"Investigate and send findings to {origin_id}."
+        for target, sender, text in (
+            (worker.thread_id, origin_id, initial_prompt),
+            (origin_id, worker.thread_id, "worker findings"),
         ):
             history = await app.get_thread_transcript(thread_id=target)
             parts = [part for entry in history.entries for part in entry.parts]
-            context = next(part for part in parts if (part.text or "").startswith(template))
+            context = next(part for part in parts if (part.text or "").startswith("Message from Thread"))
             assert context.metadata.display is False
             body = next(part for part in parts if part.text == text)
             attribution = body.metadata.model_dump()["harness_ui"]["thread_message"]
             assert attribution["source_thread_id"] == sender
-            assert attribution["source_thread_title"] == ("Release review" if sender == origin_id else "Investigate")
+            assert attribution["source_thread_title"] == ("Release review" if sender == origin_id else initial_prompt)
             assert body.metadata.display is True
-        assert (await app.get_thread(worker.thread_id)).thread.excerpt.first_input == "Investigate"
+        assert (await app.get_thread(worker.thread_id)).thread.excerpt.first_input == initial_prompt
     # Provenance and visibility survive re-opening the stored conversation.
     async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui", instrumentation=None) as app:
         history = await app.get_thread_transcript(thread_id=worker.thread_id)
         parts = [part for entry in history.entries for part in entry.parts]
-        body = next(part for part in parts if part.text == "Investigate")
+        body = next(part for part in parts if part.text == initial_prompt)
         assert body.metadata.model_dump()["harness_ui"]["thread_message"]["source_thread_id"] == origin_id
         assert (
-            next(part for part in parts if (part.text or "").startswith("Task from Thread")).metadata.display is False
+            next(part for part in parts if (part.text or "").startswith("Message from Thread")).metadata.display
+            is False
         )
     assert any("Agent creation models:" in text for text in instructions)
 
@@ -497,7 +502,7 @@ async def test_worker_can_ask_requester_receive_answer_and_report_results(
                         in info.instructions
                     )
                     names = {tool.name for tool in info.function_tools}
-                    assert "create_worker" in names and "create_thread" not in names
+                    assert {"create_worker", "create_thread"} <= names
                 if step == 0:
                     assert "Which format should I use?" in str(messages)
                     await worker_idle.wait()
@@ -510,10 +515,10 @@ async def test_worker_can_ask_requester_receive_answer_and_report_results(
                 if coordinator:
                     assert self._recipes[model_id].model_id == "model-primary"
                     assert "You are a Coordinator in this Project" not in info.instructions
-                    assert "requester is the Coordinator" in str(messages)
+                    assert "Your Coordinator assigned this task" in str(messages)
                 if step == 0:
                     assert "Requesting Project: project-main" in str(messages)
-                    assert f"send_thread_message(thread_id={requester_id!r}" in str(messages)
+                    assert (f"send_thread_message(thread_id={requester_id!r}" in str(messages)) == coordinator
                     target, text, call = requester_id, "Which format should I use?", "question"
                 elif step == 2:
                     assert "Use Markdown." in str(messages)
@@ -546,7 +551,7 @@ async def test_worker_can_ask_requester_receive_answer_and_report_results(
             worker = await controller(app).create_thread(
                 worker=coordinator,
                 source_thread_id=requester_id,
-                prompt="Prepare a report",
+                prompt=f"Prepare a report and ask Thread {requester_id} for the desired format.",
                 title=None,
                 agent_id=None,
                 source_composition=admission.published.value,

@@ -173,12 +173,14 @@ Para pré-selecionar **Coordenar agentes** em novas conversas de projeto, ative 
 
 Dentro do escopo de suas funções, agentes podem consultar conversas relacionadas, iniciar novos trabalhos e enviar mensagens a conversas existentes:
 
-| Ferramenta            | Cria ou aciona                                                    | Quem pode chamar                                        |
-| --------------------- | ----------------------------------------------------------------- | ------------------------------------------------------- |
-| `create_thread`       | Nova conversa principal independente                              | Threads principais comuns e Bot                         |
-| `create_worker`       | Conversa de worker gerenciado no projeto do coordenador           | Somente coordenadores                                   |
-| `spawn_subagent`      | Execução subordinada na conversa atual                            | Conversas principais com subagentes dinâmicos ativados  |
-| `send_thread_message` | Mensagem de acompanhamento ou orientação a uma conversa existente | Threads principais autorizadas no escopo de colaboração |
+| Ferramenta            | Cria ou aciona                                                    | Quem pode chamar                                                         |
+| --------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `create_thread`       | Nova conversa principal independente                              | Threads principais comuns, Bot e coordenadores (apenas no projeto atual) |
+| `create_worker`       | Conversa de worker gerenciado no projeto do coordenador           | Somente coordenadores                                                    |
+| `spawn_subagent`      | Execução subordinada na conversa atual                            | Conversas principais com subagentes dinâmicos ativados                   |
+| `send_thread_message` | Mensagem de acompanhamento ou orientação a uma conversa existente | Threads principais autorizadas no escopo de colaboração                  |
+
+Peça ao coordenador para abrir uma conversa separada no projeto atual. Ela aparece no mesmo nível do coordenador, que retorna um link. A conclusão dessa conversa não desperta o coordenador. Para delegar uma tarefa e receber um relatório, peça um worker. Se a criação por agentes estiver desativada, abra a conversa manualmente com o botão **+** ao lado do projeto.
 
 Abra **Configurações → Agentes** para ajustar a política de criação:
 

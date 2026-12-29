@@ -101,6 +101,10 @@ async def test_live_thread_uses_restricted_executor_and_retains_history(tmp_path
         assert thread.configuration.agent_source.kind == "live"
         assert thread.configuration.project_id is None
         assert thread.configuration.local_roots == (str(tmp_path / "live-workspace"),)
+        admission = await app._root_runs._executor.capture(thread_id=thread.thread_id, prompt="Check status")
+        instructions = "\n".join(admission.published.value.root.system_prompt)
+        assert "explicitly ask in the target Thread's prompt" in instructions
+        assert "send_thread_message(thread_id='live', kind='report'" in instructions
         for prompt in ("First task", "Second task"):
             receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt)
             operation = await app.wait_root_operation(receipt.receipt_id)
@@ -290,6 +294,7 @@ async def test_voice_delegation_once_and_stop_does_not_cancel_executor(tmp_path,
 
 @pytest.mark.anyio
 async def test_live_callbacks_allow_coordinator_reports_without_broadening_read_or_worker_access(tmp_path):
+    from .test_app import _CompletedReconstructor
     from .test_coordinators import create_coordinator
     from .test_thread_collaboration import controller
 
@@ -324,6 +329,30 @@ async def test_live_callbacks_allow_coordinator_reports_without_broadening_read_
             with pytest.raises(ThreadError, match="not accessible"):
                 await tools._require_target(lead.thread_id, started.thread_id)
             assert await app._root_runs.latest(started.thread_id) is None
+
+            app._root_runs._executor._agents = _CompletedReconstructor()
+            first_prompt = "Check the current status."
+            created = await tools.create_thread(
+                source_thread_id=started.thread_id, prompt=first_prompt, title=None, agent_id=None, project_id=None
+            )
+            assert created["ok"], created
+            assert (await app.wait_root_operation(created["receipt"]["receipt_id"])).status == "completed"
+            explicit_request = "Send the outcome to Live using kind='report'."
+            sent = await tools.send_thread_message(
+                source_thread_id=started.thread_id, thread_id=created["thread_id"], message=explicit_request
+            )
+            assert sent["ok"], sent
+            assert (await app.wait_root_operation(sent["receipt"]["receipt_id"])).status == "completed"
+            history = await app.get_thread_transcript(thread_id=created["thread_id"])
+            parts = [part for entry in history.entries for part in entry.parts]
+            context = [
+                part.text for part in parts if part.metadata.source_id == "a13n-harness-ui.thread-message-context"
+            ]
+            assert context == [
+                f"Message from Thread {started.thread_id}. Requesting Project: No Project.",
+                f"Message from Thread {started.thread_id}:",
+            ]
+            assert {first_prompt, explicit_request} <= {part.text for part in parts if part.metadata.display}
         assert len(fake.sessions[0].speech) == 4
 
 
