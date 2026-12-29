@@ -5,10 +5,12 @@ from contextlib import aclosing, asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from a13n_harness.acp import AcpSessionRuntime
 from a13n_harness.errors import ModelResolutionError
+from a13n_harness_ui import acp_sessions, root_execution
 from a13n_harness_ui import side as side_module
 from a13n_harness_ui.acp_sessions import AcpOptionChange
 from a13n_harness_ui.app import open_harness_ui_app
@@ -21,6 +23,7 @@ from a13n_harness_ui.model_accounts.models import MainAccountSelection
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.share_models import ShareCreate
 from a13n_harness_ui.side import SideFrame, SideRunner, SideSessionManager, apply_side_event
+from a13n_harness_ui.storage import AgentResourceSource, ThreadConfigurationMutation, ThreadConfigurationPatch
 from a13n_harness_ui.surfaces import (
     ApprovalRequestView,
     DecisionBatchView,
@@ -209,7 +212,8 @@ async def test_idle_side_expiry_and_parent_deletion_publish_close(tmp_path, monk
 
 
 @pytest.mark.anyio
-async def test_warm_side_cancels_independently_and_cold_side_uses_saved_history(tmp_path, monkeypatch):
+@pytest.mark.parametrize("role", ["ordinary", "coordinator", "worker"])
+async def test_warm_side_cancels_independently_and_cold_side_uses_saved_history(tmp_path, monkeypatch, role):
     path = _write_configuration(tmp_path)
     settings = _settings(tmp_path / "data").model_copy(update={"pricing_auto_update": False})
     main_started, side_started, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -236,7 +240,7 @@ async def test_warm_side_cancels_independently_and_cold_side_uses_saved_history(
 
     monkeypatch.setattr(HarnessUiModelResolver, "resolve", resolve)
     async with open_harness_ui_app(settings, configuration_path=path, instrumentation=None) as app:
-        root = (await app.create_thread(title="Parent")).thread_id
+        root = (await interactive_thread(app, role)).thread_id
         receipt = await app.submit_thread(thread_id=root, prompt="main question")
         async with asyncio.timeout(5):
             await main_started.wait()
@@ -325,8 +329,6 @@ async def test_warm_side_prefers_pinned_account_but_falls_back_when_unavailable(
             *([{"thread_id": root, "notify_selection": False}] if quota_exhausted else []),
         ]
         if not quota_exhausted:
-            from a13n_harness_ui import root_execution
-
             now = 1.0
             size = root_execution._prefix_size(warm.snapshot)
             monkeypatch.setattr(root_execution, "monotonic", lambda: now)
@@ -567,9 +569,13 @@ async def test_terminal_side_keys_own_only_side_turn_and_buffer(tmp_path, monkey
             shell.job = asyncio.create_task(work.wait())
             draft = Document("Preserved parent draft", 5)
             shell.composer.buffer.document = draft
-            terminal = asyncio.create_task(shell.app.run_async())
+            started = asyncio.Event()
+            terminal = asyncio.create_task(
+                shell.app.run_async(pre_run=started.set, set_exception_handler=False, handle_sigint=False)
+            )
             try:
-                await until(lambda: shell.app.is_running)
+                async with asyncio.timeout(5):
+                    await started.wait()
                 await shell.command(shell.registry.parse("/btw Side question", busy=True))
                 await until(lambda: answer_started.is_set() and shell.side_view.side.messages[-1].text == "Side answer")
                 buffer = shell.side_view.composer.buffer
@@ -639,6 +645,8 @@ async def test_terminal_side_keys_own_only_side_turn_and_buffer(tmp_path, monkey
                 await until(lambda: not shell._show_side())
                 assert shell.composer.buffer.document == draft
                 assert shell.app.layout.has_focus(shell.composer) and not shell.job.done()
+                # The close frame can arrive before the command has released its action slot.
+                await until(lambda: shell._side_action is None or shell._side_action.done())
                 await shell.command(shell.registry.parse("/btw", busy=True))
                 pipe.send_text("\x1b")
                 await until(lambda: not shell._show_side())
@@ -646,9 +654,13 @@ async def test_terminal_side_keys_own_only_side_turn_and_buffer(tmp_path, monkey
                 shell._detach_side()
                 work.set()
                 await shell.job
-                shell.app.exit()
-                await terminal
-                shell.renderer.transcript.close()
+                try:
+                    if shell.app.is_running and not shell.app.is_done:
+                        shell.app.exit()
+                    async with asyncio.timeout(5):
+                        await terminal
+                finally:
+                    shell.renderer.transcript.close()
 
 
 @pytest.mark.anyio
@@ -676,7 +688,14 @@ async def test_side_rejects_reserved_and_archived_threads(tmp_path):
         app_thread = await app.create_thread(app_id="app-fixture", app_key="side-test")
         memory = await app._threads.memory_thread(scope="global", project_id=None, model_id="model-main")
         bot = await app._threads.bot_thread()
-        for thread in (child, app_thread, memory, bot):
+        scheduled = await app._store.threads.create(
+            thread_id="thread_scheduled",
+            configuration=source.configuration,
+            initial_state=source.initial_state,
+            schedule_id="schedule-side-test",
+        )
+        live = await app._threads.live_thread(configuration_root=tmp_path)
+        for thread in (child, app_thread, memory, bot, scheduled, live):
             with pytest.raises(HarnessUiError) as error:
                 await app.open_side(thread.thread_id)
             assert error.value.code == "side_parent_unsupported"
@@ -689,6 +708,7 @@ async def test_side_rejects_reserved_and_archived_threads(tmp_path):
         ("ordinary", "fork"),
         ("ordinary", "new"),
         ("ordinary", "late-options"),
+        ("ordinary", "dependent-option"),
         ("ordinary", "busy"),
         ("ordinary", "unsupported-method"),
         ("ordinary", "missing-peer-session"),
@@ -704,10 +724,13 @@ async def test_acp_side_keeps_the_selected_parent_session(tmp_path, monkeypatch,
 
     flags = ("close-session", "unique-session")
     flags += ("null-model", "delayed-model") if mode == "late-options" else ("option-defaults",)
-    if mode not in {"new", "late-options"}:
+    if mode not in {"new", "late-options", "dependent-option"}:
         flags += ("fork-session",)
     if role != "ordinary":
         _write_configuration(tmp_path)
+    if mode == "late-options":
+        # Restore the production grace: the autouse fixture otherwise shortens it below the peer's delay.
+        monkeypatch.setattr(acp_sessions, "MODEL_OPTION_GRACE_SECONDS", 0.5)
     path = _ui_peer_config(tmp_path, *flags, default_options={"model": "a"})
     if role != "ordinary":
         with path.open("a") as config:
@@ -718,6 +741,13 @@ async def test_acp_side_keeps_the_selected_parent_session(tmp_path, monkeypatch,
     open_session = AcpSessionRuntime.open_session
     prompt = AcpSessionRuntime.prompt
     close_session = AcpSessionRuntime.close_session
+    writes = []
+    set_config_option = AcpSessionRuntime.set_config_option
+
+    async def observe_write(runtime, key, value):
+        if runtime._host_server is None:
+            writes.append((key, value))
+        return await set_config_option(runtime, key, value)
 
     async def fork(runtime, source, setup):
         assert not setup.mcp_servers and runtime._host_server is None
@@ -766,6 +796,7 @@ async def test_acp_side_keeps_the_selected_parent_session(tmp_path, monkeypatch,
     monkeypatch.setattr(AcpSessionRuntime, "open_session", open_new)
     monkeypatch.setattr(AcpSessionRuntime, "prompt", capture_prompt)
     monkeypatch.setattr(AcpSessionRuntime, "close_session", close)
+    monkeypatch.setattr(AcpSessionRuntime, "set_config_option", observe_write)
     async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path) as app:
         parent = await interactive_thread(app, role)
         root = parent.thread_id
@@ -773,6 +804,8 @@ async def test_acp_side_keeps_the_selected_parent_session(tmp_path, monkeypatch,
         admission = await app.submit_thread(thread_id=root, prompt="parent question")
         assert (await app.wait_root_operation(admission.receipt_id)).status is RootOperationStatus.completed
         await app.acp_options(root, AcpOptionChange(id="model", value="b"))
+        if mode == "dependent-option":
+            await app.acp_options(root, AcpOptionChange(id="reasoning_effort", value="high"))
         active = None
         if mode == "busy":
             active = await app.submit_thread(thread_id=root, prompt="cancel-me")
@@ -790,7 +823,9 @@ async def test_acp_side_keeps_the_selected_parent_session(tmp_path, monkeypatch,
             assert side.error == "Sign in to the external ACP Agent."
             assert not new_sessions and not side_contexts and not closed
         else:
-            assert side.error is None
+            assert side.error is None, (writes, side_contexts)
+            if mode == "dependent-option":
+                assert writes == [("model", "b"), ("reasoning_effort", "high")]
             assert side.messages[-1].text == ("done:side question" if forked else "Model B restored")
             ((side_session, context),) = side_contexts
             assert side_session != original.session_id
@@ -848,3 +883,194 @@ async def test_acp_side_before_first_main_session_uses_disposable_scratch(tmp_pa
         assert not directory.exists() and not scratch.exists()
         assert await app._threads.get(root) == before
         assert await app._root_executor._read_acp_state(root) is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("acp", [False, True], ids=["native-cold", "acp"])
+async def test_empty_side_pins_history_before_main_advances(tmp_path, monkeypatch, acp):
+    from .test_acp_execution import _ui_peer_config
+
+    path = _ui_peer_config(tmp_path, "unique-session", "fork-session") if acp else _write_configuration(tmp_path)
+    observed = []
+
+    async def stream(messages, info):
+        if "side boundary probe" in ModelMessagesTypeAdapter.dump_json(messages[-1:]).decode():
+            observed.append(ModelMessagesTypeAdapter.dump_json(messages).decode())
+        yield "Native reply"
+
+    async def resolve(*args, **kwargs):
+        return FunctionModel(stream_function=stream)
+
+    prompt = AcpSessionRuntime.prompt
+
+    async def capture_prompt(runtime, content, **kwargs):
+        if runtime._host_server is None:
+            observed.append("\n".join(kwargs["context"]))
+        return await prompt(runtime, content, **kwargs)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "resolve", resolve)
+    monkeypatch.setattr(AcpSessionRuntime, "prompt", capture_prompt)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path) as app:
+        root = (await app.create_thread()).thread_id
+
+        async def main(text):
+            receipt = await app.submit_thread(thread_id=root, prompt=text)
+            result = await app.wait_root_operation(receipt.receipt_id)
+            assert result.status is RootOperationStatus.completed, result
+            return (await app.get_thread(root)).continuation_id
+
+        boundary = await main("Selected revision alpha")
+        app._root_executor.forget_side_prefix(root)
+        opened = await app.open_side(root)
+        assert opened.side.forked_continuation_id == boundary and not opened.side.messages
+        final = await main("Unselected revision beta")
+        assert final != boundary
+        await app.send_side(root, opened.side.side_id, "side boundary probe")
+        side = await settled(app, root)
+        assert side.error is None
+        assert side.messages[-1].text == ("done:side boundary probe" if acp else "Native reply")
+        assert side.forked_continuation_id == boundary
+        (context,) = observed
+        assert "Selected revision alpha" in context
+        assert "Unselected revision beta" not in context
+        assert (await app.get_thread(root)).continuation_id == final
+
+
+@pytest.mark.anyio
+async def test_cold_native_side_after_acp_switch_does_not_join_parent_restart(tmp_path, monkeypatch):
+    from .test_acp_execution import _ui_peer_config
+
+    _write_configuration(tmp_path)
+    path = _ui_peer_config(tmp_path, "unique-session")
+    seen = []
+
+    async def stream(messages, info):
+        seen.append(ModelMessagesTypeAdapter.dump_json(messages).decode())
+        yield "Native side reply"
+
+    async def resolve(*args, **kwargs):
+        return FunctionModel(stream_function=stream)
+
+    def forbidden_restart(*args, **kwargs):
+        raise AssertionError("Side preparation attached a restart checkpoint capability to the main Thread")
+
+    monkeypatch.setattr(HarnessUiModelResolver, "resolve", resolve)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path) as app:
+        root = (await app.create_thread()).thread_id
+        receipt = await app.submit_thread(thread_id=root, prompt="Prior ACP turn")
+        result = await app.wait_root_operation(receipt.receipt_id)
+        assert result.status is RootOperationStatus.completed, result
+        original = await app._threads.get(root)
+        await app.update_thread_configuration(
+            thread_id=root,
+            mutation=ThreadConfigurationMutation(
+                expected_version=original.configuration.version,
+                patch=ThreadConfigurationPatch(agent_source=AgentResourceSource(id="agent-assistant")),
+            ),
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(app._root_executor, "_restart", SimpleNamespace(enabled=True))
+            patch.setattr(root_execution, "RestartPauseCapability", forbidden_restart)
+            await app.open_side(root, "Ask the new Native Agent")
+            side = await settled(app, root)
+        assert side.error is None and side.messages[-1].text == "Native side reply"
+        assert len(seen) == 1 and "done:Prior ACP turn" in seen[0]
+        assert (await app._threads.get(root)).continuation == original.continuation
+
+
+@pytest.mark.anyio
+async def test_acp_side_prepares_current_coordinator_after_promotion(tmp_path, monkeypatch):
+    from .test_acp_execution import _ui_peer_config
+
+    _write_configuration(tmp_path)
+    path = _ui_peer_config(tmp_path, "unique-session", "fork-session")
+    with path.open("a") as config:
+        config.write("  project: project-main\n")
+    prepared = []
+    build_turn = root_execution.RootRunExecutor._acp_turn
+    prompt = AcpSessionRuntime.prompt
+
+    def capture_turn(executor, composition, *args, **kwargs):
+        prepared.append(composition.role)
+        return build_turn(executor, composition, *args, **kwargs)
+
+    side_contexts = []
+
+    async def capture_prompt(runtime, content, **kwargs):
+        if runtime._host_server is None:
+            side_contexts.extend(kwargs["context"])
+        return await prompt(runtime, content, **kwargs)
+
+    monkeypatch.setattr(root_execution.RootRunExecutor, "_acp_turn", capture_turn)
+    monkeypatch.setattr(AcpSessionRuntime, "prompt", capture_prompt)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path) as app:
+        root = (await app.create_thread()).thread_id
+        receipt = await app.submit_thread(thread_id=root, prompt="Prior ordinary turn")
+        result = await app.wait_root_operation(receipt.receipt_id)
+        assert result.status is RootOperationStatus.completed, result
+        assert (await app.promote_coordinator(root)).role == "coordinator"
+        prepared.clear()
+        await app.open_side(root, "Coordinator side question")
+        side = await settled(app, root)
+        assert side.error is None and side.messages[-1].text == "done:Coordinator side question"
+        assert prepared == ["coordinator"]
+        assert "Prior ordinary turn" in side_contexts[1]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("forced_cancel", [True, False], ids=["force-cancel", "peer-disconnect"])
+async def test_disconnected_acp_side_reconnects_same_side(tmp_path, monkeypatch, forced_cancel):
+    from .test_acp_execution import _ui_peer_config
+
+    path = _ui_peer_config(tmp_path, "close-session", "unique-session", "ignore-steer-cancel")
+    monkeypatch.setattr(side_module, "_CANCEL_GRACE_SECONDS", 0.05)
+    sessions = []
+    open_session = AcpSessionRuntime.open_session
+
+    async def record_connection(runtime, setup, **kwargs):
+        session = await open_session(runtime, setup, **kwargs)
+        sessions.append((runtime, session))
+        return session
+
+    monkeypatch.setattr(AcpSessionRuntime, "open_session", record_connection)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path) as app:
+        root = (await app.create_thread()).thread_id
+        before = await app._threads.get(root)
+        if forced_cancel:
+            async with asyncio.timeout(6), aclosing(app.side_events(root)) as events:
+                current = await anext(events)
+                opened = await app.open_side(root, "cancel-me")
+                while current.side is None or not current.side.messages[-1].text:
+                    current = apply_side_event(current, await anext(events))
+                assert current.side.messages[-1].text == "partial reply"
+                stopped = await app.cancel_side(root, opened.side.side_id, opened.side.turn_id)
+                assert stopped.side.turn_id is None
+        else:
+            opened = await app.open_side(root, "disconnect-prompt")
+            assert (await settled(app, root)).error is not None
+        assert not sessions[0][0].connected
+        await app.send_side(root, opened.side.side_id, "Try again")
+        side = await settled(app, root)
+        assert side.side_id == opened.side.side_id
+        assert side.error is None and side.messages[-1].text == "done:Try again"
+        assert len(sessions) == 2 and sessions[0][1] != sessions[1][1]
+        assert await app._threads.get(root) == before
+
+
+@pytest.mark.anyio
+async def test_acp_side_keeps_peer_value_when_default_option_is_rejected(tmp_path, caplog):
+    from .test_acp_execution import _ui_peer_config
+
+    path = _ui_peer_config(
+        tmp_path,
+        "unique-session",
+        "option-defaults",
+        "reject-mode-option",
+        default_options={"model": "b", "mode": "plan"},
+    )
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path) as app:
+        root = (await app.create_thread()).thread_id
+        await app.open_side(root, "verify-restored-model")
+        side = await settled(app, root)
+        assert side.error is None and side.messages[-1].text == "Model B restored"
+        assert "could not apply option 'mode'; using the peer's current value" in caplog.text

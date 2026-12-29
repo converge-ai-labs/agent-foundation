@@ -34,6 +34,7 @@ SIDE_BOUNDARY = (
     "Do not continue its task, edit files, or call tools. Answer the side question concisely from context."
 )
 _IDLE_SECONDS = 1800
+_CANCEL_GRACE_SECONDS = 3
 
 
 class SideQuestion(BaseModel):
@@ -146,6 +147,7 @@ class SideRunner:
     send: Callable[[str, Callable[[str], None]], Awaitable[None]]
     close: Callable[[], Awaitable[None]] | None = None
     cancel: Callable[[], Awaitable[bool]] | None = None
+    available: Callable[[], bool] | None = None
 
 
 @dataclass(slots=True)
@@ -276,6 +278,7 @@ class SideSessionManager:
 
         async def run() -> None:
             try:
+                await self._retire_disconnected_runner(side)
                 if side.runner is None:
                     assert side.prepare is not None
                     side.runner = await side.prepare(side)
@@ -286,6 +289,8 @@ class SideSessionManager:
                 side.error = str(exc)
             except Exception:
                 side.error = "The model could not answer this side question. Try again."
+            finally:
+                await self._retire_disconnected_runner(side)
 
         task = side.task = asyncio.create_task(run(), name=f"side-turn:{side.turn_id}")
 
@@ -320,6 +325,14 @@ class SideSessionManager:
             return self._frame(parent)
 
     @staticmethod
+    async def _retire_disconnected_runner(side: SideSession) -> None:
+        runner = side.runner
+        if runner is not None and runner.available is not None and not runner.available():
+            side.runner = None
+            if runner.close is not None:
+                await runner.close()
+
+    @staticmethod
     async def _cancel_turn(side: SideSession) -> None:
         task = side.task
         assert task is not None
@@ -328,7 +341,7 @@ class SideSessionManager:
             from acp import RequestError
 
             try:
-                async with asyncio.timeout(3):
+                async with asyncio.timeout(_CANCEL_GRACE_SECONDS):
                     if await side.runner.cancel():
                         await asyncio.shield(task)
                         return
@@ -446,11 +459,13 @@ async def acp_side_runner(
         except Exception as exc:
             if not ready.done():
                 ready.set_exception(exc)
+        finally:
+            if not ready.done():
+                ready.cancel()
 
     owner = asyncio.create_task(own_connection(), name="acp-side-connection")
     try:
-        async with asyncio.timeout(20):
-            runtime, prior_context = await asyncio.shield(ready)
+        runtime, prior_context = await asyncio.shield(ready)
     except BaseException:
         owner.cancel()
         await asyncio.gather(owner, return_exceptions=True)
@@ -479,4 +494,4 @@ async def acp_side_runner(
         closed.set()
         await owner
 
-    return SideRunner(send, close, runtime.cancel)
+    return SideRunner(send, close, runtime.cancel, available=lambda: runtime.connected)

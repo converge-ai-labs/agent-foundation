@@ -2781,7 +2781,7 @@ class HarnessUiApp:
             frame = await self._sides.open(
                 thread_id,
                 question,
-                prepare=self._root_executor.side_runner_factory(thread, idle_acp_source),
+                prepare=await self._root_executor.side_runner_factory(thread, idle_acp_source),
                 fresh=fresh,
                 forked_continuation_id=thread.continuation.logical_digest if thread.continuation else None,
             )
