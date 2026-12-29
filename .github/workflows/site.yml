@@ -9,10 +9,8 @@ on:
       - "frontend/apps/a13n-docs/**"
       - "frontend/apps/a13n-site/**"
       - "frontend/packages/a13n-ui/**"
-      - "frontend/apps/a13n-harness-ui/src/openapi.json"
       - "packages/a13n-service/a13n_service/providers/tools/mcp_servers.json"
       - "proto/a13n-service/openapi.json"
-      - "scripts/docs/service-settings.schema.json"
       - "Makefile"
       - ".github/workflows/site.yml"
   push:
@@ -23,9 +21,10 @@ on:
       - "frontend/apps/a13n-docs/**"
       - "frontend/apps/a13n-site/**"
       - "frontend/packages/a13n-ui/**"
-      - "frontend/apps/a13n-harness-ui/src/openapi.json"
       - "packages/a13n-service/a13n_service/providers/tools/mcp_servers.json"
       - "proto/a13n-service/openapi.json"
+      # These JSONs are served as downloads, not parsed to build pages. Republish them on main.
+      - "frontend/apps/a13n-harness-ui/src/openapi.json"
       - "scripts/docs/service-settings.schema.json"
       - "Makefile"
       - ".github/workflows/site.yml"
