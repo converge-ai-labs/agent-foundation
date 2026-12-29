@@ -183,6 +183,17 @@ if TYPE_CHECKING:
     from a13n_harness_ui.storage.retention import RetentionPlan, RetentionSweep
 
 
+def side_parent_supported(thread: Thread) -> bool:
+    return (
+        thread.thread_id != BOT_THREAD_ID
+        and thread.parent_thread_id is None
+        and thread.schedule_id is None
+        and thread.memory_scope is None
+        and thread.app_id is None
+        and thread.configuration.agent_source.kind in {"agent", "acp_agent"}
+    )
+
+
 class ThreadService:
     """Own Thread identity plus independent metadata and configuration heads."""
 
@@ -372,16 +383,9 @@ class ThreadService:
         return thread
 
     async def side_source(self, thread_id: str) -> Thread:
-        try:
-            source = await self._fork_source(thread_id)
-        except ThreadError as exc:
-            if exc.code != "thread_fork_unsupported":
-                raise
-            raise ThreadError(
-                "Only independent ordinary chats support side questions.", code="side_parent_unsupported"
-            ) from exc
-        if source.app_id is not None:
-            raise ThreadError("App-owned chats do not support side questions.", code="side_parent_unsupported")
+        source = await self.get(thread_id)
+        if not side_parent_supported(source):
+            raise ThreadError("Side questions require an interactive chat.", code="side_parent_unsupported")
         if source.archived:
             raise ThreadError("Restore the chat before opening a side question.", code="side_parent_archived")
         return source

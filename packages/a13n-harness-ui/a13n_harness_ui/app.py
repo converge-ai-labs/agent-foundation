@@ -437,7 +437,7 @@ from a13n_harness_ui.shared_drafts import (
     initial_new_draft_documents,
 )
 from a13n_harness_ui.sharing import Sharing
-from a13n_harness_ui.side import SideEvent, SideFrame, SideSessionManager
+from a13n_harness_ui.side import SideBoundary, SideEvent, SideFrame, SideSessionManager
 from a13n_harness_ui.skill_input import prepare_skill_input
 from a13n_harness_ui.storage import (
     LocalStore,
@@ -2772,21 +2772,30 @@ class HarnessUiApp:
 
     async def open_side(self, thread_id: str, question: str | None = None, *, fresh: bool = False) -> SideFrame:
         @asynccontextmanager
-        async def idle_acp_source() -> AsyncGenerator[None]:
+        async def idle_acp_source() -> AsyncGenerator[bool]:
             async with self._root_runs.message_branch_source(thread_id) as active:
-                if active is not None:
-                    raise ThreadError("Wait for the main ACP turn to finish before forking.", code="acp_fork_busy")
-                yield
+                yield active is None
 
         async with self._operation(), self._root_runs.configuration_fence(thread_id):
             thread = await self._threads.side_source(thread_id)
-            frame = await self._sides.open(
-                thread_id,
-                question,
-                prepare=self._root_executor.side_runner_factory(thread, idle_acp_source),
-                fresh=fresh,
-                forked_continuation_id=thread.continuation.logical_digest if thread.continuation else None,
-            )
+
+            async def pin() -> SideBoundary:
+                selected = thread
+                retries = 2
+                while True:
+                    try:
+                        prepare = await self._root_executor.side_runner_factory(selected, idle_acp_source)
+                    except StoreConflictError as exc:
+                        # An active Run can select a new checkpoint while the source is being read.
+                        if exc.code != "thread_continuation_conflict" or retries == 0:
+                            raise
+                        retries -= 1
+                        selected = await self._threads.side_source(thread_id)
+                    else:
+                        reference = selected.continuation
+                        return SideBoundary(reference.logical_digest if reference else None, prepare)
+
+            frame = await self._sides.open(thread_id, question, pin=pin, fresh=fresh)
             if frame.accepted and frame.side is not None:
                 try:
                     # Closing an older side can delay admission past parent deletion.

@@ -590,6 +590,38 @@ def _project_options(options: Sequence[ConfigOption]) -> tuple[AcpOption, ...]:
     )
 
 
+def _option_offers(option: AcpOption, value: str | bool) -> bool:
+    if isinstance(value, bool):
+        return isinstance(option.value, bool)
+    return bool(value) and any(choice.value == value for choice in option.choices)
+
+
+async def restore_side_acp_options(runtime: AcpSessionRuntime, desired: Mapping[str, str | bool]) -> None:
+    if not desired:
+        return
+
+    def available(values: Mapping[str, str | bool], *, model_first: bool = False) -> bool:
+        options = {option.id: option for option in acp_options(runtime)}
+        if model_first and (model := next((option for option in options.values() if option.is_model), None)):
+            if model.id in values:
+                values = {model.id: values[model.id]}
+        return all(
+            (option := options.get(key)) is not None and (option.value == value or _option_offers(option, value))
+            for key, value in values.items()
+        )
+
+    await runtime.wait_for_config_options(lambda _: available(desired, model_first=True), MODEL_OPTION_GRACE_SECONDS)
+    model = next((option for option in acp_options(runtime) if option.is_model and option.id in desired), None)
+    remaining = dict(desired)
+    if model is not None:
+        value = remaining.pop(model.id)
+        await apply_acp_options(
+            runtime, defaults={}, overrides={model.id: value}, strict=frozenset(), fail_on_timeout=True
+        )
+        await runtime.wait_for_config_options(lambda _: available(remaining), MODEL_OPTION_GRACE_SECONDS)
+    await apply_acp_options(runtime, defaults={}, overrides=remaining, strict=frozenset(), fail_on_timeout=True)
+
+
 async def apply_acp_options(
     runtime: AcpSessionRuntime,
     *,
@@ -598,6 +630,7 @@ async def apply_acp_options(
     strict: frozenset[str],
     discovery: AcpModelDiscovery | None = None,
     require_catalog: Callable[[], Awaitable[None]] | None = None,
+    fail_on_timeout: bool = False,
 ) -> None:
     from acp import RequestError
 
@@ -606,21 +639,20 @@ async def apply_acp_options(
     for key in sorted(desired, key=lambda key: not (key in options and options[key].is_model)):
         value = desired[key]
         option = options.get(key)
-        offered = option is not None and (
-            isinstance(value, bool)
-            if isinstance(option.value, bool)
-            else isinstance(value, str) and bool(value) and any(choice.value == value for choice in option.choices)
-        )
+        if option is not None and option.value == value:
+            continue
         error = None
-        if offered and option is not None:
-            if option.value == value:
-                continue
+        if option is not None and _option_offers(option, value):
             try:
                 timeout = min(ACP_RPC_SECONDS, discovery.remaining()) if discovery is not None else ACP_RPC_SECONDS
                 async with acp_session_deadline(timeout=timeout) if discovery is not None else asyncio.timeout(timeout):
                     await runtime.set_config_option(key, value)
             except (AcpError, RequestError, TimeoutError) as exc:
-                if isinstance(exc, AcpError) and exc.code in {"acp_auth_required", "acp_session_setup_timeout"}:
+                if (
+                    (fail_on_timeout and isinstance(exc, TimeoutError))
+                    or (isinstance(exc, AcpError) and exc.code in {"acp_auth_required", "acp_session_setup_timeout"})
+                    or (isinstance(exc, RequestError) and exc.code == RequestError.auth_required().code)
+                ):
                     raise
                 if not runtime.connected:
                     raise ConnectionError("The ACP option connection closed.") from exc

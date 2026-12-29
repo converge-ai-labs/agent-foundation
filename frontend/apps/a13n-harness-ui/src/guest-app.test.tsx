@@ -544,6 +544,9 @@ it("pins an archived worker opened directly and keeps a valid grant when the wor
     await screen.findByRole("link", { name: /^Design together/ }),
   );
   await screen.findByText("View-only link - Following this thread live.");
+  expect(
+    screen.queryByRole("button", { name: "Ask a side question" }),
+  ).toBeNull();
   selectedWorker = undefined;
   window.history.replaceState(
     null,
@@ -902,6 +905,9 @@ it.each(["project", "thread"])(
     const parent =
       grantScope === "project" ? "Design studio" : "Design together";
     await screen.findByRole("heading", { level: 1, name: parent });
+    expect(
+      screen.queryByRole("button", { name: "Ask a side question" }),
+    ).toBeNull();
     if (grantScope === "project")
       fireEvent.click(
         await screen.findByRole("button", {
@@ -920,6 +926,9 @@ it.each(["project", "thread"])(
       ),
     ).toBeTruthy();
     expect(within(header).getByText("View only")).toBeTruthy();
+    expect(
+      within(header).queryByRole("button", { name: "Ask a side question" }),
+    ).toBeNull();
     expect(document.title).toBe("Build sidebar - Harness UI");
   },
 );
