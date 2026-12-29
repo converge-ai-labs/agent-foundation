@@ -1,7 +1,7 @@
 {
   "key": "prefectures-japan-trip",
   "name": "Prefectures Japan Trip",
-  "description": "Read-only Japan travel, seasonal calendar, transit, customs, hotel tax, cherry blossom, and 47-prefecture reference tools (20 tools, Streamable HTTP, no API key).",
+  "description": "20 read-only Japan travel tools: weather, sakura odds, 2027 holidays, customs, visas, transit, hotel tax, and food labels (Streamable HTTP).",
   "url": "https://www.prefecturestea.com/mcp/japan-trip",
   "auth": "none",
   "documentation_url": "https://www.prefecturestea.com/japan-trip-connector",
