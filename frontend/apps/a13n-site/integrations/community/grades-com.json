@@ -1,0 +1,9 @@
+{
+  "key": "grades-com",
+  "name": "Grades.com Reviews",
+  "description": "Read a business's reviews from Google and other review sites, draft and post replies, send review requests and check what AI assistants say about it.",
+  "url": "https://mcp.grades.com/mcp",
+  "auth": "oauth",
+  "documentation_url": "https://www.grades.com/developers/mcp",
+  "requirements": "Requires a Grades.com account on a paid plan (14-day trial). Sign in with OAuth in the browser and pick which businesses the client may see; agents without a browser can use a Grades.com secret API key as a Bearer token."
+}
