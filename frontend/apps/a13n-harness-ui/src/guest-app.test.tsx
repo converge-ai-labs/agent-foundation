@@ -544,6 +544,9 @@ it("pins an archived worker opened directly and keeps a valid grant when the wor
     await screen.findByRole("link", { name: /^Design together/ }),
   );
   await screen.findByText("View-only link - Following this thread live.");
+  expect(
+    screen.queryByRole("button", { name: "Ask a side question" }),
+  ).toBeNull();
   selectedWorker = undefined;
   window.history.replaceState(
     null,

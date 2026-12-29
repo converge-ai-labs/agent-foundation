@@ -3,11 +3,14 @@
 import asyncio
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import replace
+from pathlib import Path
 from threading import Event
 
 import pytest
+from a13n_harness.acp import AcpSessionRuntime
 from a13n_harness.errors import ModelResolutionError
 from a13n_harness_ui import side as side_module
+from a13n_harness_ui.acp_sessions import AcpOptionChange
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.cli import CliRequest
 from a13n_harness_ui.errors import HarnessUiError
@@ -18,8 +21,15 @@ from a13n_harness_ui.model_accounts.models import MainAccountSelection
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.share_models import ShareCreate
 from a13n_harness_ui.side import SideFrame, SideRunner, SideSessionManager, apply_side_event
-from a13n_harness_ui.surfaces import ApprovalRequestView, DecisionBatchView, RootOperationStatus
+from a13n_harness_ui.surfaces import (
+    ApprovalRequestView,
+    DecisionBatchView,
+    RootOperationStatus,
+    ThreadMetadataMutation,
+    ThreadMetadataPatch,
+)
 from a13n_harness_ui.webui import create_webui
+from acp import RequestError, schema
 from fastapi.testclient import TestClient
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.document import Document
@@ -333,18 +343,35 @@ async def test_warm_side_prefers_pinned_account_but_falls_back_when_unavailable(
             assert executor._side_prefix("one") is None and executor._side_prefix_bytes == 0
 
 
+async def interactive_thread(app, role):
+    if role == "worker":
+        owner = await app.create_thread(coordinator=True)
+        return await app.create_thread(coordinator_thread_id=owner.thread_id)
+    return await app.create_thread(coordinator=role == "coordinator")
+
+
 @pytest.mark.anyio
-async def test_side_tool_calls_are_not_executed_and_do_not_poison_followups(tmp_path, monkeypatch):
+@pytest.mark.parametrize("role", ["ordinary", "coordinator", "worker"])
+async def test_side_tool_calls_are_not_executed_and_do_not_poison_followups(tmp_path, monkeypatch, role):
     path = _write_configuration(tmp_path, workspace_name="project")
     calls = []
 
     async def stream(messages, info):
         wire = ModelMessagesTypeAdapter.dump_json(messages).decode()
         calls.append(wire)
-        assert any(tool.name == "note_write" for tool in info.function_tools)
+        tool_names = {tool.name for tool in info.function_tools}
+        collaboration_tool = {"worker": "send_thread_message", "coordinator": "create_worker"}.get(role)
+        assert "note_write" in tool_names
+        if collaboration_tool:
+            assert collaboration_tool in tool_names
         if "tool attempt" in ModelMessagesTypeAdapter.dump_json(messages[-1:]).decode():
             yield {
-                0: DeltaToolCall(name="note_write", json_args='{"key":"bad","value":"side"}', tool_call_id="side-tool")
+                0: DeltaToolCall(name="note_write", json_args='{"key":"bad","value":"side"}', tool_call_id="side-tool"),
+                **(
+                    {1: DeltaToolCall(name=collaboration_tool, json_args="{}", tool_call_id="side-collaboration")}
+                    if collaboration_tool
+                    else {}
+                ),
             }
         else:
             yield "Follow-up"
@@ -353,8 +380,12 @@ async def test_side_tool_calls_are_not_executed_and_do_not_poison_followups(tmp_
         return FunctionModel(stream_function=stream)
 
     monkeypatch.setattr(HarnessUiModelResolver, "resolve", resolve)
-    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path) as app:
-        root = (await app.create_thread(title="Parent")).thread_id
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path, host_mode="webui") as app:
+        parent = await interactive_thread(app, role)
+        root = parent.thread_id
+        assert parent.role == role
+        before = await app._threads.get(root)
+        thread_count = (await app.list_threads()).total
         await app.open_side(root, "tool attempt")
         side = await settled(app, root)
         assert "Local tools were not run" in side.messages[-1].text
@@ -362,6 +393,9 @@ async def test_side_tool_calls_are_not_executed_and_do_not_poison_followups(tmp_
         await app.send_side(root, side.side_id, "another question")
         assert (await settled(app, root)).messages[-1].text == "Follow-up"
         assert "side-tool" not in calls[-1] and len(calls) == 2
+        await app.close_side(root, side.side_id)
+        assert await app._threads.get(root) == before
+        assert (await app.list_threads()).total == thread_count
 
 
 def receive_side(socket):
@@ -618,33 +652,199 @@ async def test_terminal_side_keys_own_only_side_turn_and_buffer(tmp_path, monkey
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("supported", [True, False])
-async def test_acp_side_fork_keeps_the_selected_parent_session(tmp_path, supported):
+async def test_side_rejects_reserved_and_archived_threads(tmp_path):
+    path = _write_configuration(tmp_path)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path) as app:
+        archived = await app.create_thread()
+        await app.update_thread_metadata(
+            thread_id=archived.thread_id,
+            mutation=ThreadMetadataMutation(
+                expected_version=archived.metadata_version, patch=ThreadMetadataPatch(archived=True)
+            ),
+        )
+        with pytest.raises(HarnessUiError) as error:
+            await app.open_side(archived.thread_id)
+        assert error.value.code == "side_parent_archived"
+
+        source = await app._threads.get(archived.thread_id)
+        child = await app._store.threads.create(
+            thread_id="thread_child",
+            parent_thread_id=source.thread_id,
+            configuration=source.configuration.model_copy(update={"working_directory_mode": "custom"}),
+            initial_state=source.initial_state,
+        )
+        app_thread = await app.create_thread(app_id="app-fixture", app_key="side-test")
+        memory = await app._threads.memory_thread(scope="global", project_id=None, model_id="model-main")
+        bot = await app._threads.bot_thread()
+        for thread in (child, app_thread, memory, bot):
+            with pytest.raises(HarnessUiError) as error:
+                await app.open_side(thread.thread_id)
+            assert error.value.code == "side_parent_unsupported"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("role", "mode"),
+    [
+        ("ordinary", "fork"),
+        ("ordinary", "new"),
+        ("ordinary", "late-options"),
+        ("ordinary", "busy"),
+        ("ordinary", "unsupported-method"),
+        ("ordinary", "missing-peer-session"),
+        ("ordinary", "auth-error"),
+        ("coordinator", "fork"),
+        ("coordinator", "new"),
+        ("worker", "fork"),
+        ("worker", "new"),
+    ],
+)
+async def test_acp_side_keeps_the_selected_parent_session(tmp_path, monkeypatch, role, mode):
     from .test_acp_execution import _ui_peer_config
 
-    flags = ("fork-session", "close-session", "unique-session") if supported else ("unique-session",)
-    path = _ui_peer_config(tmp_path, *flags)
+    flags = ("close-session", "unique-session")
+    flags += ("null-model", "delayed-model") if mode == "late-options" else ("option-defaults",)
+    if mode not in {"new", "late-options"}:
+        flags += ("fork-session",)
+    if role != "ordinary":
+        _write_configuration(tmp_path)
+    path = _ui_peer_config(tmp_path, *flags, default_options={"model": "a"})
+    if role != "ordinary":
+        with path.open("a") as config:
+            config.write("  project: project-main\n")
+    fork_sources, new_sessions, side_contexts, closed = [], [], [], []
+    busy = asyncio.Event()
+    fork_session = AcpSessionRuntime.fork_session
+    open_session = AcpSessionRuntime.open_session
+    prompt = AcpSessionRuntime.prompt
+    close_session = AcpSessionRuntime.close_session
+
+    async def fork(runtime, source, setup):
+        assert not setup.mcp_servers and runtime._host_server is None
+        fork_sources.append(source)
+        if mode == "unsupported-method":
+            raise RequestError.method_not_found("session/fork")
+        if mode == "missing-peer-session":
+            raise RequestError.resource_not_found(source)
+        if mode == "auth-error":
+            raise RequestError.auth_required()
+        return await fork_session(runtime, source, setup)
+
+    async def open_new(runtime, setup, **kwargs):
+        session_id = await open_session(runtime, setup, **kwargs)
+        if runtime._host_server is None:
+            assert not setup.mcp_servers and not kwargs
+            new_sessions.append(session_id)
+        return session_id
+
+    async def capture_prompt(runtime, content, *, binding, **kwargs):
+        if runtime._host_server is None:
+            assert not binding.files_enabled and not binding.terminals_enabled
+            assert binding.environment is None and binding.permission is None and binding.host_tools is None
+            side_contexts.append((runtime.session_id, kwargs["context"]))
+        elif any(isinstance(block, schema.TextContentBlock) and block.text == "cancel-me" for block in content):
+            original_update = binding.on_update
+
+            async def update(event):
+                if isinstance(event, schema.AgentMessageChunk):
+                    busy.set()
+                assert original_update is not None
+                await original_update(event)
+
+            binding = replace(binding, on_update=update)
+        return await prompt(runtime, content, binding=binding, **kwargs)
+
+    async def close(runtime):
+        session_id = runtime.session_id
+        result = await close_session(runtime)
+        if runtime._host_server is None:
+            assert result
+            closed.append(session_id)
+        return result
+
+    monkeypatch.setattr(AcpSessionRuntime, "fork_session", fork)
+    monkeypatch.setattr(AcpSessionRuntime, "open_session", open_new)
+    monkeypatch.setattr(AcpSessionRuntime, "prompt", capture_prompt)
+    monkeypatch.setattr(AcpSessionRuntime, "close_session", close)
     async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path) as app:
-        root = (await app.create_thread(title="External parent")).thread_id
+        parent = await interactive_thread(app, role)
+        root = parent.thread_id
+        assert parent.role == role
         admission = await app.submit_thread(thread_id=root, prompt="parent question")
-        parent = await app.wait_root_operation(admission.receipt_id)
-        assert parent.status is RootOperationStatus.completed
+        assert (await app.wait_root_operation(admission.receipt_id)).status is RootOperationStatus.completed
+        await app.acp_options(root, AcpOptionChange(id="model", value="b"))
+        active = None
+        if mode == "busy":
+            active = await app.submit_thread(thread_id=root, prompt="cancel-me")
+            async with asyncio.timeout(5):
+                await busy.wait()
+        before = await app._threads.get(root)
+        thread_count = (await app.list_threads()).total
         original = await app._root_executor._read_acp_state(root)
-        assert original is not None and original.session_id is not None
-        await app.open_side(root, "side question")
+        assert original is not None and original.session_id is not None and original.options["model"] == "b"
+        forked = mode == "fork"
+        question = "side question" if forked or mode == "auth-error" else "verify-restored-model"
+        await app.open_side(root, question)
         side = await settled(app, root)
-        if supported:
-            assert side.error is None
-            assert "side question" in side.messages[-1].text
+        if mode == "auth-error":
+            assert side.error == "Sign in to the external ACP Agent."
+            assert not new_sessions and not side_contexts and not closed
         else:
-            assert side.error and "does not support session forks" in side.error
-        assert side.forked_continuation_id == (await app.get_thread(root)).continuation_id
-        if supported:
-            runner = app._sides._parents[root].side.runner
-            assert runner and runner.close
-            replacement = await app.open_side(root, "another question", fresh=True)
-            assert replacement.accepted and replacement.side and replacement.side.side_id != side.side_id
-            side = await settled(app, root)
-            assert side.error is None and "another question" in side.messages[-1].text
+            assert side.error is None
+            assert side.messages[-1].text == ("done:side question" if forked else "Model B restored")
+            ((side_session, context),) = side_contexts
+            assert side_session != original.session_id
+            assert context[0] == side_module.SIDE_BOUNDARY
+            if forked:
+                assert not new_sessions and len(context) == 1
+            else:
+                assert new_sessions == [side_session]
+                assert "User: parent question" in context[1] and "Assistant: done:parent question" in context[1]
+                assert "HIDDEN ECHO" not in context[1]
+            await app.send_side(root, side.side_id, "side follow-up")
+            assert (await settled(app, root)).messages[-1].text == "done:side follow-up"
+            assert side_contexts[-1] == (side_session, ())
+            await app.close_side(root, side.side_id)
+            assert closed == [side_session]
+        assert fork_sources == (
+            [original.session_id]
+            if mode in {"fork", "unsupported-method", "missing-peer-session", "auth-error"}
+            else []
+        )
+        assert await app._threads.get(root) == before
+        assert await app._root_executor._read_acp_state(root) == original
+        assert (await app.list_threads()).total == thread_count
+        if active is not None:
+            current = await app.active_root_operation(root)
+            assert current is not None and current.receipt.receipt_id == active.receipt_id
+            await app.cancel_root_operation(active.receipt_id)
+            await app.wait_root_operation(active.receipt_id)
+
+
+@pytest.mark.anyio
+async def test_acp_side_before_first_main_session_uses_disposable_scratch(tmp_path, monkeypatch):
+    from .test_acp_execution import _ui_peer_config
+
+    path = _ui_peer_config(tmp_path, "close-session", "fork-session", "unique-session")
+    opened = []
+    open_session = AcpSessionRuntime.open_session
+
+    async def open_new(runtime, setup, **kwargs):
+        opened.append(Path(setup.cwd))
+        return await open_session(runtime, setup, **kwargs)
+
+    monkeypatch.setattr(AcpSessionRuntime, "open_session", open_new)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path) as app:
+        root = (await app.create_thread()).thread_id
+        before = await app._threads.get(root)
+        scratch = app._thread_files.directory(root) / "tmp"
+        assert not scratch.exists()
+        await app.open_side(root, "first side question")
+        side = await settled(app, root)
+        assert side.error is None and side.messages[-1].text == "done:first side question"
+        (directory,) = opened
+        assert directory.is_dir() and directory != scratch
         await app.close_side(root, side.side_id)
-        assert (await app._root_executor._read_acp_state(root)).session_id == original.session_id
+        assert not directory.exists() and not scratch.exists()
+        assert await app._threads.get(root) == before
+        assert await app._root_executor._read_acp_state(root) is None

@@ -372,16 +372,16 @@ class ThreadService:
         return thread
 
     async def side_source(self, thread_id: str) -> Thread:
-        try:
-            source = await self._fork_source(thread_id)
-        except ThreadError as exc:
-            if exc.code != "thread_fork_unsupported":
-                raise
-            raise ThreadError(
-                "Only independent ordinary chats support side questions.", code="side_parent_unsupported"
-            ) from exc
-        if source.app_id is not None:
-            raise ThreadError("App-owned chats do not support side questions.", code="side_parent_unsupported")
+        source = await self.get(thread_id)
+        if (
+            thread_id == BOT_THREAD_ID
+            or source.parent_thread_id is not None
+            or source.schedule_id is not None
+            or source.memory_scope is not None
+            or source.app_id is not None
+            or source.configuration.agent_source.kind not in {"agent", "acp_agent"}
+        ):
+            raise ThreadError("Side questions require an interactive chat.", code="side_parent_unsupported")
         if source.archived:
             raise ThreadError("Restore the chat before opening a side question.", code="side_parent_archived")
         return source

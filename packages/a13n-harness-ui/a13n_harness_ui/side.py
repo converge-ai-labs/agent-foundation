@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
@@ -430,24 +430,19 @@ def native_runner(side: SideSession, prefix: PrefixSnapshot, *, prepared_turn: b
 
 
 async def acp_side_runner(
-    connect: Callable[[], AbstractAsyncContextManager[AcpSessionRuntime]],
-    fork: Callable[[AcpSessionRuntime], Awaitable[None]],
+    connect: AbstractAsyncContextManager[tuple[AcpSessionRuntime, tuple[str, ...]]],
 ) -> SideRunner:
     from a13n_harness.acp import AcpError, AcpRunBinding
-    from acp import RequestError, schema
+    from acp import schema
 
-    ready: asyncio.Future[AcpSessionRuntime] = asyncio.get_running_loop().create_future()
+    ready: asyncio.Future[tuple[AcpSessionRuntime, tuple[str, ...]]] = asyncio.get_running_loop().create_future()
     closed = asyncio.Event()
 
     async def own_connection() -> None:
         try:
-            async with connect() as runtime:
-                await fork(runtime)
-                ready.set_result(runtime)
+            async with connect as (runtime, prior_context):
+                ready.set_result((runtime, prior_context))
                 await closed.wait()
-                with suppress(AcpError, RequestError, ConnectionError, TimeoutError):
-                    async with asyncio.timeout(3):
-                        await runtime.close_session()
         except Exception as exc:
             if not ready.done():
                 ready.set_exception(exc)
@@ -455,7 +450,7 @@ async def acp_side_runner(
     owner = asyncio.create_task(own_connection(), name="acp-side-connection")
     try:
         async with asyncio.timeout(20):
-            runtime = await asyncio.shield(ready)
+            runtime, prior_context = await asyncio.shield(ready)
     except BaseException:
         owner.cancel()
         await asyncio.gather(owner, return_exceptions=True)
@@ -470,11 +465,14 @@ async def acp_side_runner(
             if isinstance(value, schema.AgentMessageChunk) and isinstance(value.content, schema.TextContentBlock):
                 emit(value.content.text)
 
-        await runtime.prompt(
-            [schema.TextContentBlock(text=question)],
-            binding=AcpRunBinding(on_update=update, files_enabled=False, terminals_enabled=False),
-            context=(SIDE_BOUNDARY,) if first else (),
-        )
+        try:
+            await runtime.prompt(
+                [schema.TextContentBlock(text=question)],
+                binding=AcpRunBinding(on_update=update, files_enabled=False, terminals_enabled=False),
+                context=(SIDE_BOUNDARY, *prior_context) if first else (),
+            )
+        except AcpError as exc:
+            raise HarnessUiError(str(exc), code=exc.code) from exc
         first = False
 
     async def close() -> None:

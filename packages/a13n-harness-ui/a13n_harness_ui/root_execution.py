@@ -6,7 +6,7 @@ import asyncio
 import errno
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, datetime
 from functools import cached_property, partial
@@ -63,6 +63,7 @@ from pydantic_ai.tools import DeferredToolApprovalResult, ToolApproved
 
 from a13n_harness_ui.acp_saved_selection import saved_acp_selection_matches
 from a13n_harness_ui.acp_sessions import (
+    MODEL_OPTION_GRACE_SECONDS,
     AcpCommand,
     AcpOption,
     AcpOptionChange,
@@ -71,9 +72,11 @@ from a13n_harness_ui.acp_sessions import (
     acp_display_option_ids,
     acp_model_needs_discovery,
     acp_option_labels,
+    acp_options,
     acp_options_scope,
     acp_session_digest,
-    local_transport,
+    open_local_acp,
+    resolve_local_transport,
 )
 from a13n_harness_ui.app_plugin_types import AppIngress
 from a13n_harness_ui.bot_environments import BotEnvironmentsCapability
@@ -699,7 +702,7 @@ class RootRunExecutor:
         self._side_prefix_bytes += size
 
     def side_runner_factory(
-        self, thread: Thread, idle_acp_source: Callable[[], AbstractAsyncContextManager[None]]
+        self, thread: Thread, idle_acp_source: Callable[[], AbstractAsyncContextManager[bool]]
     ) -> Callable[[SideSession], Awaitable[SideRunner]]:
         warm = self._side_prefix(thread.thread_id)
         if warm is not None and warm.continuation_id != _continuation_id(thread):
@@ -713,8 +716,14 @@ class RootRunExecutor:
                     return await self._prepare_acp_side(thread, idle_acp_source)
                 except AcpError as exc:
                     raise ThreadError(str(exc), code=exc.code) from exc
-                except (RequestError, ConnectionError, TimeoutError) as exc:
-                    raise ThreadError("Could not fork this ACP session.", code="acp_fork_failed") from exc
+                except RequestError as exc:
+                    if exc.code == RequestError.auth_required().code:
+                        raise ThreadError("Sign in to the external ACP Agent.", code="acp_auth_required") from exc
+                    raise ThreadError(f"Could not open an ACP side session: {exc}", code="acp_side_failed") from exc
+                except TimeoutError as exc:
+                    raise ThreadError("Opening the ACP side session timed out.", code="acp_side_failed") from exc
+                except OSError as exc:
+                    raise ThreadError(f"Could not open an ACP side session: {exc}", code="acp_side_failed") from exc
             if warm is None:
                 try:
                     prefix = await self._prepare_cold_side(thread)
@@ -768,6 +777,20 @@ class RootRunExecutor:
             coordinator_configuration_version=owner.configuration.version if owner is not None else None,
         )
 
+    async def _interactive_selection(
+        self, thread: Thread, source: LoadedHarnessUiConfiguration
+    ) -> ThreadCompositionSelection:
+        owner = (await self._store.threads.worker_owners((thread.thread_id,))).get(thread.thread_id)
+        return replace(
+            await self._selection(thread, source, owner_id=owner),
+            role="worker"
+            if owner is not None
+            else "coordinator"
+            if await self._store.threads.is_coordinator(thread.thread_id)
+            else "ordinary",
+            coordinator_thread_id=owner,
+        )
+
     async def _prepare_cold_side(self, thread: Thread) -> PrefixSnapshot:
         state, deferred, reference, _, positions, _, _ = await self._load_run_state(thread)
         if deferred is not None:
@@ -776,7 +799,7 @@ class RootRunExecutor:
             )
         source = await self._required_configuration()
         composition = (
-            await self._compositions.resolve(source, await self._selection(thread, source))
+            await self._compositions.resolve(source, await self._interactive_selection(thread, source))
             if reference is None
             else await self._store.objects.read_model(reference, ResolvedRunComposition)
         )
@@ -845,39 +868,98 @@ class RootRunExecutor:
         return captured
 
     async def _prepare_acp_side(
-        self, thread: Thread, idle_acp_source: Callable[[], AbstractAsyncContextManager[None]]
+        self, thread: Thread, idle_acp_source: Callable[[], AbstractAsyncContextManager[bool]]
     ) -> SideRunner:
-        from a13n_harness.acp import AcpSessionRuntime
+        from acp import RequestError, schema
+
+        from a13n_harness_ui.acp_execution import acp_session_covers_history, visible_conversation_context
 
         source = await self._required_configuration()
-        _, _, ref, _, _, _, _ = await self._load_run_state(thread)
-        composition = (
-            await self._compositions.resolve(source, await self._selection(thread, source))
-            if ref is None
-            else await self._store.objects.read_model(ref, ResolvedRunComposition)
-        )
-        if not isinstance(composition.root, ResolvedAcpNode):
-            raise ThreadError("The selected continuation has no ACP agent.", code="acp_fork_unavailable")
+        state, _, ref, _, _, _, _ = await self._load_run_state(thread)
+        composition = await self._store.objects.read_model(ref, ResolvedRunComposition) if ref is not None else None
+        if (
+            composition is None
+            or not isinstance(composition.root, ResolvedAcpNode)
+            or composition.thread_configuration_version != thread.configuration.version
+        ):
+            composition = await self._compositions.resolve(source, await self._interactive_selection(thread, source))
         turn = self._acp_turn(composition, source, None)
+        scope = acp_options_scope(turn.resource, turn.workspace)
+        history = state.message_history
 
-        if turn.scratch and self._thread_files is not None:
-            await self._thread_files.touch(thread.thread_id)
+        @asynccontextmanager
+        async def connect():
+            async with AsyncExitStack() as resources:
+                setup = turn.setup
+                if turn.scratch and not Path(setup.cwd).is_dir():
+                    setup = replace(setup, cwd=resources.enter_context(TemporaryDirectory(prefix="a13n-acp-side-")))
+                transport, availability = resolve_local_transport(turn.resource, setup.cwd)
+                runtime = await open_local_acp(
+                    resources, transport, availability, capabilities=schema.ClientCapabilities()
+                )
+                capabilities = runtime.capabilities.session_capabilities
+                forked = False
+                if setup == turn.setup and capabilities is not None and capabilities.fork is not None:
+                    async with idle_acp_source() as idle:
+                        current = await self._threads.side_source(thread.thread_id)
+                        saved = await self._read_acp_state(thread.thread_id)
+                        if (
+                            idle
+                            and _continuation_id(current) == _continuation_id(thread)
+                            and current.configuration.version == thread.configuration.version
+                            and saved is not None
+                            and saved.digest == turn.digest
+                            and saved.session_id
+                            and acp_session_covers_history(saved, history)
+                        ):
+                            try:
+                                await runtime.fork_session(saved.session_id, setup)
+                                forked = True
+                            except RequestError as exc:
+                                if exc.code not in {
+                                    RequestError.method_not_found("session/fork").code,
+                                    RequestError.resource_not_found().code,
+                                }:
+                                    raise
+                else:
+                    saved = await self._read_acp_state(thread.thread_id)
 
-        async def fork(runtime: AcpSessionRuntime) -> None:
-            async with idle_acp_source():
-                current = await self._threads.side_source(thread.thread_id)
-                if _continuation_id(current) != _continuation_id(thread):
-                    raise AcpError(
-                        "acp_fork_unavailable", "The main ACP chat has advanced. Start a fresh side conversation."
-                    )
-                saved = await self._read_acp_state(thread.thread_id)
-                if saved is None or saved.session_id is None:
-                    raise AcpError("acp_fork_unavailable", "Start the main ACP session before asking a side question.")
-                await runtime.fork_session(saved.session_id, turn.setup)
+                prior_context = ()
+                if not forked:
+                    prior_context = visible_conversation_context(history)
+                    session_id = await runtime.open_session(setup)
+                    if saved is not None and session_id == saved.session_id:
+                        raise AcpError("acp_side_invalid", "The ACP agent did not return a distinct side session.")
+                try:
+                    if not forked:
+                        options = dict(turn.resource.default_options)
+                        if saved is not None and (saved.digest in {scope, turn.digest} or saved.options_scope == scope):
+                            options.update(saved.options)
+                        if options:
 
-        return await acp_side_runner(
-            lambda: AcpSessionRuntime.open(local_transport(turn.resource, turn.setup.cwd)), fork
-        )
+                            def selections_offered(_: object) -> bool:
+                                return options.keys() <= {
+                                    option.id
+                                    for option in acp_options(runtime)
+                                    if option.id in options
+                                    and (
+                                        options[option.id] == option.value
+                                        or isinstance(option.value, bool)
+                                        or any(choice.value == options[option.id] for choice in option.choices)
+                                    )
+                                }
+
+                            await runtime.wait_for_config_options(selections_offered, MODEL_OPTION_GRACE_SECONDS)
+                            await runtime.restore_options(options)
+                    if not runtime.connected:
+                        raise ConnectionError("The ACP side connection closed during setup.")
+                    yield runtime, prior_context
+                finally:
+                    with suppress(AcpError, RequestError, OSError, TimeoutError):
+                        async with asyncio.timeout(3):
+                            await runtime.close_session()
+
+        return await acp_side_runner(connect())
 
     async def acp_configuration_scope(self, thread_id: str) -> str | None:
         thread = await self._threads.require_interactive(thread_id)
@@ -924,17 +1006,7 @@ class RootRunExecutor:
         from acp import RequestError
 
         source = await self._required_configuration()
-        owner = (await self._store.threads.worker_owners((thread_id,))).get(thread_id)
-        selection = replace(
-            await self._selection(thread, source),
-            role="worker"
-            if owner is not None
-            else "coordinator"
-            if await self._store.threads.is_coordinator(thread_id)
-            else "ordinary",
-            coordinator_thread_id=owner,
-        )
-        composition = await self._compositions.resolve(source, selection)
+        composition = await self._compositions.resolve(source, await self._interactive_selection(thread, source))
         if not isinstance(composition.root, ResolvedAcpNode):
             return ()
         saved = await self._read_acp_state(thread_id)

@@ -246,7 +246,7 @@ The owner’s composer-adjacent question rail shows open `ask_user_question` ext
 
 ### Side conversation
 
-The ordinary chat header offers **Ask a side question** and indicates when a side is open. The owner composer suggests `/btw` in slash completion and intercepts the exact leading command after IME and completion handling, before sending or steering. Bare `/btw` and the header reveal the existing side; `/btw <question>` starts fresh. If a side answer is running, the command reveals it and retains the parent draft. These controls use the [temporary side session](../05-runtime-subagents-and-surfaces.md#temporary-side-conversations).
+Ordinary, Coordinator, and Worker chat headers offer owners **Ask a side question** and indicate when a side is open. The owner composer suggests `/btw` in slash completion and intercepts the exact leading command after IME and completion handling, before sending or steering. Bare `/btw` and the header reveal the existing side; `/btw <question>` starts fresh. If a side answer is running, the command reveals it and retains the parent draft. These controls use the [temporary side session](../05-runtime-subagents-and-surfaces.md#temporary-side-conversations).
 
 Wide layouts place the side conversation in the temporary right pane and leave the live main chat mounted on the left. Narrow layouts use a full-width sheet with the main status and **Back to main**. The temporary pane leaves saved workspace tabs, the main draft, and scroll position in place. It starts at the side boundary, labels itself **Temporary**, and provides its own text composer, stop and copy controls, and explicit close.
 

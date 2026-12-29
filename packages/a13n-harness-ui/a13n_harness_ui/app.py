@@ -2772,11 +2772,9 @@ class HarnessUiApp:
 
     async def open_side(self, thread_id: str, question: str | None = None, *, fresh: bool = False) -> SideFrame:
         @asynccontextmanager
-        async def idle_acp_source() -> AsyncGenerator[None]:
+        async def idle_acp_source() -> AsyncGenerator[bool]:
             async with self._root_runs.message_branch_source(thread_id) as active:
-                if active is not None:
-                    raise ThreadError("Wait for the main ACP turn to finish before forking.", code="acp_fork_busy")
-                yield
+                yield active is None
 
         async with self._operation(), self._root_runs.configuration_fence(thread_id):
             thread = await self._threads.side_source(thread_id)
