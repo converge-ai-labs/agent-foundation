@@ -173,12 +173,14 @@ To preselect **Coordinate agents** in new Project chats, turn on **Settings → 
 
 Agents can inspect related chats, spin up new work, and message existing conversations within their role:
 
-| Tool                  | Creates / targets                                         | Who can call it                           |
-| --------------------- | --------------------------------------------------------- | ----------------------------------------- |
-| `create_thread`       | A new independent root chat                               | Ordinary roots and Bot                    |
-| `create_worker`       | A managed worker chat in the Coordinator's Project        | Coordinators only                         |
-| `spawn_subagent`      | A child execution inside the current conversation         | Root chats with dynamic subagents enabled |
-| `send_thread_message` | Sends a follow-up or steering message to an existing chat | Allowed roots within collaboration scope  |
+| Tool                  | Creates / targets                                         | Who can call it                                              |
+| --------------------- | --------------------------------------------------------- | ------------------------------------------------------------ |
+| `create_thread`       | A new independent root chat                               | Ordinary roots, Bot, and Coordinators (current Project only) |
+| `create_worker`       | A managed worker chat in the Coordinator's Project        | Coordinators only                                            |
+| `spawn_subagent`      | A child execution inside the current conversation         | Root chats with dynamic subagents enabled                    |
+| `send_thread_message` | Sends a follow-up or steering message to an existing chat | Allowed roots within collaboration scope                     |
+
+Ask a Coordinator to “start a separate chat about release planning in this Project.” It opens a top-level chat alongside the Coordinator and gives you a link. Completing that chat does not wake the Coordinator. To delegate work and get a report back, ask for a worker. If agent-initiated creation is disabled, use the **+** button next to the Project to open a chat yourself.
 
 Open **Settings → Agents → Policies & execution** to adjust creation policy:
 

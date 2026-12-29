@@ -104,8 +104,15 @@ async def test_creation_owns_only_new_lead_workers_and_retains_failed_admission(
         )
         ctx = SimpleNamespace(deps=SimpleNamespace(thread_id=lead.thread_id))
         managed = await tools.create_worker(ctx, prompt="Work")
-        denied = await tools.create_thread(ctx, prompt="Independent task")
-        assert denied["error"]["code"] == "coordinator_worker_required"
+        for project_id in (None, "project-other"):
+            denied = await tools.create_thread(ctx, prompt="Independent task", project_id=project_id)
+            assert denied["error"]["code"] == "coordinator_peer_project_locked"
+            assert "thread_id" not in denied
+        peer = await tools.create_thread(ctx, prompt="Independent task")
+        assert not peer["ok"] and peer["error"]["code"] == "test_rejected"
+        assert peer["thread_id"] == observed[1].thread_id
+        assert peer["thread_url"] == f"/threads/{peer['thread_id']}"
+        assert observed[1].coordinator_thread_id is None and observed[1].parent_thread_id is None
         ordinary_tools = ThreadCollaborationCapability(controller=controller(app), source_thread_id=ordinary.thread_id)
         ordinary_ctx = SimpleNamespace(deps=SimpleNamespace(thread_id=ordinary.thread_id))
         independent = await ordinary_tools.create_thread(ordinary_ctx, prompt="Independent task")
@@ -117,12 +124,112 @@ async def test_creation_owns_only_new_lead_workers_and_retains_failed_admission(
         assert worker.coordinator_thread_id == lead.thread_id and worker.parent_thread_id is None
         assert worker.configuration.agent_source.id == "agent-assistant"
         assert worker.configuration.default_model_id is None
-        assert observed[1].coordinator_thread_id is None
+        assert observed[2].coordinator_thread_id is None
         assert (await app.get_thread(ordinary.thread_id)).thread.coordinator_thread_id is None
-        assert (await app.list_threads()).total == 4
+        assert (await app.list_threads()).total == 5
     async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
         assert (await app.get_thread(worker.thread_id)).thread.coordinator_thread_id == lead.thread_id
         assert (await app.get_thread(independent["thread_id"])).thread.coordinator_thread_id is None
+
+
+async def test_coordinator_opens_a_project_peer_without_ownership_or_followup(tmp_path: Path, monkeypatch) -> None:
+    import json
+
+    from a13n_harness.content import request_input_content
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from anyio import Event
+    from pydantic_ai.messages import TextContent, ToolReturnPart
+    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+    root = coordinator_configuration(tmp_path)
+    first_prompt = "Discuss release planning."
+    peer_settled = Event()
+    created = {}
+    peer_inputs = []
+
+    async def resolve(self, context, model_id):
+        thread_id = context.deps.thread_id
+
+        async def model(messages, info):
+            if thread_id != lead.thread_id:
+                peer_inputs.extend(request_input_content(messages[-1]))
+                yield "Release outline"
+                return
+            assert {"create_thread", "create_worker"} <= {tool.name for tool in info.function_tools}
+            returns = [part for part in messages[-1].parts if isinstance(part, ToolReturnPart)]
+            if returns:
+                created.update(returns[0].content)
+                yield f"[Release planning]({created['thread_url']})"
+            else:
+                yield {
+                    0: DeltaToolCall(
+                        name="create_thread",
+                        json_args=json.dumps({"project_id": "project-main", "prompt": first_prompt}),
+                        tool_call_id="make-peer",
+                    )
+                }
+
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
+        lead = await create_coordinator(app)
+        await app.set_auto_followup(lead.thread_id, True)
+        on_settled = app._root_runs._on_settled
+        assert on_settled is not None
+
+        async def observe_settlement(project_id, operation):
+            await on_settled(project_id, operation)
+            if operation.receipt.thread_id != lead.thread_id:
+                peer_settled.set()
+
+        monkeypatch.setattr(app._root_runs, "_on_settled", observe_settlement)
+        receipt = await app.submit_thread(thread_id=lead.thread_id, prompt="Open a separate release planning chat.")
+        with fail_after(15):
+            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+            assert created["ok"], created
+            peer_id = created["thread_id"]
+            assert created["thread_url"] == f"/threads/{peer_id}"
+            assert (
+                await app.wait_root_operation(created["receipt"]["receipt_id"])
+            ).status is RootOperationStatus.completed
+            await peer_settled.wait()
+
+        hidden = next(
+            item for item in peer_inputs if item.metadata.source_id == "a13n-harness-ui.thread-message-context"
+        )
+        assert isinstance(hidden.value, TextContent)
+        assert hidden.value.content == f"Message from Thread {lead.thread_id}. Requesting Project: project-main."
+        assert hidden.metadata.display is False
+        assert any(
+            isinstance(item.value, TextContent) and item.value.content == first_prompt and item.metadata.display
+            for item in peer_inputs
+        )
+        peer = (await app.get_thread(peer_id)).thread
+        assert peer.role == "ordinary"
+        assert peer.configuration.project_id == "project-main"
+        assert peer.parent_thread_id is None and peer.coordinator_thread_id is None
+        assert peer.excerpt.first_input == first_prompt
+        top_level = await app.thread_activity(project_id="project-main", independent_only=True)
+        assert {row.thread.thread_id for row in top_level.rows} == {lead.thread_id, peer_id}
+        tools = controller(app)
+        workers = await tools.list_threads(source_thread_id=lead.thread_id, query=None, cursor=None, limit=20)
+        assert workers["total"] == 0
+        for action in (
+            tools.get_thread(source_thread_id=lead.thread_id, thread_id=peer_id, history_cursor=None, history_limit=10),
+            tools.send_thread_message(source_thread_id=lead.thread_id, thread_id=peer_id, message="Do not send"),
+        ):
+            with pytest.raises(ThreadError) as denied:
+                await action
+            assert denied.value.code == "thread_access_denied"
+        latest = await app._root_runs.latest(lead.thread_id)
+        assert latest is not None and latest.receipt == receipt
+        transcript = await app.get_thread_transcript(thread_id=lead.thread_id)
+        assert any(
+            part.text == f"[Release planning](/threads/{peer_id})"
+            for entry in transcript.entries
+            for part in entry.parts
+        )
 
 
 async def test_lead_shared_tools_enforce_scope_even_with_automatic_mode_disabled(tmp_path: Path) -> None:
@@ -613,7 +720,7 @@ async def test_native_coordinator_with_acp_default_agent_and_empty_allowed_agent
         outcome = await app.wait_root_operation(created["receipt"]["receipt_id"])
         assert outcome.status == "completed", outcome.failure
 
-        # Explicit allowed_agents: [] hides create_worker and disables creation.
+        # Explicit allowed_agents: [] hides both creation tools.
         document["agent_creation"] = {"allowed_agents": [], "allowed_models": ["model-primary"]}
         root.write_text(yaml.safe_dump(document))
         await app.reload_configuration()
@@ -622,12 +729,15 @@ async def test_native_coordinator_with_acp_default_agent_and_empty_allowed_agent
         disabled_tools = ThreadCollaborationCapability(
             controller=controller(app), source_thread_id=lead.thread_id, composition=disabled
         )
-        assert "create_worker" not in disabled_tools.get_toolset().tools
+        assert {"create_worker", "create_thread"}.isdisjoint(disabled_tools.get_toolset().tools)
         assert "Agent creation is disabled" in disabled_tools.get_instructions()
+        assert "Project's + button" in disabled_tools.get_instructions()
         empty_agents = await disabled_tools.list_agents(ctx, limit=20)
         assert empty_agents["ok"] and empty_agents["total"] == 0 and empty_agents["agents"] == []
-        blocked = await disabled_tools.create_worker(ctx, prompt="blocked")
-        assert not blocked["ok"] and blocked["error"]["code"] == "creation_agent_not_allowed"
+        for create in (disabled_tools.create_thread, disabled_tools.create_worker):
+            blocked = await create(ctx, prompt="blocked")
+            assert not blocked["ok"] and blocked["error"]["code"] == "creation_agent_not_allowed"
+        assert (await app.list_threads()).total == 2
 
 
 async def test_archiving_coordinator_is_rejected_while_unarchived_worker_is_active(tmp_path: Path, monkeypatch) -> None:

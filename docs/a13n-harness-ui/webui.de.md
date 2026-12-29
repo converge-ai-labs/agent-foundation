@@ -173,12 +173,14 @@ Wenn **Coordinate agents** in neuen Project-Chats vorausgewählt sein soll, akti
 
 Agents können im Rahmen ihrer Rolle zugehörige Chats prüfen, neue Arbeit starten und Nachrichten an bestehende Gespräche senden:
 
-| Tool                  | Erstellt oder adressiert                                      | Wer darf es aufrufen?                                |
-| --------------------- | ------------------------------------------------------------- | ---------------------------------------------------- |
-| `create_thread`       | Einen neuen eigenständigen Haupt-Chat                         | Gewöhnliche Haupt-Chats und Bot                      |
-| `create_worker`       | Einen verwalteten Worker-Chat im Project des Koordinators     | Nur Koordinatoren                                    |
-| `spawn_subagent`      | Eine untergeordnete Ausführung im aktuellen Gespräch          | Haupt-Chats mit aktivierten dynamischen Sub-Agents   |
-| `send_thread_message` | Eine Folge- oder Steering-Nachricht an einen bestehenden Chat | Zugelassene Haupt-Chats im Rahmen der Zusammenarbeit |
+| Tool                  | Erstellt oder adressiert                                      | Wer darf es aufrufen?                                                     |
+| --------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `create_thread`       | Einen neuen eigenständigen Haupt-Chat                         | Gewöhnliche Haupt-Chats, Bot und Koordinatoren (nur im aktuellen Project) |
+| `create_worker`       | Einen verwalteten Worker-Chat im Project des Koordinators     | Nur Koordinatoren                                                         |
+| `spawn_subagent`      | Eine untergeordnete Ausführung im aktuellen Gespräch          | Haupt-Chats mit aktivierten dynamischen Sub-Agents                        |
+| `send_thread_message` | Eine Folge- oder Steering-Nachricht an einen bestehenden Chat | Zugelassene Haupt-Chats im Rahmen der Zusammenarbeit                      |
+
+Bitte einen Koordinator, im aktuellen Project einen separaten Chat zu eröffnen. Der neue Chat erscheint auf derselben Ebene wie der Koordinator, der dir den Link gibt. Der Abschluss des Chats weckt den Koordinator nicht. Bitte um einen Worker, wenn du Arbeit delegieren und einen Bericht erhalten möchtest. Ist die Erstellung durch Agents deaktiviert, öffne den Chat selbst über **+** neben dem Project.
 
 Lege die Regeln für die Erstellung unter **Settings → Agents** fest:
 

@@ -38,6 +38,8 @@ A client delegation is processed once per provider item ID within its call. Its 
 
 After the Live executor saves a selected successful continuation, its final string output is appended once as session-level speech. A pending decision produces status directing the human to the Live Thread. Partial text, private reasoning, and tool chatter are not automatically spoken.
 
+When the Live executor needs a voice update from a separate chat, it explicitly requests one in the prompt or message sent to that chat. Creating a chat supplies source attribution and the original prompt.
+
 Root and Coordinator tools can send to the well-known `thread_id="live"` or the actual Live Thread ID. `kind="report"` directly appends source-attributed speech context; `kind="task"` uses ordinary executor admission. This is a message-only exception for Coordinators, not authority to inspect or control unrelated roots. Managed workers and children do not gain this destination. Reports require an active call, sideband, and media owner. Offline reports return `skipped/live_offline` without starting a Run, provider write, call, queue, or later replay. There are no single-use reply grants or request registries. Source results remain in their ordinary Threads.
 
 ## Persistence and API

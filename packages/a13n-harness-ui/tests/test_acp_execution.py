@@ -3841,14 +3841,12 @@ async def test_acp_promote_coordinator_retires_ordinary_session_and_refreshes_to
             ordinary_payload["session"],
         )
 
-        # Next turn opens a fresh Coordinator session with create_worker, Coordinator guidance/skills,
-        # preserved ACP options, and prior visible history.
+        # The fresh Coordinator session keeps prior history/options and adds worker creation.
         second = await app.submit_thread(thread_id=thread.thread_id, prompt="echo-tools")
         assert (await app.wait_root_operation(second.receipt_id)).status is RootOperationStatus.completed
         coordinator_payload = json.loads(await _latest_reply_text(app, thread.thread_id) or "{}")
         assert coordinator_payload["session"] != ordinary_payload["session"]
-        assert "create_worker" in coordinator_payload["tools"]
-        assert "create_thread" not in coordinator_payload["tools"]
+        assert {"create_worker", "create_thread"} <= set(coordinator_payload["tools"])
 
         options = await app.acp_options(thread.thread_id)
         assert [(item.id, item.value) for item in options] == [("mode", "plan")]
@@ -3871,7 +3869,15 @@ async def test_acp_promote_coordinator_retires_ordinary_session_and_refreshes_to
         assert (await app.wait_root_operation(fourth.receipt_id)).status is RootOperationStatus.completed
         repromoted_payload = json.loads(await _latest_reply_text(app, thread.thread_id) or "{}")
         assert repromoted_payload["session"] == coordinator_payload["session"]
-        assert "create_worker" in repromoted_payload["tools"]
+        assert {"create_worker", "create_thread"} <= set(repromoted_payload["tools"])
+
+        config.write_text(config.read_text() + "\nagent_creation: {allowed_agents: []}\n")
+        await app.reload_configuration()
+        disabled = await app.create_thread(defaults=NewThreadDefaults(project_id="project-main"), coordinator=True)
+        fifth = await app.submit_thread(thread_id=disabled.thread_id, prompt="echo-tools")
+        assert (await app.wait_root_operation(fifth.receipt_id)).status is RootOperationStatus.completed
+        disabled_payload = json.loads(await _latest_reply_text(app, disabled.thread_id) or "{}")
+        assert {"create_worker", "create_thread"}.isdisjoint(disabled_payload["tools"])
 
 
 async def test_acp_attachments_embedded_context_image_fallback_and_multimodal_steering(tmp_path: Path) -> None:

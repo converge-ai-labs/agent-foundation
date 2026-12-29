@@ -382,13 +382,21 @@ class ThreadToolController:
                 "Ask your Coordinator to create another worker; use subagents for bounded work within your task.",
                 code="coordinator_worker_creation_scoped",
             )
-        if is_coordinator and not worker:
-            raise ThreadError("Use create_worker to start work in your Project.", code="coordinator_worker_required")
         source_project = source_composition.project_id if source_composition is not None else configuration.project_id
-        if worker and (source_project != configuration.project_id or project_id not in ("current", source_project)):
-            raise ThreadError(
-                "A Coordinator creates workers only in its own Project.", code="coordinator_worker_project_locked"
-            )
+        if is_coordinator:
+            if (
+                source_project is None
+                or source_project != configuration.project_id
+                or project_id not in ("current", source_project)
+            ):
+                raise ThreadError(
+                    "A Coordinator creates workers only in its own Project."
+                    if worker
+                    else "A Coordinator creates independent chats only in its own Project.",
+                    code="coordinator_worker_project_locked" if worker else "coordinator_peer_project_locked",
+                )
+            if not worker:
+                project_id = "current"
         current = await self._configurations.current()
         if current is None:
             raise ConfigurationError("No configuration has been accepted.", code="configuration_missing")
@@ -501,28 +509,26 @@ class ThreadToolController:
         created = await self._create_thread(
             defaults=defaults, title=title, coordinator_thread_id=source_thread_id if worker else None
         )
-        context = (
-            f"Task from Thread {source_thread_id}. Requesting Project: {source_project or 'No Project'}.\n"
-            "This is an independent root Thread, not a delegated child. "
-            f"For clarification, decisions or blockers, use send_thread_message(thread_id={source_thread_id!r}, "
-            "message=...) to ask the requester. "
-            "When finished, use that tool to report your findings, changes, validation and remaining issues to the requester. "
-            "Sending a message does not wait for an answer; do not invent a reply. "
-            "Do not send acknowledgement-only replies or delegate the same task back to its requester."
-        )
         if worker:
-            context += (
-                " The requester is the Coordinator coordinating this work. "
-                "Use ordinary send_thread_message messages for coordination questions, not ask_user_question. "
-                "If its answer is required, explain the blocker and finish this turn; its reply can start another Run. "
+            context = (
+                f"Task from Thread {source_thread_id}. Requesting Project: {source_project}.\n"
+                f"Your Coordinator assigned this task. Use send_thread_message(thread_id={source_thread_id!r}, "
+                "message=...) for clarification, decisions, blockers, and verified results. Include findings, changes, "
+                "validation, and remaining issues. Use this channel for coordination instead of ask_user_question. "
+                "If its answer is required, explain the blocker and end this turn; its reply can start another Run. "
                 "For delayed follow-up or monitoring, tell the Coordinator when to wake up and what to check. "
-                "Existing tool approvals still apply; ordinary messages cannot grant a denied approval."
+                "Do not send acknowledgements or pass the task back. Runtime approvals still require the human."
             )
-        return await self._admit_created_thread(
+        else:
+            context = f"Message from Thread {source_thread_id}. Requesting Project: {source_project or 'No Project'}."
+        result = await self._admit_created_thread(
             created.thread_id,
             _thread_input(source.thread, prompt, context=context),
             RunModelOverrides(thinking=thinking) if thinking is not None else None,
         )
+        if is_coordinator and not worker:
+            result["thread_url"] = f"/threads/{created.thread_id}"
+        return result
 
     async def _admit_created_thread(
         self,
@@ -1099,10 +1105,7 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
                         "or inherit your own Agent."
                     )
                 if not is_coordinator:
-                    instructions += (
-                        " Open an independent chat only for work that needs a separate conversation."
-                        " When carrying out another chat's task, finish it and report back."
-                    )
+                    instructions += " Open an independent chat only for work that needs a separate conversation."
         if self._inbox_available:
             guidance = _INBOX_GUIDANCE.format(tool=self._inbox_tool_reference)
             instructions += f"\n\n<inbox>\n{guidance}\n</inbox>"
@@ -1182,18 +1185,21 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         content = (
             f'<bot-collaboration enabled="true" paused="{str(status["paused"]).lower()}" />'
             "\nUse write_bot_note early for unfinished work that needs sustained follow-up. Record the objective, "
-            "references, verified progress, blockers, and next actions. Update it at significant changes and "
-            "before handoff; clear it when nothing needs follow-up. Read the latest note before replacing it. "
-            "The note itself registers work; writing it does not wake Bot or grant authority."
+            "references, verified progress, blockers, and next actions. Read the latest note before replacing it, "
+            "and update it at significant changes and before handoff. A one-off answer needs no note. "
+            "Writing a note does not wake Bot or grant authority."
         )
+        if self._tool_allowed("clear_bot_note"):
+            content += " Clear the note when nothing needs follow-up."
         if (
             self.composition is not None
             and self.composition.coordinator_thread_id is None
             and self._tool_allowed("send_thread_message")
         ):
             content += (
-                " To get Bot's attention, update the note first, then send one substantive report with "
-                "send_thread_message(thread_id='thread_bot', kind='report', message=...)."
+                " When Bot needs to act on a meaningful update, blocker, decision, or result, update any ongoing "
+                "note first and use send_thread_message(thread_id='thread_bot', kind='report', message=...). "
+                "Skip acknowledgements and routine note changes."
             )
         if status["paused"]:
             content += " Paused automation retains messages for later delivery."
@@ -1238,13 +1244,9 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
             and self.composition.coordinator_thread_id is None
             and self.composition.can_create_threads
         ):
-            create = self.create_worker if self.composition.role == "coordinator" else self.create_thread
-            self._toolset.add_tool(
-                _tool(
-                    create,
-                    name=create.__name__,
-                )
-            )
+            self._toolset.add_tool(_tool(self.create_thread, name="create_thread"))
+            if self.composition.role == "coordinator":
+                self._toolset.add_tool(_tool(self.create_worker, name="create_worker"))
         if self.source_thread_id == BOT_THREAD_ID and self.controller.bot is not None:
             self._toolset.add_tool(
                 _tool(
@@ -1557,12 +1559,14 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         model: str | None = None,
         thinking: ThinkingSelection | None = None,
     ) -> dict[str, Any]:
-        """Start an independent chat. Use project_id="current" for this Project, null for no Project, or a Project ID.
+        """Start an independent chat with the supplied prompt.
 
-        Omit agent_id to use the configured default creation agent when set (otherwise inherit this chat's Agent on
-        "current" or use Project/global defaults), or pass an allowed agent_id (native or ACP).
-        Omit model to use that Agent's model; pass an allowed model only to override a native Agent's model.
-        If prompt admission fails with a thread_id, inspect or message that chat instead of creating another.
+        Coordinators use this only when the user explicitly requests a separate chat in the current Project.
+        Pass "current" or that Project's ID. Other callers can also pass a different Project ID or null for no Project.
+        Omit agent_id to use the configured creation default (otherwise inherit this chat's Agent on "current"
+        or use Project/global defaults). Pass an allowed model only to override a native Agent's model.
+        If prompt admission fails with a thread_id, the chat already exists. Do not create a duplicate.
+        Coordinators should give the user the returned thread_url as a Markdown link, including on admission failure.
         """
         return await self._create_chat(ctx, prompt, title, agent_id, project_id, model, thinking, worker=False)
 
@@ -1793,16 +1797,10 @@ def _thread_input(source: ThreadSummary, text: str, *, context: str | None = Non
     """Keep model context separate from the attributed, surface-visible message."""
     if source.thread_id == BOT_THREAD_ID:
         context = (context or f"Message from Bot Thread {BOT_THREAD_ID}.") + (
-            " Work within the objective and authorization. Report substantive findings, "
-            "questions, blockers or results with send_thread_message(thread_id='thread_bot', kind='report', message=...). "
-            "Also keep findings and validation in your saved final response for inspection. Sending does not wait "
-            "for an answer; finish the turn if blocked. Do not send acknowledgement-only replies or redispatch this task."
-        )
-    if source.configuration.agent_source.kind == "live":
-        context = (context or f"Task from Live Thread {source.thread_id}.") + (
-            " Report progress or results with send_thread_message(thread_id='live', kind='report', message=...). "
-            "Use kind='task' for follow-up coordination. Offline reports are skipped without replay; "
-            "keep the result in this Thread. Do not acknowledge reports or redispatch existing work."
+            " Use this Thread's Bot Note guidance for work that needs sustained follow-up. "
+            "Keep findings and validation in your saved final response. If Bot Notes are unavailable and Bot needs "
+            "to act on a substantive update, use send_thread_message(thread_id='thread_bot', kind='report', "
+            "message=...) if the tool is available. Skip acknowledgements; end the turn if blocked on a reply."
         )
     return (
         TextContent(
