@@ -14,6 +14,8 @@ export type TerminalState = {
   frame: Frame | null;
   pendingControl: boolean;
   message: string;
+  noticeId: number;
+  noticeKind: "connection" | "warning" | null;
   serverMessage?: string;
 };
 export type TerminalSink = {
@@ -103,6 +105,8 @@ export class TerminalConnection {
     frame: null,
     pendingControl: false,
     message: "",
+    noticeId: 0,
+    noticeKind: null,
   };
   cursor = 0;
   recoverable = false;
@@ -127,6 +131,7 @@ export class TerminalConnection {
     private readonly sink: TerminalSink,
     private readonly changed: (state: TerminalState) => void,
     private readonly unauthorized: () => void,
+    private readonly closed?: () => void,
   ) {}
   get controls() {
     const { frame, connection, pendingControl } = this.state;
@@ -140,22 +145,35 @@ export class TerminalConnection {
   }
   private publish(patch: Partial<TerminalState>, forceNotify = false) {
     const previous = this.state;
-    const next: TerminalState = {
-      ...previous,
-      ...(patch.message !== undefined ? { serverMessage: undefined } : {}),
-      ...patch,
-    };
+    const next = { ...previous, ...patch };
     this.state = next;
     if (this.disposed) return;
     const changed =
       forceNotify ||
       previous.connection !== next.connection ||
       previous.pendingControl !== next.pendingControl ||
-      previous.message !== next.message ||
-      previous.serverMessage !== next.serverMessage ||
+      previous.noticeId !== next.noticeId ||
+      previous.noticeKind !== next.noticeKind ||
       previous.frame?.participant_id !== next.frame?.participant_id ||
       !sameTerminalView(previous.frame?.terminal, next.frame?.terminal);
     if (changed) this.changed(this.state);
+  }
+  private notice(
+    noticeKind: NonNullable<TerminalState["noticeKind"]>,
+    message: string,
+    serverMessage?: string,
+  ) {
+    return {
+      noticeKind,
+      noticeId: this.state.noticeId + 1,
+      message,
+      serverMessage,
+    };
+  }
+  clearMessage() {
+    if (this.state.noticeKind) {
+      this.publish({ message: "", noticeKind: null, serverMessage: undefined });
+    }
   }
   private clearPendingInput() {
     clearTimeout(this.inputTimer);
@@ -183,7 +201,6 @@ export class TerminalConnection {
       connection: "Connecting",
       frame: null,
       pendingControl: false,
-      message: "",
     });
     const socket = new WebSocket(url);
     this.socket = socket;
@@ -201,6 +218,11 @@ export class TerminalConnection {
         const frame = JSON.parse(String(event.data)) as
           Frame | Schema<"ErrorEnvelope">;
         if ("error" in frame) {
+          if (frame.error.code === "host_terminal_not_found") {
+            this.closeSocket("", undefined, false);
+            this.closed?.();
+            return;
+          }
           this.detach(
             "Reconnect to inspect current authority; input is never replayed.",
             frame.error.message,
@@ -233,6 +255,9 @@ export class TerminalConnection {
         }
         this.received = frame.end;
         const firstFrame = !this.state.frame;
+        const newlyClosed =
+          frame.terminal.state === "closed" &&
+          this.state.frame?.terminal.state !== "closed";
         const confirmed =
           this.state.frame &&
           frame.terminal.control_epoch !==
@@ -248,21 +273,27 @@ export class TerminalConnection {
           if (!firstFrame) this.restoreControl = false;
           this.clearPendingInput();
         }
+        if (firstFrame) {
+          this.recoverable = false;
+          this.reconnectAttempts = 0;
+        }
         this.publish({
           connection: "Live",
           frame,
           pendingControl: confirmed ? false : this.state.pendingControl,
-          ...(confirmed ? { message: "" } : {}),
           ...(frame.gap
-            ? {
-                message:
-                  "Some output is missing. The terminal will rebuild from saved output, so the screen may be incomplete.",
-              }
-            : {}),
+            ? this.notice(
+                "warning",
+                "Some output is missing. The terminal will rebuild from saved output, so the screen may be incomplete.",
+              )
+            : this.state.noticeKind === "connection"
+              ? { message: "", noticeKind: null, serverMessage: undefined }
+              : {}),
         });
+        if (newlyClosed) {
+          this.closed?.();
+        }
         if (firstFrame) {
-          this.recoverable = false;
-          this.reconnectAttempts = 0;
           const created = claimCreated?.() ?? false;
           const reclaim = this.restoreControl;
           this.restoreControl = false;
@@ -290,13 +321,16 @@ export class TerminalConnection {
     socket.onclose = (event) => {
       if (this.socket !== socket) return;
       const unauthorized = event.code === 4401;
-      const closed = this.state.frame?.terminal.state === "closed";
-      if (!unauthorized && !closed) this.reconnectAttempts += 1;
+      const missing = event.code === 4404;
+      const closed = missing || this.state.frame?.terminal.state === "closed";
+      const recoverable = !unauthorized && !closed;
+      if (recoverable) this.reconnectAttempts += 1;
       this.closeSocket(
-        "Disconnected. The terminal may still be running. Reconnect to view it without taking control.",
+        recoverable ? "Disconnected. The terminal may still be running." : "",
         undefined,
-        !unauthorized && !closed,
+        recoverable,
       );
+      if (missing) this.closed?.();
       if (unauthorized && canConnect()) this.unauthorized();
     };
   }
@@ -386,7 +420,8 @@ export class TerminalConnection {
         release,
       })
     ) {
-      this.detach("Control was not confirmed. Reconnect to inspect.");
+      if (this.state.connection !== "Detached")
+        this.detach("Control was not confirmed. Reconnect to inspect.");
       return;
     }
     this.controlTimer = setTimeout(
@@ -422,10 +457,12 @@ export class TerminalConnection {
     const encodedLength = new TextEncoder().encode(text).length;
     // The existing protocol is bounded UTF-8 text, not arbitrary binary input.
     if (encodedLength > INPUT_LIMIT) {
-      this.publish({
-        message:
+      this.publish(
+        this.notice(
+          "warning",
           "Paste is over the 16 KiB limit. Nothing was sent. Try a smaller selection.",
-      });
+        ),
+      );
       return false;
     }
     const epoch = this.state.frame!.terminal.control_epoch;
@@ -489,19 +526,19 @@ export class TerminalConnection {
     this.publish({
       connection: "Detached",
       pendingControl: false,
-      message,
-      serverMessage,
+      ...(message
+        ? this.notice("connection", message, serverMessage)
+        : this.state.noticeKind === "connection"
+          ? { message: "", noticeKind: null, serverMessage: undefined }
+          : {}),
     });
   }
   suspend() {
-    this.closeSocket(
-      "Detached from this view. The shared process was not closed.",
-      undefined,
-      true,
-    );
+    this.closeSocket("", undefined, true);
   }
   parkPage() {
-    this.detach();
+    this.reconnectAttempts = 0;
+    this.closeSocket("", undefined, false);
     clearTimeout(this.flushTimer);
     this.flushTimer = undefined;
     this.flush();

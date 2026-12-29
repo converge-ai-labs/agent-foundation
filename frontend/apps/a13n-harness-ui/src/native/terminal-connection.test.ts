@@ -302,3 +302,52 @@ it("parks a page as a viewer after draining output and discarding pending contro
   expect(session.controls).toBe(false);
   session.dispose();
 });
+
+it("gives repeated warnings independent identities and keeps a replay gap through control reclaim", () => {
+  const { session, socket, emit } = setup();
+  const owned = frame(new Uint8Array(), 0, 1, "participant-self");
+  emit(owned);
+  session.input("x".repeat(16385));
+  const first = session.state.noticeId;
+  expect(session.state.noticeKind).toBe("warning");
+  session.clearMessage();
+  emit({
+    ...owned,
+    terminal: {
+      ...owned.terminal,
+      participants: ["participant-self", "other"],
+    },
+  });
+  expect(session.state).toMatchObject({ noticeKind: null, message: "" });
+  session.input("x".repeat(16385));
+  expect(session.state.noticeId).toBeGreaterThan(first);
+
+  socket.onclose({ code: 1006 });
+  session.connect("https://example.invalid", "secret");
+  const next = Socket.all[1];
+  next.onmessage({
+    data: JSON.stringify({ ...frame(new Uint8Array(), 50, 2), gap: true }),
+  });
+  expect(JSON.parse(next.send.mock.calls[0][0])).toMatchObject({
+    kind: "control",
+    release: false,
+  });
+  const gapId = session.state.noticeId;
+  next.onmessage({
+    data: JSON.stringify(frame(new Uint8Array(), 50, 3, "participant-self")),
+  });
+  expect(session.controls).toBe(true);
+  expect(session.state).toMatchObject({
+    noticeId: gapId,
+    noticeKind: "warning",
+    message: expect.stringContaining("Some output is missing"),
+  });
+  next.onmessage({
+    data: JSON.stringify({
+      ...frame(new Uint8Array(), 100, 3, "participant-self"),
+      gap: true,
+    }),
+  });
+  expect(session.state.noticeId).toBeGreaterThan(gapId);
+  session.dispose();
+});

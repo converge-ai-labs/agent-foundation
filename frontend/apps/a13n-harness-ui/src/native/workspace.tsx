@@ -2114,6 +2114,18 @@ export function NativeWorkspace({
                         className={styles.workspaceTab}
                         key={key}
                         data-active={activeView === key || undefined}
+                        onMouseDown={(event) => {
+                          if (event.button === 1) event.preventDefault();
+                        }}
+                        onAuxClick={(event) => {
+                          if (
+                            event.button === 1 &&
+                            tab &&
+                            !projectLoading &&
+                            event.currentTarget.contains(event.target as Node)
+                          )
+                            closeTab(tab.id);
+                        }}
                       >
                         {tab && tabPath ? (
                           <ContextMenu>

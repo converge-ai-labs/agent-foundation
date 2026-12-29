@@ -1,6 +1,13 @@
 import { canConnect, pageLifecycle, usePageState } from "../page-lifecycle";
 import { useAppearance } from "../appearance/react";
-import { useContext, useEffect, useRef, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -26,6 +33,9 @@ import {
   ArrowDown,
   X,
   ArrowBendUpLeft,
+  Check,
+  Info,
+  WarningCircle,
   Moon,
   Sun,
 } from "@phosphor-icons/react";
@@ -158,6 +168,83 @@ function resolveSearchOptions(host: HTMLElement | null = null) {
   };
 }
 
+type Feedback = {
+  id: number;
+  kind: "copied" | "attached" | "warning";
+  message: string;
+};
+
+function TerminalNotice({
+  kind,
+  message,
+  children,
+  dismiss,
+  restoreFocus,
+  noticeId,
+}: {
+  kind: Feedback["kind"] | "connection";
+  message: string;
+  children?: ReactNode;
+  dismiss: () => void;
+  restoreFocus: () => void;
+  noticeId: number;
+}) {
+  const { t } = useTranslation();
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const duration = kind === "copied" ? 2200 : kind === "attached" ? 4500 : 0;
+  const remaining = useRef(duration);
+  const dismissRef = useRef(dismiss);
+  dismissRef.current = dismiss;
+  useEffect(() => {
+    remaining.current = duration;
+  }, [noticeId, duration]);
+  const paused = hovered || focused;
+  useEffect(() => {
+    if (!duration || paused) return;
+    const started = performance.now();
+    const timer = setTimeout(() => dismissRef.current(), remaining.current);
+    return () => {
+      clearTimeout(timer);
+      remaining.current = Math.max(
+        0,
+        remaining.current - (performance.now() - started),
+      );
+    };
+  }, [noticeId, duration, paused]);
+  const Icon =
+    kind === "warning" ? WarningCircle : kind === "connection" ? Info : Check;
+  return (
+    <div
+      className={styles.notice}
+      data-kind={kind}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget))
+          setFocused(false);
+      }}
+    >
+      <Icon size={16} className={styles.noticeIcon} aria-hidden="true" />
+      <p className={styles.noticeMessage} role="status">
+        {message}
+      </p>
+      {children}
+      <TerminalAction
+        label={t("Dismiss notice")}
+        onClick={(event) => {
+          const hadFocus = event.currentTarget === document.activeElement;
+          dismiss();
+          if (hadFocus) restoreFocus();
+        }}
+      >
+        <X />
+      </TerminalAction>
+    </div>
+  );
+}
+
 export default function TerminalScreen({
   id,
   visible,
@@ -197,7 +284,7 @@ export default function TerminalScreen({
   const queries = useQueryClient();
   const drafts = useContext(ComposerDrafts);
   const returnToChat = useContext(ReturnToChat);
-  const searchElement = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const opener = useRef(openFile);
   opener.current = openFile;
   const resumeOnShow = useRef(false);
@@ -209,7 +296,12 @@ export default function TerminalScreen({
     count: number;
   } | null>(null);
   const [selection, setSelection] = useState("");
-  const [feedback, setFeedback] = useState("");
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [checked, setChecked] = useState<"copied" | "attached" | null>(null);
+  const feedbackId = useRef(0);
+  const clipboardScope = useRef(0);
+  const [unavailable, setUnavailable] = useState(false);
+  const [showRecoverableNotice, setShowRecoverableNotice] = useState(false);
   const claim = useRef(claimCreated);
   claim.current = claimCreated;
   const element = useRef<HTMLDivElement>(null);
@@ -220,6 +312,8 @@ export default function TerminalScreen({
     frame: null,
     pendingControl: false,
     message: "",
+    noticeId: 0,
+    noticeKind: null,
   });
   useEffect(() => {
     const host = element.current!;
@@ -328,7 +422,13 @@ export default function TerminalScreen({
           );
         }
         term.options.disableStdin = !session.controls;
-        if (shown.current && session.controls && !controlled) term.focus();
+        if (
+          shown.current &&
+          session.controls &&
+          !controlled &&
+          !searchInput.current
+        )
+          term.focus();
         controlled = session.controls;
         // A confirmed control/size change, not output volume, drives fitting.
         const layout = `${session.controls}:${next.frame?.terminal.rows}:${next.frame?.terminal.columns}`;
@@ -338,15 +438,18 @@ export default function TerminalScreen({
         }
       },
       unauthorized,
+      () => {
+        setUnavailable(true);
+        void queries.invalidateQueries({ queryKey: ["native", "terminals"] });
+      },
     );
     connection.current = session;
     const data = term.onData((text) => session.input(text));
     const binary = term.onBinary(() =>
-      setState((value) => ({
-        ...value,
-        message:
-          "This terminal accepts UTF-8 input. Older binary mouse input isn't supported.",
-      })),
+      showFeedback(
+        "warning",
+        "This terminal accepts UTF-8 input. Older binary mouse input isn't supported.",
+      ),
     );
     const observer = new ResizeObserver(resize);
     observer.observe(host);
@@ -414,7 +517,7 @@ export default function TerminalScreen({
   }, [appearance.sizes.terminal, visible]);
   useEffect(() => {
     const session = connection.current;
-    if (!session || !canConnect()) return;
+    if (!session || !canConnect() || unavailable) return;
     if (!visible) {
       if (session.state.connection !== "Detached") {
         resumeOnShow.current = true;
@@ -465,16 +568,35 @@ export default function TerminalScreen({
       offRecovery?.();
       unobserve();
     };
-  }, [visible, page.generation, state, transport]);
+  }, [visible, page.generation, state, transport, unavailable]);
   useEffect(() => {
-    if (visible) terminal.current?.focus();
+    if (visible && !searchInput.current) terminal.current?.focus();
   }, [visible]);
+  useLayoutEffect(() => {
+    setFeedback((value) => (value?.kind === "warning" ? value : null));
+    setChecked(null);
+    return () => {
+      clipboardScope.current += 1;
+    };
+  }, [threadId, visible, id, transport]);
   useEffect(() => {
-    setFeedback("");
-  }, [threadId]);
-  useEffect(() => {
-    if (finding) searchElement.current?.querySelector("input")?.focus();
-  }, [finding]);
+    if (!feedback || feedback.kind === "warning") {
+      setChecked(null);
+      return;
+    }
+    setChecked(feedback.kind);
+    const timer = setTimeout(
+      () => setChecked(null),
+      feedback.kind === "copied" ? 1800 : 1600,
+    );
+    return () => clearTimeout(timer);
+  }, [feedback]);
+  useLayoutEffect(() => {
+    if (finding && visible) {
+      searchInput.current?.focus();
+      searchInput.current?.select();
+    }
+  }, [finding, visible]);
   useEffect(() => {
     if (!finding) {
       search.current?.clearDecorations();
@@ -490,11 +612,15 @@ export default function TerminalScreen({
       incremental: true,
       ...resolveSearchOptions(element.current),
     });
-  }, [finding, query]);
+  }, [finding, query, terminalDark, terminalSkin]);
+  function showFeedback(kind: Feedback["kind"], message: string) {
+    if (!shown.current) return;
+    setFeedback({ id: ++feedbackId.current, kind, message });
+  }
   const addSelection = () => {
     const draft = threadId ? drafts.get(threadId) : undefined;
     if (!draft?.synchronized || draft.replacement) {
-      setFeedback("Reconnect the chat's shared input first.");
+      showFeedback("warning", "Reconnect the chat's shared input first.");
       return;
     }
     const text = draft.doc.getText("text");
@@ -506,7 +632,8 @@ export default function TerminalScreen({
     );
     const excerpt = `\n\nSelected output from Server terminal ${id} (not a complete log):\n${fence}text\n${selection}\n${fence}\n`;
     if (text.length + excerpt.length > 256 * 1024 || excerpt.includes("\0")) {
-      setFeedback(
+      showFeedback(
+        "warning",
         "Selection is too large or contains NUL characters. Select less output. Nothing was attached.",
       );
       return;
@@ -514,42 +641,57 @@ export default function TerminalScreen({
     draft.undo.stopCapturing();
     text.insert(text.length, excerpt);
     draft.undo.stopCapturing();
-    setFeedback("Added to this chat's input. Review before sending.");
+    showFeedback(
+      "attached",
+      "Added to this chat's input. Review before sending.",
+    );
   };
   const copySelection = async () => {
     const text = terminal.current?.getSelection();
     if (!text) return;
+    const scope = clipboardScope.current;
     try {
       await copyText(text);
-      setFeedback("Selection copied.");
+      if (scope === clipboardScope.current)
+        showFeedback("copied", "Selection copied.");
     } catch {
-      setFeedback("Copy unavailable. Use your browser's copy action.");
+      if (scope === clipboardScope.current)
+        showFeedback(
+          "warning",
+          "Copy unavailable. Use your browser's copy action.",
+        );
     }
   };
   const pasteClipboard = async () => {
     const session = connection.current;
     const term = terminal.current;
     if (!session?.controls || !term) return;
+    const scope = clipboardScope.current;
     const epoch = session.state.frame?.terminal.control_epoch;
+    const stillControls = () =>
+      scope === clipboardScope.current &&
+      shown.current &&
+      connection.current === session &&
+      session.controls &&
+      session.state.frame?.terminal.control_epoch === epoch;
     try {
       const text = await readText();
       // Clipboard permission can resolve after a detach or control transfer.
-      if (
-        !shown.current ||
-        connection.current !== session ||
-        !session.controls ||
-        session.state.frame?.terminal.control_epoch !== epoch
-      )
-        return;
+      if (!stillControls()) return;
       term.paste(text);
       term.focus();
     } catch {
-      setFeedback("Paste unavailable. Use your browser's paste action.");
+      if (stillControls())
+        showFeedback(
+          "warning",
+          "Paste unavailable. Use your browser's paste action.",
+        );
     }
   };
   const openSearch = () => {
     setFinding(true);
-    searchElement.current?.querySelector("input")?.focus();
+    searchInput.current?.focus();
+    searchInput.current?.select();
   };
   const closeSearch = () => {
     setFinding(false);
@@ -557,6 +699,37 @@ export default function TerminalScreen({
   };
   const session = connection.current;
   const view = state.frame?.terminal;
+  const suspended = !visible || resumeOnShow.current || !canConnect();
+  const deferNotice =
+    !suspended && state.noticeKind === "connection" && !!session?.recoverable;
+  useEffect(() => {
+    if (!deferNotice) {
+      setShowRecoverableNotice(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowRecoverableNotice(true), 700);
+    return () => clearTimeout(timer);
+  }, [deferNotice]);
+  const showNotice =
+    !suspended &&
+    !unavailable &&
+    !!state.noticeKind &&
+    (!deferNotice || showRecoverableNotice);
+  const canReconnect =
+    !suspended && !unavailable && state.connection === "Detached";
+  const noticeReconnect =
+    canReconnect && showNotice && state.noticeKind === "connection";
+  const reconnect = () =>
+    session?.connect(window.location.origin, transport.key);
+  const restoreNoticeFocus = () => {
+    if (finding) searchInput.current?.focus();
+    else terminal.current?.focus();
+  };
+  const showControlLabel =
+    state.connection === "Live" &&
+    view?.state === "running" &&
+    !session?.controls &&
+    !state.pendingControl;
   const controlLabel = state.pendingControl
     ? t("Confirming…")
     : session?.controls
@@ -601,15 +774,17 @@ export default function TerminalScreen({
             aria-hidden="true"
           />
           <span role="status">
-            {state.connection === "Connecting"
-              ? t("Connecting…")
-              : state.connection === "Detached"
-                ? t("Disconnected")
-                : state.pendingControl
-                  ? t("Confirming control…")
-                  : session?.controls
-                    ? t("You have control")
-                    : t("Viewing only")}
+            {unavailable
+              ? t("Closed")
+              : state.connection === "Connecting"
+                ? t("Connecting…")
+                : state.connection === "Detached"
+                  ? t("Disconnected")
+                  : state.pendingControl
+                    ? t("Confirming control…")
+                    : session?.controls
+                      ? t("You have control")
+                      : t("Viewing only")}
           </span>
           {view &&
             (view.state === "exited" || view.participants.length > 1) && (
@@ -650,7 +825,7 @@ export default function TerminalScreen({
             disabled={!selection}
             onClick={() => void copySelection()}
           >
-            <Copy />
+            {checked === "copied" ? <Check /> : <Copy />}
           </TerminalAction>
           <TerminalAction
             label={t("Paste")}
@@ -665,7 +840,7 @@ export default function TerminalScreen({
             disabled={!selection || !threadId}
             onClick={addSelection}
           >
-            <ChatText />
+            {checked === "attached" ? <Check /> : <ChatText />}
           </TerminalAction>
           <TerminalAction
             label={t("Terminal theme")}
@@ -679,6 +854,8 @@ export default function TerminalScreen({
           <span className={styles.divider} aria-hidden="true" />
           <TerminalAction
             label={controlLabel}
+            size={showControlLabel ? "sm" : "icon-sm"}
+            className={showControlLabel ? styles.takeControl : undefined}
             aria-pressed={!!session?.controls}
             disabled={
               state.connection !== "Live" ||
@@ -697,28 +874,30 @@ export default function TerminalScreen({
             ) : (
               <Hand />
             )}
+            {showControlLabel && <span>{controlLabel}</span>}
           </TerminalAction>
-          {state.connection === "Detached" ? (
-            <TerminalAction
-              label={t("Reconnect")}
-              disabled={session?.draining}
-              onClick={() =>
-                session?.connect(window.location.origin, transport.key)
-              }
-            >
-              <Plug />
-            </TerminalAction>
-          ) : (
-            <TerminalAction
-              label={t("Disconnect")}
-              onClick={() => {
-                resumeOnShow.current = false;
-                session?.detach();
-              }}
-            >
-              <Plugs />
-            </TerminalAction>
-          )}
+          <span className={styles.connectionAction}>
+            {canReconnect && !noticeReconnect && (
+              <TerminalAction
+                label={t("Reconnect")}
+                disabled={session?.draining}
+                onClick={reconnect}
+              >
+                <Plug />
+              </TerminalAction>
+            )}
+            {!unavailable && state.connection !== "Detached" && (
+              <TerminalAction
+                label={t("Disconnect")}
+                onClick={() => {
+                  resumeOnShow.current = false;
+                  session?.detach();
+                }}
+              >
+                <Plugs />
+              </TerminalAction>
+            )}
+          </span>
         </div>
       </div>
       <div
@@ -726,108 +905,127 @@ export default function TerminalScreen({
         data-terminal-theme={terminalDark ? "dark" : "light"}
         data-terminal-skin={terminalSkin ?? undefined}
       >
-        {finding && (
-          <div
-            ref={searchElement}
-            className={styles.search}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                closeSearch();
-              }
-              if (event.key === "Enter") {
-                event.preventDefault();
-                event.shiftKey
-                  ? search.current?.findPrevious(
-                      query,
-                      resolveSearchOptions(element.current),
-                    )
-                  : search.current?.findNext(
-                      query,
-                      resolveSearchOptions(element.current),
-                    );
-              }
-            }}
-          >
-            <Input
-              size="sm"
-              aria-label={t("Find in terminal output")}
-              placeholder={t("Find in terminal output")}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-            <small role="status">
-              {matches &&
-                (matches.index < 0 && matches.count
-                  ? t("{{count}}+ matches", { count: matches.count })
-                  : `${matches.index + 1} / ${matches.count}`)}
-            </small>
-            <TerminalAction
-              label={t("Previous match")}
-              shortcut="Shift+Enter"
-              disabled={!query}
-              onClick={() =>
-                search.current?.findPrevious(
-                  query,
-                  resolveSearchOptions(element.current),
-                )
-              }
-            >
-              <ArrowUp />
-            </TerminalAction>
-            <TerminalAction
-              label={t("Next match")}
-              shortcut="Enter"
-              disabled={!query}
-              onClick={() =>
-                search.current?.findNext(
-                  query,
-                  resolveSearchOptions(element.current),
-                )
-              }
-            >
-              <ArrowDown />
-            </TerminalAction>
-            <TerminalAction
-              label={t("Close search")}
-              shortcut="Escape"
-              onClick={closeSearch}
-            >
-              <X />
-            </TerminalAction>
-          </div>
-        )}
         <div
           ref={element}
           className={styles.emulator}
           aria-label={t("Native terminal output and input")}
         />
-        {(feedback || state.message) && (
-          <div className={styles.noticeOverlay}>
-            {feedback && (
-              <div className={styles.noticeRow}>
-                <p className={styles.message} role="status">
-                  {t(feedback)}
-                </p>
-                {feedback.startsWith("Added") && (
-                  <TerminalAction
-                    label={t("Return to chat")}
-                    onClick={returnToChat}
-                  >
-                    <ArrowBendUpLeft />
-                  </TerminalAction>
-                )}
-              </div>
-            )}
-            {state.message && (
-              <p className={styles.message} role="status">
-                {state.serverMessage && `${state.serverMessage} `}
-                {t(state.message)}
-              </p>
-            )}
-          </div>
-        )}
+        <div className={styles.overlayStack}>
+          {showNotice && state.noticeKind && (
+            <TerminalNotice
+              kind={state.noticeKind}
+              noticeId={state.noticeId}
+              message={[state.serverMessage, t(state.message)]
+                .filter(Boolean)
+                .join(" ")}
+              dismiss={() => session?.clearMessage()}
+              restoreFocus={restoreNoticeFocus}
+            >
+              {noticeReconnect && (
+                <TerminalAction
+                  size="sm"
+                  label={t("Reconnect")}
+                  disabled={session?.draining}
+                  onClick={reconnect}
+                >
+                  <Plug /> {t("Reconnect")}
+                </TerminalAction>
+              )}
+            </TerminalNotice>
+          )}
+          {feedback && visible && (
+            <TerminalNotice
+              kind={feedback.kind}
+              noticeId={feedback.id}
+              message={t(feedback.message)}
+              dismiss={() => setFeedback(null)}
+              restoreFocus={restoreNoticeFocus}
+            >
+              {feedback.kind === "attached" && (
+                <TerminalAction
+                  size="sm"
+                  label={t("Return to chat")}
+                  onClick={returnToChat}
+                >
+                  <ArrowBendUpLeft /> {t("Return to chat")}
+                </TerminalAction>
+              )}
+            </TerminalNotice>
+          )}
+          {finding && (
+            <div
+              className={styles.search}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  closeSearch();
+                }
+              }}
+            >
+              <Input
+                ref={searchInput}
+                size="sm"
+                aria-label={t("Find in terminal output")}
+                placeholder={t("Find in terminal output")}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key !== "Enter" ||
+                    event.nativeEvent.isComposing ||
+                    !query
+                  )
+                    return;
+                  event.preventDefault();
+                  const options = resolveSearchOptions(element.current);
+                  if (event.shiftKey)
+                    search.current?.findPrevious(query, options);
+                  else search.current?.findNext(query, options);
+                }}
+              />
+              <small role="status">
+                {matches &&
+                  (matches.index < 0 && matches.count
+                    ? t("{{count}}+ matches", { count: matches.count })
+                    : `${matches.index + 1} / ${matches.count}`)}
+              </small>
+              <TerminalAction
+                label={t("Previous match")}
+                shortcut="Shift+Enter"
+                disabled={!query || matches?.count === 0}
+                onClick={() =>
+                  search.current?.findPrevious(
+                    query,
+                    resolveSearchOptions(element.current),
+                  )
+                }
+              >
+                <ArrowUp />
+              </TerminalAction>
+              <TerminalAction
+                label={t("Next match")}
+                shortcut="Enter"
+                disabled={!query || matches?.count === 0}
+                onClick={() =>
+                  search.current?.findNext(
+                    query,
+                    resolveSearchOptions(element.current),
+                  )
+                }
+              >
+                <ArrowDown />
+              </TerminalAction>
+              <TerminalAction
+                label={t("Close search")}
+                shortcut="Escape"
+                onClick={closeSearch}
+              >
+                <X />
+              </TerminalAction>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

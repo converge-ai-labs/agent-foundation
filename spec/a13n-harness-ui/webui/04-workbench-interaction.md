@@ -383,7 +383,11 @@ While a Coordinator Goal is waiting, the Goal pill and Chat options switch are c
 
 ## Terminal Interaction
 
-Terminal lists sessions for the selected Project. The default [workbench binding](#workbench-keyboard-shortcuts) uses `` Ctrl+` `` to toggle/select Terminal and `` Ctrl+Shift+` `` to create a session in the browsed directory. `Ctrl+PageUp/PageDown` or `Cmd+Shift+[/]` switches sessions. Creating browsers claim control once on first frame; reattaching views reclaim only if they held confirmed control before an unexpected drop and no controller exists. Other viewers see read-only output with **Take control**.`Ctrl+F`/`Cmd+F`searches retained output;`Ctrl+Shift+C/V`(Win/Linux) or`Cmd+C/V\` (macOS) copies/pastes when controller; **Add selection to prompt** appends attributed text to the draft without submitting; **End session** confirms before terminating the shared PTY.
+Terminal lists sessions for the selected Project. The default [workbench binding](#workbench-keyboard-shortcuts) uses `` Ctrl+` `` to toggle/select Terminal and `` Ctrl+Shift+` `` to create a session in the browsed directory. `Ctrl+PageUp/PageDown` or `Cmd+Shift+[/]` switches sessions. The close button or middle-click on a session tab closes the shared session, discards its retained output, and stops any remaining jobs. Running sessions require confirmation; exited sessions close directly. Closing the outer Terminal workspace tab, including by middle-click, only hides the view. Other closable workspace tabs also support middle-click and preserve private file buffers.
+
+Creating browsers claim control once on the first frame. Reattaching views re-request control only if they previously held confirmed control and no controller exists. Other viewers see read-only output with **Take control**. `Ctrl+F`/`Cmd+F` searches retained output; `Ctrl+Shift+C/V` (Win/Linux) or `Cmd+C/V` (macOS) copies or pastes with the applicable selection and input authority. **Attach selection** appends attributed output to the draft without submitting it.
+
+Dismissible connection, runtime, and local action notices stack at the top of the terminal viewport above search, without resizing the PTY. Brief automatic reconnects and view suspension do not flash a disconnect notice. Reconnect has one visible owner: the connection banner while it offers recovery, otherwise the terminal toolbar.
 
 ## Listener Connectivity and Recovery
 
