@@ -26,6 +26,8 @@ from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
+from .terminal_test_support import start_terminal, stop_terminal
+
 
 @pytest.mark.anyio
 async def test_history_has_one_loader_and_can_retry_after_a_conflict() -> None:
@@ -89,9 +91,8 @@ async def test_history_ctrl_c_does_not_answer_or_cancel_a_pending_approval() -> 
         shell.selection = decision.selection()
         selected = shell.selection
         saved = shell._saved_draft
-        task = asyncio.create_task(shell.app.run_async())
+        task = await start_terminal(shell.app)
         try:
-            await until(lambda: shell.app.is_running)
             pipe.send_text("\x14")
             await until(lambda: shell.history_browser is not None and shell.history_browser.page is not None)
             pipe.send_text("\x03")
@@ -102,8 +103,7 @@ async def test_history_ctrl_c_does_not_answer_or_cancel_a_pending_approval() -> 
             shell.backend.cancel.assert_not_awaited()
         finally:
             shell.close_history()
-            shell.app.exit()
-            await task
+            await stop_terminal(shell.app, task)
             shell.renderer.transcript.close()
 
 

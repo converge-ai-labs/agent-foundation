@@ -95,7 +95,8 @@ async def test_saved_lifecycle_roots_fork_and_ordered_options(tmp_path, monkeypa
     third.mkdir()
     model = path.parent / "models/codex.yaml"
     (model.parent / "other.yaml").write_text(
-        model.read_text().replace("model-codex", "model-other").replace("gpt-5.6-sol", "gpt-5.6-luna")
+        model.read_text(encoding="utf-8").replace("model-codex", "model-other").replace("gpt-5.6-sol", "gpt-5.6-luna"),
+        encoding="utf-8",
     )
     setup = {"cwd": cwd, "mcpServers": []}
     option = {"configId": "thought_level", "value": "low"}
@@ -540,7 +541,9 @@ async def test_summary_before_setup_refreshes_changed_model_options(tmp_path, mo
         await agent.initialize(1)
         sid = (await agent.new_session(str(tmp_path))).session_id
         model = path.parent / "models/codex.yaml"
-        (model.parent / "other.yaml").write_text(model.read_text().replace("model-codex", "model-other"))
+        (model.parent / "other.yaml").write_text(
+            model.read_text(encoding="utf-8").replace("model-codex", "model-other"), encoding="utf-8"
+        )
         await app.reload_configuration()
         await agent._refresh_session(sid)
         client.session_update.assert_not_awaited()
@@ -661,7 +664,8 @@ async def test_setup_defaults_override_saved_model_and_effort_without_rewriting_
     path = await _seed(tmp_path, monkeypatch)
     model = path.parent / "models/codex.yaml"
     (model.parent / "other.yaml").write_text(
-        model.read_text().replace("model-codex", "model-other").replace("gpt-5.6-sol", "gpt-5.6-luna")
+        model.read_text(encoding="utf-8").replace("model-codex", "model-other").replace("gpt-5.6-sol", "gpt-5.6-luna"),
+        encoding="utf-8",
     )
     setup = {"cwd": str(tmp_path), "mcpServers": []}
     async with _in_process_agent(path, tmp_path, monkeypatch) as rpc:

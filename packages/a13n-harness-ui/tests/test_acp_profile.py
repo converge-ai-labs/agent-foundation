@@ -335,7 +335,7 @@ async def test_sdk_projects_tool_pending_running_native_diff_and_arguments(tmp_p
         changes = [u for u in _updates(frames, "tool_call_update") if u["toolCallId"] == call["toolCallId"]]
         assert next(u for u in changes if u["status"] == "in_progress")["rawInput"]["file_path"] == "sample.txt"
         completed = next(u for u in changes if u["status"] == "completed")
-        assert target.read_text() == "edited\n" + suffix
+        assert target.read_text(encoding="utf-8") == "edited\n" + suffix
         assert completed["rawOutput"] and completed.get("locations"), changes
         assert completed["locations"][0]["path"] == str(target)
         diffs = [item for item in completed.get("content", []) if item["type"] == "diff"]
@@ -418,10 +418,12 @@ async def test_sdk_async_child_stays_separate_after_parent_prompt(tmp_path, monk
     import yaml
 
     path = await _seed(tmp_path, monkeypatch)
-    document = yaml.safe_load(path.read_text())
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
     document["subagents"] = {"include": ["explorer"]}
-    path.write_text(yaml.safe_dump(document))
-    (tmp_path / "child.txt").write_text(("read by child " + "x" * 85 + "\n") * 100 + "tail only in retained output\n")
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    (tmp_path / "child.txt").write_text(
+        ("read by child " + "x" * 85 + "\n") * 100 + "tail only in retained output\n", encoding="utf-8"
+    )
     released = asyncio.Event()
 
     async def stream(messages, info):
@@ -610,7 +612,7 @@ async def test_outbound_app_consumes_own_v2_usage_over_the_acp_loopback(tmp_path
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 
-    from .test_acp_execution import _ui_peer_config
+    from .acp_execution_support import _ui_peer_config
 
     server_dir = tmp_path / "peer"
     server_dir.mkdir()

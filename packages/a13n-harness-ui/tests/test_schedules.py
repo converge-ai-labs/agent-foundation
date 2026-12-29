@@ -305,7 +305,7 @@ async def test_bot_schedule_quietly_delivers_its_own_envelope(tmp_path: Path, mo
 async def test_acp_schedule_tool_scope_follows_each_root_admission(tmp_path: Path) -> None:
     import json
 
-    from .test_acp_execution import _latest_reply_text, _ui_peer_config
+    from .acp_execution_support import _latest_reply_text, _ui_peer_config
 
     async with open_harness_ui_app(
         _settings(tmp_path / "data"), configuration_path=_ui_peer_config(tmp_path), host_mode="webui"
@@ -352,7 +352,7 @@ async def test_acp_schedule_tool_scope_follows_each_root_admission(tmp_path: Pat
 async def test_acp_schedule_quiet_guidance_does_not_leak_to_human_prompt(tmp_path: Path) -> None:
     import json
 
-    from .test_acp_execution import _latest_reply_text, _ui_peer_config
+    from .acp_execution_support import _latest_reply_text, _ui_peer_config
 
     journal = tmp_path / "wire.jsonl"
     config = _ui_peer_config(tmp_path, "unique-session", f"steer-journal={journal}")

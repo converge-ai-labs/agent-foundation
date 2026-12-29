@@ -434,7 +434,7 @@ async def test_private_workers_are_filtered_before_search_and_pagination(tmp_pat
 async def test_native_coordinator_creates_and_runs_an_acp_worker(tmp_path: Path) -> None:
     import json
 
-    from .test_acp_execution import _PEER, _resource
+    from .acp_execution_support import _PEER, _resource
 
     root = coordinator_configuration(tmp_path)
     resources = tmp_path / "acp_agents"
@@ -529,7 +529,7 @@ async def test_agent_and_self_creation_work_without_allowed_models_while_model_o
 ) -> None:
     import json
 
-    from .test_acp_execution import _PEER, _resource
+    from .acp_execution_support import _PEER, _resource
 
     root = coordinator_configuration(tmp_path)
     document = yaml.safe_load(root.read_text())
@@ -599,7 +599,7 @@ async def test_agent_and_self_creation_work_without_allowed_models_while_model_o
 async def test_acp_coordinator_with_native_default_agent_and_allowlist_enforcement(tmp_path: Path) -> None:
     import json
 
-    from .test_acp_execution import _PEER, _resource
+    from .acp_execution_support import _PEER, _resource
 
     root = coordinator_configuration(tmp_path)
     resources = tmp_path / "acp_agents"
@@ -684,7 +684,7 @@ async def test_native_coordinator_with_acp_default_agent_and_empty_allowed_agent
 ) -> None:
     import json
 
-    from .test_acp_execution import _PEER, _resource
+    from .acp_execution_support import _PEER, _resource
 
     root = coordinator_configuration(tmp_path)
     resources = tmp_path / "acp_agents"

@@ -76,7 +76,7 @@ async def test_session_cancel_fences_registration_after_capture(tmp_path, monkey
 
 @pytest.mark.xdist_group("harness-ui-acp-eof-joins-run")
 @pytest.mark.anyio
-async def test_eof_releases_handlers_but_app_joins_stubborn_run(tmp_path, monkeypatch):
+async def test_eof_releases_handlers_but_app_joins_stubborn_run(tmp_path, monkeypatch, migrated_database_template):
     import os
 
     path = await _seed(tmp_path, monkeypatch)
@@ -173,7 +173,7 @@ HarnessUiApp._stop = stop
 AgentSideConnection.close = close
 codex.SubscriptionCodexModel = lambda *a, **kw: FunctionModel(stream_function=stubborn)
 """
-    async with _agent(path, tmp_path, hooks=hooks, discard_stdout=True) as rpc:
+    async with _agent(path, tmp_path, migrated_database_template, hooks=hooks, discard_stdout=True) as rpc:
         await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
         reply, _ = await rpc.response(2)
         session_id = reply["result"]["sessionId"]

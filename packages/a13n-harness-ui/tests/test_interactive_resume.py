@@ -15,6 +15,7 @@ from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.storage import ThreadConfigurationMutation, ThreadConfigurationPatch
 from pydantic_ai.models.function import FunctionModel
 
+from .terminal_test_support import start_terminal, stop_terminal
 from .test_device_configuration import binding, device
 from .test_interactive import (
     _configure_api_reasoning_model,
@@ -471,9 +472,9 @@ async def test_resume_browser_end_to_end_with_saved_execution(tmp_path: Path, mo
                         rendered.clear()
 
             shell.app.after_render += observe_render
-            terminal = asyncio.create_task(shell.app.run_async())
+            terminal = await start_terminal(shell.app)
             try:
-                await rendered.wait()
+                await asyncio.wait_for(rendered.wait(), 5)
                 shell.open_resume()
                 await until(lambda: shell.resume_browser.selected is not None)
                 browser = shell.resume_browser
@@ -503,8 +504,7 @@ async def test_resume_browser_end_to_end_with_saved_execution(tmp_path: Path, mo
             finally:
                 shell.close_history()
                 shell.close_resume()
-                shell.app.exit()
-                await terminal
+                await stop_terminal(shell.app, terminal)
                 shell.renderer.transcript.close()
     async with open_harness_ui_app(settings, configuration_path=path) as app:
         backend = SessionBackend(app, CliRequest(), tmp_path, Status())

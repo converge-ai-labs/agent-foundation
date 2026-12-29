@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from .acp_execution_support import _ui_peer_config
 from .acp_test_support import PROFILE, _in_process_agent
 from .test_interactive import _seed
 
@@ -93,10 +94,10 @@ async def test_terminal_auth_reloads_setup_before_creating_a_thread(tmp_path, mo
 
     path = await _seed(tmp_path, monkeypatch)
     agent_path = path.parent / "agents/codex.yaml"
-    configured = agent_path.read_text()
+    configured = agent_path.read_text(encoding="utf-8")
     unconfigured = configured.replace("model: model-codex\n", "")
     assert configured != unconfigured
-    agent_path.write_text(unconfigured)
+    agent_path.write_text(unconfigured, encoding="utf-8")
     monkeypatch.setattr(HarnessUiApp, "_observe_configuration", AsyncMock())
     source = await load_harness_ui_settings(path, data_root=tmp_path / "data")
     async with open_harness_ui_app(source.settings, configuration_path=source.path) as app:
@@ -110,7 +111,7 @@ async def test_terminal_auth_reloads_setup_before_creating_a_thread(tmp_path, mo
         assert (await app.list_threads()).total == 0
         reload.assert_awaited_once()
 
-        agent_path.write_text(configured)
+        agent_path.write_text(configured, encoding="utf-8")
         reload.reset_mock()
         session = await agent.new_session(str(tmp_path))
         reload.assert_awaited_once()
@@ -119,7 +120,7 @@ async def test_terminal_auth_reloads_setup_before_creating_a_thread(tmp_path, mo
             option.id == "model" and option.current_value == "default" for option in session.config_options or []
         )
 
-        agent_path.write_text(unconfigured)
+        agent_path.write_text(unconfigured, encoding="utf-8")
         await app.reload_configuration()
         prompt = [TextContentBlock(type="text", text="hello")]
         with pytest.raises(RequestError) as error:
@@ -145,7 +146,7 @@ async def test_inbound_acp_external_session_options_is_non_spawning(tmp_path):
     from a13n_harness_ui.settings_loader import load_harness_ui_settings
 
     path = tmp_path / "a13n-harness-ui.yaml"
-    path.write_text('schema_version: "1"\ndefaults:\n  agent: acp-test\n')
+    path.write_text('schema_version: "1"\ndefaults:\n  agent: acp-test\n', encoding="utf-8")
     resources = tmp_path / "acp_agents"
     resources.mkdir()
     marker = tmp_path / "spawned"
@@ -159,7 +160,8 @@ async def test_inbound_acp_external_session_options_is_non_spawning(tmp_path):
                 "command": sys.executable,
                 "args": ["-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"],
             }
-        )
+        ),
+        encoding="utf-8",
     )
     source = await load_harness_ui_settings(path, data_root=tmp_path / "data")
     async with open_harness_ui_app(source.settings, configuration_path=source.path) as app:
@@ -173,6 +175,53 @@ async def test_inbound_acp_external_session_options_is_non_spawning(tmp_path):
         }
         assert not marker.exists()
         assert (await app.list_threads()).total == 0
+
+
+@pytest.mark.anyio
+async def test_inbound_btw_uses_disposable_external_session_without_fork(tmp_path, monkeypatch):
+    journal = tmp_path / "peer.jsonl"
+    # The peer advertises close, but not fork. Keep the inbound wire dispatch and the actual outbound peer.
+    path = _ui_peer_config(tmp_path, "unique-session", "close-session", f"steer-journal={journal}")
+    async with _in_process_agent(path, tmp_path, monkeypatch) as rpc:
+        await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
+        reply, _ = await rpc.response(2)
+        session = reply["result"]["sessionId"]
+
+        for request_id, prompt, expected in (
+            (3, "parent question", "done:parent question"),
+            (4, "/btw side question", "done:side question"),
+            (5, "parent follow-up", "done:parent follow-up"),
+        ):
+            await rpc.send(
+                "session/prompt", id=request_id, sessionId=session, prompt=[{"type": "text", "text": prompt}]
+            )
+            reply, frames = await rpc.response(request_id)
+            assert reply["result"]["stopReason"] == "end_turn", reply
+            answer = "".join(
+                update["content"]["text"]
+                for frame in frames
+                if (update := frame.get("params", {}).get("update", {})).get("sessionUpdate") == "agent_message_chunk"
+            )
+            assert answer == expected
+
+        await rpc.send("session/load", id=6, cwd=str(tmp_path), sessionId=session, mcpServers=[])
+        reply, frames = await rpc.response(6)
+        assert "result" in reply, reply
+        history = [
+            update["content"]["text"]
+            for frame in frames
+            if (update := frame.get("params", {}).get("update", {})).get("sessionUpdate") == "user_message_chunk"
+        ]
+        assert history == ["parent question", "parent follow-up"]
+
+        calls = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+        prompts = [call for call in calls if call["kind"] == "session/prompt"]
+        parent, side, follow_up = (call["sessionId"] for call in prompts)
+        assert parent == follow_up and side != parent
+        assert any("User: parent question" in block.get("text", "") for block in prompts[1]["prompt"])
+        assert sum(call["kind"] == "session/new" for call in calls) == 2
+        assert all(call["kind"] != "session/fork" for call in calls)
+        assert [call["sessionId"] for call in calls if call["kind"] == "session/close"] == [side]
 
 
 @pytest.mark.xdist_group("harness-ui-posix-zygote")
@@ -339,9 +388,9 @@ async def test_new_prompt_acceptance_stream_and_resume(tmp_path, monkeypatch):
     other = tmp_path / "other"
     other.mkdir()
     model_path = path.parent / "models" / "codex.yaml"
-    model_source = model_path.read_text()
+    model_source = model_path.read_text(encoding="utf-8")
     (model_path.parent / "second.yaml").write_text(
-        model_source.replace("model-codex", "model-second").replace("gpt-5.6-sol", "gpt-5.6-luna")
+        model_source.replace("model-codex", "model-second").replace("gpt-5.6-sol", "gpt-5.6-luna"), encoding="utf-8"
     )
     async with _in_process_agent(path, tmp_path, monkeypatch, initialize=False) as rpc:
         await rpc.send(
@@ -412,7 +461,7 @@ async def test_new_prompt_acceptance_stream_and_resume(tmp_path, monkeypatch):
         reply, _ = await rpc.response(4)
         assert reply["result"]["_meta"][PROFILE]["finalOutput"] == "gpt-5.6-luna low"
         assert reply["result"]["_meta"][PROFILE]["finalMessage"]["position"] > final["finalMessage"]["position"]
-    assert model_source == model_path.read_text()
+    assert model_source == model_path.read_text(encoding="utf-8")
 
 
 @pytest.mark.anyio

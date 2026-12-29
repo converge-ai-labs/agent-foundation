@@ -19,6 +19,8 @@ from prompt_toolkit.layout import Layout
 from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.utils import get_cwidth
 
+from .terminal_test_support import start_terminal, stop_terminal
+
 
 class Output(DummyOutput):
     size = Size(rows=24, columns=80)
@@ -67,17 +69,12 @@ async def running_card(*, multiple=False):
         )
         # A bare Escape otherwise waits 0.5 s for a longer input sequence and 1 s for a key chord.
         app.ttimeoutlen = app.timeoutlen = 0.05
-        task = asyncio.create_task(app.run_async())
+        task = await start_terminal(app)
         try:
-            async with asyncio.timeout(3):
-                while not app.is_running:
-                    await asyncio.sleep(0.01)
             with set_app(app):
                 yield card, pipe, answers, cancelled
         finally:
-            if app.is_running:
-                app.exit()
-            await task
+            await stop_terminal(app, task)
 
 
 async def keys(pipe, text):

@@ -728,7 +728,7 @@ async def test_side_rejects_reserved_and_archived_threads(tmp_path):
     ],
 )
 async def test_acp_side_keeps_the_selected_parent_session(tmp_path, monkeypatch, role, mode):
-    from .test_acp_execution import _ui_peer_config
+    from .acp_execution_support import _ui_peer_config
 
     flags = ("close-session", "unique-session")
     flags += ("null-model", "delayed-model") if mode == "late-options" else ("option-defaults",)
@@ -741,7 +741,7 @@ async def test_acp_side_keeps_the_selected_parent_session(tmp_path, monkeypatch,
         monkeypatch.setattr(acp_sessions, "MODEL_OPTION_GRACE_SECONDS", 0.5)
     path = _ui_peer_config(tmp_path, *flags, default_options={"model": "a"})
     if role != "ordinary":
-        with path.open("a") as config:
+        with path.open("a", encoding="utf-8") as config:
             config.write("  project: project-main\n")
     fork_sources, new_sessions, side_contexts, closed = [], [], [], []
     busy = asyncio.Event()
@@ -866,7 +866,7 @@ async def test_acp_side_keeps_the_selected_parent_session(tmp_path, monkeypatch,
 
 @pytest.mark.anyio
 async def test_acp_side_before_first_main_session_uses_disposable_scratch(tmp_path, monkeypatch):
-    from .test_acp_execution import _ui_peer_config
+    from .acp_execution_support import _ui_peer_config
 
     path = _ui_peer_config(tmp_path, "close-session", "fork-session", "unique-session")
     opened = []
@@ -896,7 +896,7 @@ async def test_acp_side_before_first_main_session_uses_disposable_scratch(tmp_pa
 @pytest.mark.anyio
 @pytest.mark.parametrize("acp", [False, True], ids=["native-cold", "acp"])
 async def test_empty_side_pins_history_before_main_advances(tmp_path, monkeypatch, acp):
-    from .test_acp_execution import _ui_peer_config
+    from .acp_execution_support import _ui_peer_config
 
     path = _ui_peer_config(tmp_path, "unique-session", "fork-session") if acp else _write_configuration(tmp_path)
     observed = []
@@ -946,7 +946,7 @@ async def test_empty_side_pins_history_before_main_advances(tmp_path, monkeypatc
 
 @pytest.mark.anyio
 async def test_cold_native_side_after_acp_switch_does_not_join_parent_restart(tmp_path, monkeypatch):
-    from .test_acp_execution import _ui_peer_config
+    from .acp_execution_support import _ui_peer_config
 
     _write_configuration(tmp_path)
     path = _ui_peer_config(tmp_path, "unique-session")
@@ -988,11 +988,11 @@ async def test_cold_native_side_after_acp_switch_does_not_join_parent_restart(tm
 
 @pytest.mark.anyio
 async def test_acp_side_prepares_current_coordinator_after_promotion(tmp_path, monkeypatch):
-    from .test_acp_execution import _ui_peer_config
+    from .acp_execution_support import _ui_peer_config
 
     _write_configuration(tmp_path)
     path = _ui_peer_config(tmp_path, "unique-session", "fork-session")
-    with path.open("a") as config:
+    with path.open("a", encoding="utf-8") as config:
         config.write("  project: project-main\n")
     prepared = []
     build_turn = root_execution.RootRunExecutor._acp_turn
@@ -1028,7 +1028,7 @@ async def test_acp_side_prepares_current_coordinator_after_promotion(tmp_path, m
 @pytest.mark.anyio
 @pytest.mark.parametrize("forced_cancel", [True, False], ids=["force-cancel", "peer-disconnect"])
 async def test_disconnected_acp_side_reconnects_same_side(tmp_path, monkeypatch, forced_cancel):
-    from .test_acp_execution import _ui_peer_config
+    from .acp_execution_support import _ui_peer_config
 
     path = _ui_peer_config(tmp_path, "close-session", "unique-session", "ignore-steer-cancel")
     monkeypatch.setattr(side_module, "_CANCEL_GRACE_SECONDS", 0.05)
@@ -1067,7 +1067,7 @@ async def test_disconnected_acp_side_reconnects_same_side(tmp_path, monkeypatch,
 
 @pytest.mark.anyio
 async def test_acp_side_keeps_peer_value_when_default_option_is_rejected(tmp_path, caplog):
-    from .test_acp_execution import _ui_peer_config
+    from .acp_execution_support import _ui_peer_config
 
     path = _ui_peer_config(
         tmp_path,
@@ -1127,7 +1127,7 @@ async def test_new_side_retries_when_selected_main_checkpoint_has_changed(tmp_pa
 
 @pytest.mark.anyio
 async def test_acp_option_write_timeout_fails_within_session_setup(tmp_path, monkeypatch):
-    from .test_acp_execution import _ui_peer_config
+    from .acp_execution_support import _ui_peer_config
 
     path = _ui_peer_config(tmp_path, "close-session", "option-defaults", default_options={"model": "b"})
     active_budget = None

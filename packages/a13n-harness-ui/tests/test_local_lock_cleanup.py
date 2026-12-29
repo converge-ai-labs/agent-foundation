@@ -8,6 +8,7 @@ from weakref import ref
 import pytest
 from a13n_harness_ui import app as app_module
 from a13n_harness_ui.local_lock import local_lock
+from a13n_harness_ui.storage import ownership
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
 from a13n_harness_ui.storage.lock_cleanup import LockCleanup
 from a13n_harness_ui.storage.ownership import OwnershipLocks
@@ -67,19 +68,22 @@ async def test_release_and_crash_leave_no_stale_ownership_after_maintenance(tmp_
     await cleanup.prune()
     assert not list(root.iterdir())
 
+    # Import the production lock without pulling SQLAlchemy, migrations, and
+    # Harness into a child that only holds a file lock until it crashes.
     script = """
 import asyncio, os, sys
 from pathlib import Path
-from a13n_harness_ui.storage.ownership import OwnershipLocks
+from runpy import run_path
+OwnershipLocks = run_path(sys.argv[1])["OwnershipLocks"]
 async def main():
-    owner = OwnershipLocks(Path(sys.argv[1]))
+    owner = OwnershipLocks(Path(sys.argv[2]))
     assert await owner.acquire('crashed')
     print('ready', flush=True)
     sys.stdin.buffer.read()
     os._exit(137)
 asyncio.run(main())
 """
-    async with await open_process([sys.executable, "-c", script, str(root)], stderr=None) as child:
+    async with await open_process([sys.executable, "-c", script, ownership.__file__, str(root)], stderr=None) as child:
         assert child.stdin is not None and child.stdout is not None
         try:
             with fail_after(10):

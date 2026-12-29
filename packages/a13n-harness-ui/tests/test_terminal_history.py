@@ -16,6 +16,8 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
+from .terminal_test_support import start_terminal, stop_terminal
+
 
 def _source(renderer: StreamRenderer) -> str:
     return "\n".join(block.source for block in renderer.transcript.blocks.values())
@@ -152,9 +154,8 @@ async def test_ctrl_t_viewer_preserves_draft_and_live_output() -> None:
         )
         shell.emit("live output")
         shell.composer.text = "unfinished draft"
-        terminal = asyncio.create_task(shell.app.run_async())
+        terminal = await start_terminal(shell.app)
         try:
-            await until(lambda: shell.app.is_running)
             pipe.send_text("\x14")
             await until(lambda: shell.history_browser is not None and shell.history_browser.page is not None)
             assert "saved answer" in _source(shell.history_browser.renderer)
@@ -167,6 +168,5 @@ async def test_ctrl_t_viewer_preserves_draft_and_live_output() -> None:
             assert "saved answer" not in _source(shell.renderer)
         finally:
             shell.close_history()
-            shell.app.exit()
-            await terminal
+            await stop_terminal(shell.app, terminal)
             shell.renderer.transcript.close()

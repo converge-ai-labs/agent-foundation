@@ -271,6 +271,7 @@ async def _in_process_agent(
 async def _agent(
     path: Path,
     tmp_path: Path,
+    migrated_database_template: bytes,
     *,
     unattended: bool = False,
     hooks: str = "",
@@ -284,6 +285,11 @@ async def _agent(
     environment = os.environ.copy()
     if barrier_fd is not None:
         environment["ACP_TEST_BARRIER_FD"] = str(barrier_fd)
+    # The worker's migration fixtures do not reach the subprocess. Start it
+    # with the same pre-migrated DB; these tests exercise transport, not DDL.
+    data_root = tmp_path / "data"
+    data_root.mkdir(exist_ok=True)
+    (data_root / "metadata.sqlite3").write_bytes(migrated_database_template)
     code = _FAKE.removesuffix("main()\n") + hooks + "\nmain()\n"
     cli_args = [
         "--config",

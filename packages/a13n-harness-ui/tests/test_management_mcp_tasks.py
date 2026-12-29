@@ -263,7 +263,7 @@ async def test_task_finishes_with_webui_guidance_for_pending_approval(tmp_path, 
 
 
 async def test_queued_acp_message_does_not_create_an_mcp_task(tmp_path):
-    from .test_acp_execution import _ui_peer_config
+    from .acp_execution_support import _ui_peer_config
 
     config = _ui_peer_config(tmp_path, "no-steering")
     with fail_after(20):

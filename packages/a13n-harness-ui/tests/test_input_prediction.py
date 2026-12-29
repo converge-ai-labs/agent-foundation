@@ -43,8 +43,8 @@ from pydantic_ai.messages import ModelMessage, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.models.openai import OpenAIResponsesModelSettings
 
+from .acp_execution_support import _ui_peer_config
 from .app_test_support import _settings, _write_configuration
-from .test_acp_execution import _ui_peer_config
 from .test_model_provider_plugins import ExampleProvider
 from .test_thread_collaboration import controller
 

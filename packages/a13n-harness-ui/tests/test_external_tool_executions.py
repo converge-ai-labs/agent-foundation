@@ -36,7 +36,7 @@ from acp import schema
 from anyio import Event, fail_after, sleep
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
-from .test_acp_execution import _ui_peer_config
+from .acp_execution_support import _ui_peer_config
 from .test_app import _settings, _write_configuration
 from .test_thread_edit import selection_for
 
@@ -279,7 +279,7 @@ async def test_acp_external_answer_delivery(tmp_path, monkeypatch):
     from a13n_harness_ui.acp_sessions import AcpSessionState
     from a13n_harness_ui.surfaces import NewThreadDefaults
 
-    from .test_acp_execution import _PEER, _resource
+    from .acp_execution_support import _PEER, _resource
 
     modes = (
         "idle",
@@ -767,7 +767,7 @@ def test_guest_event_redaction_covers_resumed_tool_chunks_and_host_notice():
 
 
 async def test_acp_question_tool_catalog_respects_root_mode(tmp_path):
-    from .test_acp_execution import _latest_reply_text, _ui_peer_config
+    from .acp_execution_support import _latest_reply_text, _ui_peer_config
 
     config = _ui_peer_config(tmp_path)
     base_config = config.read_text()
