@@ -716,15 +716,34 @@ it("adds files through the new-tab picker in one strip and closes views without 
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: "first.txt - Unsaved" }));
   const editor = await screen.findByText("Editor /native/first.txt");
-  fireEvent.click(
-    screen.getByRole("button", { name: "Close tab: second.txt" }),
+  const secondTab = within(strip).getByRole("tab", { name: "second.txt" });
+  const mouseDown = new MouseEvent("mousedown", {
+    button: 1,
+    bubbles: true,
+    cancelable: true,
+  });
+  fireEvent(secondTab, mouseDown);
+  expect(mouseDown.defaultPrevented).toBe(true);
+  fireEvent(
+    secondTab,
+    new MouseEvent("auxclick", { button: 2, bubbles: true }),
   );
+  expect(secondTab.isConnected).toBe(true);
+  fireEvent(
+    secondTab,
+    new MouseEvent("auxclick", { button: 1, bubbles: true }),
+  );
+  expect(secondTab.isConnected).toBe(false);
   expect(screen.getByText("Editor /native/first.txt")).toBe(editor);
   expect(
     screen.getByRole("button", { name: "Close supporting panel" }),
   ).toBeTruthy();
-  fireEvent.click(
-    screen.getByRole("button", { name: "Close tab: first.txt - Unsaved" }),
+  const unsavedTab = within(strip).getByRole("tab", {
+    name: "first.txt - Unsaved",
+  });
+  fireEvent(
+    unsavedTab,
+    new MouseEvent("auxclick", { button: 1, bubbles: true }),
   );
   expect(screen.queryByRole("tablist", { name: "Workspace views" })).toBeNull();
   fireEvent.click(

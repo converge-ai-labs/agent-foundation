@@ -332,24 +332,37 @@
 .workspaceTab > [role="tab"] > svg {
   flex-shrink: 0;
 }
+.workspaceTab:has(> button:not([role="tab"])) {
+  padding-inline-end: 0;
+}
 .workspaceTab > button:last-child:not([role="tab"]) {
-  width: 22px;
-  height: 22px;
-  margin-right: 4px;
-  opacity: 0;
+  width: 32px;
+  height: 32px;
 }
-.workspaceTab:is([data-active], :hover, :focus-within) > button:last-child,
-.workspaceTab > button:last-child:focus-visible {
-  opacity: 1;
+.workspaceTab > button:last-child:not([role="tab"]):hover {
+  background: var(--a13n-hover);
 }
-@media (hover: none) {
+@media (hover: hover) and (pointer: fine) {
+  .workspaceTab:not([data-active], :hover, :focus-within)
+    > button:last-child:not([role="tab"]) {
+    opacity: 0;
+  }
+}
+@media (pointer: coarse) {
   .workspaceTab > button:last-child:not([role="tab"]) {
-    opacity: 1;
+    width: 44px;
+    height: 44px;
+  }
+  .workspaceTab > button::after {
+    content: none;
+  }
+  .workspaceTab > [role="tab"] {
+    min-height: 44px;
   }
 }
 .workspaceTab > button:last-child:not([role="tab"]) > svg {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
 }
 .workspaceTabs > .panelTools {
   /* Leave room for the active tab's reversed corners so the strip only
