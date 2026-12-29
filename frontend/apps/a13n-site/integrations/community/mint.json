@@ -1,0 +1,9 @@
+{
+  "key": "mint",
+  "name": "Mint",
+  "description": "Search 700+ free CC0 3D models or generate, edit, and export 3D models, images, video, and audio via Streamable HTTP.",
+  "url": "https://mcp.mint.gg/mcp",
+  "auth": "oauth",
+  "documentation_url": "https://docs.mint.gg/integrations/mcp",
+  "requirements": "Sign in with a Mint account via OAuth. Reading account data and searching free CC0 3D models are free; generating new 3D models, images, video, or audio uses paid Credits."
+}
