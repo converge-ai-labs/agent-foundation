@@ -89,8 +89,11 @@ async def test_bot_return_address_is_hidden_and_shared_by_all_thread_input_paths
             assert "thread_bot" in hidden.content
             assert "kind='report'" in hidden.content
             assert "saved final response" in hidden.content
-            assert "Bot Note guidance for work that needs sustained follow-up" in hidden.content
-            assert "if the tool is available" in hidden.content
+            assert "first maintain this Thread's Bot Note if note tools are available" in hidden.content
+            assert "writing it does not wake Bot" in hidden.content
+            assert "substantive result, decision, or blocker" in hidden.content
+            assert "if messaging is available, whether or not there is a note" in hidden.content
+            assert "Skip acknowledgements" in hidden.content
             assert visible.content == "Do the bounded task"
             assert visible.metadata["harness_ui"]["thread_message"]["source_thread_id"] == BOT_THREAD_ID
 

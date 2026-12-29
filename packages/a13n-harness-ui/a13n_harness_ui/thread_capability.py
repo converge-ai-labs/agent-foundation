@@ -1797,10 +1797,11 @@ def _thread_input(source: ThreadSummary, text: str, *, context: str | None = Non
     """Keep model context separate from the attributed, surface-visible message."""
     if source.thread_id == BOT_THREAD_ID:
         context = (context or f"Message from Bot Thread {BOT_THREAD_ID}.") + (
-            " Use this Thread's Bot Note guidance for work that needs sustained follow-up. "
-            "Keep findings and validation in your saved final response. If Bot Notes are unavailable and Bot needs "
-            "to act on a substantive update, use send_thread_message(thread_id='thread_bot', kind='report', "
-            "message=...) if the tool is available. Skip acknowledgements; end the turn if blocked on a reply."
+            " For work that needs sustained follow-up, first maintain this Thread's Bot Note if note tools are "
+            "available; writing it does not wake Bot. When Bot needs to know about a substantive result, decision, "
+            "or blocker, use send_thread_message(thread_id='thread_bot', kind='report', message=...) if messaging "
+            "is available, whether or not there is a note. Keep findings and validation in your saved final response. "
+            "Skip acknowledgements; end the turn if blocked on a reply."
         )
     return (
         TextContent(
