@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from a13n_harness import HarnessEvent, HarnessStreamEvent
 from a13n_harness.state import AgentContextStateSnapshot, CapabilityState, HarnessState, decode_messages
@@ -328,6 +328,47 @@ class DisplayHistoryCollector:
         self._observations.clear()
         self._observation_bytes = 0
         self._reset = True
+
+    def input_commitment(
+        self, frozen: DisplayHistory, source_id: str, expected_indices: tuple[int, ...]
+    ) -> Literal["complete", "partial", "absent"]:
+        """Match one new root group, independent of its producer's group ID convention."""
+        groups: dict[str, set[int]] = {}
+        found = False
+        for item in frozen.items:
+            if item.id in self._saved_ids or not ordinary_input(item):
+                continue
+            metadata = item.content.get("metadata")
+            if not isinstance(metadata, dict) or metadata.get("source_id") != source_id:
+                continue
+            found = True
+            namespace = metadata.get("harness_ui")
+            composer = namespace.get("composer") if isinstance(namespace, dict) else None
+            index = composer.get("index") if isinstance(composer, dict) else None
+            group = item.content.get("input_group")
+            if type(index) is int and isinstance(group, str):
+                groups.setdefault(group, set()).add(index)
+        expected = set(expected_indices)
+        if expected and any(indices == expected for indices in groups.values()):
+            return "complete"
+        return "partial" if found else "absent"
+
+    def without_uncommitted_input(self, frozen: DisplayHistory, source_id: str) -> DisplayHistory:
+        """Omit live input that the selected model state did not retain."""
+        items = tuple(
+            item
+            for item in frozen.items
+            if item.id in self._saved_ids
+            or not ordinary_input(item)
+            or not isinstance(metadata := item.content.get("metadata"), dict)
+            or metadata.get("source_id") != source_id
+        )
+        if len(items) == len(frozen.items):
+            return frozen
+        first = frozen.items[0].ordinal
+        return frozen.model_copy(
+            update={"items": tuple(item.model_copy(update={"ordinal": first + i}) for i, item in enumerate(items))}
+        )
 
     def capture(
         self,

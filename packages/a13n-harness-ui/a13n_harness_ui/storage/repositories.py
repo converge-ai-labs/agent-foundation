@@ -84,6 +84,7 @@ from .models import (
     ShareGrantRecord,
     ThreadConfigurationRecord,
     ThreadLinkRecord,
+    ThreadPendingPromptRecord,
     ThreadRecord,
     ThreadRunRecord,
     ToolExecutionHeadRecord,
@@ -91,6 +92,40 @@ from .models import (
     WebuiNewDraftRecord,
 )
 from .objects import ObjectKind, ObjectRef
+
+if TYPE_CHECKING:
+    from a13n_harness_ui.pending_prompt import PendingPrompt, SubmittedPrompt
+
+
+def _pending_prompt(record: ThreadPendingPromptRecord) -> PendingPrompt:
+    from a13n_harness_ui.pending_prompt import PendingPrompt, SubmittedPrompt
+
+    return PendingPrompt(
+        record.execution_id, record.context_id, SubmittedPrompt.model_validate_json(record.payload_json)
+    )
+
+
+def _set_prompt_dispatch(row: ThreadPendingPromptRecord, *, uncertain: bool) -> None:
+    prompt = _pending_prompt(row).payload
+    if prompt.may_have_dispatched != uncertain:
+        row.payload_json = prompt.model_copy(update={"may_have_dispatched": uncertain}).model_dump_json()
+
+
+def _store_pending_prompt(
+    session: Session,
+    record: ThreadRecord,
+    execution_id: str,
+    execution_json: str,
+    context_id: str | None,
+    payload_json: str,
+) -> None:
+    record.last_execution_json = execution_json
+    values = {"execution_id": execution_id, "context_id": context_id, "payload_json": payload_json}
+    session.execute(
+        insert(ThreadPendingPromptRecord)
+        .values(thread_id=record.thread_id, **values)
+        .on_conflict_do_update(index_elements=[ThreadPendingPromptRecord.thread_id], set_=values)
+    )
 
 
 class _LinkFields(TypedDict):
@@ -1293,6 +1328,61 @@ class ThreadRepository:
 
         await write_transaction(self._sessions, persist)
 
+    async def get_pending_prompt(self, thread_id: str) -> PendingPrompt | None:
+        async with short_session(self._sessions) as session:
+            row = await session.get(ThreadPendingPromptRecord, thread_id)
+            return _pending_prompt(row) if row is not None else None
+
+    async def admit_pending_prompt(
+        self,
+        thread_id: str,
+        execution: ThreadExecution,
+        prompt: SubmittedPrompt,
+        *,
+        context_id: str | None,
+        retry_of: str | None = None,
+    ) -> None:
+        snapshot = execution.model_dump_json()
+        payload = prompt.model_dump_json()
+
+        def persist(session: Session) -> None:
+            record = session.get(ThreadRecord, thread_id)
+            if record is None:
+                raise StoreIntegrityError("Thread does not exist.", code="thread_missing")
+            if retry_of is not None:
+                row = session.get(ThreadPendingPromptRecord, thread_id)
+                previous = (
+                    ThreadExecution.model_validate_json(record.last_execution_json)
+                    if record.last_execution_json is not None
+                    else None
+                )
+                if (
+                    row is None
+                    or row.execution_id != retry_of
+                    or record.archived
+                    or not _pending_prompt(row).can_retry(previous, record.continuation_digest)
+                    or prompt.had_deferred_decisions
+                    or record.continuation_digest != context_id
+                ):
+                    raise StoreConflictError(
+                        "This prompt is no longer eligible for Retry.", code="pending_prompt_stale"
+                    )
+            if record.continuation_digest != context_id or record.archived:
+                raise StoreConflictError(
+                    "The conversation changed before admission.", code="thread_continuation_conflict"
+                )
+            _store_pending_prompt(session, record, execution.execution_id, snapshot, context_id, payload)
+
+        await write_transaction(self._sessions, persist)
+
+    async def set_pending_prompt_dispatch(self, thread_id: str, execution_id: str, uncertain: bool) -> None:
+        def persist(session: Session) -> None:
+            row = session.get(ThreadPendingPromptRecord, thread_id)
+            if row is not None and row.execution_id == execution_id:
+                _set_prompt_dispatch(row, uncertain=uncertain)
+
+        await write_transaction(self._sessions, persist)
+
     async def save_execution(
         self, thread_id: str, value: ThreadExecution, retained: bool = False, output: ThreadRunOutput | None = None
     ) -> bool:
@@ -2012,6 +2102,10 @@ class ThreadRepository:
         clear_acp_state: bool = False,
         acp_state_json: str | None = None,
         edit_source: Thread | None = None,
+        edit_prompt: tuple[ThreadExecution, SubmittedPrompt] | None = None,
+        execution_id: str | None = None,
+        input_committed: bool = False,
+        input_may_have_dispatched: bool = False,
         compaction_settlement: CompactionSettlement | None = None,
         tool_completions: tuple[str, ...] = (),
     ) -> Thread:
@@ -2061,6 +2155,30 @@ class ThreadRepository:
                 record.completion_digest = None
                 record.completed_at = None
                 record.last_execution_json = None
+            if edit_prompt is not None:
+                if edit_source is None:
+                    raise ValueError("An edited prompt requires a history rewind.")
+                execution, prompt = edit_prompt
+                _store_pending_prompt(
+                    session,
+                    record,
+                    execution.execution_id,
+                    execution.model_dump_json(),
+                    replacement.logical_digest,
+                    prompt.model_dump_json(),
+                )
+            elif clear_compaction or clear_acp_state or edit_source is not None or execution_id is not None:
+                pending = session.get(ThreadPendingPromptRecord, thread_id)
+                if pending is not None:
+                    if clear_compaction or clear_acp_state or edit_source is not None:
+                        session.delete(pending)
+                    elif pending.execution_id == execution_id:
+                        if input_committed:
+                            session.delete(pending)
+                        else:
+                            pending.context_id = replacement.logical_digest
+                            if input_may_have_dispatched:
+                                _set_prompt_dispatch(pending, uncertain=True)
             record.continuation_schema_version = replacement.object_schema_version
             record.continuation_digest = replacement.logical_digest
             record.read_model_digest = replacement.logical_digest

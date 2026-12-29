@@ -5003,5 +5003,12 @@
   "Adding this account updates the group for future runs.": "Ce compte sera disponible dans le groupe pour les prochaines exécutions.",
   "The group changed. Retry to add this account to the latest version.": "Le groupe a changé. Réessayez pour ajouter ce compte à la dernière version.",
   "Edit YAML": "Modifier le YAML",
-  "Delete group?": "Supprimer le groupe ?"
+  "Delete group?": "Supprimer le groupe ?",
+  "Append to composer": "Ajouter au brouillon",
+  "Restore to composer": "Restaurer dans le brouillon",
+  "Stopped before the message was added to the conversation.": "Arrêté avant l’ajout du message à la conversation.",
+  "This message was not added to the conversation.": "Ce message n’a pas été ajouté à la conversation.",
+  "Couldn’t confirm Retry. Check the chat before trying again.": "Impossible de confirmer la nouvelle tentative. Vérifiez la conversation avant de réessayer.",
+  "Couldn't copy text.": "Impossible de copier le texte.",
+  "The draft changed before the message could be restored.": "Le brouillon a changé avant que le message puisse être restauré."
 }

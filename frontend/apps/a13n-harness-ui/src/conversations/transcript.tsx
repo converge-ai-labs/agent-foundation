@@ -106,7 +106,7 @@ import {
   type FocusDisplay,
 } from "./stream";
 import { InputContent, type InputPart } from "./input-content";
-import { inputSource, type LocalInput } from "./local-input";
+import { inputSource, previewInput, type LocalInput } from "./local-input";
 import { DebugData } from "../shell/debug";
 import styles from "./conversation.module.css";
 import scheduleStyles from "../schedules/schedules.module.css";
@@ -366,7 +366,13 @@ type Row = {
   savedReplyAnchor?: string;
   turnId?: string;
 } & (
-  | { kind: "input"; parts: InputPart[]; status?: string }
+  | {
+      kind: "input";
+      parts: InputPart[];
+      status?: string;
+      uncommitted?: boolean;
+      actionsInRecovery?: boolean;
+    }
   | {
       kind: "thinking";
       segments: {
@@ -1504,8 +1510,9 @@ function Rows({
     >
       {row.kind === "input" ? (
         <InputContent
+          actionsInRecovery={row.actionsInRecovery}
           branchKey={
-            messageActions && !row.subagentRunId
+            messageActions && !row.subagentRunId && !row.uncommitted
               ? row.position === undefined
                 ? (row.parts.map(inputSource).find(Boolean) ?? row.turnId)
                 : row.position === turn?.input_position
@@ -1868,6 +1875,9 @@ export function ConversationTranscript({
   entries,
   blocks,
   localInputs,
+  pendingPrompt,
+  pendingRecovery,
+  pendingAttachments,
   continuation,
   threadId,
   gap = false,
@@ -1891,6 +1901,9 @@ export function ConversationTranscript({
   entries: Schema<"TranscriptEntry">[];
   blocks: DisplayBlock[];
   localInputs: LocalInput[];
+  pendingPrompt?: Schema<"PendingPromptView"> | null;
+  pendingRecovery?: boolean;
+  pendingAttachments?: Map<string, Schema<"ThreadAttachment">>;
   continuation?: string | null;
   threadId: string;
   gap?: boolean;
@@ -1931,10 +1944,33 @@ export function ConversationTranscript({
   );
   // Submission settlement can update an existing preview in place.
   const localStates = localInputs.map((input) => input.state).join(",");
+  const pendingRow = useMemo<Extract<Row, { kind: "input" }> | undefined>(
+    () =>
+      pendingPrompt
+        ? {
+            id: `input:${pendingPrompt.source_id}`,
+            turnId: pendingPrompt.source_id,
+            kind: "input",
+            uncommitted: true,
+            actionsInRecovery: pendingRecovery,
+            parts: previewInput(
+              pendingPrompt.source_id,
+              pendingPrompt.parts,
+              pendingAttachments,
+            ),
+          }
+        : undefined,
+    [pendingPrompt, pendingAttachments, pendingRecovery],
+  );
   const { rows, observed } = useMemo(() => {
     const seen = new Set(savedIds);
     const merged: Row[] = [
       ...refreshAppCards(saved, live),
+      ...(pendingRow &&
+      !seen.has(pendingRow.id) &&
+      !live.some((row) => row.id === pendingRow.id)
+        ? [pendingRow]
+        : []),
       ...live
         .filter(
           (row) =>
@@ -1946,12 +1982,20 @@ export function ConversationTranscript({
         .map((row): Row => {
           if (row.kind !== "input") return row;
           seen.add(row.id);
+          if (row.id === pendingRow?.id)
+            return {
+              ...row,
+              turnId: pendingRow.turnId,
+              uncommitted: true,
+              actionsInRecovery: pendingRow.actionsInRecovery,
+            };
           const input = local.get(row.id);
           // A streamed input can arrive in several frames. Keep the complete authored
           // preview until saved history supplies the authoritative expanded parts.
           return input ? { ...row, parts: input.parts } : row;
         }),
     ];
+    if (pendingRow) seen.add(pendingRow.id);
     for (const [id, input] of local) {
       // An authored input is readable as soon as Send starts preparing it, so the
       // transcript echoes it immediately instead of holding the message back until
@@ -1969,13 +2013,14 @@ export function ConversationTranscript({
           id,
           kind: "input",
           parts: input.parts,
+          uncommitted: input.action === "send",
           status: input.steerReceipt
             ? t("Accepted, waiting to appear")
             : undefined,
         });
     }
     return { rows: merged, observed: seen };
-  }, [saved, live, savedIds, local, localStates, t]);
+  }, [saved, live, savedIds, local, localStates, pendingRow, t]);
   return (
     <TerminalTurn value={terminalTurn}>
       <CurrentFailureRun value={currentFailureRunId}>

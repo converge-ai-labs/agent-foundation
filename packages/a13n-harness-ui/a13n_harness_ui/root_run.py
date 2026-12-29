@@ -49,6 +49,7 @@ from a13n_harness_ui.model_accounts.models import MainAccountSelection
 from a13n_harness_ui.notification_origin import notification_origin
 from a13n_harness_ui.notifications import root_operation_notice
 from a13n_harness_ui.observation import UiObservation, finish_operation, record_input, record_output
+from a13n_harness_ui.pending_prompt import PendingPrompt, SubmittedPrompt
 from a13n_harness_ui.restart import GracefulRestart
 from a13n_harness_ui.restart_models import RestartItem
 from a13n_harness_ui.root_execution import RootContinuationSelection, RootRunAdmission, RootRunExecutor, RootRunOutcome
@@ -144,6 +145,7 @@ class _RootOperation:
     restart: RestartItem | None = None
     goal: GoalView | None = None
     observation_only: bool = False
+    preparing_saved: bool = False
     main_account: MainAccountSelection | None = None
     skill_catalog: BoundSkillCatalog | None = None
     strict_inputs: StrictRootInputs | None = None
@@ -197,7 +199,7 @@ class _ThreadFence:
 class MessageEditAdmission:
     reservation: Event
     prepare: Callable[[], Awaitable[MessageRewind]]
-    select: Callable[[MessageRewind, ObjectRef], Awaitable[Thread]]
+    select: Callable[[MessageRewind, ObjectRef, tuple[ThreadExecution, SubmittedPrompt] | None], Awaitable[Thread]]
 
 
 class RootRunCoordinator:
@@ -772,6 +774,8 @@ class RootRunCoordinator:
         ingress: AppIngress | None = None,
         schedule_origin: ScheduleOrigin | None = None,
         inherit_interactive_schedules: bool = False,
+        submitted_prompt: SubmittedPrompt | None = None,
+        retry_of: str | None = None,
     ) -> RootRunReceipt:
         if thread_id == COMPUTER_THREAD_ID:
             raise RunCoordinationError("Use the Live Computer workbench.", code="computer_thread_reserved")
@@ -802,6 +806,8 @@ class RootRunCoordinator:
             ingress=ingress if ingress is not None or human_input else "system",
             schedule_origin=schedule_origin,
             inherit_interactive_schedules=inherit_interactive_schedules,
+            submitted_prompt=submitted_prompt,
+            retry_of=retry_of,
         )
 
     async def submit_organization(self, thread_id: str, organization: MemoryOrganizationRun) -> RootRunReceipt:
@@ -873,6 +879,8 @@ class RootRunCoordinator:
         edit: MessageEditAdmission | None = None,
         schedule_origin: ScheduleOrigin | None = None,
         inherit_interactive_schedules: bool = False,
+        submitted_prompt: SubmittedPrompt | None = None,
+        retry_of: str | None = None,
     ) -> RootRunReceipt:
         now = datetime.now(UTC)
         receipt = RootRunReceipt(
@@ -989,12 +997,6 @@ class RootRunCoordinator:
                     raise RunCoordinationError(
                         "A lifecycle notice cannot answer pending decisions.", code="thread_deferred_pending"
                     )
-                if edit is not None and rewind is not None:
-                    selected = await edit.select(rewind, admission.published.reference)
-                    admission = replace(admission, thread=selected)
-                    if pending is not None:
-                        self._interaction_waits.pop(thread_id, None)
-                        pending.disarm()
                 reference = admission.thread.continuation
                 resume_receipt = None
                 resume_digest = None
@@ -1024,6 +1026,10 @@ class RootRunCoordinator:
                             )
                         schedule_origin = saved.schedule_origin
                         resume_receipt = saved.execution_id
+                if retry_of is not None and (authorize is not None or schedule_origin is not None):
+                    raise RunCoordinationError(
+                        "This prompt is no longer eligible for Retry.", code="pending_prompt_stale"
+                    )
                 if schedule_origin is not None:
                     if admission.published.value.app_ingress == "guest_prompt":
                         raise RunCoordinationError(
@@ -1095,7 +1101,6 @@ class RootRunCoordinator:
                     previous_goal = saved_goal(admission.previous_state)
                     if previous_goal is not None and previous_goal.status == "waiting":
                         operation.goal = previous_goal.model_copy(update={"status": "working"})
-                operation.branch_source = admission.thread
                 operation.continuing_turn = admission.prompt is None or admission.response is not None
                 if human_input and admission.prompt is not None and not operation.continuing_turn:
                     operation.editable_input = editable_input(content_items(admission.prompt))
@@ -1103,6 +1108,37 @@ class RootRunCoordinator:
                 operation.project_id = admission.published.value.project_id
                 operation.is_acp = admission.published.value.root.source_kind == "acp_agent"
                 operation.coordinator_thread_id = admission.published.value.coordinator_thread_id
+
+                # Browser Send commits the authored input and its preparing receipt
+                # together. Other entry points retain their existing authority boundary.
+                durable = None
+                if submitted_prompt is not None and authorize is None and schedule_origin is None:
+                    payload = submitted_prompt.model_copy(
+                        update={
+                            "had_deferred_decisions": admission.response is not None
+                            or admission.deferred_resume is not None
+                        }
+                    )
+                    durable = (self._execution_snapshot(operation), payload)
+                if edit is not None and rewind is not None:
+                    selected = await edit.select(rewind, admission.published.reference, durable)
+                    admission = replace(admission, thread=selected)
+                    reference = selected.continuation
+                    if pending is not None:
+                        self._interaction_waits.pop(thread_id, None)
+                        pending.disarm()
+                        pending = None
+                elif durable is not None:
+                    await self._executor.admit_pending_prompt(admission.thread, *durable, retry_of=retry_of)
+                if durable is not None:
+                    operation.preparing_saved = True
+                    admission = replace(
+                        admission,
+                        pending_prompt=PendingPrompt(
+                            receipt.receipt_id, reference.logical_digest if reference is not None else None, durable[1]
+                        ),
+                    )
+                operation.branch_source = admission.thread
                 if (
                     pending is not None
                     and admission.response is not None
@@ -1550,10 +1586,11 @@ class RootRunCoordinator:
                 operation.checkpoint_selection_failed = True
 
         try:
-            # Registration is the admission boundary (including source authority).
-            # Save even a pre-start cancellation, before any execution effects.
-            with CancelScope(shield=True):
-                await self._persist_execution(operation)
+            # Other entry points register without a storage await after their
+            # authority check. Save even a pre-start cancellation on those paths.
+            if not operation.preparing_saved:
+                with CancelScope(shield=True):
+                    await self._persist_execution(operation)
             with scope:
                 if cancel_requested:
                     scope.cancel()
@@ -1929,36 +1966,37 @@ class RootRunCoordinator:
         await self._persist_execution(operation)
         await self._publish_change(operation)
 
-    async def _persist_execution(self, operation: _RootOperation) -> None:
-        if self._save_execution is None:
-            return
+    @staticmethod
+    def _execution_snapshot(operation: _RootOperation) -> ThreadExecution:
         failure = operation.failure
         if failure is None and operation.outcome is not None:
             failure = operation.outcome.execution.failure or operation.outcome.continuation.failure
         if failure is None and operation.status is RootOperationStatus.failed:
             failure = FailureView(code="root_operation_failed", message="The root operation did not complete.")
+        return ThreadExecution(
+            main_account=operation.main_account,
+            schedule_origin=operation.schedule_origin,
+            schedule_quiet=operation.schedule_quiet,
+            execution_id=operation.receipt.receipt_id,
+            status=operation.status.value,
+            submitted_at=operation.receipt.submitted_at,
+            started_at=operation.started_at,
+            completed_at=operation.completed_at,
+            run_id=operation.run_id,
+            error_code=failure.code if failure is not None else None,
+            error_message=failure.message[:4096] if failure is not None else None,
+        )
+
+    async def _persist_execution(self, operation: _RootOperation) -> None:
+        if self._save_execution is None:
+            return
         retained = operation.run_recorded is not None or operation.schedule_origin is not None
         output = None
         if retained and operation.status is RootOperationStatus.completed and operation.outcome is not None:
             execution = operation.outcome.execution
             output = ThreadRunOutput(output=execution.output, output_omitted=execution.output_omitted)
         saved = await self._save_execution(
-            operation.receipt.thread_id,
-            ThreadExecution(
-                main_account=operation.main_account,
-                schedule_origin=operation.schedule_origin,
-                schedule_quiet=operation.schedule_quiet,
-                execution_id=operation.receipt.receipt_id,
-                status=operation.status.value,
-                submitted_at=operation.receipt.submitted_at,
-                started_at=operation.started_at,
-                completed_at=operation.completed_at,
-                run_id=operation.run_id,
-                error_code=failure.code if failure is not None else None,
-                error_message=failure.message[:4096] if failure is not None else None,
-            ),
-            retained,
-            output,
+            operation.receipt.thread_id, self._execution_snapshot(operation), retained, output
         )
         if saved and operation.run_id is not None and operation.run_recorded is not None:
             operation.run_recorded.set()

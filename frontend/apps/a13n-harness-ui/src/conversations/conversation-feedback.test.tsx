@@ -183,202 +183,295 @@ it("owns a missing chat once despite dependent failures, keeps unsent input, and
   }
 });
 
-it.each(["acp_catalog_unavailable", "acp_model_unavailable"])(
-  "does not retry %s",
-  async (code) => {
-    vi.stubGlobal("matchMedia", () => ({
-      matches: false,
-      addEventListener() {},
-      removeEventListener() {},
-    }));
-    const threadId = "acp-chat";
-    const cold = code === "acp_catalog_unavailable";
-    const started = "2026-01-02T00:00:00Z";
-    const failed =
-      code === "acp_catalog_unavailable"
-        ? "The ACP Agent did not provide a model catalog. Check the agent service or network."
-        : "The ACP Agent has no model selected. Choose a model before sending.";
-    const cached = [
-      {
-        id: "model",
-        name: "Model",
-        category: "model",
-        value: "cached",
-        choices: [{ value: "cached", name: "Cached Model" }],
-      },
-    ];
-    const optionsKey = acpOptionsKey(threadId, "acp-agy");
-    const continuation = "previous";
-    const GET = vi.fn(async (path: string) => {
-      if (path === "/api/selectors")
-        return {
-          data: {
-            agents: [
-              {
-                agent_id: "acp-agy",
-                kind: "acp_agent",
-                name: "ACP peer",
-                preset: "antigravity",
-              },
-            ],
-            models: [],
-            environments: [],
-          },
-        };
-      if (path === "/api/configuration/sources")
-        return { data: { sources: [] } };
-      if (path === "/api/threads/{thread_id}")
-        return {
-          data: {
-            thread: {
-              thread_id: threadId,
-              title: "ACP chat",
-              role: "ordinary",
-              archived: false,
-              metadata_version: 1,
-              root_activity: { state: "inactive" },
-              configuration: {
-                version: 1,
-                agent_source: { kind: "acp_agent", id: "acp-agy" },
-                local_roots: [],
-              },
-              completion: { version: 1, continuation_id: continuation },
-              last_execution: {
-                execution_id: "receipt-1",
-                status: "failed",
-                submitted_at: started,
-                error_code: code,
-                error_message: failed,
-              },
+it.each([
+  "acp_catalog_unavailable",
+  "acp_model_unavailable",
+  "acp_option_invalid",
+  "acp_auth_required",
+  "execution_outcome_unknown",
+  "cancelled",
+])("shows durable pending prompt recovery for %s", async (code) => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  const threadId = "acp-chat";
+  const cold = code === "acp_catalog_unavailable";
+  const auth = code === "acp_auth_required";
+  const unknown = code === "execution_outcome_unknown";
+  const cancelled = code === "cancelled";
+  const started = "2026-01-02T00:00:00Z";
+  const failed =
+    code === "acp_catalog_unavailable"
+      ? "The ACP Agent did not provide a model catalog. Check the agent service or network."
+      : code === "acp_model_unavailable"
+        ? "The ACP Agent has no model selected. Choose a model before sending."
+        : cancelled
+          ? "Stopped before the message was added to the conversation."
+          : "The operation did not finish.";
+  const original = "Original accepted send";
+  const attachment = {
+    attachment_id: "attachment-one",
+    name: "notes.txt",
+    media_type: "text/plain",
+    size: 12,
+  };
+  const cached = [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      value: "cached",
+      choices: [{ value: "cached", name: "Cached Model" }],
+    },
+  ];
+  const optionsKey = acpOptionsKey(threadId, "acp-agy");
+  const continuation = "previous";
+  const GET = vi.fn(async (path: string) => {
+    if (path === "/api/selectors")
+      return {
+        data: {
+          agents: [
+            {
+              agent_id: "acp-agy",
+              kind: "acp_agent",
+              name: "ACP peer",
+              preset: "antigravity",
             },
-            continuation_id: continuation,
-            available_actions: ["run"],
-            model_display: {
-              external: true,
-              model_identity: "antigravity",
-              model_name: cold ? null : "Saved Model",
-              model_id: cold ? null : cached[0].value,
+          ],
+          models: [],
+          environments: [],
+        },
+      };
+    if (path === "/api/configuration/sources")
+      return {
+        data: {
+          sources: auth
+            ? [
+                {
+                  resource_kind: "acp_agent",
+                  resource_ids: ["acp-agy"],
+                  relative_path: "acp_agents/example.yaml",
+                },
+              ]
+            : [],
+        },
+      };
+    if (path.endsWith("/{attachment_id}/metadata")) return { data: attachment };
+    if (path === "/api/threads/{thread_id}")
+      return {
+        data: {
+          thread: {
+            thread_id: threadId,
+            title: "ACP chat",
+            role: "ordinary",
+            archived: false,
+            metadata_version: 1,
+            root_activity: { state: "inactive" },
+            configuration: {
+              version: 1,
+              agent_source: { kind: "acp_agent", id: "acp-agy" },
+              local_roots: [],
             },
-          },
-        };
-      if (path === "/api/operations/{receipt_id}")
-        return {
-          data: {
-            receipt: {
-              receipt_id: "receipt-1",
+            completion: { version: 1, continuation_id: continuation },
+            last_execution: {
+              execution_id: "receipt-1",
+              status: unknown ? "unknown" : cancelled ? "cancelled" : "failed",
               submitted_at: started,
-              thread_id: threadId,
+              error_code: code,
+              error_message: failed,
             },
-            status: "failed",
-            failure: { code, message: failed },
-            outcome: null,
           },
-        };
-      if (path === "/api/threads/{thread_id}/display")
-        return {
-          data: displayFixture({ entries: [], turns: [], next_cursor: null }),
-        };
-      if (path === "/api/threads/{thread_id}/work")
-        return {
-          data: { tasks: { completed: 0, total: 0 }, notes: { total: 0 } },
-        };
-      if (path === "/api/threads/{thread_id}/acp-options") {
-        if (cold) throw new ApiError("No catalog in preview", 409, code);
-        return { data: cached };
-      }
-      return { data: [] };
-    });
-    const POST = vi.fn(async () => ({
-      data: {
-        receipt_id: "receipt-2",
-        thread_id: threadId,
-        submitted_at: started,
-      },
-    }));
-    const query = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    if (!cold) query.setQueryData(optionsKey, cached);
-    const draft = new ThreadDraft();
-    vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
-    const newer = "A newer unsent draft";
-    draft.doc.getText("text").insert(0, newer);
-    draft.receive({
-      draft_id: "draft-acp",
-      participant_id: "owner",
-      participants: {},
-      update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
-    });
-    draft.submission = {
-      kind: "accepted",
-      action: "send",
-      receipt: "receipt-1",
-      retryParts: ["Original send"],
-    };
-    const view = render(
-      <QueryClientProvider client={query}>
-        <TransportContext
-          value={{ client: { GET, POST } } as unknown as Transport}
-        >
-          <ComposerDrafts value={new Map([[threadId, draft]])}>
-            <MemoryRouter>
-              <Conversation
-                threadId={threadId}
-                profile={{ display_name: "Owner", color: "#666666" }}
-                unauthorized={() => {}}
-              />
-            </MemoryRouter>
-          </ComposerDrafts>
-        </TransportContext>
-      </QueryClientProvider>,
-    );
-    try {
-      const notice = (await screen.findByText(failed)).closest(
-        "[role=alert]",
-      )! as HTMLElement;
-      const send = screen.getByRole<HTMLButtonElement>("button", {
-        name: "Send",
-      });
-      expect(
-        within(notice).queryByRole("button", { name: "Retry" }),
-      ).toBeNull();
-      expect(send.disabled).toBe(false);
-      const optionCalls = () =>
-        GET.mock.calls.filter(([path]) => path.endsWith("/acp-options"));
-      expect(optionCalls()).toHaveLength(0);
-      const picker = screen.getByRole("button", {
-        name: "Agent & Model settings",
-      });
-      if (cold) {
-        fireEvent.click(picker);
-        await waitFor(() =>
-          expect(screen.getAllByText(failed)).toHaveLength(2),
-        );
-        expect(optionCalls()).toHaveLength(1);
-        expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-        expect(picker.querySelector("[data-acp-loading]")).toBeNull();
-        fireEvent.click(picker);
-      } else {
-        expect(picker.textContent).toBe("Cached Model");
-      }
-      expect(draft.doc.getText("text").toString()).toBe(newer);
+          continuation_id: continuation,
+          pending_prompt: {
+            execution_id: "receipt-1",
+            source_id: "input_saved",
+            parts: [
+              original,
+              ...(auth || cancelled
+                ? [{ attachment_id: attachment.attachment_id }]
+                : []),
+            ],
+            can_retry: auth || cancelled,
+          },
+          available_actions: ["run"],
+          model_display: {
+            external: true,
+            model_identity: "antigravity",
+            model_name: cold ? null : "Saved Model",
+            model_id: cold ? null : cached[0].value,
+          },
+        },
+      };
+    if (path === "/api/operations/{receipt_id}") {
+      if (unknown || cancelled)
+        throw new ApiError("No retained operation", 404, "operation_missing");
+      return {
+        data: {
+          receipt: {
+            receipt_id: "receipt-1",
+            submitted_at: started,
+            thread_id: threadId,
+          },
+          status: "failed",
+          failure: { code, message: failed },
+          outcome: null,
+        },
+      };
+    }
+    if (path === "/api/threads/{thread_id}/display")
+      return {
+        data: displayFixture({ entries: [], turns: [], next_cursor: null }),
+      };
+    if (path === "/api/threads/{thread_id}/work")
+      return {
+        data: { tasks: { completed: 0, total: 0 }, notes: { total: 0 } },
+      };
+    if (path === "/api/threads/{thread_id}/acp-options") {
+      if (cold) throw new ApiError("No catalog in preview", 409, code);
+      return { data: cached };
+    }
+    return { data: [] };
+  });
+  const POST = vi.fn(async () => ({
+    data: {
+      receipt_id: "receipt-2",
+      thread_id: threadId,
+      submitted_at: started,
+    },
+  }));
+  const query = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  if (!cold) query.setQueryData(optionsKey, cached);
+  const draft = new ThreadDraft();
+  vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
+  const newer = "A newer unsent draft";
+  if (!cancelled) draft.doc.getText("text").insert(0, newer);
+  draft.receive({
+    draft_id: "draft-acp",
+    participant_id: "owner",
+    participants: {},
+    update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
+  });
+  const view = render(
+    <QueryClientProvider client={query}>
+      <TransportContext
+        value={
+          {
+            client: { GET, POST },
+            signal: new AbortController().signal,
+          } as unknown as Transport
+        }
+      >
+        <ComposerDrafts value={new Map([[threadId, draft]])}>
+          <MemoryRouter>
+            <Conversation
+              threadId={threadId}
+              profile={{ display_name: "Owner", color: "#666666" }}
+              unauthorized={() => {}}
+            />
+          </MemoryRouter>
+        </ComposerDrafts>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  try {
+    await screen.findByText(original);
+    expect(screen.queryByText("What are we working on?")).toBeNull();
+    expect(screen.queryByText("No messages yet")).toBeNull();
+    if (cancelled) {
+      expect((await screen.findByText(failed)).getAttribute("role")).toBe(
+        "status",
+      );
+      expect(screen.queryByRole("alert")).toBeNull();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Restore to composer" }),
+      );
+      await waitFor(() =>
+        expect(draft.doc.getText("text").toString()).toContain(original),
+      );
+      expect(draft.doc.getMap("attachments").size).toBe(1);
       expect(POST).not.toHaveBeenCalled();
-      fireEvent.click(send);
+      return;
+    }
+    if (unknown)
+      expect(await screen.findByText("Execution outcome unknown")).toBeTruthy();
+    const notice = (await screen.findByText(failed)).closest(
+      "[role=alert]",
+    )! as HTMLElement;
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Send",
+    });
+    expect(within(notice).getByRole("button", { name: "Copy" })).toBeTruthy();
+    const append = within(notice).getByRole("button", {
+      name: "Append to composer",
+    });
+    if (auth) {
+      expect(
+        within(notice).getByRole("link", { name: "Open Agent authentication" }),
+      ).toBeTruthy();
+      fireEvent.click(append);
+      await waitFor(() =>
+        expect(draft.doc.getText("text").toString()).toContain(
+          `${newer}\n\n${original}`,
+        ),
+      );
+      expect(draft.doc.getMap("attachments").size).toBe(1);
+      expect(POST).not.toHaveBeenCalled();
+      const appended = draft.doc.getText("text").toString();
+      fireEvent.click(within(notice).getByRole("button", { name: "Retry" }));
       await waitFor(() =>
         expect(POST).toHaveBeenCalledWith(
           "/api/threads/{thread_id}/submit",
           expect.objectContaining({
-            body: expect.objectContaining({ parts: [newer] }),
+            body: {
+              retry_of: "receipt-1",
+              source_id: expect.stringMatching(/^input_/),
+            },
           }),
         ),
       );
-    } finally {
-      view.unmount();
-      query.clear();
-      draft.doc.destroy();
+      expect(draft.doc.getText("text").toString()).toBe(appended);
+      return;
     }
-  },
-);
+    expect(within(notice).queryByRole("button", { name: "Retry" })).toBeNull();
+    if (unknown) return;
+    expect(send.disabled).toBe(false);
+    const optionCalls = () =>
+      GET.mock.calls.filter(([path]) => path.endsWith("/acp-options"));
+    expect(optionCalls()).toHaveLength(0);
+    const picker = screen.getByRole("button", {
+      name: "Agent & Model settings",
+    });
+    if (cold) {
+      fireEvent.click(picker);
+      await waitFor(() => expect(screen.getAllByText(failed)).toHaveLength(2));
+      expect(optionCalls()).toHaveLength(1);
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(picker.querySelector("[data-acp-loading]")).toBeNull();
+      fireEvent.click(picker);
+    } else {
+      expect(picker.textContent).toBe("Cached Model");
+    }
+    expect(draft.doc.getText("text").toString()).toBe(newer);
+    expect(POST).not.toHaveBeenCalled();
+    fireEvent.click(send);
+    await waitFor(() =>
+      expect(POST).toHaveBeenCalledWith(
+        "/api/threads/{thread_id}/submit",
+        expect.objectContaining({
+          body: expect.objectContaining({ parts: [newer] }),
+        }),
+      ),
+    );
+  } finally {
+    view.unmount();
+    query.clear();
+    draft.doc.destroy();
+  }
+});
 
 it("keeps owner and shared-route scroll positions separate for the same chat", async () => {
   const threadId = "scroll-isolation";

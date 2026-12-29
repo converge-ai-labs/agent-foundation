@@ -655,6 +655,19 @@ class ThreadWorkRecord(Base):
     notes_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class ThreadPendingPromptRecord(Base):
+    """One admitted WebUI prompt awaiting a selected history checkpoint."""
+
+    __tablename__ = "thread_pending_prompt"
+
+    thread_id: Mapped[str] = mapped_column(
+        String(80), ForeignKey("thread.thread_id", ondelete="CASCADE"), primary_key=True
+    )
+    execution_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    context_id: Mapped[str | None] = mapped_column(String(_DIGEST), nullable=True)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class WebuiDraftRecord(Base):
     """Current bounded editing state, independent of Thread execution configuration."""
 

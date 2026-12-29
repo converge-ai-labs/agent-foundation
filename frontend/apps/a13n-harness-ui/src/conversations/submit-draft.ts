@@ -104,10 +104,9 @@ export type SubmitDraftOptions = {
     skipSubmit?: boolean;
   } | void>;
   captureAppContext?: () => Schema<"AppContextReference">[];
-  retryParts?: OrderedInputPart[];
+  retryOf?: string;
   acpCommands?: readonly Schema<"AcpCommand">[];
   projectId?: () => string | null | undefined;
-  retainSubmittedParts?: boolean;
   preview?: "immediate" | "accepted" | "none";
   onStart?: (attempt: SubmissionAttempt) => (() => void) | void;
   onSettled?: (outcome: SubmissionSettlement) => void;
@@ -129,10 +128,9 @@ export async function submitDraft(
     preset,
     prepare,
     captureAppContext,
-    retryParts,
+    retryOf,
     acpCommands,
     projectId,
-    retainSubmittedParts,
     preview = "immediate",
     onStart,
     onSettled,
@@ -151,9 +149,9 @@ export async function submitDraft(
   const excludedSlashNames = acpCommands?.length
     ? new Set(acpCommands.map((command) => command.name))
     : undefined;
-  const annotations =
-    preset === undefined && !retryParts ? draft.annotations : [];
+  const annotations = preset === undefined && !retryOf ? draft.annotations : [];
   let input: LocalInput | undefined;
+  let sourceId: string | undefined;
   let captured: ComposerCapture | DraftCapture | undefined;
   let handoff: Awaited<ReturnType<NonNullable<SubmitDraftOptions["prepare"]>>> =
     undefined;
@@ -178,6 +176,38 @@ export async function submitDraft(
     capturing = false;
   };
 
+  const send = async (
+    targetThreadId: string,
+    body: Schema<"SubmitCommand">,
+    emitPromptSubmitted: boolean,
+  ) => {
+    const headers = await browserSubmissionHeaders();
+    signal.throwIfAborted();
+    transport.connectivity?.assertCanSubmit();
+    if (emitPromptSubmitted)
+      promptSubmitted(transport, {
+        threadId: targetThreadId,
+        projectId: projectId?.() ?? undefined,
+        sourceId: sourceId!,
+      });
+    dispatched = true;
+    const receipt = await result(
+      transport.client.POST("/api/threads/{thread_id}/submit", {
+        headers,
+        params: { path: { thread_id: targetThreadId } },
+        body,
+      }),
+    );
+    if (!receipt.receipt_id || receipt.thread_id !== targetThreadId)
+      throw new Error("Submission acknowledgement was incomplete.");
+    return receipt;
+  };
+  const accept = (threadId: string, receipt: string) => {
+    draft.submission = { kind: "accepted", action, receipt };
+    accepted = true;
+    settlement = { kind: "success", threadId, receipt };
+  };
+
   // Reserve the pending slot before synchronization, context capture or skill lookup.
   activeAttempts.set(draft, controller);
   draft.submission = { kind: "pending", action };
@@ -185,174 +215,158 @@ export async function submitDraft(
     try {
       release = onStart?.(controller);
       signal.throwIfAborted();
-      input = beginInput(
-        draft,
-        action,
-        attachments,
-        preset ?? (retryParts ? "" : undefined),
-        previewCatalog,
-        preview === "immediate" && !retryParts,
-        excludedSlashNames,
-      );
-      if (retryParts)
-        input.parts = previewInput(
-          input.id,
-          retryParts,
-          attachments,
-          undefined,
-          excludedSlashNames,
-        );
-      draft.notify();
-      const appContext = action === "send" ? (captureAppContext?.() ?? []) : [];
-      transport.connectivity?.assertCanSubmit();
-      if (prepare)
-        handoff = await prepare({ signal, sourceId: input.id, captureInput });
-      const targetThreadId = handoff?.threadId ?? threadId;
-      if (handoff?.skipSubmit) {
-        draft.localInputs = draft.localInputs.filter(
-          (item) => item.id !== input!.id,
-        );
-        draft.submission = { kind: "idle" };
-      } else {
-        signal.throwIfAborted();
-        if (!captured) captureInput();
-        // Keep the attempt's snapshot even if the source is edited during preparation.
-        const capture = captured!;
-        let parts =
-          retryParts ??
-          (preset === undefined
-            ? capture.parts
-            : [
-                capture.parts.length ? `${preset}\n\n` : preset,
-                ...capture.parts,
-              ]);
-        let references: Schema<"SkillReference">[] = [];
-        let skillCatalog: Schema<"SkillCatalogView"> | undefined;
-        if (
-          !transport.shareId &&
-          loadSkills &&
-          hasSkillTrigger(parts, excludedSlashNames)
-        ) {
-          loadingSkills = true;
-          skillCatalog = await loadSkillsWithRetry(loadSkills, {
-            signal,
-            retryDelaysMs: [150, 300, 500],
-          });
-          loadingSkills = false;
-          references = skillReferences(parts, skillCatalog, {
-            excludedSlashNames,
-          });
-        }
-        parts = withReplyAnnotations(parts, annotations);
-        signal.throwIfAborted();
-        transport.connectivity?.assertCanSubmit();
-        const snapshot = "snapshot" in capture ? capture.snapshot : undefined;
-        input.parts = previewInput(
-          input.id,
-          parts,
-          attachments,
-          skillCatalog,
-          excludedSlashNames,
-        );
-        input.state = "pending";
-        draft.submission = { kind: "pending", action, sourceId: input.id };
+      if (retryOf) {
+        sourceId = `input_${crypto.randomUUID().replaceAll("-", "")}`;
+        draft.submission = { kind: "pending", action, sourceId };
         draft.notify();
-        let acceptedReceipt: string;
-        if (action === "send") {
-          const { mode } = capture.options;
-          const headers = await browserSubmissionHeaders();
+        const receipt = await send(
+          threadId,
+          { retry_of: retryOf, source_id: sourceId },
+          false,
+        );
+        accept(threadId, receipt.receipt_id);
+      } else {
+        input = beginInput(
+          draft,
+          action,
+          attachments,
+          preset,
+          previewCatalog,
+          preview === "immediate",
+          excludedSlashNames,
+        );
+        sourceId = input.id;
+        draft.notify();
+        const appContext =
+          action === "send" ? (captureAppContext?.() ?? []) : [];
+        transport.connectivity?.assertCanSubmit();
+        if (prepare)
+          handoff = await prepare({ signal, sourceId: input.id, captureInput });
+        const targetThreadId = handoff?.threadId ?? threadId;
+        if (handoff?.skipSubmit) {
+          draft.localInputs = draft.localInputs.filter(
+            (item) => item.id !== input!.id,
+          );
+          draft.submission = { kind: "idle" };
+        } else {
+          signal.throwIfAborted();
+          if (!captured) captureInput();
+          // Keep the attempt's snapshot even if the source is edited during preparation.
+          const capture = captured!;
+          let parts =
+            preset === undefined
+              ? capture.parts
+              : [
+                  capture.parts.length ? `${preset}\n\n` : preset,
+                  ...capture.parts,
+                ];
+          let references: Schema<"SkillReference">[] = [];
+          let skillCatalog: Schema<"SkillCatalogView"> | undefined;
+          if (
+            !transport.shareId &&
+            loadSkills &&
+            hasSkillTrigger(parts, excludedSlashNames)
+          ) {
+            loadingSkills = true;
+            skillCatalog = await loadSkillsWithRetry(loadSkills, {
+              signal,
+              retryDelaysMs: [150, 300, 500],
+            });
+            loadingSkills = false;
+            references = skillReferences(parts, skillCatalog, {
+              excludedSlashNames,
+            });
+          }
+          parts = withReplyAnnotations(parts, annotations);
           signal.throwIfAborted();
           transport.connectivity?.assertCanSubmit();
-          if (!preset)
-            promptSubmitted(transport, {
-              threadId: targetThreadId,
-              projectId: projectId?.() ?? undefined,
-              sourceId: input.id,
-            });
-          dispatched = true;
-          const accepted = await result(
-            transport.client.POST("/api/threads/{thread_id}/submit", {
-              headers,
-              params: { path: { thread_id: targetThreadId } },
-              body: {
+          const snapshot = "snapshot" in capture ? capture.snapshot : undefined;
+          input.parts = previewInput(
+            input.id,
+            parts,
+            attachments,
+            skillCatalog,
+            excludedSlashNames,
+          );
+          input.state = "pending";
+          draft.submission = { kind: "pending", action, sourceId: input.id };
+          draft.notify();
+          let acceptedReceipt: string;
+          if (action === "send") {
+            const { mode } = capture.options;
+            const admitted = await send(
+              targetThreadId,
+              {
                 parts,
-                ...(snapshot && !retryParts ? { draft: snapshot } : {}),
+                ...(snapshot ? { draft: snapshot } : {}),
                 ...(!transport.shareId ? { mode } : {}),
                 source_id: input.id,
                 ...(references.length ? { skill_references: references } : {}),
                 ...(appContext.length ? { app_context: appContext } : {}),
               },
-            }),
-          );
-          if (!accepted.receipt_id || accepted.thread_id !== targetThreadId)
-            throw new Error("Submission acknowledgement was incomplete.");
-          acceptedReceipt = accepted.receipt_id;
-        } else {
-          if (!receipt) {
-            localRejection = true;
-            throw new ApiError(
-              "The current operation is unavailable. Refresh its status.",
-              409,
+              !preset,
             );
+            acceptedReceipt = admitted.receipt_id;
+            input.sendReceipt = admitted;
+            input.acknowledgedAt = Date.now();
+            if (preview === "accepted") {
+              input.deferredPreview = true;
+              draft.localInputs = [...draft.localInputs, input];
+            }
+          } else {
+            if (!receipt) {
+              localRejection = true;
+              throw new ApiError(
+                "The current operation is unavailable. Refresh its status.",
+                409,
+              );
+            }
+            transport.connectivity?.assertCanSubmit();
+            dispatched = true;
+            const accepted = await result(
+              transport.client.POST("/api/operations/{receipt_id}/steer", {
+                params: { path: { receipt_id: receipt } },
+                body: {
+                  parts,
+                  draft: snapshot,
+                  source_id: input.id,
+                  ...(references.length
+                    ? { skill_references: references }
+                    : {}),
+                },
+              }),
+            );
+            if (accepted.receipt_id !== receipt)
+              throw new Error(
+                "Instruction acknowledgement did not match this operation.",
+              );
+            if (accepted.delivery === "unknown")
+              throw new Error("Could not confirm instruction delivery.");
+            if (!accepted.accepted) {
+              localRejection = true;
+              throw new ApiError(
+                "The run didn't accept your message. Your input is still saved here.",
+                409,
+              );
+            }
+            acceptedReceipt = receipt;
           }
-          transport.connectivity?.assertCanSubmit();
-          dispatched = true;
-          const accepted = await result(
-            transport.client.POST("/api/operations/{receipt_id}/steer", {
-              params: { path: { receipt_id: receipt } },
-              body: {
-                parts,
-                draft: snapshot,
-                source_id: input.id,
-                ...(references.length ? { skill_references: references } : {}),
-              },
-            }),
-          );
-          if (accepted.receipt_id !== receipt)
-            throw new Error(
-              "Instruction acknowledgement did not match this operation.",
-            );
-          if (accepted.delivery === "unknown")
-            throw new Error("Could not confirm instruction delivery.");
-          if (!accepted.accepted) {
-            localRejection = true;
-            throw new ApiError(
-              "The run didn't accept your message. Your input is still saved here.",
-              409,
-            );
+          input.state = "accepted";
+          if (
+            action === "steer" &&
+            preview === "accepted" &&
+            draft.observedSteer !== input.id
+          ) {
+            input.steerReceipt = acceptedReceipt;
+            draft.localInputs = [...draft.localInputs, input];
           }
-          acceptedReceipt = receipt;
+          draft.clear(capture, action === "send");
+          if (annotations.length)
+            draft.setAnnotations(
+              draft.annotations.filter((note) => !annotations.includes(note)),
+            );
+          accept(targetThreadId, acceptedReceipt);
         }
-        input.state = "accepted";
-        if (
-          action === "steer" &&
-          preview === "accepted" &&
-          draft.observedSteer !== input.id
-        ) {
-          input.steerReceipt = acceptedReceipt;
-          draft.localInputs = [...draft.localInputs, input];
-        }
-        if (!retryParts) draft.clear(capture, action === "send");
-        if (annotations.length)
-          draft.setAnnotations(
-            draft.annotations.filter((note) => !annotations.includes(note)),
-          );
-        draft.submission = {
-          kind: "accepted",
-          action,
-          receipt: acceptedReceipt,
-          // ACP can fail before publishing any prompt history. Keep the exact
-          // accepted parts for an explicit retry of that receipt in this browser.
-          ...(action === "send" && (retainSubmittedParts || retryParts)
-            ? { retryParts: parts }
-            : {}),
-        };
-        accepted = true;
-        settlement = {
-          kind: "success",
-          threadId: targetThreadId,
-          receipt: acceptedReceipt,
-        };
       }
     } catch (error) {
       const targetThread = handoff?.threadId ?? threadId;
@@ -393,15 +407,17 @@ export async function submitDraft(
       } else {
         // A lost acknowledgement is not permission to resend the input.
         settlement = { kind: "unknown", threadId: targetThread, receipt };
-        input!.state = "unknown";
+        if (input) input.state = "unknown";
         draft.submission = {
           kind: "unknown",
           action,
           receipt,
-          sourceId: input!.id,
-          message: captured?.localDocument
-            ? directOutcomeMessage
-            : "Couldn't confirm delivery. Your message may already be sent and removed from the shared draft. Check the chat before sending again.",
+          sourceId,
+          message: retryOf
+            ? "Couldn’t confirm Retry. Check the chat before trying again."
+            : captured?.localDocument
+              ? directOutcomeMessage
+              : "Couldn't confirm delivery. Your message may already be sent and removed from the shared draft. Check the chat before sending again.",
         };
         if (captured?.localDocument) {
           draft.holdUncertainLocalCapture(captured);

@@ -4897,5 +4897,12 @@
   "Adding this account updates the group for future runs.": "このアカウントを追加すると、次回以降の実行でグループから利用できます。",
   "The group changed. Retry to add this account to the latest version.": "グループが変更されました。最新版にアカウントを追加するには再試行してください。",
   "Edit YAML": "YAML を編集",
-  "Delete group?": "グループを削除しますか？"
+  "Delete group?": "グループを削除しますか？",
+  "Append to composer": "入力欄の末尾に追加",
+  "Restore to composer": "入力欄に復元",
+  "Stopped before the message was added to the conversation.": "メッセージを会話に追加する前に停止しました。",
+  "This message was not added to the conversation.": "このメッセージは会話に追加されませんでした。",
+  "Couldn’t confirm Retry. Check the chat before trying again.": "再試行を確認できませんでした。もう一度試す前にチャットを確認してください。",
+  "Couldn't copy text.": "テキストをコピーできませんでした。",
+  "The draft changed before the message could be restored.": "メッセージを復元する前に下書きが変更されました。"
 }

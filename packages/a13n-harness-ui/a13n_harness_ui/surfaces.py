@@ -43,7 +43,7 @@ from a13n_harness_ui.storage.contracts import (
     ThreadReadReceipt,
     WorkingDirectoryMode,
 )
-from a13n_harness_ui.thread_files import ThreadAttachment
+from a13n_harness_ui.thread_files import InputAttachmentReference, ThreadAttachment
 from a13n_harness_ui.thread_link_models import UrlLinkView
 
 _MAX_FAILURE_MESSAGE = 32 * 1024
@@ -344,9 +344,19 @@ class ThreadModelDisplay(SurfaceModel):
     external: bool = False
 
 
+class PendingPromptView(SurfaceModel):
+    """Browser display and recovery for an admitted prompt outside saved history."""
+
+    execution_id: str
+    source_id: str
+    parts: tuple[str | InputAttachmentReference, ...]
+    can_retry: bool
+
+
 class ThreadDetail(SurfaceModel):
     thread: ThreadSummary
     continuation_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    pending_prompt: PendingPromptView | None = Field(default=None, exclude_if=lambda value: value is None)
     history_revision: int = Field(default=0, ge=0)
     detail_expired: bool = False
     deferred_requests: tuple[DeferredRequestView, ...] = ()

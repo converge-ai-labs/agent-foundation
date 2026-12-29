@@ -1388,7 +1388,7 @@ async def test_acp_model_optional_unless_advertised(tmp_path, monkeypatch, mode)
 
 
 @asynccontextmanager
-async def _scripted_acp_webui(tmp_path, monkeypatch, *, peer=None, defaults=None):
+async def _scripted_acp_webui(tmp_path, monkeypatch, *, peer=None, defaults=None, host_mode=None):
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
     from a13n_harness_ui.webui import create_webui
@@ -1398,7 +1398,9 @@ async def _scripted_acp_webui(tmp_path, monkeypatch, *, peer=None, defaults=None
     if peer is not None:
         script_local_peer(monkeypatch, (str(_PEER), "ui", "use-http"), peer)
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
-    async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
+    async with open_harness_ui_app(
+        settings, configuration_path=config, instrumentation=None, host_mode=host_mode
+    ) as app:
 
         @asynccontextmanager
         async def factory():
@@ -1676,6 +1678,141 @@ async def test_acp_setup_deadline_applies_before_the_prompt(tmp_path, monkeypatc
         assert put.json()["error"]["code"] == "acp_session_setup_timeout"
         preview = await client.get("/api/acp-agents/acp-fixture/options")
         assert preview.json()["error"]["code"] == "acp_session_setup_timeout"
+
+
+@pytest.mark.parametrize("previous_turn", [False, True])
+async def test_webui_pending_prompt_survives_acp_setup_timeout_and_replays(tmp_path, monkeypatch, previous_turn):
+    from a13n_harness_ui import acp_sessions
+    from a13n_harness_ui.shared_drafts import composer_document
+    from a13n_harness_ui.surfaces import SkillReference
+    from pycrdt import Text
+
+    offered = []
+    block_setup = False
+
+    def peer():
+        fallback, _ = model_peer("standard")
+
+        def handle(frame):
+            if block_setup and frame["method"] in {"session/new", "session/resume"}:
+                return []
+            if frame["method"] == "session/prompt":
+                offered.append(frame["params"]["prompt"])
+            return fallback(frame)
+
+        return FramePeer(handle)
+
+    monkeypatch.setattr(acp_sessions, "_CATALOG_ATTEMPT_SECONDS", 0.25)
+    monkeypatch.setattr(acp_sessions, "MODEL_OPTION_GRACE_SECONDS", 0.01)
+    if previous_turn:
+        async with _scripted_acp_webui(tmp_path, monkeypatch, peer=peer, host_mode="webui") as (app, _):
+            thread_id = (await app.create_thread()).thread_id
+            previous = await app.submit_thread(thread_id=thread_id, prompt="A previous turn")
+            assert (await app.wait_root_operation(previous.receipt_id)).status == "completed"
+    block_setup = True
+    async with _scripted_acp_webui(tmp_path, monkeypatch, peer=peer, host_mode="webui") as (app, client):
+        if not previous_turn:
+            thread_id = (await app.create_thread()).thread_id
+        path = f"/api/threads/{thread_id}"
+        uploaded = await client.post(f"{path}/attachments", params={"name": "notes.txt"}, content=b"retained notes")
+        assert uploaded.status_code == 200, uploaded.text
+        catalog = await app.skill_catalog(thread_id=thread_id)
+        skill = next(item for item in catalog.items if item.name == "harness-ui-configuration")
+        reference = SkillReference(catalog_id=catalog.catalog_id, item_id=skill.item_id, name=skill.name)
+        parts = ["Read this file: ", {"attachment_id": uploaded.json()["attachment_id"]}, " and use the skill."]
+        response = await client.post(
+            f"{path}/submit", json={"parts": parts, "skill_references": [reference.model_dump(mode="json")]}
+        )
+        assert response.status_code == 200, response.text
+        execution_id = response.json()["receipt_id"]
+        row = await app._store.threads.get_pending_prompt(thread_id)
+        assert row is not None and row.execution_id == execution_id
+        assert row.payload.skill_references == (reference,)
+        old_context_id = row.context_id
+        failure = (await app.wait_root_operation(execution_id)).failure
+        assert failure is not None and failure.code == "acp_session_setup_timeout"
+        detail = (await client.get(path)).json()
+        row = await app._store.threads.get_pending_prompt(thread_id)
+        assert row is not None and row.context_id == detail["continuation_id"]
+        if not previous_turn:
+            assert row.context_id != old_context_id
+        assert len(offered) == int(previous_turn)
+
+    block_setup = False
+    async with _scripted_acp_webui(tmp_path, monkeypatch, peer=peer, host_mode="webui") as (app, client):
+        detail = (await client.get(path)).json()
+        pending = detail["pending_prompt"]
+        assert pending["parts"] == parts and pending["can_retry"]
+        assert pending["source_id"].startswith("input_")
+        generic = await app.get_thread(thread_id)
+        assert "pending_prompt" not in generic.model_dump(mode="json")
+        assert "pending_prompt" not in generic.thread.model_dump(mode="json")
+        draft = await app.shared_draft(thread_id)
+        authored = composer_document()
+        authored.get("text", type=Text).insert(0, "A newer shared draft")
+        draft.document.apply_update(authored.get_update())
+
+        async def retry():
+            return await client.post(f"{path}/submit", json={"retry_of": execution_id})
+
+        responses = await asyncio.gather(retry(), retry())
+        accepted, rejected = sorted(responses, key=lambda item: item.status_code)
+        assert accepted.status_code == 200, accepted.text
+        assert rejected.status_code == 409, rejected.text
+        replay_id = accepted.json()["receipt_id"]
+        result = await app.wait_root_operation(replay_id)
+        assert result.status == "completed", result.failure
+        assert str(draft.document["text"]) == "A newer shared draft"
+        assert await app._store.threads.get_pending_prompt(thread_id) is None
+        assert "pending_prompt" not in (await client.get(path)).json()
+        assert len(offered) == int(previous_turn) + 1
+        wire = json.dumps(offered[-1])
+        assert all(text in wire for text in (parts[0], parts[2], "notes.txt", "harness-ui-configuration"))
+        assert "Continue completing the previous task" not in wire
+
+
+@pytest.mark.parametrize("auth_rejected", [False, True])
+async def test_webui_pending_prompt_distinguishes_peer_rejection_from_uncertain_dispatch(
+    tmp_path, monkeypatch, auth_rejected
+):
+    from a13n_harness_ui import acp_sessions
+
+    def peer():
+        fallback, _ = model_peer("standard")
+
+        def handle(frame):
+            if frame["method"] != "session/prompt":
+                return fallback(frame)
+            if auth_rejected:
+                return [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": frame["id"],
+                        "error": {"code": -32000, "message": "Authentication required"},
+                    }
+                ]
+            return [None]
+
+        return FramePeer(handle)
+
+    monkeypatch.setattr(acp_sessions, "_CATALOG_ATTEMPT_SECONDS", 0.25)
+    async with _scripted_acp_webui(tmp_path, monkeypatch, peer=peer, host_mode="webui") as (app, client):
+        thread = await app.create_thread()
+        path = f"/api/threads/{thread.thread_id}"
+        accepted = await client.post(f"{path}/submit", json={"parts": ["Keep the original prompt"]})
+        assert accepted.status_code == 200, accepted.text
+        receipt = accepted.json()["receipt_id"]
+        failure = (await app.wait_root_operation(receipt)).failure
+        assert failure is not None
+        assert failure.code == ("acp_auth_required" if auth_rejected else "acp_session_unavailable")
+        pending = (await client.get(path)).json()["pending_prompt"]
+        assert pending["parts"] == ["Keep the original prompt"] and pending["can_retry"] is auth_rejected
+        thread = await app._threads.get(thread.thread_id)
+        assert thread.continuation is not None
+        selected = await app._store.read_continuation(thread.thread_id, thread.continuation)
+        assert not selected.harness_state.message_history
+        display = await app.get_thread_transcript(thread_id=thread.thread_id)
+        assert "Keep the original prompt" not in display.model_dump_json()
 
 
 @pytest.mark.parametrize("prewarm", [False, True])

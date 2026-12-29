@@ -82,9 +82,13 @@ async def test_idle_edit_replaces_selected_suffix_in_place(tmp_path, monkeypatch
         published = []
         select = app._threads.select_message_rewind
 
-        async def inspect_rewind(rewind, composition):
-            selected = await select(rewind, composition)
-            assert selected.completion is None and selected.last_execution is None
+        async def inspect_rewind(rewind, composition, *, edit_prompt):
+            selected = await select(rewind, composition, edit_prompt=edit_prompt)
+            pending = await app._store.threads.get_pending_prompt(thread_id)
+            assert selected.completion is None and selected.last_execution.status == "preparing"
+            assert pending is not None and pending.execution_id == selected.last_execution.execution_id
+            assert pending.context_id == selected.continuation.logical_digest
+            assert pending.payload.parts == ("Replacement",)
             stored = await app._store.read_continuation(thread_id, selected.continuation, include_display=True)
             assert len(stored.harness_state.message_history) == position * 2
             assert stored.harness_state.environment_states == prior.harness_state.environment_states
@@ -104,6 +108,7 @@ async def test_idle_edit_replaces_selected_suffix_in_place(tmp_path, monkeypatch
         assert edited.continuation_id == published[0]
         assert (await app.wait_root_operation(edited.receipt.receipt_id)).status is RootOperationStatus.completed
         detail = await app.get_thread(thread_id)
+        assert await app._store.threads.get_pending_prompt(thread_id) is None
         assert edited.history_revision == detail.history_revision == 1
         with pytest.raises(ThreadError, match="Cursor belongs"):
             await app.get_thread_input_history(thread_id=thread_id, cursor=first.next_cursor)

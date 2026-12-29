@@ -750,6 +750,12 @@ A fresh focused stream captures only the history identity before subscribing; it
 
 The owner reads a Thread's [ACP options](14-agent-client-protocol.md#discovery-authentication-and-options) through `GET /api/threads/{thread_id}/acp-options`. An idle owner changes one advertised value with `PUT` on the same resource. The response is the options confirmed by the external Agent. Options belong to the ACP session. An active options or commands read exposes only a resident matching the next configuration's Agent and working directory. The first options read, prewarm, and recovery follow the [ACP session contract](14-agent-client-protocol.md); a selected value is not a Harness Model override. ACP plan and usage updates appear in the conversation work log. Usage describes reported context occupancy and does not establish billing.
 
+#### Pending WebUI Send recovery
+
+The authorized Thread detail and focused snapshot can include `pending_prompt` from [local storage](03-local-storage-and-recovery.md#pending-webui-prompt). View shares omit it. Prompt shares receive only display and restoration data with `can_retry: false`. Thread summaries, root operation receipts and agent Thread queries omit the prompt.
+
+The owner `POST /api/threads/{thread_id}/submit` accepts either `SubmitRequest` or a strict `RetryPromptRequest` with `retry_of` and optional fresh `source_id`. Retry uses retained authored input, mode and skills and checks them against current Thread configuration without reading or clearing the shared draft. Admission rechecks that this is still the last execution and its continuation is selected, the outcome is confirmed failed or cancelled, and replay is safe. Unknown outcomes, uncertain dispatch, a partial input group, captured App context, deferred decisions, and errors requiring ACP configuration changes prevent replay. A stale or competing Retry returns HTTP 409.
+
 ### Multiplexed Realtime Delivery
 
 The browser owns one `/api/realtime/connect` WebSocket per authenticated access lifetime for the summary channel and bounded focused-root channels. It uses the existing first-frame `InteractiveAuthentication` contract, after Host/Origin validation. Credentials never appear in URLs or subscription commands. HTTP retains snapshots, history pagination, commands, and files. PTY, draft CRDT, and presence retain their independent protocols and state owners.

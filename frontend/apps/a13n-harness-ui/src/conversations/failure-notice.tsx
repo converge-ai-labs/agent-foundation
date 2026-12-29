@@ -100,6 +100,7 @@ export function RootFailureNotice({
   retry,
   retryDisabled = false,
   acpAuthPath,
+  recovery,
 }: {
   threadId: string;
   receipt?: string | null;
@@ -110,6 +111,7 @@ export function RootFailureNotice({
   retry?: () => void;
   retryDisabled?: boolean;
   acpAuthPath?: string;
+  recovery?: ReactNode;
 }) {
   const { t } = useTranslation();
   const operation = useOperation(threadId, receipt);
@@ -139,6 +141,7 @@ export function RootFailureNotice({
     !contextChanged &&
     failureCode !== "acp_catalog_unavailable" &&
     failureCode !== "acp_model_unavailable" &&
+    failureCode !== "acp_option_invalid" &&
     (current?.status === "failed" || failureCode === "acp_auth_required");
   return (
     <FailureNotice
@@ -165,7 +168,7 @@ export function RootFailureNotice({
       executionId={settled?.receipt.receipt_id ?? retainedFailure?.execution_id}
       details={savedFailure?.details}
       action={
-        <>
+        <div className={styles.recoveryActions}>
           {failureCode === "acp_auth_required" && acpAuthPath && (
             <Button variant="outline" render={<Link to={acpAuthPath} />}>
               {t("Open Agent authentication")}
@@ -176,7 +179,8 @@ export function RootFailureNotice({
               {t("Retry")}
             </Button>
           )}
-        </>
+          {recovery}
+        </div>
       }
     />
   );

@@ -224,7 +224,9 @@ class Sharing:
     ) -> ThreadDetail:
         grant = await self.active(share_id, prompt=prompt)
         try:
-            detail = await self._app.get_thread(thread_id)
+            detail = await self._app.get_thread(
+                thread_id, pending_prompt_scope="guest" if include_display and grant.permission == "prompt" else None
+            )
             root = detail.thread
             while root.parent_thread_id is not None:
                 root = (await self._app.get_thread(root.parent_thread_id)).thread

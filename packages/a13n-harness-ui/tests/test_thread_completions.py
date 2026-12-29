@@ -6,11 +6,13 @@ import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.composition import AgentReconstructor
 from a13n_harness_ui.errors import StoreConflictError
+from a13n_harness_ui.goal import GoalCapability
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.storage import ObjectKind, ObjectRef
 from a13n_harness_ui.storage.contracts import ThreadReadModel
 from a13n_harness_ui.surfaces import RootOperationStatus, ThreadMetadataMutation, ThreadMetadataPatch
+from a13n_harness_ui.thread_files import ComposerInput
 from anyio import Event, fail_after, sleep_forever
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
@@ -152,10 +154,12 @@ async def test_latest_failure_survives_restart_without_receipts(tmp_path, monkey
     monkeypatch.setattr(AgentReconstructor, "reconstruct", reconstruct)
     async with open_harness_ui_app(settings, configuration_path=configuration) as app:
         thread = await app.create_thread()
-        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Fail")
+        receipt = await app.submit_thread(
+            thread_id=thread.thread_id, prompt=ComposerInput(("Fail",)), input_surface="webui", ingress="owner_browser"
+        )
         operation = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
         assert operation.status is RootOperationStatus.failed
-        detail = await app.get_thread(thread.thread_id)
+        detail = await app.get_thread(thread.thread_id, pending_prompt_scope="owner")
         saved = detail.thread.last_execution
         assert saved.status == "failed"
         assert saved.execution_id == receipt.receipt_id
@@ -165,24 +169,35 @@ async def test_latest_failure_survives_restart_without_receipts(tmp_path, monkey
         if preparation:
             assert saved.run_id is None
             assert detail.continuation_id is None
+            assert detail.pending_prompt is not None and detail.pending_prompt.can_retry
+            assert detail.pending_prompt.parts == ("Fail",)
+        else:
+            assert detail.pending_prompt is None
         # Rejected input does not overwrite the last admitted execution.
         with pytest.raises(RunCoordinationError, match="must not be blank"):
             await app.submit_thread(thread_id=thread.thread_id, prompt="  ")
         assert (await app.get_thread(thread.thread_id)).thread.last_execution == saved
     async with open_harness_ui_app(settings, configuration_path=configuration) as app:
-        detail = await app.get_thread(thread.thread_id)
+        detail = await app.get_thread(thread.thread_id, pending_prompt_scope="owner")
         assert detail.thread.last_execution == saved
         assert detail.thread.root_activity.state == "inactive"
         assert await app.active_root_operation(thread.thread_id) is None
         assert (await app.lookup_threads(thread_ids=(thread.thread_id,))).threads[0].last_execution == saved
 
 
-async def test_foreign_active_execution_is_unknown_without_rewriting_shared_state(tmp_path, monkeypatch):
+@pytest.mark.parametrize("before_checkpoint", [False, True])
+async def test_foreign_active_execution_is_unknown_without_rewriting_shared_state(
+    tmp_path, monkeypatch, before_checkpoint
+):
     configuration = _write_configuration(tmp_path)
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
     started = Event()
 
+    requests = 0
+
     async def stream(messages, info):
+        nonlocal requests
+        requests += 1
         started.set()
         await sleep_forever()
         yield "unreachable"
@@ -192,14 +207,38 @@ async def test_foreign_active_execution_is_unknown_without_rewriting_shared_stat
         "reconstruct",
         lambda self, composition, root_capabilities=(), **kwargs: _reconstructed(stream, root_capabilities),
     )
+    if before_checkpoint:
+        original_publish = GoalCapability._publish
+
+        async def before_graph(self, ctx):
+            if not started.is_set():
+                started.set()
+                await sleep_forever()
+            await original_publish(self, ctx)
+
+        monkeypatch.setattr(GoalCapability, "_publish", before_graph)
+
     async with open_harness_ui_app(settings, configuration_path=configuration) as owner:
         thread = await owner.create_thread()
-        receipt = await owner.submit_thread(thread_id=thread.thread_id, prompt="Wait")
+        receipt = await owner.submit_thread(
+            thread_id=thread.thread_id,
+            prompt=ComposerInput(("Wait",)),
+            mode="goal" if before_checkpoint else "normal",
+            input_surface="webui",
+            ingress="owner_browser",
+        )
         with fail_after(10):
             await started.wait()
         assert (await owner.get_thread(thread.thread_id)).thread.last_execution.status == "running"
         async with open_harness_ui_app(settings, configuration_path=configuration) as observer:
-            detail = await observer.get_thread(thread.thread_id)
+            detail = await observer.get_thread(thread.thread_id, pending_prompt_scope="owner")
+            if before_checkpoint:
+                assert detail.pending_prompt is not None and detail.pending_prompt.parts == ("Wait",)
+                assert not detail.pending_prompt.can_retry
+                assert await observer.active_root_operation(thread.thread_id) is None
+                assert requests == 0
+            else:
+                assert detail.pending_prompt is None and requests == 1
             assert detail.thread.last_execution.status == "unknown"
             assert detail.thread.last_execution.completed_at is None
             assert detail.thread.root_activity.available_actions == ()
@@ -208,7 +247,20 @@ async def test_foreign_active_execution_is_unknown_without_rewriting_shared_stat
         await owner.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
         assert (await owner.get_thread(thread.thread_id)).thread.last_execution.status == "cancelled"
     async with open_harness_ui_app(settings, configuration_path=configuration) as app:
-        assert (await app.get_thread(thread.thread_id)).thread.last_execution.status == "cancelled"
+        detail = await app.get_thread(thread.thread_id, pending_prompt_scope="owner")
+        assert detail.thread.last_execution.status == "cancelled"
+        if before_checkpoint:
+            assert detail.pending_prompt is not None and detail.pending_prompt.can_retry
+            row = await app._store.threads.get_pending_prompt(thread.thread_id)
+            assert row is not None and row.payload.mode == "goal"
+            stored = await app._threads.get(thread.thread_id)
+            assert stored.continuation is not None
+            selected = await app._store.read_continuation(thread.thread_id, stored.continuation)
+            assert not selected.harness_state.message_history
+            display = await app.get_thread_transcript(thread_id=thread.thread_id)
+            assert not display.turns
+            await app.clear_thread_context(thread_id=thread.thread_id, expected_continuation_id=detail.continuation_id)
+            assert await app._store.threads.get_pending_prompt(thread.thread_id) is None
 
 
 @pytest.mark.parametrize("surface", ["detail", "sidebar"])
@@ -391,3 +443,51 @@ async def test_root_operation_settlement_emits_focused_lifecycle_event_after_dur
             assert isinstance(settled_payload, dict)
             assert settled_payload["receipt_id"] == receipt.receipt_id
             assert settled_payload["status"] == "completed"
+
+
+async def test_nonhuman_run_supersedes_retry_without_overwriting_pending_prompt(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from a13n_harness_ui.pending_prompt import PendingPrompt, SubmittedPrompt
+    from a13n_harness_ui.storage.contracts import ThreadExecution
+
+    configuration = _write_configuration(tmp_path)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+
+    async def stream(messages, info):
+        yield "Background work finished."
+
+    monkeypatch.setattr(
+        AgentReconstructor,
+        "reconstruct",
+        lambda self, composition, root_capabilities=(), **kwargs: _reconstructed(stream, root_capabilities),
+    )
+    async with open_harness_ui_app(settings, configuration_path=configuration) as app:
+        thread_id = (await app.create_thread()).thread_id
+        prompt = SubmittedPrompt.capture(
+            ComposerInput(("Uncommitted human prompt",)),
+            mode="normal",
+            skill_references=(),
+            author_scope="owner",
+            had_app_context=False,
+        )
+        execution = ThreadExecution(execution_id="receipt-pending", status="failed", submitted_at=datetime.now(UTC))
+        for flag in ("had_app_context", "had_deferred_decisions"):
+            await app._store.threads.admit_pending_prompt(
+                thread_id, execution, prompt.model_copy(update={flag: True}), context_id=None
+            )
+            detail = await app.get_thread(thread_id, pending_prompt_scope="owner")
+            assert detail.pending_prompt is not None and not detail.pending_prompt.can_retry
+        await app._store.threads.admit_pending_prompt(thread_id, execution, prompt, context_id=None)
+        detail = await app.get_thread(thread_id, pending_prompt_scope="owner")
+        assert detail.pending_prompt is not None and detail.pending_prompt.can_retry
+
+        wake = await app._root_runs.submit_prompt(thread_id=thread_id, prompt="Background input")
+        assert (await app.wait_root_operation(wake.receipt_id)).status is RootOperationStatus.completed
+        detail = await app.get_thread(thread_id, pending_prompt_scope="owner")
+        assert detail.pending_prompt is not None and detail.pending_prompt.execution_id == execution.execution_id
+        assert detail.pending_prompt.parts == prompt.parts and not detail.pending_prompt.can_retry
+        assert detail.continuation_id is not None
+        assert await app._store.threads.get_pending_prompt(thread_id) == PendingPrompt(
+            execution.execution_id, None, prompt
+        )

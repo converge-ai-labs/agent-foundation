@@ -378,6 +378,14 @@ flowchart LR
 
 The composition reference explains which Agent, Project roots, Capability, Harness Plugin, Content Plugin snapshot, MCP, Provider, and Run Extension behavior produced the checkpoint. It does not constrain the next Run to use the same composition.
 
+### Pending WebUI Prompt
+
+Admission of a human WebUI Send records its `preparing` execution and one `thread_pending_prompt` row in the same SQLite transaction, before the operation starts or the submitted draft is cleared. The row belongs to the Thread, cascades on deletion, and stores the execution ID, selected continuation ID, and a bounded authored payload: ordered text and retained attachment references, source ID and expected composer indices, selected mode and skill references, author scope, and replay safety flags. Prepared instructions, expanded App context, attachment contents, and draft CRDT updates stay outside the payload.
+
+Selecting new history for the same execution deletes the row only when a newly frozen ordinary input group for its source ID contains every expected composer index. Otherwise selection updates the row’s continuation ID in the same transaction. A partial group or uncertain dispatch disables replay. Clearing or rewinding context removes the old row; admission of a WebUI message edit atomically installs its replacement. Non-human admissions preserve the row. If another execution replaces the last execution or advances the continuation, the old prompt stays available for recovery without Retry.
+
+A process can reopen this record for display without re-admitting the prompt. A foreign `preparing` or `running` execution projects as `unknown` and cannot be retried from the record.
+
 ### Display Storage
 
 Root and child display storage uses the shared Stream Protocol `Item` and `ContentRef` contracts. Harness producer observations feed the display fold before external stream consumption, preserving captured items through handoff and compaction. Display is inspection data; `HarnessState` remains the execution authority. The two payloads are published before their owning manifest is compare-and-selected.

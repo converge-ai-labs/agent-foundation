@@ -14,7 +14,7 @@ from pathlib import Path
 from sys import getsizeof
 from tempfile import TemporaryDirectory
 from time import monotonic
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 from uuid import uuid4
 
 from a13n_harness import (
@@ -124,6 +124,7 @@ from a13n_harness_ui.observation import (
     record_phase_result,
     record_skill_event,
 )
+from a13n_harness_ui.pending_prompt import PendingPrompt, SubmittedPrompt
 from a13n_harness_ui.restart import GracefulRestart, RestartPauseCapability
 from a13n_harness_ui.restart_models import RestartItem
 from a13n_harness_ui.root_checkpoint import RootCheckpointCapability
@@ -142,7 +143,7 @@ from a13n_harness_ui.storage import (
 )
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
 from a13n_harness_ui.storage.continuations import publish_continuation, remove_continuation
-from a13n_harness_ui.storage.contracts import DIRECTORY_FIELDS, StoredDeferredInput, ThreadReadModel
+from a13n_harness_ui.storage.contracts import DIRECTORY_FIELDS, StoredDeferredInput, ThreadExecution, ThreadReadModel
 from a13n_harness_ui.storage.display import DisplayArchive, prepare_display
 from a13n_harness_ui.storage.display_index import DisplayHeader
 from a13n_harness_ui.storage.read_models import project_continuation
@@ -232,6 +233,7 @@ class RootRunAdmission:
     schedule_origin: ScheduleOrigin | None = None
     schedule_receipt_id: str | None = None
     interactive_schedules: bool = False
+    pending_prompt: PendingPrompt | None = field(default=None, repr=False)
 
     @property
     def restart_eligible(self) -> bool:
@@ -284,6 +286,33 @@ def _prefix_size(snapshot: PrefixSnapshot) -> int:
 
 def _continuation_id(thread: Thread) -> str | None:
     return thread.continuation.logical_digest if thread.continuation else None
+
+
+class _PromptSelection(TypedDict, total=False):
+    execution_id: str
+    input_committed: bool
+    input_may_have_dispatched: bool
+
+
+def _prompt_selection(
+    pending: PendingPrompt | None,
+    collector: DisplayHistoryCollector,
+    frozen: DisplayHistory | None,
+    *,
+    before_model: bool = False,
+) -> _PromptSelection:
+    if pending is None:
+        return {}
+    commitment = (
+        collector.input_commitment(frozen, pending.payload.source_id, pending.payload.expected_indices)
+        if frozen is not None
+        else "absent"
+    )
+    return {
+        "execution_id": pending.execution_id,
+        "input_committed": commitment == "complete",
+        "input_may_have_dispatched": before_model or commitment == "partial",
+    }
 
 
 class RootRunExecutor:
@@ -1208,6 +1237,13 @@ class RootRunExecutor:
             and thread.read_model.goal.status == "waiting"
         )
 
+    async def admit_pending_prompt(
+        self, thread: Thread, execution: ThreadExecution, prompt: SubmittedPrompt, *, retry_of: str | None
+    ) -> None:
+        await self._store.threads.admit_pending_prompt(
+            thread.thread_id, execution, prompt, context_id=_continuation_id(thread), retry_of=retry_of
+        )
+
     async def execute(
         self,
         admission: RootRunAdmission,
@@ -1346,6 +1382,7 @@ class RootRunExecutor:
                     tool_completions=completions,
                     messages=None,
                     terminal=False,
+                    **_prompt_selection(admission.pending_prompt, display, frozen, before_model=True),
                 )
                 if on_checkpoint is not None:
                     on_checkpoint(selected)
@@ -1425,6 +1462,20 @@ class RootRunExecutor:
                 if isinstance(node, ResolvedAcpNode)
                 else None
             )
+            if acp_turn is not None and admission.pending_prompt is not None:
+                acp_turn.pending_prompt_dispatch = partial(
+                    self._store.threads.set_pending_prompt_dispatch, thread_id, admission.pending_prompt.execution_id
+                )
+
+            def filter_uncommitted_input(frozen: DisplayHistory | None, *, acp_retained: bool) -> DisplayHistory | None:
+                pending = admission.pending_prompt
+                # Native input events can arrive before the Pydantic graph starts. A selected
+                # request boundary establishes that model history includes the authored input.
+                retained = acp_retained if acp_turn is not None else run_checkpoint is not None
+                if frozen is not None and pending is not None and not retained:
+                    return display.without_uncommitted_input(frozen, pending.payload.source_id)
+                return frozen
+
             prediction = None
             if (
                 self._input_prediction is not None
@@ -1829,7 +1880,10 @@ class RootRunExecutor:
                 if paused_state is not None:
                     paused_state = terminal_state(paused_state)
                     paused_history = await to_thread.run_sync(lambda: paused_state.message_history)
-                    paused_display = display.capture(paused_history) if display is not None else None
+                    paused_display = filter_uncommitted_input(
+                        display.capture(paused_history),
+                        acp_retained=acp_turn is not None and acp_turn.pending_prompt_incorporated,
+                    )
                     paused_excerpt, paused_completions = await to_thread.run_sync(
                         lambda h=paused_history: (checkpoint_excerpt(thread.excerpt, h), completion_ids(h))
                     )
@@ -1847,6 +1901,7 @@ class RootRunExecutor:
                         excerpt=paused_excerpt,
                         activity_changed=True,
                         tool_completions=paused_completions,
+                        **_prompt_selection(admission.pending_prompt, display, paused_display),
                     )
                 elif interrupted is not None:
                     # The old model request joined without a response. Reuse its
@@ -1934,10 +1989,13 @@ class RootRunExecutor:
                         else:
                             result_history, result_completions = (), ()
                         if display is not None:
-                            result_display = display.capture(
-                                result_history,
-                                completed=run_completed,
-                                schedule_quiet=admission.schedule_origin is not None and quiet_completion,
+                            result_display = filter_uncommitted_input(
+                                display.capture(
+                                    result_history,
+                                    completed=run_completed,
+                                    schedule_quiet=admission.schedule_origin is not None and quiet_completion,
+                                ),
+                                acp_retained=acp_turn is not None and acp_turn.pending_prompt_incorporated,
                             )
                         del result_history
                     continuation = await self._select_state(
@@ -1956,6 +2014,7 @@ class RootRunExecutor:
                         excerpt=thread.excerpt if excerpts is None else excerpts.finish(result),
                         activity_changed=excerpts is not None and excerpts.changed,
                         tool_completions=result_completions,
+                        **_prompt_selection(admission.pending_prompt, display, result_display),
                     )
                 elif stream is not None and stream_entry_attempted:
                     try:
@@ -1989,7 +2048,12 @@ class RootRunExecutor:
                             exported_history, exported_completions = await to_thread.run_sync(decode_exported_metadata)
                         else:
                             exported_history, exported_completions = (), ()
-                        exported_display = display.capture(exported_history) if display is not None else None
+                        exported_display = filter_uncommitted_input(
+                            display.capture(exported_history),
+                            acp_retained=acp_turn is not None
+                            and acp_turn.failed_state is not None
+                            and acp_turn.pending_prompt_incorporated,
+                        )
                         del exported_history
                         continuation = await self._select_state(
                             thread=thread,
@@ -2004,6 +2068,7 @@ class RootRunExecutor:
                             excerpt=thread.excerpt if excerpts is None else excerpts.finish(None),
                             activity_changed=excerpts is not None and excerpts.changed,
                             tool_completions=exported_completions,
+                            **_prompt_selection(admission.pending_prompt, display, exported_display),
                         )
                 else:
                     continuation = RootContinuationSelection(status="not_available")
@@ -2212,6 +2277,9 @@ class RootRunExecutor:
         terminal: bool = True,
         interactive_schedules: bool = False,
         schedule_receipt_id: str | None = None,
+        execution_id: str | None = None,
+        input_committed: bool = False,
+        input_may_have_dispatched: bool = False,
     ) -> RootContinuationSelection:
         """Select native state with a display already frozen on the producer's event loop."""
         if state is None:
@@ -2262,6 +2330,9 @@ class RootRunExecutor:
                     activity_changed=activity_changed,
                     compaction_settlement=settlement,
                     tool_completions=completions,
+                    execution_id=execution_id,
+                    input_committed=input_committed,
+                    input_may_have_dispatched=input_may_have_dispatched,
                 )
                 # The CAS is already committed; this only updates the revision cache.
                 if terminal and self._tool_executions is not None:

@@ -165,6 +165,8 @@ Omit explanations that repeat the control. Keep useful context to one short line
 
 Use concise action labels, including **New**, **Search** and **Goal**. Remove repeated context and optional technical explanations from the resting view; keep consequential permission, deletion, conflict and retry information beside its action. Thinking and Speed reflect actual Model capabilities and distinguish inherited defaults from explicit values.
 
+Place an accepted prompt that has not joined saved history in the main timeline, above its recovery notice. Present its actions together with the failure or unknown-outcome notice. A stopped prompt uses quiet status text and actions instead of failure styling. Use **Restore to composer** for an empty draft and **Append to composer** when a draft already contains input.
+
 [Feedback Placement](04-workbench-interaction.md#feedback-placement) gives each failure one recovery owner. Do not repeat the same error in the header, transcript, composer and footer. Preserve drafts and expose the relevant next action.
 
 Loading, empty, error, disabled and expanded states retain alignment. Refreshes and directory navigation retain existing content without flashing. Empty states align to their owning column. Long names and expanded readers keep actions reachable; compactness never removes recorded information or accessibility.

@@ -71,6 +71,7 @@ from a13n_harness_ui.surfaces import (
     NoteView,
     PeerSessionCost,
     PeerUsageCoverage,
+    PendingPromptView,
     ProjectSummary,
     RootActivityState,
     RootActivityView,
@@ -441,6 +442,7 @@ class ThreadProjectionService:
         thread_id: str,
         *,
         acp_live_peer: tuple[PeerSessionCost | None, PeerUsageCoverage | None, str | None] = (None, None, None),
+        pending_prompt_scope: Literal["owner", "guest"] | None = None,
     ) -> ThreadDetail:
         from a13n_harness_ui.bot_models import BOT_THREAD_ID
 
@@ -481,8 +483,22 @@ class ThreadProjectionService:
             actions = [action for action in actions if action in {"respond", "wait", "cancel"}]
         is_acp = thread.configuration.agent_source.kind == "acp_agent"
         saved = await self._acp_session_state(thread_id) if is_acp else None
+        pending_prompt = None
+        if pending_prompt_scope is not None and thread.parent_thread_id is None:
+            pending = await self._store.threads.get_pending_prompt(thread_id)
+            if pending is not None:
+                pending_prompt = PendingPromptView(
+                    execution_id=pending.execution_id,
+                    source_id=pending.payload.source_id,
+                    parts=pending.payload.parts,
+                    can_retry=pending_prompt_scope == "owner"
+                    and not thread.archived
+                    and summary.root_activity.state is RootActivityState.inactive
+                    and pending.can_retry(summary.last_execution, continuation_id),
+                )
         return ThreadDetail(
             thread=summary,
+            pending_prompt=pending_prompt,
             peer_reported_session_cost=(acp_live_peer[0] or (saved.peer_reported_session_cost if saved else None))
             if is_acp
             else None,

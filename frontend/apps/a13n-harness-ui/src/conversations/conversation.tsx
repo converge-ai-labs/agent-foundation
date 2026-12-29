@@ -49,6 +49,8 @@ import {
   Composer,
   ReadOnlyComposer,
   submitContinuation,
+  submitDraft,
+  type RestorePendingPrompt,
   useDraft,
   type ComposerBlock,
 } from "./composer";
@@ -89,6 +91,7 @@ import {
 } from "./coordinator-settings";
 import { WorkInspector } from "./work-inspector";
 import { RootFailureNotice, rootFailureState } from "./failure-notice";
+import { PendingPromptActions, usePendingAttachments } from "./pending-prompt";
 import {
   refreshThreadLists,
   rewindHistory,
@@ -480,11 +483,25 @@ function ConversationContent({
     reconnections,
     reset: resetFocus,
   } = useLiveThreadControl(publication?.liveBlocks ? "" : threadId);
+  const pendingPrompt = detail.data
+    ? detail.data.pending_prompt
+    : display.snapshot?.thread.pending_prompt;
+  const pendingAttachments = usePendingAttachments(
+    transport,
+    threadId,
+    pendingPrompt,
+  );
+  const restorePendingRef = useRef<RestorePendingPrompt | undefined>(undefined);
+  const pendingExecutionRef = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    pendingExecutionRef.current = pendingPrompt?.execution_id;
+  }, [pendingPrompt?.execution_id]);
   const [showAvailable, setShowAvailable] = useState(false);
   const bypassOpening = !!(
     publication?.ready ||
     showAvailable ||
     draft.localInputs.length > 0 ||
+    pendingPrompt ||
     detail.isError ||
     history.isError ||
     detail.data?.thread.parent_thread_id ||
@@ -886,10 +903,43 @@ function ConversationContent({
     () => reconcileSavedInputs(entries),
     [entries, reconcileSavedInputs, unknownSubmission],
   );
+  useEffect(() => {
+    if (pendingPrompt)
+      draft.confirmSubmission(new Set([pendingPrompt.source_id]));
+    const execution = detail.data?.thread.last_execution;
+    const retained = draft.localInputs.filter((input) => {
+      if (input.id === pendingPrompt?.source_id) return false;
+      const accepted = input.sendReceipt;
+      if (!accepted || !execution) return true;
+      if (accepted.receipt_id !== execution.execution_id) {
+        return (
+          Date.parse(accepted.submitted_at) > Date.parse(execution.submitted_at)
+        );
+      }
+      // If the terminal detail has neither a retained prompt nor a selected
+      // history cut, this preview must not survive as a second recovery copy.
+      return (
+        !!detail.data?.continuation_id ||
+        (execution.status !== "failed" && execution.status !== "cancelled") ||
+        detail.dataUpdatedAt < (input.acknowledgedAt ?? Infinity)
+      );
+    });
+    if (retained.length !== draft.localInputs.length) {
+      draft.localInputs = retained;
+      draft.notify();
+    }
+  }, [
+    detail.data,
+    detail.dataUpdatedAt,
+    pendingPrompt,
+    draft,
+    draft.localInputs,
+    unknownSubmission,
+  ]);
   // Only an immediate local action implies navigation intent. A later ACP
   // acknowledgement must not move a reader who has navigated away since.
   const latestLocalInput = draft.localInputs.findLast(
-    (input) => !input.steerReceipt,
+    (input) => !input.steerReceipt && !input.deferredPreview,
   )?.id;
   const previousLocalInput = useRef(latestLocalInput);
   useLayoutEffect(() => {
@@ -1092,6 +1142,7 @@ function ConversationContent({
         return {
           ...current,
           continuation_id: replacement.continuation_id,
+          pending_prompt: undefined,
           history_revision:
             replacement.history_revision ?? (current.history_revision ?? 0) + 1,
           deferred_requests: [],
@@ -1415,12 +1466,6 @@ function ConversationContent({
     thread?.last_execution ?? display.snapshot?.thread.thread.last_execution,
   );
   const failureCode = savedFailure?.code ?? retainedFailure?.error_code;
-  const acpAuthFailure = failureCode === "acp_auth_required";
-  const acpFailureReceipt = acpAuthFailure
-    ? savedFailure
-      ? settled?.receipt.receipt_id
-      : retainedFailure?.execution_id
-    : undefined;
   const failedCatalogReceipt =
     failureCode === "acp_catalog_unavailable"
       ? (settled?.receipt.receipt_id ??
@@ -1653,34 +1698,6 @@ function ConversationContent({
           }
         }
       : undefined;
-  const retrySetupInput =
-    draft.submission.kind === "accepted" &&
-    draft.submission.receipt === acpFailureReceipt
-      ? draft.submission.retryParts
-      : undefined;
-  const retryInput = acpAuthFailure
-    ? draft.localInputs.findLast(
-        (input) => input.state === "accepted" && input.action === "send",
-      )
-    : undefined;
-  const retryParts =
-    retrySetupInput ??
-    retryInput?.parts.flatMap<string | { attachment_id: string }>((part) => {
-      const raw = part.metadata?.harness_ui;
-      const attachment =
-        raw && typeof raw === "object" && "attachment" in raw
-          ? raw.attachment
-          : undefined;
-      if (
-        attachment &&
-        typeof attachment === "object" &&
-        "attachment_id" in attachment &&
-        typeof attachment.attachment_id === "string"
-      )
-        return [{ attachment_id: attachment.attachment_id }];
-      return part.text && part.text !== "[Attachment]" ? [part.text] : [];
-    }) ??
-    [];
   const acpBlock = acpOptionsFetchEnabled
     ? acpRunBlock({
         agentName:
@@ -1747,65 +1764,96 @@ function ConversationContent({
     if (!canSubmitNow()) return;
     void submitContinuation(draft, transport, threadId, {
       captureAppContext: () => appContexts?.capture(threadId) ?? [],
-      retryParts: acpAuthFailure ? retryParts : undefined,
     }).finally(reconcile);
-  }, [
-    acpAuthFailure,
-    appContexts,
-    canSubmitNow,
-    draft,
-    reconcile,
-    retryParts,
-    threadId,
-    transport,
-  ]);
-  const failureRetry =
-    isBot ||
-    guest ||
-    readOnly ||
-    thread?.archived ||
-    (acpAuthFailure && !retryParts.length)
-      ? undefined
-      : retryFailure;
-  const failureRetryDisabled =
+  }, [appContexts, canSubmitNow, draft, reconcile, threadId, transport]);
+  const lastExecution =
+    thread?.last_execution ?? display.snapshot?.thread.thread.last_execution;
+  const matchingPrompt =
+    pendingPrompt && lastExecution?.execution_id === pendingPrompt.execution_id;
+  const pendingStatus = matchingPrompt ? lastExecution.status : "superseded";
+  const retryBusy =
     disconnected ||
     cancellingGoal ||
-    (waitingGoal && draft.mode !== "normal") ||
-    !!runBlock ||
     thread?.root_activity.state !== "inactive" ||
     draft.submission.kind === "pending" ||
-    draft.submission.kind === "unknown" ||
-    (draft.submission.kind === "accepted" &&
-      draft.submission.receipt !== (acpFailureReceipt ?? receipt));
-  const failureNotice = useMemo(
-    () => (
+    draft.submission.kind === "unknown";
+  const canRetry = !isBot && !guest && !readOnly && !thread?.archived;
+  const promptActions = pendingPrompt && (
+    <PendingPromptActions
+      key={pendingPrompt.execution_id}
+      draft={draft}
+      prompt={pendingPrompt}
+      restore={
+        canCompose && !thread?.archived
+          ? async (append) => {
+              await restorePendingRef.current?.({
+                parts: pendingPrompt.parts,
+                append,
+                stillCurrent: () =>
+                  pendingExecutionRef.current === pendingPrompt.execution_id,
+              });
+            }
+          : undefined
+      }
+      retry={
+        canRetry && pendingPrompt.can_retry
+          ? () => {
+              if (
+                !canSubmitNow() ||
+                pendingExecutionRef.current !== pendingPrompt.execution_id
+              )
+                return;
+              void submitDraft(draft, transport, threadId, "send", {
+                retryOf: pendingPrompt.execution_id,
+                onSettled: (outcome) => refreshSubmission(queries, outcome),
+              }).finally(reconcile);
+            }
+          : undefined
+      }
+      retryDisabled={retryBusy || !!runBlock}
+    />
+  );
+  const pendingOwnsFailure =
+    matchingPrompt &&
+    (pendingStatus === "failed" || pendingStatus === "unknown");
+  const recoveryNotice =
+    pendingPrompt &&
+    !pendingOwnsFailure &&
+    pendingStatus !== "preparing" &&
+    pendingStatus !== "running" ? (
+      <section className={styles.pendingPromptNotice}>
+        <p role="status">
+          {pendingStatus === "cancelled"
+            ? t("Stopped before the message was added to the conversation.")
+            : t("This message was not added to the conversation.")}
+        </p>
+        <div className={styles.recoveryActions}>{promptActions}</div>
+      </section>
+    ) : null;
+  const failureNotice =
+    !matchingPrompt || pendingOwnsFailure ? (
       <RootFailureNotice
-        lastExecution={thread?.last_execution}
+        lastExecution={lastExecution}
         acpAuthPath={acpAuthPath}
         threadId={threadId}
-        receipt={acpFailureReceipt ?? receipt}
+        receipt={matchingPrompt ? pendingPrompt.execution_id : receipt}
         display={display}
         continuationId={detail.data?.continuation_id}
         completedContinuationId={thread?.completion?.continuation_id}
-        retry={failureRetry}
-        retryDisabled={failureRetryDisabled}
+        retry={!matchingPrompt && canRetry ? retryFailure : undefined}
+        retryDisabled={
+          retryBusy ||
+          !!runBlock ||
+          (waitingGoal && draft.mode !== "normal") ||
+          (draft.submission.kind === "accepted" &&
+            draft.submission.receipt !== receipt)
+        }
+        recovery={pendingOwnsFailure ? promptActions : undefined}
       />
-    ),
-    [
-      thread?.last_execution,
-      acpAuthPath,
-      threadId,
-      acpFailureReceipt,
-      receipt,
-      display,
-      detail.data?.continuation_id,
-      thread?.completion?.continuation_id,
-      failureRetry,
-      failureRetryDisabled,
-    ],
-  );
+    ) : null;
   const terminalTurn = useMemo(
     () =>
+      !matchingPrompt &&
       thread?.root_activity.state === "inactive" &&
       (thread.last_execution?.status === "cancelled" ||
         thread.last_execution?.status === "failed") &&
@@ -1821,6 +1869,7 @@ function ConversationContent({
           }
         : undefined,
     [
+      matchingPrompt,
       thread?.root_activity.state,
       thread?.last_execution?.status,
       thread?.last_execution?.completed_at,
@@ -2124,6 +2173,11 @@ function ConversationContent({
                           localInputs={
                             hasLater ? EMPTY_INPUTS : draft.localInputs
                           }
+                          pendingPrompt={hasLater ? undefined : pendingPrompt}
+                          pendingRecovery={
+                            !!(pendingOwnsFailure || recoveryNotice)
+                          }
+                          pendingAttachments={pendingAttachments}
                           turns={turns}
                           continuation={continuation}
                           gap={showLive && display.gap}
@@ -2193,11 +2247,15 @@ function ConversationContent({
                     </Button>
                   </div>
                 )}
-                {!terminalTurn && failureNotice}
+                {!hasLater && recoveryNotice}
+                {!terminalTurn &&
+                  (!matchingPrompt || !hasLater) &&
+                  failureNotice}
 
                 {((guest && !canCompose) || readOnly || isCoordinator) &&
                   !entries.length &&
                   !draft.localInputs.length &&
+                  !pendingPrompt &&
                   thread?.root_activity.state === "inactive" &&
                   !showLive &&
                   !history.isPending &&
@@ -2330,6 +2388,7 @@ function ConversationContent({
             }
             runBlock={runBlock}
             editingMessage={messageEditPending}
+            restorePendingRef={restorePendingRef}
             onPreparing={setComposerPreparing}
             continuationId={detail.data?.continuation_id}
             predictionEnabled={

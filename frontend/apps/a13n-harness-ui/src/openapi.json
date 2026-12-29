@@ -11969,7 +11969,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SubmitRequest"
+                "$ref": "#/components/schemas/SubmitCommand"
               }
             }
           }
@@ -25520,6 +25520,23 @@
         ],
         "title": "InboxUnreadCounts"
       },
+      "InputAttachmentReference": {
+        "additionalProperties": false,
+        "description": "An ordered input reference to a file staged in the same Thread.",
+        "properties": {
+          "attachment_id": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Attachment Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attachment_id"
+        ],
+        "title": "InputAttachmentReference",
+        "type": "object"
+      },
       "InputHistoryEntry": {
         "properties": {
           "turn_id": {
@@ -29762,6 +29779,46 @@
           "count"
         ],
         "title": "PendingDecisionSummary"
+      },
+      "PendingPromptView": {
+        "additionalProperties": false,
+        "description": "Browser display and recovery for an admitted prompt outside saved history.",
+        "properties": {
+          "execution_id": {
+            "title": "Execution Id",
+            "type": "string"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          },
+          "parts": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/InputAttachmentReference"
+                }
+              ]
+            },
+            "title": "Parts",
+            "type": "array"
+          },
+          "can_retry": {
+            "title": "Can Retry",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "execution_id",
+          "source_id",
+          "parts",
+          "can_retry"
+        ],
+        "title": "PendingPromptView",
+        "type": "object"
       },
       "PermissionOptionView": {
         "additionalProperties": false,
@@ -35848,6 +35905,17 @@
             "default": null,
             "title": "Continuation Id"
           },
+          "pending_prompt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PendingPromptView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "history_revision": {
             "default": 0,
             "minimum": 0,
@@ -41174,23 +41242,6 @@
         "title": "DraftCapture",
         "type": "object"
       },
-      "InputAttachmentReference": {
-        "additionalProperties": false,
-        "description": "An ordered input reference to a file staged in the same Thread.",
-        "properties": {
-          "attachment_id": {
-            "maxLength": 100,
-            "minLength": 1,
-            "title": "Attachment Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "attachment_id"
-        ],
-        "title": "InputAttachmentReference",
-        "type": "object"
-      },
       "BotSubmitRequest": {
         "additionalProperties": false,
         "properties": {
@@ -44490,6 +44541,34 @@
         "title": "ThreadMetadataMutation",
         "type": "object"
       },
+      "RetryPromptRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "retry_of": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Retry Of",
+            "type": "string"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "pattern": "^input[-_][0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          }
+        },
+        "required": [
+          "retry_of"
+        ],
+        "title": "RetryPromptRequest",
+        "type": "object"
+      },
       "SubmitRequest": {
         "additionalProperties": false,
         "properties": {
@@ -44617,6 +44696,17 @@
         ],
         "title": "SubmitRequest",
         "type": "object"
+      },
+      "SubmitCommand": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/SubmitRequest"
+          },
+          {
+            "$ref": "#/components/schemas/RetryPromptRequest"
+          }
+        ],
+        "title": "SubmitCommand"
       },
       "RootSteerRequest": {
         "additionalProperties": false,

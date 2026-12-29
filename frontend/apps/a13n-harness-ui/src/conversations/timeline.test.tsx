@@ -141,6 +141,64 @@ it.each(["send", "steer"] as const)(
   },
 );
 
+it("keeps one pending input row through live and saved source cutover", () => {
+  const input = local(undefined, "Local preview");
+  const props = {
+    threadId: "one",
+    pendingPrompt: {
+      execution_id: "receipt-1",
+      source_id: input.id,
+      parts: ["Durable input"],
+      can_retry: true,
+    },
+    localInputs: [input],
+  };
+  const view = render(
+    <ConversationTranscript {...props} entries={[]} blocks={[]} />,
+  );
+  const row = screen.getByText("Durable input").closest("[data-message-id]");
+  expect(row).not.toBeNull();
+  expect(screen.queryByText("Local preview")).toBeNull();
+  const block = {
+    id: "run:input:0",
+    kind: "user" as const,
+    text: "Live input",
+    metadata: input.parts[0].metadata!,
+  };
+  view.rerender(
+    <ConversationTranscript {...props} entries={[]} blocks={[block]} />,
+  );
+  expect(screen.getByText("Live input").closest("[data-message-id]")).toBe(row);
+  expect(screen.queryByText("Durable input")).toBeNull();
+  const entries = [
+    saved(
+      previewInput(input.id, ["Saved input"]) as Schema<"TranscriptPart">[],
+    ),
+  ];
+  const turns = [
+    {
+      turn_id: "model-attempt-one",
+      input_position: 0,
+      end_position: 1,
+      preview: "Saved input",
+    },
+  ];
+  view.rerender(
+    <ConversationTranscript
+      {...props}
+      entries={entries}
+      turns={turns}
+      blocks={[block]}
+      continuation="C1"
+    />,
+  );
+  expect(screen.getByText("Saved input").closest("[data-message-id]")).toBe(
+    row,
+  );
+  expect(screen.queryByText("Live input")).toBeNull();
+  expect(screen.queryByText("Local preview")).toBeNull();
+});
+
 it("does not merge identical submissions with distinct source identities", () => {
   const inputs = [local("first"), local("second")];
   render(
