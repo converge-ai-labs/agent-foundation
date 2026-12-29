@@ -952,26 +952,30 @@ class RootRunExecutor:
                 else:
                     saved = await self._read_acp_state(thread.thread_id)
 
+                owns_session = forked
                 prior_context = ()
-                if not forked:
-                    prior_context = visible_conversation_context(history)
-                    async with acp_session_deadline():
-                        session_id = await runtime.open_session(setup)
-                    if saved is not None and session_id == saved.session_id:
-                        raise AcpError("acp_side_invalid", "The ACP agent did not return a distinct side session.")
                 try:
                     if not forked:
+                        prior_context = visible_conversation_context(history)
                         options = dict(turn.resource.default_options)
                         if saved is not None and (saved.digest in {scope, turn.digest} or saved.options_scope == scope):
                             options.update(saved.options)
-                        await restore_side_acp_options(runtime, options)
+                        async with acp_session_deadline():
+                            session_id = await runtime.open_session(setup)
+                            if saved is not None and session_id == saved.session_id:
+                                raise AcpError(
+                                    "acp_side_invalid", "The ACP agent did not return a distinct side session."
+                                )
+                            owns_session = True
+                            await restore_side_acp_options(runtime, options)
                     if not runtime.connected:
                         raise ConnectionError("The ACP side connection closed during setup.")
                     yield runtime, prior_context
                 finally:
-                    with suppress(AcpError, RequestError, OSError, TimeoutError):
-                        async with asyncio.timeout(3):
-                            await runtime.close_session()
+                    if owns_session:
+                        with suppress(AcpError, RequestError, OSError, TimeoutError):
+                            async with asyncio.timeout(3):
+                                await runtime.close_session()
 
         return await acp_side_runner(connect())
 

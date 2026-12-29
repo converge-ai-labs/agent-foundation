@@ -615,9 +615,11 @@ async def restore_side_acp_options(runtime: AcpSessionRuntime, desired: Mapping[
     remaining = dict(desired)
     if model is not None:
         value = remaining.pop(model.id)
-        await apply_acp_options(runtime, defaults={}, overrides={model.id: value}, strict=frozenset())
+        await apply_acp_options(
+            runtime, defaults={}, overrides={model.id: value}, strict=frozenset(), fail_on_timeout=True
+        )
         await runtime.wait_for_config_options(lambda _: available(remaining), MODEL_OPTION_GRACE_SECONDS)
-    await apply_acp_options(runtime, defaults={}, overrides=remaining, strict=frozenset())
+    await apply_acp_options(runtime, defaults={}, overrides=remaining, strict=frozenset(), fail_on_timeout=True)
 
 
 async def apply_acp_options(
@@ -628,6 +630,7 @@ async def apply_acp_options(
     strict: frozenset[str],
     discovery: AcpModelDiscovery | None = None,
     require_catalog: Callable[[], Awaitable[None]] | None = None,
+    fail_on_timeout: bool = False,
 ) -> None:
     from acp import RequestError
 
@@ -645,8 +648,10 @@ async def apply_acp_options(
                 async with acp_session_deadline(timeout=timeout) if discovery is not None else asyncio.timeout(timeout):
                     await runtime.set_config_option(key, value)
             except (AcpError, RequestError, TimeoutError) as exc:
-                if (isinstance(exc, AcpError) and exc.code in {"acp_auth_required", "acp_session_setup_timeout"}) or (
-                    isinstance(exc, RequestError) and exc.code == RequestError.auth_required().code
+                if (
+                    (fail_on_timeout and isinstance(exc, TimeoutError))
+                    or (isinstance(exc, AcpError) and exc.code in {"acp_auth_required", "acp_session_setup_timeout"})
+                    or (isinstance(exc, RequestError) and exc.code == RequestError.auth_required().code)
                 ):
                     raise
                 if not runtime.connected:

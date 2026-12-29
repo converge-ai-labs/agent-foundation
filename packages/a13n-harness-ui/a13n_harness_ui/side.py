@@ -150,6 +150,12 @@ class SideRunner:
     available: Callable[[], bool] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class SideBoundary:
+    continuation_id: str | None
+    prepare: Callable[[SideSession], Awaitable[SideRunner]]
+
+
 @dataclass(slots=True)
 class _Parent:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -215,9 +221,8 @@ class SideSessionManager:
         parent_id: str,
         question: str | None,
         *,
-        prepare: Callable[[SideSession], Awaitable[SideRunner]],
+        pin: Callable[[], Awaitable[SideBoundary]],
         fresh: bool = False,
-        forked_continuation_id: str | None = None,
     ) -> SideFrame:
         while True:
             parent = self._parents.setdefault(parent_id, _Parent(revision=self._revision))
@@ -231,6 +236,13 @@ class SideSessionManager:
                         return self._frame(parent).model_copy(update={"accepted": False})
                     if previous.task is not None:
                         raise HarnessUiError("This side question is still running.", code="side_turn_conflict")
+                try:
+                    boundary = await pin()
+                except BaseException:
+                    if previous is None and not parent.listeners:
+                        del self._parents[parent_id]
+                    raise
+                if previous is not None:
                     previous.closing = True
                     if previous.expire is not None:
                         previous.expire.cancel()
@@ -241,7 +253,9 @@ class SideSessionManager:
                         parent.side = None
                         self._publish(parent)
                         raise
-                side = parent.side = SideSession(prepare=prepare, forked_continuation_id=forked_continuation_id)
+                side = parent.side = SideSession(
+                    prepare=boundary.prepare, forked_continuation_id=boundary.continuation_id
+                )
                 if question and question.strip():
                     self._send(parent_id, parent, side, question.strip(), accepted=True if fresh else None)
                 else:

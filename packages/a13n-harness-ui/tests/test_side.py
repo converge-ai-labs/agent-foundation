@@ -22,7 +22,7 @@ from a13n_harness_ui.interactive.shell import CliShell
 from a13n_harness_ui.model_accounts.models import MainAccountSelection
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.share_models import ShareCreate
-from a13n_harness_ui.side import SideFrame, SideRunner, SideSessionManager, apply_side_event
+from a13n_harness_ui.side import SideBoundary, SideFrame, SideRunner, SideSessionManager, apply_side_event
 from a13n_harness_ui.storage import AgentResourceSource, ThreadConfigurationMutation, ThreadConfigurationPatch
 from a13n_harness_ui.surfaces import (
     ApprovalRequestView,
@@ -56,6 +56,13 @@ async def settled(app, parent):
     raise AssertionError("side did not settle")
 
 
+def pin_boundary(prepare, continuation_id=None):
+    async def pin():
+        return SideBoundary(continuation_id, prepare)
+
+    return pin
+
+
 @pytest.mark.anyio
 async def test_side_manager_fences_duplicate_open_and_cancel_then_broadcasts_close():
     entered = asyncio.Event()
@@ -75,7 +82,7 @@ async def test_side_manager_fences_duplicate_open_and_cancel_then_broadcasts_clo
     manager = SideSessionManager()
 
     async def open_side(question):
-        return await manager.open("main", question, prepare=prepare)
+        return await manager.open("main", question, pin=pin_boundary(prepare))
 
     async with manager.subscribe("main") as (initial, left), manager.subscribe("main") as (_, right):
         assert initial.side is None
@@ -122,7 +129,7 @@ async def test_open_during_in_flight_close_admits_a_fresh_side():
         return SideRunner(send, close_runner)
 
     async with asyncio.timeout(5):
-        opened = await manager.open("main", "first", prepare=prepare)
+        opened = await manager.open("main", "first", pin=pin_boundary(prepare))
         assert opened.side is not None
         old_id = opened.side.side_id
         async with manager.subscribe("main") as (initial, queue):
@@ -132,7 +139,7 @@ async def test_open_during_in_flight_close_admits_a_fresh_side():
         closing = asyncio.create_task(manager.close("main", old_id))
         try:
             await close_started.wait()
-            reopening = asyncio.create_task(manager.open("main", "after close", prepare=prepare))
+            reopening = asyncio.create_task(manager.open("main", "after close", pin=pin_boundary(prepare)))
             await asyncio.sleep(0)
             assert not reopening.done()
         finally:
@@ -163,21 +170,22 @@ async def test_fresh_is_atomic_rejects_active_turn_and_closes_idle_runner():
     async def prepare(side):
         return SideRunner(send, close)
 
+    async def unexpected_pin():
+        pytest.fail("Revealing an existing side or rejecting a busy one must not read the main boundary")
+
     async with asyncio.timeout(5), manager.subscribe("main") as (_, queue):
-        old = await manager.open("main", "old question", prepare=prepare, forked_continuation_id="old-main")
+        old = await manager.open("main", "old question", pin=pin_boundary(prepare, "old-main"))
         assert old.side and old.side.forked_continuation_id == "old-main"
         await waiting.wait()
         with pytest.raises(HarnessUiError, match="still running"):
-            await manager.open("main", "new question", prepare=prepare, fresh=True)
-        revealed = await manager.open("main", None, prepare=prepare, forked_continuation_id="new-main")
+            await manager.open("main", "new question", pin=unexpected_pin, fresh=True)
+        revealed = await manager.open("main", None, pin=unexpected_pin)
         assert not revealed.accepted and revealed.side and revealed.side.side_id == old.side.side_id
         assert revealed.side.forked_continuation_id == "old-main"
         release.set()
         while (event := await queue.get()).kind != "side" or event.side.turn_id is not None:
             pass
-        replacement = asyncio.create_task(
-            manager.open("main", None, prepare=prepare, fresh=True, forked_continuation_id="new-main")
-        )
+        replacement = asyncio.create_task(manager.open("main", None, pin=pin_boundary(prepare, "new-main"), fresh=True))
         try:
             await closing.wait()
             assert not replacement.done() and queue.empty()
@@ -1074,3 +1082,91 @@ async def test_acp_side_keeps_peer_value_when_default_option_is_rejected(tmp_pat
         side = await settled(app, root)
         assert side.error is None and side.messages[-1].text == "Model B restored"
         assert "could not apply option 'mode'; using the peer's current value" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_new_side_retries_when_selected_main_checkpoint_has_changed(tmp_path, monkeypatch):
+    path = _write_configuration(tmp_path)
+    side_inputs = []
+
+    async def stream(messages, info):
+        if "Pin probe" in ModelMessagesTypeAdapter.dump_json(messages[-1:]).decode():
+            side_inputs.append(ModelMessagesTypeAdapter.dump_json(messages).decode())
+        yield "Answer"
+
+    async def resolve(*args, **kwargs):
+        return FunctionModel(stream_function=stream)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "resolve", resolve)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path) as app:
+        root = (await app.create_thread()).thread_id
+        checkpoints = []
+        for question in ("First checkpoint", "Latest checkpoint"):
+            receipt = await app.submit_thread(thread_id=root, prompt=question)
+            result = await app.wait_root_operation(receipt.receipt_id)
+            assert result.status is RootOperationStatus.completed, result
+            checkpoints.append(await app._threads.get(root))
+        app._root_executor.forget_side_prefix(root)
+        first, latest = checkpoints
+        read_source = app._threads.side_source
+        selections = []
+
+        async def source(thread_id):
+            # Simulate reading the Thread row just before the newer checkpoint was committed.
+            selected = first if not selections else await read_source(thread_id)
+            selections.append(selected.continuation)
+            return selected
+
+        monkeypatch.setattr(app._threads, "side_source", source)
+        opened = await app.open_side(root, "Pin probe")
+        assert selections[:2] == [first.continuation, latest.continuation]
+        assert opened.side.forked_continuation_id == latest.continuation.logical_digest
+        assert (await settled(app, root)).error is None
+        assert "Latest checkpoint" in side_inputs[0]
+
+
+@pytest.mark.anyio
+async def test_acp_option_write_timeout_fails_within_session_setup(tmp_path, monkeypatch):
+    from .test_acp_execution import _ui_peer_config
+
+    path = _ui_peer_config(tmp_path, "close-session", "option-defaults", default_options={"model": "b"})
+    active_budget = None
+    session_budget = None
+    open_session = AcpSessionRuntime.open_session
+    close_session = AcpSessionRuntime.close_session
+    closed = []
+
+    @asynccontextmanager
+    async def track_setup_budget():
+        nonlocal active_budget
+        async with acp_sessions.acp_session_deadline():
+            active_budget = object()
+            try:
+                yield
+            finally:
+                active_budget = None
+
+    async def open_in_budget(runtime, setup, **kwargs):
+        nonlocal session_budget
+        session_budget = active_budget
+        return await open_session(runtime, setup, **kwargs)
+
+    async def stall_option(runtime, key, value):
+        assert session_budget is not None and active_budget is session_budget
+        await asyncio.Event().wait()
+
+    async def record_close(runtime):
+        closed.append(runtime.session_id)
+        return await close_session(runtime)
+
+    monkeypatch.setattr(root_execution, "acp_session_deadline", track_setup_budget)
+    monkeypatch.setattr(acp_sessions, "ACP_RPC_SECONDS", 0.05)
+    monkeypatch.setattr(AcpSessionRuntime, "open_session", open_in_budget)
+    monkeypatch.setattr(AcpSessionRuntime, "set_config_option", stall_option)
+    monkeypatch.setattr(AcpSessionRuntime, "close_session", record_close)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path) as app:
+        root = (await app.create_thread()).thread_id
+        await app.open_side(root, "Do not send this prompt")
+        side = await settled(app, root)
+        assert side.error == "The ACP Agent started but did not open a session in time. Try again."
+        assert side.messages[-1].text == "" and len(closed) == 1
