@@ -71,8 +71,9 @@ async def test_capabilities_options_and_auth_are_read_only(tmp_path, monkeypatch
         from a13n_harness_ui.model_accounts.models import Availability
 
         projection = AsyncMock(return_value=SimpleNamespace(availability=Availability.ABSENT, usable=False))
-        monkeypatch.setattr(HarnessUiApp, "inspect_model_account", projection)
+        monkeypatch.setattr(HarnessUiApp, "inspect_subscription_account", projection)
         assert await _call(rpc, "auth/status") == {"state": "unauthenticated"}
+        assert projection.await_args.kwargs == {"enabled_only": True}
         projection.side_effect = OSError("unavailable private details")
         assert await _call(rpc, "auth/status") == {"state": "unknown"}
         result = await _call(rpc, "session/options", cwd=str(other))
@@ -652,3 +653,121 @@ def test_acp_grep_location_requires_a_registered_local_alias(tmp_path):
         tool = AcpTool("one", "grep", {"primary": tmp_path}, tool_id="filesystem.grep")
         tool.finish({"alias": alias, **results}, outcome="success")
         assert [location.line for location in tool.locations] == ([3] if alias == "primary" else [])
+
+
+@pytest.mark.anyio
+async def test_setup_defaults_override_saved_model_and_effort_without_rewriting_thread(tmp_path, monkeypatch):
+    path = await _seed(tmp_path, monkeypatch)
+    model = path.parent / "models/codex.yaml"
+    (model.parent / "other.yaml").write_text(
+        model.read_text().replace("model-codex", "model-other").replace("gpt-5.6-sol", "gpt-5.6-luna")
+    )
+    setup = {"cwd": str(tmp_path), "mcpServers": []}
+    async with _in_process_agent(path, tmp_path, monkeypatch) as rpc:
+        session = (await _call(rpc, "session/new", **setup))["sessionId"]
+        target = {"sessionId": session}
+        for key, value in (("model", "model-other"), ("thought_level", "low")):
+            await _call(rpc, "session/set_config_option", **target, configId=key, value=value)
+        for method, reset, expected in (
+            ("load", ["thought_level"], ("model-other", "default", "gpt-5.6-luna high")),
+            ("resume", ["model", "thought_level"], ("default", "default", "gpt-5.6-sol high")),
+            ("resume", [], ("model-other", "low", "gpt-5.6-luna low")),
+        ):
+            result = await _call(
+                rpc,
+                f"session/{method}",
+                **setup,
+                **target,
+                configOptions=[{"configId": key, "value": "default"} for key in reset],
+            )
+            options = await _call(rpc, "session/options", cwd=setup["cwd"], **target)
+            assert _options(result) == _options(options)
+            assert (_options(result)["model"], _options(result)["thought_level"]) == expected[:2]
+            reply = await _call(rpc, "session/prompt", **target, prompt=[{"type": "text", "text": "model check"}])
+            assert reply["_meta"][PROFILE]["finalOutput"] == expected[2]
+
+
+def _configure_peer(path):
+    (path.parent / "acp_agents").mkdir()
+    (path.parent / "acp_agents/peer.yaml").write_text(
+        'schema_version: "1"\nkind: acp_agent\nid: acp-peer\nname: Peer\ncommand: unused-for-this-test\n'
+    )
+
+
+@pytest.mark.anyio
+async def test_failed_peer_replay_does_not_prepare_or_change_resident_configuration(tmp_path, monkeypatch):
+    from a13n_harness_ui.acp_sessions import AcpOption, AcpOptionValue
+
+    path = await _seed(tmp_path, monkeypatch)
+    _configure_peer(path)
+    source = await load_harness_ui_settings(path, data_root=tmp_path / "data")
+    other = tmp_path / "other"
+    other.mkdir()
+    catalog = (
+        AcpOption(
+            id="model",
+            name="Model",
+            value="original",
+            choices=(AcpOptionValue(value="original", name="Original"), AcpOptionValue(value="other", name="Other")),
+        ),
+    )
+    async with open_harness_ui_app(source.settings, configuration_path=source.path) as app:
+        prepare = AsyncMock(return_value=catalog)
+        monkeypatch.setattr(app, "prepare_inbound_acp", prepare)
+        agent = AcpAgent(app)
+        agent.on_connect(AsyncMock())
+        await agent.initialize(1)
+        sid = (
+            await agent.new_session(
+                str(tmp_path), config_options=[schema.InitialSessionConfigOption2(config_id="agent", value="acp-peer")]
+            )
+        ).session_id
+        resident = agent.sessions[sid]
+        assert resident.peer == catalog
+        prepare.reset_mock()
+        monkeypatch.setattr(agent, "_replay_history", AsyncMock(side_effect=ConnectionError("replay failed")))
+        with pytest.raises(ConnectionError, match="replay failed"):
+            await agent.load_session(
+                sid,
+                str(tmp_path),
+                additional_directories=[str(other)],
+                config_options=[schema.InitialSessionConfigOption2(config_id="model", value="other")],
+            )
+        prepare.assert_not_awaited()
+        assert agent.sessions[sid] is resident
+        assert resident.peer == catalog and resident.roots == (str(tmp_path),)
+
+
+@pytest.mark.anyio
+async def test_rejected_forks_do_not_create_thread_copies(tmp_path, monkeypatch):
+    path = await _seed(tmp_path, monkeypatch)
+    _configure_peer(path)
+    config = {"cwd": str(tmp_path), "mcpServers": []}
+    async with _in_process_agent(path, tmp_path, monkeypatch, initialize=False) as rpc:
+        await _call(rpc, "initialize", protocolVersion=1, clientCapabilities={"session": {"cursors": {}}})
+        sid = (await _call(rpc, "session/new", **config))["sessionId"]
+        await rpc.send("session/prompt", id=3, sessionId=sid, prompt=[{"type": "text", "text": "model check"}])
+        response, frames = await rpc.response(3)
+        assert response["result"]["stopReason"] == "end_turn"
+        cursor = next(
+            update["cursorId"]
+            for frame in frames
+            if (update := frame.get("params", {}).get("update", {})).get("sessionUpdate") == "cursor_update"
+        )
+        await _call(
+            rpc, "session/set_config_option", sessionId=sid, configId="environment", value="environment-sandbox"
+        )
+        before = (await _call(rpc, "session/list"))["sessions"]
+        assert [item["sessionId"] for item in before] == [sid]
+        for boundary in ({}, {"cursorId": cursor}):
+            for field, selected in (("agent", "acp-peer"), ("agent", "agent-unknown"), ("environment", "env-unknown")):
+                await _call(
+                    rpc,
+                    "session/fork",
+                    **config,
+                    sessionId=sid,
+                    **boundary,
+                    error=-32602,
+                    configOptions=[{"configId": field, "value": selected}],
+                )
+                assert (await _call(rpc, "session/list"))["sessions"] == before

@@ -4038,7 +4038,9 @@ async def test_acp_promote_coordinator_retires_ordinary_session_and_refreshes_to
         assert {"create_worker", "create_thread"}.isdisjoint(disabled_payload["tools"])
 
 
-async def test_acp_attachments_embedded_context_image_fallback_and_multimodal_steering(tmp_path: Path) -> None:
+async def test_acp_attachments_embedded_context_image_fallback_and_multimodal_steering(
+    tmp_path: Path, monkeypatch
+) -> None:
     from io import BytesIO
 
     from a13n_harness_ui.app import open_harness_ui_app
@@ -4051,11 +4053,39 @@ async def test_acp_attachments_embedded_context_image_fallback_and_multimodal_st
     Image.new("RGB", (2, 2), "red").save(png_bytes, format="PNG")
     raw_png = png_bytes.getvalue()
 
-    # 1. Peer with embeddedContext (and without promptCapabilities.image): small text embeds, retained image falls back to disk path.
+    # 1. The refreshed peer can embed small text, while the initial capability
+    # snapshot could only offer resource links and fallback text for images.
+    original_lease = AcpSessions.lease
+
+    @asynccontextmanager
+    async def provisional_peer(self, **kwargs):
+        async with original_lease(self, **kwargs) as (resident, refresh):
+            runtime = resident.runtime
+            initial = runtime.initialization
+            runtime.initialization = initial.model_copy(
+                update={
+                    "agent_capabilities": runtime.capabilities.model_copy(
+                        update={
+                            "prompt_capabilities": schema.PromptCapabilities(embedded_context=False),
+                        }
+                    )
+                }
+            )
+
+            async def refresh_catalog(*args):
+                runtime.initialization = initial
+                return await refresh(*args)
+
+            try:
+                yield resident, refresh_catalog
+            finally:
+                runtime.initialization = initial
+
     dir_embed = tmp_path / "embed"
     dir_embed.mkdir()
     config_embed = _ui_peer_config(dir_embed, "embedded-context")
     settings_embed = HarnessUiSettings(storage=StorageSettings(data_root=dir_embed / "data"), pricing_auto_update=False)
+    monkeypatch.setattr(AcpSessions, "lease", provisional_peer)
     async with open_harness_ui_app(settings_embed, configuration_path=config_embed, host_mode="webui") as app:
         thread = await app.create_thread()
         csv_att = await app.stage_thread_attachment(
@@ -4085,6 +4115,7 @@ async def test_acp_attachments_embedded_context_image_fallback_and_multimodal_st
         assert "content.png" in text_blocks
         assert "Inspect it from disk" in text_blocks
 
+    monkeypatch.setattr(AcpSessions, "lease", original_lease)
     # 2. Peer with promptCapabilities.image and _session/steering (without embeddedContext):
     #    non-image uses resource_link; steering delivers multimodal image block!
     dir_steer = tmp_path / "steer"
@@ -4129,6 +4160,7 @@ async def test_acp_attachments_embedded_context_image_fallback_and_multimodal_st
 
 async def test_acp_active_steer_uses_one_resident_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.root_inputs import StrictRootInputs
     from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
     from a13n_harness_ui.surfaces import RootOperationStatus
     from a13n_harness_ui.thread_files import ComposerInput
@@ -4171,8 +4203,12 @@ async def test_acp_active_steer_uses_one_resident_session(tmp_path: Path, monkey
             _ui_peer_config(tmp_path, *flags)
             await app.reload_configuration()
             thread = await app.create_thread()
+            accepted_inputs = []
+            strict = StrictRootInputs(accepted_inputs.append) if case == "injected" else None
             async with app.live_events(root_thread_id=thread.thread_id) as live:
-                receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="wait-steer")
+                receipt = await app._submit_thread(
+                    thread_id=thread.thread_id, prompt="wait-steer", strict_inputs=strict
+                )
                 ready = waiting = False
                 while not (ready and waiting):
                     event = (await live.receive()).payload or {}
@@ -4181,16 +4217,27 @@ async def test_acp_active_steer_uses_one_resident_session(tmp_path: Path, monkey
                 activity = (await app.get_thread(thread.thread_id)).thread.root_activity
                 running = await app.get_root_operation(receipt.receipt_id)
                 assert activity.available_actions == running.available_actions == ("wait", "steer", "cancel")
-                result = await app.steer_root_operation(
-                    receipt_id=receipt.receipt_id,
-                    message=ComposerInput(
-                        parts=("fail-steering-prompt" if case == "followup_failed" else "echo-prompt first",),
-                        source_id=source_id,
-                    ),
-                    allow_acp_interrupt=case not in {"queued", "stop"},
+                steering_input = ComposerInput(
+                    parts=("fail-steering-prompt" if case == "followup_failed" else "echo-prompt first",),
+                    source_id=source_id,
                 )
-                assert result.accepted is (case != "unknown")
-                assert result.delivery == ("unknown" if case == "unknown" else None)
+                if strict is not None:
+                    for _ in range(2):
+                        assert (
+                            await app.steer_root_operation_strict(
+                                receipt.receipt_id, input_id=source_id, message=steering_input
+                            )
+                            == "accepted"
+                        )
+                    assert accepted_inputs == [source_id]
+                else:
+                    result = await app.steer_root_operation(
+                        receipt_id=receipt.receipt_id,
+                        message=steering_input,
+                        allow_acp_interrupt=case not in {"queued", "stop"},
+                    )
+                    assert result.accepted is (case != "unknown")
+                    assert result.delivery == ("unknown" if case == "unknown" else None)
                 if case == "queued":
                     result = await app.steer_root_operation(
                         receipt_id=receipt.receipt_id,
@@ -4254,7 +4301,8 @@ async def test_acp_active_steer_uses_one_resident_session(tmp_path: Path, monkey
                     if event.get("name") == "a13n.harness_ui.root_settled":
                         break
                 steering = next(item for item in display_events if item.get("name") == "a13n.input.steering")
-                assert steering["metadata"]["source_id"] == source_id
+                accepted_source = strict.steers[source_id].native_id if strict else source_id
+                assert steering["metadata"]["source_id"] == accepted_source
                 if case not in {"injected", "late_injected"}:
                     names = [item.get("type") for item in display_events]
                     assert (
@@ -4264,7 +4312,7 @@ async def test_acp_active_steer_uses_one_resident_session(tmp_path: Path, monkey
                     )
                 transcript = await app.get_thread_transcript(thread_id=thread.thread_id)
                 retained = [part for entry in transcript.entries for part in entry.parts]
-                assert sum(part.metadata.source_id == source_id for part in retained) == 1
+                assert sum(part.metadata.source_id == accepted_source for part in retained) == 1
                 if case == "queued":
                     hidden = next(part for part in retained if part.text == "wire-only hint")
                     assert hidden.kind == "user" and not hidden.metadata.display

@@ -622,5 +622,5 @@ async def test_acp_server_forwards_compaction_only_when_advertised() -> None:
     ]
     assert updates[2].summary == [TextContentBlock(type="text", text=large_summary)]
     assert updates[3].summary == [TextContentBlock(type="text", text="Restored summary")]
-    assert updates[4].summary is None
+    assert updates[4].summary == updates[3].summary
     assert updates[5].error == "compaction_summary_invalid: empty summary"

@@ -223,7 +223,7 @@ async def test_compaction_completion_clears_context_measured_while_compacting():
 
     from a13n_harness.events import UsageReportPayload
     from a13n_harness_ui.acp_server import AcpAgent, _Turn
-    from a13n_harness_ui.surfaces import ContextUsageView
+    from a13n_harness_ui.surfaces import ContextUsageView, PeerSessionCost
     from acp import Client
 
     from .test_thread_usage import _model
@@ -234,7 +234,9 @@ async def test_compaction_completion_clears_context_measured_while_compacting():
         thread_id=session_id, record_id=record.record_id, latest_request_tokens=120, context_window=1000
     )
     agent = AcpAgent(cast(HarnessUiApp, SimpleNamespace(context_usage=AsyncMock(return_value=context))))
-    agent.on_connect(cast(Client, SimpleNamespace(session_update=AsyncMock())))
+    updates = AsyncMock()
+    agent.on_connect(cast(Client, SimpleNamespace(session_update=updates)))
+    agent.client_supports_compaction = True
     turn = _Turn(turn_id="turn-test", run_id=record.run_id)
 
     async def compact(event_type):
@@ -260,12 +262,30 @@ async def test_compaction_completion_clears_context_measured_while_compacting():
         turn.run_id,
     )
     assert await agent._turn_context(session_id, turn) == context
-    await agent._publish_usage(
-        session_id, turn, context, {"combined": {"modelCostUsd": None, "costPartial": False}}, None
-    )
-    assert turn.reported_usage == (120, 1000, None)
+    usage = {"combined": {"modelCostUsd": None, "costPartial": False}}
+    await agent._publish_usage(session_id, turn, context, usage, None)
+    assert turn.reported_usage == (120, 1000, None, None)
+    turn.peer_cost = PeerSessionCost(amount=0.52, currency="USD")
+    await agent._publish_usage(session_id, turn, context, usage, None)
+    assert updates.await_args.args[1].cost.amount == 0.52
 
+    await agent._custom_update(
+        session_id,
+        turn,
+        {
+            "type": "CUSTOM",
+            "name": "a13n.context.compaction_summary",
+            "value": {"event": {"operation_id": "compaction-test", "summary": "Keep this summary."}},
+        },
+    )
     await compact("compaction_completed")
+    terminal = updates.await_args.args[1]
+    assert terminal.status == "completed" and terminal.summary[0].text == "Keep this summary."
+    count = updates.await_count
+    await compact("compaction_failed")
+    await compact("compaction_started")
+    assert updates.await_count == count
+    assert turn.compactions["compaction-test"] is terminal
     assert (await agent._turn_context(session_id, turn)).latest_request_tokens is None
     assert turn.reported_usage is None
     assert turn.usage.aggregate()[1]["modelRequests"] == 1

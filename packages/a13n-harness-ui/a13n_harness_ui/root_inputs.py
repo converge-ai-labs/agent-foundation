@@ -94,9 +94,13 @@ class StrictRootInputs:
                             if isinstance(index, int) and (input_id := self._prompts.pop(index, None)) is not None:
                                 self._accepted(input_id)
         for input_id in steers:
-            offer = self.steers[input_id]
-            offer.settle("accepted")
-            if offer.notify:
+            self.settle_steer(input_id, "accepted")
+
+    def settle_steer(self, input_id: str, delivery: InputDelivery) -> None:
+        offer = self.steers[input_id]
+        if not offer.completion.done():
+            offer.settle(delivery)
+            if delivery == "accepted" and offer.notify:
                 self._accepted(input_id)
 
     def close(self, *, uncertain: bool = False) -> None:

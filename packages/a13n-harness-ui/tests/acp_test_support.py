@@ -230,7 +230,7 @@ async def _in_process_agent(
         closing = None
         try:
             async with open_harness_ui_app(
-                source.settings, configuration_path=source.path, unattended=unattended
+                source.settings, configuration_path=source.path, unattended=unattended, mcp_input_enabled=not unattended
             ) as app:
                 agent = AcpAgent(app, unattended=unattended)
                 connection = agent_connection(agent, server_writer, server_reader)

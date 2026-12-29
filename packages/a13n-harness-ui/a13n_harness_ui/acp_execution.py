@@ -630,6 +630,8 @@ def _bind_shell_review(
         return selected == "allow"
 
     async def permission(call: schema.ToolCallUpdate, options: tuple[schema.PermissionOption, ...]) -> str | None:
+        if len({option.option_id for option in options}) != len(options):
+            return None
         try:
             raw = _ExecutePermissionInput.model_validate(call.raw_input)
             command = ArgvCommand(executable=raw.command, arguments=tuple(raw.args))
@@ -1508,7 +1510,9 @@ class AcpTurn(AbstractHarnessPlugin):
                 with discovery.outside_peer_budget():
                     if peer.prompt_capabilities != prompt_capabilities:
                         # Only wire blocks depend on peer capabilities; the saved input is unchanged.
-                        blocks, _ = await project_prompt(peer.prompt_capabilities)
+                        blocks, _, completion_blocks, _ = await to_thread.run_sync(
+                            project_prompt, peer.prompt_capabilities, abandon_on_cancel=True
+                        )
                     workspace_guidance = await to_thread.run_sync(
                         workspace_agents_instructions,
                         self.resource.preset,

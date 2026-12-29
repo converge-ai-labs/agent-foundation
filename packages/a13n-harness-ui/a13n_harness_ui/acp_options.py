@@ -20,7 +20,7 @@ from a13n_harness_ui.model_controls import ModelControlSelection, describe_model
 from a13n_harness_ui.model_fast import FastSelection
 from a13n_harness_ui.model_reasoning_mode import ReasoningMode
 from a13n_harness_ui.model_thinking import ThinkingSelection
-from a13n_harness_ui.surfaces import RunModelOverrides
+from a13n_harness_ui.surfaces import AcpRunModelOverrides, RunModelOverrides
 
 type InitialOptions = list[InitialSessionConfigOption1 | InitialSessionConfigOption2]
 type ConfigOption = SessionConfigOptionSelect | SessionConfigOptionBoolean
@@ -113,7 +113,7 @@ class ModelOptions:
         override = self.controls(override)
         if current not in source.models:
             current = None
-        choices = [SessionConfigSelectOption(value="default", name="Thread default")]
+        choices = [SessionConfigSelectOption(value="default", name="Agent default")]
         choices.extend(SessionConfigSelectOption(value=key, name=model.name) for key, model in source.models.items())
         result = [
             SessionConfigOptionSelect(
@@ -159,8 +159,8 @@ class ModelOptions:
                 )
         return result
 
-    def initial(self, options: InitialOptions) -> RunModelOverrides:
-        override = RunModelOverrides()
+    def initial(self, options: InitialOptions) -> AcpRunModelOverrides:
+        override = AcpRunModelOverrides()
         for option in options:
             if isinstance(option, InitialSessionConfigOption2):
                 override = self.select(override, option.config_id, option.value, strict=False)
@@ -169,8 +169,8 @@ class ModelOptions:
         return override
 
     def select(
-        self, override: RunModelOverrides, config_id: str, value: str, *, strict: bool = True
-    ) -> RunModelOverrides:
+        self, override: AcpRunModelOverrides, config_id: str, value: str, *, strict: bool = True
+    ) -> AcpRunModelOverrides:
         options = {option.id: option for option in self.render(override)}
         if config_id not in options or value not in {
             item.value for item in options[config_id].options if isinstance(item, SessionConfigSelectOption)
@@ -179,7 +179,7 @@ class ModelOptions:
                 raise RequestError.invalid_params({"message": "Unsupported configuration option or value."})
             return override
         if config_id == "model":
-            override = RunModelOverrides(model_id=None if value == "default" else value)
+            override = AcpRunModelOverrides(model_id=None if value == "default" else value)
         elif config_id == "thought_level":
             thinking = {"default": None, "on": True, "off": False}.get(value, cast(ThinkingSelection, value))
             override = override.model_copy(update={"thinking": thinking})

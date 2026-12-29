@@ -92,6 +92,10 @@ class RunModelOverrides(ModelControlSelection):
         return self
 
 
+class AcpRunModelOverrides(RunModelOverrides):
+    """An explicit null selects the configured default; omission inherits the Thread selection."""
+
+
 class PeerSessionCost(SurfaceModel):
     amount: float = Field(ge=0, allow_inf_nan=False)
     currency: str = Field(min_length=1)

@@ -2704,12 +2704,19 @@ class HarnessUiApp:
             return self._mcp_inputs.requests(scope) if self._mcp_inputs is not None else ()
 
     async def respond_mcp_input(
-        self, thread_id: str, request_id: str, response: McpInputResponse
+        self,
+        thread_id: str,
+        request_id: str,
+        response: McpInputResponse,
+        *,
+        before_resolve: Callable[[], None] | None = None,
     ) -> McpInputRequestView:
         async with self._operation():
             if self._mcp_inputs is None:
                 raise HarnessUiError("Interactive MCP input is unavailable.", code="mcp_input_unavailable")
-            return await self._mcp_inputs.respond(await self._mcp_input_scope(thread_id), request_id, response)
+            return await self._mcp_inputs.respond(
+                await self._mcp_input_scope(thread_id), request_id, response, before_resolve=before_resolve
+            )
 
     async def extend_mcp_input(self, thread_id: str, request_id: str) -> McpInputDeadlineView:
         async with self._operation():
@@ -3173,7 +3180,7 @@ class HarnessUiApp:
                 thread_id=thread_id,
                 instruction=instruction,
                 inbound_acp=inbound_acp,
-                run_capabilities=run_capabilities,
+                run_capabilities=(*run_capabilities, *inbound_acp.capabilities(self._mcp_inputs)),
                 on_admitted=on_admitted,
                 authorize=authorize,
             )
@@ -4935,7 +4942,10 @@ class HarnessUiApp:
                 mutation=mutation,
                 model_overrides=model_overrides,
                 touch=True,
-                run_capabilities=run_capabilities,
+                run_capabilities=(
+                    *run_capabilities,
+                    *(inbound_acp.capabilities(self._mcp_inputs) if inbound_acp else ()),
+                ),
                 inbound_acp=inbound_acp,
                 on_admitted=on_admitted,
                 authorize=authorize,
@@ -6486,12 +6496,16 @@ class HarnessUiApp:
                 adoption=await self.subscription_accounts.adoption(),
             )
 
-    async def inspect_subscription_account(self, account_id: str) -> AccountProjection:
+    async def inspect_subscription_account(self, account_id: str, *, enabled_only: bool = False) -> AccountProjection:
         async with self._operation():
             for provider in self._catalog.model_providers.registrations:
                 if account_id == f"acct-{provider}-default":
                     return await self._inspect_plugin_account(provider)
             account = await self.subscription_accounts.get(account_id)
+            if enabled_only and not account.enabled:
+                raise AccountStoreError(
+                    "The subscription account is disabled.", code="account_disabled", provider=account.provider
+                )
             authentication, _ = await self.subscription_usage.inspect(account)
             return authentication
 

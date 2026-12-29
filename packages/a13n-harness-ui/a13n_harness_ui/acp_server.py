@@ -123,7 +123,7 @@ from a13n_harness_ui.configuration.models import (
 from a13n_harness_ui.directory_aliases import local_root_aliases
 from a13n_harness_ui.display_history import AcpThoughtSummary
 from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch, LocalRoots
-from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID
+from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID, built_in_environment_profile
 from a13n_harness_ui.errors import HarnessUiError, LivePresentationError, StoreConflictError
 from a13n_harness_ui.live import LiveCursor, LiveEvent, LiveSubscription
 from a13n_harness_ui.mcp_runtime.inputs import McpInputRequestView
@@ -136,6 +136,7 @@ from a13n_harness_ui.side import SideFrame
 from a13n_harness_ui.skill_input import leading_slash_skill_token, skill_tokens
 from a13n_harness_ui.storage.contracts import ResolvedThreadConfiguration
 from a13n_harness_ui.surfaces import (
+    AcpRunModelOverrides,
     ApprovalDecision,
     BranchRequest,
     ContextUsageView,
@@ -148,7 +149,6 @@ from a13n_harness_ui.surfaces import (
     RootOperationStatus,
     RootOperationView,
     RootRunReceipt,
-    RunModelOverrides,
     SkillReference,
     ThreadConfigurationMutationInput,
     ThreadConfigurationPatch,
@@ -229,10 +229,10 @@ class _Turn:
     notifications: asyncio.Queue[_TurnNotice] = field(default_factory=asyncio.Queue)
     child_plans: dict[str, dict[str, PlanEntry]] = field(default_factory=dict)
     usage: AcpTurnUsage = field(default_factory=AcpTurnUsage)
-    reported_usage: tuple[int, int, str | None] | None = None
+    reported_usage: tuple[int, int, str | None, PeerSessionCost | None] | None = None
     peer_context: ContextUsageView | None = None
     peer_cost: PeerSessionCost | None = None
-    compactions: dict[str, str] = field(default_factory=dict)
+    compactions: dict[str, SessionUpdateCompactionUpdate] = field(default_factory=dict)
     custom_events: CustomEventAssembler = field(default_factory=CustomEventAssembler)
     run_id: str | None = None
     tools: dict[tuple[str, str], AcpTool] = field(default_factory=dict)
@@ -253,6 +253,18 @@ class _Turn:
         for answer in self.approvals:
             if not answer.done():
                 answer.set_result(ToolDenied())
+
+    async def until_cancelled[T](self, operation: Coroutine[Any, Any, T], *, timeout: float) -> T | None:
+        job = asyncio.create_task(operation)
+        stop = asyncio.create_task(self.cancel_signal.wait())
+        try:
+            async with asyncio.timeout(timeout):
+                done, _ = await asyncio.wait((job, stop), return_when=asyncio.FIRST_COMPLETED)
+                return job.result() if job in done and not self.cancel_requested else None
+        finally:
+            job.cancel()
+            stop.cancel()
+            await asyncio.gather(job, stop, return_exceptions=True)
 
 
 _MISSING_THREAD_CODES = {"thread_missing", "thread_not_found"}
@@ -313,7 +325,7 @@ class _Session:
     cursors: dict[str, bool] = field(default_factory=dict)
     restore_view: bool = False
     pending_decision: ThreadDetail | None = None
-    override: RunModelOverrides = field(default_factory=RunModelOverrides)
+    override: AcpRunModelOverrides = field(default_factory=AcpRunModelOverrides)
     options: list[ConfigOption] = field(default_factory=list)
     peer: tuple[AcpOption, ...] = ()
     commands: list[schema.AvailableCommand] | None = None
@@ -482,20 +494,26 @@ class AcpAgent:
                     if auth.env
                     else any(key.credential_ref == auth.credential_ref for key in await self.app.list_api_keys())
                 )
-            elif (
-                isinstance(
-                    auth,
-                    (CodexSubscriptionAuthentication, GrokSubscriptionAuthentication, PluginSubscriptionAuthentication),
-                )
-                and auth.group
+            elif isinstance(
+                auth,
+                (CodexSubscriptionAuthentication, GrokSubscriptionAuthentication, PluginSubscriptionAuthentication),
             ):
-                group = source.subscription_groups.get(auth.group)
-                if group is None:
-                    return AuthStatusResponse(state="unknown")
+                provider = (
+                    auth.provider
+                    if isinstance(auth, PluginSubscriptionAuthentication)
+                    else auth.kind.removesuffix("_subscription")
+                )
+                group = source.subscription_groups.get(auth.group or f"{provider}-default")
+                if group is not None:
+                    accounts = tuple(member.account for member in group.accounts)
+                elif isinstance(auth, PluginSubscriptionAuthentication):
+                    accounts = (f"acct-{provider}-default",)
+                else:
+                    accounts = ()
                 usable = False
-                for member in group.accounts:
+                for account_id in accounts:
                     try:
-                        account = await self.app.inspect_subscription_account(member.account)
+                        account = await self.app.inspect_subscription_account(account_id, enabled_only=True)
                     except AccountStoreError:
                         continue
                     if _account_usable(account):
@@ -550,18 +568,26 @@ class AcpAgent:
         self, session: _Session, initial: InitialOptions, thread: ThreadSummary, *, replay: ThreadDetail | None = None
     ) -> None:
         session_id = thread.thread_id
+        if replay is not None:
+            await self._replay_history(session_id, replay.continuation_id)
         selection = await self._model_options(session_id)
         if thread.configuration.agent_source.kind == "acp_agent":
             session.peer = await self.app.prepare_inbound_acp(session_id, session.scope)
             for option in initial:
-                if any(peer_option_id(item.id) == option.config_id for item in session.peer):
+                if any(
+                    peer_option_id(item.id) == option.config_id
+                    and (
+                        isinstance(option.value, bool)
+                        if isinstance(item.value, bool)
+                        else any(choice.value == option.value for choice in item.choices)
+                    )
+                    for item in session.peer
+                ):
                     session.peer = await self._write_peer_option(session_id, session, option.config_id, option.value)
         else:
             session.override = selection.initial(initial)
         session.options = await self._config_options(thread.configuration, session=session, model=selection)
         session.setup = SessionInfoUpdate(title=thread.title, updated_at=thread.updated_at.isoformat())
-        if replay is not None:
-            await self._replay_history(session_id, replay.continuation_id)
         await self._detach(session_id)
         self.sessions[session_id] = session
 
@@ -697,6 +723,23 @@ class AcpAgent:
                     {"message": "Finish active runs and resolve pending decisions before reopening."}
                 )
             if fork:
+                patch = {}
+                agent_id = initial_host_value(initial, AGENT)
+                profile = initial_host_value(initial, ENVIRONMENT)
+                _check_agent_environment(
+                    agent_id or thread.configuration.agent_source.id,
+                    profile or thread.configuration.environment_profile_id,
+                )
+                if agent_id is not None:
+                    source = await self.app.current_configuration()
+                    if source is None or (agent_id not in source.agents and agent_id not in source.acp_agents):
+                        raise RequestError.invalid_params({"message": "Choose a configured Agent."})
+                    patch.update(agent_id=agent_id, default_model_id=None, model_controls=ModelControlSelection())
+                if profile is not None:
+                    if not any(item.profile_id == profile for item in await self.app.environment_profiles()):
+                        raise RequestError.invalid_params({"message": "Choose an available Environment profile."})
+                    patch["environment_profile_id"] = profile
+                configuration_patch = ThreadConfigurationPatch.model_validate(patch) if patch else None
                 if cursor_id is None:
                     thread = await self.app.fork_thread(
                         session_id, local_roots=session.roots, default_environment="workspace"
@@ -715,13 +758,8 @@ class AcpAgent:
                         local_roots=session.roots,
                         default_environment="workspace",
                     )
-                patch = {}
-                if agent_id := initial_host_value(initial, AGENT):
-                    patch.update(agent_id=agent_id, default_model_id=None, model_controls=ModelControlSelection())
-                if profile := initial_host_value(initial, ENVIRONMENT):
-                    patch["environment_profile_id"] = profile
-                if patch:
-                    thread = await self._write_configuration(thread, ThreadConfigurationPatch.model_validate(patch))
+                if configuration_patch is not None:
+                    thread = await self._write_configuration(thread, configuration_patch)
             session.restore_view = not fork
             session.pending_decision = detail if detail.deferred_requests else None
             await self._open(session, initial, thread, replay=detail if replay else None)
@@ -806,9 +844,16 @@ class AcpAgent:
             cursor = page.next_cursor
             if cursor is None:
                 break
-        thread = (await self._saved(session_id)).thread
-        roots = thread.configuration.local_roots
-        paths = dict(zip(local_root_aliases(roots), map(Path, roots), strict=True))
+        configuration = (await self._saved(session_id)).thread.configuration
+        profile = built_in_environment_profile(configuration.environment_profile_id)
+        paths = {}
+        if (
+            profile is not None
+            and profile.adapter_key in {"a13n.native-project-root", "a13n.local-envd-project-root"}
+            and not configuration.environment_bindings
+        ):
+            roots = configuration.local_roots
+            paths = dict(zip(local_root_aliases(roots), map(Path, roots), strict=True))
         tools: dict[str, AcpTool] = {}
         attachments: set[str] = set()
         for entries in reversed(pages):
@@ -970,11 +1015,11 @@ class AcpAgent:
         self._require_session(session_id)
         mode = self.sessions[session_id].mode
         if self.slash_commands and (command := slash_command(prompt)) is not None:
-            name, args = command
-            if name != "goal" or not args or args in (["status"], ["cancel"]):
-                return await self._prompt_command(session_id, name, args)
-            objective = " ".join(args[1:] if args[0] == "start" else args)
-            prompt = [TextContentBlock(text=objective)]
+            name, tail = command
+            if name != "goal" or tail.strip() in {"", "status", "cancel"}:
+                return await self._prompt_command(session_id, name, tail)
+            verb, *objective = tail.split(maxsplit=1)
+            prompt = [TextContentBlock(text=(objective[0] if objective else "") if verb == "start" else tail)]
             mode = "goal"
         parts = composer_parts(prompt)
         profile = _profile(kwargs)
@@ -989,15 +1034,19 @@ class AcpAgent:
             raise RequestError.invalid_request(
                 {"message": "An ACP turn is already open; use _session/steering or wait for session/prompt to finish."}
             )
-        turn = self.turns[session_id] = _Turn(turn_id)
         session = self.sessions[session_id]
+        message = ComposerInput(parts=parts)
+        if mode == "goal" and not message.text.strip():
+            raise RequestError.invalid_params({"message": "A Goal requires a task description."})
+        turn = self.turns[session_id] = _Turn(turn_id)
 
         def check_admission() -> None:
             if turn.cancel_requested or self.disconnected:
                 raise _PromptCancelled
 
         inputs = StrictRootInputs(turn.notifications.put_nowait)
-        message = ComposerInput(parts=parts, source_id=inputs.prompt(input_ids) if input_ids else None)
+        if input_ids:
+            message = replace(message, source_id=inputs.prompt(input_ids))
         result = None
         try:
             async with self.app.watch_thread(root_thread_id=session_id) as watch:
@@ -1025,6 +1074,9 @@ class AcpAgent:
                     on_admitted=lambda receipt: setattr(turn, "receipt", receipt),
                     before_admit=check_admission,
                 )
+                if mode == "goal" and session.mode == "goal":
+                    session.mode = "normal"
+                    await self.client.session_update(session_id, schema.CurrentModeUpdate(current_mode_id="normal"))
                 if turn.cancel_requested and not self.disconnected:
                     self._request_stop(turn)
                 result = await self._stream(session_id, turn, watch.events)
@@ -1124,14 +1176,14 @@ class AcpAgent:
                 del self.turns[session_id]
                 turn.done.set()
 
-    async def _prompt_command(self, session_id: str, name: str, args: list[str]) -> PromptResponse:
+    async def _prompt_command(self, session_id: str, name: str, tail: str) -> PromptResponse:
         if session_id in self.turns or session_id in self.changing:
             raise RequestError.invalid_request(
                 {"message": "An ACP turn is already open; use _session/steering or wait for session/prompt to finish."}
             )
         turn = self.turns[session_id] = _Turn(None)
         try:
-            data, markdown = await self._command(session_id, turn, name, args)
+            data, markdown = await self._command(session_id, turn, name, tail)
             if turn.cancel_requested or self.disconnected:
                 return PromptResponse(stop_reason="cancelled")
             message_id = f"inspect-{uuid4().hex}"
@@ -1155,9 +1207,10 @@ class AcpAgent:
             del self.turns[session_id]
             turn.done.set()
 
-    async def _command(self, session_id: str, turn: _Turn, name: str, args: list[str]) -> tuple[dict[str, Any], str]:
+    async def _command(self, session_id: str, turn: _Turn, name: str, tail: str) -> tuple[dict[str, Any], str]:
         if name == "compact":
-            return await self._compact(session_id, turn, " ".join(args))
+            return await self._compact(session_id, turn, tail)
+        args = tail.split(maxsplit=2) if name == "executions" else tail.split()
         if name in {"clear", "goal"}:
             detail = await self.app.get_thread(session_id)
             if name == "clear":
@@ -1192,7 +1245,7 @@ class AcpAgent:
                     raise RequestError.invalid_params({"message": "Choose a pending question execution."})
                 try:
                     question = AskUserQuestionRequest.model_validate(execution.external.arguments)
-                    answer = validate_user_question_result(question, json.loads(" ".join(args[2:])))
+                    answer = validate_user_question_result(question, json.loads(args[2]))
                 except ValueError as exc:
                     raise RequestError.invalid_params({"message": "Supply the question answers as JSON."}) from exc
                 result = await self.app.respond_tool_execution(
@@ -1206,8 +1259,8 @@ class AcpAgent:
                 )
             return {"executionId": result.execution_id}, f"Updated execution {result.execution_id}."
         if name == "btw":
-            question = " ".join(args)
-            if not question or len(question) > 32000:
+            question = tail
+            if not question.strip() or len(question) > 32000:
                 raise RequestError.invalid_params({"message": "Usage: /btw question (maximum 32000 characters)"})
 
             async def answer_side() -> str:
@@ -1234,16 +1287,7 @@ class AcpAgent:
                     await self.app.close_side(session_id, side_id)
                 return ""
 
-            job = asyncio.create_task(answer_side())
-            stop = asyncio.create_task(turn.cancel_signal.wait())
-            try:
-                async with asyncio.timeout(120):
-                    done, _ = await asyncio.wait((job, stop), return_when=asyncio.FIRST_COMPLETED)
-                    return {}, job.result() if job in done else ""
-            finally:
-                job.cancel()
-                stop.cancel()
-                await asyncio.gather(job, stop, return_exceptions=True)
+            return {}, (await turn.until_cancelled(answer_side(), timeout=120)) or ""
         return await self._inspection(session_id).command(name, args)
 
     async def _compact(self, session_id: str, turn: _Turn, instruction: str) -> tuple[dict[str, Any], str]:
@@ -1304,6 +1348,7 @@ class AcpAgent:
                 observer = asyncio.create_task(self._collect_saved_decisions(session_id, session, detail))
                 session.observers.add(observer)
                 observer.add_done_callback(session.observers.discard)
+            await self._dispatch_inputs(session_id)
 
     def _turn_capabilities(
         self, session_id: str, session: _Session, turn: _Turn
@@ -1343,11 +1388,17 @@ class AcpAgent:
                 turn.approvals.discard(answer)
         elif request.tool_name == "ask_user_question" and self.interactions.form:
             try:
-                question = AskUserQuestionRequest.model_validate(request.arguments)
-                async with asyncio.timeout(300):
-                    value = await self.interactions.ask_questions(
+                question = (
+                    AskUserQuestionRequest.model_validate_json(request.arguments)
+                    if isinstance(request.arguments, str)
+                    else AskUserQuestionRequest.model_validate(request.arguments)
+                )
+                value = await turn.until_cancelled(
+                    self.interactions.ask_questions(
                         self.client, session_id, request.request_id, question, active=active
-                    )
+                    ),
+                    timeout=300,
+                )
                 if value is not None and active():
                     return ExternalToolResult.model_validate({"request_id": request.request_id, "result": value})
             except (ValidationError, TimeoutError, ConnectionError, RequestError):
@@ -1455,6 +1506,7 @@ class AcpAgent:
             except LivePresentationError:
                 # Summary hints can be coalesced; refresh directly after a gap.
                 for session_id in tuple(self.sessions):
+                    await _finish_read_on_cancel(self._dispatch_inputs(session_id))
                     await _finish_read_on_cancel(self._refresh_session(session_id))
             except (ConnectionError, BrokenPipeError):
                 break
@@ -1580,27 +1632,30 @@ class AcpAgent:
             if self.sessions.get(session_id) is not session:
                 return
             options = await self._config_options(thread.configuration, session=session, model=selection)
-            if session.options != options:
-                await self.client.session_update(session_id, ConfigOptionUpdate(config_options=[*options]))
-                session.options = options
+            await self._publish_options(session_id, session, options)
+
+    async def _publish_options(self, session_id: str, session: _Session, options: list[ConfigOption]) -> None:
+        if session.options != options and not self.disconnected and self.sessions.get(session_id) is session:
+            session.options = options
+            await self.client.session_update(session_id, ConfigOptionUpdate(config_options=options))
 
     async def _dispatch_inputs(self, session_id: str) -> None:
         session = self.sessions.get(session_id)
         if self.unattended or self.disconnected or session is None:
             return
-        turn = self.turns.get(session_id)
-        if turn is not None:
-            for request in await self.app.mcp_input_requests(session_id):
-                if request.state != "pending" or request.request_id in session.requests:
-                    continue
-                if request.thread_id != session_id or request.run_id is None:
-                    continue
-                session.requests.add(request.request_id)
-                task = asyncio.create_task(self._dispatch_input(session_id, session, turn, request))
-                session.observers.add(task)
-                task.add_done_callback(session.observers.discard)
+        for request in await self.app.mcp_input_requests(session_id):
+            if request.state != "pending" or request.request_id in session.requests or request.run_id is None:
+                continue
+            turn = self.turns.get(session_id) if request.thread_id == session_id else None
+            if request.thread_id == session_id and turn is None:
+                continue
+            # The App has already limited this list to the root and its descendants.
+            session.requests.add(request.request_id)
+            task = asyncio.create_task(self._dispatch_input(session_id, session, turn, request))
+            session.observers.add(task)
+            task.add_done_callback(session.observers.discard)
         if self.interactions.form:
-            for execution in await self.app.tool_executions(session_id):
+            for execution in await self.app.tool_executions(session_id, kind="external", active=True, limit=100):
                 external = execution.external
                 if (
                     not isinstance(external, ExternalQuestionView)
@@ -1618,27 +1673,36 @@ class AcpAgent:
                 task.add_done_callback(session.observers.discard)
 
     async def _dispatch_input(
-        self, session_id: str, session: _Session, turn: _Turn, request: McpInputRequestView
+        self, session_id: str, session: _Session, turn: _Turn | None, request: McpInputRequestView
     ) -> None:
         def active() -> bool:
             return (
                 not self.disconnected
                 and self.sessions.get(session_id) is session
-                and self.turns.get(session_id) is turn
-                and not turn.cancel_requested
+                and (turn is None or (self.turns.get(session_id) is turn and not turn.cancel_requested))
             )
+
+        def before_resolve() -> None:
+            if not active():
+                raise HarnessUiError("The ACP input is no longer active.", code="mcp_input_stale")
 
         try:
             response = await self.interactions.respond(self.client, session_id, request, active=active)
             if active():
                 try:
-                    await self.app.respond_mcp_input(session_id, request.request_id, response)
-                except HarnessUiError:
+                    await self.app.respond_mcp_input(
+                        session_id, request.request_id, response, before_resolve=before_resolve
+                    )
+                except HarnessUiError as exc:
                     # Invalid client responses must not leave the tool waiting for the full deadline.
-                    with suppress(HarnessUiError):
-                        await self.app.respond_mcp_input(
-                            session_id, request.request_id, McpInputResponse(action="cancel")
-                        )
+                    if exc.code == "mcp_input_invalid":
+                        with suppress(HarnessUiError):
+                            await self.app.respond_mcp_input(
+                                session_id,
+                                request.request_id,
+                                McpInputResponse(action="cancel"),
+                                before_resolve=before_resolve,
+                            )
         finally:
             session.requests.discard(request.request_id)
 
@@ -1730,28 +1794,30 @@ class AcpAgent:
                 return ToolDenied()
             session = self.sessions[session_id]
             key = (tool.tool_id or call.tool_name, call.tool_name)
-            if key in session.permission_rules:
+            reviewed = "toolReview" in metadata
+            if not reviewed and key in session.permission_rules:
                 return ToolApproved() if session.permission_rules[key] else ToolDenied()
-            response = await asyncio.wait_for(
-                self.client.request_permission(
-                    session_id,
-                    tool.approval(metadata),
-                    [
-                        PermissionOption(option_id="allow-once", name="Allow once", kind="allow_once"),
-                        PermissionOption(option_id="reject-once", name="Reject once", kind="reject_once"),
+            options = [
+                PermissionOption(option_id="allow-once", name="Allow once", kind="allow_once"),
+                PermissionOption(option_id="reject-once", name="Reject once", kind="reject_once"),
+            ]
+            if not reviewed:
+                options.extend(
+                    (
                         PermissionOption(option_id="allow-always", name="Allow for this session", kind="allow_always"),
                         PermissionOption(
                             option_id="reject-always", name="Reject for this session", kind="reject_always"
                         ),
-                    ],
-                ),
-                timeout=300,
+                    )
+                )
+            response = await asyncio.wait_for(
+                self.client.request_permission(session_id, tool.approval(metadata), options), timeout=300
             )
             outcome = response.outcome
             if not turn.cancel_requested and not self.disconnected and outcome.outcome == "selected":
-                if outcome.option_id in {"allow-always", "reject-always"}:
+                if not reviewed and outcome.option_id in {"allow-always", "reject-always"}:
                     session.permission_rules[key] = outcome.option_id == "allow-always"
-                if outcome.option_id in {"allow-once", "allow-always"}:
+                if outcome.option_id == "allow-once" or (not reviewed and outcome.option_id == "allow-always"):
                     return ToolApproved()
             return ToolDenied()
 
@@ -1918,25 +1984,30 @@ class AcpAgent:
         self._require_initialized()
         roots = _roots(cwd, additional_directories)
         peer: tuple[AcpOption, ...] = ()
+        session: _Session | None = None
         try:
             if session_id is not None:
                 detail = await self._saved(session_id)
                 _match_cwd(detail.thread, roots[0])
                 configuration = detail.thread.configuration
+                if (opened := self.sessions.get(session_id)) is not None and roots == opened.roots:
+                    session = opened
                 if configuration.agent_source.kind == "acp_agent":
-                    peer = await self.app.cached_inbound_acp_options(
-                        session_id,
-                        self.sessions[session_id].scope
-                        if session_id in self.sessions and roots == self.sessions[session_id].roots
-                        else InboundAcpScope(
-                            EnvironmentSelectionPatch(local_roots=roots, default_environment="workspace")
-                        ),
+                    peer = (
+                        session.peer
+                        if session is not None
+                        else await self.app.cached_inbound_acp_options(
+                            session_id,
+                            InboundAcpScope(
+                                EnvironmentSelectionPatch(local_roots=roots, default_environment="workspace")
+                            ),
+                        )
                     )
             else:
                 configuration = await self._creation_configuration(
                     Path(roots[0]), replace(self.defaults, local_roots=roots, default_environment="workspace")
                 )
-            options = await self._config_options(configuration, peer=peer)
+            options = await self._config_options(configuration, session=session, peer=peer)
         except HarnessUiError as exc:
             raise _app_error(exc) from exc
         external = configuration is not None and configuration.agent_source.kind == "acp_agent"
@@ -1983,12 +2054,18 @@ class AcpAgent:
                     )
                     thread = await self._write_configuration(thread, patch)
                     if config_id == AGENT:
-                        session.override = RunModelOverrides()
-                    session.peer = (
-                        await self.app.prepare_inbound_acp(session_id, session.scope)
-                        if thread.configuration.agent_source.kind == "acp_agent"
-                        else ()
-                    )
+                        session.override = AcpRunModelOverrides()
+                    session.peer = ()
+                    session.exclusions = None
+                    try:
+                        if thread.configuration.agent_source.kind == "acp_agent":
+                            session.peer = await self.app.prepare_inbound_acp(session_id, session.scope)
+                    except HarnessUiError:
+                        await self._publish_options(
+                            session_id, session, await self._config_options(thread.configuration, session=session)
+                        )
+                        await self._publish_commands(session_id, session)
+                        raise
                 elif thread.configuration.agent_source.kind == "acp_agent":
                     session.peer = await self._write_peer_option(session_id, session, config_id, value)
                 else:
@@ -2005,14 +2082,14 @@ class AcpAgent:
                     if "model_id" in selected.model_fields_set:
                         patch = ThreadConfigurationPatch(default_model_id=selected.model_id, model_controls=controls)
                     thread = await self._write_configuration(thread, patch)
-                    session.override = RunModelOverrides()
+                    session.override = AcpRunModelOverrides()
                 updated = await self._config_options(thread.configuration, session=session)
             except HarnessUiError as exc:
                 raise _app_error(exc) from exc
             session.exclusions = None
-            if session.options != updated:
-                session.options = updated
-                await self.client.session_update(session_id, ConfigOptionUpdate(config_options=updated))
+            await self._publish_options(session_id, session, updated)
+            if config_id == AGENT:
+                await self._publish_commands(session_id, session)
             return SetSessionConfigOptionResponse(config_options=updated)
 
     async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -2677,15 +2754,12 @@ class AcpAgent:
             operation_id = event.get("operation_id")
             summary = event.get("summary")
             if isinstance(operation_id, str) and operation_id and isinstance(summary, str):
-                status = turn.compactions.get(operation_id, "in_progress")
-                await self.client.session_update(
-                    session_id,
-                    SessionUpdateCompactionUpdate(
-                        compaction_id=operation_id,
-                        status=status,
-                        summary=[TextContentBlock(type="text", text=summary)],
-                    ),
-                )
+                previous = turn.compactions.get(operation_id)
+                update = (
+                    previous or SessionUpdateCompactionUpdate(compaction_id=operation_id, status="in_progress")
+                ).model_copy(update={"summary": [TextContentBlock(text=summary)]})
+                turn.compactions[operation_id] = update
+                await self.client.session_update(session_id, update)
             return
         native = event.get("payload") if isinstance(event, dict) else None
         if not isinstance(native, dict):
@@ -2725,6 +2799,10 @@ class AcpAgent:
             return
         if name == "a13n.harness.context":
             event_type = native.get("type")
+            operation_id = native.get("operation_id")
+            previous = turn.compactions.get(operation_id) if isinstance(operation_id, str) else None
+            if previous is not None and previous.status in {"completed", "failed"}:
+                return
             if event_type in {"compaction_started", "compaction_completed"}:
                 turn.usage.invalidate_context()
                 turn.reported_usage = None
@@ -2738,37 +2816,29 @@ class AcpAgent:
                     tool.diff = None
             if not self.client_supports_compaction:
                 return
-            operation_id = native.get("operation_id")
             if isinstance(operation_id, str) and operation_id:
-                if event_type == "compaction_started":
-                    if operation_id in turn.compactions:
-                        return
-                    turn.compactions[operation_id] = "in_progress"
-                    await self.client.session_update(
-                        session_id,
-                        SessionUpdateCompactionUpdate(compaction_id=operation_id, status="in_progress"),
-                    )
+                if event_type == "compaction_started" and previous is None:
+                    update = SessionUpdateCompactionUpdate(compaction_id=operation_id, status="in_progress")
                 elif event_type == "compaction_completed":
-                    turn.compactions[operation_id] = "completed"
-                    await self.client.session_update(
-                        session_id,
-                        SessionUpdateCompactionUpdate(compaction_id=operation_id, status="completed"),
+                    update = SessionUpdateCompactionUpdate(
+                        compaction_id=operation_id, status="completed", summary=previous.summary if previous else None
                     )
                 elif event_type == "compaction_failed":
-                    turn.compactions[operation_id] = "failed"
                     parts = [
                         part
                         for part in (native.get("error_code"), native.get("reason"))
                         if isinstance(part, str) and part
                     ]
-                    await self.client.session_update(
-                        session_id,
-                        SessionUpdateCompactionUpdate(
-                            compaction_id=operation_id,
-                            status="failed",
-                            error=": ".join(parts) if parts else None,
-                        ),
+                    update = SessionUpdateCompactionUpdate(
+                        compaction_id=operation_id,
+                        status="failed",
+                        summary=previous.summary if previous else None,
+                        error=": ".join(parts) if parts else None,
                     )
+                else:
+                    return
+                turn.compactions[operation_id] = update
+                await self.client.session_update(session_id, update)
             return
         if native.get("type") == "task_changed" and name == "a13n.harness.state":
             task = TaskChangedPayload.model_validate(native).task
@@ -2841,7 +2911,7 @@ class AcpAgent:
             used is not None
             and size is not None
             and usage is not None
-            and (report_view is not None or turn.reported_usage != (used, size, amount))
+            and (report_view is not None or turn.reported_usage != (used, size, amount, turn.peer_cost))
         ):
             number = float(amount) if amount is not None else None
             cost = (
@@ -2853,7 +2923,7 @@ class AcpAgent:
                 session_id, UsageUpdate(used=used, size=size, cost=cost, field_meta={PROFILE: meta})
             )
             turn.usage.reported_context = context.record_id
-            turn.reported_usage = used, size, amount
+            turn.reported_usage = used, size, amount, turn.peer_cost
         elif report_view is not None:
             await self.client.ext_notification(
                 "a13n/usage_report", {"sessionId": session_id, "version": PROFILE_VERSION, **meta}

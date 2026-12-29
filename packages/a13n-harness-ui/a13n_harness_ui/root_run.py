@@ -1516,7 +1516,7 @@ class RootRunCoordinator:
                     before_remote_offer=before_remote_offer,
                 )
                 delivery: InputDelivery = "accepted" if result.accepted else result.delivery or "not_delivered"
-                offer.settle(delivery)
+                inputs.settle_steer(input_id, delivery)
                 return await asyncio.shield(offer.completion)
             if operation.input_files is not None:
                 message = await operation.input_files.prepare(message, stream.context.environment)

@@ -87,11 +87,11 @@ def available_commands() -> list[AvailableCommand]:
     ]
 
 
-def slash_command(prompt: Sequence[object]) -> tuple[str, list[str]] | None:
+def slash_command(prompt: Sequence[object]) -> tuple[str, str] | None:
     if len(prompt) == 1 and isinstance(block := prompt[0], TextContentBlock):
         tokens = block.text.lstrip().split(maxsplit=1)
         if tokens and tokens[0].startswith("/") and (name := tokens[0][1:]) in _COMMANDS:
-            return name, tokens[1].split() if len(tokens) == 2 else []
+            return name, tokens[1] if len(tokens) == 2 else ""
     return None
 
 
