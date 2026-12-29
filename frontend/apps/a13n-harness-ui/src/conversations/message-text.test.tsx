@@ -155,6 +155,16 @@ it("renders escaped path labels as single links without KaTeX", () => {
   expect(view.container.querySelector(".katex")).toBeNull();
 });
 
+it("keeps inline LaTeX inside a single clickable link", () => {
+  const view = render(
+    <MessageText text={String.raw`[Theorem \(x^2\)](https://example.com)`} />,
+  );
+  const link = screen.getByRole("link", { name: /^Theorem/ });
+  expect(link.getAttribute("href")).toBe("https://example.com");
+  expect(link.querySelector(".katex annotation")?.textContent).toBe("x^2");
+  expect(view.container.querySelector(".katex-display")).toBeNull();
+});
+
 it("recovers from incomplete streamed math and keeps malformed formulas readable", () => {
   const view = render(<MessageText text={"Before $\\frac{1}"} />);
   expect(view.container.textContent).toContain("Before");

@@ -50,7 +50,11 @@ const pathExtension: Tokenizer = function (effects, ok, nok) {
 
 const tokenize: Tokenizer = function (effects, ok, nok) {
   const context = this;
-  const { previous } = context;
+  const { events, previous } = context;
+  const atLineStart =
+    previous === null ||
+    lineEnding(previous) ||
+    events.at(-1)?.[1].type === "linePrefix";
   let math: ReturnType<typeof effects.enter>;
   let closing: Code;
   return start;
@@ -63,23 +67,25 @@ const tokenize: Tokenizer = function (effects, ok, nok) {
   }
 
   function opening(code: Code): State | undefined {
-    if (code === 91) {
-      if (previous !== null && !lineEnding(previous)) return nok(code);
+    const display = code === 91;
+    if (display) {
+      if (!atLineStart) return nok(code);
     } else if (code !== 40 || previous === 46 || pathCharacter(previous)) {
       return nok(code);
     }
-    // An open label is still tentative at this point. Give CommonMark the
-    // escapes so it can finish resolving inline and reference links/images.
+    // Image alt text stays literal, and link labels can contain inline but
+    // not display math. A tentative link opener can also be prose like [0, 1).
     if (
-      context.events.some(
+      events.some(
         ([, token]) =>
-          (token.type === "labelLink" || token.type === "labelImage") &&
+          (token.type === "labelImage" ||
+            (display && token.type === "labelLink")) &&
           !token._balanced,
       )
     ) {
       return nok(code);
     }
-    closing = code === 40 ? 41 : 93;
+    closing = display ? 93 : 41;
     effects.consume(code);
     return body;
   }
