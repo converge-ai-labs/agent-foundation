@@ -1489,9 +1489,16 @@ class AcpAgent:
         )
 
     async def watch_session_info(self) -> None:
+        recover = False
         while not self.disconnected:
             try:
                 async with self.app.summary_events() as subscription:
+                    if recover:
+                        # Retain hints published while the recovery reads are in flight.
+                        for session_id in tuple(self.sessions):
+                            await _finish_read_on_cancel(self._dispatch_inputs(session_id))
+                            await _finish_read_on_cancel(self._refresh_session(session_id))
+                        recover = False
                     async for event in subscription:
                         if event.thread_id is not None and event.thread_id in self.sessions:
                             if event.kind in {"thread", "root_operation", "child_execution", "tool_execution"}:
@@ -1504,11 +1511,8 @@ class AcpAgent:
                             for session_id in tuple(self.sessions):
                                 await _finish_read_on_cancel(self._refresh_session(session_id))
             except LivePresentationError:
-                # Summary hints can be coalesced; refresh directly after a gap.
-                for session_id in tuple(self.sessions):
-                    await _finish_read_on_cancel(self._dispatch_inputs(session_id))
-                    await _finish_read_on_cancel(self._refresh_session(session_id))
-            except (ConnectionError, BrokenPipeError):
+                recover = True
+            except ConnectionError:
                 break
             else:
                 break
@@ -1990,19 +1994,20 @@ class AcpAgent:
                 detail = await self._saved(session_id)
                 _match_cwd(detail.thread, roots[0])
                 configuration = detail.thread.configuration
-                if (opened := self.sessions.get(session_id)) is not None and roots == opened.roots:
-                    session = opened
+                opened = self.sessions.get(session_id)
+                if opened is not None and roots != opened.roots:
+                    opened = None
                 if configuration.agent_source.kind == "acp_agent":
-                    peer = (
-                        session.peer
-                        if session is not None
-                        else await self.app.cached_inbound_acp_options(
-                            session_id,
-                            InboundAcpScope(
-                                EnvironmentSelectionPatch(local_roots=roots, default_environment="workspace")
-                            ),
+                    scope = (
+                        opened.scope
+                        if opened is not None
+                        else InboundAcpScope(
+                            EnvironmentSelectionPatch(local_roots=roots, default_environment="workspace")
                         )
                     )
+                    peer = await self.app.cached_inbound_acp_options(session_id, scope)
+                elif configuration.agent_source.kind == "agent":
+                    session = opened
             else:
                 configuration = await self._creation_configuration(
                     Path(roots[0]), replace(self.defaults, local_roots=roots, default_environment="workspace")

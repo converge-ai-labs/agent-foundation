@@ -67,7 +67,7 @@ async def scripted(model, messages, info):
         yield "child work is done"
         return
     if "start background" in history:
-        with Path("model-requests").open("a") as requests:
+        with Path("model-requests").open("a", encoding="utf-8") as requests:
             requests.write("request\n")
         if "follow up" in history:
             yield f"follow-up shell={history.count('Tool notification · shell_exec')} child={history.count('Subagent result · explorer')}"

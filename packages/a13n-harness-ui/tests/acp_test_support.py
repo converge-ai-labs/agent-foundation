@@ -236,7 +236,8 @@ async def _in_process_agent(
                 connection = agent_connection(agent, server_writer, server_reader)
                 info = asyncio.create_task(agent.watch_session_info())
                 try:
-                    await connection.listen()
+                    with suppress(BrokenPipeError, ConnectionResetError):
+                        await connection.listen()
                 finally:
                     agent.disconnect()
                     server_writer.transport.abort()

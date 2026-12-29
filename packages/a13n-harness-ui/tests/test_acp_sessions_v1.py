@@ -14,6 +14,7 @@ from a13n_harness_ui.acp_server import AcpAgent
 from a13n_harness_ui.acp_tools import AcpTool
 from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
 from a13n_harness_ui.settings_loader import load_harness_ui_settings
+from a13n_harness_ui.surfaces import ThreadConfigurationMutationInput, ThreadConfigurationPatch
 from acp import RequestError, schema
 from pydantic_ai import BinaryContent
 from pydantic_ai.models.function import FunctionModel
@@ -687,11 +688,46 @@ async def test_setup_defaults_override_saved_model_and_effort_without_rewriting_
             assert reply["_meta"][PROFILE]["finalOutput"] == expected[2]
 
 
-def _configure_peer(path):
-    (path.parent / "acp_agents").mkdir()
-    (path.parent / "acp_agents/peer.yaml").write_text(
-        'schema_version: "1"\nkind: acp_agent\nid: acp-peer\nname: Peer\ncommand: unused-for-this-test\n'
+def _configure_peer(path, peer_id="acp-peer"):
+    directory = path.parent / "acp_agents"
+    directory.mkdir(exist_ok=True)
+    (directory / f"{peer_id}.yaml").write_text(
+        f'schema_version: "1"\nkind: acp_agent\nid: {peer_id}\nname: {peer_id}\ncommand: unused-for-this-test\n',
+        encoding="utf-8",
     )
+
+
+@pytest.mark.anyio
+async def test_session_options_omit_stale_peer_catalog_after_thread_agent_changes(tmp_path, monkeypatch):
+    from a13n_harness_ui.acp_sessions import AcpOption
+
+    path = await _seed(tmp_path, monkeypatch)
+    _configure_peer(path)
+    _configure_peer(path, "acp-other")
+    source = await load_harness_ui_settings(path, data_root=tmp_path / "data")
+    catalog = (AcpOption(id="first-only", name="First Peer Only", value=True),)
+    async with open_harness_ui_app(source.settings, configuration_path=source.path) as app:
+        monkeypatch.setattr(app, "prepare_inbound_acp", AsyncMock(return_value=catalog))
+        agent = AcpAgent(app)
+        agent.on_connect(AsyncMock())
+        await agent.initialize(1)
+        setup = await agent.new_session(
+            str(tmp_path), config_options=[schema.InitialSessionConfigOption2(config_id="agent", value="acp-peer")]
+        )
+        assert any(option.id == "first-only" for option in setup.config_options or [])
+        sid = setup.session_id
+        version = (await app.get_thread(sid)).thread.configuration.version
+        await app.patch_thread_configuration(
+            thread_id=sid,
+            mutation=ThreadConfigurationMutationInput(
+                expected_version=version, patch=ThreadConfigurationPatch(agent_id="acp-other")
+            ),
+        )
+        assert agent.sessions[sid].peer == catalog
+        options = await agent.session_options(str(tmp_path), session_id=sid)
+        values = {option.id: option.current_value for option in options.config_options}
+        assert values["agent"] == "acp-other" and "first-only" not in values
+        assert options.field_meta == {PROFILE: {"peerOptionsKnown": False}}
 
 
 @pytest.mark.anyio

@@ -33,14 +33,15 @@ def _peer_resource(root: Path, command: str, args: list[str]) -> None:
                 "command": command,
                 "args": args,
             }
-        )
+        ),
+        encoding="utf-8",
     )
 
 
 def _config(root: Path, command: str, args: list[str]) -> Path:
     _peer_resource(root, command, args)
     config = root / "a13n-harness-ui.yaml"
-    config.write_text('schema_version: "1"\ndefaults: {agent: acp-peer}\n')
+    config.write_text('schema_version: "1"\ndefaults: {agent: acp-peer}\n', encoding="utf-8")
     return config
 
 
@@ -124,7 +125,8 @@ _MODEL = Path(__file__).parent / "fixtures/inbound_acp_model.py"
 
 def _native_entrypoint():
     entrypoint = (
-        _FAKE.removesuffix("main()\n") + f"exec(compile(Path({str(_MODEL)!r}).read_text(), {str(_MODEL)!r}, 'exec'))\n"
+        _FAKE.removesuffix("main()\n")
+        + f"exec(compile(Path({str(_MODEL)!r}).read_text(encoding='utf-8'), {str(_MODEL)!r}, 'exec'))\n"
         "codex.SubscriptionCodexModel = create_model\nmain()\n"
     )
     return sys.executable, "-c", entrypoint
@@ -144,10 +146,10 @@ _NESTED_HOST = (
 
 
 def _native_tools(config, mode):
-    document = yaml.safe_load(config.read_text())
+    document = yaml.safe_load(config.read_text(encoding="utf-8"))
     document["tools"]["ask_user_question_mode"] = mode
     document["subagents"] = {"include": ["explorer"]}
-    config.write_text(yaml.safe_dump(document))
+    config.write_text(yaml.safe_dump(document), encoding="utf-8")
 
 
 async def _assert_permissions(rpc, session, *, unattended=False):
@@ -247,7 +249,8 @@ async def choose(ctx: Context) -> str:
     return f"answer:{answer.data}" if answer.action == "accept" else answer.action
 
 server.run(show_banner=False)
-"""
+""",
+        encoding="utf-8",
     )
     return [
         {
@@ -389,16 +392,17 @@ async def _assert_background(rpc, tmp_path):
             }
             await rpc.send_bytes(json.dumps(answer).encode() + b"\n")
     assert frame["result"]["_meta"][PROFILE]["finalOutput"] == "both started"
-    assert (tmp_path / "model-requests").read_text().splitlines() == ["request", "request"]
+    assert (tmp_path / "model-requests").read_text(encoding="utf-8").splitlines() == ["request", "request"]
     (tmp_path / "release-background").touch()
-    notices = []
+    execution_ids: set[str] = set()
     async with asyncio.timeout(25):
-        while len(notices) < 2:
+        while len(execution_ids) < 2:
             frame = await rpc.receive()
-            update = frame.get("params", {}).get("update", {})
-            if update.get("title") == "Background result available":
-                notices.append(update)
-    assert (tmp_path / "model-requests").read_text().splitlines() == ["request", "request"]
+            params = frame.get("params", {})
+            update = params.get("update", {})
+            if params.get("sessionId") == session and update.get("title") == "Background result available":
+                execution_ids.add(update["_meta"][PROFILE]["executionId"])
+    assert (tmp_path / "model-requests").read_text(encoding="utf-8").splitlines() == ["request", "request"]
     result, frames = await _request(
         rpc, "session/prompt", 4, sessionId=session, prompt=[{"type": "text", "text": "/executions"}]
     )
@@ -431,6 +435,8 @@ async def _assert_fixture_peer(rpc, tmp_path):
     assert flag != "agent"
     changed, _ = await _request(rpc, "session/set_config_option", 22, sessionId=session, configId=flag, value=True)
     assert _options(changed)[flag] is True
+    options, _ = await _request(rpc, "session/options", 25, cwd=cwd, sessionId=session)
+    assert options["_meta"][PROFILE]["peerOptionsKnown"] and _options(options)[flag] is True
     result, frames = await _request(
         rpc, "session/prompt", 23, sessionId=session, prompt=[{"type": "text", "text": "wire catalog"}]
     )
@@ -516,7 +522,9 @@ async def test_stdio_interactive_native_and_fixture_peer(tmp_path, monkeypatch, 
     _peer_resource(config.parent, sys.executable, [str(_PEER), str(tmp_path / "peer-started")])
     skill = tmp_path / ".agents" / "skills" / "wire-workflow"
     skill.mkdir(parents=True)
-    (skill / "SKILL.md").write_text("---\nname: wire-workflow\ndescription: Wire test skill.\n---\nWorkflow steps.\n")
+    (skill / "SKILL.md").write_text(
+        "---\nname: wire-workflow\ndescription: Wire test skill.\n---\nWorkflow steps.\n", encoding="utf-8"
+    )
     async with _wire(
         config,
         tmp_path,
@@ -611,4 +619,4 @@ async def test_nested_stdio_rejects_a_cycle_on_the_same_data_root(tmp_path, migr
         await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
         reply, _ = await rpc.response(2)
         assert reply["error"]["data"]["code"] == "acp_launch_failed", reply
-        assert "Recursive Harness UI ACP instance" in report.read_text()
+        assert "Recursive Harness UI ACP instance" in report.read_text(encoding="utf-8")
