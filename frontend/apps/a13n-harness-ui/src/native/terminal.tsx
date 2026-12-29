@@ -79,6 +79,7 @@ export function TerminalPanel({
   const terminalBinding = useWorkbenchShortcut("terminal");
   const newTerminal = useRef<HTMLButtonElement>(null);
   const activeTab = useRef<HTMLButtonElement>(null);
+  const activeTabItem = useRef<HTMLSpanElement>(null);
   const sessionBar = useRef<HTMLDivElement>(null);
   const cancelClose = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -108,7 +109,8 @@ export function TerminalPanel({
   );
   const deleting = useRef(deletingIds);
   const pending = !!closing && deletingIds.has(closing.item.terminal_id);
-  const [error, setError] = useState<unknown>(null);
+  const [createError, setCreateError] = useState<unknown>(null);
+  const [closeError, setCloseError] = useState<unknown>(null);
   const [visited, setVisited] = useState<string[]>([]);
   const handledRequest = useRef<TerminalRequest | undefined>(undefined);
   const created = useRef<string | null>(null);
@@ -116,26 +118,24 @@ export function TerminalPanel({
     void queries.invalidateQueries({ queryKey: terminalSessionsKey });
   const refreshExplicitly = async () => {
     const recoverCreate = createUncertain;
+    setCloseError(null);
     try {
       await sessions.refetch({ throwOnError: true, cancelRefetch: false });
       if (recoverCreate) setCreateUncertain(false);
-      setError(null);
+      setCreateError(null);
     } catch {
       // The list query owns its error and keeps creation locked on failure.
     }
   };
   const projectSessions =
     sessions.data?.filter(
-      (item) => !!projectId && item.project_id === projectId,
+      (item) =>
+        !!projectId && item.project_id === projectId && item.state !== "closed",
     ) ?? [];
   const selectedSession = sessions.data?.find(
     (item) => item.terminal_id === selected,
   );
-  const active =
-    selectedSession?.project_id === projectId &&
-    selectedSession.state !== "closed"
-      ? selectedSession
-      : undefined;
+  const active = projectSessions.find((item) => item.terminal_id === selected);
   const labels = sessionLabels(projectSessions, t("Terminal"));
   const canCreate = !!projectId && !!directory && !creating && !createUncertain;
   const activeId = active?.terminal_id ?? "";
@@ -161,7 +161,7 @@ export function TerminalPanel({
   }, [activeId, visible, onActive]);
   useEffect(() => {
     if (visible)
-      activeTab.current?.scrollIntoView?.({
+      activeTabItem.current?.scrollIntoView?.({
         block: "nearest",
         inline: "nearest",
       });
@@ -191,7 +191,8 @@ export function TerminalPanel({
     };
   }, [visible, projectId, sessions.data]);
   useEffect(() => {
-    if (!createUncertain) setError(null);
+    if (!createUncertain) setCreateError(null);
+    setCloseError(null);
     // On a Project switch the old confirmation no longer owns the view.
     setClosing(null);
   }, [projectId]);
@@ -200,7 +201,7 @@ export function TerminalPanel({
       return;
     creationInFlight.current = true;
     setCreating(true);
-    setError(null);
+    setCreateError(null);
     try {
       const value = await result(
         client.POST("/api/host/terminals", {
@@ -219,7 +220,8 @@ export function TerminalPanel({
         failure.status >= 400 &&
         failure.status < 500;
       if (!rejected) setCreateUncertain(true);
-      if (!rejected || currentProject.current === projectId) setError(failure);
+      if (!rejected || currentProject.current === projectId)
+        setCreateError(failure);
     } finally {
       creationInFlight.current = false;
       setCreating(false);
@@ -235,7 +237,7 @@ export function TerminalPanel({
       return;
     handledRequest.current = request;
     if (creationInFlight.current || createUncertain) {
-      setError(blockedTerminalAction);
+      setCreateError(blockedTerminalAction);
       return;
     }
     void create(request.cwd);
@@ -260,19 +262,21 @@ export function TerminalPanel({
           throw failure;
       }
       const items = queries.getQueryData<Session[]>(terminalSessionsKey) ?? [];
-      const remaining = items.filter(
+      const projectItems = items.filter(
         (entry) =>
-          entry.terminal_id !== id &&
           entry.project_id === item.project_id &&
-          entry.state !== "closed",
+          (entry.state !== "closed" || entry.terminal_id === id),
+      );
+      const remaining = projectItems.filter(
+        (entry) => entry.terminal_id !== id,
       );
       if (
         currentProject.current === item.project_id &&
         selectedRef.current === id
       ) {
-        const index = items
-          .filter((entry) => entry.project_id === item.project_id)
-          .findIndex((entry) => entry.terminal_id === id);
+        const index = projectItems.findIndex(
+          (entry) => entry.terminal_id === id,
+        );
         choose(
           remaining[
             Math.max(
@@ -301,8 +305,8 @@ export function TerminalPanel({
             ? { ...confirmation, error: failure, uncertain }
             : value,
         );
-      } else if (!createUncertain) {
-        setError(failure);
+      } else {
+        setCloseError(failure);
       }
     } finally {
       const next = new Set(deleting.current);
@@ -317,7 +321,7 @@ export function TerminalPanel({
     if (item.state === "closed") {
       refresh();
     } else if (item.state === "exited") {
-      if (!createUncertain) setError(null);
+      setCloseError(null);
       void close(item);
     } else {
       returnFocus.current =
@@ -373,6 +377,7 @@ export function TerminalPanel({
               return (
                 <span
                   key={item.terminal_id}
+                  ref={isActive ? activeTabItem : undefined}
                   className={styles.sessionTab}
                   data-active={isActive || undefined}
                   data-exited={exited || undefined}
@@ -470,17 +475,20 @@ export function TerminalPanel({
           retry={() => void refreshExplicitly()}
         />
         {!closing && (
-          <ErrorNotice
-            inline
-            error={error}
-            message={
-              error === blockedTerminalAction
-                ? t(
-                    "Check the previous terminal action before opening another terminal.",
-                  )
-                : undefined
-            }
-          />
+          <>
+            <ErrorNotice
+              inline
+              error={createError}
+              message={
+                createError === blockedTerminalAction
+                  ? t(
+                      "Check the previous terminal action before opening another terminal.",
+                    )
+                  : undefined
+              }
+            />
+            <ErrorNotice inline error={closeError} />
+          </>
         )}
         {statusNotice && (
           <p className={styles.statusNotice} role="status">
@@ -501,6 +509,7 @@ export function TerminalPanel({
           <p>
             {selected &&
             selectedSession?.project_id &&
+            selectedSession.state !== "closed" &&
             selectedSession.project_id !== projectId
               ? t(
                   "This terminal belongs to another project. Open a chat in that project to view it.",

@@ -732,6 +732,90 @@ it("cycles only the current Project's sessions without creating or ending them",
   expect(f.remove).not.toHaveBeenCalled();
 });
 
+it("hides closed sessions from tabs and cycling while keeping an unavailable selected session and the primary create action", async () => {
+  const closed = {
+    ...view,
+    terminal_id: "terminal-closed",
+    cwd: "/native/closed",
+    state: "closed" as const,
+  };
+  const other = {
+    ...view,
+    terminal_id: "terminal-other",
+    cwd: "/native/tools",
+  };
+  const f = setup([view, closed, other]);
+  const props = {
+    visible: true,
+    directory: "/native",
+    projectId: "project-one",
+    select: vi.fn(),
+    unauthorized: vi.fn(),
+  };
+  const panel = render(
+    <TerminalPanel {...props} selected={view.terminal_id} />,
+    { wrapper: f.Wrapper },
+  );
+  const group = await screen.findByRole("group", { name: "Terminal sessions" });
+  expect(within(group).queryByRole("button", { name: /closed/i })).toBeNull();
+
+  const region = screen.getByRole("region", {
+    name: "Shared native terminals",
+  });
+  fireEvent.keyDown(region, { key: "PageDown", ctrlKey: true });
+  expect(props.select).toHaveBeenLastCalledWith(other.terminal_id);
+  props.select.mockClear();
+
+  f.get.mockResolvedValue({ data: [closed] });
+  panel.rerender(<TerminalPanel {...props} selected={closed.terminal_id} />);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Refresh terminal sessions" }),
+  );
+  await screen.findByRole("heading", { name: "Open a terminal" });
+  expect(screen.queryByRole("group", { name: "Terminal sessions" })).toBeNull();
+  expect(
+    screen.getByText("This terminal session is no longer available."),
+  ).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: "New terminal" })).toHaveLength(
+    2,
+  );
+  fireEvent.keyDown(region, { key: "PageDown", ctrlKey: true });
+  expect(props.select).not.toHaveBeenCalled();
+});
+
+it("scrolls the whole newly active tab into view, including its close button", async () => {
+  const other = {
+    ...view,
+    terminal_id: "terminal-other",
+    cwd: "/native/tools",
+  };
+  const f = setup([view, other]);
+  const props = {
+    visible: true,
+    directory: "/native",
+    projectId: "project-one",
+    select: vi.fn(),
+    unauthorized: vi.fn(),
+  };
+  const panel = render(
+    <TerminalPanel {...props} selected={view.terminal_id} />,
+    { wrapper: f.Wrapper },
+  );
+  const label = await screen.findByRole("button", { name: "tools" });
+  const tab = label.parentElement!;
+  expect(
+    within(tab).getByRole("button", { name: "End session: tools" }),
+  ).toBeTruthy();
+  const scrollIntoView = vi.fn();
+  tab.scrollIntoView = scrollIntoView;
+  panel.rerender(<TerminalPanel {...props} selected={other.terminal_id} />);
+  expect(scrollIntoView).toHaveBeenCalledWith({
+    block: "nearest",
+    inline: "nearest",
+  });
+  expect(scrollIntoView.mock.contexts[0]).toBe(tab);
+});
+
 it("changes terminal size in place and resizes the PTY only with control", async () => {
   const f = setup();
   const width = vi
@@ -912,11 +996,57 @@ it("closes exited sessions without confirmation, handles 404, and preserves the 
   ).toBeTruthy();
 });
 
+it("reports an exited-session close failure without replacing or unlocking an uncertain create", async () => {
+  const f = setup([{ ...view, state: "exited", exit_code: 0 }]);
+  f.post.mockRejectedValueOnce(new Error("Create response lost"));
+  f.remove.mockRejectedValueOnce(new ApiError("Terminal close forbidden", 403));
+  render(
+    <TerminalPanel
+      visible
+      directory="/native"
+      projectId="project-one"
+      selected=""
+      select={vi.fn()}
+      unauthorized={vi.fn()}
+    />,
+    { wrapper: f.Wrapper },
+  );
+  const close = await screen.findByRole("button", {
+    name: "Close exited session: code",
+  });
+  const create = screen.getByRole("button", { name: "New terminal" });
+  fireEvent.click(create);
+  const createStatus = await screen.findByText(
+    /Refresh the session list before starting another terminal/,
+  );
+  expect(create).toHaveProperty("disabled", true);
+
+  fireEvent.click(close);
+  expect(await screen.findByText("Terminal close forbidden")).toBeTruthy();
+  expect(screen.getByText("Create response lost")).toBeTruthy();
+  expect(createStatus.isConnected).toBe(true);
+  expect(create).toHaveProperty("disabled", true);
+  expect(f.remove).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "Refresh terminal sessions" }),
+  );
+  await waitFor(() => expect(create).toHaveProperty("disabled", false));
+  expect(screen.queryByText("Terminal close forbidden")).toBeNull();
+  expect(createStatus.isConnected).toBe(false);
+});
+
 it("confirms a middle-click on a running session and selects the adjacent remaining session", async () => {
   const one = { ...view, terminal_id: "terminal-first", cwd: "/a/code" };
   const two = { ...view, terminal_id: "terminal-second", cwd: "/b/code" };
   const three = { ...two, terminal_id: "terminal-third" };
-  const sessions = [one, two, three];
+  const closed = {
+    ...view,
+    terminal_id: "terminal-closed",
+    state: "closed" as const,
+  };
+  const fourth = { ...view, terminal_id: "terminal-fourth" };
+  const sessions = [closed, one, two, three, fourth];
   const f = setup(sessions);
   const select = vi.fn();
   render(
@@ -937,7 +1067,7 @@ it("confirms a middle-click on a running session and selects the adjacent remain
   expect(f.remove).not.toHaveBeenCalled();
   const dialog = await screen.findByRole("dialog");
   f.remove.mockImplementationOnce(async () => {
-    sessions.splice(1, 1);
+    sessions.splice(2, 1);
     return { data: { ...two, state: "closed" } };
   });
   fireEvent.click(within(dialog).getByRole("button", { name: "End session" }));
