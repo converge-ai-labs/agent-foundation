@@ -20,6 +20,8 @@ it("renders both math syntaxes alongside Chinese Markdown without consuming code
     String.raw`**结果：**代入$x^2$得到\(y^2\)。`,
     "$$\n" + String.raw`\frac{1}{2}` + "\n$$",
     String.raw`\[\sum_{i=1}^n i\]`,
+    "\\[\nx_i\n\\]",
+    String.raw`Use app/reference/\[file\]/route.ts and see \[1\].`,
     "`$literal$` · ![remote image](https://example.com/tracker.png)",
     "<script>window.example = true</script>",
     String.raw`It costs $5 to $10; write \$5 to \$10 for literal prices.`,
@@ -27,13 +29,17 @@ it("renders both math syntaxes alongside Chinese Markdown without consuming code
   const view = render(<MarkdownContent agentReply text={text} />);
   expect(screen.getByText("结果：").tagName).toBe("STRONG");
   const formulas = view.container.querySelectorAll(".katex");
-  expect(formulas).toHaveLength(5);
-  expect(formulas[4]?.querySelector("annotation")?.textContent).toBe("5 to ");
+  expect(formulas).toHaveLength(6);
+  expect(formulas[4]?.querySelector("annotation")?.textContent).toBe("x_i");
+  expect(formulas[5]?.querySelector("annotation")?.textContent).toBe("5 to ");
+  expect(view.container.textContent).toContain(
+    "Use app/reference/[file]/route.ts and see [1].",
+  );
   expect(view.container.textContent).toContain(
     "write $5 to $10 for literal prices.",
   );
   expect(screen.getAllByRole("region", { name: "Math formula" })).toHaveLength(
-    2,
+    3,
   );
   expect(screen.getByText("$literal$").tagName).toBe("CODE");
   expect(screen.getByRole("link", { name: "remote image" })).toBeTruthy();

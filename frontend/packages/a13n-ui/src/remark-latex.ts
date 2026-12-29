@@ -4,8 +4,8 @@ import type { Processor } from "unified";
 import type {} from "remark-parse";
 import type {} from "mdast-util-math";
 
-// Recognize LaTeX delimiters before CommonMark's character escapes. Keeping
-// this in the parser leaves code, link destinations and source offsets intact.
+// Recognize LaTeX in the text tokenizer so Markdown cannot split the formula
+// into markup. Rejected candidates fall through to CommonMark's escapes.
 declare module "micromark-util-types" {
   interface TokenTypeMap {
     latexMath: "latexMath";
@@ -14,19 +14,71 @@ declare module "micromark-util-types" {
   }
 }
 
+function lineEnding(code: Code) {
+  return code === -5 || code === -4 || code === -3;
+}
+
+function pathCharacter(code: Code) {
+  return code !== null && /[A-Za-z0-9_/\\-]/.test(String.fromCharCode(code));
+}
+
+const endOfLine: Tokenizer = function (effects, ok, nok) {
+  return space;
+
+  function space(code: Code): State | undefined {
+    if (code === 32 || code === -2 || code === -1) {
+      effects.enter("lineSuffix");
+      effects.consume(code);
+      effects.exit("lineSuffix");
+      return space;
+    }
+    return code === null || lineEnding(code) ? ok(code) : nok(code);
+  }
+};
+
+const pathExtension: Tokenizer = function (effects, ok, nok) {
+  return dot;
+
+  function dot(code: Code): State | undefined {
+    if (code !== 46) return nok(code);
+    effects.enter("data");
+    effects.consume(code);
+    effects.exit("data");
+    return (next) => (pathCharacter(next) ? ok(next) : nok(next));
+  }
+};
+
 const tokenize: Tokenizer = function (effects, ok, nok) {
+  const context = this;
+  const { previous } = context;
+  let math: ReturnType<typeof effects.enter>;
   let closing: Code;
   return start;
 
   function start(code: Code): State | undefined {
-    effects.enter("latexMath");
+    math = effects.enter("latexMath");
     effects.enter("latexMathData");
     effects.consume(code);
     return opening;
   }
 
   function opening(code: Code): State | undefined {
-    if (code !== 40 && code !== 91) return nok(code);
+    if (code === 91) {
+      if (previous !== null && !lineEnding(previous)) return nok(code);
+    } else if (code !== 40 || previous === 46 || pathCharacter(previous)) {
+      return nok(code);
+    }
+    // An open label is still tentative at this point. Give CommonMark the
+    // escapes so it can finish resolving inline and reference links/images.
+    if (
+      context.events.some(
+        ([, token]) =>
+          (token.type === "labelLink" || token.type === "labelImage") &&
+          !token._balanced,
+      )
+    ) {
+      return nok(code);
+    }
     closing = code === 40 ? 41 : 93;
     effects.consume(code);
     return body;
@@ -34,7 +86,7 @@ const tokenize: Tokenizer = function (effects, ok, nok) {
 
   function body(code: Code): State | undefined {
     if (code === null) return nok(code);
-    if (code === -5 || code === -4 || code === -3) {
+    if (lineEnding(code)) {
       effects.exit("latexMathData");
       effects.enter("latexMathLineEnding");
       effects.consume(code);
@@ -51,7 +103,12 @@ const tokenize: Tokenizer = function (effects, ok, nok) {
       effects.consume(code);
       effects.exit("latexMathData");
       effects.exit("latexMath");
-      return ok;
+      if (closing === 93) {
+        // An unpadded numeric bracket such as \[1\] is a literal label.
+        if (/^\d+$/.test(context.sliceSerialize(math).slice(2, -2))) return nok;
+        return effects.check({ tokenize: endOfLine }, ok, nok);
+      }
+      return inlineEnd;
     }
     // A doubled backslash belongs to TeX (for example a matrix row break),
     // not to a closing delimiter starting at its second character.
@@ -60,6 +117,13 @@ const tokenize: Tokenizer = function (effects, ok, nok) {
       return body;
     }
     return body(code);
+  }
+
+  function inlineEnd(code: Code): State | undefined {
+    if (pathCharacter(code)) return nok(code);
+    return code === 46
+      ? effects.check({ tokenize: pathExtension }, nok, ok)(code)
+      : ok(code);
   }
 };
 
