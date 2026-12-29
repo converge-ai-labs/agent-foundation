@@ -32,6 +32,7 @@ pytestmark = pytest.mark.anyio
 async def test_subagent_delivery_does_not_wake_ineligible_parent(status, archived, decision, kind):
     app = object.__new__(HarnessUiApp)
     app._state = AppState.ready
+    app._host = "embedded"
     thread = SimpleNamespace(
         archived=archived, memory_scope=None, parent_thread_id=None, last_execution=SimpleNamespace(status=status)
     )

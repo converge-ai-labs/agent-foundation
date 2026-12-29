@@ -14,6 +14,7 @@ from a13n_harness_ui.acp_server import AcpAgent
 from a13n_harness_ui.acp_tools import AcpTool
 from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
 from a13n_harness_ui.settings_loader import load_harness_ui_settings
+from a13n_harness_ui.surfaces import ThreadConfigurationMutationInput, ThreadConfigurationPatch
 from acp import RequestError, schema
 from pydantic_ai import BinaryContent
 from pydantic_ai.models.function import FunctionModel
@@ -71,12 +72,13 @@ async def test_capabilities_options_and_auth_are_read_only(tmp_path, monkeypatch
         from a13n_harness_ui.model_accounts.models import Availability
 
         projection = AsyncMock(return_value=SimpleNamespace(availability=Availability.ABSENT, usable=False))
-        monkeypatch.setattr(HarnessUiApp, "inspect_model_account", projection)
+        monkeypatch.setattr(HarnessUiApp, "inspect_subscription_account", projection)
         assert await _call(rpc, "auth/status") == {"state": "unauthenticated"}
+        assert projection.await_args.kwargs == {"enabled_only": True}
         projection.side_effect = OSError("unavailable private details")
         assert await _call(rpc, "auth/status") == {"state": "unknown"}
         result = await _call(rpc, "session/options", cwd=str(other))
-        assert _options(result)["model"] == "model-codex"
+        assert _options(result)["model"] == "default"
         categories = {option["id"]: option.get("category") for option in result["configOptions"]}
         assert categories["fast"] == "speed"
         for extra in ([str(other)], ["relative"], [str(tmp_path / "missing")]):
@@ -105,12 +107,12 @@ async def test_saved_lifecycle_roots_fork_and_ordered_options(tmp_path, monkeypa
         new = await _call(
             rpc, "session/new", **setup, additionalDirectories=[str(other)], configOptions=[option, model_option]
         )
-        assert _options(new)["thought_level"] == "high"
+        assert _options(new)["thought_level"] == "default"
         assert _options(new)["model"] == "model-other"
         sid = new["sessionId"]
         target = {"sessionId": sid}
         assert (await _call(rpc, "session/status", **target))["status"] == "open"
-        assert _options(await _call(rpc, "session/options", cwd=cwd, **target))["model"] == "model-codex"
+        assert _options(await _call(rpc, "session/options", cwd=cwd, **target))["model"] == "default"
         await _call(rpc, "session/set_config_option", **target, configId="fast", value="nonsense", error=-32602)
         await _call(rpc, "session/set_title", **target, title="  ", error=-32602)
         assert await _call(rpc, "session/set_title", **target, title="  saved title  ") == {"title": "saved title"}
@@ -495,7 +497,7 @@ def test_model_options_include_sticky_controls_and_model_specific_categories():
     assert rendered["reasoning_mode"].category == "model_config"
     assert rendered["reasoning_mode"].current_value == "pro"
     alternate = {item.id: item for item in options.render(RunModelOverrides(model_id="other"))}
-    assert "reasoning_mode" not in alternate and alternate["thought_level"].current_value == "high"
+    assert "reasoning_mode" not in alternate and alternate["thought_level"].current_value == "default"
 
 
 @pytest.mark.anyio
@@ -570,7 +572,7 @@ async def test_failed_load_keeps_previous_session_and_late_refresh_cannot_reopen
         monkeypatch.setattr(agent, "_replay_history", AsyncMock(side_effect=ConnectionError("replay failed")))
         with pytest.raises(ConnectionError):
             await agent.load_session(sid, str(tmp_path))
-        assert agent.sessions[sid].override.thinking == "low"
+        assert {opt.id: opt.current_value for opt in agent.sessions[sid].options}["thought_level"] == "low"
         assert (await agent.list_sessions()).sessions[0].additional_directories == [str(other)]
         entered, release = asyncio.Event(), asyncio.Event()
         original = agent._session_snapshot
@@ -652,3 +654,156 @@ def test_acp_grep_location_requires_a_registered_local_alias(tmp_path):
         tool = AcpTool("one", "grep", {"primary": tmp_path}, tool_id="filesystem.grep")
         tool.finish({"alias": alias, **results}, outcome="success")
         assert [location.line for location in tool.locations] == ([3] if alias == "primary" else [])
+
+
+@pytest.mark.anyio
+async def test_setup_defaults_override_saved_model_and_effort_without_rewriting_thread(tmp_path, monkeypatch):
+    path = await _seed(tmp_path, monkeypatch)
+    model = path.parent / "models/codex.yaml"
+    (model.parent / "other.yaml").write_text(
+        model.read_text().replace("model-codex", "model-other").replace("gpt-5.6-sol", "gpt-5.6-luna")
+    )
+    setup = {"cwd": str(tmp_path), "mcpServers": []}
+    async with _in_process_agent(path, tmp_path, monkeypatch) as rpc:
+        session = (await _call(rpc, "session/new", **setup))["sessionId"]
+        target = {"sessionId": session}
+        for key, value in (("model", "model-other"), ("thought_level", "low")):
+            await _call(rpc, "session/set_config_option", **target, configId=key, value=value)
+        for method, reset, expected in (
+            ("load", ["thought_level"], ("model-other", "default", "gpt-5.6-luna high")),
+            ("resume", ["model", "thought_level"], ("default", "default", "gpt-5.6-sol high")),
+            ("resume", [], ("model-other", "low", "gpt-5.6-luna low")),
+        ):
+            result = await _call(
+                rpc,
+                f"session/{method}",
+                **setup,
+                **target,
+                configOptions=[{"configId": key, "value": "default"} for key in reset],
+            )
+            options = await _call(rpc, "session/options", cwd=setup["cwd"], **target)
+            assert _options(result) == _options(options)
+            assert (_options(result)["model"], _options(result)["thought_level"]) == expected[:2]
+            reply = await _call(rpc, "session/prompt", **target, prompt=[{"type": "text", "text": "model check"}])
+            assert reply["_meta"][PROFILE]["finalOutput"] == expected[2]
+
+
+def _configure_peer(path, peer_id="acp-peer"):
+    directory = path.parent / "acp_agents"
+    directory.mkdir(exist_ok=True)
+    (directory / f"{peer_id}.yaml").write_text(
+        f'schema_version: "1"\nkind: acp_agent\nid: {peer_id}\nname: {peer_id}\ncommand: unused-for-this-test\n',
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.anyio
+async def test_session_options_omit_stale_peer_catalog_after_thread_agent_changes(tmp_path, monkeypatch):
+    from a13n_harness_ui.acp_sessions import AcpOption
+
+    path = await _seed(tmp_path, monkeypatch)
+    _configure_peer(path)
+    _configure_peer(path, "acp-other")
+    source = await load_harness_ui_settings(path, data_root=tmp_path / "data")
+    catalog = (AcpOption(id="first-only", name="First Peer Only", value=True),)
+    async with open_harness_ui_app(source.settings, configuration_path=source.path) as app:
+        monkeypatch.setattr(app, "prepare_inbound_acp", AsyncMock(return_value=catalog))
+        agent = AcpAgent(app)
+        agent.on_connect(AsyncMock())
+        await agent.initialize(1)
+        setup = await agent.new_session(
+            str(tmp_path), config_options=[schema.InitialSessionConfigOption2(config_id="agent", value="acp-peer")]
+        )
+        assert any(option.id == "first-only" for option in setup.config_options or [])
+        sid = setup.session_id
+        version = (await app.get_thread(sid)).thread.configuration.version
+        await app.patch_thread_configuration(
+            thread_id=sid,
+            mutation=ThreadConfigurationMutationInput(
+                expected_version=version, patch=ThreadConfigurationPatch(agent_id="acp-other")
+            ),
+        )
+        assert agent.sessions[sid].peer == catalog
+        options = await agent.session_options(str(tmp_path), session_id=sid)
+        values = {option.id: option.current_value for option in options.config_options}
+        assert values["agent"] == "acp-other" and "first-only" not in values
+        assert options.field_meta == {PROFILE: {"peerOptionsKnown": False}}
+
+
+@pytest.mark.anyio
+async def test_failed_peer_replay_does_not_prepare_or_change_resident_configuration(tmp_path, monkeypatch):
+    from a13n_harness_ui.acp_sessions import AcpOption, AcpOptionValue
+
+    path = await _seed(tmp_path, monkeypatch)
+    _configure_peer(path)
+    source = await load_harness_ui_settings(path, data_root=tmp_path / "data")
+    other = tmp_path / "other"
+    other.mkdir()
+    catalog = (
+        AcpOption(
+            id="model",
+            name="Model",
+            value="original",
+            choices=(AcpOptionValue(value="original", name="Original"), AcpOptionValue(value="other", name="Other")),
+        ),
+    )
+    async with open_harness_ui_app(source.settings, configuration_path=source.path) as app:
+        prepare = AsyncMock(return_value=catalog)
+        monkeypatch.setattr(app, "prepare_inbound_acp", prepare)
+        agent = AcpAgent(app)
+        agent.on_connect(AsyncMock())
+        await agent.initialize(1)
+        sid = (
+            await agent.new_session(
+                str(tmp_path), config_options=[schema.InitialSessionConfigOption2(config_id="agent", value="acp-peer")]
+            )
+        ).session_id
+        resident = agent.sessions[sid]
+        assert resident.peer == catalog
+        prepare.reset_mock()
+        monkeypatch.setattr(agent, "_replay_history", AsyncMock(side_effect=ConnectionError("replay failed")))
+        with pytest.raises(ConnectionError, match="replay failed"):
+            await agent.load_session(
+                sid,
+                str(tmp_path),
+                additional_directories=[str(other)],
+                config_options=[schema.InitialSessionConfigOption2(config_id="model", value="other")],
+            )
+        prepare.assert_not_awaited()
+        assert agent.sessions[sid] is resident
+        assert resident.peer == catalog and resident.roots == (str(tmp_path),)
+
+
+@pytest.mark.anyio
+async def test_rejected_forks_do_not_create_thread_copies(tmp_path, monkeypatch):
+    path = await _seed(tmp_path, monkeypatch)
+    _configure_peer(path)
+    config = {"cwd": str(tmp_path), "mcpServers": []}
+    async with _in_process_agent(path, tmp_path, monkeypatch, initialize=False) as rpc:
+        await _call(rpc, "initialize", protocolVersion=1, clientCapabilities={"session": {"cursors": {}}})
+        sid = (await _call(rpc, "session/new", **config))["sessionId"]
+        await rpc.send("session/prompt", id=3, sessionId=sid, prompt=[{"type": "text", "text": "model check"}])
+        response, frames = await rpc.response(3)
+        assert response["result"]["stopReason"] == "end_turn"
+        cursor = next(
+            update["cursorId"]
+            for frame in frames
+            if (update := frame.get("params", {}).get("update", {})).get("sessionUpdate") == "cursor_update"
+        )
+        await _call(
+            rpc, "session/set_config_option", sessionId=sid, configId="environment", value="environment-sandbox"
+        )
+        before = (await _call(rpc, "session/list"))["sessions"]
+        assert [item["sessionId"] for item in before] == [sid]
+        for boundary in ({}, {"cursorId": cursor}):
+            for field, selected in (("agent", "acp-peer"), ("agent", "agent-unknown"), ("environment", "env-unknown")):
+                await _call(
+                    rpc,
+                    "session/fork",
+                    **config,
+                    sessionId=sid,
+                    **boundary,
+                    error=-32602,
+                    configOptions=[{"configId": field, "value": selected}],
+                )
+                assert (await _call(rpc, "session/list"))["sessions"] == before

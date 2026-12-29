@@ -22,6 +22,12 @@ class RootToolOutputLocation(SavedOutputModel):
     display_id: str = Field(pattern=r"^itm_[0-9a-f]{32}$")
 
 
+class ChildToolOutputLocation(SavedOutputModel):
+    kind: Literal["child_tool_result"] = "child_tool_result"
+    execution_id: str = Field(min_length=1, max_length=80)
+    tool_call_id: str = Field(min_length=1, max_length=512)
+
+
 class ChildOutputLocation(SavedOutputModel):
     kind: Literal["child_text"] = "child_text"
     execution_id: str = Field(min_length=1, max_length=80)
@@ -39,9 +45,9 @@ class SavedOutputTarget(_SavedOutputSource):
 
 
 class SavedToolOutputTarget(_SavedOutputSource):
-    """Root tool result reference for trusted App surfaces, separate from WebUI sharing."""
+    """Tool result reference for trusted App surfaces, separate from WebUI sharing."""
 
-    location: RootToolOutputLocation
+    location: Annotated[RootToolOutputLocation | ChildToolOutputLocation, Field(discriminator="kind")]
 
 
 class _SavedOutputWindow(SavedOutputModel):

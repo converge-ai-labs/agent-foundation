@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import base64
+import json
 import re
 from collections.abc import Sequence
+from pathlib import PurePosixPath
+from urllib.parse import unquote, urlsplit
 
 from a13n_harness.media_types import base64_encoded_bytes
 from acp import RequestError, schema
@@ -26,14 +29,23 @@ def composer_parts(prompt: Sequence[object]) -> tuple[str | ComposerAttachment, 
             parts.append(block.text)
             continue
         if isinstance(block, schema.ResourceContentBlock):
-            parts.append(f"{block.name}: {block.uri}")
+            metadata = block.model_dump(
+                include={"name", "uri", "title", "description", "mime_type"}, by_alias=True, exclude_none=True
+            )
+            parts.append(f"Linked resource: {json.dumps(metadata, ensure_ascii=False)}")
             continue
+        name = None
         if isinstance(block, schema.EmbeddedResourceContentBlock):
             resource = block.resource
             if isinstance(resource, schema.TextResourceContents):
-                parts.append(f"{resource.uri}\n{resource.text}")
+                label = resource.uri + (f" ({resource.mime_type})" if resource.mime_type else "")
+                parts.append(f"{label}\n{resource.text}")
                 continue
             data = resource.blob
+            try:
+                name = PurePosixPath(unquote(urlsplit(resource.uri).path).replace("\\", "/")).name
+            except ValueError:
+                pass  # A non-URL resource identifier need not be a usable filename.
             mime = resource.mime_type or "application/octet-stream"
             kind = "file"
         elif isinstance(block, schema.ImageContentBlock | schema.AudioContentBlock):
@@ -58,7 +70,7 @@ def composer_parts(prompt: Sequence[object]) -> tuple[str | ComposerAttachment, 
                 {"message": "Supply nonempty attachments up to 10 MiB each and 20 MiB total."}
             )
         label = f"{kind}#{count}"
-        parts.append(ComposerAttachment(AttachmentUpload(label, decoded, mime), label))
+        parts.append(ComposerAttachment(AttachmentUpload(name or label, decoded, mime), label))
     if not count and not any(isinstance(part, str) and part.strip() for part in parts):
         raise RequestError.invalid_params({"message": "The prompt must not be blank."})
     return tuple(parts)

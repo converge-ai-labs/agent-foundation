@@ -44,7 +44,7 @@ description: 在 Zed 或 JetBrains 中使用 Harness UI 的 ACP v1 Agent，或�
 "args": ["--config", "/absolute/path/to/a13n-harness-ui.yaml", "acp"]
 ```
 
-`acp` 和 `acp --setup` 都接受全局参数 `--config`、`--data-root` 和 `--no-update-check`。请让编辑器和设置命令使用相同的配置路径和数据目录。`--resume`、`--agent`、`--environment-mode` 与 `--environment-profile` 会在启动时被拒绝，因为 ACP 通过协议选择 Thread，并直接使用配置中的默认 Agent 与 Environment。
+`acp` 和 `acp --setup` 都接受全局参数 `--config`、`--data-root` 和 `--no-update-check`。让编辑器和设置命令使用同一套配置路径与数据目录。在 `acp` 前传入 `--agent`、`--environment-mode` 或 `--environment-profile`，可以指定新建会话的默认值；重新打开会话时仍使用已保存的 Agent。请通过 ACP 选择 Thread，启动命令不接受 `--thread` 或 `--resume`。
 
 ## 由其他程序启动
 
@@ -54,13 +54,15 @@ description: 在 Zed 或 JetBrains 中使用 Harness UI 的 ACP v1 Agent，或�
 2. 传入工作区绝对路径 `cwd` 调用 `session/new`，或传入已保存的会话 ID 及其首个本地根目录调用 `session/resume`（恢复失败直接返回错误，不会新建会话）。
 3. 发送 `session/prompt`，在等待响应期间监听 `session/update` 实时更新，并通过 `session/cancel` 中止当前轮次。待收到终止响应后再确认最终答案。
 
-用 `auth/status` 检查本地凭据，用 `session/options` 预览模型选项。调用 `session/new`、`session/load`、`session/resume` 或 `session/fork` 时，在 `cwd` 之外用 `additionalDirectories` 列出本次要用的全部附加目录；省略时只使用 `cwd`。`configOptions` 按顺序生效，请先选择模型。要追加文本指令，在 `systemPrompt` 中指定 `mode: "append"`。重新打开会话时请再次传入这些设置。提示可包含图片、音频和内嵌资源。内容由客户端提供，Harness UI 不会访问资源链接。
+用 `auth/status` 检查本地凭据，或用 `session/options` 预览 Agent、Environment 和 Model 选项；预览不会启动外部 Agent。在 `configOptions` 中先选 `agent` 和所需的 `environment`，再设置 Model。你可以选择任意已配置的 Agent；外部 ACP Agent 必须使用 Full Control，并自行登录。会话空闲时，可通过 `session/set_config_option` 保存选项变更。
+
+调用 `session/new`、`session/load`、`session/resume` 或 `session/fork` 时，在 `cwd` 之外用 `additionalDirectories` 列出全部附加目录；省略时只使用 `cwd`。在 `systemPrompt` 中指定 `mode: "append"` 来追加文本指令。重新打开会话时，请重新提交此次连接使用的附加目录、指令和 MCP 服务。提示支持图片、音频、嵌入资源和资源链接；Harness UI 不会主动获取链接内容。
 
 在纯本地的 Full Control 会话中，编辑器可以收到工作目录内的文件位置和差异。会话同时挂载远程设备时，Harness UI 会省略这些跳转信息，避免编辑器打开本地同名文件。
 
 用 `session/status` 查看会话是已打开（`open`）还是仅保存在本地（`saved`）。`session/load` 会回放文本和工具调用，`session/resume` 跳过回放。`session/fork` 在同一 `cwd` 下打开独立副本，`session/set_title` 可修改标题。`session/close` 停止当前轮次并保留 Thread。`session/archive` 还会将它从默认列表中隐藏。用 `session/list` 的 `archived: "only"` 查找已归档会话，再调用 `session/unarchive` 恢复。`session/delete` 会永久删除 Thread。
 
-无人值守模式会隐藏需要外部输入的工具，以及生效权限为 `ask` 或 `deny` 的工具。已配置的 MCP 工具和其他非交互式工具仍遵循常规权限。配置允许时仍可使用 Shell，若某条命令在审查后需要人工审批，该次工具调用会失败。已有待处理决定的 Thread 无法进入无人值守运行，请先在交互界面（TUI 或 WebUI）中处理。只需执行单条无头提示时，请使用始终以无人值守模式运行的 [`a13n-harness-ui run`](command-reference.md#run)。
+无人值守模式会隐藏需要外部输入的工具及生效权限为 `ask` 或 `deny` 的工具，也会拒绝外部 ACP Agent 发来的权限申请和询问。非交互式 MCP 工具和 Shell 继续遵循常规权限；需要人工审批的 Shell 调用会失败。可在交互式 ACP 会话、TUI 或 WebUI 中处理已保存的待办决定。只需执行一条无头提示时，请使用始终以无人值守模式运行的 [`a13n-harness-ui run`](command-reference.md#run)。
 
 ## 使用 a13n 扩展
 

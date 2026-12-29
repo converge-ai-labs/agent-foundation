@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from typing import overload
 
+from a13n_harness.tools._output import tool_execution_value
+from a13n_stream_protocol.content import tool_result_content
 from a13n_stream_protocol.display import Item
+from ag_ui.core import TextPart
 from anyio import to_thread
 from pydantic import JsonValue
+from pydantic_ai.messages import ModelRequest, ToolReturnPart
 
 from a13n_harness_ui.errors import StoreConflictError, ThreadError
 from a13n_harness_ui.public_tool_values import public_tool_value
 from a13n_harness_ui.saved_output_models import (
     ChildOutputLocation,
+    ChildToolOutputLocation,
     RootOutputLocation,
     RootToolOutputLocation,
     SavedChildOutputPage,
@@ -47,6 +53,10 @@ def _tool_output(item: Item) -> str | None:
             if isinstance(part, dict) and part.get("type") == "text" and isinstance(value := part.get("text"), str)
         ]
         result = "\n".join(text) if text else None
+    return _public_output_text(result)
+
+
+def _public_output_text(result: JsonValue) -> str | None:
     if result is None:
         return None
     if isinstance(result, str) and result.lstrip().startswith(("{", "[")):
@@ -56,6 +66,43 @@ def _tool_output(item: Item) -> str | None:
             return None
     redacted = public_tool_value(result)
     return redacted if isinstance(redacted, str) else json.dumps(redacted, ensure_ascii=False)
+
+
+def _child_tool_outputs(checkpoint: StoredChildCheckpoint, ids: set[str]) -> dict[str, str]:
+    if not checkpoint.terminal:
+        return {}
+    visible = Counter(
+        item.tool_call_id
+        for item in checkpoint.display.activities
+        if item.kind == "tool" and item.subagent_run_id is None and item.tool_call_id in ids
+    )
+    if not visible:
+        return {}
+    outputs: dict[str, str] = {}
+    seen: set[str] = set()
+    for message in checkpoint.harness_state.message_history:
+        if not isinstance(message, ModelRequest):
+            continue
+        for part in message.parts:
+            if not isinstance(part, ToolReturnPart) or visible[part.tool_call_id] != 1:
+                continue
+            call_id = part.tool_call_id
+            # A reused ID cannot identify a single result, even when only one is visible.
+            if call_id in seen:
+                outputs.pop(call_id, None)
+                continue
+            seen.add(call_id)
+            if part.outcome != "success":
+                continue
+            content = tool_result_content(tool_execution_value(part.content, part.metadata))
+            text = (
+                content
+                if isinstance(content, str)
+                else "\n".join(block.text for block in content if isinstance(block, TextPart))
+            )
+            if text and (output := _public_output_text(text)) is not None:
+                outputs[call_id] = output
+    return outputs
 
 
 def _item_metadata(item: Item) -> dict[str, JsonValue]:
@@ -126,6 +173,32 @@ class SavedOutputs:
             )
             for display_id in display_ids
             if display_id in verified
+        )
+
+    async def child_tool_targets(
+        self, parent_thread_id: str, execution_id: str, call_ids: tuple[str, ...]
+    ) -> tuple[SavedToolOutputTarget, ...]:
+        head = await self._store.child_executions.get(execution_id)
+        if (
+            head is None
+            or head.parent_thread_id != parent_thread_id
+            or head.selected_checkpoint is None
+            or head.status == "running"
+            or not call_ids
+        ):
+            return ()
+        checkpoint = await self._store.read_child_checkpoint(head)
+        if checkpoint.execution_id != execution_id or checkpoint.child_thread_id != head.child_thread_id:
+            return ()
+        verified = await to_thread.run_sync(_child_tool_outputs, checkpoint, set(call_ids))
+        return tuple(
+            SavedToolOutputTarget(
+                producing_thread_id=head.child_thread_id,
+                source_id=head.selected_checkpoint.logical_digest,
+                location=ChildToolOutputLocation(execution_id=execution_id, tool_call_id=call_id),
+            )
+            for call_id in call_ids
+            if call_id in verified
         )
 
     async def child_outputs(
@@ -245,7 +318,7 @@ class SavedOutputs:
                     "Saved child output requires a terminal execution.", code="saved_output_source_unavailable"
                 )
             if head.outcome is not None and head.outcome.checkpoint_digest == target.source_id:
-                if target.location.activity is not None:
+                if isinstance(target.location, ChildToolOutputLocation) or target.location.activity is not None:
                     raise StoreConflictError("Child activity detail has expired.", code="subagent_detail_expired")
                 return head.outcome.display
             source = head.selected_checkpoint
@@ -262,6 +335,19 @@ class SavedOutputs:
             if location.display_id in outputs:
                 return outputs[location.display_id]
             raise ThreadError("Target is not a saved root tool result.", code="saved_output_target_invalid")
+        if isinstance(location, ChildToolOutputLocation):
+            head = await self._store.child_executions.get(location.execution_id)
+            if head is None or head.selected_checkpoint != source:
+                raise StoreConflictError("Saved output selection changed; refetch.", code="saved_output_target_stale")
+            checkpoint = await self._store.read_child_checkpoint(head)
+            if (
+                checkpoint.execution_id == location.execution_id
+                and checkpoint.child_thread_id == target.producing_thread_id
+            ):
+                outputs = await to_thread.run_sync(_child_tool_outputs, checkpoint, {location.tool_call_id})
+                if location.tool_call_id in outputs:
+                    return outputs[location.tool_call_id]
+            raise ThreadError("Target is not a saved child tool result.", code="saved_output_target_invalid")
         if isinstance(location, RootOutputLocation):
             async with self._store.display_reader.selected(target.producing_thread_id, target.source_id) as (
                 _,

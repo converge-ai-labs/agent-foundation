@@ -89,6 +89,7 @@ _COPIED = (
     "subagentRunId",
     "acpSessionId",
     "acpPeerTool",
+    "acpReasoningSummary",
     "responseGroup",
 )
 _ACCUMULATED = {

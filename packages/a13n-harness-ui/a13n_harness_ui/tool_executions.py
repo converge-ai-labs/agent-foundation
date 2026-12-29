@@ -19,6 +19,7 @@ from a13n_harness import (
     ToolExecutionRuntime,
     format_external_completion_notice,
 )
+from a13n_harness.content import ContentItem, request_input_content
 from a13n_harness.environment.errors import (
     SESSION_GENERATION_CHANGED,
     SESSION_GENERATION_LOST_MESSAGE,
@@ -35,9 +36,12 @@ from a13n_logging import get_logger
 from anyio import CancelScope, Event, Lock, move_on_after
 from anyio.abc import TaskGroup
 from anyio.lowlevel import checkpoint
+from pydantic_ai import ModelRequest
 
+from a13n_harness_ui.background_input import SUBAGENT_COMPLETION_SOURCE, background_input, completion_input_ids
 from a13n_harness_ui.composition import ResolvedRunComposition
 from a13n_harness_ui.errors import ConfigurationError, EnvironmentLifecycleError, StoreIntegrityError
+from a13n_harness_ui.question_receipts import bound_question_receipts
 from a13n_harness_ui.storage.tool_executions import ToolExecutionRepository
 
 if TYPE_CHECKING:
@@ -104,6 +108,8 @@ class ToolExecutions:
         if store is not None:
             store.external_admitted = self.external_admitted
         self.changed: Callable[[str], Awaitable[None]] | None = None
+        self.prompt_only: Callable[[str], Awaitable[bool]] | None = None
+        self.prompt_ready: Callable[[str, str], None] | None = None
         self.settled: Callable[[str], None] | None = None
         self._accepting = True
         self._wake = Event()
@@ -419,11 +425,83 @@ class ToolExecutions:
         self._scheduled.add(thread_id)
         self._group.start_soon(self._deliver, thread_id)
 
+    async def _completion_notices(
+        self, thread_id: str, records: Iterable[ToolExecutionRecord | None]
+    ) -> tuple[str, tuple[str, ...], tuple[StoredToolExecution, ...]]:
+        notices: dict[str, str] = {}
+        external: list[StoredToolExecution] = []
+        for record in records:
+            if record is None or record.delivery_acknowledged:
+                continue
+            if record.external_kind is not None:
+                execution = await self.runtime.result(thread_id, record.execution_id)
+                if execution is not None and execution.external is not None:
+                    notices[record.execution_id] = format_external_completion_notice(execution)
+                    external.append(execution)
+            else:
+                notices[record.execution_id] = format_execution_header(
+                    "Tool notification",
+                    record.tool_name,
+                    record.execution_id,
+                    "finished" if record.status == "succeeded" else record.status,
+                )
+        text = "Tool executions completed. Inspect or retrieve their retained results:\n" + "\n".join(notices.values())
+        return text, tuple(notices), tuple(external)
+
+    @asynccontextmanager
+    async def prompt_inputs(
+        self, thread_id: str
+    ) -> AsyncGenerator[tuple[tuple[ContentItem, ...], Callable[[HarnessState], None]]]:
+        """Attach pending results to an admitted ACP prompt, holding ownership through checkpoint selection."""
+        store = self.store
+        owned = False
+        items: list[ContentItem] = []
+        child = tuple(self._subagent_inputs.get(thread_id, ()))
+
+        def acknowledge_child(state: HarnessState) -> None:
+            if not child:
+                return
+            incorporated = {
+                (item.value, completion_input_ids((item,), source_id=SUBAGENT_COMPLETION_SOURCE))
+                for message in state.message_history
+                if isinstance(message, ModelRequest)
+                for item in request_input_content(message)
+                if item.metadata.source_id == SUBAGENT_COMPLETION_SOURCE and isinstance(item.value, str)
+            }
+            pending = self._subagent_inputs.get(thread_id)
+            if pending is not None:
+                for notice in child:
+                    if notice in incorporated:
+                        pending.remove(notice)
+                if not pending:
+                    self._subagent_inputs.pop(thread_id, None)
+
+        try:
+            if store is not None and await store.pending(thread_id, limit=1):
+                with CancelScope(shield=True):
+                    owned = await store.completion_owners.acquire(thread_id, allow_owned=False)
+                if owned:
+                    text, ids, external = await self._completion_notices(thread_id, await store.pending(thread_id))
+                    if ids:
+                        receipts = bound_question_receipts(external)
+                        items.extend(
+                            background_input(
+                                text, ids, source="tool_execution", private=True, question_receipts=receipts
+                            )
+                        )
+            for text, ids in child:
+                items.extend(background_input(text, ids, source="async_subagent", private=True))
+            yield tuple(items), acknowledge_child
+        finally:
+            if owned and store is not None:
+                await store.completion_owners.release(thread_id)
+
     async def _deliver(self, thread_id: str) -> None:
         scope = CancelScope()
         self._deliveries[thread_id] = scope
         execution_ids: set[str] = set()
         in_flight_ids: tuple[str, ...] = ()
+        prompt_only = self.prompt_only is not None
         try:
             with scope:
                 await checkpoint()  # Coalesce completions from the same dispatch batch.
@@ -434,6 +512,16 @@ class ToolExecutions:
                     if self.changed is not None:
                         await self.changed(thread_id)
                 if thread_id in self._suppressed:
+                    return
+                prompt_only = self.prompt_only is not None and await self.prompt_only(thread_id)
+                if prompt_only:
+                    self._pending.pop(thread_id, None)
+                    if self.prompt_ready is not None and self.store is not None:
+                        for record in await self.store.pending(thread_id):
+                            self.prompt_ready(thread_id, record.execution_id)
+                        for _, ids in self._subagent_inputs.get(thread_id, ()):
+                            for execution_id in ids:
+                                self.prompt_ready(thread_id, execution_id)
                     return
                 notices = self._subagent_inputs.pop(thread_id, [])
                 if notices and self.deliver_subagent is not None:
@@ -471,27 +559,9 @@ class ToolExecutions:
                 self._delivering.add(thread_id)
                 execution_ids = self._pending.pop(thread_id)
                 records = [await self.runtime.info(thread_id, key) for key in sorted(execution_ids)]
-                completion_notices: dict[str, str] = {}
-                for record in records:
-                    if record is None or record.delivery_acknowledged:
-                        continue
-                    if record.external_kind is not None:
-                        execution = await self.runtime.result(thread_id, record.execution_id)
-                        if execution is not None and execution.external is not None:
-                            completion_notices[record.execution_id] = format_external_completion_notice(execution)
-                    else:
-                        completion_notices[record.execution_id] = format_execution_header(
-                            "Tool notification",
-                            record.tool_name,
-                            record.execution_id,
-                            "finished" if record.status == "succeeded" else record.status,
-                        )
-                if not completion_notices:
+                prompt, ids, _ = await self._completion_notices(thread_id, records)
+                if not ids:
                     return
-                prompt = "Tool executions completed. Inspect or retrieve their retained results:\n" + "\n".join(
-                    completion_notices.values()
-                )
-                ids = tuple(completion_notices)
                 self._offered.setdefault(thread_id, set()).update(ids)
                 in_flight_ids = ids
                 delivery = await self.deliver(thread_id, prompt, ids)
@@ -515,7 +585,7 @@ class ToolExecutions:
                 self._pending.setdefault(thread_id, set()).update(execution_ids)
             get_logger(__name__).warning("Could not deliver tool completion hint: %s", thread_id, exc_info=True)
         finally:
-            if self.store is not None and not self._offered.get(thread_id):
+            if self.store is not None and not prompt_only and not self._offered.get(thread_id):
                 with CancelScope(shield=True):
                     await self.store.completion_owners.release(thread_id)
             self._delivering.discard(thread_id)

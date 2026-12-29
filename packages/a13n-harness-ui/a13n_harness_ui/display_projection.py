@@ -44,6 +44,8 @@ def _parts(item: Item) -> list[dict[str, Any]]:
         media = content.get("input_media")
         text = str(content.get("text", ""))
         citations = content.get("citations")
+        if item.kind == "reasoning_message" and content.get("acpReasoningSummary") is True:
+            metadata = {**metadata, "a13n.acp.thought": content.get("messageId") or item.id}
         return [
             {
                 "kind": "media"
@@ -103,6 +105,17 @@ def _parts(item: Item) -> list[dict[str, Any]]:
         card = parse_app_card(value)
         if card is not None:
             return [{"kind": "app_card", "display_id": item.id, "app_card": card, "text": "App card"}]
+        return []
+    if name == "a13n.harness-ui.acp_thought" and isinstance(value, dict):
+        event = value.get("event")
+        if isinstance(event, dict) and isinstance(text := event.get("text"), str):
+            return [
+                {
+                    "kind": "thinking",
+                    "text": text,
+                    "metadata": {"display": False, "a13n.acp.thought": event.get("message_id", item.id)},
+                }
+            ]
         return []
     if name in {"a13n.acp.plan", "a13n.acp.notice", "a13n.acp.subagent", "a13n.acp.session_message"}:
         if not isinstance(value, dict) or value.get("type") == "removed" or value.get("omitted") is True:

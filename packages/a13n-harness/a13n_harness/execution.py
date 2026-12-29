@@ -87,10 +87,7 @@ class ExecutableAgent[OutputT]:
         results and retain the original checkpoint on failure or cancellation.
         Scheduling, fenced publication, and save-failure notifications are Host-owned.
         """
-        from a13n_harness._compaction_run import _CompactionRunStream
-
-        async with _CompactionRunStream(
-            executable=self,
+        async with self.stream_compact(
             previous_state=previous_state,
             instruction=instruction,
             environment=environment,
@@ -105,6 +102,35 @@ class ExecutableAgent[OutputT]:
                 if isinstance(item, HarnessRunResultEvent):
                     return item.result
         raise RunError("Compaction ended without a terminal result.", code="run_result_missing")
+
+    def stream_compact(
+        self,
+        *,
+        previous_state: HarnessState,
+        instruction: str | None = None,
+        environment: EnvironmentEntry | None = None,
+        environments: Mapping[str, EnvironmentEntry] | None = None,
+        default_environment: str | None = None,
+        bindings: RunBindings | None = None,
+        resume_usage: bool = False,
+        usage: RunUsage | None = None,
+        usage_limits: UsageLimits | None = None,
+    ) -> HarnessRunStream[str]:
+        """Stream explicit compaction lifecycle events and the resulting checkpoint."""
+        from a13n_harness._compaction_run import _CompactionRunStream
+
+        return _CompactionRunStream(
+            executable=self,
+            previous_state=previous_state,
+            instruction=instruction,
+            environment=environment,
+            environments=environments,
+            default_environment=default_environment,
+            bindings=bindings,
+            resume_usage=resume_usage,
+            usage=usage,
+            usage_limits=usage_limits,
+        )
 
     def definition_usage_limits(self) -> UsageLimits:
         """Return a detached definition baseline, independent of per-Run overrides."""

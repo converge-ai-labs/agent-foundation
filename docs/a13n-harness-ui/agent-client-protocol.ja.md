@@ -44,7 +44,7 @@ JetBrains AI Assistant では、カスタム ACP エージェントを追加し�
 "args": ["--config", "/absolute/path/to/a13n-harness-ui.yaml", "acp"]
 ```
 
-`acp` と `acp --setup` は、どちらもグローバルフラグの `--config`、`--data-root`、`--no-update-check` に対応します。エディターとセットアップで同じ設定パスとデータパスを使ってください。ACP ではスレッドをプロトコル経由で選択し、設定済みの Agent と Environment のデフォルトを使うため、`--resume`、`--agent`、`--environment-mode`、`--environment-profile` を指定すると起動時に拒否されます。
+`acp` と `acp --setup` はどちらもグローバルフラグ `--config`、`--data-root`、`--no-update-check` に対応しています。エディターとセットアップには同じ設定パスとデータパスを指定してください。新規セッションの既定値を指定するには、`acp` の前に `--agent`、`--environment-mode`、`--environment-profile` を指定します。セッションを開き直すと、保存済みの Agent が選ばれます。スレッドは ACP で選択します。`--thread` と `--resume` は指定できません。
 
 ## 別のプログラムから実行する
 
@@ -54,11 +54,13 @@ JetBrains AI Assistant では、カスタム ACP エージェントを追加し�
 2. ワークスペースの絶対パスを `cwd` に指定して `session/new` を呼び出すか、既存のセッション ID と先頭に保存されたローカルルートを指定して `session/resume` を呼び出します。再開に失敗した場合はエラーを返し、新しいセッションは作成しません。
 3. `session/prompt` を送信します。応答を待ちながら `session/update` の通知を受け取り、実行中のターンを止めるには `session/cancel` を使います。ストリーミングされたテキストを最終回答として扱う前に、プロンプトへの最終結果を待ってください。
 
-`auth/status` でローカルの認証情報を、`session/options` でモデルの設定項目を確認します。`session/new`、`session/load`、`session/resume`、`session/fork` では、`cwd` とともに追加ディレクトリの全一覧を `additionalDirectories` に指定します。省略すると `cwd` のみを使用します。`configOptions` では最初にモデルを選択します。テキスト指示を追加するには `systemPrompt` に `mode: "append"` を指定します。セッションを開き直す際はこれらの設定を再送してください。プロンプトには画像、音声、埋め込みリソースを含められます。Harness UI はリンク先のリソースを取得しません。
+`auth/status` でローカルの認証情報を確認できます。`session/options` は外部 Agent を起動せずに Agent、Environment、Model の選択肢を表示します。`configOptions` では先に `agent` と必要に応じて `environment` を選び、その後で Model を設定します。外部 ACP Agent には Full Control と個別のログインが必要です。セッションがアイドル状態のときに `session/set_config_option` で設定を保存できます。
+
+`session/new`、`session/load`、`session/resume`、`session/fork` では `cwd` とともに追加ディレクトリの全一覧を `additionalDirectories` で指定します。省略時は `cwd` のみを使用します。テキスト指示を追加するには `systemPrompt` に `mode: "append"` を指定します。再接続時は接続固有のディレクトリ、指示、MCP サーバーを再送信します。プロンプトには画像、音声、埋め込みリソース、リソースリンクを含められます。Harness UI はリンク先を取得しません。
 
 `session/status` は `open` または `saved` を返します。`session/load` はテキストとツール呼び出しを再生し、`session/resume` は再生せずに再開します。`session/fork` は同じ `cwd` で独立したコピーを開きます。タイトルは `session/set_title` で変更できます。`session/close` は現在のターンを停止して Thread を保持します。`session/archive` はさらに既定の一覧から非表示にします。`session/list` に `archived: "only"` を指定して探し、`session/unarchive` で復元します。`session/delete` は Thread を完全に削除します。
 
-無人モードでは、外部入力が必要なツールや、有効な権限が `ask` または `deny` のツールは公開されません。設定済みの MCP ツールなど、非対話のツールは通常の権限に従って使えます。Shell は権限で許可されていれば利用できますが、人によるレビューが必要と判定されたコマンドの呼び出しは失敗します。保留中の選択が保存されたスレッドでは、TUI または WebUI で解決するまで実行を開始できません。単発のヘッドレス実行には、常に無人で実行される [`a13n-harness-ui run`](command-reference.md#run) を使ってください。
+無人モードでは、入力が必要なツールや有効な権限が `ask` または `deny` のツールは表示されません。外部 ACP Agent からの承認や入力の要求も拒否されます。非対話型 MCP ツールと Shell には通常の権限が適用され、人による承認が必要な Shell 呼び出しは失敗します。保存された判断待ちは、対話型 ACP セッション、TUI、または WebUI で解決できます。無人でプロンプトを 1 件だけ実行するには [`a13n-harness-ui run`](command-reference.md#run) を使用してください。
 
 ## a13n プロファイルを使う
 

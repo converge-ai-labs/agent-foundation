@@ -13901,7 +13901,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "configuration" | "catalog" | "project" | "thread" | "root_operation" | "child_execution" | "tool_execution" | "thread_work" | "thread_links" | "acp_commands" | "acp_options" | "acp_catalog_reset" | "connector_offers" | "draft" | "inbox" | "schedule";
+            kind: "configuration" | "catalog" | "project" | "thread" | "root_operation" | "child_execution" | "tool_execution" | "thread_work" | "thread_links" | "acp_commands" | "acp_options" | "acp_catalog_reset" | "acp_background_ready" | "connector_offers" | "draft" | "inbox" | "schedule";
             /**
              * Schedule Id
              * @default null

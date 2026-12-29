@@ -332,7 +332,7 @@ def _response_part(part: object) -> TranscriptPart:
             ),
         )
     if isinstance(part, ThinkingPart):
-        return TranscriptPart(kind="thinking", text=_bounded_text(part.content))
+        return TranscriptPart(kind="thinking", text=_bounded_text(part.content), provider=part.provider_name)
     if isinstance(part, NativeToolReturnPart):
         value, omitted = bounded_json(part.content)
         return TranscriptPart(

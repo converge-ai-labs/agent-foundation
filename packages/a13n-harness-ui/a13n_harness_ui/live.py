@@ -913,6 +913,7 @@ SummaryKind = Literal[
     "acp_commands",
     "acp_options",
     "acp_catalog_reset",
+    "acp_background_ready",
     "connector_offers",
     "draft",
     "inbox",

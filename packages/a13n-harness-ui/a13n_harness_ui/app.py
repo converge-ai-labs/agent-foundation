@@ -303,6 +303,7 @@ if TYPE_CHECKING:
     from a13n_harness_ui.mcp_apps.resources import AppResourceRequest
     from a13n_harness_ui.mcp_apps.snapshots import AppSnapshots
     from a13n_harness_ui.mcp_oauth.login import Logins as McpLogins
+    from a13n_harness_ui.session_mcp import InboundAcpScope
     from a13n_harness_ui.storage.drafts import StoredDraft
 
 from a13n_harness.context import AgentContext
@@ -741,7 +742,9 @@ class HarnessUiApp:
         mcp_logins: McpLogins | None = None,
         compaction: BackgroundCompaction | None = None,
         app_plugins: AppPluginCatalog | None = None,
+        host: AppHost = "embedded",
     ) -> None:
+        self._host = host
         self._browsers = browsers
         if browsers is not None:
             browsers.handback.deliver = self._deliver_browser_handback
@@ -819,6 +822,9 @@ class HarnessUiApp:
         tool_executions.deliver_subagent = self._deliver_subagent_input
         tool_executions.runtime.reports_background_completions = True
         tool_executions.changed = self._tool_execution_changed
+        if host == "acp_stdio":
+            tool_executions.prompt_only = self._completion_waits_for_acp_prompt
+            tool_executions.prompt_ready = self._publish_acp_background_ready
         self._subagent_operator = subagent_operator
         self._live_hub = live_hub
         self._summary_hub = summary_hub
@@ -1873,22 +1879,17 @@ class HarnessUiApp:
         }
 
     @staticmethod
-    def cwd_session_model(source: LoadedHarnessUiConfiguration, directory: Path) -> str | None:
-        """Resolve native session defaults without allocating a Project or Thread."""
+    def cwd_session_configuration(
+        source: LoadedHarnessUiConfiguration, directory: Path, defaults: RootThreadDefaults
+    ) -> ResolvedThreadConfiguration | None:
+        """Read creation defaults without allocating a Project or Thread."""
         project_id = _cwd_project_id(source, str(directory))
         try:
-            selection = resolve_thread_configuration(
-                source, RootThreadDefaults(project_id=project_id, native_agent_only=True)
-            )
+            return resolve_thread_configuration(source, replace(defaults, project_id=project_id))
         except ThreadError as exc:
-            if exc.code != "thread_agent_missing":
+            if exc.code != "thread_agent_missing" or defaults.agent_id is not None:
                 raise
             return None
-        return selection.default_model_id or source.agents[selection.agent_source.id].model
-
-    async def cwd_session_model_configured(self, directory: Path) -> bool:
-        source = await self.current_configuration()
-        return source is not None and self.cwd_session_model(source, directory) is not None
 
     async def ensure_cwd_project(self, directory: Path) -> str:
         """Select or create an ordinary Project without retargeting saved Threads.
@@ -2243,10 +2244,24 @@ class HarnessUiApp:
         async with self._operation(), self._root_runs.message_branch_source(thread_id) as active:
             return await self._threads.branch_points(thread_id, active)
 
-    async def branch_thread(self, thread_id: str, request: BranchRequest) -> ThreadSummary:
+    async def branch_thread(
+        self,
+        thread_id: str,
+        request: BranchRequest,
+        *,
+        local_roots: tuple[str, ...] | None = None,
+        default_environment: str | None = None,
+    ) -> ThreadSummary:
         async with self._operation():
             async with self._root_runs.message_branch_source(thread_id) as active:
-                thread = await self._threads.fork(thread_id, files=self._thread_files, branch=request, active=active)
+                thread = await self._threads.fork(
+                    thread_id,
+                    files=self._thread_files,
+                    branch=request,
+                    active=active,
+                    local_roots=local_roots,
+                    default_environment=default_environment,
+                )
             await self._summary_hub.publish(kind="thread", thread_id=thread.thread_id)
             return await self._projections.get_thread(thread.thread_id)
 
@@ -2542,6 +2557,27 @@ class HarnessUiApp:
         async with self._operation():
             return await self._root_runs.acp_options(thread_id, change)
 
+    async def prepare_inbound_acp(
+        self,
+        thread_id: str,
+        scope: InboundAcpScope,
+        change: AcpOptionChange | None = None,
+    ) -> tuple[AcpOption, ...]:
+        async with self._operation():
+            return await self._root_runs.prepare_inbound_acp(thread_id, scope, change)
+
+    async def cached_inbound_acp_options(self, thread_id: str, scope: InboundAcpScope) -> tuple[AcpOption, ...]:
+        async with self._operation():
+            return await self._root_runs.cached_inbound_acp_options(thread_id, scope)
+
+    async def close_inbound_acp(self, thread_id: str) -> None:
+        async with self._operation():
+            await self._acp_sessions.retire(thread_id)
+
+    async def cached_inbound_acp_commands(self, thread_id: str, scope: InboundAcpScope) -> tuple[AcpCommand, ...]:
+        async with self._operation():
+            return await self._root_runs.cached_inbound_acp_commands(thread_id, scope)
+
     async def acp_commands(self, thread_id: str) -> tuple[AcpCommand, ...]:
         async with self._operation():
             return await self._root_runs.acp_commands(thread_id)
@@ -2668,12 +2704,19 @@ class HarnessUiApp:
             return self._mcp_inputs.requests(scope) if self._mcp_inputs is not None else ()
 
     async def respond_mcp_input(
-        self, thread_id: str, request_id: str, response: McpInputResponse
+        self,
+        thread_id: str,
+        request_id: str,
+        response: McpInputResponse,
+        *,
+        before_resolve: Callable[[], None] | None = None,
     ) -> McpInputRequestView:
         async with self._operation():
             if self._mcp_inputs is None:
                 raise HarnessUiError("Interactive MCP input is unavailable.", code="mcp_input_unavailable")
-            return await self._mcp_inputs.respond(await self._mcp_input_scope(thread_id), request_id, response)
+            return await self._mcp_inputs.respond(
+                await self._mcp_input_scope(thread_id), request_id, response, before_resolve=before_resolve
+            )
 
     async def extend_mcp_input(self, thread_id: str, request_id: str) -> McpInputDeadlineView:
         async with self._operation():
@@ -2890,6 +2933,12 @@ class HarnessUiApp:
     ) -> tuple[SavedToolOutputTarget, ...]:
         async with self._operation():
             return await self._saved_outputs.tool_targets(thread_id, continuation_id, display_ids)
+
+    async def saved_child_tool_output_targets(
+        self, parent_thread_id: str, execution_id: str, call_ids: tuple[str, ...]
+    ) -> tuple[SavedToolOutputTarget, ...]:
+        async with self._operation():
+            return await self._saved_outputs.child_tool_targets(parent_thread_id, execution_id, call_ids)
 
     async def saved_child_outputs(
         self, parent_thread_id: str, execution_id: str, *, cursor: str | None = None, limit: int = 20
@@ -3122,6 +3171,28 @@ class HarnessUiApp:
             and await self._store.schedules.suspended_origin(thread_id, thread.continuation.logical_digest) is not None
         ):
             raise ThreadError("Resolve the scheduled decision before changing chat history.", code="schedule_busy")
+
+    async def compact_thread(
+        self,
+        *,
+        thread_id: str,
+        instruction: str,
+        inbound_acp: InboundAcpScope,
+        run_capabilities: tuple[AbstractCapability[AgentContext], ...],
+        on_admitted: Callable[[RootRunReceipt], None],
+        authorize: Callable[[], Awaitable[None]],
+    ) -> RootRunReceipt:
+        """Queue a fenced native compaction without appending an ordinary prompt."""
+        async with self._operation():
+            await self._threads.require_interactive(thread_id)
+            return await self._root_runs.submit_compaction(
+                thread_id=thread_id,
+                instruction=instruction,
+                inbound_acp=inbound_acp,
+                run_capabilities=(*run_capabilities, *inbound_acp.capabilities(self._mcp_inputs)),
+                on_admitted=on_admitted,
+                authorize=authorize,
+            )
 
     async def clear_thread_context(self, *, thread_id: str, expected_continuation_id: str) -> ThreadDetail:
         """Clear saved Agent context without running a model or deleting the transcript."""
@@ -4572,11 +4643,11 @@ class HarnessUiApp:
             metadata["source_id"] = source_id
             namespace["composer"] = {"index": index, "label": label or item.name}
         source_description = "" if item.source is None else f" Selected Host source: {item.source.model_dump_json()}."
-        is_image = item.media_type.startswith("image/")
+        is_media = item.media_type.startswith(("image/", "audio/"))
         # The model sees the label beside the real image; display metadata alone
         # cannot teach the model what the user's 'image#2' refers to.
         name = f"{label} ({item.name!r})" if label else repr(item.name)
-        description_metadata = {**metadata, "display": False} if source_id and is_image else metadata
+        description_metadata = {**metadata, "display": False} if source_id and is_media else metadata
         parts: list[UserContent | ContentItem] = [
             TextContent(
                 f"Attachment {name} ({item.media_type}): alias=thread-files, "
@@ -4593,7 +4664,7 @@ class HarnessUiApp:
                     **({"display": False} if source_id else {}),
                 }
                 parts.append(TextContent(captured_text, metadata=captured_metadata))
-        if is_image:
+        if is_media:
             parts.append(
                 ContentItem(
                     BinaryContent(data=data, media_type=item.media_type), ContentMetadata.model_validate(metadata)
@@ -4706,6 +4777,7 @@ class HarnessUiApp:
         draft: DraftCapture | None = None,
         strict_inputs: StrictRootInputs | None = None,
         run_capabilities: tuple[AbstractCapability[AgentContext], ...] = (),
+        inbound_acp: InboundAcpScope | None = None,
         on_admitted: Callable[[RootRunReceipt], None] | None = None,
         before_admit: Callable[[], None] | None = None,
         retry_of: str | None = None,
@@ -4842,7 +4914,11 @@ class HarnessUiApp:
                 authorize=authorize_app_message if mcp_app_view is not None or before_admit is not None else None,
                 reject_deferred=strict_inputs is not None,
                 strict_inputs=strict_inputs,
-                run_capabilities=run_capabilities,
+                run_capabilities=(
+                    *run_capabilities,
+                    *(inbound_acp.capabilities(self._mcp_inputs) if inbound_acp else ()),
+                ),
+                inbound_acp=inbound_acp,
                 on_admitted=on_admitted,
                 submitted_prompt=submitted,
                 retry_of=retry_of,
@@ -4860,6 +4936,10 @@ class HarnessUiApp:
         response: ThreadDeferredResponse,
         mutation: ThreadConfigurationMutation | None = None,
         model_overrides: RunModelOverrides | None = None,
+        run_capabilities: tuple[AbstractCapability[AgentContext], ...] = (),
+        inbound_acp: InboundAcpScope | None = None,
+        on_admitted: Callable[[RootRunReceipt], None] | None = None,
+        authorize: Callable[[], Awaitable[None]] | None = None,
     ) -> RootRunReceipt:
         async with self._operation():
             await self._threads.require_interactive(thread_id)
@@ -4871,6 +4951,13 @@ class HarnessUiApp:
                 mutation=mutation,
                 model_overrides=model_overrides,
                 touch=True,
+                run_capabilities=(
+                    *run_capabilities,
+                    *(inbound_acp.capabilities(self._mcp_inputs) if inbound_acp else ()),
+                ),
+                inbound_acp=inbound_acp,
+                on_admitted=on_admitted,
+                authorize=authorize,
             )
 
     async def respond_decisions(
@@ -5043,6 +5130,13 @@ class HarnessUiApp:
 
     async def _tool_execution_changed(self, thread_id: str) -> None:
         await self._summary_hub.publish(kind="tool_execution", thread_id=thread_id)
+
+    async def _completion_waits_for_acp_prompt(self, thread_id: str) -> bool:
+        thread = await self._store.threads.get(thread_id)
+        return thread is None or thread.parent_thread_id is None
+
+    def _publish_acp_background_ready(self, thread_id: str, execution_id: str) -> None:
+        self._summary_hub.publish_nowait(kind="acp_background_ready", thread_id=thread_id, execution_id=execution_id)
 
     async def _deliver_tool_completion(
         self, thread_id: str, prompt: str, execution_ids: tuple[str, ...]
@@ -5315,9 +5409,26 @@ class HarnessUiApp:
                     await self.inbox().acknowledge_owner_input(operation.receipt.thread_id, through=through)
             return result
 
-    async def steer_root_operation_strict(self, receipt_id: str, *, input_id: str, message: str) -> InputDelivery:
+    async def steer_root_operation_strict(
+        self,
+        receipt_id: str,
+        *,
+        input_id: str,
+        message: ComposerInput,
+        skill_references: tuple[SkillReference, ...] = (),
+        notify: bool = True,
+    ) -> InputDelivery:
         async with self._operation():
-            return await self._root_runs.steer_strict(receipt_id, input_id=input_id, message=message)
+            operation = await self._root_runs.get(receipt_id)
+
+            async def prepare(source_id: str) -> RunInputValue:
+                return await self._prepare_user_input(
+                    operation.receipt.thread_id,
+                    replace(message, source_id=source_id),
+                    skill_references=skill_references,
+                )
+
+            return await self._root_runs.steer_strict(receipt_id, input_id=input_id, prepare=prepare, notify=notify)
 
     async def cancel_root_operation(self, receipt_id: str) -> RootControlResult:
         async with self._operation():
@@ -6394,12 +6505,16 @@ class HarnessUiApp:
                 adoption=await self.subscription_accounts.adoption(),
             )
 
-    async def inspect_subscription_account(self, account_id: str) -> AccountProjection:
+    async def inspect_subscription_account(self, account_id: str, *, enabled_only: bool = False) -> AccountProjection:
         async with self._operation():
             for provider in self._catalog.model_providers.registrations:
                 if account_id == f"acct-{provider}-default":
                     return await self._inspect_plugin_account(provider)
             account = await self.subscription_accounts.get(account_id)
+            if enabled_only and not account.enabled:
+                raise AccountStoreError(
+                    "The subscription account is disabled.", code="account_disabled", provider=account.provider
+                )
             authentication, _ = await self.subscription_usage.inspect(account)
             return authentication
 
@@ -7232,6 +7347,7 @@ async def open_harness_ui_app(
             app = HarnessUiApp(
                 settings,
                 store,
+                host=app_host or ("webui" if host_mode == "webui" else "embedded"),
                 mcp_apps=mcp_apps,
                 mcp_operations=mcp_operations,
                 mcp_connections=mcp_connections,

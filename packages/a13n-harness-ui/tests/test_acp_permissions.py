@@ -12,7 +12,7 @@ from typing import cast
 import pytest
 import yaml
 from a13n_harness.context import AgentContext
-from a13n_harness_ui.acp_server import AcpAgent, _Approval, _Turn
+from a13n_harness_ui.acp_server import AcpAgent, _Approval, _Session, _Turn
 from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
 from a13n_harness_ui.live import HarnessUiSummaryHub, LiveSubscription
 from a13n_harness_ui.restart import GracefulRestart
@@ -35,17 +35,22 @@ pytestmark = pytest.mark.usefixtures("migrated_databases")
 
 
 def _approval_turn(**app_methods):
+    async def inspect_operation_configuration(_receipt_id):
+        return None
+
+    app_methods.setdefault("inspect_operation_configuration", inspect_operation_configuration)
     agent = AcpAgent(cast(HarnessUiApp, SimpleNamespace(**app_methods)))
     turn = _Turn(
         "turn", receipt=RootRunReceipt(receipt_id="receipt", thread_id="session", submitted_at=datetime.now(UTC))
     )
+    agent.sessions["session"] = _Session((), (), None, None)
     agent.turns["session"] = turn
     return agent, turn
 
 
 async def _request_approval(agent: AcpAgent, turn: _Turn):
     call = ToolCallPart("example_tool", {}, "call")
-    return await agent._permission_handler(turn)(
+    return await agent._permission_handler("session", turn)(
         cast(RunContext[AgentContext], None), DeferredToolRequests(approvals=[call])
     )
 
@@ -150,6 +155,137 @@ async def test_cancel_denies_late_allow_before_app_stops_run():
 
 
 @pytest.mark.anyio
+async def test_cancel_wins_while_mcp_response_is_waiting_for_scope(monkeypatch):
+    from a13n_harness_ui.mcp_runtime.inputs import McpInputResponse
+    from mcp.types import ElicitRequestFormParams
+
+    from .mcp_test_support import ObservedInputs
+
+    checking_scope, scope_checked = asyncio.Event(), asyncio.Event()
+
+    async def changed(_thread_id):
+        pass
+
+    inputs = ObservedInputs(changed)
+    pending = asyncio.create_task(
+        inputs.request(
+            ElicitRequestFormParams(
+                message="Provide a value",
+                requestedSchema={"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]},
+            ),
+            thread_id="session",
+            server_id="mcp",
+            run_id="run",
+            require_active=lambda: None,
+        )
+    )
+
+    async def respond_mcp_input(thread_id, request_id, response, **kwargs):
+        checking_scope.set()
+        await scope_checked.wait()
+        return await inputs.respond({thread_id}, request_id, response, **kwargs)
+
+    agent, turn = _approval_turn(respond_mcp_input=respond_mcp_input)
+    turn.receipt = None
+
+    async def accept(*args, **kwargs):
+        return McpInputResponse(action="accept", content={"value": "late"})
+
+    monkeypatch.setattr(agent.interactions, "respond", accept)
+    agent.on_connect(cast(Client, SimpleNamespace()))
+    try:
+        async with asyncio.timeout(5):
+            request = await inputs.pending("session")
+            responding = asyncio.create_task(agent._dispatch_input("session", agent.sessions["session"], turn, request))
+            await checking_scope.wait()
+            await agent.cancel("session")
+            scope_checked.set()
+            await responding
+            assert not pending.done()
+            assert (await inputs.pending("session")).request_id == request.request_id
+    finally:
+        await inputs.close()
+        assert (await pending).action == "cancel"
+
+
+@pytest.mark.anyio
+async def test_cancelling_saved_question_leaves_decision_unanswered(monkeypatch):
+    from a13n_harness_ui.surfaces import DeferredRequestView
+
+    started = asyncio.Event()
+
+    async def ask(*args, **kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    agent, turn = _approval_turn()
+    turn.receipt = None
+    agent.on_connect(cast(Client, SimpleNamespace()))
+    monkeypatch.setattr(agent.interactions, "form", True)
+    monkeypatch.setattr(agent.interactions, "ask_questions", ask)
+    decision = DeferredRequestView(
+        request_id="question",
+        kind="external",
+        tool_name="ask_user_question",
+        arguments={
+            "questions": [
+                {
+                    "question": "Pick one",
+                    "header": "Choice",
+                    "options": [
+                        {"label": "Yes", "description": "Accept"},
+                        {"label": "No", "description": "Decline"},
+                    ],
+                }
+            ]
+        },
+    )
+    async with asyncio.timeout(5):
+        saving = asyncio.create_task(agent._saved_decision("session", turn, decision))
+        await started.wait()
+        await agent.cancel("session")
+        assert await saving is None
+
+
+@pytest.mark.anyio
+async def test_executions_answer_preserves_exact_multiline_json():
+    from unittest.mock import AsyncMock
+
+    from a13n_harness_ui.acp_inspect import slash_command
+    from a13n_harness_ui.surfaces import ExternalQuestionView, ToolExecutionResponse
+
+    external = ExternalQuestionView.model_validate(
+        {
+            "kind": "ask_user_question",
+            "awaiting_response": True,
+            "arguments": {
+                "questions": [
+                    {
+                        "question": "Pick one",
+                        "header": "Choice",
+                        "options": [
+                            {"label": "A  B", "description": "First value"},
+                            {"label": "C", "description": "Second value"},
+                        ],
+                    }
+                ]
+            },
+        }
+    )
+    execution = SimpleNamespace(execution_id="execution", external=external)
+    respond = AsyncMock(return_value=execution)
+    agent, turn = _approval_turn(tool_executions=AsyncMock(return_value=(execution,)), respond_tool_execution=respond)
+    parsed = slash_command(
+        [TextContentBlock(text='/executions answer execution {\n  "answers": {"Pick one": "A  B"}\n}')]
+    )
+    assert parsed is not None
+    await agent._command("session", turn, *parsed)
+    respond.assert_awaited_once_with(
+        "session", "execution", ToolExecutionResponse(status="succeeded", value={"answers": {"Pick one": "A  B"}})
+    )
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("disconnect", [False, True], ids=["cancel", "disconnect"])
 async def test_turn_stop_denies_entire_approval_batch(disconnect: bool):
     blocked = asyncio.Event()
@@ -176,7 +312,7 @@ async def test_turn_stop_denies_entire_approval_batch(disconnect: bool):
         FunctionModel(model),
         deps_type=AgentContext,
         tools=[Tool(action, requires_approval=True)],
-        capabilities=[HandleDeferredToolCalls(agent._permission_handler(turn))],
+        capabilities=[HandleDeferredToolCalls(agent._permission_handler("session", turn))],
     )
     run = asyncio.create_task(runner.run("Try two actions"))
     try:
@@ -476,6 +612,111 @@ def test_session_mcp_uses_wire_names_and_process_environment_keys(tmp_path):
     for invalid in ([entry(" ")], [entry("bad\x00name")], [entry("opted", "bad=key")], [entries[0], entries[0]]):
         with pytest.raises(RequestError):
             select_session_mcp(tmp_path, invalid, None, unattended=False)
+
+
+@pytest.mark.anyio
+async def test_resuming_saved_question_keeps_session_mcp_and_elicitation(tmp_path, monkeypatch):
+    from a13n_harness_ui.settings_loader import load_harness_ui_settings
+    from a13n_harness_ui.surfaces import RootOperationStatus
+
+    path = await _seed(tmp_path, monkeypatch)
+    config = yaml.safe_load(path.read_text())
+    config["tools"]["ask_user_question_mode"] = "sync"
+    path.write_text(yaml.safe_dump(config))
+    scope = str(tmp_path)
+    form = {
+        "questions": [
+            {
+                "question": "Choose a size",
+                "header": "Size",
+                "options": [
+                    {"label": "A  B", "description": "First size"},
+                    {"label": "C", "description": "Second size"},
+                ],
+            }
+        ]
+    }
+
+    async def stream(messages, info):
+        results = {
+            part.tool_call_id: part.content
+            for msg in messages
+            for part in msg.parts
+            if isinstance(part, ToolReturnPart)
+        }
+        if "validation" in results:
+            yield f"Result: {results['validation']}"
+        elif "saved-question" in results:
+            assert "A  B" in str(results["saved-question"])
+            assert "session_tools_validate" in {tool.name for tool in info.function_tools}
+            yield {0: DeltaToolCall(name="session_tools_validate", tool_call_id="validation", json_args="{}")}
+        else:
+            yield {
+                0: DeltaToolCall(name="ask_user_question", tool_call_id="saved-question", json_args=json.dumps(form))
+            }
+
+    def model(*args, **kwargs):
+        return FunctionModel(lambda *_: ModelResponse(parts=[TextPart("Saved size")]), stream_function=stream)
+
+    server = tmp_path / "saved_decision_mcp.py"
+    server.write_text(
+        """from fastmcp import Context, FastMCP
+
+mcp = FastMCP("session-tools")
+
+@mcp.tool
+async def validate(ctx: Context) -> str:
+    result = await ctx.elicit("Confirm the saved decision", str)
+    return result.data if result.action == "accept" else result.action
+
+mcp.run(show_banner=False)
+"""
+    )
+    monkeypatch.setattr(codex, "SubscriptionCodexModel", model)
+    source = await load_harness_ui_settings(path, data_root=tmp_path / "data")
+    async with open_harness_ui_app(source.settings, configuration_path=path, host_mode="webui") as app:
+        thread = await app.create_thread()
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Check the saved size")
+        outcome = await app.wait_root_operation(receipt.receipt_id)
+        assert outcome.status is RootOperationStatus.suspended, outcome
+
+    async with _in_process_agent(path, tmp_path, monkeypatch, model_factory=model, initialize=False) as rpc:
+        await rpc.send("initialize", id=1, protocolVersion=1, clientCapabilities={"elicitation": {"form": {}}})
+        await rpc.response(1)
+        await rpc.send(
+            "session/resume",
+            id=2,
+            sessionId=thread.thread_id,
+            cwd=scope,
+            mcpServers=[{"name": "session_tools", "command": sys.executable, "args": [str(server)], "env": []}],
+        )
+        reply, frames = await rpc.response(2)
+        assert "result" in reply, reply
+        expected = [("Choose a size", {"answer": "A  B"}), ("Confirm the saved decision", {"value": "confirmed"})]
+        received = []
+        try:
+            async with asyncio.timeout(15):
+                while True:
+                    frame = frames.pop(0) if frames else await rpc.receive()
+                    received.append(frame)
+                    if frame.get("method") == "elicitation/create":
+                        message, content = expected.pop(0)
+                        assert frame["params"]["message"].startswith(message)
+                        answer = {
+                            "jsonrpc": "2.0",
+                            "id": frame["id"],
+                            "result": {"action": "accept", "content": content},
+                        }
+                        await rpc.send_bytes(json.dumps(answer).encode() + b"\n")
+                    update = frame.get("params", {}).get("update", {})
+                    if (
+                        update.get("sessionUpdate") == "agent_message_chunk"
+                        and "confirmed" in update["content"]["text"]
+                    ):
+                        break
+        except TimeoutError:
+            pytest.fail(f"Missing {expected}; received {received}")
+        assert not expected
 
 
 @pytest.mark.anyio

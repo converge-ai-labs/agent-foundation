@@ -21,6 +21,7 @@ class InputOffer:
     native_id: str
     completion: asyncio.Future[InputDelivery]
     offered: bool = False
+    notify: bool = True
 
     def settle(self, delivery: InputDelivery) -> None:
         if not self.completion.done():
@@ -44,12 +45,12 @@ class StrictRootInputs:
         self._prompt_ids = set(ids)
         return self._prompt_source
 
-    def offer(self, input_id: str) -> InputOffer | None:
+    def offer(self, input_id: str, *, notify: bool = True) -> InputOffer | None:
         if self.closed or input_id in self._prompt_ids or len(self.steers) >= 256:
             return None
         offer = self.steers.get(input_id)
         if offer is None:
-            offer = InputOffer(f"input-{uuid4().hex}", asyncio.get_running_loop().create_future())
+            offer = InputOffer(f"input-{uuid4().hex}", asyncio.get_running_loop().create_future(), notify=notify)
             self.steers[input_id] = offer
             return offer
         return None
@@ -93,8 +94,14 @@ class StrictRootInputs:
                             if isinstance(index, int) and (input_id := self._prompts.pop(index, None)) is not None:
                                 self._accepted(input_id)
         for input_id in steers:
-            self.steers[input_id].settle("accepted")
-            self._accepted(input_id)
+            self.settle_steer(input_id, "accepted")
+
+    def settle_steer(self, input_id: str, delivery: InputDelivery) -> None:
+        offer = self.steers[input_id]
+        if not offer.completion.done():
+            offer.settle(delivery)
+            if delivery == "accepted" and offer.notify:
+                self._accepted(input_id)
 
     def close(self, *, uncertain: bool = False) -> None:
         self.closed = True

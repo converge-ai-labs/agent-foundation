@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from functools import partial
 from hashlib import blake2s, sha256
 from pathlib import Path
@@ -23,8 +23,11 @@ from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.mcp import MCPToolset
 
+from a13n_harness_ui.configuration import canonical_digest
 from a13n_harness_ui.configuration.models import parse_mcp_url
+from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
 from a13n_harness_ui.mcp_adapters import _no_redirect_client
+from a13n_harness_ui.mcp_runtime.inputs import Inputs
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +55,7 @@ class SessionMcpServer:
             return "mcp_harness-host"
         return derive_tool_prefix(self.name, stable_key=self.capability_id)
 
-    def capability(self) -> MCPServer:
+    def capability(self, inputs: Inputs | None = None, *, push_elicitation: bool = False) -> MCPServer:
         capability_id = self.capability_id
 
         async def prepare(ctx: RunContext[AgentContext]) -> ToolsetFactory:
@@ -71,17 +74,52 @@ class SessionMcpServer:
                         headers=dict(self.headers) or None,
                         httpx_client_factory=partial(_no_redirect_client, configuration=configuration),
                     )
+
+                async def elicit(message: str, response_type: Any, params: Any, context: Any) -> ElicitResult:
+                    if inputs is None or ctx.deps.unattended:
+                        return ElicitResult(action="decline")
+                    return await inputs.request(
+                        params,
+                        thread_id=ctx.deps.thread_id,
+                        run_id=ctx.deps.run_id,
+                        server_id=capability_id,
+                        server_name=self.name,
+                        require_active=lambda: None,
+                    )
+
                 client = InitializationRetryClient(
                     transport,
-                    mode="auto",
+                    # A negotiated ACP form or URL can answer MCP server callbacks.
+                    # The modern request-only MCP lane has no reverse elicitation channel.
+                    mode="legacy" if inputs is not None and push_elicitation else "auto",
                     init_timeout=30,
-                    elicitation_handler=_decline_elicitation if ctx.deps.unattended else None,
+                    elicitation_handler=elicit
+                    if inputs is not None and not ctx.deps.unattended
+                    else _decline_elicitation,
                 )
                 return MCPToolset(client, id=capability_id)
 
             return start
 
         return MCPServer(id=capability_id, prepare=prepare, on_error="raise", tool_prefix=self.default_prefix)
+
+
+@dataclass(frozen=True, slots=True)
+class InboundAcpScope:
+    environment: EnvironmentSelectionPatch
+    servers: tuple[SessionMcpServer, ...] = field(default=(), repr=False)
+    system: str | None = field(default=None, repr=False)
+    push_elicitation: bool = False
+
+    @property
+    def policy_digest(self) -> str | None:
+        if not self.system and not self.servers:
+            return None
+        servers = [asdict(server) | {"cwd": str(server.cwd)} for server in self.servers]
+        return canonical_digest({"system": self.system, "servers": servers, "push_elicitation": self.push_elicitation})
+
+    def capabilities(self, inputs: Inputs | None = None) -> tuple[MCPServer, ...]:
+        return tuple(server.capability(inputs, push_elicitation=self.push_elicitation) for server in self.servers)
 
 
 def disambiguate_session_mcp_prefixes(

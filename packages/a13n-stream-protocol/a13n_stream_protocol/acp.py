@@ -140,8 +140,10 @@ class AcpRunStream:
                 self._peer_messages[peer_message_id] = message_id
             self._message = kind, message_id
             role = "assistant" if kind == "TEXT_MESSAGE" else "reasoning"
-            self._event(f"{kind}_START", messageId=message_id, role=role)
-        self._event(f"{kind}_CONTENT", messageId=self._message[1], delta=text)
+            provenance = {"acpReasoningSummary": True} if kind == "REASONING_MESSAGE" else {}
+            self._event(f"{kind}_START", messageId=message_id, role=role, **provenance)
+        provenance = {"acpReasoningSummary": True} if kind == "REASONING_MESSAGE" else {}
+        self._event(f"{kind}_CONTENT", messageId=self._message[1], delta=text, **provenance)
 
     def closes_text_segment(self, update: AcpUpdate) -> bool:
         """Whether this non-assistant update is a boundary for active text."""

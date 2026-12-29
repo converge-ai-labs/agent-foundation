@@ -29,7 +29,6 @@ from anyio.abc import TaskGroup
 from pydantic import JsonValue, TypeAdapter, ValidationError
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import TextContent
 
 from a13n_harness_ui.acp_sessions import IDLE_SESSION_LIMIT, AcpCommand, AcpOption, AcpOptionChange
 from a13n_harness_ui.app_cards import AppCard, AppCardEvent
@@ -87,6 +86,7 @@ if TYPE_CHECKING:
     from a13n_harness import HarnessRunStream
 
     from a13n_harness_ui.acp_execution import AcpTurn
+    from a13n_harness_ui.session_mcp import InboundAcpScope
 
 _MAX_WAIT_SECONDS = 60.0
 _EDIT_STOP_SECONDS = 8.0
@@ -607,6 +607,21 @@ class RootRunCoordinator:
             await self._prune_idle_acp(keep=thread_id)
         return options
 
+    async def prepare_inbound_acp(
+        self,
+        thread_id: str,
+        scope: InboundAcpScope,
+        change: AcpOptionChange | None = None,
+    ) -> tuple[AcpOption, ...]:
+        async with self.require_inactive(thread_id, clear_interaction=False):
+            return await self._executor.prepare_acp_options(thread_id, change, inbound=scope)
+
+    async def cached_inbound_acp_options(self, thread_id: str, scope: InboundAcpScope) -> tuple[AcpOption, ...]:
+        return await self._executor.prepare_acp_options(thread_id, None, inbound=scope, cached=True)
+
+    async def cached_inbound_acp_commands(self, thread_id: str, scope: InboundAcpScope) -> tuple[AcpCommand, ...]:
+        return await self._executor.cached_inbound_acp_commands(thread_id, scope)
+
     async def maintain_acp_sessions(self) -> None:
         while self._accepting:
             await sleep(15)
@@ -768,6 +783,7 @@ class RootRunCoordinator:
         task_input: bool = False,
         strict_inputs: StrictRootInputs | None = None,
         run_capabilities: tuple[AbstractCapability[AgentContext], ...] = (),
+        inbound_acp: InboundAcpScope | None = None,
         on_admitted: Callable[[RootRunReceipt], None] | None = None,
         retain_run: bool = False,
         edit: MessageEditAdmission | None = None,
@@ -800,6 +816,7 @@ class RootRunCoordinator:
             authorize=authorize,
             strict_inputs=strict_inputs,
             run_capabilities=run_capabilities,
+            inbound_acp=inbound_acp,
             on_admitted=on_admitted,
             retain_run=retain_run,
             edit=edit,
@@ -808,6 +825,33 @@ class RootRunCoordinator:
             inherit_interactive_schedules=inherit_interactive_schedules,
             submitted_prompt=submitted_prompt,
             retry_of=retry_of,
+        )
+
+    async def submit_compaction(
+        self,
+        *,
+        thread_id: str,
+        instruction: str,
+        inbound_acp: InboundAcpScope,
+        run_capabilities: tuple[AbstractCapability[AgentContext], ...],
+        on_admitted: Callable[[RootRunReceipt], None],
+        authorize: Callable[[], Awaitable[None]],
+    ) -> RootRunReceipt:
+        return await self._submit(
+            thread_id=thread_id,
+            prompt=None,
+            response=None,
+            mutation=None,
+            model_overrides=None,
+            touch=False,
+            compact_instruction=instruction,
+            inbound_acp=inbound_acp,
+            environment=inbound_acp.environment,
+            run_capabilities=run_capabilities,
+            on_admitted=on_admitted,
+            authorize=authorize,
+            reject_deferred=True,
+            reject_waiting_goal=True,
         )
 
     async def submit_organization(self, thread_id: str, organization: MemoryOrganizationRun) -> RootRunReceipt:
@@ -830,6 +874,10 @@ class RootRunCoordinator:
         mutation: ThreadConfigurationMutation | None = None,
         model_overrides: RunModelOverrides | None = None,
         touch: bool = False,
+        run_capabilities: tuple[AbstractCapability[AgentContext], ...] = (),
+        inbound_acp: InboundAcpScope | None = None,
+        on_admitted: Callable[[RootRunReceipt], None] | None = None,
+        authorize: Callable[[], Awaitable[None]] | None = None,
     ) -> RootRunReceipt:
         return await self._submit(
             thread_id=thread_id,
@@ -838,6 +886,11 @@ class RootRunCoordinator:
             mutation=mutation,
             model_overrides=model_overrides,
             touch=touch,
+            environment=inbound_acp.environment if inbound_acp else None,
+            run_capabilities=run_capabilities,
+            inbound_acp=inbound_acp,
+            on_admitted=on_admitted,
+            authorize=authorize,
         )
 
     async def resume_restart(self, item: RestartItem) -> RootRunReceipt:
@@ -874,11 +927,13 @@ class RootRunCoordinator:
         authorize: Callable[[], Awaitable[None]] | None = None,
         strict_inputs: StrictRootInputs | None = None,
         run_capabilities: tuple[AbstractCapability[AgentContext], ...] = (),
+        inbound_acp: InboundAcpScope | None = None,
         on_admitted: Callable[[RootRunReceipt], None] | None = None,
         retain_run: bool = False,
         edit: MessageEditAdmission | None = None,
         schedule_origin: ScheduleOrigin | None = None,
         inherit_interactive_schedules: bool = False,
+        compact_instruction: str | None = None,
         submitted_prompt: SubmittedPrompt | None = None,
         retry_of: str | None = None,
     ) -> RootRunReceipt:
@@ -983,6 +1038,7 @@ class RootRunCoordinator:
                         organization=organization,
                         ingress=ingress,
                         rewind=rewind,
+                        **({"compact_instruction": compact_instruction} if compact_instruction is not None else {}),
                     )
                 if human_input or task_input:
                     admission = replace(admission, task_input=True)
@@ -990,8 +1046,13 @@ class RootRunCoordinator:
                 # waits. Nothing suspends between this guard and registration.
                 if authorize is not None:
                     await authorize()
-                if strict_inputs is not None or run_capabilities:
-                    admission = replace(admission, strict_inputs=strict_inputs, run_capabilities=run_capabilities)
+                if strict_inputs is not None or run_capabilities or inbound_acp is not None:
+                    admission = replace(
+                        admission,
+                        strict_inputs=strict_inputs,
+                        run_capabilities=run_capabilities,
+                        inbound_acp=inbound_acp,
+                    )
                     operation.strict_inputs = strict_inputs
                 if reject_deferred and (admission.response is not None or admission.deferred_resume is not None):
                     raise RunCoordinationError(
@@ -1415,7 +1476,14 @@ class RootRunCoordinator:
             await self._publish_change(operation)
         return RootControlResult(receipt_id=receipt_id, accepted=True, enqueue_id=enqueue_id)
 
-    async def steer_strict(self, receipt_id: str, *, input_id: str, message: str) -> InputDelivery:
+    async def steer_strict(
+        self,
+        receipt_id: str,
+        *,
+        input_id: str,
+        prepare: Callable[[str], Awaitable[RunInputValue]],
+        notify: bool = True,
+    ) -> InputDelivery:
         operation = self._operations.get(receipt_id)
         if operation is None or (inputs := operation.strict_inputs) is None:
             return "not_delivered"
@@ -1424,7 +1492,7 @@ class RootRunCoordinator:
         stream = operation.stream
         if stream is None or operation.status is not RootOperationStatus.running or operation.cancel_requested:
             return "not_delivered"
-        if (offer := inputs.offer(input_id)) is None:
+        if (offer := inputs.offer(input_id, notify=notify)) is None:
             return "not_delivered"
 
         def check_active() -> None:
@@ -1434,18 +1502,26 @@ class RootRunCoordinator:
                 self._restart.require_input()
             offer.offered = True
 
-        if operation.acp_turn is not None:
-            try:
-                check_active()
-                delivery = await operation.acp_turn.steer_native(message)
-                offer.settle("not_delivered" if delivery == "unsupported" else delivery)
-            except Exception:
-                offer.settle("unknown" if offer.offered else "not_delivered")
-            return await asyncio.shield(offer.completion)
+        async def before_remote_offer() -> None:
+            check_active()
 
         try:
+            message = await prepare(offer.native_id)
+            if operation.acp_turn is not None:
+                result = await self.steer(
+                    receipt_id=receipt_id,
+                    message=message,
+                    immediate=False,
+                    allow_acp_queue=False,
+                    before_remote_offer=before_remote_offer,
+                )
+                delivery: InputDelivery = "accepted" if result.accepted else result.delivery or "not_delivered"
+                inputs.settle_steer(input_id, delivery)
+                return await asyncio.shield(offer.completion)
+            if operation.input_files is not None:
+                message = await operation.input_files.prepare(message, stream.context.environment)
             await stream.steer(
-                (TextContent(message, metadata={"source_id": offer.native_id}),),
+                message,
                 input_id=offer.native_id,
                 immediate=True,
                 best_effort=True,

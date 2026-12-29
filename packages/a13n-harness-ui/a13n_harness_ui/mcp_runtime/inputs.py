@@ -440,7 +440,14 @@ class Inputs:
             await self._changed(view.thread_id)
         return view
 
-    async def respond(self, thread_ids: set[str], request_id: str, response: McpInputResponse) -> McpInputRequestView:
+    async def respond(
+        self,
+        thread_ids: set[str],
+        request_id: str,
+        response: McpInputResponse,
+        *,
+        before_resolve: Callable[[], None] | None = None,
+    ) -> McpInputRequestView:
         request = self._scoped_request(thread_ids, request_id)
         if request.response is not None:
             if request.response == response:
@@ -451,6 +458,8 @@ class Inputs:
             validated = request.validate(response)
         except ValueError as exc:
             raise HarnessUiError(str(exc), code="mcp_input_invalid") from exc
+        if before_resolve is not None:
+            before_resolve()
         if not request.view.private_form:
             request.response = validated.model_copy(deep=True)
         request.view = request.view.model_copy(

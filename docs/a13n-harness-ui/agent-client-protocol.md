@@ -44,7 +44,7 @@ To select another configuration tree, pass global flags before `acp`:
 "args": ["--config", "/absolute/path/to/a13n-harness-ui.yaml", "acp"]
 ```
 
-Both `acp` and `acp --setup` accept the global `--config`, `--data-root`, and `--no-update-check` flags. Use the same configuration and data paths for your editor and setup. `--resume`, `--agent`, `--environment-mode`, and `--environment-profile` are rejected on startup because ACP selects Threads over the protocol and uses configured Agent and Environment defaults.
+Both `acp` and `acp --setup` accept the global `--config`, `--data-root`, and `--no-update-check` flags. Use the same configuration and data paths for your editor and setup. Set creation defaults with `--agent`, `--environment-mode`, and `--environment-profile`, before `acp`. Reopening a session keeps its saved Agent. Select the Thread over ACP; `--thread` and `--resume` are not accepted.
 
 ## Run from another program
 
@@ -54,13 +54,15 @@ Spawn `a13n-harness-ui acp --unattended` with pipes for `stdin` and `stdout`, at
 2. Call `session/new` with an absolute workspace `cwd`, or `session/resume` with an existing session ID and its first saved local root (resume failures return an error without creating a new session).
 3. Send `session/prompt`, follow live `session/update` notifications while awaiting the response, and use `session/cancel` to stop an active turn. Wait for the terminal prompt result before treating streamed text as the final answer.
 
-Use `auth/status` to check local credentials and `session/options` to preview Model controls. On `session/new`, `session/load`, `session/resume`, or `session/fork`, send the complete `additionalDirectories` list alongside `cwd`. Omitting it selects only `cwd`. Send `configOptions` in order, with the Model first, and use `systemPrompt` with `mode: "append"` for text instructions. Resend these settings when reopening. Prompts accept images, audio and embedded resources. The client supplies the content; Harness UI does not fetch resource links.
+Use `auth/status` to check local credentials, or `session/options` to preview Agent, Environment, and Model choices without launching an external Agent. Select `agent` and, when needed, `environment` ahead of Model settings in `configOptions`. You can select any configured Agent; external ACP Agents require Full Control and their own login. `session/set_config_option` saves changes while the session is idle.
+
+On `session/new`, `session/load`, `session/resume`, or `session/fork`, send the complete `additionalDirectories` list alongside `cwd`; omitting it selects only `cwd`. To add text instructions, send `systemPrompt` with `mode: "append"`. Resend connection-local directories, instructions, and MCP servers when reopening. Prompts accept images, audio, embedded resources, and resource links. Harness UI does not fetch resource links.
 
 In a local Full Control session, the editor can receive file locations and diffs for files under the selected roots. When the session also mounts a remote Device, Harness UI omits these hints so the editor does not open a local file with the same path.
 
 Use `session/status` to distinguish `open` from `saved`. `session/load` replays saved text and tool calls; `session/resume` skips replay. `session/fork` opens an independent copy at the same `cwd`. Rename it with `session/set_title`. `session/close` stops the current turn and keeps the Thread. `session/archive` also hides it from the default list. Use `session/list` with `archived: "only"`, then `session/unarchive` to restore it. `session/delete` permanently removes the Thread.
 
-Unattended mode hides tools that need external input or have an effective `ask` or `deny` permission. Configured MCP tools and other non-interactive tools remain available under their usual permissions. Shell remains available where permitted, and any Shell command whose review requires human approval fails that tool call. A Thread with a saved pending decision blocks admission until you resolve it in an interactive surface (TUI or WebUI). For a single headless prompt, use [`a13n-harness-ui run`](command-reference.md#run), which always runs unattended.
+Unattended mode hides tools that need external input or have an effective `ask` or `deny` permission, and denies permission and elicitation requests from external ACP Agents. Non-interactive MCP tools and Shell still follow their usual permissions; a Shell call needing human approval fails. Resolve saved decisions in an interactive ACP session, TUI, or WebUI. For a single headless prompt, use [`a13n-harness-ui run`](command-reference.md#run), which always runs unattended.
 
 ## Use the a13n profile
 

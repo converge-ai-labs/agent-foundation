@@ -14,7 +14,7 @@ from a13n_harness.state import AgentContextStateSnapshot, CapabilityState, Harne
 from a13n_stream_protocol.display import DisplayContinuation, DisplayFold, Item, ItemUpdate, Observed, StreamPosition
 from a13n_stream_protocol.observer import TOOL_PROGRESS_EVENT
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.messages import CapabilityEvent, ModelMessage, ModelResponse, TextPart
 
 from a13n_harness_ui.background_input import BACKGROUND_NOTICE_SOURCES
 from a13n_harness_ui.schedules.models import ScheduleOrigin
@@ -33,6 +33,14 @@ _LIVE_TELEMETRY = frozenset(
         "a13n.harness_ui.checkpoint",
     }
 )
+
+
+@dataclass(kw_only=True)
+class AcpThoughtSummary(CapabilityEvent, namespace="a13n.harness-ui", name="acp_thought", dispatch="immediate"):
+    """A finalized summary from the inbound ACP capability's audited provider adapters."""
+
+    message_id: str
+    text: str
 
 
 def live_telemetry(item: Item) -> bool:

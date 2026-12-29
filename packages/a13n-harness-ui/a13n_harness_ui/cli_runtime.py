@@ -75,6 +75,7 @@ async def _run(request: CliRequest) -> int:
             app_host="webui" if request.command == "webui" else "acp_stdio" if request.command == "acp" else "cli",
             share_computer=request.share_computer if request.command == "webui" else None,
             unattended=request.unattended or request.command == "run",
+            mcp_input_enabled=request.command == "acp" and not request.unattended,
             browser_no_sandbox=request.browser_no_sandbox,
             codex_login=(
                 None
@@ -103,9 +104,19 @@ async def _run(request: CliRequest) -> int:
         return 0
 
     if request.command == "acp":
-        from a13n_harness_ui.acp_stdio import serve
+        from a13n_harness_ui.acp_stdio import acp_instance, serve
+        from a13n_harness_ui.environment_profiles import environment_profile_id_for_mode
+        from a13n_harness_ui.thread_service import RootThreadDefaults
 
-        await serve(app_factory(), unattended=request.unattended)
+        profile_id = request.environment_profile_id
+        if request.environment_mode is not None:
+            profile_id = environment_profile_id_for_mode(request.environment_mode)
+        with acp_instance(settings.storage.data_root):
+            await serve(
+                app_factory(),
+                unattended=request.unattended,
+                defaults=RootThreadDefaults(agent_id=request.agent_id, environment_profile_id=profile_id),
+            )
         return 0
 
     async with app_factory() as app:

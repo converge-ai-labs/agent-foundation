@@ -2751,6 +2751,7 @@ class _DisplayCompactor:
             CompactChildActivity(
                 kind="tool",
                 tool_name=name[:128],
+                tool_call_id=tool_call_id[1] if tool_call_id[0] is None and 0 < len(tool_call_id[1]) <= 512 else None,
                 arguments=_safe_json(self._tool_arguments.pop(tool_call_id, None)),
                 result=_safe_json(self._tool_results.pop(tool_call_id, None)),
                 content_parts=self._tool_parts.pop(tool_call_id, ()),

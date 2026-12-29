@@ -74,7 +74,7 @@ from a13n_harness_ui.storage.contracts import (
     Thread,
     WorkingDirectoryMode,
 )
-from a13n_harness_ui.surfaces import RunModelOverrides
+from a13n_harness_ui.surfaces import AcpRunModelOverrides, RunModelOverrides
 
 from .mcp_presentation import validate_mcp_prefixes
 from .models import (
@@ -388,9 +388,16 @@ class AgentCompositionResolver:
             agent = source.agents[selection.agent_source_id]
             default_model_id = selection.default_model_id or agent.model
             overrides = model_overrides or RunModelOverrides()
-            model_id = overrides.model_id or default_model_id
+            acp_overrides = isinstance(overrides, AcpRunModelOverrides)
+            explicit_model = acp_overrides and "model_id" in overrides.model_fields_set
+            model_id = (overrides.model_id or agent.model) if explicit_model else overrides.model_id or default_model_id
             controls: dict[str, object] = {}
-            if retained_model is None and model_id == default_model_id and not selection.model_controls.is_empty():
+            if (
+                retained_model is None
+                and not explicit_model
+                and model_id == default_model_id
+                and not selection.model_controls.is_empty()
+            ):
                 model = source.models.get(model_id) if model_id is not None else None
                 if model is None:
                     raise CompositionError(
@@ -407,7 +414,9 @@ class AgentCompositionResolver:
                 if overrides.service_tier is not None:
                     controls.pop("fast", None)
             effective = RunModelOverrides.model_validate(
-                controls | overrides.model_dump(exclude_none=True) | {"model_id": model_id}
+                controls
+                | overrides.model_dump(exclude_unset=acp_overrides, exclude_none=not acp_overrides)
+                | {"model_id": model_id}
             )
             root = self._agent_node(
                 source,

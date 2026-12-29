@@ -44,7 +44,7 @@ Para escolher outra árvore de configuração, passe as opções globais antes d
 "args": ["--config", "/absolute/path/to/a13n-harness-ui.yaml", "acp"]
 ```
 
-Tanto `acp` quanto `acp --setup` aceitam as opções globais `--config`, `--data-root` e `--no-update-check`. Use os mesmos caminhos de dados e configuração no editor e no setup. O comando rejeita `--resume`, `--agent`, `--environment-mode` e `--environment-profile` na inicialização. O ACP seleciona a thread pelo protocolo e usa os padrões de agente e ambiente já configurados.
+`acp` e `acp --setup` aceitam as opções globais `--config`, `--data-root` e `--no-update-check`. Use os mesmos caminhos de configuração e dados no editor e na configuração inicial. Passe `--agent`, `--environment-mode` ou `--environment-profile` antes de `acp` para definir os padrões das novas sessões. Ao reabrir uma sessão, o agente salvo é mantido. Selecione a thread pelo ACP; `--thread` e `--resume` não são aceitos.
 
 ## Execute a partir de outro programa
 
@@ -54,11 +54,13 @@ Inicie `a13n-harness-ui acp --unattended` em um subprocesso com pipes para `stdi
 2. Chame `session/new` com o caminho absoluto `cwd` do workspace, ou `session/resume` com um ID de sessão existente e o primeiro diretório raiz local salvo. Se a retomada falhar, o servidor retorna um erro sem criar outra sessão.
 3. Envie `session/prompt`, acompanhe as notificações `session/update` em tempo real enquanto aguarda a resposta e use `session/cancel` para interromper um turno ativo. Aguarde o resultado final da solicitação antes de tratar o texto transmitido como resposta definitiva.
 
-Consulte as credenciais locais com `auth/status` e as opções do modelo com `session/options`. Em `session/new`, `session/load`, `session/resume` e `session/fork`, envie a lista completa `additionalDirectories` junto com `cwd`. Se omitir a lista, apenas `cwd` será usado. Selecione primeiro o modelo em `configOptions`. Para acrescentar instruções de texto, use `systemPrompt` com `mode: "append"`. Reenvie essas configurações ao reabrir a sessão. Os prompts aceitam imagens, áudio e recursos incorporados. O Harness UI não acessa links de recursos.
+Consulte as credenciais locais com `auth/status`. `session/options` mostra opções de agente, ambiente e modelo sem iniciar um agente externo. Em `configOptions`, escolha `agent` e, se necessário, `environment` antes do modelo. Agentes ACP externos exigem Full Control e autenticação própria. Use `session/set_config_option` para salvar as alterações quando a sessão estiver ociosa.
+
+Em `session/new`, `session/load`, `session/resume` e `session/fork`, envie a lista completa `additionalDirectories` junto com `cwd`. Se omitir a lista, apenas `cwd` será usado. Para acrescentar instruções de texto, use `systemPrompt` com `mode: "append"`. Ao reabrir, reenvie os diretórios, as instruções e os servidores MCP específicos da conexão. Os prompts aceitam imagens, áudio, recursos incorporados e links para recursos. O Harness UI não abre esses links.
 
 `session/status` indica `open` ou `saved`. `session/load` reproduz o texto e as chamadas de ferramentas; `session/resume` retoma a sessão sem reproduzi-los. `session/fork` abre uma cópia independente no mesmo `cwd`. Use `session/set_title` para alterar o título. `session/close` interrompe o turno atual e mantém a Thread. `session/archive` também a oculta da lista padrão. Use `session/list` com `archived: "only"` e depois `session/unarchive` para restaurá-la. `session/delete` exclui a Thread permanentemente.
 
-O modo sem supervisão oculta ferramentas que exigem entrada externa ou têm permissão efetiva `ask` ou `deny`. As ferramentas MCP configuradas e as demais ferramentas não interativas seguem suas permissões normais. O shell permanece disponível quando autorizado. Se a revisão de um comando exigir aprovação humana, a chamada da ferramenta falha. Uma thread com decisão pendente só pode iniciar outra execução após você resolver a pendência na TUI ou na WebUI. Para enviar uma única mensagem sem interface, use [`a13n-harness-ui run`](command-reference.md#run), que sempre roda sem supervisão.
+O modo não interativo oculta ferramentas que exigem intervenção ou têm a permissão efetiva `ask` ou `deny`. Ele também recusa solicitações de permissão e de entrada de agentes ACP externos. As ferramentas MCP não interativas e o shell mantêm suas permissões habituais; chamadas ao shell que precisem de aprovação falham. Resolva decisões salvas em uma sessão ACP interativa, na TUI ou na WebUI. Para executar um único prompt não interativo, use [`a13n-harness-ui run`](command-reference.md#run).
 
 ## Use o perfil a13n
 

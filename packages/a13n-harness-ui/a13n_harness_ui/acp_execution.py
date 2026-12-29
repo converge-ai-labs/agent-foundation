@@ -99,7 +99,7 @@ from a13n_harness_ui.acp_sessions import (
     unbound_model_key,
 )
 from a13n_harness_ui.acp_usage import estimate_acp_usage
-from a13n_harness_ui.background_input import TOOL_COMPLETION_SOURCE, completion_input_ids
+from a13n_harness_ui.background_input import PROMPT_COMPLETION_SOURCES, TOOL_COMPLETION_SOURCE, completion_input_ids
 from a13n_harness_ui.configuration.models import AcpAgentPreset, AcpAgentResource
 from a13n_harness_ui.control_markers import (
     FINISH_SILENTLY_MARKER,
@@ -247,10 +247,21 @@ def _exposes_quiet_completion(role: ThreadRole, *, devices: bool) -> bool:
     return role != "ordinary" or devices
 
 
-def _host_framing(available_tools: frozenset[str], *, role: ThreadRole = "ordinary", devices: bool = False) -> str:
+def _host_framing(
+    available_tools: frozenset[str],
+    *,
+    role: ThreadRole = "ordinary",
+    devices: bool = False,
+    inbound: bool = False,
+) -> str:
+    surface = (
+        "ACP client connection, Thread and Project"
+        if inbound
+        else "WebUI or TUI, Thread, Project and Coordinator collaboration"
+    )
     hints = [
-        "You are an external ACP agent running inside a13n Harness UI. The Host owns the user-facing WebUI or TUI, "
-        "Thread, Project and Coordinator collaboration, the harness-host MCP server, and Harness UI Skills. "
+        f"You are an external ACP agent running inside a13n Harness UI. The Host owns the {surface}, "
+        "the harness-host MCP server, and Harness UI Skills. "
         "Follow Harness UI runtime context and response-surface guidance over conflicting standalone CLI assumptions "
         "about terminal output, local artifacts, slash commands, or question tools.",
         "Host tool names in these instructions and runtime blocks refer to harness-host MCP tools. "
@@ -627,6 +638,8 @@ def _bind_shell_review(
         return selected == "allow"
 
     async def permission(call: schema.ToolCallUpdate, options: tuple[schema.PermissionOption, ...]) -> str | None:
+        if len({option.option_id for option in options}) != len(options):
+            return None
         try:
             raw = _ExecutePermissionInput.model_validate(call.raw_input)
             command = ArgvCommand(executable=raw.command, arguments=tuple(raw.args))
@@ -800,6 +813,7 @@ class AcpTurn(AbstractHarnessPlugin):
     device_aliases: frozenset[str] = field(default=frozenset(), kw_only=True)
     role: ThreadRole = field(default="ordinary", kw_only=True)
     scheduled: bool = field(default=False, kw_only=True)
+    inbound: bool = field(default=False, kw_only=True)
     emit: Callable[[dict[str, Any]], None] | None = None
     capabilities: Sequence[AbstractCapability[AgentContext]] = ()
     toolsets: Sequence[AbstractToolset[AgentContext]] = ()
@@ -985,7 +999,7 @@ class AcpTurn(AbstractHarnessPlugin):
                 if part.is_audio:
                     namespace = (item.metadata.model_extra or {}).get("harness_ui")
                     host_path = self._retained_host_path(namespace if isinstance(namespace, dict) else None)
-                    if host_path is not None:
+                    if host_path is not None and audio_bytes >= 0:
                         inline_audio_paths.add(host_path)
         for item in items:
             if item.metadata.display or item.metadata.source_id in {_INPUT_SURFACE_SOURCE, TOOL_COMPLETION_SOURCE}:
@@ -1016,10 +1030,14 @@ class AcpTurn(AbstractHarnessPlugin):
                     blocks.append(
                         schema.ImageContentBlock(data=b64encode(part.data).decode("ascii"), mime_type=part.media_type)
                     )
-                elif not text_only and part.is_audio and prompt_capabilities.audio:
-                    blocks.append(
-                        schema.AudioContentBlock(data=b64encode(part.data).decode("ascii"), mime_type=part.media_type)
-                    )
+                elif (
+                    not text_only
+                    and part.is_audio
+                    and prompt_capabilities.audio
+                    and (host_path is None or host_path in inline_audio_paths)
+                ):
+                    cls = _RetainedAudioBlock if host_path is not None else schema.AudioContentBlock
+                    blocks.append(cls(data=b64encode(part.data).decode("ascii"), mime_type=part.media_type))
                 elif host_path is not None:
                     attachment = namespace.get("attachment") if isinstance(namespace, dict) else None
                     raw_name = attachment.get("name") if isinstance(attachment, dict) else None
@@ -1033,7 +1051,7 @@ class AcpTurn(AbstractHarnessPlugin):
                             )
                         )
                     )
-                    if not text_only:
+                    if not text_only and not part.is_audio:
                         blocks.append(
                             schema.ResourceContentBlock(
                                 uri=host_path.as_uri(), name=att_name, mime_type=part.media_type
@@ -1058,11 +1076,6 @@ class AcpTurn(AbstractHarnessPlugin):
             and runtime.supports_steering
             and self._steer_cancel is not None
         )
-
-    async def steer_native(self, message: str) -> SteeringOutcome:
-        if self.runtime is None or self._stop_requested:
-            return "not_delivered"
-        return await self.runtime.steer(message)
 
     async def steer(
         self,
@@ -1380,20 +1393,27 @@ class AcpTurn(AbstractHarnessPlugin):
                 )
             )
 
-            async def project_prompt(capabilities: schema.PromptCapabilities | None):
-                return await to_thread.run_sync(
-                    partial(
-                        self.build_prompt_blocks,
-                        exchange.input.value,
-                        prompt_capabilities=capabilities or schema.PromptCapabilities(),
-                    ),
-                    abandon_on_cancel=True,
-                )
+            def project_prompt(capabilities: schema.PromptCapabilities | None):
+                value = exchange.input.value
+                items = content_items(value) if value is not None else []
+                attached = [item for item in items if item.metadata.source_id in PROMPT_COMPLETION_SOURCES]
+                # A mixed human prompt owns its replay. Pending receipts join only
+                # the first offer and are retained only when the peer saw them.
+                if not attached or len(attached) == len(items):
+                    attached = []
+                else:
+                    value = [item for item in items if item.metadata.source_id not in PROMPT_COMPLETION_SOURCES]
+                capabilities = capabilities or schema.PromptCapabilities()
+                blocks, retained = self.build_prompt_blocks(value, prompt_capabilities=capabilities)
+                completion_blocks, _ = self.build_prompt_blocks(attached, prompt_capabilities=capabilities)
+                return blocks, retained, completion_blocks, attached
 
             runtime, bridge = resident.runtime, resident.host_tools
             prompt_capabilities = runtime.capabilities.prompt_capabilities
             with discovery.outside_peer_budget():
-                blocks, retained_user_items = await project_prompt(prompt_capabilities)
+                blocks, retained_user_items, completion_blocks, attached_completions = await to_thread.run_sync(
+                    project_prompt, prompt_capabilities, abandon_on_cancel=True
+                )
                 user_message = (
                     replace(input_request(retained_user_items), run_id=context.run_id)
                     if exchange.input.value is not None
@@ -1498,7 +1518,9 @@ class AcpTurn(AbstractHarnessPlugin):
                 with discovery.outside_peer_budget():
                     if peer.prompt_capabilities != prompt_capabilities:
                         # Only wire blocks depend on peer capabilities; the saved input is unchanged.
-                        blocks, _ = await project_prompt(peer.prompt_capabilities)
+                        blocks, _, completion_blocks, _ = await to_thread.run_sync(
+                            project_prompt, peer.prompt_capabilities, abandon_on_cancel=True
+                        )
                     workspace_guidance = await to_thread.run_sync(
                         workspace_agents_instructions,
                         self.resource.preset,
@@ -1509,7 +1531,9 @@ class AcpTurn(AbstractHarnessPlugin):
                     )
                     skills_index = _format_acp_skills_index(skill_catalog, self.resource.preset, self.primary_alias)
                     session_instructions = (
-                        _host_framing(tool_names, role=self.role, devices=bool(self.device_aliases)),
+                        _host_framing(
+                            tool_names, role=self.role, devices=bool(self.device_aliases), inbound=self.inbound
+                        ),
                         *self.setup.instructions,
                         *workspace_guidance,
                         *(await scope.instructions()),
@@ -1941,6 +1965,9 @@ class AcpTurn(AbstractHarnessPlugin):
                         goal_candidate_valid = False
                     if automatic_input:
                         completion_requests.append((len(messages), retained_user_items))
+                    elif not continuing and attached_completions:
+                        blocks = [*blocks, *completion_blocks]
+                        completion_requests.append((len(messages), attached_completions))
                     leading_steers: list[_AcpSteer] = []
                     tail_display: list[_DeferredInputDisplay] = []
                     hold_display = automatic_input and exchange.input.value is not None
@@ -2009,7 +2036,9 @@ class AcpTurn(AbstractHarnessPlugin):
                             retained = (
                                 items
                                 if incorporated
-                                else [item for item in items if item.metadata.source_id != TOOL_COMPLETION_SOURCE]
+                                else [
+                                    item for item in items if item.metadata.source_id not in PROMPT_COMPLETION_SOURCES
+                                ]
                             )
                             if retained:
                                 messages.insert(index, replace(input_request(retained), run_id=context.run_id))
