@@ -1776,6 +1776,9 @@ async def test_webui_pending_prompt_distinguishes_peer_rejection_from_uncertain_
     tmp_path, monkeypatch, auth_rejected
 ):
     from a13n_harness_ui import acp_sessions
+    from a13n_harness_ui.share_models import ShareCreate
+
+    from .test_thread_collaboration import controller
 
     def peer():
         fallback, _ = model_peer("standard")
@@ -1799,20 +1802,38 @@ async def test_webui_pending_prompt_distinguishes_peer_rejection_from_uncertain_
     async with _scripted_acp_webui(tmp_path, monkeypatch, peer=peer, host_mode="webui") as (app, client):
         thread = await app.create_thread()
         path = f"/api/threads/{thread.thread_id}"
-        accepted = await client.post(f"{path}/submit", json={"parts": ["Keep the original prompt"]})
+        original = "Keep the original prompt"
+        accepted = await client.post(f"{path}/submit", json={"parts": [original]})
         assert accepted.status_code == 200, accepted.text
         receipt = accepted.json()["receipt_id"]
         failure = (await app.wait_root_operation(receipt)).failure
         assert failure is not None
         assert failure.code == ("acp_auth_required" if auth_rejected else "acp_session_unavailable")
         pending = (await client.get(path)).json()["pending_prompt"]
-        assert pending["parts"] == ["Keep the original prompt"] and pending["can_retry"] is auth_rejected
+        assert pending["parts"] == [original] and pending["can_retry"] is auth_rejected
         thread = await app._threads.get(thread.thread_id)
         assert thread.continuation is not None
         selected = await app._store.read_continuation(thread.thread_id, thread.continuation)
         assert not selected.harness_state.message_history
         display = await app.get_thread_transcript(thread_id=thread.thread_id)
-        assert "Keep the original prompt" not in display.model_dump_json()
+        assert original not in display.model_dump_json()
+
+        share = await app.sharing.create(ShareCreate(scope="thread", target_id=thread.thread_id, permission="view"))
+        view = await client.get(
+            f"/api/shared/{share.grant.share_id}/threads/{thread.thread_id}",
+            headers={"Authorization": f"Bearer {share.key}"},
+        )
+        assert view.status_code == 200, view.text
+        assert "pending_prompt" not in view.json() and original not in view.text
+        listed = await client.get("/api/threads")
+        assert listed.status_code == 200 and original not in listed.text
+        assert [row["thread_id"] for row in listed.json()["threads"]] == [thread.thread_id]
+        searched = await client.get("/api/threads", params={"query": original})
+        assert searched.status_code == 200 and searched.json()["total"] == 0
+        tool = await controller(app).get_thread(
+            source_thread_id=thread.thread_id, thread_id=thread.thread_id, history_cursor=None, history_limit=20
+        )
+        assert "pending_prompt" not in tool["thread"] and original not in json.dumps(tool)
 
 
 @pytest.mark.parametrize("prewarm", [False, True])

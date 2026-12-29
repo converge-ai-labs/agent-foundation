@@ -105,7 +105,11 @@ import {
   type ExecutionOutcome,
   type FocusDisplay,
 } from "./stream";
-import { InputContent, type InputPart } from "./input-content";
+import {
+  composerIdentity,
+  InputContent,
+  type InputPart,
+} from "./input-content";
 import { inputSource, previewInput, type LocalInput } from "./local-input";
 import { DebugData } from "../shell/debug";
 import styles from "./conversation.module.css";
@@ -1964,8 +1968,31 @@ export function ConversationTranscript({
   );
   const { rows, observed } = useMemo(() => {
     const seen = new Set(savedIds);
+    const expected = pendingPrompt?.parts.flatMap((part, index) =>
+      part === "" ? [] : [`${pendingPrompt.source_id}:${index}`],
+    );
+    function reconcilePending(row: Row, fromSaved: boolean): Row {
+      if (row.kind !== "input" || row.id !== pendingRow?.id) return row;
+      const seenParts = new Set(
+        row.parts
+          .filter((part) => part.metadata?.display !== false)
+          .map(composerIdentity),
+      );
+      const complete = expected?.every((id) => seenParts.has(id));
+      if (complete && fromSaved) return row;
+      return {
+        ...row,
+        parts: complete ? row.parts : pendingRow.parts,
+        turnId: fromSaved ? row.turnId : pendingRow.turnId,
+        uncommitted: true,
+        actionsInRecovery: pendingRow.actionsInRecovery,
+      };
+    }
+    const savedRows = refreshAppCards(saved, live);
     const merged: Row[] = [
-      ...refreshAppCards(saved, live),
+      ...(pendingRow
+        ? savedRows.map((row) => reconcilePending(row, true))
+        : savedRows),
       ...(pendingRow &&
       !seen.has(pendingRow.id) &&
       !live.some((row) => row.id === pendingRow.id)
@@ -1982,13 +2009,7 @@ export function ConversationTranscript({
         .map((row): Row => {
           if (row.kind !== "input") return row;
           seen.add(row.id);
-          if (row.id === pendingRow?.id)
-            return {
-              ...row,
-              turnId: pendingRow.turnId,
-              uncommitted: true,
-              actionsInRecovery: pendingRow.actionsInRecovery,
-            };
+          if (row.id === pendingRow?.id) return reconcilePending(row, false);
           const input = local.get(row.id);
           // A streamed input can arrive in several frames. Keep the complete authored
           // preview until saved history supplies the authoritative expanded parts.
@@ -2020,7 +2041,7 @@ export function ConversationTranscript({
         });
     }
     return { rows: merged, observed: seen };
-  }, [saved, live, savedIds, local, localStates, pendingRow, t]);
+  }, [saved, live, savedIds, local, localStates, pendingPrompt, pendingRow, t]);
   return (
     <TerminalTurn value={terminalTurn}>
       <CurrentFailureRun value={currentFailureRunId}>

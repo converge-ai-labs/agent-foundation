@@ -438,8 +438,8 @@ async def test_focus_socket_releases_bootstrap_while_remaining_subscribed(tmp_pa
         if all(reference() is None for reference in captured):
             released.set()
 
-    async def capture(self, *args):
-        watch = await original(self, *args)
+    async def capture(self, *args, **kwargs):
+        watch = await original(self, *args, **kwargs)
         captured.extend(
             [weakref.ref(watch.snapshot, on_release), weakref.ref(watch.root_stream.events[-1], on_release)]
         )

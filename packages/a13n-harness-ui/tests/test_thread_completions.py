@@ -491,3 +491,117 @@ async def test_nonhuman_run_supersedes_retry_without_overwriting_pending_prompt(
         assert await app._store.threads.get_pending_prompt(thread_id) == PendingPrompt(
             execution.execution_id, None, prompt
         )
+
+
+async def test_transient_first_checkpoint_failure_retains_input_without_replaying_it(tmp_path, monkeypatch):
+    from pydantic_ai.messages import ModelMessagesTypeAdapter
+
+    from .test_sharing_webui import shared_server
+
+    original = "An authored prompt must appear exactly once"
+    model_counts = []
+
+    async def stream(messages, info):
+        model_counts.append(ModelMessagesTypeAdapter.dump_json(messages).count(original.encode()))
+        yield "Continued"
+
+    monkeypatch.setattr(
+        AgentReconstructor,
+        "reconstruct",
+        lambda self, composition, root_capabilities=(), **kwargs: _reconstructed(stream, root_capabilities),
+    )
+    async with shared_server(tmp_path) as (_, app, client):
+        thread_id = (await app.create_thread()).thread_id
+        path = f"/api/threads/{thread_id}"
+        headers = {"Authorization": "Bearer " + "owner-test-key"}
+        publish = app._store.objects.publish_model
+        failed_first = False
+
+        async def fail_once(**kwargs):
+            nonlocal failed_first
+            if not failed_first and kwargs["object_kind"] == ObjectKind.continuation:
+                failed_first = True
+                raise OSError("Transient checkpoint write failure")
+            return await publish(**kwargs)
+
+        monkeypatch.setattr(app._store.objects, "publish_model", fail_once)
+        response = await client.post(f"{path}/submit", headers=headers, json={"parts": [original]})
+        assert response.status_code == 200, response.text
+        receipt = response.json()["receipt_id"]
+        failed = await app.wait_root_operation(receipt)
+        assert failed_first and model_counts == []
+        assert failed.status is RootOperationStatus.failed
+        assert failed.outcome.continuation.status == "selected"
+        assert failed.outcome.execution.failure.code == "checkpoint_save_failed"
+        display = await app.get_thread_transcript(thread_id=thread_id)
+        assert [turn.preview for turn in display.turns] == [original]
+        detail = (await client.get(path, headers=headers)).json()
+        assert "pending_prompt" not in detail
+
+        retry = await client.post(f"{path}/submit", headers=headers, json={"retry_of": receipt})
+        assert retry.status_code == 409, retry.text
+        continuation = await client.post(
+            f"{path}/submit", headers=headers, json={"parts": ["Continue completing the previous task."]}
+        )
+        assert continuation.status_code == 200, continuation.text
+        assert (
+            await app.wait_root_operation(continuation.json()["receipt_id"])
+        ).status is RootOperationStatus.completed
+        assert model_counts == [1]
+
+
+async def test_native_prompt_recovery_ignores_reused_source_id_in_previous_run(tmp_path, monkeypatch):
+    from a13n_harness.capabilities.input import InputCapability
+
+    from .test_sharing_webui import shared_server
+
+    original_wrap = InputCapability.wrap_run
+    model_calls = 0
+    fail_before_request = False
+
+    async def stream(messages, info):
+        nonlocal model_calls
+        model_calls += 1
+        yield "Completed"
+
+    async def wrap_run(self, ctx, *, handler):
+        async def fail():
+            raise RuntimeError("Native run stopped after live input observation")
+
+        return await original_wrap(self, ctx, handler=fail if fail_before_request else handler)
+
+    monkeypatch.setattr(InputCapability, "wrap_run", wrap_run)
+    monkeypatch.setattr(
+        AgentReconstructor,
+        "reconstruct",
+        lambda self, composition, root_capabilities=(), **kwargs: _reconstructed(stream, root_capabilities),
+    )
+    async with shared_server(tmp_path) as (_, app, client):
+        thread_id = (await app.create_thread()).thread_id
+        path = f"/api/threads/{thread_id}"
+        headers = {"Authorization": "Bearer owner-test-key"}
+        source_id = "input-" + "a" * 32
+        first = "Previously committed prompt"
+        second = "Current prompt awaiting recovery"
+
+        async def submit(text):
+            response = await client.post(
+                f"{path}/submit", headers=headers, json={"parts": [text], "source_id": source_id}
+            )
+            assert response.status_code == 200, response.text
+            return await app.wait_root_operation(response.json()["receipt_id"])
+
+        assert (await submit(first)).status is RootOperationStatus.completed
+        committed = (await app.get_thread(thread_id)).continuation_id
+        fail_before_request = True
+        assert (await submit(second)).status is RootOperationStatus.failed
+
+        assert model_calls == 1
+        selected = (await app.get_thread(thread_id)).continuation_id
+        assert selected is not None and selected != committed
+        transcript = await app.get_thread_transcript(thread_id=thread_id)
+        assert [turn.preview for turn in transcript.turns] == [first]
+        response = await client.get(path, headers=headers)
+        assert response.status_code == 200, response.text
+        pending = response.json()["pending_prompt"]
+        assert pending["parts"] == [second] and pending["can_retry"]

@@ -297,7 +297,7 @@ function Media({ part }: { part: InputPart }) {
     </div>
   );
 }
-function composerIdentity(part: InputPart) {
+export function composerIdentity(part: InputPart) {
   const ui = part.metadata?.harness_ui;
   const composer = object(ui) ? ui.composer : undefined;
   return typeof part.metadata?.source_id === "string" &&

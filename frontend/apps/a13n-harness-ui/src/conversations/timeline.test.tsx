@@ -199,6 +199,92 @@ it("keeps one pending input row through live and saved source cutover", () => {
   expect(screen.queryByText("Local preview")).toBeNull();
 });
 
+it.each(["live", "saved"] as const)(
+  "retains all authored parts over a partial %s input group",
+  (producer) => {
+    const source = submission("2");
+    const attachment = {
+      attachment_id: "attachment-notes",
+      name: "notes.txt",
+      media_type: "text/plain",
+      size: 12,
+    };
+    const parts = [
+      "Text A",
+      { attachment_id: attachment.attachment_id },
+      "Text B",
+    ];
+    const attachments = new Map([[attachment.attachment_id, attachment]]);
+    const authored = previewInput(source, parts, attachments);
+    const partial = { ...authored[0], text: "Partial text A" };
+    const props = {
+      threadId: "one",
+      localInputs: [local(source, "Optimistic text")],
+      pendingPrompt: {
+        execution_id: "receipt-1",
+        source_id: source,
+        parts,
+        can_retry: false,
+      },
+      pendingAttachments: attachments,
+      pendingRecovery: true,
+    };
+    const view = render(
+      <ConversationTranscript {...props} entries={[]} blocks={[]} />,
+      {
+        wrapper: ({ children }) => (
+          <TransportContext
+            value={{ client: { GET: vi.fn() } } as unknown as Transport}
+          >
+            {children}
+          </TransportContext>
+        ),
+      },
+    );
+    const row = screen.getByText("Text A").closest("[data-message-id]");
+    const turns = [
+      {
+        turn_id: "model-attempt-one",
+        input_position: 0,
+        end_position: 1,
+        preview: "Text A",
+      },
+    ];
+    view.rerender(
+      producer === "saved" ? (
+        <ConversationTranscript
+          {...props}
+          entries={[saved([partial] as Schema<"TranscriptPart">[])]}
+          turns={turns}
+          blocks={[]}
+          continuation="C1"
+        />
+      ) : (
+        <ConversationTranscript
+          {...props}
+          entries={[]}
+          blocks={[
+            {
+              id: "run:input:0",
+              kind: "user",
+              text: partial.text,
+              metadata: partial.metadata!,
+            },
+          ]}
+        />
+      ),
+    );
+    expect(screen.getByText("Text A").closest("[data-message-id]")).toBe(row);
+    expect(screen.getByText("Text B").closest("[data-message-id]")).toBe(row);
+    expect(screen.getByText("notes.txt").closest("[data-message-id]")).toBe(
+      row,
+    );
+    expect(screen.queryByText("Partial text A")).toBeNull();
+    expect(screen.queryByText("Optimistic text")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+  },
+);
+
 it("does not merge identical submissions with distinct source identities", () => {
   const inputs = [local("first"), local("second")];
   render(

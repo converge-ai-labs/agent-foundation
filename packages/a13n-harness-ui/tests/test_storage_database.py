@@ -362,6 +362,7 @@ def test_migration_history_clean_upgrade_and_schema_parity(tmp_path: Path) -> No
             "schedule_occurrence",
             "thread",
             "thread_configuration",
+            "thread_pending_prompt",
             "thread_run",
             "thread_work",
             "tool_execution",
