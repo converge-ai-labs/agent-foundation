@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import posixpath
 from pathlib import PurePosixPath
 from typing import Annotated, Literal, NotRequired, Protocol, TypedDict, runtime_checkable
@@ -12,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_ai import RunContext
 from pydantic_ai.toolsets import FunctionToolset
 
+from a13n_harness._timeouts import context_free_timeout
 from a13n_harness.context import AgentContext
 from a13n_harness.environment._streams import InvalidFileChunk, read_bounded_bytes
 from a13n_harness.environment.files import FileOperator
@@ -284,7 +284,7 @@ class DocumentsToolset:
                     max_assets=self.configuration.max_assets,
                     deadline_seconds=self.configuration.deadline_seconds,
                 )
-                async with asyncio.timeout(self.configuration.deadline_seconds):
+                async with context_free_timeout(self.configuration.deadline_seconds):
                     raw_result = await converter.convert(request)
                 result = DocumentConversionResult.model_validate(raw_result)
                 for usage in result.usage:

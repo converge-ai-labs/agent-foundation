@@ -14,6 +14,7 @@ from typing import BinaryIO
 
 from pydantic import JsonValue, TypeAdapter
 
+from a13n_harness._timeouts import context_free_timeout
 from a13n_harness.environment._streams import closing_stream
 from a13n_harness.environment.models import EnvironmentError, EnvironmentOperationReceipt
 from a13n_harness.providers.environment._guest_commands import file_helper_source
@@ -75,7 +76,7 @@ class DockerCommands:
 
             consuming = asyncio.create_task(asyncio.to_thread(consume))
             try:
-                async with asyncio.timeout(self.config.request_timeout_seconds):
+                async with context_free_timeout(self.config.request_timeout_seconds):
                     result = await asyncio.shield(consuming)
                     status = await asyncio.to_thread(api.exec_inspect, created["Id"])
                 if status["ExitCode"] != 0:
@@ -134,7 +135,7 @@ class DockerCommands:
             )
             connection = await attach(api, created["Id"])
             try:
-                async with asyncio.timeout(self.config.request_timeout_seconds):
+                async with context_free_timeout(self.config.request_timeout_seconds):
                     yield connection
                     status = await asyncio.to_thread(api.exec_inspect, created["Id"])
                     if status["ExitCode"] != 0:

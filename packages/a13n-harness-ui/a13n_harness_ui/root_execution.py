@@ -708,6 +708,10 @@ class RootRunExecutor:
         return entry[0]
 
     def _remember_side_prefix(self, thread_id: str, warm: _WarmSidePrefix) -> None:
+        snapshot = warm.snapshot
+        if warm.resolver is not None and snapshot.model_id is not None and snapshot.model is not None:
+            # Replay resolves a fresh model; cached history must not own the Run's transport.
+            warm = replace(warm, snapshot=replace(snapshot, model=None))
         entry = self._side_prefixes.get(thread_id)
         self.forget_side_prefix(thread_id)
         self.prune_side_prefixes()

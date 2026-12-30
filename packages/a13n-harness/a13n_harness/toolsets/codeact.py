@@ -41,6 +41,7 @@ from pydantic_monty import (
 
 from a13n_harness._handoff import HANDOFF_TOOL_METADATA_KEY
 from a13n_harness._review_context import record_approval_denials
+from a13n_harness._timeouts import context_free_timeout
 from a13n_harness._tool_execution import _ACP_HOST_TOOL
 from a13n_harness.capabilities._skill_checkpoint import _SkillReviewDelivery, _SkillReviewRequired
 from a13n_harness.capabilities._skill_reads import _SkillPage, page_metadata, visible_pages
@@ -747,7 +748,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
             if source_path is not None:
                 await budget.add_bytes(input_size, label="program inputs")
             boundary = "sandbox"
-            async with asyncio.timeout(self.config.timeout_seconds):
+            async with context_free_timeout(self.config.timeout_seconds):
                 try:
                     if source_path is None:
                         result = await self.state.execute_inline(

@@ -15,7 +15,7 @@ _SESSION_BODY_FIELDS = {"conversation", "conversation_id", "previous_response_id
 
 @dataclass(frozen=True, slots=True)
 class PrefixSnapshot:
-    model: Model
+    model: Model | None
     model_id: str | None
     messages: tuple[ModelMessage, ...]
     settings: ModelSettings

@@ -15,6 +15,7 @@ from pydantic_ai.models import ModelRequestContext, ModelResolutionContext
 from pydantic_ai.native_tools import WebFetchTool, WebSearchTool
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool, WrapperToolset
 
+from a13n_harness._timeouts import context_free_timeout
 from a13n_harness._tool_selectors import match_selector as match_selector
 from a13n_harness._tool_selectors import validate_selector
 from a13n_harness.capabilities.tool_review import (
@@ -201,7 +202,7 @@ class ToolPermissionsCapability(AbstractCapability[AgentContext]):
                 )
             )
         try:
-            async with asyncio.timeout(self.config.timeout_seconds if self.config is not None else 120):
+            async with context_free_timeout(self.config.timeout_seconds if self.config is not None else 120):
                 return ToolReviewResult.model_validate(await reviewer.review(request, context=context))
         except asyncio.CancelledError:
             raise

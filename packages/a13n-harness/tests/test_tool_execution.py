@@ -1,8 +1,12 @@
 """Execution ownership, storage, and foreground wait boundaries."""
 
 import asyncio
+import errno
+import gc
 import json
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from weakref import ref
 
 import pytest
 from a13n_harness import AgentSpec, DefinitionError, HarnessBuilder, RunBindings, RunError
@@ -423,6 +427,140 @@ async def test_retained_scope_closes_in_owner_task_after_last_invocation():
     assert owners[0] is not asyncio.current_task()
 
 
+class _ScopeMarker:
+    pass
+
+
+def _marked_scope(manager):
+    current = ContextVar("scope-context")
+    marker = _ScopeMarker()
+    token = current.set(marker)
+    try:
+        return RetainedScope(manager), ref(marker), ref(manager)
+    finally:
+        current.reset(token)
+
+
+async def test_closed_retained_scope_releases_its_owner_context_and_resource():
+    @asynccontextmanager
+    async def resource():
+        yield _ScopeMarker()
+
+    scope, marker_ref, manager_ref = _marked_scope(resource())
+    value_ref = ref(await scope.ready())
+    release = scope.retain()
+
+    await scope.close()
+    assert all(target() is not None for target in (marker_ref, manager_ref, value_ref))
+    await release()
+    await scope.close()
+    gc.collect()
+    assert all(target() is None for target in (marker_ref, manager_ref, value_ref))
+
+
+class _TransportCloseError(OSError):
+    def __init__(self, *args, endpoint):
+        super().__init__(*args)
+        self.endpoint = endpoint
+
+
+@pytest.mark.parametrize(
+    ("error_type", "args"),
+    [
+        (ValueError, ("cannot close",)),
+        (RunError, ("cannot close",)),
+        (_TransportCloseError, ("cannot close",)),
+        (_TransportCloseError, (5, "cannot close", "test-path")),
+    ],
+)
+async def test_retained_scope_releases_failed_owner_and_replays_teardown_failure(error_type, args):
+    @asynccontextmanager
+    async def resource():
+        yield _ScopeMarker()
+        try:
+            raise LookupError("original cause")
+        except LookupError as cause:
+            if error_type is RunError:
+                raise RunError(*args, code="test_scope_failure") from cause
+            if error_type is _TransportCloseError:
+                raise _TransportCloseError(*args, endpoint="test-endpoint") from cause
+            raise ValueError(*args) from cause
+
+    scope, marker_ref, manager_ref = _marked_scope(resource())
+    value_ref = ref(await scope.ready())
+    release = scope.retain()
+    await scope.close()
+
+    async def release_last_lease():
+        with pytest.raises(error_type, match="cannot close") as failure:
+            await release()
+        return str(failure.value)
+
+    expected_message = await release_last_lease()
+
+    async def close_again():
+        marker = _ScopeMarker()
+        with pytest.raises(error_type, match="cannot close") as replayed:
+            await scope.close()
+        assert isinstance(replayed.value.__cause__, LookupError)
+        assert str(replayed.value) == expected_message
+        if isinstance(replayed.value, RunError):
+            assert replayed.value.code == "test_scope_failure"
+        if isinstance(replayed.value, _TransportCloseError):
+            assert replayed.value.endpoint == "test-endpoint"
+            errno, filename = (args[0], args[2]) if len(args) == 3 else (None, None)
+            assert replayed.value.errno == errno and replayed.value.filename == filename
+        return ref(marker)
+
+    first_closer = await close_again()
+    second_closer = await close_again()
+    # Let the current loop turn drop the exception delivered by the owner task.
+    await asyncio.sleep(0)
+    gc.collect()
+    assert all(target() is None for target in (marker_ref, manager_ref, value_ref, first_closer, second_closer))
+
+
+class _ProviderCloseError(RuntimeError):
+    def __init__(self, error):
+        super().__init__(error)
+        self.original_error = error
+
+
+@pytest.mark.parametrize("wrapper_type", [RuntimeError, _ProviderCloseError, OSError])
+async def test_retained_scope_detaches_teardown_error_wrapped_in_exception_args(wrapper_type):
+    @asynccontextmanager
+    async def resource():
+        yield _ScopeMarker()
+        try:
+            raise OSError("cannot close")
+        except OSError as cause:
+            if wrapper_type is OSError:
+                raise OSError(errno.EIO, cause) from cause
+            raise wrapper_type(cause) from cause
+
+    scope, marker_ref, manager_ref = _marked_scope(resource())
+    value_ref = ref(await scope.ready())
+
+    async def close():
+        with pytest.raises(wrapper_type, match="cannot close") as failure:
+            await scope.close()
+        error = failure.value
+        cause = error.__cause__
+        assert isinstance(cause, OSError)
+        assert error.args[-1] is cause
+        if isinstance(error, OSError):
+            assert error.strerror is cause
+        if isinstance(error, _ProviderCloseError):
+            assert error.original_error is cause
+
+    await close()
+    await close()
+    await close()
+    await asyncio.sleep(0)
+    gc.collect()
+    assert all(target() is None for target in (marker_ref, manager_ref, value_ref))
+
+
 async def test_scope_entry_failure_propagates_without_leaking_owner_task():
     @asynccontextmanager
     async def resource():
@@ -446,13 +584,44 @@ async def test_scope_cancelled_entry_drains_owner_without_waiting_for_readiness(
         finally:
             cleaned.set()
 
-    scope = RetainedScope(resource())
-    ready = asyncio.create_task(scope.ready())
-    await entered.wait()
-    ready.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await ready
+    scope, marker_ref, manager_ref = _marked_scope(resource())
+
+    async def cancel_ready():
+        ready = asyncio.create_task(scope.ready())
+        await entered.wait()
+        ready.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await ready
+
+    await cancel_ready()
     assert cleaned.is_set()
+    for _ in range(2):
+        with pytest.raises(asyncio.CancelledError):
+            await scope.close()
+    gc.collect()
+    assert marker_ref() is None and manager_ref() is None
+
+
+async def test_retained_scope_releases_cancelled_owner_and_replays_cancellation():
+    @asynccontextmanager
+    async def resource():
+        yield _ScopeMarker()
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        await asyncio.Future()
+
+    scope, marker_ref, manager_ref = _marked_scope(resource())
+    value_ref = ref(await scope.ready())
+
+    async def close():
+        with pytest.raises(asyncio.CancelledError):
+            await scope.close()
+
+    await close()
+    await close()
+    gc.collect()
+    assert all(target() is None for target in (marker_ref, manager_ref, value_ref))
 
 
 def tool_agent(operation, *, config, owned=True):

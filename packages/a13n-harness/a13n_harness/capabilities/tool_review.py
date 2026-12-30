@@ -21,6 +21,7 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from a13n_harness._review_context import ReviewEvidence, render_review_input
+from a13n_harness._timeouts import context_free_timeout
 from a13n_harness._tool_selectors import match_selector, validate_selector
 from a13n_harness.context import AgentContext
 from a13n_harness.metering import ModelUsageBinding, ModelUsageCapability
@@ -241,7 +242,7 @@ class _ReviewExecution:
         timeout: float,
     ) -> ToolReviewResult:
         try:
-            async with asyncio.timeout(timeout):
+            async with context_free_timeout(timeout):
                 result = await agent.run(
                     request.to_prompt(),
                     deps=request,

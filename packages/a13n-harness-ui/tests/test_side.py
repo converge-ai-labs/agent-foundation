@@ -1,11 +1,13 @@
 """Temporary side turns use a separate model boundary and no root admission."""
 
 import asyncio
+import gc
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
+from weakref import ref
 
 import pytest
 from a13n_harness.acp import AcpSessionRuntime
@@ -252,6 +254,8 @@ async def test_warm_side_cancels_independently_and_cold_side_uses_saved_history(
         receipt = await app.submit_thread(thread_id=root, prompt="main question")
         async with asyncio.timeout(5):
             await main_started.wait()
+            active_prefix = app._root_executor._side_prefix(root)
+            assert active_prefix is not None and active_prefix.snapshot.model is None
             opened = await app.open_side(root, "side cancel me")
             await side_started.wait()
             side = opened.side
@@ -298,6 +302,17 @@ async def test_warm_side_cancels_independently_and_cold_side_uses_saved_history(
 async def test_warm_side_prefers_pinned_account_but_falls_back_when_unavailable(tmp_path, monkeypatch, quota_exhausted):
     path = _write_configuration(tmp_path)
     calls = []
+    side_models = []
+    contexts = []
+
+    class TrackedModel(FunctionModel):
+        async def __aenter__(self):
+            contexts.append("enter")
+            return await super().__aenter__()
+
+        async def __aexit__(self, *exc):
+            contexts.append("exit")
+            return await super().__aexit__(*exc)
 
     async def stream(messages, info):
         yield "Answer"
@@ -307,6 +322,10 @@ async def test_warm_side_prefers_pinned_account_but_falls_back_when_unavailable(
             calls.append(kwargs)
         if kwargs.get("prediction_account") is not None and quota_exhausted:
             raise ModelResolutionError("Previous account unavailable", code="subscription_group_unavailable")
+        if kwargs.get("notify_selection") is False:
+            model = TrackedModel(stream_function=stream)
+            side_models.append(ref(model))
+            return model
         return FunctionModel(stream_function=stream)
 
     monkeypatch.setattr(HarnessUiModelResolver, "resolve", resolve)
@@ -316,7 +335,16 @@ async def test_warm_side_prefers_pinned_account_but_falls_back_when_unavailable(
         assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
         executor = app._root_executor
         warm = executor._side_prefix(root)
-        assert warm is not None
+        assert warm is not None and warm.resolver is not None
+        assert warm.snapshot.model is None
+        assert warm.snapshot.messages[-1].parts[0].content == "Answer"
+        # Give the cache sole ownership so this assertion is independent of Run teardown.
+        model = FunctionModel(stream_function=stream)
+        model_ref = ref(model)
+        executor._remember_side_prefix(root, replace(warm, snapshot=replace(warm.snapshot, model=model)))
+        del model
+        gc.collect()
+        assert model_ref() is None
         account = MainAccountSelection(
             model_id=warm.snapshot.model_id,
             group_id="subscription-group",
@@ -326,7 +354,17 @@ async def test_warm_side_prefers_pinned_account_but_falls_back_when_unavailable(
         )
         executor._remember_side_prefix(root, replace(warm, account=account))
         await app.open_side(root, "Side question")
-        assert (await settled(app, root)).messages[-1].text == "Answer"
+        view = await settled(app, root)
+        assert view.messages[-1].text == "Answer"
+        (side_model_ref,) = side_models
+        assert side_model_ref() is not None
+        assert contexts == ["enter", "exit"]
+        # Keep the disposed session itself alive, as a settled turn could.
+        session = app._sides._parents[root].side
+        await app.close_side(root, view.side_id)
+        gc.collect()
+        assert side_model_ref() is None
+        assert session.runner is None
         assert calls == [
             {
                 "thread_id": root,

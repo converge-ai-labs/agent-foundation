@@ -21,6 +21,7 @@ from pydantic_ai.models import AbstractModel, Model
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage
 
+from a13n_harness._timeouts import context_free_timeout
 from a13n_harness.environment.mounts import EnvironmentPath
 from a13n_harness.errors import HarnessError
 from a13n_harness.filters.image import ImageFilterCapability
@@ -276,7 +277,7 @@ class AgentMediaUnderstandingProvider:
         accounting = ModelUsageCapability(binding)
         native_usage = RunUsage()
         try:
-            async with asyncio.timeout(_TIMEOUT_SECONDS_BY_KIND[request.kind]), _enter_agent(agent):
+            async with context_free_timeout(_TIMEOUT_SECONDS_BY_KIND[request.kind]), _enter_agent(agent):
                 result = await _run_with_retry(
                     agent,
                     [prompt, BinaryContent(data=request.source_bytes, media_type=request.media_type)],

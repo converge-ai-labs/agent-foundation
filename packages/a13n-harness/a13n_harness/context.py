@@ -488,7 +488,7 @@ def _validate_runtime_metadata_id(value: str, field_name: str) -> str:
     return value
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class AgentContext:
     """The one dependency object shared across a Pydantic AI run."""
 

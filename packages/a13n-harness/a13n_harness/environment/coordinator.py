@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, cast
 from pydantic import JsonValue
 
 from a13n_harness._json import dump_json_bytes
+from a13n_harness._timeouts import context_free_timeout
 from a13n_harness.environment.commands import BoundProcessHandle, CommandRequest, ProcessIdentity
 from a13n_harness.environment.files import FileCopyResult, FileOperator
 from a13n_harness.environment.models import (
@@ -1008,7 +1009,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
 
         timeout = requirement.timeout_seconds or DEFAULT_ENVIRONMENT_OPERATION_TIMEOUT_SECONDS
         try:
-            async with asyncio.timeout(timeout):
+            async with context_free_timeout(timeout):
                 await asyncio.gather(*(wait_one(entered) for entered in selected))
         except TimeoutError as exc:
             raise EnvironmentInvocationError(
@@ -1160,7 +1161,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
         )
         async with self._mount_slot(entered, allow_retired=allow_retired):
             try:
-                async with asyncio.timeout(timeout):
+                async with context_free_timeout(timeout):
                     previous_generation = entered.public.descriptor.generation
                     await self._ensure_provider_family(entered, family)
                     entered = self._current_publication(entered)

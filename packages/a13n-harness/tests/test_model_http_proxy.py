@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import os
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
+from contextvars import ContextVar
 from types import TracebackType
+from weakref import ref
 
 import httpx2
 import pytest
@@ -14,8 +17,11 @@ from a13n_harness import RunConfiguration
 from a13n_harness.models import ModelHttpRetryConfig, create_model_http_client
 from a13n_harness.providers.model.credentials import ApiKeyCredential
 from a13n_harness.providers.model.routes import build_api_key_model
+from pydantic_ai import RunContext, RunUsage
+from pydantic_ai._run_context import get_current_run_context, set_current_run_context
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.models import ModelRequestParameters
+from pydantic_ai.models.test import TestModel
 
 pytestmark = pytest.mark.anyio
 
@@ -29,7 +35,7 @@ def isolated_proxy_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @asynccontextmanager
 async def _http_endpoint(
-    *, statuses: tuple[int, ...] = (200,), body: bytes = b"ok"
+    *, statuses: tuple[int, ...] = (200,), body: bytes = b"ok", body_gate: asyncio.Event | None = None
 ) -> AsyncGenerator[tuple[str, list[bytes]]]:
     requests: list[bytes] = []
 
@@ -48,11 +54,17 @@ async def _http_endpoint(
                 request_body = await reader.readexactly(content_length)
                 requests.append(headers + request_body)
                 status = statuses[min(len(requests) - 1, len(statuses) - 1)]
-                writer.write(
+                response_headers = (
                     f"HTTP/1.1 {status} Test\r\nContent-Length: {len(body)}\r\n"
-                    "Content-Type: application/json\r\nRetry-After: 0\r\nConnection: close\r\n\r\n".encode()
-                    + body
-                )
+                    "Content-Type: application/json\r\nRetry-After: 0\r\nConnection: close\r\n\r\n"
+                ).encode()
+                if body_gate is not None:
+                    writer.write(response_headers)
+                    await writer.drain()
+                    await body_gate.wait()
+                    writer.write(body)
+                else:
+                    writer.write(response_headers + body)
                 await writer.drain()
         finally:
             writer.close()
@@ -64,6 +76,89 @@ async def _http_endpoint(
         )
         async with server:
             yield f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}", requests
+
+
+@pytest.mark.parametrize("proxied", [False, True])
+@pytest.mark.parametrize("retry", [None, ModelHttpRetryConfig(attempts=1)])
+async def test_streaming_model_http_timers_do_not_retain_run_context(monkeypatch, proxied, retry):
+    loop = asyncio.get_running_loop()
+    body_gate = asyncio.Event()
+    # Keep cancelled client timeouts behind a live handle, without changing
+    # the loop's scheduler. The server delays the body until headers arrive.
+    earlier = loop.call_later(60, lambda: None)
+    try:
+        async with _http_endpoint(body=b"streamed", body_gate=body_gate) as (endpoint, requests):
+            url = f"{endpoint}/model"
+            if proxied:
+                monkeypatch.setenv("http_proxy", endpoint)
+                url = "http://model.invalid/model"
+            async with create_model_http_client(
+                timeout=600, retry=retry, configuration=RunConfiguration(private_network_access="allow_local")
+            ) as client:
+                run = RunContext(deps=None, model=TestModel(), usage=RunUsage())
+                run_ref = ref(run)
+                try:
+                    async with asyncio.timeout(5):
+                        with set_current_run_context(run):
+                            async with client.stream("POST", url, content=b"request") as response:
+                                body_gate.set()
+                                assert get_current_run_context() is run
+                                assert b"".join([chunk async for chunk in response.aiter_bytes()]) == b"streamed"
+                                assert get_current_run_context() is run
+                finally:
+                    body_gate.set()
+                assert len(requests) == 1 and requests[0].endswith(b"request")
+                del run
+                gc.collect()
+                assert run_ref() is None
+    finally:
+        earlier.cancel()
+
+
+async def test_model_io_clears_run_only_on_the_calling_task_until_stream_cleanup():
+    task = asyncio.current_task()
+    ambient = ContextVar("model-http-test", default=None)
+    stages = []
+
+    def observe(stage: str) -> None:
+        assert asyncio.current_task() is task
+        assert ambient.get() == "preserved"
+        assert get_current_run_context() is None
+        stages.append(stage)
+
+    class Stream(httpx2.AsyncByteStream):
+        def __aiter__(self):
+            observe("iterate")
+            return self.chunks()
+
+        async def chunks(self):
+            try:
+                observe("read")
+                yield b"first"
+                pytest.fail("Consumer should stop after the first chunk")
+            finally:
+                observe("iterator cleanup")
+
+        async def aclose(self):
+            observe("close")
+
+    async def respond(_request):
+        observe("send")
+        return httpx2.Response(200, stream=Stream())
+
+    with set_current_run_context(RunContext(deps=None, model=TestModel(), usage=RunUsage())):
+        run = get_current_run_context()
+        token = ambient.set("preserved")
+        try:
+            async with create_model_http_client(transport=httpx2.MockTransport(respond), retry=None) as client:
+                async with client.stream("GET", "https://model.invalid/model") as response:
+                    async with aclosing(response.aiter_raw()) as chunks:
+                        assert await anext(chunks) == b"first"
+                        assert get_current_run_context() is run
+                assert get_current_run_context() is run
+        finally:
+            ambient.reset(token)
+    assert stages == ["send", "iterate", "read", "iterator cleanup", "close"]
 
 
 @pytest.mark.parametrize("variable", ["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"])

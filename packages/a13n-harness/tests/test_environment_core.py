@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
+from weakref import ref
 
 import a13n_harness.environment.coordinator as environment_coordinator
 import pytest
@@ -16,6 +19,7 @@ from a13n_harness import (
     AgentIdentityRef,
     AgentInstanceContext,
 )
+from a13n_harness._timeouts import context_free_timeout
 from a13n_harness.environment import (
     EnvironmentAction,
     EnvironmentAvailability,
@@ -829,6 +833,65 @@ async def test_accepted_operation_is_cancelled_before_provider_exit() -> None:
     assert cancelled.is_set()
     assert task.cancelled()
     assert provider.exited == 1
+
+
+async def test_completed_file_operation_timer_does_not_retain_run_context() -> None:
+    class Marker:
+        pass
+
+    current = ContextVar("current-run-context")
+
+    class Files(_Files):
+        async def stat(self, path: str) -> FileMetadata:
+            if path == "/workspace/value":
+                assert isinstance(current.get(), Marker)
+            return await super().stat(path)
+
+    provider = _Binding("files", operations=EnvironmentProviderOperations(files=Files()))
+    runtime = create_environment_runtime(mounts=_request(provider), default_mount="workspace-1")
+    # Keep the cancelled 600s handle behind a live timer in the heap.
+    earlier = asyncio.get_running_loop().call_later(60, lambda: None)
+    try:
+        async with runtime.bind(
+            thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}
+        ) as environment:
+            await runtime._activate()
+            await _stat(environment, "/workspace/prime")
+            marker = Marker()
+            marker_ref = ref(marker)
+            token = current.set(marker)
+            try:
+                assert (await _stat(environment, "/workspace/value")).path == "/workspace/value"
+            finally:
+                current.reset(token)
+            del marker, token
+        gc.collect()
+        assert marker_ref() is None
+    finally:
+        earlier.cancel()
+
+
+@pytest.mark.parametrize("delay", [0, -1])
+async def test_context_free_timeout_converts_only_its_own_cancellation(delay: float) -> None:
+    task = asyncio.current_task()
+    assert task is not None
+    before = task.cancelling()
+    with pytest.raises(TimeoutError):
+        async with context_free_timeout(delay):
+            await asyncio.Future()
+    assert task.cancelling() == before
+
+    async def also_cancelled_externally() -> None:
+        child = asyncio.current_task()
+        assert child is not None
+        async with context_free_timeout(delay):
+            asyncio.get_running_loop().call_soon(child.cancel, "external")
+            await asyncio.Future()
+
+    child = asyncio.create_task(also_cancelled_externally())
+    with pytest.raises(asyncio.CancelledError):
+        await child
+    assert child.cancelling() == 1
 
 
 async def test_file_operation_fallback_covers_readiness_and_backend(

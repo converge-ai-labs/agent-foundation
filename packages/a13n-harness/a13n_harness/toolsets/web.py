@@ -18,6 +18,7 @@ from pydantic_ai.native_tools import SUPPORTED_NATIVE_TOOLS, WebFetchTool, WebSe
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import FunctionToolset
 
+from a13n_harness._timeouts import context_free_timeout
 from a13n_harness._urls import project_audience_safe_url as _safe_url
 from a13n_harness._urls import require_audience_safe_url as _require_audience_safe_url
 from a13n_harness._urls import require_http_url as _require_http_url
@@ -254,7 +255,7 @@ class WebToolset:
         last_error = "web_search_failed"
         for backend in self._binding.search_backends:
             try:
-                async with asyncio.timeout(_remaining_seconds(deadline)):
+                async with context_free_timeout(_remaining_seconds(deadline)):
                     raw = await backend.provider.search(request)
                 if isinstance(raw, WebSearchResponse):
                     response = WebSearchResponse.model_validate(raw)
@@ -288,7 +289,7 @@ class WebToolset:
         blocking_policy = _FallbackBlockingWebPolicy(policy)
         for backend in self._binding.scrape_backends:
             try:
-                async with asyncio.timeout(_remaining_seconds(deadline)):
+                async with context_free_timeout(_remaining_seconds(deadline)):
                     raw = await backend.provider.scrape(request, policy=blocking_policy)
                     result = WebScrapeResult.model_validate(raw)
                     if len(result.content.encode("utf-8")) > request.max_content_bytes:
@@ -389,7 +390,7 @@ class WebToolset:
                 if self.configuration.scrape.restricted
                 else attachment.policy
             )
-            async with asyncio.timeout(_remaining_seconds(deadline)):
+            async with context_free_timeout(_remaining_seconds(deadline)):
                 await policy.authorize(url, purpose="scrape")
             request = WebScrapeRequest(
                 url=url,
@@ -468,7 +469,7 @@ class WebToolset:
                         "final_url": response.canonical_url,
                         "content_type": content_type or None,
                     }
-                async with asyncio.timeout(_remaining_seconds(deadline)):
+                async with context_free_timeout(_remaining_seconds(deadline)):
                     data, truncated = await _read_response_body(
                         response.body,
                         self.configuration.max_text_bytes,
@@ -571,7 +572,7 @@ class WebToolset:
                         raise WebProviderError("web_body_too_large")
                     yield chunk
 
-            async with asyncio.timeout(_remaining_seconds(deadline)):
+            async with context_free_timeout(_remaining_seconds(deadline)):
                 written = await files.write_bytes_stream(
                     save_path,
                     bounded_stream(),
@@ -621,7 +622,7 @@ class WebToolset:
         attachment = self._binding
         domains = self.configuration.fetch if purpose == "fetch" else self.configuration.download
         policy = WebDomainPolicy(domains, attachment.policy) if domains.restricted else attachment.policy
-        async with asyncio.timeout(_remaining_seconds(deadline)):
+        async with context_free_timeout(_remaining_seconds(deadline)):
             await policy.authorize(url, purpose=purpose)
         request = WebRequest(
             url=url,
@@ -634,7 +635,7 @@ class WebToolset:
             max_header_bytes=self.configuration.max_response_header_bytes,
             max_stream_chunk_bytes=self.configuration.stream_chunk_size,
         )
-        async with asyncio.timeout(_remaining_seconds(deadline)):
+        async with context_free_timeout(_remaining_seconds(deadline)):
             response = await attachment.client.request(request, policy=policy)
         if not isinstance(response, WebResponse):
             raise WebProviderError("web_response_invalid")
@@ -649,7 +650,7 @@ class WebToolset:
                 )
             if response.redirect_count > self.configuration.max_redirects or response.status_code in _REDIRECT_STATUSES:
                 raise WebProviderError("web_redirect_invalid")
-            async with asyncio.timeout(_remaining_seconds(deadline)):
+            async with context_free_timeout(_remaining_seconds(deadline)):
                 await policy.authorize(response.final_url, purpose=purpose)
         except BaseException:
             await _close_response(response)

@@ -1,6 +1,8 @@
 """Snapshots observe prepared primary requests without altering dispatch."""
 
+import gc
 from dataclasses import replace
+from weakref import ref
 
 import pytest
 from a13n_harness import AgentDefinition, HarnessBuilder, RunBindings
@@ -48,6 +50,22 @@ async def test_prefix_observation_sees_distinct_prepared_steps():
     assert isinstance(reply, ModelResponse)
     assert prefixes[1].with_reply(reply).messages[-1].parts == [TextPart("settled")]
     assert not isinstance(prefixes[1].messages[-1], ModelResponse)
+
+
+def test_model_detachment_releases_live_model_and_survives_reply_update():
+    model = FunctionModel(lambda *_: ModelResponse(parts=[TextPart("unused")]))
+    model_ref = ref(model)
+    request = ModelRequest(parts=[UserPromptPart("parent question")])
+    prefix = PrefixSnapshot.capture(model, "model-test", [request], None, ModelRequestParameters(), "run-parent")
+    assert prefix is not None and prefix.model is model
+    detached = replace(prefix, model=None)
+    reply = ModelResponse(parts=[TextPart("parent reply")])
+    completed = detached.with_reply(reply)
+    del model, prefix
+    gc.collect()
+    assert model_ref() is None
+    assert completed.model is None and completed.model_id == "model-test"
+    assert completed.messages == (request, reply)
 
 
 def test_detachment_retains_wire_parameters_and_drops_only_provider_session_state():
