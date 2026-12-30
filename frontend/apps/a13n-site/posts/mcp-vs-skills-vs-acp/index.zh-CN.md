@@ -1,11 +1,16 @@
 ---
 title: MCP、Agent Skills 与 ACP：如何选择边界
-description: 用 MCP 接入外部工具和数据，用 Agent Skills 按需提供操作规程，用 ACP 接入独立运行 Agent 循环的执行端。
+description: MCP、Agent Skills 和 ACP 怎么选？以一次只读的 GitHub PR 审查为例，比较接入工具、复用审查规程和发起 Agent 会话这三件事。
 date: '2026-12-28'
 authors: [a13n team]
 ---
 
-MCP 定义 Agent 如何访问外部工具和数据。Agent Skills 定义模型应当遵循的操作规程。ACP 定义客户端如何与独立的 Agent 运行时协作，由后者运行模型与工具循环。一次 PR 审查就可以用到这三种边界。
+让 Agent 访问工具和数据，用 **MCP**；让它按可复用的操作规程办事，用 **Agent Skills**；让编辑器接入负责执行任务的 Agent，用 **ACP**。
+
+- **MCP 和 Skills 怎么选？** Agent 读不到 PR，先查 GitHub 连接和权限。能读到代码差异，却总漏掉必查项，就把审查步骤写进 `SKILL.md`。Skill 本身不授予仓库访问权限。
+- **MCP 和 ACP 怎么选？** 应用已经在运行模型循环，只缺一个 GitHub 工具，就接入 MCP 服务。如果编辑器要把审查交给另一个 Agent 运行时，并接收进度更新，就发起 ACP 会话。
+
+一次审查也可以同时用到三者：编辑器通过 ACP 发送任务，Agent 读取审查 Skill，再通过只读的 GitHub MCP 工具获取代码差异。
 
 ## 选择合适的边界
 

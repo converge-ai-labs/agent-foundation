@@ -1,17 +1,23 @@
 ---
 title: Agent memory and durable execution
-description: Trace a worker crash from checkpoint to recovery, rebuild a live display, and decide what belongs in context, session notes or shared memory.
+description: How does AI agent memory differ from an execution checkpoint? See what survives a disconnect or a worker crash and when a retry can create a duplicate issue.
 date: '2026-12-18'
 authors: [a13n team]
 ---
 
-An agent spends two hours narrowing down a build failure. It files an issue and the worker dies before saving the issue number. When the replacement worker starts, the conversation says “I’ll file the issue.” The tracker says the issue already exists. Which one should the agent believe?
+**AI agent memory** shapes what the model knows on its next turn and what it can recall in a later session. **Durable execution** answers a different question: where can an interrupted task resume? A build investigation needs three kinds of state.
 
-The tracker owns the answer to that question. A checkpoint tells the worker where it can resume. Agent memory can tell it how the team files issues. Each record is useful because it answers a different question, and each can be current while the others are out of date.
+| State                    | Question it answers                               | Example                                                           |
+| ------------------------ | ------------------------------------------------- | ----------------------------------------------------------------- |
+| In-context session state | What can the model see on this call?              | The failing commit and the relevant lines from the build log.     |
+| Long-term memory         | What should other sessions be able to retrieve?   | The team’s rule for filing release failures.                      |
+| Execution checkpoint     | What progress has the runtime saved for recovery? | The investigation is complete; the issue number is still unknown. |
+
+Suppose the tracker creates the issue and the worker crashes before saving the number. The checkpoint still says “I’ll file the issue.” Retrying that non-idempotent write can create a duplicate. Check the tracker first.
 
 ## Trace the crash through a checkpoint
 
-In [Service](/docs/a13n-service/), a run is accepted work on a thread. An attempt is one worker’s turn at executing that run. Give the worker a renewable lease and consider this sequence:
+In [a13n Service](/docs/a13n-service/), disconnecting the client leaves an ordinary text run executing in the background. A worker crash interrupts execution. After its lease expires, a replacement worker can resume an eligible run from the last committed checkpoint. Each worker’s turn on that run is an **attempt**.
 
 1. Worker A commits a checkpoint with the evidence for the failure. The tracker subsequently accepts its request to open an issue.
 2. A uploads another state object containing the result, then loses its lease before it commits the new checkpoint pointer.

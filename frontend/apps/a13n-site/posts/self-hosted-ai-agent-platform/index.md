@@ -1,19 +1,17 @@
 ---
 title: How to run a self-hosted AI agent platform
-description: Start a13n Service with Docker Compose, separate control and worker processes, and follow a Run through checkpoint recovery after a worker crash.
+description: Run a13n Service with Docker Compose. Test background execution, worker crash recovery, workspace access and Docker sandbox isolation before going live.
 date: '2026-12-18'
 authors: [a13n team]
 ---
 
-A self-hosted AI agent platform puts execution policy, credentials and durable task state under your administration. Model inference and tool execution have their own locations. A platform in your cluster can still send prompts to an external model and run commands on a remote machine. Draw those data paths before deciding which workloads belong on it.
+Self-host an AI agent platform when your team needs to control who can run agents, where task history lives and which machines execute code. With [a13n Service](/docs/a13n-service/), the open-source runtime in Agent Foundation (a13n), you operate the API, Console, workers and storage. Workers call your chosen model provider and run commands in the environment you assign. Either can be outside your network.
 
-In the open-source a13n stack, [Harness](/docs/a13n-harness/) runs the model and tool loop inside a Python process. [Harness UI](/docs/a13n-harness-ui/) gives an individual or a trusted small team an interactive workspace. [Service](/docs/a13n-service/) adds a shared API, Console, workspace access control and workers that can take over interrupted work. [Choose your path](/docs/overview/choose-your-path/) covers the deployment choices.
+For ordinary text tasks, closing the client leaves the worker running in the background. If the worker crashes, another worker can resume an eligible Run from its last committed checkpoint after the lease expires. Workspace permissions govern access to the Run; the sandbox provider and its configuration govern what the code can reach.
 
 ## Establish a local baseline
 
-Start with a model-only conversation. This exercises registration, credential storage, inference and a second turn on saved history before a sandbox introduces another set of permissions.
-
-On a trusted development machine with Docker Compose and `curl`, the [Service quickstart](/docs/a13n-service/get-started/) uses the published image. Review the Compose file before starting it: it mounts the host Docker socket, giving Service control of that Docker Engine.
+On a trusted development machine with Docker Compose and `curl`, follow the [Service quickstart](/docs/a13n-service/get-started/). The stack includes PostgreSQL and Redis. Review the file before starting it: mounting the host Docker socket gives Service control of that Docker Engine.
 
 ```sh
 mkdir a13n-service
@@ -26,6 +24,15 @@ curl -fsS http://127.0.0.1:8080/readyz
 Look for `"status":"ready"`. Open Console at `http://127.0.0.1:8080`. Keep the stack on loopback: the first person to register becomes administrator. Initialize a shared deployment through the operator procedure before exposing it. The source Compose file defaults to `latest`; use a pinned release for a repeatable rollout.
 
 Connect a provider under **Models → Add model**. In **Agents → Create manually**, select the model and ask the agent to extract two action items from project notes. Use **Try agent** to submit a sample, then ask it to clarify the second item. Reopen the Thread in Console and check that both turns are present. Model calls may incur charges on the connected account.
+
+Then submit a longer [test task](/use-cases/self-hosted-managed-agents/) in workspace A. Save the Run ID and check these boundaries separately. Use a disposable deployment with separate workers for the crash drill.
+
+| Test                                                                                                                                        | Expected result                                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Disconnect the progress stream and reopen the conversation.                                                                                 | [Console → Debug](/docs/a13n-service/inspect-runs/) shows progress or a saved outcome under the original Run ID. No resubmission is needed.                                                                                                              |
+| After a checkpoint commits, terminate the active worker with retries remaining.                                                             | After lease expiry and takeover, the same Run has a new Attempt. Work since the checkpoint may repeat.                                                                                                                                                   |
+| Read `GET /api/v1/runs/{run_id}` with a valid `runner` key from A, then one from B.                                                         | A returns the Run. B returns `404`. An [organization](/docs/a13n-service/identity/) is the tenant; each API key is scoped to one workspace.                                                                                                              |
+| Create two fresh [Docker environments](/docs/a13n-service/environments/) with no shared mounts. Write a unique file in `/workspace` on one. | The other cannot see it. For an offline build, set `execution: native` and `disable_network: true` in the [Docker recipe](/docs/environments/providers/#docker-runtime) and verify that a normally reachable registry is unreachable from the container. |
 
 ## Split request handling from execution
 
@@ -55,7 +62,7 @@ A **Run** is the logical execution. An **Attempt** is one worker’s leased righ
 3. **Execute.** The worker uploads a checkpoint to a new object key. A short PostgreSQL transaction checks the active Attempt and advances the checkpoint pointer.
 4. **Seal.** Service records the outcome, the input it consumed and the usage at that point.
 
-Kill a disposable staging worker after the upload but before the pointer update. The new object exists, yet the previous checkpoint is still authoritative. Once the lease expires and the Run is eligible for another attempt, a replacement worker can resume under the same Run ID. A late write from the old Attempt cannot advance the pointer.
+What if the worker dies between upload and pointer update? The previous checkpoint still governs recovery. A late write from the old Attempt cannot advance the pointer. The [Service recovery test](https://github.com/converge-ai-labs/agent-foundation/blob/80d2c7622d5308aa0997dc0929d93f547c26972e/packages/a13n-service/tests/test_runs.py#L319-L370) simulates a crash during a model call and checks for one completed Run with two Attempts: `initial` failed and `recovery` succeeded.
 
 This protects the conversation history. A ticketing API may already have accepted a request when the worker disappeared. Give ticket creation its own stable business key and query the ticketing system before retrying an uncertain write. Keep that key stable across Attempts.
 
@@ -99,4 +106,4 @@ Before upgrading, restore PostgreSQL, object storage and the encryption keys tog
 
 By default, `control` and `all` migrate under a PostgreSQL advisory lock. Workers never migrate. If a dedicated job owns migrations, disable `database.auto_migrate` on serving replicas and run the job first. The [operations guide](/docs/a13n-service/operations/) covers readiness, shutdown grace periods and rollout order. Make the interrupted-Run test part of that rehearsal: it verifies the path users depend on when a rollout interrupts real work.
 
-The [self-hosted managed agents use case](/use-cases/self-hosted-managed-agents/) follows a Run from submission to saved results. [Claude Managed Agents and a13n Service](/blog/claude-managed-agents-vs-a13n-service/) compares where each deployment keeps that history and runs its workers.
+If you’re deciding how much infrastructure to operate, [Claude Managed Agents and a13n Service](/blog/claude-managed-agents-vs-a13n-service/) compares who runs the workers and stores the history in each deployment. For an application that already owns both responsibilities, consider [embedding a13n Harness](/docs/a13n-harness/) directly.

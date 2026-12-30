@@ -1,11 +1,16 @@
 ---
 title: 'MCP, Agent Skills, and ACP: choosing the right boundary'
-description: Use MCP to connect external tools and data, Agent Skills to deliver procedures on demand, and ACP to let a separate agent runtime own the loop.
+description: 'MCP vs Skills vs ACP: connect tools, package a procedure or start an agent session. See how all three fit together in a read-only GitHub pull request review.'
 date: '2026-12-28'
 authors: [a13n team]
 ---
 
-MCP defines how an agent reaches external tools and data. Agent Skills define the procedure the model should follow. ACP defines how a client works with a separate agent runtime that owns the model and tool loop. A single pull request review can use all three boundaries.
+Use **MCP** to connect an agent to tools and data, **Agent Skills** to teach it a repeatable procedure, and **ACP** to connect an editor to the agent running the task.
+
+- **MCP vs Skills:** If the agent can’t fetch the pull request, check its GitHub connection and permissions. If it can fetch the diff but misses required checks, put the review steps in `SKILL.md`. A Skill grants no repository access.
+- **MCP vs ACP:** If you already run the model loop and need a GitHub tool, connect an MCP server. If your editor needs another runtime to run the review and report progress, start an ACP session.
+
+All three can work on one review: the editor sends the task over ACP, the agent loads the review Skill and a read-only GitHub MCP tool retrieves the diff.
 
 ## Choose the boundary
 
