@@ -363,7 +363,7 @@ async def test_dcr_login_uses_sdk_pkce_and_commits_before_mcp_probe(
 
 
 @pytest.mark.parametrize(
-    ("content_type", "authentication", "retry", "callback_issuer"),
+    ("content_type", "authentication", "redirect_token", "callback_issuer"),
     [
         ("application/json", "none", False, "https://auth.example"),
         ("text/event-stream", "client_secret_post", False, "https://auth.example"),
@@ -373,7 +373,7 @@ async def test_dcr_login_uses_sdk_pkce_and_commits_before_mcp_probe(
         ("application/json", "none", False, "https://other.example"),
     ],
 )
-async def test_deferred_auth_login(repository, tmp_path, content_type, authentication, retry, callback_issuer):
+async def test_deferred_auth_login(repository, tmp_path, content_type, authentication, redirect_token, callback_issuer):
     import base64
     import hashlib
     import json
@@ -445,9 +445,9 @@ async def test_deferred_auth_login(repository, tmp_path, content_type, authentic
                     "issuer": "https://ignored.example",
                 },
             )
-        if retry and url == issuer + "/token":
+        if redirect_token and url == issuer + "/token":
             return httpx2.Response(307, headers={"Location": "/token/"})
-        assert url == issuer + ("/token/" if retry else "/token")
+        assert url == issuer + ("/token/" if redirect_token else "/token")
         token_requests.append(request)
         form = parse_qs(request.content.decode())
         assert form["resource"] == [server]
@@ -456,20 +456,17 @@ async def test_deferred_auth_login(repository, tmp_path, content_type, authentic
         hashed = hashlib.sha256(form["code_verifier"][0].encode()).digest()
         assert base64.urlsafe_b64encode(hashed).decode().rstrip("=") == challenge
         if authentication == "client_secret_basic":
-            assert base64.b64decode(request.headers["authorization"].split()[1]) == b"client%3Aid:fictional%2Bsecret"
+            scheme, encoded = request.headers["authorization"].split()
+            assert scheme == "Basic"
+            assert base64.b64decode(encoded) == b"client%3Aid:fictional%2Bsecret"
+            assert "client_id" not in form and "client_secret" not in form
         else:
             assert "authorization" not in request.headers
-        if authentication == "client_secret_post":
-            assert form["client_secret"] == [client_secret]
-        else:
-            assert "client_secret" not in form
-        if retry and len(token_requests) == 1:
             assert form["client_id"] == [client_id]
-            return httpx2.Response(400, json={"error": "invalid_request"})
-        if retry:
-            assert "client_id" not in form
-        else:
-            assert form["client_id"] == [client_id]
+            if authentication == "client_secret_post":
+                assert form["client_secret"] == [client_secret]
+            else:
+                assert "client_secret" not in form
         return httpx2.Response(200, json={"access_token": "fictional-access", "expires_in": 600})
 
     upstream = httpx2.MockTransport(handler)
@@ -507,7 +504,7 @@ async def test_deferred_auth_login(repository, tmp_path, content_type, authentic
             assert not token_requests
             return
         assert completed.state == "connected", completed
-        assert len(token_requests) == (2 if retry else 1)
+        assert len(token_requests) == 1
         stored = (await repository.get(account.oauth_binding)).bundle
         assert stored.tokens.scope == "tools offline_access"
         if "bound_issuer" in type(stored.tokens).model_fields:

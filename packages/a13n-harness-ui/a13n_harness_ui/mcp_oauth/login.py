@@ -426,17 +426,16 @@ def _authorization_url(endpoint: str, params: dict[str, str]) -> str:
 async def _exchange_code(
     http: httpx2.AsyncClient, endpoint: str, client: OAuthClientInformationFull, form: dict[str, str]
 ) -> OAuthToken:
-    form = {**form, "client_id": client.client_id}
     headers = {"Accept": "application/json"}
-    if client.client_secret is not None:
-        if client.token_endpoint_auth_method == "client_secret_basic":
-            pair = f"{quote(client.client_id, safe='')}:{quote(client.client_secret, safe='')}"
-            headers["Authorization"] = "Basic " + base64.b64encode(pair.encode()).decode()
-        elif client.token_endpoint_auth_method == "client_secret_post":
-            form["client_secret"] = client.client_secret
+    secret = client.client_secret
+    if secret is not None and client.token_endpoint_auth_method == "client_secret_basic":
+        pair = f"{quote(client.client_id, safe='')}:{quote(secret, safe='')}"
+        headers["Authorization"] = "Basic " + base64.b64encode(pair.encode()).decode()
+    else:
+        form = {**form, "client_id": client.client_id}
+        if secret is not None and client.token_endpoint_auth_method == "client_secret_post":
+            form["client_secret"] = secret
     response = await _send(http, httpx2.Request("POST", endpoint, data=form, headers=headers))
-    if retry := await _retry_without_client_id(response.request, response):
-        response = await _send(http, retry)
     if response.status_code not in {200, 201}:
         raise OAuthError("The provider rejected authorization; start again.", code="mcp_oauth_login_failed")
     try:
@@ -446,25 +445,6 @@ async def _exchange_code(
     if not tokens.access_token:
         raise OAuthError("The provider returned an empty access token.", code="mcp_oauth_login_failed")
     return tokens
-
-
-async def _retry_without_client_id(request: httpx2.Request, response: httpx2.Response) -> httpx2.Request | None:
-    # Some issuers consider a form client_id alongside HTTP Basic a second authentication method.
-    if response.status_code != 400 or not request.headers.get("Authorization", "").startswith("Basic "):
-        return None
-    try:
-        body = response.json()
-    except ValueError:
-        return None
-    if not isinstance(body, dict) or body.get("error") != "invalid_request":
-        return None
-    content = await request.aread()
-    filtered = b"&".join(field for field in content.split(b"&") if not field.startswith(b"client_id="))
-    if filtered == content:
-        return None
-    headers = request.headers.copy()
-    headers["Content-Length"] = str(len(filtered))
-    return httpx2.Request(request.method, request.url, content=filtered, headers=headers, extensions=request.extensions)
 
 
 def _next_same_origin_redirect(response: httpx2.Response) -> httpx2.Request | None:
