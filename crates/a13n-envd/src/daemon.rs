@@ -301,6 +301,10 @@ fn session_methods(config: &Config) -> Vec<String> {
 }
 
 impl Daemon {
+    pub(crate) fn transport_identity(&self) -> (&str, u64) {
+        (&self.descriptor.device_id, self.descriptor.generation)
+    }
+
     pub(crate) fn start_monitoring(
         self: &Arc<Self>,
     ) -> Result<Option<crate::monitoring::Runtime>, crate::config::ConfigError> {

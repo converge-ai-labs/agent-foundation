@@ -5906,6 +5906,9 @@ class HarnessUiApp:
 
     async def serve_device_browser_tunnel(self, pending: PendingTunnel, socket: DeviceWebSocket) -> None:
         async with self._operation():
+            socket.identify(
+                device_id=pending.carrier.device_id, session_id=pending.session_id, generation=pending.generation
+            )
             transport = socket.cdp_transport()
             browsers = self._devices.browsers
             if not browsers.activate(pending, transport):
@@ -5915,7 +5918,13 @@ class HarnessUiApp:
                 await socket.wait_closed()
             finally:
                 with CancelScope(shield=True):
-                    await browsers.tunnel_closed(pending, transport, socket.close_code)
+                    await browsers.tunnel_closed(
+                        pending,
+                        transport,
+                        socket.close_code,
+                        initiator=socket.close_initiator or "transport",
+                        exception_type=socket.exception_type,
+                    )
                     await transport.close()
 
     async def device_browser_status(self, device_id: str) -> DeviceBrowserStatus:

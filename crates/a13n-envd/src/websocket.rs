@@ -1,7 +1,7 @@
 use std::{
     collections::VecDeque,
     future::pending,
-    io::{self, BufReader},
+    io::{self, BufReader, Write},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -34,10 +34,13 @@ use crate::{
 const EIP_SUBPROTOCOL: &str = "eip.v1";
 const MAX_CREDENTIAL_BYTES: usize = 8 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const PING_INTERVAL: Duration = Duration::from_secs(20);
-const PONG_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const PING_INTERVAL: Duration = Duration::from_secs(20);
+pub(crate) const PONG_TIMEOUT: Duration = Duration::from_secs(60);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-const COLLISION_WINDOW: Duration = Duration::from_secs(45);
+// A prior Host carrier can survive until its next Ping and full Pong deadline.
+const COLLISION_WINDOW: Duration = PING_INTERVAL
+    .saturating_add(PONG_TIMEOUT)
+    .saturating_add(WRITE_TIMEOUT);
 const RECONNECT_BASE: Duration = Duration::from_millis(250);
 const RECONNECT_CAP: Duration = Duration::from_secs(30);
 const STABILITY_INTERVAL: Duration = Duration::from_secs(60);
@@ -411,6 +414,8 @@ impl Heartbeat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConnectionFailure {
     Transient,
+    WriteTimeout,
+    WriteSocket(&'static str),
     Collision,
     Fatal(&'static str),
 }
@@ -492,7 +497,12 @@ pub(crate) async fn serve(
                 .await
                 {
                     Err(ConnectionFailure::Collision) => collision = true,
-                    Ok(()) | Err(ConnectionFailure::Transient) => {
+                    Ok(())
+                    | Err(
+                        ConnectionFailure::Transient
+                        | ConnectionFailure::WriteTimeout
+                        | ConnectionFailure::WriteSocket(_),
+                    ) => {
                         if started.elapsed() >= STABILITY_INTERVAL {
                             backoff = RECONNECT_BASE;
                         }
@@ -502,7 +512,12 @@ pub(crate) async fn serve(
                     }
                 }
             }
-            Err(ConnectionFailure::Transient | ConnectionFailure::Collision) => {}
+            Err(
+                ConnectionFailure::Transient
+                | ConnectionFailure::Collision
+                | ConnectionFailure::WriteTimeout
+                | ConnectionFailure::WriteSocket(_),
+            ) => {}
             Err(ConnectionFailure::Fatal(class)) => {
                 break Err(io::Error::new(io::ErrorKind::InvalidData, class));
             }
@@ -716,6 +731,8 @@ async fn serve_connection<
         }
     });
 
+    let (device_id, generation) = daemon.transport_identity();
+    let diagnostic = TransportDiagnostic::new(device_id, generation, EIP_SUBPROTOCOL);
     let first = tokio::select! {
         message = timeout(
             config.initialization_timeout,
@@ -741,6 +758,13 @@ async fn serve_connection<
     let first = match first {
         Ok(payload) => payload,
         Err(failure) => {
+            diagnostic.record(
+                "reverse_websocket_initialize_ended",
+                serde_json::json!({
+                    "outcome": format!("{failure:?}"),
+                    "close_code": (failure == ConnectionFailure::Collision).then_some(1013),
+                }),
+            );
             cleanup_connection(
                 &mut socket,
                 &daemon,
@@ -804,6 +828,10 @@ async fn serve_connection<
     let mut immediate = VecDeque::new();
     let mut control_burst = 0_usize;
     let mut unpinged_data_bytes = 0_usize;
+    let mut close_initiator = "envd";
+    let mut close_code = None;
+    let mut timeout_kind = None;
+    let mut exception_type = None;
     let outcome = loop {
         if heartbeat.should_queue_data_ping(unpinged_data_bytes) {
             let batch_bytes = std::mem::take(&mut unpinged_data_bytes);
@@ -857,10 +885,20 @@ async fn serve_connection<
                         control_burst = 0;
                         unpinged_data_bytes = unpinged_data_bytes.saturating_add(bytes);
                     },
-                    Err(error) => break Err(error),
+                    Err(error) => {
+                        match error {
+                            ConnectionFailure::WriteTimeout => timeout_kind = Some("write"),
+                            ConnectionFailure::WriteSocket(kind) => exception_type = Some(kind),
+                            _ => (),
+                        }
+                        break Err(error);
+                    }
                 }
             }
-            _ = pong_deadline => break Err(ConnectionFailure::Transient),
+            _ = pong_deadline => {
+                timeout_kind = Some("pong");
+                break Err(ConnectionFailure::Transient);
+            },
             _ = ping_interval.tick(), if heartbeat.idle() => {
                 unpinged_data_bytes = 0;
                 heartbeat.start();
@@ -935,15 +973,40 @@ async fn serve_connection<
                     Some(Ok(Message::Pong(payload))) => {
                         heartbeat.receive(&payload);
                     }
-                    Some(Ok(Message::Close(_))) | None => break Err(ConnectionFailure::Transient),
+                    Some(Ok(Message::Close(frame))) => {
+                        close_initiator = "host";
+                        if let Some(frame) = frame {
+                            close_code = Some(u16::from(frame.code));
+                            if frame.code == CloseCode::Error && frame.reason == "keepalive ping timeout" {
+                                timeout_kind = Some("pong");
+                            }
+                        }
+                        break Err(ConnectionFailure::Transient);
+                    }
+                    None => {
+                        close_initiator = "transport";
+                        break Err(ConnectionFailure::Transient);
+                    }
                     Some(Ok(Message::Frame(_))) => break Err(ConnectionFailure::Fatal("unexpected raw WebSocket frame")),
                     Some(Ok(_)) => break Err(ConnectionFailure::Fatal("WebSocket message exceeds its EIP limit")),
-                    Some(Err(error)) => break Err(classify_session_error(&error)),
+                    Some(Err(error)) => {
+                        close_initiator = "transport";
+                        exception_type = Some(websocket_error_kind(&error));
+                        break Err(classify_session_error(&error));
+                    }
                 }
             }
         }
     };
 
+    diagnostic.record(
+        "reverse_websocket_ended",
+        serde_json::json!({
+            "close_initiator": close_initiator, "close_code": close_code,
+            "timeout_kind": timeout_kind, "exception_type": exception_type,
+            "outcome": format!("{outcome:?}"),
+        }),
+    );
     daemon.close_reverse_carrier(&carrier).await;
 
     // Cancellation abandons this attachment, never reconstructs/retries its partial write.
@@ -1071,8 +1134,8 @@ async fn send_message<S: Sink<Message, Error = WebSocketError> + Unpin>(
     tokio::select! {
         _ = shutdown.changed() => Err(ConnectionFailure::Transient),
         result = timeout(budget, socket.send(message)) => {
-            result.map_err(|_| ConnectionFailure::Transient)?
-                .map_err(|_| ConnectionFailure::Transient)
+            result.map_err(|_| ConnectionFailure::WriteTimeout)?
+                .map_err(|error| ConnectionFailure::WriteSocket(websocket_error_kind(&error)))
         }
     }
 }
@@ -1256,6 +1319,49 @@ fn full_jitter(cap: Duration) -> Duration {
     Duration::from_millis(random % cap_millis.saturating_add(1))
 }
 
+/// IDs are local diagnostic correlation only, independent of protocol tokens and slots.
+pub(crate) struct TransportDiagnostic<'a> {
+    device_id: &'a str,
+    generation: u64,
+    profile: &'static str,
+    session_id: u64,
+}
+
+impl<'a> TransportDiagnostic<'a> {
+    pub(crate) fn new(device_id: &'a str, generation: u64, profile: &'static str) -> Self {
+        Self {
+            device_id,
+            generation,
+            profile,
+            session_id: u64::from_le_bytes(random_bytes()),
+        }
+    }
+
+    pub(crate) fn record(&self, event: &'static str, fields: serde_json::Value) {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "{}",
+            serde_json::json!({
+                "event": event, "profile": self.profile, "device_id": self.device_id,
+                "session_id": format!("{:016x}", self.session_id),
+                "generation": self.generation, "data": fields,
+            })
+        );
+    }
+}
+
+pub(crate) fn websocket_error_kind(error: &WebSocketError) -> &'static str {
+    match error {
+        WebSocketError::Io(_) => "io",
+        WebSocketError::Tls(_) => "tls",
+        WebSocketError::Protocol(_) => "protocol",
+        WebSocketError::Capacity(_) => "capacity",
+        WebSocketError::Utf8(_) => "utf8",
+        WebSocketError::ConnectionClosed | WebSocketError::AlreadyClosed => "connection_closed",
+        _ => "websocket_error",
+    }
+}
+
 fn random_bytes() -> [u8; 8] {
     let mut bytes = [0_u8; 8];
     if getrandom::fill(&mut bytes).is_err() {
@@ -1291,7 +1397,7 @@ mod tests {
         let start = Instant::now();
         let mut since = None;
         let mut backoff = RECONNECT_BASE;
-        for seconds in [0, 15, 44] {
+        for seconds in [0, 44, 79, 89] {
             let delay = reconnect_delay(
                 &mut backoff,
                 &mut since,
@@ -1343,7 +1449,14 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(result, Err(super::ConnectionFailure::Transient));
+            assert_eq!(
+                result,
+                Err(if signal {
+                    super::ConnectionFailure::Transient
+                } else {
+                    super::ConnectionFailure::WriteTimeout
+                })
+            );
         }
     }
 
@@ -1911,7 +2024,10 @@ mod tests {
         let first = heartbeat.take_ping().unwrap();
         heartbeat.sent();
 
-        tokio::time::advance(Duration::from_secs(5)).await;
+        // A long scheduling/transport spike does not release the data fence or end the carrier.
+        tokio::time::advance(Duration::from_secs(45)).await;
+        assert_eq!(heartbeat.deadline(), Some(start + Duration::from_secs(60)));
+        assert!(tokio::time::Instant::now() < heartbeat.deadline().unwrap());
         heartbeat.queue_data_ping(DATA_BATCH_BYTES);
         let second = heartbeat.take_ping().unwrap();
         heartbeat.sent();
