@@ -1618,3 +1618,22 @@ def test_actionable_capture_strips_exif_rotation_without_rotating_or_splitting()
             with Image.open(io.BytesIO(result.data)) as decoded:
                 assert decoded.size == (30, 180)
                 assert 274 not in decoded.getexif()
+
+
+async def test_project_for_model_does_not_copy_run_context_to_worker_thread(monkeypatch):
+    from pydantic_ai._run_context import get_current_run_context, set_current_run_context
+
+    sentinel = object()
+    observed = []
+    original = image_module._project_images
+
+    def inspect_context(*args):
+        observed.append(get_current_run_context())
+        return original(*args)
+
+    monkeypatch.setattr(image_module, "_project_images", inspect_context)
+    model = FunctionModel(lambda *_: ModelResponse(parts=[TextPart("done")]))
+    with set_current_run_context(sentinel):  # type: ignore[arg-type]
+        await ImageFilterCapability().project_for_model([ModelRequest(parts=[UserPromptPart("hello")])], model)
+        assert get_current_run_context() is sentinel
+    assert observed == [None]

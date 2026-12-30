@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import anyio.to_thread
 from PIL import ExifTags, Image, ImageOps
 from pydantic_ai import BinaryContent, BinaryImage, ImageUrl, RunContext
+from pydantic_ai._run_context import set_current_run_context
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, ModelFallback
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.models import Model, ModelRequestContext
@@ -109,15 +110,18 @@ class ImageFilterCapability(AbstractCapability[AgentContext]):
     async def project_for_model(self, messages: list[ModelMessage], model: Model) -> list[ModelMessage]:
         """Project images for the model that will receive these messages."""
         profile = model_profile(model)
-        projected = await anyio.to_thread.run_sync(
-            _project_images,
-            messages,
-            self.configuration,
-            self._preparation_cache,
-            _image_format_constraint(profile),
-            self.reference_duplicate_images,
-            profile,
-        )
+        # Image preparation does not read RunContext; keep the worker thread's
+        # copied context from pinning the Run's AgentContext across return.
+        with set_current_run_context(None):
+            projected = await anyio.to_thread.run_sync(
+                _project_images,
+                messages,
+                self.configuration,
+                self._preparation_cache,
+                _image_format_constraint(profile),
+                self.reference_duplicate_images,
+                profile,
+            )
         return messages if projected is None else projected
 
 
