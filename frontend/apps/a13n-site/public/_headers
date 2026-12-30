@@ -1,3 +1,10 @@
+# Keep the Pages mirror and deployment aliases out of search indexes.
+https://:project.pages.dev/*
+  X-Robots-Tag: noindex
+
+https://:version.:project.pages.dev/*
+  X-Robots-Tag: noindex
+
 # Cloudflare Pages response headers. Hashed build output never changes under its name.
 /assets/*
   Cache-Control: public, max-age=31536000, immutable

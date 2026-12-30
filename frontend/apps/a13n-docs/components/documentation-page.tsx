@@ -156,6 +156,13 @@ export function pageMetadata(slug: string[], locale: Locale): Metadata {
     alternates: {
       canonical: canonicalUrl(page.url),
       languages: alternates.length ? hreflang : undefined,
+      types:
+        locale === defaultLocale && page.type === "docs"
+          ? {
+              "text/markdown": new URL(markdownUrl(page.slugs), site.website)
+                .href,
+            }
+          : undefined,
     },
     robots: indexable(page, locale)
       ? undefined

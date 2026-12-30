@@ -117,15 +117,6 @@ test("post metadata and JSON-LD describe its own social card and article", () =>
     url,
     wordCount: 420,
     mainEntityOfPage: { "@type": "WebPage", "@id": url },
-    publisher: {
-      "@type": "Organization",
-      name: "a13n",
-      url: "https://a13n.dev",
-      logo: {
-        "@type": "ImageObject",
-        url: "https://a13n.dev/social-preview.png",
-      },
-    },
     image: { "@type": "ImageObject", url: image, width: 1200, height: 630 },
   });
   expect(breadcrumbs).toEqual({
@@ -252,17 +243,26 @@ test("each landing page has localized metadata and reciprocal routes that work w
     const data = JSON.parse(
       document.querySelector('script[type="application/ld+json"]').textContent,
     )["@graph"];
-    expect(
-      data.map((item) => [item["@type"], item.inLanguage, item.url]),
-    ).toEqual(
-      ["WebSite", "SoftwareSourceCode"].map((type) => [
-        type,
-        locale,
-        `https://a13n.dev${homePath(locale)}`,
-      ]),
-    );
+    expect(data.find((item) => item["@type"] === "WebPage")).toMatchObject({
+      inLanguage: locale,
+      url: `https://a13n.dev${homePath(locale)}`,
+      name: document.title,
+    });
   }
   expect(titles.size).toBe(locales.length);
+});
+
+test("every published blog edition declares the RSS content type", async () => {
+  const headers = await readFile(
+    new URL("../public/_headers", import.meta.url),
+    "utf8",
+  );
+  const rules = headers.trim().split(/\n\n+/);
+  for (const locale of blogIndexLocales(published)) {
+    expect(rules).toContain(
+      `${rssPath(locale)}\n  Content-Type: application/rss+xml; charset=utf-8`,
+    );
+  }
 });
 
 test("RSS is well-formed XML with a self-link, escaped fields, and newest-first posts", () => {

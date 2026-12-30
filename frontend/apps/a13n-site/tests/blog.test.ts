@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -8,6 +8,7 @@ import { rssFeed } from "../blog/rss";
 import { locales, localeInfo } from "../src/locales";
 import { indexPage, postPage } from "../blog/pages";
 import { blogIndexLocales, loadPosts } from "../blog/posts";
+import { landingPage } from "../landing/page";
 
 const FRONT = {
   title: "Sessions that outlive their workers",
@@ -488,15 +489,60 @@ test("a first translation activates its edition without advertising empty blog r
   }
 });
 
-test("every published blog edition declares the RSS content type", async () => {
-  const [posts, headers] = await Promise.all([
-    loadPosts(),
-    readFile(new URL("../public/_headers", import.meta.url), "utf8"),
-  ]);
-  const rules = headers.trim().split(/\n\n+/);
-  for (const locale of blogIndexLocales(posts)) {
-    expect(rules).toContain(
-      `${rssPath(locale)}\n  Content-Type: application/rss+xml; charset=utf-8`,
+test("landing resources follow the published blog edition or the English fallback", async () => {
+  const dir = await blogDir({
+    one: {
+      files: {
+        "index.zh-CN.md": `---\ntitle: 中文文章\ndescription: 简介\ndate: '2026-10-14'\nauthors: [Ada]\n---\n\n正文。`,
+      },
+    },
+  });
+  const posts = await loadPosts(dir);
+  const template = '<nav><a href="{{blogPath}}">Blog</a></nav>{{resources}}';
+  const chinese = landingPage(template, "zh-CN", posts);
+  expect(chinese).toContain('<nav><a href="/blog/zh-CN/">');
+  expect(chinese).toContain('<a href="/blog/zh-CN/" hreflang="zh-Hans">');
+  const japanese = landingPage(template, "ja", posts);
+  expect(japanese).toContain('<nav><a href="/blog/">');
+  expect(japanese).toMatch(
+    /<a href="\/blog\/" hreflang="en">[^<]+<span aria-hidden="true">→<\/span> <span class="resource-language" lang="en"/,
+  );
+});
+
+test("localized landings, blog indexes, and posts share the canonical project and publisher", async () => {
+  const posts = await loadPosts(await blogDir({ one: {} }));
+  const graphs = [
+    landingPage("{{head}}", "en", posts),
+    landingPage("{{head}}", "zh-CN", posts),
+    indexPage(posts.en),
+    postPage(posts.en[0], posts.en),
+  ].map((html) => {
+    const [, data] = html.match(
+      /<script type="application\/ld\+json">(.+?)<\/script>/,
+    )!;
+    return JSON.parse(data)["@graph"];
+  });
+  const projectId = "https://a13n.dev/#project";
+  const organizationId = "https://a13n.dev/#organization";
+  for (const [page, ...nodes] of graphs) {
+    expect(page.about).toEqual({ "@id": projectId });
+    expect(page.publisher).toEqual({ "@id": organizationId });
+    const project = nodes.find(
+      (node: { "@id"?: string }) => node["@id"] === projectId,
     );
+    expect(project).toMatchObject({
+      "@type": "SoftwareSourceCode",
+      url: "https://a13n.dev/",
+      codeRepository: "https://github.com/converge-ai-labs/agent-foundation",
+      creator: { "@id": organizationId },
+    });
+    expect(project).not.toHaveProperty("sameAs");
+    expect(nodes).toContainEqual({
+      "@type": "Organization",
+      "@id": organizationId,
+      name: "Converge AI Labs",
+      url: "https://github.com/converge-ai-labs",
+    });
   }
+  expect(graphs[3][0].isPartOf["@id"]).toBe(graphs[2][0]["@id"]);
 });

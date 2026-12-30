@@ -19,6 +19,8 @@ Choose the deployment or onboarding guide that aligns with your current infrastr
 | **Application integration**        | [Connect your application](connect-application.md)   | Authenticate via API keys, dispatch background runs, and consume streaming events              |
 | **Production deployment**          | [Deploy via Helm on Kubernetes](operations.md)       | Horizontally scalable control and worker tiers with external managed PostgreSQL and S3 storage |
 
+The [self-hosted platform walkthrough](https://a13n.dev/blog/self-hosted-ai-agent-platform/) traces a run through checkpoint recovery, and the [managed-agent use case](https://a13n.dev/use-cases/self-hosted-managed-agents/) shows what to verify on your own infrastructure. If you are deciding where to run the control plane or sandbox, [compare Claude Managed Agents and Service](https://a13n.dev/blog/claude-managed-agents-vs-a13n-service/).
+
 ## Build an agent for your work
 
 Constructing an agent begins with selecting instructions and models, then attaching resources tailored to your organization's business needs:

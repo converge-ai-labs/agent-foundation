@@ -50,6 +50,8 @@ Service 中的智能体通过**内置工具集**、**平台工具**以及**连�
 
 ## 连接
 
+如果正在选择扩展方式，可参考 [MCP、Agent Skills 与 ACP 的对比](https://a13n.dev/blog/zh-CN/mcp-vs-skills-vs-acp/)，判断需要接入外部工具、复用操作流程，还是对接独立的运行时。
+
 在 **Connections → New connection** 或通过 `POST /api/v1/connections` 注册共享的远程 Streamable HTTP MCP 服务器或 SaaS 连接器（创建需 `write`，使用需 `run`）：
 
 ```json

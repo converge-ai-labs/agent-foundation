@@ -91,6 +91,8 @@ Harness 将构建期定义、单次运行期权限与可移植对话状态严格
 | [Installed Provider](https://github.com/converge-ai-labs/agent-foundation/tree/main/examples/provider-plugin)         | 通过 Python entry points 打包并自动发现自定义环境提供方         |
 | [MCP App](https://github.com/converge-ai-labs/agent-foundation/tree/main/examples/mcp-apps)                           | 基于 stdio MCP 服务端的交互式浏览器工具 UI                      |
 
+读完示例后，可以顺着[智能体 Harness 的工程实践](https://a13n.dev/blog/zh-CN/what-is-harness-engineering/)了解如何审核工具调用、保存检查点和评估结果。如果应用开始需要多人访问或后台执行，再看看[哪些职责适合交给托管智能体平台](https://a13n.dev/blog/zh-CN/from-harness-to-agent-app/)。
+
 ## 版本关系与架构规范
 
 本文档跟随 `main` 分支更新。快速入门从 PyPI 安装已发布的 Harness 包，`examples/` 下的示例项目各自使用独立的锁文件。`a13n-harness` 与 `a13n-stream-protocol` 始终保持完全相同的发布版本号。底层架构契约详见 [`spec/a13n-harness/`](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec/a13n-harness)。

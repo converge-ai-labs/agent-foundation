@@ -27,6 +27,8 @@ description: 在 Service 中配置 Docker、Kubernetes、E2B、Daytona、Modal�
 
 ## 提供方
 
+选择运行环境时，可参考[智能体沙箱对比](https://a13n.dev/blog/zh-CN/ai-agent-sandbox-comparison/)，确定所需的隔离边界和重启后要保留的状态。若任务需要访问外部网络，可了解 [Envd 如何执行沙箱的出站规则](https://a13n.dev/blog/zh-CN/how-agent-sandboxes-control-outbound-network-access/)。
+
 在 **Workspace settings → Providers → Environment** 添加环境提供方（需要工作区 `write` 权限）：
 
 1. 选择运行时（Docker、E2B、Daytona、Modal、Vercel、Sprites、boxd、kosa8 或 Local）并填写凭据。

@@ -23,10 +23,15 @@ import {
   locales,
   type Locale,
 } from "../src/locales.ts";
+import {
+  project,
+  projectRef,
+  publisher,
+  publisherRef,
+} from "../src/structured-data.ts";
 import { codingPath, managedPath, sandboxPath } from "../use-cases/content.ts";
 import { landingCopy } from "./copy.ts";
 
-const GITHUB = "https://github.com/converge-ai-labs/agent-foundation";
 const docSections = [
   "a13n-harness/",
   "a13n-service/",
@@ -48,31 +53,37 @@ export function landingPage(template: string, locale: Locale, posts: Posts) {
   const m = messages[locale];
   const docs = docsPath(locale);
   const blogLocale = posts[locale].length ? locale : "en";
+  const blog = blogPath(blogLocale);
   const title = `a13n — ${copy.headline}`;
   const url = `${ORIGIN}${homePath(locale)}`;
   const description = copy.description;
   const social =
     locale === "en" ? SOCIAL_IMAGE : `${ORIGIN}${landingOgPath(locale)}`;
-  const common = {
-    name: "a13n",
-    alternateName: "Agent Foundation",
-    url,
-    inLanguage: locale,
-    description,
-  };
+  const website = { "@id": `${ORIGIN}/#website` };
   const structured = JSON.stringify({
     "@context": "https://schema.org",
     "@graph": [
-      { "@type": "WebSite", ...common },
       {
-        "@type": "SoftwareSourceCode",
-        ...common,
-        codeRepository: GITHUB,
-        sameAs: [
-          "https://pypi.org/project/a13n-harness/",
-          "https://pypi.org/project/a13n-service/",
-        ],
+        "@type": "WebSite",
+        ...website,
+        name: project.name,
+        alternateName: project.alternateName,
+        url: project.url,
+        publisher: publisherRef,
+        about: projectRef,
       },
+      {
+        "@type": "WebPage",
+        "@id": `${url}#webpage`,
+        name: title,
+        url,
+        inLanguage: locale,
+        description,
+        isPartOf: website,
+        about: projectRef,
+      },
+      project,
+      publisher,
     ],
   }).replace(/</g, "\\u003c");
   const head = `<title>${esc(title)}</title>
@@ -126,7 +137,7 @@ export function landingPage(template: string, locale: Locale, posts: Posts) {
       <div><h3>${esc(docsTitle)}</h3><ul>${docSections.map((path, i) => `<li><a href="${docs}${path}">${esc(copy.resources[i])}</a></li>`).join("")}</ul></div>
       <div><h3><a class="resource-hub" href="${USE_CASES_PATH}">${esc(useCasesTitle)} <span aria-hidden="true">→</span>${english}</a></h3><ul>${useCaseLinks.join("")}</ul></div>
       <div><h3>${esc(blogTitle)}</h3><ul>${links.join("")}
-        ${posts.en.length ? `<li><a href="/blog/" hreflang="en">${esc(m.title)} <span aria-hidden="true">→</span></a></li>` : ""}
+        ${posts[blogLocale].length ? `<li><a href="${blog}" hreflang="${localeInfo[blogLocale].hreflang}">${esc(m.title)} <span aria-hidden="true">→</span>${blogLocale !== locale ? english : ""}</a></li>` : ""}
       </ul></div>
     </div>
   </section>`;
@@ -153,7 +164,7 @@ export function landingPage(template: string, locale: Locale, posts: Posts) {
     docs: m.docs,
     blog: m.title,
     docsPath: docs,
-    blogPath: blogPath(blogLocale),
+    blogPath: blog,
     servicePath: `${docs}a13n-service/`,
     headline: title,
     disclosure: copy.disclosure,
