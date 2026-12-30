@@ -107,6 +107,9 @@ class CdpTunnelTransport:
         self._close_code: int | None = None
         self._cancel_io: set[Callable[[], bool]] = set()
         self._close_task: asyncio.Task[None] | None = None
+        self._writer: asyncio.Task[None] | None = None
+        self.timeout_kind: str | None = None
+        self.exception_type: str | None = None
 
     @property
     def connected(self) -> bool:
@@ -134,29 +137,69 @@ class CdpTunnelTransport:
             self._cancel_io.discard(cancel)
 
     async def send(self, message: str, /) -> None:
-        async with self._write_lock:
-            self._ensure_open()
+        caller = asyncio.current_task()
+        cancelling_before = caller.cancelling() if caller is not None else 0
+        await self._write_lock.acquire()
+        writer_owns_lock = False
+
+        async def write() -> None:
+            nonlocal writer_owns_lock
+            writer_owns_lock = True
             try:
-                loop = asyncio.get_running_loop()
-                message_deadline: float | None = None
-                for frame in encode_cdp_message(message):
-                    now = loop.time()
-                    if message_deadline is None and frame[0] == 0:
-                        message_deadline = now + _ASSEMBLY_TIMEOUT
-                    write_deadline = now + _WRITE_TIMEOUT
-                    if message_deadline is not None:
-                        write_deadline = min(write_deadline, message_deadline)
-                    async with asyncio.timeout_at(write_deadline):
-                        await self._io(lambda frame=frame: self._send_bytes(frame))
-            except asyncio.CancelledError:
-                await self._finish(1011)
-                raise
-            except CdpTunnelError as error:
-                await self._finish(error.close_code)
-                raise
-            except Exception:
-                await self._finish(1011)
-                raise CdpTunnelError(1011, "CDP tunnel write failed") from None
+                # A cancellation request can precede this task even when the
+                # shield has not yet woken the caller to deliver it.
+                if caller is not None and (caller.cancelling() > cancelling_before or caller.cancelled()):
+                    return
+                await self._write_message(message)
+            finally:
+                self._write_lock.release()
+
+        def settled(task: asyncio.Task[None]) -> None:
+            if self._writer is task:
+                self._writer = None
+            if not task.cancelled():
+                task.exception()  # A cancelled request no longer collects its writer's failure.
+
+        task = self._writer = asyncio.create_task(write())
+        task.add_done_callback(settled)
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if not writer_owns_lock:
+                task.cancel()
+                self._write_lock.release()
+            # Once started, only the bounded writer can retire the stream; holding
+            # the lock through END prevents another request interleaving its frames.
+            raise
+
+    async def _write_message(self, message: str) -> None:
+        self._ensure_open()
+        frames = encode_cdp_message(message)  # Invalid input before any write leaves the stream untouched.
+        loop = asyncio.get_running_loop()
+        message_deadline: float | None = None
+        timeout_kind = "write"
+        try:
+            for frame in frames:
+                now = loop.time()
+                if message_deadline is None and frame[0] == 0:
+                    message_deadline = now + _ASSEMBLY_TIMEOUT
+                write_deadline = now + _WRITE_TIMEOUT
+                if message_deadline is not None and message_deadline <= write_deadline:
+                    write_deadline = message_deadline
+                    timeout_kind = "assembly"
+                async with asyncio.timeout_at(write_deadline):
+                    await self._io(lambda frame=frame: self._send_bytes(frame))
+        except asyncio.CancelledError:
+            # The caller is shielded. Cancellation here means the writer itself
+            # was interrupted and the last frame's delivery is unknown.
+            await self._finish(1011)
+            raise
+        except CdpTunnelError as error:
+            await self._finish(error.close_code, error=error)
+            raise
+        except Exception as error:
+            await self._finish(1011, error=error, timeout_kind=timeout_kind)
+            raise CdpTunnelError(1011, "CDP tunnel write failed") from None
 
     async def recv(self) -> str:
         async with self._read_lock:
@@ -177,18 +220,20 @@ class CdpTunnelTransport:
                 await self._finish(1011)
                 raise
             except CdpTunnelError as error:
-                await self._finish(error.close_code)
+                await self._finish(error.close_code, error=error)
                 raise
-            except Exception:
-                await self._finish(1011)
+            except Exception as error:
+                await self._finish(1011, error=error, timeout_kind="assembly")
                 raise CdpTunnelError(1011, "CDP tunnel read failed") from None
 
     async def close(self) -> None:
         await self._finish(1000)
 
-    async def _finish(self, code: int) -> None:
+    async def _finish(self, code: int, *, error: Exception | None = None, timeout_kind: str | None = None) -> None:
         if self._close_task is None:
             self._close_code = code
+            self.exception_type = type(error).__name__ if error is not None else None
+            self.timeout_kind = timeout_kind if isinstance(error, TimeoutError) else None
             for cancel in self._cancel_io:
                 cancel()
             self._close_task = asyncio.create_task(self._close(1000 if code in (1005, 1006, 1015) else code))

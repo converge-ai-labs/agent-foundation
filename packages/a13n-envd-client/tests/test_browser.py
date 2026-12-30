@@ -213,3 +213,129 @@ def test_adapter_preserves_peer_close_code(code: int) -> None:
         assert failure.value.close_code == transport.close_code == code
 
     asyncio.run(scenario())
+
+
+def test_cancelled_queued_send_never_touches_the_tunnel() -> None:
+    async def scenario() -> None:
+        entered, release, queued = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        sent: list[bytes] = []
+        closed: list[int] = []
+
+        async def send(frame: bytes) -> None:
+            if not sent:
+                entered.set()
+                await release.wait()
+            sent.append(frame)
+
+        async def close(code: int) -> None:
+            closed.append(code)
+
+        transport = CdpTunnelTransport(receive=asyncio.Queue().get, send_bytes=send, close_socket=close)
+
+        async def waiting() -> None:
+            queued.set()
+            await transport.send("cancelled")
+
+        first = asyncio.create_task(transport.send("first"))
+        await entered.wait()
+        second = asyncio.create_task(waiting())
+        await queued.wait()
+        second.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await second
+        release.set()
+        await first
+        await transport.send("third")
+        assert sent == [b"\x01first", b"\x01third"]
+        assert transport.connected and not closed
+        await transport.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stuck", [False, True])
+def test_cancelled_in_flight_send_stays_ordered_or_fails_on_its_write_deadline(monkeypatch, stuck) -> None:
+    monkeypatch.setattr(browser, "_WRITE_TIMEOUT", 0.05 if stuck else 2)
+
+    async def scenario() -> None:
+        writing_tail, release = asyncio.Event(), asyncio.Event()
+        sent: list[bytes] = []
+        closed: list[int] = []
+
+        async def send(frame: bytes) -> None:
+            if len(sent) == 1:
+                writing_tail.set()
+                await release.wait()
+            sent.append(frame)
+
+        async def close(code: int) -> None:
+            closed.append(code)
+
+        transport = CdpTunnelTransport(receive=asyncio.Queue().get, send_bytes=send, close_socket=close)
+        message = "x" * CDP_MAX_FRAME_BYTES
+        caller = asyncio.create_task(transport.send(message))
+        await writing_tail.wait()
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        assert transport.connected
+        if stuck:
+            with pytest.raises(CdpTunnelError) as error:
+                await transport.send("following")
+            assert error.value.close_code == 1011
+            assert transport.timeout_kind == "write" and closed == [1011]
+            assert len(sent) == 1 and sent[0][0] == 0
+        else:
+            release.set()
+            await transport.send("following")
+            decoder = CdpMessageDecoder()
+            assert [decoder.feed(frame) for frame in sent] == [None, message, "following"]
+            assert transport.connected and not closed
+            await transport.close()
+
+    asyncio.run(scenario())
+
+
+def test_cancelled_frame_writer_closes_the_partial_message_stream() -> None:
+    async def scenario() -> None:
+        sent: list[int] = []
+        closed: list[int] = []
+
+        async def send(frame: bytes) -> None:
+            if frame[0] == 1:
+                raise asyncio.CancelledError
+            sent.append(frame[0])
+
+        async def close(code: int) -> None:
+            closed.append(code)
+
+        transport = CdpTunnelTransport(receive=asyncio.Queue().get, send_bytes=send, close_socket=close)
+        with pytest.raises(asyncio.CancelledError):
+            await transport.send("x" * CDP_MAX_FRAME_BYTES)
+        assert sent == [0] and closed == [1011] and not transport.connected
+        with pytest.raises(CdpTunnelError):
+            await transport.send("following")
+
+    asyncio.run(scenario())
+
+
+def test_cancelled_send_before_writer_runs_sends_no_frame() -> None:
+    async def scenario() -> None:
+        wire: asyncio.Queue[bytes | str | None] = asyncio.Queue()
+        closed: list[int] = []
+
+        async def close(code: int) -> None:
+            closed.append(code)
+
+        transport = CdpTunnelTransport(receive=wire.get, send_bytes=wire.put, close_socket=close)
+        caller = asyncio.create_task(transport.send("cancelled before its writer runs"))
+        asyncio.get_running_loop().call_soon(caller.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        assert wire.empty() and transport.connected and not closed
+        await asyncio.wait_for(transport.send("following"), timeout=1)
+        assert wire.get_nowait() == b"\x01following"
+        assert wire.empty()
+        await transport.close()
+
+    asyncio.run(scenario())

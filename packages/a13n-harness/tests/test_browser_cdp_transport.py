@@ -7,6 +7,7 @@ import anyio
 import pytest
 from a13n_harness.capabilities.browser import BrowserError
 from a13n_harness.capabilities.browser.cdp import BrowserCdpTransport, Chromium, Page
+from a13n_harness.capabilities.browser.scope import CdpBrowserBackend
 from websockets.exceptions import ConnectionClosedError
 
 pytestmark = pytest.mark.anyio
@@ -235,3 +236,59 @@ async def test_injected_reply_during_cancelled_write_does_not_leave_an_unretriev
         await browser.close()
         assert not browser.client.pending_requests
     assert "Future exception was never retrieved" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("action", "disconnect_at", "dispatch"),
+    [
+        ("new", "preflight", "not_dispatched"),
+        ("close", "preflight", "not_dispatched"),
+        ("new", "Target.createTarget", "unknown"),
+        ("new", "Page.enable", "unknown"),
+        ("close", "Target.closeTarget", "unknown"),
+        ("close", "close_verification", "unknown"),
+    ],
+)
+async def test_tab_mutation_certainty_accounts_for_transport_loss_before_or_after_dispatch(
+    action, disconnect_at, dispatch
+):
+    transport = MemoryTransport()
+    commands = []
+    targets = [{"targetId": "existing-tab", "type": "page"}]
+
+    async def reply(request):
+        method = request["method"]
+        commands.append(method)
+        if disconnect_at == "preflight":
+            assert method == "Target.getTargets"
+            transport.incoming.put_nowait(EOFError())
+            return
+        if method == "Target.getTargets":
+            result = {"targetInfos": targets.copy()}
+        elif method == "Target.closeTarget":
+            targets.clear()
+            result = {"success": True}
+        else:
+            result = {
+                "Target.createTarget": {"targetId": "created-tab"},
+                "Target.attachToTarget": {"sessionId": "created-session"},
+                "Page.enable": {},
+            }[method]
+        transport.reply(request, result=result)
+        if method == disconnect_at or (
+            disconnect_at == "close_verification" and method == "Target.getTargets" and not targets
+        ):
+            transport.connected = False
+
+    transport.on_send = reply
+    async with asyncio.timeout(2):
+        browser = await Chromium.from_transport(transport, discover_targets=False)
+        scope = CdpBrowserBackend(browser, tab_access="global", tab_placement="target_only")
+        with pytest.raises(BrowserError) as error:
+            await scope.tabs(action, target="existing-tab")
+        assert error.value.dispatch == dispatch
+        expected = 0 if dispatch == "not_dispatched" else 1
+        assert commands.count("Target.createTarget" if action == "new" else "Target.closeTarget") == expected
+        if dispatch == "unknown":
+            assert "List tabs" in str(error.value)
+        await browser.close()

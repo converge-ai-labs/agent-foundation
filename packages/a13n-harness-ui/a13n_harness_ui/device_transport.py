@@ -4,11 +4,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from a13n_logging import get_logger
 from anyio import Event
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
 if TYPE_CHECKING:
     from a13n_envd_client.browser import CdpTunnelTransport
+
+
+_LOGGER = get_logger(__name__)
 
 
 class DeviceWebSocket:
@@ -18,6 +22,29 @@ class DeviceWebSocket:
         self._socket = socket
         self._closed = Event()
         self.close_code: int | None = None
+        self.close_initiator: str | None = None
+        self.exception_type: str | None = None
+        self._log_fields: dict[str, str | int] = {}
+
+    def identify(self, *, device_id: str, session_id: str, generation: int) -> None:
+        self._log_fields = {"device_id": device_id, "session_id": session_id, "generation": generation}
+
+    def _settle(self, initiator: str, code: int | None, error: Exception | None = None) -> None:
+        if self._closed.is_set():
+            return
+        self.close_code = code
+        self.close_initiator = initiator
+        self.exception_type = type(error).__name__ if error is not None else None
+        self._closed.set()
+        _LOGGER.debug(
+            "device_websocket_closed",
+            extra={
+                **self._log_fields,
+                "close_initiator": initiator,
+                "close_code": code,
+                "exception_type": self.exception_type,
+            },
+        )
 
     def cdp_transport(self) -> CdpTunnelTransport:
         from a13n_envd_client.browser import CdpTunnelError, CdpTunnelTransport
@@ -47,22 +74,18 @@ class DeviceWebSocket:
             else:
                 await self._socket.send_bytes(message)
         except (WebSocketDisconnect, OSError) as error:
-            if isinstance(error, WebSocketDisconnect):
-                self.close_code = error.code
-            self._closed.set()
-            raise EOFError("Device disconnected") from error
+            self._settle("transport", error.code if isinstance(error, WebSocketDisconnect) else None, error)
+            raise EOFError("Device disconnected") from None
 
     async def recv(self) -> str | bytes:
         try:
             message = await self._socket.receive()
         except (WebSocketDisconnect, OSError) as error:
-            if isinstance(error, WebSocketDisconnect):
-                self.close_code = error.code
-            self._closed.set()
-            raise EOFError("Device disconnected") from error
+            self._settle("transport", error.code if isinstance(error, WebSocketDisconnect) else None, error)
+            raise EOFError("Device disconnected") from None
         if message["type"] == "websocket.disconnect":
-            self.close_code = message.get("code")
-            self._closed.set()
+            code = message.get("code")
+            self._settle("transport" if code in (1005, 1006, None) else "peer", code)
             raise EOFError("Device disconnected")
         value = message.get("text") if message.get("text") is not None else message.get("bytes")
         if not isinstance(value, str | bytes):
@@ -72,7 +95,7 @@ class DeviceWebSocket:
     async def close(self, code: int = 1000, reason: str = "") -> None:
         if self._closed.is_set():
             return
-        self._closed.set()
+        self._settle("host", code)
         if self._socket.application_state is not WebSocketState.DISCONNECTED:
             await self._socket.close(code=code, reason=reason)
 

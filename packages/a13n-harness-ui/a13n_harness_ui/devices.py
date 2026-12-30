@@ -26,6 +26,7 @@ from a13n_harness.providers.environment.remote_envd.connections import WebSocket
 from a13n_harness.providers.environment.remote_envd.http import HTTP_ENVD, HttpEnvdProviderRuntime
 from a13n_harness.providers.environment.remote_envd.pairing import credential_matches
 from a13n_harness.providers.environment.remote_envd.websocket import WEBSOCKET_ENVD, WebSocketEnvdProviderRuntime
+from a13n_logging import get_logger
 from anyio import CancelScope
 from pydantic import SecretStr, ValidationError
 
@@ -39,6 +40,7 @@ from a13n_harness_ui.configuration.models import (
     canonical_digest,
 )
 from a13n_harness_ui.device_browser import BrowserPhase, DeviceBrowserCarrier, DeviceBrowsers, DeviceBrowserStatus
+from a13n_harness_ui.device_transport import DeviceWebSocket
 from a13n_harness_ui.environment_monitoring import MonitoringSource
 from a13n_harness_ui.errors import EnvironmentLifecycleError, HarnessUiError
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyStore
@@ -47,6 +49,9 @@ if TYPE_CHECKING:
     from a13n_envd_client import EIPDeviceConnection
     from a13n_envd_client.eip.v1 import DeviceDescriptor, DirectoryListResult
     from a13n_envd_client.websocket import WebSocketConnection
+
+
+_LOGGER = get_logger(__name__)
 
 
 class DeviceSummary(StrictModel):
@@ -237,6 +242,7 @@ class DeviceConnections:
     async def attach(self, attachment: DeviceAttachment, connection: WebSocketConnection) -> None:
         connections = attachment.connections
         if connections in self._browser_carriers:
+            _LOGGER.info("device_carrier_collision", extra={"device_id": attachment.resource_id, "close_code": 1013})
             # Keep this reservation through teardown after the SDK has released
             # its own slot. Every admitted EIP carrier gets its own observer.
             await connection.close(code=1013, reason="Device carrier already active")
@@ -245,6 +251,7 @@ class DeviceConnections:
         serving = asyncio.create_task(attachment.attach(connection), name="harness-ui-device-carrier")
         observing = asyncio.create_task(connections.acquire_device(expected_device_id=attachment.device_id))
         carrier = None
+        exception_type = None
         try:
             done, _ = await asyncio.wait((serving, observing), return_when=asyncio.FIRST_COMPLETED)
             if observing in done and serving not in done:
@@ -262,12 +269,31 @@ class DeviceConnections:
                             revision=attachment.revision,
                         )
                         self._browser_carriers[connections] = carrier
+                        fields = {
+                            "device_id": attachment.resource_id,
+                            "session_id": carrier.session_id,
+                            "generation": device.descriptor.generation,
+                        }
+                        if isinstance(connection, DeviceWebSocket):
+                            connection.identify(**fields)
+                        _LOGGER.info("device_carrier_attached", extra=fields)
                         await self.browsers.attach(carrier)
             await serving
+        except BaseException as error:
+            exception_type = type(error).__name__
+            raise
         finally:
             with CancelScope(shield=True):
                 if carrier is not None:
-                    await self.browsers.disconnected(carrier)
+                    if isinstance(connection, DeviceWebSocket):
+                        await self.browsers.disconnected(
+                            carrier,
+                            initiator=connection.close_initiator or "carrier",
+                            code=connection.close_code,
+                            exception_type=connection.exception_type or exception_type,
+                        )
+                    else:
+                        await self.browsers.disconnected(carrier, exception_type=exception_type)
                 self._browser_carriers.pop(connections, None)
                 observing.cancel()
                 if not serving.done():

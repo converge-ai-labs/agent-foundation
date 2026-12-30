@@ -5,6 +5,8 @@ description: 通过按需分组 ToolSearch 发现机制让 Python 智能体轻�
 
 当智能体接入数十甚至上百个工具时，可按业务领域将相关工具源隐藏在五个固定代理控制工具（`discover_tools`、`describe_tool`、`call_tool`、`list_tool_groups`、`list_tools`）之后，使模型仅按当前轮次需要加载对应 Schema。
 
+[分组工具搜索基准测试](https://a13n.dev/blog/zh-CN/grouped-tool-search/)以 2,000 个工具为例，比较了提示词大小和工具发现的往返次数。
+
 ## 为工具集分组
 
 将领域名到 `ToolSearchGroup(source=..., description=...)` 的映射传给 `ToolSearchCapability`：

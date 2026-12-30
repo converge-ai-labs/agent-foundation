@@ -44,6 +44,8 @@ Separating a logical **Run** from its physical worker **Attempts** allows seamle
 - **Worker crash or preemption:** When a worker dies and its Attempt lease expires, a sweep makes the Run claimable again (`attempts < max_attempts`). A new worker claims `Attempt N+1`, downloads the last committed `runs.checkpoint` from S3, re-supplies any assigned inbox entries or `resume` decisions not yet recorded in `incorporated_checkpoint_seq`, and continues the **same** `run_id` on its originally pinned Agent revision.
 - **Pre-upload lease guard & pointer fencing:** An Attempt skips starting an S3 checkpoint upload when fewer than `objects.timeout` seconds remain on its local lease. Even if a network stall delays a superseded worker's upload, S3 keys are write-once (`orgs/{org}/runs/{run}/state/{attempt}/{128-bit-random}`) so concurrent workers write distinct keys—and the superseded worker's subsequent PostgreSQL pointer transaction is rejected because `runs.current_attempt_id` has already moved to the successor Attempt.
 
+The [runtime performance measurements](https://a13n.dev/blog/agent-runtime-performance/) show how a dedicated PostgreSQL pool keeps lease renewals moving while workers compete for the main pool.
+
 ## Owner-driven object storage and isolated cleanup pools
 
 Service relies on unconditional S3 `PUT`s without a separate mutable object-catalog table: an object is reachable if and only if it is referenced by a Run's committed `checkpoint`, `tail`, display `pages` catalog, or `compactions` row:

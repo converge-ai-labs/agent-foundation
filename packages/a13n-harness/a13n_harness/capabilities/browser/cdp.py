@@ -6,8 +6,8 @@ import asyncio
 import json
 import logging
 import secrets
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
@@ -84,6 +84,26 @@ class DialogInterrupted(BrowserError):
     ):
         super().__init__(message, dispatch=dispatch)
         self.started = started
+
+
+def _tab_outcome_unknown(action: Literal["creation", "close"]) -> BrowserError:
+    return BrowserError(
+        f"Tab {action} was interrupted and may have completed. "
+        "List tabs when browser access resumes; do not replay the action.",
+        dispatch="unknown",
+    )
+
+
+@contextmanager
+def _tab_preflight() -> Iterator[None]:
+    try:
+        yield
+    except BrowserError as error:
+        if error.dispatch == "unknown":
+            raise BrowserError(
+                "Tab action was interrupted before dispatch. List tabs when browser access resumes."
+            ) from None
+        raise
 
 
 class _CdpCommandRejected(RuntimeError):
@@ -359,10 +379,21 @@ class Chromium:
                         future.set_exception(_CdpCommandRejected("Missing CDP result."))
                 elif "method" in message:
                     await self.client.emit_event(message["method"], message.get("params", {}), message.get("sessionId"))
-        except (ConnectionClosed, EOFError, OSError):
-            pass
-        except Exception:
-            _LOGGER.warning("Browser CDP message loop failed.")
+        except Exception as error:
+            initiator = "receive_failure"
+            if isinstance(error, ConnectionClosed):
+                initiator = {True: "peer", False: "local", None: "transport"}[error.rcvd_then_sent]
+            elif isinstance(error, (EOFError, OSError)) or not self.connected:
+                initiator = "transport"
+            _LOGGER.log(
+                logging.INFO if initiator != "receive_failure" else logging.WARNING,
+                "browser_cdp_receive_ended",
+                extra={
+                    "close_code": transport.close_code,
+                    "close_initiator": initiator,
+                    "exception_type": type(error).__name__,
+                },
+            )
         finally:
             self._disconnect()
 
@@ -759,11 +790,12 @@ class Chromium:
         target = await self.send("Target.createTarget", {"url": "about:blank", "newWindow": new_window})
         try:
             return await self.attach(target["targetId"])
-        except BaseException:
+        except BaseException as error:
             try:
                 await self.send("Target.closeTarget", {"targetId": target["targetId"]})
             except BrowserError:
-                pass
+                if not self.connected and isinstance(error, BrowserError):
+                    raise _tab_outcome_unknown("creation") from None
             raise
 
     async def window(self, page: Page) -> dict:
@@ -1569,12 +1601,15 @@ class Chromium:
         return "Host files selected. Observe the form before submitting."
 
     async def new_tab(self, source: Page) -> Page:
-        self.require_document(source)
-        frames = await self.documents(source)
-        root = next(frame for frame in frames if not frame.parent)
-        world = await self.send("Page.createIsolatedWorld", {"frameId": root.identity, "worldName": "a13n-tab"}, root)
-        name = "a13n-" + secrets.token_hex(12)
-        before = {info["targetId"] for info in (await self.send("Target.getTargets"))["targetInfos"]}
+        with _tab_preflight():
+            self.require_document(source)
+            frames = await self.documents(source)
+            root = next(frame for frame in frames if not frame.parent)
+            world = await self.send(
+                "Page.createIsolatedWorld", {"frameId": root.identity, "worldName": "a13n-tab"}, root
+            )
+            name = "a13n-" + secrets.token_hex(12)
+            before = {info["targetId"] for info in (await self.send("Target.getTargets"))["targetInfos"]}
         await self.send(
             "Runtime.evaluate",
             {
@@ -1608,6 +1643,10 @@ class Chromium:
                 "Tab creation did not settle. List tabs before retrying; the tab may already be open.",
                 dispatch="unknown",
             ) from exc
+        except BrowserError as error:
+            if not self.connected or error.dispatch == "unknown":
+                raise _tab_outcome_unknown("creation") from None
+            raise
 
     async def close_target(self, target: str) -> None:
         await self.send("Target.closeTarget", {"targetId": target})
@@ -1617,6 +1656,10 @@ class Chromium:
                     await asyncio.sleep(0.025)
         except TimeoutError as exc:
             raise BrowserError("Tab close has not settled. List tabs before retrying.", dispatch="unknown") from exc
+        except BrowserError as error:
+            if not self.connected or error.dispatch == "unknown":
+                raise _tab_outcome_unknown("close") from None
+            raise
         self._destroyed({"targetId": target}, None)
 
     async def close_page(self, page: Page) -> None:

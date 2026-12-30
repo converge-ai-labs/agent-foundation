@@ -96,6 +96,8 @@ We use `FOR UPDATE SKIP LOCKED` to pass over rows another transaction has locked
 
 The row lock lasts only for the claim. Execution may take hours. The worker sends periodic heartbeats to check for cancellation, verify current permissions, and extend the lease when necessary. If the worker exits, another worker can take over once the lease expires. Even if the original worker eventually gets a tool result, it can no longer commit progress with an expired lease.
 
+The [Service architecture guide](/docs/a13n-service/architecture/) traces this lease through task claim, checkpoint commit, and worker takeover.
+
 There's a dependency here that's easy to miss. When many tasks finish work together, saving their results can use up all the database connections. The heartbeat can't even issue its first query. Tasks are still running, but the request responsible for confirming that they're alive is at the back of the queue.
 
 A heartbeat can check many tasks at once. We tried batches of 1, 64, and 128 active attempts. Checking and renewing each batch took six SQL statements. Batching cuts round trips to the database, but it doesn't help with the wait for a connection. We set aside two PostgreSQL connections per worker for supervision, separate from the 32 that handle ordinary requests.

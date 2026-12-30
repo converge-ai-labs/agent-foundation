@@ -22,7 +22,7 @@ export const messages = {
     name: "a13n blog",
     tagline: "Notes from the team building a13n",
     description:
-      "Notes from the team building a13n, the open-source managed agent service.",
+      "Engineering notes and benchmarks from Agent Foundation (a13n), the open-source project behind Harness, Harness UI, and Service.",
     home: "Home",
     brand: "a13n home",
     primary: "Primary",

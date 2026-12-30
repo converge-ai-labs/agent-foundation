@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 import httpx
 import pytest
 from a13n_envd_client.browser import CDP_SUBPROTOCOL, CDP_TUNNEL_TOKEN_HEADER, CdpMessageDecoder, encode_cdp_message
-from a13n_harness.capabilities.browser import BrowserError
+from a13n_harness.capabilities.browser import BrowserError, BrowserRuntimeChanged
 from a13n_harness_ui.configuration.models import ApiKeyAuthentication, PairedDeviceAuthentication
 from a13n_harness_ui.device_browser import BrowserMode, DeviceBrowserPrepare
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyInput, ApiKeyStore
@@ -90,6 +90,9 @@ class BrowserPeer:
     commands: list[str] = field(default_factory=list)
     requested_modes: list[str | None] = field(default_factory=list)
     targets: list[str] = field(default_factory=lambda: ["user-tab"])
+    withheld: asyncio.Event = field(default_factory=asyncio.Event)
+    withheld_calls: int = 0
+    withhold_create: bool = False
 
     async def eip(self, socket: ClientConnection):
         async for raw in socket:
@@ -177,6 +180,10 @@ class BrowserPeer:
                     }
                 case "Target.createTarget":
                     self.targets.append("owned-tab")
+                    if self.withhold_create:
+                        self.withheld_calls += 1
+                        self.withheld.set()
+                        continue
                     result = {"targetId": "owned-tab"}
                 case "Target.attachToTarget":
                     result = {"sessionId": call["params"]["targetId"] + "-session"}
@@ -395,8 +402,6 @@ async def test_browser_context_does_not_rebind_a_run_after_device_recovery(tmp_p
             admitted = await executor.capture(thread_id=thread.thread_id, prompt="Use the bound Device browser")
             return admitted.browser_catalog
 
-        old_catalog = await capture_catalog()
-        old_backend = old_catalog.bindings[0].backend
         original = browsers.carrier(_DEVICE)
         initial = (
             DeviceBrowserPrepare(action="switch", mode=BrowserMode.MANAGED)
@@ -404,6 +409,8 @@ async def test_browser_context_does_not_rebind_a_run_after_device_recovery(tmp_p
             else DeviceBrowserPrepare()
         )
         await app.prepare_device_browser(_DEVICE, initial)
+        old_catalog = await capture_catalog()
+        old_backend = old_catalog.bindings[0].backend
 
         async def verify_new_run():
             new_catalog = await capture_catalog()
@@ -527,9 +534,16 @@ async def test_installed_sdk_negotiates_recovery_on_the_webui_listener(tmp_path)
             first = browsers.binding(_DEVICE, "used").backend
             assert (await first.tabs("list"))[0].target == "user-tab"
             unused = browsers.binding(_DEVICE, "unused").backend
+            peer.withhold_create = True
+            dispatched = asyncio.create_task(first.tabs("new"))
+            async with asyncio.timeout(5):
+                await peer.withheld.wait()
             peer.slot, peer.phase, peer.reason = "rotated", "disconnected", "timeout"
             peer.token = asyncio.get_running_loop().create_future()
             await tunnel.close()
+            with pytest.raises(BrowserError) as error:
+                await dispatched
+            assert error.value.dispatch == "unknown"
         if not hasattr(EIPDeviceConnection, "browser_open_resumable_cdp"):
             await eventually(lambda: browsers.snapshot(_DEVICE).reason == "timeout")
             assert not browsers.snapshot(_DEVICE).auto_reconnect and not peer.token.done()
@@ -538,5 +552,9 @@ async def test_installed_sdk_negotiates_recovery_on_the_webui_listener(tmp_path)
             assert (await unused.tabs("list"))[0].target == "user-tab"
             assert peer.commands.count("browser.open_resumable_cdp") == 2
             assert peer.commands.count("browser.prepare") == 1 and "browser.stop" not in peer.commands
-            with pytest.raises(BrowserError, match="Start a new Run"):
+            with pytest.raises(BrowserRuntimeChanged):
                 await first.tabs("list")
+            tabs = await first.tabs("list")
+            assert {tab.target for tab in tabs} == {"user-tab", "owned-tab"}
+            assert not any(tab.selected for tab in tabs)
+            assert peer.withheld_calls == 1

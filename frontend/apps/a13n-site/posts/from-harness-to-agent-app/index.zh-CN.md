@@ -114,4 +114,6 @@ Harness 可以发出 span，完整的排查流程还要在应用中建立。Span
 
 采用托管服务前要看清它的边界：它可能绑定某一套 Harness，对可用环境设限，或采用和应用需求不合的访问模型。外部副作用仍需要安全的工具契约。业务规则、结果是否有用的判定标准，也继续由应用负责。如果小型应用已有的后端已经覆盖这些工作，再引入一项服务的收益可能有限。
 
+如果应用从 n8n 或 Dify 起步，可以参考[从工作流构建器走向代码优先的 Agent](/blog/zh-CN/from-workflow-builders-to-code-first-agents/)，判断哪些步骤适合留在原工作流里，哪些需要让 agent 独立执行。
+
 在 a13n 中，Service 是运行在你自己基础设施上的 Agent 后端。Console 是管理和测试 agent、查看执行追踪、核查用量和成本的前端。应用通过 API 或 SDK 调用这些 agent。[Service 文档](/docs/zh-CN/a13n-service/)介绍了这套工作流程及部署要求。

@@ -44,6 +44,8 @@ sequenceDiagram
 - **节点崩溃后的确定性续跑：** 当某个 Worker 因 OOM 或节点抢占失联且租约到期后，后台巡检会将该 Run 重新置为可认领状态（`attempts < max_attempts`）。新 Worker 认领 `Attempt N+1` 后，从 S3 拉取最近一次已提交的 `runs.checkpoint`，自动补齐尚未写入 `incorporated_checkpoint_seq` 的已分配收件箱条目或 `resume` 审批结果，在**同一个** `run_id` 和原锁定的智能体修订版上无缝续跑。
 - **上传前租约余量守卫与指针栅栏：** 若本地租约剩余有效期不足 `objects.timeout`，Attempt 会在发起 S3 上传前主动放弃。即便旧 Worker 因网络延迟写完了 S3 对象，每个对象键均包含 `orgs/{org}/runs/{run}/state/{attempt}/{128位随机数}`，各 Worker 写入互不重叠的独立键；同时旧 Worker 随后发起的 PostgreSQL 指针切换事务会因 `runs.current_attempt_id` 已推进至新 Attempt 而被数据库拒绝。
 
+[运行时性能实测](https://a13n.dev/blog/zh-CN/agent-runtime-performance/)展示了 Worker 争用主连接池时，独立的 PostgreSQL 连接池如何让续租继续进行。
+
 ## 所有者驱动的对象存储与独立清理连接池
 
 Service 直接使用无条件 S3 `PUT`，无需维护中心化可变对象目录表：一个对象当且仅当被已提交的 `checkpoint`、`tail`、展示分页目录或 `compactions` 行引用时才视为可达：

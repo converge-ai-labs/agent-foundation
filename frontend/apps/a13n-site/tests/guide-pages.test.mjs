@@ -66,9 +66,13 @@ test("publishes exact paths, finite aliases, and English-only page metadata", as
     const { window } = await render(path);
     try {
       const { document: doc } = window;
-      const [page, breadcrumbs] = JSON.parse(
-        text(doc, 'script[type="application/ld+json"]'),
-      )["@graph"];
+      const scripts = doc.querySelectorAll(
+        'script[type="application/ld+json"]',
+      );
+      expect(scripts).toHaveLength(1);
+      const graph = JSON.parse(scripts[0].textContent)["@graph"];
+      expect(graph).toHaveLength(4);
+      const [page, breadcrumbs, project, publisher] = graph;
       expect(doc.documentElement.lang).toBe("en");
       expect(doc.querySelector('link[rel="canonical"]').href).toBe(
         `${ORIGIN}${path}`,
@@ -83,7 +87,21 @@ test("publishes exact paths, finite aliases, and English-only page metadata", as
         doc.querySelector('link[hreflang], link[type="application/rss+xml"]'),
       ).toBeNull();
       const index = collections.includes(path);
-      expect(page["@type"]).toBe(index ? "CollectionPage" : "WebPage");
+      expect(page).toMatchObject({
+        "@type": index ? "CollectionPage" : "WebPage",
+        about: { "@id": `${ORIGIN}/#project` },
+        publisher: { "@id": `${ORIGIN}/#organization` },
+      });
+      expect(project).toMatchObject({
+        "@type": "SoftwareSourceCode",
+        "@id": page.about["@id"],
+        creator: page.publisher,
+      });
+      expect(publisher).toMatchObject({
+        "@type": "Organization",
+        "@id": page.publisher["@id"],
+      });
+      expect(breadcrumbs["@type"]).toBe("BreadcrumbList");
       expect(breadcrumbs.itemListElement.map(({ item }) => item)).toEqual([
         `${ORIGIN}/`,
         `${ORIGIN}/${path.split("/")[1]}/`,

@@ -223,6 +223,8 @@ test("renders the English collection, stable anchors and vendor links with sourc
   expect(graph.map((item) => item["@type"])).toEqual([
     "CollectionPage",
     "BreadcrumbList",
+    "SoftwareSourceCode",
+    "Organization",
   ]);
   expect(doc.querySelectorAll('nav a[href="/integrations/"]')).toHaveLength(2);
   expect(doc.querySelector("#google .tile").innerHTML).toBe("CS");

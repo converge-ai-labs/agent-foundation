@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from typing import Literal
 
 from pydantic import JsonValue
@@ -22,7 +22,7 @@ from . import (
     BrowserTabAction,
 )
 from .actions import Action, Clip, Condition
-from .cdp import _DEFAULT_ENDPOINT_POLICY, Chromium, Page
+from .cdp import _DEFAULT_ENDPOINT_POLICY, Chromium, Page, _tab_outcome_unknown, _tab_preflight
 from .geometry import BrowserResizeResult, ViewportSize
 
 
@@ -122,6 +122,13 @@ class CdpBrowserBackend:
             self._removed(target)
         if self._selected is not None and self._selected in closed:
             self._removed(self._selected)
+
+    def restore_targets(self, *, owned: frozenset[str], selected: str | None, live: set[str]) -> None:
+        """Restore exact Host-verified identities from a prior scope on the same browser."""
+        for target in owned & live:
+            if target not in self.browser.owners:
+                self._claim(target)
+        self._selected = selected if selected in live else None
 
     def reconcile_targets(self, live: set[str]) -> None:
         """Prune closed targets from the Host's live browser inventory."""
@@ -447,9 +454,19 @@ class CdpBrowserBackend:
             async with self._page_operation(page):
                 return await interact(self.browser, page, action, revision=revision)
 
+    @contextmanager
+    def _after_tab_mutation(self, action: Literal["creation", "close"]) -> Iterator[None]:
+        try:
+            yield
+        except BrowserError as error:
+            if error.dispatch != "unknown" or not self.browser.connected:
+                raise _tab_outcome_unknown(action) from None
+            raise
+
     async def tabs(self, action: BrowserTabAction, *, target: str = "", url: str = "") -> tuple[BrowserTab, ...]:
         async with self._operation():
-            infos = await self._refresh()
+            with _tab_preflight() if action in {"new", "close"} else nullcontext():
+                infos = await self._refresh()
             if action in {"select", "close"} and target not in {info["targetId"] for info in infos}:
                 raise BrowserError("Tab is not owned or accessible in this browser scope. List tabs again.")
             if action == "new":
@@ -461,30 +478,30 @@ class CdpBrowserBackend:
                     # Recreate a lost owned window when this scope had one.
                     page = await self.browser.create(new_window=self.new_window or bool(self._download_targets))
                 else:
-                    source = await self._selected_page()
+                    with _tab_preflight():
+                        source = await self._selected_page()
                     async with self._page_operation(source):
                         page = await self.browser.new_tab(source)
-                # Register even if close/pause began during creation: cleanup must
-                # see the late target. Never navigate it after retirement.
-                self._claim(page.target)
-                self._selected = page.target
-                if self._retired or self._paused:
-                    raise BrowserError(
-                        "Tab creation was interrupted. List tabs when browser access resumes; do not replay it."
-                    )
-                async with self._page_operation(page):
-                    page.invalidate()
-                    page.requires_observation = True
-                    if url:
-                        result = json.loads(await self.browser.navigate(page, url))
-                        if result["verification"] != "passed":
-                            raise BrowserError(
-                                "Tab opened, but navigation did not finish: "
-                                + result.get("error", "unknown outcome")
-                                + " List tabs before continuing; do not repeat tab creation.",
-                                dispatch="unknown",
-                            )
-                infos = await self._refresh()
+                with self._after_tab_mutation("creation"):
+                    # Register even if close/pause began during creation: cleanup must
+                    # see the late target. Never navigate it after retirement.
+                    self._claim(page.target)
+                    self._selected = page.target
+                    if self._retired or self._paused:
+                        raise _tab_outcome_unknown("creation")
+                    async with self._page_operation(page):
+                        page.invalidate()
+                        page.requires_observation = True
+                        if url:
+                            result = json.loads(await self.browser.navigate(page, url))
+                            if result["verification"] != "passed":
+                                raise BrowserError(
+                                    "Tab opened, but navigation did not finish: "
+                                    + result.get("error", "unknown outcome")
+                                    + " List tabs before continuing; do not repeat tab creation.",
+                                    dispatch="unknown",
+                                )
+                    infos = await self._refresh()
             elif action == "select":
                 page = await self.browser.attach(target)
                 async with self._page_operation(page):
@@ -493,7 +510,8 @@ class CdpBrowserBackend:
                     self._selected = target
             elif action == "close":
                 await self._close_target(target)
-                infos = await self._refresh()
+                with self._after_tab_mutation("close"):
+                    infos = await self._refresh()
             return tuple(
                 BrowserTab(
                     info["targetId"], info.get("title", ""), info.get("url", ""), info["targetId"] == self._selected
