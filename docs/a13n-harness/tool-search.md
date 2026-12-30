@@ -5,6 +5,8 @@ description: Scale Python agents to hundreds of tools with on-demand grouped Too
 
 When an Agent connects to dozens or hundreds of tools, group related sources by domain behind five fixed proxy controls (`discover_tools`, `describe_tool`, `call_tool`, `list_tool_groups`, `list_tools`) so the Model loads only the schemas needed for the current turn.
 
+See the [grouped tool search benchmark](https://a13n.dev/blog/grouped-tool-search/) for prompt size and discovery round trips measured with 2,000 tools.
+
 ## Group a Toolset
 
 Pass a mapping of domain names to `ToolSearchGroup(source=..., description=...)` into `ToolSearchCapability`:

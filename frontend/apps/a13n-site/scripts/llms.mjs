@@ -20,6 +20,8 @@ function entry(title, path, description) {
 }
 
 export function renderSiteLlms(docs, pages, posts) {
+  const docsTitleEnd = docs.indexOf("\n");
+  const docsSectionsStart = docs.indexOf("\n## ");
   const section = (prefix) =>
     pages
       .filter(({ path }) => path.startsWith(prefix))
@@ -31,7 +33,9 @@ export function renderSiteLlms(docs, pages, posts) {
     "",
     entry("a13n home", "/"),
     entry("Documentation index", "/docs/llms.txt"),
-    entry("Full documentation in Markdown", "/docs/llms-full.txt"),
+    entry("Full English guides in Markdown", "/docs/llms-full.txt"),
+    "",
+    docs.slice(docsTitleEnd + 1, docsSectionsStart).trim(),
     "",
     "## Use Cases",
     "",
@@ -47,7 +51,7 @@ export function renderSiteLlms(docs, pages, posts) {
     ...posts.map((post) => entry(post.title, postPath(post), post.description)),
     "",
     // Keep the docs index's guide and optional reference headings as root sections.
-    docs.slice(docs.indexOf("\n") + 1).trim(),
+    docs.slice(docsSectionsStart).trim(),
     "",
   ].join("\n");
 }

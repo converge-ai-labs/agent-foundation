@@ -24,6 +24,8 @@ The runtime has three layers:
 
 We use the same arrangement for Browser Use. Native tool declarations carry the argument schemas on the wire. Restricted Python handles orchestration. With the `CodeActConfig` default of `catalog_argument_schemas=False`, the catalog in the instructions lists just the callable names, about 1 KB.
 
+For a managed agent, see [Service Computer Use](/docs/a13n-service/computer-use/) to set up a desktop, grant observation or input permissions, and take over in Console. If the task only needs a desktop for the final check, follow the [sandbox-to-desktop verification workflow](/use-cases/computer-use-sandbox-agents/) to keep execution and verification separate.
+
 ## Why we removed `computer_batch` and skipped a DSL
 
 We originally added `computer_batch` to save round trips between consecutive clicks and keystrokes. It took one to eight steps, each a tagged union of six action types. Three problems came up in practice.

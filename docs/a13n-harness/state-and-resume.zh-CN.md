@@ -58,6 +58,8 @@ resumed = await executable.run(
 
 ## 宿主检查点机制
 
+检查点让宿主可以恢复执行进度。[Agent 记忆与持久化执行](https://a13n.dev/blog/zh-CN/agent-memory-and-durable-execution/)通过一次中断的工具调用，说明恢复执行与回忆历史对话的区别。
+
 在多 Worker 生产环境中：
 
 1. 使用线程级租约/栅栏（Lease/Fence）保护检查点写入，防止过期 Worker 覆盖更新的进度。

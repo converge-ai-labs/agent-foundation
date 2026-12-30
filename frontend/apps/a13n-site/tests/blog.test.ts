@@ -313,11 +313,13 @@ describe("pages", () => {
     );
     const [, data] =
       /<script type="application\/ld\+json">(.+?)<\/script>/.exec(page)!;
+    expect(data).not.toContain("DiscussionForumPosting");
     expect(JSON.parse(data)["@graph"][0]).toMatchObject({
+      "@type": "BlogPosting",
       author: [{ "@type": "Organization", name: "a13n team" }],
       citation: {
-        "@type": "DiscussionForumPosting",
-        headline: REPORT.title,
+        "@type": "CreativeWork",
+        name: REPORT.title,
         url: REPORT.url,
         author: {
           "@type": "Person",

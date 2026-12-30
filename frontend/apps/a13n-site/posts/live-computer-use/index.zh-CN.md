@@ -24,6 +24,8 @@ Live Computer Use 的运行时分三层：
 
 这个结构和我们在 Browser Use 里的做法一致：原子工具直接声明在 wire 上，多步编排走受限 Python。`CodeActConfig` 保持默认的 `catalog_argument_schemas=False`，指令里的目录只列出可调用的函数名（约 1 KB），参数 schema 由 wire 上的原生工具声明提供，不会在纯文本指令里重复传输。
 
+如果要为托管 agent 配置桌面、授予观察或输入权限，并在 Console 中接管，可参考 [Service 桌面操作指南](/docs/zh-CN/a13n-service/computer-use/)。如果任务只需在最后一步使用桌面，可按[沙箱执行、桌面验证的工作流程](/use-cases/computer-use-sandbox-agents/)将两者分开。
+
 ## 为什么删掉 `computer_batch`，也不做 DSL
 
 我们在最初版本里加过 `computer_batch`：一个 1 到 8 步、包含 6 种动作变体的 tagged union 工具，想以此减少连续点击和输入的往返次数。

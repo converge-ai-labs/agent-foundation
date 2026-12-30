@@ -15,7 +15,7 @@ import { useCases, type UseCase } from "./content.ts";
 export const useCasesMeta = {
   section: "use-cases",
   path: USE_CASES_PATH,
-  title: "Use cases",
+  title: "AI agent workflows: managed runs, coding, and desktop QA",
   description:
     "Compare three ways to run agents by what goes in, who owns execution, and what you can verify afterward.",
 } satisfies GuidePageMeta;

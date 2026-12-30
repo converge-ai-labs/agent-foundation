@@ -148,7 +148,7 @@ test("blog index cards point to the index PNG and list posts and breadcrumbs in 
     image,
     title: "Blog — a13n",
     description:
-      "Notes from the team building a13n, the open-source managed agent service.",
+      "Engineering notes and benchmarks from Agent Foundation (a13n), the open-source project behind Harness, Harness UI, and Service.",
     alt: "a13n blog: Notes from the team building a13n",
     type: "website",
   });
