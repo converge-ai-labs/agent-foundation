@@ -567,7 +567,11 @@ def test_builtin_guidance_dependencies_are_tool_names() -> None:
     assert isinstance(browser, FunctionToolset)
     assert set(browser.tools).issuperset(browser_capability._guidance().referenced_tools)
     memory_files = FileMemoryCapability([FileMount("files", FakeFileStore(), "write")]).get_toolset()
-    memory_records = RecordMemoryCapability([RecordMount("records", FakeRecordStore(), "write")]).get_toolset()
+
+    class ProfileStore(FakeRecordStore):
+        sm_get_profile = AsyncMock()
+
+    memory_records = RecordMemoryCapability([RecordMount("records", ProfileStore(), "write")]).get_toolset()
     configuration = WorkingStateConfiguration()
     working_state = WorkingStateToolset(
         owner=WorkingStateCapability(configuration),

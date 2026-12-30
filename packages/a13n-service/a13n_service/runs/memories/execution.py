@@ -10,7 +10,7 @@ memory deleted meanwhile is `memory_deleted`. A record store also rechecks that 
 cursors, which each checkpoint commits.
 """
 
-from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -27,9 +27,20 @@ from a13n_harness.capabilities import (
     RecordToolKey,
 )
 from a13n_harness.configuration import RunConfiguration
-from a13n_harness.providers.memory import MemoryRecord, MemoryStoreError, Origin, RecordPage, RecordStore
+from a13n_harness.providers.memory import (
+    MemoryRecord,
+    MemoryStoreError,
+    Origin,
+    RecordFilter,
+    RecordMetadata,
+    RecordPage,
+    RecordStore,
+    SupermemoryStore,
+    supermemory_options,
+)
 from a13n_harness.tools import current_invocation_scope
 from a13n_logging import exception_details, get_logger
+from pydantic import JsonValue
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -246,29 +257,29 @@ class RunRecordStore:
         if not enabled:
             raise MemoryStoreError("unavailable", "The memory's provider is disabled")
 
-    async def search(self, query: str, *, limit: int) -> tuple[MemoryRecord, ...]:
+    async def search(self, query: str, *, limit: int, filter: RecordFilter | None = None) -> tuple[MemoryRecord, ...]:
         await self._check("read")
         with backend():
-            return await self.store.search(query, limit=limit)
+            return await supermemory_options.search_records(self.store, query, limit, filter)
 
     async def list(self, *, limit: int, cursor: str | None = None) -> RecordPage:
         await self._check("read")
         with backend():
             return await self.store.list(limit=limit, cursor=cursor)
 
-    async def add(self, text: str) -> MemoryRecord:
+    async def add(self, text: str, *, metadata: RecordMetadata | None = None) -> MemoryRecord:
         await self._check("run")
         tool_call_id = current_invocation_scope().invocation.tool_call_id
         with backend(write=True):
-            item = await self.store.add(text)
+            item = await supermemory_options.add_record(self.store, text, metadata)
         await provenance.remember(self.storage, self.memory.id, item, self._source(tool_call_id), created=True)
         return item
 
-    async def update(self, record_id: str, text: str) -> MemoryRecord:
+    async def update(self, record_id: str, text: str, *, metadata: RecordMetadata | None = None) -> MemoryRecord:
         await self._check("run")
         tool_call_id = current_invocation_scope().invocation.tool_call_id
         with backend(write=True):
-            item = await self.store.update(record_id, text)
+            item = await supermemory_options.update_record(self.store, record_id, text, metadata)
         await provenance.remember(self.storage, self.memory.id, item, self._source(tool_call_id), created=False)
         return item
 
@@ -282,6 +293,16 @@ class RunRecordStore:
         await self._check("write")
         with backend():
             await self.store.purge()
+
+
+@dataclass(frozen=True, slots=True)
+class _RunSupermemoryStore(RunRecordStore):
+    store: SupermemoryStore
+
+    async def sm_get_profile(self, *, buckets: Sequence[str] | None = None) -> dict[str, JsonValue]:
+        await self._check("read")
+        with backend():
+            return await self.store.sm_get_profile(buckets=buckets)
 
 
 @asynccontextmanager
@@ -319,10 +340,15 @@ async def record_memory_capability(
                     },
                 )
                 continue
+            guarded = (
+                _RunSupermemoryStore(store, runtime.storage, record, gate, lease, principal.id)
+                if isinstance(store, SupermemoryStore)
+                else RunRecordStore(store, runtime.storage, record, gate, lease, principal.id)
+            )
             mounts.append(
                 RecordMount(
                     name=memory.mount.name,
-                    store=RunRecordStore(store, runtime.storage, record, gate, lease, principal.id),
+                    store=guarded,
                     access=memory.mount.access,
                     guide=_guide(memory, settings),
                     recall=memory.mount.recall,

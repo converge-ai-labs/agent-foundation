@@ -41,7 +41,7 @@ The built-in distribution registers the Harness built-in model, web and memory p
 
 `local` is registered only when `provisioning.local.enabled` is set with an explicit root, and every process that executes runs must then share the host holding the directories.
 
-Memory Providers back record memories only ([11](11-memory.md#memory-providers)); a definition declares no memory kind. The built-in types are `mem0_platform`, the hosted mem0 Platform, and `mem0_oss`, a self-hosted mem0 REST server the account's `base_url` names; both keep a memory's records under its namespace as the mem0 `user_id` ([Harness: mem0](../a13n-harness/21a-record-memory.md#mem0)). File memories are stored by the Service itself: `postgres` is no provider type.
+Memory Providers back [record memories](11-memory.md#memory-providers). The built-in types are [`mem0_platform` and `mem0_oss`](../a13n-harness/21a-record-memory.md#mem0), which use the namespace as a mem0 `user_id`, and [`supermemory`](../a13n-harness/21a-record-memory.md#supermemory), which binds one Supermemory namespace. Service stores file memories itself and reserves `postgres` for that store.
 
 Connections use the registry through `type` too: `mcp` is the built-in Remote MCP tool source and needs no provider resource, and every other connection type is served by a connector provider resource of that type ([04](04-resources.md#connections)).
 

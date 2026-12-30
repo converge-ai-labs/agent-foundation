@@ -414,7 +414,7 @@ async def test_a_namespace_that_could_widen_the_filter_is_refused(namespace: str
 
 
 def test_definitions_declare_their_inputs() -> None:
-    assert [definition.type for definition in BUILT_IN_MEMORY_PROVIDERS] == ["mem0_platform", "mem0_oss"]
+    assert [definition.type for definition in BUILT_IN_MEMORY_PROVIDERS] == ["mem0_platform", "mem0_oss", "supermemory"]
     assert Mem0PlatformConfiguration().base_url == "https://api.mem0.ai"
     assert Mem0OSSConfiguration(base_url=" http://mem0:8000/ ").base_url == "http://mem0:8000"
     for invalid in ("ftp://mem0", "https://mem0.example/?key=1", "https://user:pw@mem0.example"):

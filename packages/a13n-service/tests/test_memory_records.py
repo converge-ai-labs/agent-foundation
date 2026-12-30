@@ -77,6 +77,21 @@ async def test_memory_providers_describe_and_probe_their_backend(service) -> Non
     assert (failed["status"], failed["message"]) == ("failed", "unavailable")
 
 
+async def test_supermemory_validates_namespace_before_claiming_it(service: SimpleNamespace) -> None:
+    created = await service.client.post(
+        f"{service.api}/memory-providers",
+        json={"name": "Supermemory", "type": "supermemory", "config": {}, "credential": {"api_key": "test"}},
+    )
+    assert created.status_code == 201, created.text
+    body = {"name": "Facts", "type": "supermemory", "provider_id": created.json()["id"]}
+    url = f"{service.api}/memories"
+    refused = await service.client.post(url, json={**body, "namespace": "team/alice"})
+    assert refused.status_code == 400 and refused_field(refused) == "namespace"
+    accepted = await service.client.post(url, json=body)
+    assert accepted.status_code == 201, accepted.text
+    assert accepted.json()["namespace"] == memories.default_namespace(accepted.json()["id"])
+
+
 async def test_record_memories_own_a_provider_namespace(service) -> None:  # type: ignore[no-untyped-def]
     base = f"{service.api}/memories"
     provider = await with_fake_records(service)
@@ -441,3 +456,14 @@ async def test_a_backend_answer_over_the_byte_bound_is_a_classified_failure(serv
         await deliver_purges(service)
         [purge] = await purges(service)
         assert (purge.status, purge.last_error) == ("pending", "unavailable")
+
+
+async def test_unsupported_record_options_do_not_silently_widen_a_query(service) -> None:
+    memory = await create_record_memory(service, await with_fake_records(service))
+    records = f"{service.api}/memories/{memory['id']}/records"
+    predicate = {"field": "project", "operator": "eq", "value": "atlas"}
+    search = await service.client.post(records + "/search", json={"query": "billing", "filter": predicate})
+    assert search.status_code == 400 and refused_field(search) == "filter"
+    write = await service.client.post(records, json={"text": "Monthly", "metadata": {"project": "atlas"}})
+    assert write.status_code == 400 and refused_field(write) == "metadata"
+    assert not BACKEND.calls

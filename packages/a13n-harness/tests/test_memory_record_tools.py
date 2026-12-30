@@ -5,10 +5,11 @@ from collections.abc import Awaitable
 from types import SimpleNamespace
 from typing import Any, cast
 
+import httpx2
 import pytest
 from a13n_harness.capabilities import RECORD_TOOL_KEYS, RecordMount, RecordToolKey
 from a13n_harness.context import AgentContext
-from a13n_harness.providers.memory import MemoryStoreError
+from a13n_harness.providers.memory import SUPERMEMORY, MemoryStoreError
 from a13n_harness.tools.metadata import (
     HARNESS_TOOL_METADATA_KEY,
     RECOVERY_RETRY_SAFE_METADATA_KEY,
@@ -113,8 +114,9 @@ async def test_tools_are_offered_per_access_and_selection() -> None:
     both = _tools(facts, team).get_toolset()
     assert both is not None
     definitions = {name: await tool.prepare_tool_def(_ctx()) for name, tool in both.tools.items()}
-    assert list(definitions) == [f"memory_record_{key}" for key in RECORD_TOOL_KEYS]
-    for key in RECORD_TOOL_KEYS:
+    common = ("search", "list", "add", "update", "delete")
+    assert list(definitions) == [f"memory_record_{key}" for key in common]
+    for key in common:
         definition = definitions[f"memory_record_{key}"]
         assert definition is not None
         expected = ["facts", "team"] if key in {"search", "list"} else ["facts"]
@@ -128,6 +130,42 @@ async def test_tools_are_offered_per_access_and_selection() -> None:
     assert _tools().get_toolset() is None
 
 
+async def test_sm_get_profile_only_addresses_supermemory_mounts() -> None:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        assert request.method == "POST" and request.url.path == "/ns/alice/profile"
+        assert request.headers["Authorization"] == "Bearer test"
+        body = json.loads(request.content)
+        assert body in ({}, {"buckets": ["work"]})
+        fact = {"id": "aggregated_1", "memory": "Builds robots"}
+        buckets = {"work": [fact], "hobbies": []}
+        return httpx2.Response(200, json={"profile": {"static": [fact], "dynamic": [], "buckets": buckets}})
+
+    async with (
+        httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as http,
+        SUPERMEMORY.open({}, {"api_key": "test"}, namespace="alice", http=http) as store,
+    ):
+        profile = RecordMount("personal", store, "read", recall=False)
+        other = RecordMount("other", FakeRecordStore(), "write")
+        tools = _tools(profile, other, tools=("sm_get_profile",))
+        toolset = tools.get_toolset()
+        assert toolset is not None and list(toolset.tools) == ["sm_get_profile"]
+        tool = toolset.tools["sm_get_profile"]
+        definition = await tool.prepare_tool_def(_ctx())
+        assert definition is not None
+        assert definition.parameters_json_schema["properties"]["memory"]["enum"] == ["personal"]
+        assert (tool.metadata or {})[RECOVERY_RETRY_SAFE_METADATA_KEY]
+        assert (tool.metadata or {})[HARNESS_TOOL_METADATA_KEY].tool_id == "memory.record.sm_get_profile"
+        assert await tools.sm_get_profile(_ctx(), "personal", ["work"]) == {
+            "memory": "personal",
+            "profile": {"static": ["Builds robots"], "dynamic": [], "buckets": {"work": ["Builds robots"]}},
+        }
+        assert "hobbies" in json.dumps(await tools.sm_get_profile(_ctx(), "personal"))
+        for name in ("other", "alice"):
+            assert (await _fails(tools.sm_get_profile(_ctx(), name)))["error"] == "unknown_memory"
+        assert (await _fails(tools.sm_get_profile(_ctx(), "personal", ["static"])))["error"] == "invalid_buckets"
+        assert _tools(other, tools=("sm_get_profile",)).get_toolset() is None
+
+
 async def test_tool_metadata_declares_identity_output_and_recovery() -> None:
     toolset = _tools(RecordMount("facts", FakeRecordStore(), "write")).get_toolset()
     assert toolset is not None
@@ -139,3 +177,29 @@ async def test_tool_metadata_declares_identity_output_and_recovery() -> None:
         assert isinstance(metadata.output_policy, ToolOutputPolicy)
         assert metadata.output_policy.overflow == "truncate"
         assert (tool.metadata or {}).get(RECOVERY_RETRY_SAFE_METADATA_KEY, False) is reads
+
+
+async def test_record_metadata_options_are_mount_specific() -> None:
+    plain = RecordMount("other", FakeRecordStore(), "write")
+    plain_tools = _tools(plain).get_toolset()
+    assert plain_tools is not None
+    async with SUPERMEMORY.open({}, {"api_key": "test"}, namespace="alice") as store:
+        tools = _tools(plain, RecordMount("personal", store, "write"))
+        both = tools.get_toolset()
+        assert both is not None
+        for name, option in (
+            ("memory_record_search", "filter"),
+            ("memory_record_add", "metadata"),
+            ("memory_record_update", "metadata"),
+        ):
+            original = await plain_tools.tools[name].prepare_tool_def(_ctx())
+            mixed = await both.tools[name].prepare_tool_def(_ctx())
+            assert original and mixed
+            assert option not in original.parameters_json_schema["properties"]
+            assert "personal" in mixed.parameters_json_schema["properties"][option]["description"]
+        predicate = {"field": "project", "operator": "eq", "value": "atlas"}
+        assert (await _fails(tools.search(_ctx(), "other", "billing", filter=predicate)))["error"] == "invalid_filter"
+        assert (await _fails(tools.add(_ctx(), "other", "Billing", metadata={"project": "atlas"})))[
+            "error"
+        ] == "invalid_metadata"
+        assert not plain.store.calls

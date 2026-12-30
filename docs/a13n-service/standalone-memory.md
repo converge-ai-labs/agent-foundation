@@ -1,9 +1,9 @@
 ---
 title: Standalone memory reference
-description: Create standalone versioned file memories and Mem0 semantic record memories, mount them directly on Service threads, and manage revision history.
+description: Create standalone versioned file memories and semantic records with Mem0 or Supermemory, mount them directly on Service threads, and manage revision history.
 ---
 
-Mount standalone **File memories** (PostgreSQL-backed Markdown trees with revision history) or **Record memories** (Mem0 semantic vector stores) directly on threads when you do not need a shared [Memory Space](memory.md).
+Mount standalone **File memories** (PostgreSQL-backed Markdown trees with revision history) or **Record memories** (Mem0 or Supermemory) directly on threads when you do not need a shared [Memory Space](memory.md).
 
 ## Create a file memory
 
@@ -44,9 +44,13 @@ curl -X POST "${A13N_SERVICE_URL%/}/api/v1/memories" \
        "guide": "Record one stable fact about the user per record."}'
 ```
 
+For Supermemory, use `type: "supermemory"` on both the provider and the memory. Use `config: {}` for `https://api.supermemory.ai`, or set `config.base_url` to a trusted endpoint allowed by the Service endpoint policy. Supply your [Supermemory API key](https://console.supermemory.ai/keys) in `credential.api_key`. Omit `namespace` to generate a dedicated one, or use 1 to 100 ASCII letters, digits, underscores, colons or hyphens. **Deleting the memory schedules deletion of the entire namespace, including any pre-existing content.**
+
 ### Read and edit records
 
 At run start, `recall` (default `true`) injects the top matching records (`memory.recall_limit`, default 5). Manage records directly via `/api/v1/memories/{id}/records`: `GET` (paginate), `POST .../search` (`{query}`), `POST` (`{text}`), `PUT .../{record_id}` (`{text}`), and `DELETE .../{record_id}`.
+
+For Supermemory records, include `metadata` in a create or update body, for example `{"text":"We chose monthly billing.","metadata":{"project":"atlas"}}`. Updates merge supplied keys. Send `{"query":"billing","filter":{"field":"project","operator":"eq","value":"atlas"}}` to `POST .../records/search` to restrict that search. The agent can pass the same fields to the corresponding record tools. Filters do not restrict automatic recall or other reads. Use separate memories for data that requires separate permissions.
 
 ## Mount a memory on a thread
 
@@ -59,3 +63,5 @@ curl -X POST "${A13N_SERVICE_URL%/}/api/v1/threads/$THREAD/memories" \
 ```
 
 With the `memory` [toolset](tools.md#built-in-toolsets) enabled, file mounts expose `memory_file_*` ([file tools](../a13n-harness/memory.md#what-the-model-gets)) and record mounts expose `memory_record_*` (`read` mounts expose read/search tools only).
+
+On a Supermemory mount named `team`, the agent can call `sm_get_profile(memory="team", buckets=["work"])` to read stable facts, recent context and the selected custom bucket. Omit `buckets` to include all categories. The profile covers the whole mounted namespace, so use a dedicated memory per person for individual profiles. To disable this tool independently, set `toolsets.memory.tools.record_sm_get_profile.enabled` to `false` in the agent configuration.

@@ -922,7 +922,7 @@ def _input_text(prompt: str | Sequence[UserContent] | None) -> str:
 def _recall_block(name: str, records: Sequence[MemoryRecord], max_bytes: int) -> tuple[str, int]:
     """The block with as many leading records as fit `max_bytes`, and their count; "" when none fits."""
     opening = f'<memory-recall memory="{name}" trust="untrusted">'
-    kept: list[JsonValue] = [record_json(record) for record in records]
+    kept: list[JsonValue] = [record_json(record, include_metadata=False) for record in records]
     while kept:
         block = f"{opening}\n{_RECALL_LEAD}\n{_encode({'records': kept})}\n</memory-recall>"
         if _size(block) <= max_bytes:

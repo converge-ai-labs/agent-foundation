@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol, runtime_checkable
 
+from pydantic import JsonValue
+
 type MemoryAccess = Literal["read", "write"]
 type MemoryErrorCode = Literal[
     "not_found",
@@ -25,6 +27,8 @@ type MemoryErrorCode = Literal[
     "unavailable",
     "record_not_found",
     "invalid_text",
+    "invalid_metadata",
+    "invalid_filter",
     "invalid_cursor",
     "write_unconfirmed",
 ]
@@ -162,6 +166,7 @@ class MemoryRecord:
     text: str
     score: float | None = None
     updated_at: datetime | None = None
+    metadata: dict[str, JsonValue] | None = None
 
 
 @dataclass(frozen=True, slots=True)
