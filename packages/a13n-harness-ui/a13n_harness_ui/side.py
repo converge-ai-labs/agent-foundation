@@ -247,8 +247,7 @@ class SideSessionManager:
                     if previous.expire is not None:
                         previous.expire.cancel()
                     try:
-                        if previous.runner is not None and previous.runner.close is not None:
-                            await previous.runner.close()
+                        await self._dispose_runner(previous)
                     except BaseException:
                         parent.side = None
                         self._publish(parent)
@@ -339,6 +338,14 @@ class SideSessionManager:
             return self._frame(parent)
 
     @staticmethod
+    async def _dispose_runner(side: SideSession) -> None:
+        # A settled turn or expiry callback may still hold the session itself.
+        runner, side.runner = side.runner, None
+        side.prepare = None
+        if runner is not None and runner.close is not None:
+            await runner.close()
+
+    @staticmethod
     async def _retire_disconnected_runner(side: SideSession) -> None:
         runner = side.runner
         if runner is not None and runner.available is not None and not runner.available():
@@ -384,8 +391,7 @@ class SideSessionManager:
             try:
                 if side.task is not None:
                     await self._cancel_turn(side)
-                if side.runner is not None and side.runner.close is not None:
-                    await side.runner.close()
+                await self._dispose_runner(side)
             finally:
                 parent.side = None
                 self._publish(parent)
@@ -397,6 +403,9 @@ class SideSessionManager:
 
 
 def native_runner(side: SideSession, prefix: PrefixSnapshot, *, prepared_turn: bool = False) -> SideRunner:
+    model = prefix.model
+    if model is None:
+        raise HarnessUiError("The side prefix has no resolved model.", code="side_prefix_unavailable")
     history = list(prefix.messages)
     tail = history[-1] if history else None
     template = tail if prepared_turn and isinstance(tail, ModelRequest) else None
@@ -423,7 +432,7 @@ def native_runner(side: SideSession, prefix: PrefixSnapshot, *, prepared_turn: b
         messages = [*history, request]
         settings = prefix.detached_settings()
         context = ModelRequestContext(
-            model=prefix.model,
+            model=model,
             model_id=prefix.model_id,
             messages=messages,
             model_settings=settings,

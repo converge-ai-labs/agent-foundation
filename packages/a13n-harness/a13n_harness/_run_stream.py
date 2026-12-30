@@ -84,7 +84,10 @@ from a13n_harness.context import (
     RunBindings,
     _CapabilityProvenance,
 )
-from a13n_harness.environment._session_notifications import envd_session_notifications
+from a13n_harness.environment._session_notifications import (
+    envd_session_notifications,
+    weak_session_replacement_notifier,
+)
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.mounts import EnvironmentChange
 from a13n_harness.environment.providers import BoundEnvironment
@@ -594,7 +597,7 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
         return parent.bind_child(self._emitter)
 
     async def __aenter__(self) -> HarnessRunStream[OutputT]:
-        with envd_session_notifications(self._notify_session_replaced):
+        with envd_session_notifications(weak_session_replacement_notifier(self._notify_session_replaced)):
             return await self._prepare()
 
     async def _notify_session_replaced(self, session_id: str) -> None:
@@ -1061,7 +1064,7 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
         """Own plugin and native scopes independently of bounded public consumption."""
         assert self._exchange is not None
         try:
-            with envd_session_notifications(self._notify_session_replaced):
+            with envd_session_notifications(weak_session_replacement_notifier(self._notify_session_replaced)):
                 result = await self._call_plugin(0, self._exchange)
         finally:
             self._steering_stopped.set()

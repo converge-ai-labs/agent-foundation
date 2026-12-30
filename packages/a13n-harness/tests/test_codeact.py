@@ -6,7 +6,6 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -87,11 +86,7 @@ def _control_runner_timeout(monkeypatch: pytest.MonkeyPatch) -> Callable[[], Non
         assert deadline is not None
         deadline.reschedule(asyncio.get_running_loop().time())
 
-    monkeypatch.setattr(
-        runner_module,
-        "asyncio",
-        SimpleNamespace(timeout=timeout, CancelledError=asyncio.CancelledError, Event=asyncio.Event),
-    )
+    monkeypatch.setattr(runner_module, "context_free_timeout", timeout)
     return expire
 
 

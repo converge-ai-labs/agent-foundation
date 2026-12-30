@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable
 from pathlib import PurePosixPath
 from urllib.parse import urljoin, urlsplit
 
 from pydantic_ai import AudioUrl, BinaryContent, ImageUrl, VideoUrl
 
+from a13n_harness._timeouts import context_free_timeout
 from a13n_harness._urls import require_audience_safe_url
 from a13n_harness.http import ProviderHttpError, bounded_response_body, outbound_tls_verify
 from a13n_harness.media_types import audio_mime_for_extension, normalize_audio_media_type
@@ -49,7 +49,7 @@ async def download_media(
         media_kind(media_type)
     verify = outbound_tls_verify()
     async with (
-        asyncio.timeout(120.0),
+        context_free_timeout(120.0),
         EnvironmentProxyClient(
             GuardedHTTPTransport(policy.effective_private_network_access, verify=verify),
             verify=verify,

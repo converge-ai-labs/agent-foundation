@@ -5,11 +5,14 @@ from __future__ import annotations
 import math
 import os
 import ssl
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any
+from types import TracebackType
+from typing import Any, Self
 
 import httpx2
+from pydantic_ai._run_context import set_current_run_context
 from pydantic_ai.retries import AsyncHTTPX2TenacityTransport, RetryConfig, wait_retry_after
 from tenacity import retry_if_exception, stop_after_attempt, wait_exponential
 
@@ -146,7 +149,7 @@ class _ModelHttpClient(httpx2.AsyncClient):
         limits: httpx2.Limits = _DEFAULT_LIMITS,
         transport: httpx2.AsyncBaseTransport | None = None,
     ) -> httpx2.AsyncBaseTransport:
-        return self._with_retry(
+        return self._wrap_transport(
             transport
             if transport is not None
             else GuardedHTTPTransport(
@@ -160,7 +163,10 @@ class _ModelHttpClient(httpx2.AsyncClient):
         )
 
     def _init_proxy_transport(self, *args: Any, **kwargs: Any) -> httpx2.AsyncBaseTransport:
-        return self._with_retry(super()._init_proxy_transport(*args, **kwargs))
+        return self._wrap_transport(super()._init_proxy_transport(*args, **kwargs))
+
+    def _wrap_transport(self, transport: httpx2.AsyncBaseTransport) -> httpx2.AsyncBaseTransport:
+        return _ModelIOTransport(self._with_retry(transport))
 
     def _with_retry(self, transport: httpx2.AsyncBaseTransport) -> httpx2.AsyncBaseTransport:
         retry = self._model_retry
@@ -182,6 +188,66 @@ class _ModelHttpClient(httpx2.AsyncClient):
             wrapped=_RetryErrorBodyTransport(transport, retry.status_codes),
             validate_response=lambda response: _validate_retry_response(response, retry),
         )
+
+
+class _ModelIOTransport(httpx2.AsyncBaseTransport):
+    """Keep the Run out of long-lived network callback contexts."""
+
+    def __init__(self, transport: httpx2.AsyncBaseTransport) -> None:
+        self._transport = transport
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        # Leave tracing and task-affine cancellation intact: only the Pydantic
+        # AI RunContext is removed from the AnyIO timers scheduled by I/O.
+        with set_current_run_context(None):
+            response = await self._transport.handle_async_request(request)
+        if isinstance(response.stream, httpx2.AsyncByteStream):
+            response.stream = _ModelIOStream(response.stream)
+        return response
+
+    async def __aenter__(self) -> Self:
+        with set_current_run_context(None):
+            await self._transport.__aenter__()
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_value: BaseException | None = None,
+        traceback: TracebackType | None = None,
+    ) -> None:
+        with set_current_run_context(None):
+            await self._transport.__aexit__(exc_type, exc_value, traceback)
+
+    async def aclose(self) -> None:
+        with set_current_run_context(None):
+            await self._transport.aclose()
+
+
+class _ModelIOStream(httpx2.AsyncByteStream):
+    def __init__(self, stream: httpx2.AsyncByteStream) -> None:
+        self._stream = stream
+
+    async def __aiter__(self) -> AsyncGenerator[bytes]:
+        with set_current_run_context(None):
+            iterator = aiter(self._stream)
+        try:
+            while True:
+                try:
+                    with set_current_run_context(None):
+                        chunk = await anext(iterator)
+                except StopAsyncIteration:
+                    return
+                # Restore the Run before returning control to an SSE consumer.
+                yield chunk
+        finally:
+            if isinstance(iterator, AsyncGenerator):
+                with set_current_run_context(None):
+                    await iterator.aclose()
+
+    async def aclose(self) -> None:
+        with set_current_run_context(None):
+            await self._stream.aclose()
 
 
 class _ModelRetryTransport(AsyncHTTPX2TenacityTransport):

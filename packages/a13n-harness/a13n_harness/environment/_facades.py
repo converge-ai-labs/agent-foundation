@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from a13n_harness._timeouts import context_free_timeout
 from a13n_harness.environment.commands import (
     BoundProcessHandle,
     CommandRequest,
@@ -554,7 +554,7 @@ class _ProcessFacade:
         entered = self._environment._entered_for_handle(handle)
         async with self._environment._mount_slot(entered, allow_retired=True):
             try:
-                async with asyncio.timeout(DEFAULT_ENVIRONMENT_OPERATION_TIMEOUT_SECONDS):
+                async with context_free_timeout(DEFAULT_ENVIRONMENT_OPERATION_TIMEOUT_SECONDS):
                     self._environment.require_action(entered.mount_id, EnvironmentAction.PROCESS_RELEASE)
                     async with entered.provider.admit(EnvironmentAction.PROCESS_RELEASE):
                         await entered.provider.cleanup_process(handle)

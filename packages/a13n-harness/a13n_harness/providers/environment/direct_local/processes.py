@@ -18,6 +18,7 @@ from pathlib import Path
 from secrets import token_hex
 from typing import TYPE_CHECKING, Literal
 
+from a13n_harness._timeouts import context_free_timeout
 from a13n_harness.environment.commands import (
     ArgvCommand,
     BoundProcessHandle,
@@ -794,7 +795,8 @@ class LocalProcessManager(NativeProcessTrees):
         record = self._record(handle)
         if wait_seconds and record.watcher is not None and not record.watcher.done():
             try:
-                await asyncio.wait_for(asyncio.shield(record.watcher), timeout=wait_seconds)
+                async with context_free_timeout(wait_seconds):
+                    await asyncio.shield(record.watcher)
             except TimeoutError:
                 pass
         process = self._info(record)
@@ -925,10 +927,11 @@ class LocalProcessManager(NativeProcessTrees):
         record = self._record(handle)
         if record.watcher is not None:
             try:
-                if condition == "initial_terminal":
-                    await asyncio.wait_for(record.terminal.wait(), timeout=timeout_seconds)
-                else:
-                    await asyncio.wait_for(asyncio.shield(record.watcher), timeout=timeout_seconds)
+                async with context_free_timeout(timeout_seconds):
+                    if condition == "initial_terminal":
+                        await record.terminal.wait()
+                    else:
+                        await asyncio.shield(record.watcher)
             except TimeoutError as exc:
                 raise EnvironmentError("Process wait timed out.", code="environment_timeout") from exc
         return self._info(record)
@@ -1073,7 +1076,7 @@ class LocalPortOperator:
     ) -> PortObservation:
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise EnvironmentError("Port wait timeout is invalid.", code="environment_request_invalid")
-        async with asyncio.timeout(timeout_seconds):
+        async with context_free_timeout(timeout_seconds):
             while True:
                 observation = await self.inspect(target)
                 if observation.status == desired:

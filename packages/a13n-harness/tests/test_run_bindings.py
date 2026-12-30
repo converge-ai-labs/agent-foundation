@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 from contextvars import ContextVar
 from dataclasses import FrozenInstanceError
+from weakref import ref
 
 import pytest
 from a13n_harness import AgentSpec, HarnessBuilder, ModelRecoveryPolicy, RunBindings
@@ -15,7 +17,10 @@ from a13n_harness.capabilities import (
     WebScrapeConfiguration,
     WebSearchConfiguration,
 )
+from a13n_harness.capabilities.steering import SteeringBridge
+from a13n_harness.environment._session_notifications import _SESSION_REPLACEMENT_NOTIFIER
 from a13n_harness.environment.advanced import EmptyEnvironmentRuntime
+from a13n_harness.plugins import AbstractHarnessPlugin
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.models.function import FunctionModel
 
@@ -38,6 +43,85 @@ def test_passive_bindings_are_not_capabilities() -> None:
     assert bindings.capabilities == ()
     with pytest.raises(FrozenInstanceError):
         bindings.skill_selection = frozenset({"changed"})
+
+
+@pytest.mark.parametrize("phase", ["prepare", "execute"])
+async def test_envd_notification_context_does_not_own_completed_run(monkeypatch, phase):
+    loop = asyncio.get_running_loop()
+    deliver, delivered, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    notified = []
+    child = None
+    timers = []
+
+    async def notify(session_id):
+        callback = _SESSION_REPLACEMENT_NOTIFIER.get()
+        assert callback is not None
+        await callback(session_id)
+
+    async def child_task():
+        await deliver.wait()
+        await notify("active-session")
+        delivered.set()
+        await finished.wait()
+        await notify("late-session")
+
+    def capture():
+        nonlocal child
+        child = asyncio.create_task(child_task())
+        timers.extend(loop.call_later(delay, lambda: None) for delay in (3600, 7200))
+        timers[1].cancel()
+
+    async def make_input(_context):
+        if phase == "prepare":
+            capture()
+        return "hello"
+
+    class CapturePlugin(AbstractHarnessPlugin):
+        plugin_id = "test.capture-context"
+
+        async def wrap_run(self, exchange, call_next):
+            if phase == "execute":
+                capture()
+            return await call_next(exchange)
+
+    async def record_notification(bridge, session_id):
+        notified.append((id(bridge), session_id))
+
+    monkeypatch.setattr(SteeringBridge, "notify_session_replaced", record_notification)
+
+    async def model(_messages, _info):
+        deliver.set()
+        await delivered.wait()
+        yield "done"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(), output_type=str, model=FunctionModel(stream_function=model), plugins=(CapturePlugin(),)
+    )
+    try:
+        async with asyncio.timeout(5):
+            async with executable.stream(input_factory=make_input) as run:
+                run_ref, context_ref = ref(run), ref(run.context)
+                bridge_id = id(run.context._steering)
+                async for _ in run:
+                    pass
+            assert run.result is not None and run.result.output == "done"
+            del run
+            assert notified == [(bridge_id, "active-session")]
+            assert child is not None and not child.done()
+            assert not timers[0].cancelled() and timers[1].cancelled()
+            gc.collect()
+            assert run_ref() is None and context_ref() is None
+            finished.set()
+            await child
+            for timer in timers:
+                await timer.get_context().run(asyncio.create_task, notify("late-timer"))
+            assert notified == [(bridge_id, "active-session")]
+    finally:
+        for timer in timers:
+            timer.cancel()
+        if child is not None and not child.done():
+            child.cancel()
+            await asyncio.gather(child, return_exceptions=True)
 
 
 async def test_concurrent_runs_bind_shared_resource_definitions_to_current_dependencies_through_recovery() -> None:
