@@ -1,13 +1,21 @@
 ---
 title: Agent 沙箱选型：隔离机制与执行平台对比
-description: 从操作系统沙箱、Docker、gVisor 到 microVM，比较不同隔离边界，再看 E2B、Daytona、Modal、OpenSandbox、Docker Sandboxes 和 a13n 如何处理工作区与进程状态。
+description: 选 AI Agent 沙箱，先比较隔离边界、出站网络控制和重启后能保留的状态。用实际任务验证 Docker、E2B 和 Kubernetes 是否合适。
 date: '2026-12-18'
 authors: [a13n team]
 ---
 
-Agent 沙箱限制代码能读什么、改什么、访问哪些网络地址。选型时要做三个决定：用什么边界约束进程，谁来运维机器，任务停下来以后还要留下什么。两个沙箱的执行 API 用起来可能一模一样，直到第一次重启，差别才显现出来。
+**AI Agent 沙箱**限制代码能读什么、改什么、访问哪些网络地址。做离线构建，先看能否禁用网络。如果希望在 Jupyter 里继续分析已经加载的数据集，就看沙箱暂停再恢复后能否保留进程状态。光靠 Agent 的对话检查点，恢复不了 Python 进程。
 
-本文依据截至 2026 年 12 月 18 日的项目和服务商文档，分别列出平台直接提供的能力，以及通过特定集成实际能用到的部分。
+以 a13n Service 的三种[执行环境](/docs/zh-CN/environments/)为例，下面的配置只适用于表中对应的接入方式。
+
+| 任务与接入方式                                                                                    | 隔离边界                                     | 出站网络控制                                                                                                                                                  | 重启后保留什么                                                     |
+| ------------------------------------------------------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| 在自管的 [Docker Engine](/docs/zh-CN/environments/providers/#docker-runtime) 上离线构建           | Linux 容器与宿主机共用内核。                 | 使用原生执行方式，设置 `disable_network: true`，选择 Docker 的 `none` 网络。                                                                                  | 同一容器停止再启动后文件还在，进程需要重启。删除容器前先导出产物。 |
+| 在 [E2B](/docs/zh-CN/environments/cloud-providers/) 上做交互式分析                                | 托管的 Linux 虚拟机。                        | 在原生执行配置里设置 `allow_internet_access: false`，禁用互联网访问。                                                                                         | 完整暂停会保留磁盘和内存。恢复后要验证原来的解释器还在运行。       |
+| 在自管的 [Kubernetes 集群](/docs/zh-CN/a13n-service/environments/#kubernetes-sandboxes)上批量构建 | 每个实例一个 Pod，隔离方式取决于集群运行时。 | Envd 以非 root 身份启动时继承外层网络设置。选用能执行 [NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/) 的网络插件。 | 更换 Pod 后重新挂载持久卷，进程需要重启。                          |
+
+下文的平台对比依据截至 2026 年 12 月 18 日的项目和服务商文档。如果任务依赖某项平台能力，先核对适配器是否提供了相应操作。
 
 ## 先选隔离边界
 
@@ -28,20 +36,20 @@ Agent 沙箱限制代码能读什么、改什么、访问哪些网络地址。�
 
 找 E2B 替代方案的团队，需求可能截然不同。一支团队希望两轮对话之间 Python 进程一直在，另一支团队希望机器和网络策略都由自己管理。前者关心内存能否恢复，后者关心控制面由谁运营。
 
-| 方案                                                                     | 部署方式或接口                                                                    | 选型前要核实什么                                                                                         |
-| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| [E2B](https://docs.e2b.dev/sandbox/persistence)                          | 提供暂停和恢复接口的托管沙箱                                                      | 暂停时保留文件和内存，适合重载数据集或重建解释器状态开销较大的任务。核对保留期限能否覆盖预计的闲置时间。 |
-| [Daytona](https://www.daytona.io/docs/en/network-limits/)                | 托管沙箱，网络控制受组织策略约束                                                  | 核对账号能否为每个沙箱单独设置域名或 CIDR 规则。通过 a13n 停机再启动时，要做好重启进程的准备。           |
-| [Modal](https://modal.com/docs/guide/sandbox-snapshots)                  | 托管沙箱，提供文件系统、目录和内存快照                                            | 根文件系统快照不包括挂载的 Volume。a13n 集成使用文件系统快照，恢复时另建沙箱。                           |
-| [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox)          | 可自托管的生命周期管理和执行 API，支持 Docker、Kubernetes，提供桌面示例和出站控制 | 自行选择运行时和存储策略，运维机器以及分配沙箱的服务。                                                   |
-| [本地 Docker Sandboxes](https://docs.docker.com/sandboxes/architecture/) | 在开发机上运行 microVM，里面有独立的 Docker 守护进程，网络代理位于宿主机侧        | 核对共享了哪些项目目录。Agent 可以在内部构建容器，无需访问宿主机的 Docker 守护进程。                     |
-| [a13n Environments](/docs/zh-CN/environments/)                           | `a13n-harness` 提供的 Python 执行接口，可以单独用，也可以通过 Service 使用        | 先选底层提供方。能恢复哪些状态取决于提供方的生命周期管理方式，agent 怎么操作这台机器则取决于执行接口。   |
+| 方案                                                                     | 部署方式或接口                                                                    | 选型前要核实什么                                                                                             |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| [E2B](https://docs.e2b.dev/sandbox/persistence)                          | 提供暂停和恢复接口的托管沙箱                                                      | 完整暂停时保留文件和内存，适合重载数据集或重建解释器状态开销较大的任务。核对保留期限能否覆盖预计的闲置时间。 |
+| [Daytona](https://www.daytona.io/docs/en/network-limits/)                | 托管沙箱，网络控制受组织策略约束                                                  | 核对账号能否为每个沙箱单独设置域名或 CIDR 规则。通过 a13n Service 停机再启动时，要做好重启进程的准备。       |
+| [Modal](https://modal.com/docs/guide/sandbox-snapshots)                  | 托管沙箱，提供文件系统、目录和内存快照                                            | 根文件系统快照不包括挂载的 Volume。a13n Service 使用文件系统快照，恢复时另建沙箱。                           |
+| [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox)          | 可自托管的生命周期管理和执行 API，支持 Docker、Kubernetes，提供桌面示例和出站控制 | 自行选择运行时和存储策略，运维机器以及分配沙箱的服务。                                                       |
+| [本地 Docker Sandboxes](https://docs.docker.com/sandboxes/architecture/) | 在开发机上运行 microVM，里面有独立的 Docker 守护进程，网络代理位于宿主机侧        | 核对共享了哪些项目目录。Agent 可以在内部构建容器，无需访问宿主机的 Docker 守护进程。                         |
+| [a13n Environments](/docs/zh-CN/environments/)                           | `a13n-harness` 提供的 Python 执行接口，可以单独用，也可以通过 Service 使用        | 先选底层提供方。能恢复哪些状态取决于提供方的生命周期管理方式，agent 怎么操作这台机器则取决于执行接口。       |
 
-a13n 可以和 E2B、Daytona 或 Modal 一起用。[云端提供方适配器](/docs/zh-CN/environments/cloud-providers/)在 E2B 上支持 Native Files & Shell 和 Envd 两种方式，在 Daytona 和 Modal 上使用 Envd。如果应用依赖某个平台特有的快照操作，迁移前先看适配器是否用到了这项能力。
+a13n Service 可以接入 E2B、Daytona 或 Modal。[云端提供方适配器](/docs/zh-CN/environments/cloud-providers/)在 E2B 上支持 Native Files & Shell 和 Envd 两种方式，在 Daytona 和 Modal 上使用 Envd。如果应用依赖某个平台特有的快照操作，迁移前先看适配器是否用到了这项能力。
 
 ## 分清机器和执行会话的生命周期
 
-在 a13n 中，提供方负责创建或定位目标机器。选择 Envd 执行方式时，[a13n-envd](/docs/zh-CN/a13n-envd/) 就运行在目标上。连接器通过 EIP 打开一个工作目录固定的会话（Session），agent 可以在其中启动命令、读取输出、检查退出状态。[Agent 如何使用执行环境](/blog/zh-CN/how-agents-use-execution-environments/)展示了工具调用这一端，[执行环境如何运行命令](/blog/zh-CN/how-an-execution-environment-runs-a-command/)则追踪了另一端的进程。
+在 a13n Service 中，提供方负责创建或定位目标机器。选择 Envd 执行方式时，[a13n-envd](/docs/zh-CN/a13n-envd/) 就运行在目标上。连接器通过 EIP 打开一个工作目录固定的会话（Session），agent 可以在其中启动命令、读取输出、检查退出状态。[Agent 如何使用执行环境](/blog/zh-CN/how-agents-use-execution-environments/)展示了工具调用这一端，[执行环境如何运行命令](/blog/zh-CN/how-an-execution-environment-runs-a-command/)则追踪了另一端的进程。
 
 两个会话如果指向同一目录，就能改动同一批文件。关闭会话会释放它占用的执行资源，工作目录里的文件仍然保留。互不信任的工作负载需要各自独立的外层环境。同一个团队并行改代码，如果只想避免误覆盖，分开用 Git worktree 可能就够了。
 

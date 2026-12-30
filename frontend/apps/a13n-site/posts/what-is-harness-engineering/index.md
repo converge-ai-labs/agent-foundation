@@ -1,19 +1,21 @@
 ---
 title: What is harness engineering?
-description: An agent harness controls what a model sees, which actions execute and how work resumes. Follow a release through the model loop, tool review, checkpoints and evaluation.
+description: 'Harness engineering for AI agents, not electrical wiring: see how a model loop uses tools, Skills, memory, sandboxes and checkpoints to publish a package.'
 date: '2026-12-18'
 authors: [a13n team]
 ---
 
-An **agent harness** is the software that runs a model in a loop, supplies context, mediates actions and carries state from one decision to the next. **Harness engineering** is the work of designing those conditions and measuring how they affect the agent’s ability to complete a task.
+In AI, **harness engineering** means designing and testing the software that turns a model’s decisions into actions. Here, “harness” refers to software, not an electrical wiring assembly. An **AI agent harness** runs the model in a loop, checks proposed tool calls and feeds results back to the model. It can load procedures from Skills, retrieve facts from memory, run commands in sandboxes and produce checkpoints for the host to save.
 
-Consider an agent that publishes a package. It needs the release procedure before it invokes the publisher, access to the right registry during the upload and a way to establish whether the version exists after a timeout. Each requirement applies at a different point in the loop. Putting all three in the system prompt gives the model advice. The harness and its host decide what actually happens.
+Take a package release. The agent reads the release Skill, builds in a sandbox without the publishing token and records the artifact digest in a checkpoint. If the upload times out, the next step is to compare that digest with the version in the registry. A matching digest tells the agent it can stop without uploading twice.
+
+Who runs the loop? Embed [a13n Harness](/docs/a13n-harness/) when your Python app supplies permissions and saves checkpoints. Deploy [a13n Service](/docs/a13n-service/) when you need a shared API, workspace roles and background workers. [From harness to agent app](/blog/from-harness-to-agent-app/) follows the same recovery problem across that boundary.
 
 ## Anatomy of an agent harness
 
 On each model call, the harness assembles instructions, relevant history and available tool definitions. The model can return a proposed action. The runtime validates the arguments, applies policy, dispatches the permitted call and feeds its result back into the next decision. The loop can also finish with validated output, suspend for input or stop on a limit or failure.
 
-In [a13n-harness](/docs/a13n-harness/), three values change on different schedules:
+In a13n Harness, three values change on different schedules:
 
 | Value          | Lifetime                          | In the release agent                                                     |
 | -------------- | --------------------------------- | ------------------------------------------------------------------------ |
@@ -83,7 +85,7 @@ A publisher sends an upload. The registry accepts it. The worker dies before the
 
 Harness uses a tool’s `recovery_retryable()` declaration and the resume policy to determine which unanswered calls it may retry under fresh permissions. For an interrupted publication, query the registry by package and version. If the digest matches, record success. If it differs, stop and reconcile the conflict. If the registry cannot give a definitive answer, keep the outcome unresolved.
 
-The host owns [durable checkpointing](/docs/a13n-harness/state-and-resume/). A single-process app can save state after a turn. A multi-worker host must also prevent a stale worker from overwriting newer progress and save pending approvals with the state they refer to. [From harness to agent app](/blog/from-harness-to-agent-app/) traces that boundary into [Service](/docs/a13n-service/).
+The host owns [durable checkpointing](/docs/a13n-harness/state-and-resume/). A single-process app can save state after a turn. A multi-worker host must also prevent a stale worker from overwriting newer progress and save pending approvals with the state they refer to.
 
 ## Evaluate the whole loop
 
